@@ -312,7 +312,7 @@ namespace engine
 		// Startup-only synchronous counterpart used before Scene::InitAudio().
 		bool LoadVstPluginSynchronously(const std::wstring& path,
 			const std::vector<std::uint8_t>& initialState = {},
-			bool bypass = false, const std::string& stateId = {});
+			bool bypass = false, const std::string& stateId = {}, bool audioEnabled = true, bool midiEnabled = true);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		static constexpr std::size_t MaxRackPlugins = vst::RackState::MaxRackPlugins;

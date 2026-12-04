@@ -248,7 +248,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 			if (!io::JamFile::ValidSavedRouting(loopStruct.VstChain, loopStruct.MidiChannelRoutes)) return std::nullopt;
 			for (const auto& vstEntry : loopStruct.VstChain)
 			{
-				if (!loop.value()->LoadVstPluginSynchronously(utils::DecodeUtf8(vstEntry.Path), vstEntry.DecodeState(), vstEntry.Bypass, vstEntry.Id))
+				if (!loop.value()->LoadVstPluginSynchronously(utils::DecodeUtf8(vstEntry.Path), vstEntry.DecodeState(), vstEntry.Bypass, vstEntry.Id, vstEntry.AudioEnabled, vstEntry.MidiEnabled))
 				{
 					std::cout << "Load: failed VST for audio loop " << loopStruct.Name << "; preserved recoverable slot." << std::endl;
 				}
@@ -347,7 +347,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	if (!io::JamFile::ValidSavedRouting(takeStruct.VstChain, takeStruct.MidiChannelRoutes)) return std::nullopt;
 	for (const auto& vstEntry : takeStruct.VstChain)
 	{
-		if (!take->LoadVstPluginSynchronously(utils::DecodeUtf8(vstEntry.Path), vstEntry.DecodeState(), vstEntry.Bypass, vstEntry.Id))
+		if (!take->LoadVstPluginSynchronously(utils::DecodeUtf8(vstEntry.Path), vstEntry.DecodeState(), vstEntry.Bypass, vstEntry.Id, vstEntry.AudioEnabled, vstEntry.MidiEnabled))
 		{
 			std::cout << "Load: failed VST for take " << takeStruct.Name << "; preserved recoverable slot." << std::endl;
 		}
@@ -2004,6 +2004,13 @@ ActionResult LoopTake::OnAction(JobAction action)
 			if (action.VstManaged && retry == _vstSavedEntries.end() && !_vstSavedEntries.empty() && !replacement->GetPlugin(0u)) retry = _vstSavedEntries.begin();
 			if (action.VstManaged && retry != _vstSavedEntries.end())
 			{
+				saved.AudioEnabled = retry->AudioEnabled;
+				saved.MidiEnabled = retry->MidiEnabled;
+				if (plugin)
+				{
+					plugin->SetAudioEnabled(saved.AudioEnabled);
+					plugin->SetMidiEnabled(saved.MidiEnabled);
+				}
 				const auto index = static_cast<std::size_t>(retry - _vstSavedEntries.begin());
 				replacement->ReplaceSlot(index, std::move(plugin));
 				_vstPluginPaths[index] = action.VstPath;
@@ -5639,7 +5646,7 @@ bool LoopTake::UnloadManagedVstPlugin(const std::string& identity)
 
 bool LoopTake::LoadVstPluginSynchronously(const std::wstring& path,
 	const std::vector<std::uint8_t>& initialState,
-	bool bypass, const std::string& stateId)
+	bool bypass, const std::string& stateId, bool audioEnabled, bool midiEnabled)
 {
 	// This is only valid while startup owns the take and before it is published
 	// to an audio snapshot.
@@ -5654,6 +5661,8 @@ bool LoopTake::LoadVstPluginSynchronously(const std::wstring& path,
 	if (loaded && !initialState.empty())
 		plugin->SetState(initialState);
 	plugin->SetBypassed(bypass);
+	plugin->SetAudioEnabled(audioEnabled);
+	plugin->SetMidiEnabled(midiEnabled);
 	const auto identity = plugin->StateId();
 	if (!loaded) { vst::QueueForUiThreadDestroy(std::move(plugin)); plugin.reset(); }
 
@@ -5672,6 +5681,8 @@ bool LoopTake::LoadVstPluginSynchronously(const std::wstring& path,
 	saved.Path = utils::EncodeUtf8(path);
 	saved.Id = identity;
 	saved.Bypass = bypass;
+	saved.AudioEnabled = audioEnabled;
+	saved.MidiEnabled = midiEnabled;
 	saved.State = io::JamFile::VstEntry::EncodeState(initialState);
 	_vstSavedEntries.push_back(std::move(saved));
 	++_rackRevision;
@@ -5737,6 +5748,8 @@ std::vector<io::JamFile::VstEntry> LoopTake::VstEntries() const
 			{
 				entry.Id = plugin->StateId();
 				entry.Bypass = plugin->IsBypassed();
+				entry.AudioEnabled = plugin->AudioEnabled();
+				entry.MidiEnabled = plugin->MidiEnabled();
 				auto blob = plugin->GetState();
 				if (!blob.empty())
 					entry.State = io::JamFile::VstEntry::EncodeState(blob);
@@ -5776,6 +5789,8 @@ bool LoopTake::TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) co
 			entry.Id = plugin->StateId();
 			entry.Path = utils::EncodeUtf8(paths[i]);
 			entry.Bypass = plugin->IsBypassed();
+			entry.AudioEnabled = plugin->AudioEnabled();
+			entry.MidiEnabled = plugin->MidiEnabled();
 			entry.State = io::JamFile::VstEntry::EncodeState(blob);
 			entries.push_back(std::move(entry));
 		}
@@ -5796,6 +5811,8 @@ bool LoopTake::TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry)
 		if (!entry.State.empty() && blob.empty()) return true;
 		if (!plugin->TryRestoreLiveState(blob)) return false;
 		plugin->SetBypassed(entry.Bypass);
+		plugin->SetAudioEnabled(entry.AudioEnabled);
+		plugin->SetMidiEnabled(entry.MidiEnabled);
 		return true;
 	}
 	return true; // Deleted plugins never match a replacement's position.

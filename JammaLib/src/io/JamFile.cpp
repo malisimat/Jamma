@@ -858,7 +858,7 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 				+ "," + kvStr("rawIdBase64", utils::Base64Encode(bytes))
 				+ "," + kvBool("bypass", entry.Bypass) + "," + kvStr("state", entry.State);
 		}
-		out += "}";
+		out += "," + kvBool("audioEnabled", entry.AudioEnabled) + "," + kvBool("midiEnabled", entry.MidiEnabled) + "}";
 		return out;
 	};
 
@@ -1159,6 +1159,14 @@ std::optional<JamFile::VstEntry> JamFile::VstEntry::FromJson(Json::JsonPart json
 		if (json.KeyValues["bypass"].index() == 0)
 			entry.Bypass = std::get<bool>(json.KeyValues["bypass"]);
 	}
+
+	const auto readEnabled = [&](const char* key, bool& enabled) {
+		const auto value = json.KeyValues.find(key);
+		if (value != json.KeyValues.end())
+			if (const auto flag = std::get_if<bool>(&value->second)) enabled = *flag;
+	};
+	readEnabled("audioEnabled", entry.AudioEnabled);
+	readEnabled("midiEnabled", entry.MidiEnabled);
 
 	iter = json.KeyValues.find("state");
 	if (iter != json.KeyValues.end())

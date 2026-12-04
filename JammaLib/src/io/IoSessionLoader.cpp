@@ -116,7 +116,7 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 	{
 		if (rackInactive) continue;
 		std::cout << "[LOAD] Station '" << stationStruct.Name << "': loading VST " << vstEntry.Path << std::endl;
-		if (!station->LoadVstPluginSynchronously(utils::DecodeUtf8(vstEntry.Path), vstEntry.DecodeState(), vstEntry.Bypass, vstEntry.Id))
+		if (!station->LoadVstPluginSynchronously(utils::DecodeUtf8(vstEntry.Path), vstEntry.DecodeState(), vstEntry.Bypass, vstEntry.Id, vstEntry.AudioEnabled, vstEntry.MidiEnabled))
 		{
 			// Restore the station and rig target even when this optional processor is missing.
 			std::cout << "[LOAD] Station '" << stationStruct.Name << "': failed VST " << vstEntry.Path

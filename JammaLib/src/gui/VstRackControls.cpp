@@ -311,6 +311,8 @@ void VstRackControls::_PumpStation(const Intent& intent)
 	using Kind = GuiVstRack::Command::Kind;
 	const auto report = [&](const std::string& message) { if (rack) rack->SetFeedback(message); _ShowError(utils::DecodeUtf8(message)); };
 	const auto valid = [&] { return _AvailableLocked(intent.Owner) && station->RackRevision() == command.Revision; };
+	if (command.Operation == Kind::ToggleAudio || command.Operation == Kind::ToggleMidi)
+		return _PumpStream(intent, valid);
 	const auto show = [&](const std::string& message) {
 		const auto text = utils::DecodeUtf8(message);
 		_ShowError(text);
@@ -457,6 +459,24 @@ void VstRackControls::_PresentChildLocked(const std::shared_ptr<GuiRack>& rack, 
 	});
 }
 
+void VstRackControls::_PumpStream(const Intent& intent, const std::function<bool()>& valid)
+{
+	{
+		std::scoped_lock lock(_host.Mutex);
+		if (!valid()) return;
+		const auto slot = _SlotLocked(intent.Owner);
+		if (slot.Pending || !slot.Plugin || !slot.Plugin->IsLoaded() || !slot.Plugin->HasMidiOutput()) return;
+		if (intent.RackCommand->Operation == GuiVstRack::Command::Kind::ToggleAudio)
+			slot.Plugin->SetAudioEnabled(!slot.Plugin->AudioEnabled());
+		else
+			slot.Plugin->SetMidiEnabled(!slot.Plugin->MidiEnabled());
+		const auto& owner = intent.Owner;
+		const auto rack = owner.Take ? owner.Take->GetGuiRack() : owner.Station->GetGuiRack();
+		if (const auto control = rack->VstRack()) control->RefreshStreamLabels();
+	}
+	_host.Commit();
+}
+
 void VstRackControls::_PumpChild(const Intent& intent)
 {
 	const auto command = *intent.RackCommand;
@@ -464,6 +484,8 @@ void VstRackControls::_PumpChild(const Intent& intent)
 	using Kind = GuiVstRack::Command::Kind;
 	const auto revision = [&] { return owner.Loop ? owner.Loop->RackRevision() : owner.Take->RackRevision(); };
 	const auto valid = [&] { return _AvailableLocked(owner) && revision() == command.Revision; };
+	if (command.Operation == Kind::ToggleAudio || command.Operation == Kind::ToggleMidi)
+		return _PumpStream(intent, valid);
 	vst::VstRackSlot slot;
 	{
 		std::scoped_lock lock(_host.Mutex);

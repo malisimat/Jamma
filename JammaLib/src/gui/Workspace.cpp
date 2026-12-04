@@ -119,10 +119,10 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	{
 		for (const auto& station : stations)
 			if (auto label = station->GetGuiRack()->StationLabel()) label->DrawOverlay(ctx);
-		_stationControls.Draw(ctx);
+		if (!_vstCtrlHover) _stationControls.Draw(ctx);
 	}
 	_selector->Draw(ctx);
-	if (!loopEditorEngaged)
+	if (!loopEditorEngaged && !_vstCtrlHover)
 		_ctrlHandleOverlay.Draw(ctx);
 
 
@@ -566,11 +566,12 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	}
 	UpdateRackVisibilityLocked(stations, _editor->IsEngaged());
 	_racks->UpdateLocked(static_cast<base::SelectDepth>(depth));
-	_VisitVstRacksLocked(stations, [this, &presentation](GuiVstRack& rack) {
+	const bool rackCtrlBlocked = _popupManager.IsOpen() || _editor->IsEngaged() || _focusManager.IsEditingText()
+		|| presentation.Quitting || presentation.RigSaveInProgress;
+	if (rackCtrlBlocked) _vstCtrlHover = false;
+	_VisitVstRacksLocked(stations, [this, rackCtrlBlocked](GuiVstRack& rack) {
 		rack.SetViewport(_size);
-		if (_popupManager.IsOpen() || _editor->IsEngaged() || _focusManager.IsEditingText() ||
-			presentation.Quitting || presentation.RigSaveInProgress)
-		{ rack.ClearPointerState(); rack.SetRevealHeld(false); }
+		if (rackCtrlBlocked) { rack.ClearPointerState(); rack.SetRevealHeld(false); }
 	});
 
 	// The timing page retains its labels while hidden; refresh when it is presented.
@@ -934,7 +935,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 	if (presentation.RigSaveDialogOpen) { _editor->CancelInput(); return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} }; }
 	if (const auto rack = std::dynamic_pointer_cast<gui::GuiVstRack>(_pointer.Captured()))
 	{
-		if (_popupManager.IsOpen() || _editor->IsEngaged() || EditControlsSuppressed())
+		if (_popupManager.IsOpen() || _editor->IsEngaged() || (EditControlsSuppressed() && !rack->StreamPressActive()))
 		{ rack->ClearPointerState(); _pointer.ReleaseCapture(); }
 		else
 		{
@@ -1019,6 +1020,22 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 				_pointer.Capture(active, PointerInteraction::Owner::Hud);
 				PointerInteraction::FocusPress(active, _focusManager);
 			}
+			return result;
+		}
+	}
+	if (_ctrlHeld && !_editor->IsEngaged() && !_pointer.Captured() && !_interaction->OwnsPointer()
+		&& !_camera.IsBackgroundDragging() && !_isSceneTouching && !_focusManager.IsEditingText())
+	{
+		std::scoped_lock lock(access.Mutex);
+		if (auto rack = _UpdateVstCtrlHoverLocked(access.Stations, true))
+		{
+			_interaction->OnCtrlModifierChanged(false, action.GetActionTime(),
+				InteractionContextLocked(access, presentation), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
+			_stationControls.CancelBinPress();
+			auto result = rack->OnAction(rack->GlobalToLocal(action));
+			if (pointerPress && rack->StreamPressActive())
+				_pointer.Capture(rack->shared_from_this(), PointerInteraction::Owner::General);
+			result.IsEaten = true;
 			return result;
 		}
 	}
@@ -1216,6 +1233,35 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
             return {true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
         }
     }
+	if (const auto rack = std::dynamic_pointer_cast<GuiVstRack>(_pointer.Captured()); rack && rack->StreamPressActive())
+	{
+		if (_popupManager.IsOpen() || _editor->IsEngaged() || presentation.RigSaveDialogOpen)
+		{
+			rack->ClearPointerState();
+			_pointer.ReleaseCapture();
+		}
+		else
+		{
+			rack->UpdateStreamHover(rack->GlobalToLocal(action.Position), _ctrlHeld);
+			return _pointer.DispatchCapture(action, PointerInteraction::CaptureLoss::MouseZeroButtons, false);
+		}
+	}
+	if (_ctrlHeld || _vstCtrlHover)
+	{
+		std::scoped_lock lock(access.Mutex);
+		const bool enabled = _ctrlHeld && !_popupManager.IsOpen() && !_editor->IsEngaged()
+			&& !presentation.RigSaveDialogOpen && !_focusManager.IsEditingText() && !_pointer.Captured()
+			&& !_interaction->OwnsPointer() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
+		const bool rackHovered = _UpdateVstCtrlHoverLocked(access.Stations, enabled) != nullptr;
+		if (rackHovered || (enabled && !_interaction->EditModeActive()))
+			_interaction->OnCtrlModifierChanged(!rackHovered, action.GetActionTime(),
+				InteractionContextLocked(access, presentation), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
+		if (rackHovered)
+		{
+			_stationControls.CancelBinPress();
+			return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
+		}
+	}
 	if (!_popupManager.IsOpen() && !_editor->IsEngaged() && !_interaction->OwnsPointer())
 	{
 		for (const auto& station : access.Snapshot())
@@ -1787,10 +1833,13 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 			_popupManager.IsOpen() || _focusManager.IsEditingText() || (*_editor).IsEditingText();
 		{
 			std::scoped_lock lock(access.Mutex);
-			_interaction->OnCtrlModifierChanged(_ctrlHeld && !contextualText, action.GetActionTime(),
+			const bool rackCtrl = _ctrlHeld && !contextualText && !_editor->IsEngaged() &&
+				!_interaction->OwnsPointer() && !_pointer.Captured() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
+			_UpdateVstCtrlHoverLocked(access.Stations, rackCtrl);
+			_interaction->OnCtrlModifierChanged(_ctrlHeld && !contextualText && !_vstCtrlHover, action.GetActionTime(),
 				InteractionContextLocked(access, presentation), [this, &access, &presentation](const auto& path) { return _ChildFromPathLocked(path, access); });
 		}
-		if (_ctrlHeld && !contextualText && !(*_editor).IsEngaged())
+		if (_ctrlHeld && !wasCtrlHeld && !contextualText && !(*_editor).IsEngaged() && !_vstCtrlHover)
 		{
 			_focusManager.ClearFocus();
 			if (auto active = _pointer.Captured()) active->ClearPointerState();
@@ -1953,6 +2002,17 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 
 }
 
+GuiVstRack* Workspace::_UpdateVstCtrlHoverLocked(
+	const std::vector<std::shared_ptr<engine::Station>>& stations, bool enabled)
+{
+	GuiVstRack* hovered = nullptr;
+	_VisitVstRacksLocked(stations, [&](GuiVstRack& rack) {
+		if (rack.UpdateStreamHover(rack.GlobalToLocal(_cursorPos), enabled && !hovered)) hovered = &rack;
+	});
+	_vstCtrlHover = hovered != nullptr;
+	return hovered;
+}
+
 void Workspace::_VisitVstRacksLocked(const std::vector<std::shared_ptr<Station>>& stations,
 	const std::function<void(GuiVstRack&)>& visit)
 {
@@ -1984,6 +2044,7 @@ void Workspace::ReleaseQuantisationInputLocked(StationAccess access, const Input
 	_CancelOverdubSourceDrag();
 	_selector->ClearBackgroundClick();
 	_spaceHeld = _ctrlHeld = false;
+	_UpdateVstCtrlHoverLocked(access.Stations, false);
 	_quantiser->SetOverlayHeld(false);
 	_interaction->CancelInteraction(true);
 	_interaction->OnCtrlModifierChanged(false, Timer::GetTime(),

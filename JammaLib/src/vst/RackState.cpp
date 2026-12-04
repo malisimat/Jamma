@@ -168,6 +168,8 @@ std::vector<io::JamFile::VstEntry> RackState::VstEntries() const
 			{
 				entry.Id = plugin->StateId();
 				entry.Bypass = plugin->IsBypassed();
+				entry.AudioEnabled = plugin->AudioEnabled();
+				entry.MidiEnabled = plugin->MidiEnabled();
 				auto blob = plugin->GetState();
 				if (!blob.empty())
 					entry.State = io::JamFile::VstEntry::EncodeState(blob);
@@ -208,6 +210,8 @@ bool RackState::TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) c
 			entry.Id = plugin->StateId();
 			entry.Path = utils::EncodeUtf8(paths[i]);
 			entry.Bypass = plugin->IsBypassed();
+			entry.AudioEnabled = plugin->AudioEnabled();
+			entry.MidiEnabled = plugin->MidiEnabled();
 			entry.State = io::JamFile::VstEntry::EncodeState(blob);
 			entries.push_back(std::move(entry));
 		}
@@ -228,6 +232,8 @@ bool RackState::TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry)
 		if (!entry.State.empty() && blob.empty()) return true;
 		if (!plugin->TryRestoreLiveState(blob)) return false;
 		plugin->SetBypassed(entry.Bypass);
+		plugin->SetAudioEnabled(entry.AudioEnabled);
+		plugin->SetMidiEnabled(entry.MidiEnabled);
 		return true;
 	}
 	return true; // Deleted plugins never match a replacement's position.
@@ -353,7 +359,7 @@ bool RackState::RecoverRack(std::uint64_t revision, std::size_t retiredDestinati
 	return true;
 }
 
-bool RackState::LoadVstPluginSynchronously(const std::wstring& path, const std::vector<std::uint8_t>& initialState, bool bypass, const std::string& stateId, const Format& format, const std::string& ownerName, const std::function<void()>& chainReady)
+bool RackState::LoadVstPluginSynchronously(const std::wstring& path, const std::vector<std::uint8_t>& initialState, bool bypass, const std::string& stateId, const Format& format, const std::string& ownerName, const std::function<void()>& chainReady, bool audioEnabled, bool midiEnabled)
 {
 	// Startup construction completes before Scene::InitAudio publishes this station.
 	if (_rackInactive || _vstSavedEntries.size() >= MaxRackPlugins || (!stateId.empty() && (!io::NativeMidiSidecar::ValidatePluginIdentity(stateId)
@@ -381,6 +387,8 @@ bool RackState::LoadVstPluginSynchronously(const std::wstring& path, const std::
 	if (loaded && !initialState.empty())
 		plugin->SetState(initialState);
 	plugin->SetBypassed(bypass);
+	plugin->SetAudioEnabled(audioEnabled);
+	plugin->SetMidiEnabled(midiEnabled);
 	const auto identity = plugin->StateId();
 	if (!loaded) { vst::QueueForUiThreadDestroy(std::move(plugin)); plugin.reset(); }
 
@@ -407,6 +415,8 @@ bool RackState::LoadVstPluginSynchronously(const std::wstring& path, const std::
 	saved.Path = utils::EncodeUtf8(path);
 	saved.Id = identity;
 	saved.Bypass = bypass;
+	saved.AudioEnabled = audioEnabled;
+	saved.MidiEnabled = midiEnabled;
 	saved.State = io::JamFile::VstEntry::EncodeState(initialState);
 	_vstSavedEntries.push_back(std::move(saved));
 	(loaded ? std::clog : std::cerr) << (loaded ? "[VST][restore]" : "[ERROR][VST][restore]")
@@ -465,7 +475,12 @@ actions::ActionResult RackState::OnAction(actions::JobAction action, const Forma
 		{
 			std::lock_guard<std::mutex> lock(_vstPathsMutex);
 			const auto found = std::find_if(_vstSavedEntries.begin(), _vstSavedEntries.end(), [&](const auto& entry) { return entry.Id == action.VstIdentity; });
-			if (found != _vstSavedEntries.end()) plugin->SetBypassed(found->Bypass);
+			if (found != _vstSavedEntries.end())
+			{
+				plugin->SetBypassed(found->Bypass);
+				plugin->SetAudioEnabled(found->AudioEnabled);
+				plugin->SetMidiEnabled(found->MidiEnabled);
+			}
 		}
         loaded = loaded && plugin->GetLatencySamples() <= 262144;
         }
@@ -518,6 +533,8 @@ actions::ActionResult RackState::OnAction(actions::JobAction action, const Forma
 				}
 				_vstPluginPaths[index] = action.VstPath;
 				saved.Bypass = found->Bypass;
+				saved.AudioEnabled = found->AudioEnabled;
+				saved.MidiEnabled = found->MidiEnabled;
 				// A failed retry must keep the original opaque state for recovery.
 				if (!loaded) saved.State = found->State;
 				*found = std::move(saved);

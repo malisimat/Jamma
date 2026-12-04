@@ -105,6 +105,9 @@ namespace io
 			std::string State;
 			std::string Id;
 
+			bool AudioEnabled = true;
+			bool MidiEnabled = true;
+
 			static std::optional<VstEntry> FromJson(Json::JsonPart json);
 
 			// Encode a raw state blob to base64 for storage in State.

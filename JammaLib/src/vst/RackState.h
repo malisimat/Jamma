@@ -67,7 +67,7 @@ namespace vst
 		bool RecoverRack(std::uint64_t revision, std::size_t retiredDestinations);
 		bool LoadVstPluginSynchronously(const std::wstring& path, const std::vector<std::uint8_t>& initialState,
 			bool bypass, const std::string& stateId, const Format& format, const std::string& ownerName,
-			const std::function<void()>& chainReady);
+			const std::function<void()>& chainReady, bool audioEnabled = true, bool midiEnabled = true);
 		std::vector<io::JamFile::VstEntry> VstEntries() const;
 		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
 		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);

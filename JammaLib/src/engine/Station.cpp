@@ -2995,10 +2995,10 @@ bool Station::RecoverRack(std::uint64_t revision)
 
 bool Station::LoadVstPluginSynchronously(const std::wstring& path,
 	const std::vector<std::uint8_t>& initialState,
-	bool bypass, const std::string& stateId)
+	bool bypass, const std::string& stateId, bool audioEnabled, bool midiEnabled)
 {
 	return _rackState.LoadVstPluginSynchronously(path, initialState, bypass, stateId, _RackFormat(), Name(),
-		[this] { _PublishAudioState(); });
+		[this] { _PublishAudioState(); }, audioEnabled, midiEnabled);
 }
 
 void Station::UnloadVstPlugin(size_t index)

@@ -224,6 +224,7 @@ namespace gui
 
 	private:
 		friend class WorkspaceTestAccess;
+		GuiVstRack* _UpdateVstCtrlHoverLocked(const std::vector<std::shared_ptr<engine::Station>>& stations, bool enabled);
 		static void _VisitVstRacksLocked(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const std::function<void(GuiVstRack&)>& visit);
 		std::optional<actions::ActionResult> _RouteQuantisationMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
@@ -266,6 +267,7 @@ namespace gui
 		base::SelectDepth _viewMode = base::DEPTH_STATION;
 		bool _isSceneTouching = false;
 		bool _ctrlHeld = false;
+		bool _vstCtrlHover = false;
 		bool _spaceHeld = false;
 		std::array<bool, 256u> _learnKeysDown{};
 		utils::Position2d _cursorPos{};

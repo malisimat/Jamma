@@ -24,7 +24,7 @@ namespace gui
 		using Routes = std::array<midi::MidiChannelRoute, 16>;
 		struct Command
 		{
-			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move };
+			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi };
 			Kind Operation = Kind::Slot;
 			std::string Identity;
 			std::size_t Ordinal = 0u;
@@ -87,6 +87,9 @@ namespace gui
 		bool IsInView(utils::Size2d viewport) const;
 		bool IsPresented() const;
 		void MovePointer(actions::TouchMoveAction action);
+		void RefreshStreamLabels();
+		bool UpdateStreamHover(utils::Position2d point, bool enabled);
+		bool StreamPressActive() const noexcept { return bool(_streamPress); }
 		void BuildInteractionGeometry(std::vector<CableInteraction::Endpoint>& endpoints,
 			std::vector<CableInteraction::Cable>& cables) const;
 		actions::ActionResult OnAction(actions::TouchAction action) override;
@@ -105,6 +108,8 @@ namespace gui
 		class Socket;
 		std::optional<unsigned int> _hoveredMidiSocket;
 		std::optional<std::size_t> _hoveredSlot;
+		std::optional<std::size_t> _streamRow;
+		std::shared_ptr<Button> _streamPress;
 		class Expander;
 		struct Row
 		{
@@ -113,6 +118,7 @@ namespace gui
 			bool Missing = false;
 			bool Eligible = false;
 			std::array<std::shared_ptr<Button>, 4> Buttons;
+			std::array<std::shared_ptr<Button>, 2> StreamButtons;
 			std::shared_ptr<base::GuiElement> Socket;
 		};
 		struct Link { unsigned int Channel; std::string Id; };

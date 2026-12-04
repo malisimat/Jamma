@@ -1213,6 +1213,8 @@ io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename) const
 				{
 					entry.Id = plugin->StateId();
 					entry.Bypass = plugin->IsBypassed();
+					entry.AudioEnabled = plugin->AudioEnabled();
+					entry.MidiEnabled = plugin->MidiEnabled();
 					auto blob = plugin->GetState();
 					if (!blob.empty())
 						entry.State = io::JamFile::VstEntry::EncodeState(blob);
@@ -2110,7 +2112,7 @@ bool Loop::UnloadManagedVstPlugin(const std::string& identity)
 
 bool Loop::LoadVstPluginSynchronously(const std::wstring& path,
 	const std::vector<std::uint8_t>& initialState,
-	bool bypass, const std::string& stateId)
+	bool bypass, const std::string& stateId, bool audioEnabled, bool midiEnabled)
 {
 	// Scene::FromFile calls this before Scene::InitAudio, so no callback can
 	// retain the old chain while this non-RT construction is in progress.
@@ -2122,6 +2124,8 @@ bool Loop::LoadVstPluginSynchronously(const std::wstring& path,
 	if (loaded && !initialState.empty())
 		plugin->SetState(initialState);
 	plugin->SetBypassed(bypass);
+	plugin->SetAudioEnabled(audioEnabled);
+	plugin->SetMidiEnabled(midiEnabled);
 	const auto identity = plugin->StateId();
 	if (!loaded) { vst::QueueForUiThreadDestroy(std::move(plugin)); plugin.reset(); }
 
@@ -2141,6 +2145,8 @@ bool Loop::LoadVstPluginSynchronously(const std::wstring& path,
 	saved.Path = utils::EncodeUtf8(path);
 	saved.Id = identity;
 	saved.Bypass = bypass;
+	saved.AudioEnabled = audioEnabled;
+	saved.MidiEnabled = midiEnabled;
 	saved.State = io::JamFile::VstEntry::EncodeState(initialState);
 	_vstSavedEntries.push_back(std::move(saved));
 	++_rackRevision;
@@ -2265,6 +2271,13 @@ ActionResult Loop::OnAction(JobAction action)
 			if (action.VstManaged && retry == _vstSavedEntries.end() && !_vstSavedEntries.empty() && !replacement->GetPlugin(0u)) retry = _vstSavedEntries.begin();
 			if (action.VstManaged && retry != _vstSavedEntries.end())
 			{
+				saved.AudioEnabled = retry->AudioEnabled;
+				saved.MidiEnabled = retry->MidiEnabled;
+				if (plugin)
+				{
+					plugin->SetAudioEnabled(saved.AudioEnabled);
+					plugin->SetMidiEnabled(saved.MidiEnabled);
+				}
 				const auto index = static_cast<std::size_t>(retry - _vstSavedEntries.begin());
 				replacement->ReplaceSlot(index, std::move(plugin));
 				_vstPluginPaths[index] = action.VstPath;

@@ -345,6 +345,10 @@ void GuiVstRack::_RebuildRows()
 			button->ClearPointerState(); button->SetEnabled(false); button->SetVisible(false);
 			button->ReleaseResources(); _content->RemoveChild(button); button->DetachGuiOwnershipForRetirement();
 		}
+		for (auto& button : row.StreamButtons)
+		{
+			button->ReleaseResources(); _content->RemoveChild(button); button->DetachGuiOwnershipForRetirement();
+		}
 		row.Socket->ReleaseResources(); _content->RemoveChild(row.Socket); row.Socket->DetachGuiOwnershipForRetirement();
 	}
 	_rows.clear();
@@ -369,6 +373,17 @@ void GuiVstRack::_RebuildRows()
 			row.Buttons[i]->SetEnabled(!row.Missing && _model.Editable);
 			row.Buttons[i]->KeepReadableWhenDisabled = row.Missing;
 			_content->AddChild(row.Buttons[i]);
+		}
+		for (std::size_t stream = 0; stream < row.StreamButtons.size(); ++stream)
+		{
+			const auto operation = stream == 0 ? Command::Kind::ToggleAudio : Command::Kind::ToggleMidi;
+			auto& button = row.StreamButtons[stream];
+			button = _MakeButton(stream == 0 ? "Audio on" : "MIDI on", {}, [this, id = row.Id, operation] {
+				Command command; command.Operation = operation; command.Identity = id;
+				command.Revision = _model.Revision; return command;
+			}, graphics::FontOptions::FONT_COMPACT);
+			button->SetVisible(false);
+			_content->AddChild(button);
 		}
 		base::GuiElementParams socket; socket.Size = {10u, 10u}; socket.MinSize = socket.Size;
 		socket.Texture = "hud_socket_cable"; socket.TextureShader = "texture_tinted";
@@ -420,6 +435,11 @@ void GuiVstRack::_LayoutRows()
 	{
 		const auto y = static_cast<int>(rowsHeight - (i + 1u) * rowPitch);
 		for (auto& button : _rows[i].Buttons) { button->SetPosition({contentRect.Left, y}); button->SetSize({rowWidth, _rowHeight}); }
+		const auto middle = rowWidth / 2u;
+		_rows[i].StreamButtons[0]->SetPosition({contentRect.Left, y});
+		_rows[i].StreamButtons[0]->SetSize({std::max(1u, middle), _rowHeight});
+		_rows[i].StreamButtons[1]->SetPosition({contentRect.Left + static_cast<int>(middle), y});
+		_rows[i].StreamButtons[1]->SetSize({std::max(1u, rowWidth - middle), _rowHeight});
 		_rows[i].Socket->SetPosition({contentRect.Left + 1, y + static_cast<int>((_rowHeight - 10u) / 2u)});
 	}
 	_scroll->SetSize({_width, scrollHeight}); // Refresh content metrics without resetting scroll.
@@ -483,7 +503,10 @@ void GuiVstRack::_RefreshChannelToggles()
 }
 void GuiVstRack::CancelInteraction()
 {
-	if (_drag || _slotMove) _consumeRelease = true;
+	if (_drag || _slotMove || _streamPress) _consumeRelease = true;
+	if (_streamPress) _streamPress->ClearPointerState();
+	_streamPress.reset();
+	UpdateStreamHover({}, false);
 	if (_slotMove) _slotMove->SourceButton->ClearPointerState();
 	_slotMove.reset();
 	if (_channelPress) _toggles[_channelPress->Channel]->ClearPointerState();
@@ -663,6 +686,54 @@ void GuiVstRack::_FinishDrag()
 	if (command.ChannelRoutes != _model.ChannelRoutes && _submit) _submit(std::move(command));
 }
 
+void GuiVstRack::RefreshStreamLabels()
+{
+	if (!_streamRow) return;
+	const auto index = *_streamRow;
+	const auto& plugin = _model.Slots[index].Value.Plugin;
+	if (!plugin) return;
+	const auto& buttons = _rows[index].StreamButtons;
+	buttons[0]->SetText(plugin->AudioEnabled() ? "Audio on" : "Audio off");
+	buttons[1]->SetText(plugin->MidiEnabled() ? "MIDI on" : "MIDI off");
+}
+
+bool GuiVstRack::UpdateStreamHover(Position2d point, bool enabled)
+{
+	const auto global = point + GlobalPosition();
+	const auto clip = _scroll->EffectiveContentRect({0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)});
+	std::optional<std::size_t> next;
+	if (_streamPress) next = _streamRow;
+	else if (enabled && IsPresented() && IsEnabled() && _model.Editable && !_model.Suspended
+		&& !_drag && !_slotMove && clip.Contains(global))
+	{
+		for (std::size_t i = 0u; i < _model.Slots.size(); ++i)
+		{
+			const auto& slot = _model.Slots[i].Value;
+			const auto button = SlotButton(i);
+			if (!slot.Pending && slot.Plugin && slot.Plugin->IsLoaded() && slot.Plugin->HasMidiOutput()
+				&& button && button->HitTest(button->GlobalToLocal(global)))
+			{
+				next = i;
+				break;
+			}
+		}
+	}
+	if (_streamRow && _streamRow != next)
+		for (auto& button : _rows[*_streamRow].StreamButtons) button->SetVisible(false);
+	_streamRow = next;
+	if (_streamRow)
+	{
+		auto& buttons = _rows[*_streamRow].StreamButtons;
+		RefreshStreamLabels();
+		for (auto& button : buttons)
+		{
+			button->SetVisible(true);
+			button->ApplyHoverState(clip.Contains(global) && button->HitTest(button->GlobalToLocal(global)));
+		}
+	}
+	return _streamRow.has_value();
+}
+
 void GuiVstRack::MovePointer(TouchMoveAction action)
 {
 	_hoveredSlot.reset();
@@ -710,6 +781,7 @@ void GuiVstRack::MovePointer(TouchMoveAction action)
 
 ActionResult GuiVstRack::OnAction(TouchMoveAction action)
 {
+	if (_streamPress) return _Captured();
 	if (_slotMove)
 	{
 		if (action.Index != _slotMove->Index || action.Touch != _slotMove->Touch) return _Captured();
@@ -744,6 +816,36 @@ ActionResult GuiVstRack::OnAction(TouchMoveAction action)
 ActionResult GuiVstRack::OnAction(TouchAction action)
 {
 	if (!IsVisible() || !IsEnabled()) return ActionResult::NoAction();
+	if (_streamPress)
+	{
+		if (action.State == TouchAction::TOUCH_UP && action.Index == 0)
+		{
+			const auto button = std::exchange(_streamPress, {});
+			const auto point = action.Position + GlobalPosition();
+			const auto clip = _scroll->EffectiveContentRect({0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)});
+			if (clip.Contains(point))
+			{
+				auto local = action;
+				local.Position = button->GlobalToLocal(point);
+				button->OnAction(local);
+			}
+			button->ClearPointerState();
+			UpdateStreamHover(action.Position, (action.Modifiers & base::Action::MODIFIER_CTRL) != 0);
+		}
+		return _Captured();
+	}
+	if (_streamRow && action.Index == 0 && action.State == TouchAction::TOUCH_DOWN)
+	{
+		const auto point = action.Position + GlobalPosition();
+		for (const auto& button : _rows[*_streamRow].StreamButtons)
+			if (button->HitTest(button->GlobalToLocal(point)))
+			{
+				_streamPress = button;
+				action.Position = button->GlobalToLocal(point);
+				button->OnAction(action);
+				return _Captured();
+			}
+	}
 	if (_consumeRelease && action.State == TouchAction::TOUCH_DOWN && action.Index == 0) _consumeRelease = false;
 	if (_consumeRelease)
 	{

@@ -66,6 +66,7 @@ namespace gui
 		bool _UnloadLocked(const Target& target, const std::string& identity);
 		void _PresentLocked(const std::shared_ptr<GuiRack>& rack, Target target, const std::string& label);
 		void _PresentChildLocked(const std::shared_ptr<GuiRack>& rack, const Target& target, const std::string& label);
+		void _PumpStream(const Intent& intent, const std::function<bool()>& valid);
 		void _PumpChild(const Intent& intent);
 		void _PresentStationLocked(const std::shared_ptr<engine::Station>& station);
 		void _PumpStation(const Intent& intent);

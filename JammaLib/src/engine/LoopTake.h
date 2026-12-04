@@ -278,7 +278,7 @@ namespace engine
 		// Startup-only synchronous counterpart used by JAM reconstruction.
 		bool LoadVstPluginSynchronously(const std::wstring& path,
 			const std::vector<std::uint8_t>& initialState = {},
-			bool bypass = false, const std::string& stateId = {});
+			bool bypass = false, const std::string& stateId = {}, bool audioEnabled = true, bool midiEnabled = true);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		bool LoadManagedVstPlugin(std::wstring path, const std::string& identity = {});
