@@ -678,7 +678,7 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 	// order. Reject its attack if the old release still cannot be accepted.
 	if (sustain && event.data2 >= 64u && destination.PendingSustainRelease.test(event.Channel()))
 	{
-		if (!destination.Plugin->TrySendMidiEvent({event.sampleOffset, event.status, 64u, 0u}, true)) return false;
+		if (!destination.Plugin->TrySendDirectMidiEvent({event.sampleOffset, event.status, 64u, 0u}, true)) return false;
 		destination.PendingSustainRelease.reset(event.Channel());
 		destination.PluginSustain.reset(event.Channel());
 	}
@@ -686,13 +686,13 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 	{
 		const auto release = MidiEvent::MakeNoteOff(event.sampleOffset, event.Channel(), event.data1,
 			destination.PendingReleaseVelocity[slot]);
-		if (!destination.Plugin->TrySendMidiEvent(release, true)) return false;
+		if (!destination.Plugin->TrySendDirectMidiEvent(release, true)) return false;
 		destination.PendingReleaseVelocity[slot] = 0u;
 		destination.PendingReleases.reset(slot);
 		destination.PluginHeld.reset(slot);
 		destination.BlockTouched.set(slot);
 	}
-	if (!destination.Plugin->TrySendMidiEvent(event, isRealtime))
+	if (!destination.Plugin->TrySendDirectMidiEvent(event, isRealtime))
 	{
 		if (sustain && event.data2 < 64u)
 		{
@@ -744,7 +744,7 @@ void MidiDelivery::_DrainPendingMidiReleases(const PreparedState& state, std::ui
 				const auto release = MidiEvent::MakeNoteOff(sample,
 					static_cast<std::uint8_t>(slot / 128u), static_cast<std::uint8_t>(slot % 128u),
 					destination->PendingReleaseVelocity[slot]);
-				if (!destination->Plugin->TrySendMidiEvent(release, true)) break;
+				if (!destination->Plugin->TrySendDirectMidiEvent(release, true)) break;
 				destination->PendingReleaseVelocity[slot] = 0u;
 				destination->PendingReleases.reset(slot);
 				destination->PluginHeld.reset(slot);

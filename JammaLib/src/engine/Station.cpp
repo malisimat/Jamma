@@ -461,7 +461,7 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 	_PrepareVstScratch(*state, sampsToRead);
 	if (vstActive)
 		chain->ProcessRack(state->VstBlockPtrs.data(), state->InstrumentPtrs.data(),
-			static_cast<int>(state->VstRenderChannels), sampsToRead);
+			static_cast<int>(state->VstRenderChannels), sampsToRead, !trigger);
 	if (!trigger) midi::MidiDelivery::RecoverSkippedBlocks(state->Midi);
 	auto masterLevel = static_cast<float>(_masterMixer->Level());
 	auto masterPeak = 0.0f;
@@ -610,7 +610,7 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 		if (rack.Chain)
 		{
 			rack.Chain->UpdateHostTime(hostTime);
-			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead);
+			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead, _midiBlockDiscontinuity);
 		}
 	_midiDelivery.ProcessBlock(state.Midi, state.OwnedLoopTakes, state.InstrumentPtrs,
 		true, _membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity);

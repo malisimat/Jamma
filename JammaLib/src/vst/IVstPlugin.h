@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <array>
+#include <bitset>
 #include <string>
 #include <cstdint>
 #include <vector>
@@ -191,6 +193,8 @@ namespace vst
 		// serialize entry. Lifetime follows the owner snapshot, no RT reclamation.
 		mutable std::atomic<std::uint32_t> _stateAccess{0};
 		mutable std::atomic<std::uint64_t> _stateGeneration{0};
+		std::atomic<bool> _audioEnabled{true};
+		std::atomic<bool> _midiEnabled{true};
 		std::string _stateId = utils::GetGuid();
 	public:
 
@@ -251,8 +255,50 @@ namespace vst
 			SendMidiEvent(event, isRealtime);
 			return true;
 		}
+		// Direct owners use this after acquiring the SDK call guard. Generated
+		// link recovery must respect accepted direct notes and hold pedals.
+		bool TrySendDirectMidiEvent(const midi::MidiEvent& event, bool isRealtime) noexcept;
 		// Queried by the route owner after ProcessBlockMulti.
 		virtual bool MidiBlockWasProcessed() const noexcept { return true; }
+		virtual bool HasMidiOutput() const noexcept { return false; }
+
+	protected:
+		// Generated timestamps are relative to the current process call.
+		void BeginGeneratedMidi() noexcept { _generatedCount = 0; _generatedOverflow = false; }
+		void MarkGeneratedMidiOverflow() noexcept { _generatedOverflow = true; }
+		bool CaptureGeneratedMidi(const midi::MidiEvent& event) noexcept
+		{
+			if (_generatedCount == _generatedMidi.size())
+			{
+				_generatedOverflow = true;
+				return false;
+			}
+			_generatedMidi[_generatedCount++] = event;
+			return true;
+		}
+
+	private:
+		friend class VstChain;
+		static constexpr std::size_t GeneratedMidiCapacity = 256;
+		static constexpr std::array<std::uint8_t, 3> HoldControllers{64, 66, 69};
+		std::array<midi::MidiEvent, GeneratedMidiCapacity> _generatedMidi{};
+		std::size_t _generatedCount = 0;
+		bool _generatedOverflow = false;
+
+		// Owned by the callback and retained with this receiver across rack publications.
+		std::size_t _generatedMidiSources = 0;
+		bool _generatedRouteReady = false;
+		struct HeldMidi
+		{
+			std::bitset<16 * 128> Notes;
+			std::array<std::bitset<16>, HoldControllers.size()> Pedals;
+			void Track(const midi::MidiEvent& event) noexcept;
+		};
+		HeldMidi _generatedHeld;
+		HeldMidi _directHeld;
+		bool _releaseGeneratedMidi = false;
+		bool ReleaseGeneratedMidi(std::uint32_t blockStart) noexcept;
+	public:
 
 		// Non-RT host pump, also used when the editor is closed.
 		virtual void PollPendingChanges() const noexcept {}
@@ -278,6 +324,10 @@ namespace vst
 
 		virtual void SetBypassed(bool bypass) noexcept = 0;
 		virtual bool IsBypassed() const noexcept = 0;
+		bool AudioEnabled() const noexcept { return _audioEnabled.load(std::memory_order_relaxed); }
+		bool MidiEnabled() const noexcept { return _midiEnabled.load(std::memory_order_relaxed); }
+		void SetAudioEnabled(bool enabled) noexcept { _audioEnabled.store(enabled, std::memory_order_relaxed); }
+		void SetMidiEnabled(bool enabled) noexcept { _midiEnabled.store(enabled, std::memory_order_relaxed); }
 
 		// Advertised inherent processing latency in samples. VST2 reads
 		// AEffect::initialDelay; VST3 reads a cached processor latency refreshed

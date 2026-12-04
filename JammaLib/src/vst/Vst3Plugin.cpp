@@ -16,6 +16,7 @@
 #include "../utils/StringUtils.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <cwctype>
@@ -196,7 +197,7 @@ public:
 	{
 		_blockStartSample = blockStartSample;
 		_blockNumSamples = numSamples;
-		_events.Clear();
+		ClearEvents();
 	}
 
 	std::uint32_t BlockStartSample() const noexcept { return _blockStartSample; }
@@ -308,7 +309,9 @@ public:
 		return _events.Append(event, panic);
 	}
 
-	void ClearEvents() noexcept { _events.Clear(); }
+	void SortByOffset() noexcept { _events.SortByOffset([](const Event& event) { return event.sampleOffset; }); }
+	void ClearEvents() noexcept { _events.Clear(); _overflow = false; }
+	bool Overflowed() const noexcept { return _overflow; }
 	int32 PLUGIN_API getEventCount() override { return static_cast<int32>(_events.Count()); }
 
 	tresult PLUGIN_API getEvent(int32 index, Event& e) override
@@ -322,7 +325,9 @@ public:
 
 	tresult PLUGIN_API addEvent(Event& e) override
 	{
-		return _events.Append(e) ? kResultOk : kOutOfMemory;
+		if (_events.Append(e)) return kResultOk;
+		_overflow = true;
+		return kOutOfMemory;
 	}
 
 	DECLARE_FUNKNOWN_METHODS
@@ -331,6 +336,7 @@ private:
 	std::uint32_t _blockStartSample;
 	std::uint32_t _blockNumSamples;
 	vst::ReservedMidiEvents<Event, MaxEvents> _events;
+	bool _overflow = false;
 };
 
 IMPLEMENT_FUNKNOWN_METHODS(FixedEventList, IEventList, IEventList::iid)
@@ -360,6 +366,24 @@ public:
 	void Clear() noexcept
 	{
 		_count = 0;
+	}
+
+	void SortByOffset() noexcept
+	{
+		for (int32 index = 1; index < _count; ++index)
+		{
+			auto position = index;
+			const auto offset = _offsets[index];
+			const auto value = _values[index];
+			while (position > 0 && offset < _offsets[position - 1])
+			{
+				_offsets[position] = _offsets[position - 1];
+				_values[position] = _values[position - 1];
+				--position;
+			}
+			_offsets[position] = offset;
+			_values[position] = value;
+		}
 	}
 
 	ParamID PLUGIN_API getParameterId() override
@@ -431,6 +455,12 @@ public:
 	void BeginBlock() noexcept
 	{
 		_count = 0;
+	}
+
+	void SortByOffset() noexcept
+	{
+		for (int32 index = 0; index < _count; ++index)
+			_queues[index].SortByOffset();
 	}
 
 	int32 PLUGIN_API getParameterCount() override
@@ -659,6 +689,7 @@ public:
 	std::vector<float> inputScratchStorage;
 	std::vector<float> outputScratchStorage;
 	std::unique_ptr<FixedEventList> inputEvents;
+	std::unique_ptr<FixedEventList> outputEvents;
 	std::unique_ptr<FixedParameterChanges> inputParameterChanges;
 	Steinberg::Vst::ProcessContext processContext;
 	vst::HostTimeState hostTime;
@@ -1287,6 +1318,9 @@ bool Vst3Plugin::Load(const std::wstring& path,
 
 	auto inputBusCount = _impl->component->getBusCount(kAudio, kInput);
 	auto outputBusCount = _impl->component->getBusCount(kAudio, kOutput);
+	const bool hasEventInput = _impl->component->getBusCount(kEvent, kInput) > 0;
+	const bool hasEventOutput = _impl->component->getBusCount(kEvent, kOutput) > 0;
+	_midiOnly = inputBusCount == 0 && outputBusCount == 0 && hasEventOutput;
 	std::cout << "[Vst3Plugin] Audio buses: inputs=" << inputBusCount
 		<< ", outputs=" << outputBusCount << std::endl;
 	int32_t inputBusChannels = 0;
@@ -1311,6 +1345,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 			std::cout << "[Vst3Plugin] Output bus 0 channels=" << outBus.channelCount << std::endl;
 		}
 	}
+	if (_midiOnly) _role = RenderRole::Effect;
 	if (_role == RenderRole::Unknown)
 	{
 		_role = InferRoleFromAudioBuses(_role, inputBusCount, outputBusChannels);
@@ -1319,8 +1354,8 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	}
 
 	auto hostedLayout = ResolveHostedBusLayout(layoutMode, numChannels, inputBusChannels, outputBusChannels);
-	_impl->inputChannels = hostedLayout.InputChannels;
-	_impl->outputChannels = hostedLayout.OutputChannels;
+	_impl->inputChannels = _midiOnly ? 0 : hostedLayout.InputChannels;
+	_impl->outputChannels = _midiOnly ? 0 : hostedLayout.OutputChannels;
 	std::cout << "[Vst3Plugin] Negotiated layout: requested=" << hostedLayout.RequestedChannels
 		<< ", input=" << _impl->inputChannels
 		<< ", output=" << _impl->outputChannels << std::endl;
@@ -1378,7 +1413,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 			<< ", output=" << _impl->outputChannels << std::endl;
 	}
 
-	if (!IsHostedLayoutCompatible(hostedLayout, _impl->inputChannels, _impl->outputChannels))
+	if (!_midiOnly && !IsHostedLayoutCompatible(hostedLayout, _impl->inputChannels, _impl->outputChannels))
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] Incompatible negotiated layout: requested=" << hostedLayout.RequestedChannels
 			<< ", input=" << _impl->inputChannels
@@ -1403,6 +1438,11 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	// This is safe because PreInit() already performed the UI-thread setup.
 	auto inActivateRes = (inputBusCount > 0) ? _impl->component->activateBus(kAudio, kInput, 0, true) : kResultOk;
 	auto outActivateRes = (outputBusCount > 0) ? _impl->component->activateBus(kAudio, kOutput, 0, true) : kResultOk;
+
+	// This host maps its MIDI channel stream to event bus zero.
+	if (hasEventInput) _impl->component->activateBus(kEvent, kInput, 0, true);
+	_midiOutput = hasEventOutput && _impl->component->activateBus(kEvent, kOutput, 0, true) == kResultOk;
+	if (_midiOnly && !_midiOutput) return cleanupFailedLoad();
 
 	auto activeRes = _impl->component->setActive(true);
 	if (activeRes == kResultOk)
@@ -1450,7 +1490,8 @@ bool Vst3Plugin::Load(const std::wstring& path,
 		return cleanupFailedLoad();
 	}
 
-	_midiInput = { _impl->component->getBusCount(kEvent, kInput) > 0, false, true };
+	_midiInput = { hasEventInput, false, true };
+	_impl->outputEvents = _midiOutput ? std::make_unique<FixedEventList>() : nullptr;
 	// 9. Pre-allocate ProcessData so ProcessBlock() is heap-allocation-free
 	_impl->inputScratchStorage.assign(static_cast<size_t>(_impl->inputChannels) * constants::MaxBlockSize, 0.0f);
 	_impl->outputScratchStorage.assign(static_cast<size_t>(_impl->outputChannels) * constants::MaxBlockSize, 0.0f);
@@ -1477,7 +1518,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	_impl->processData.inputs = (inputBusCount > 0) ? &_impl->inputBus : nullptr;
 	_impl->processData.outputs = (outputBusCount > 0) ? &_impl->outputBus : nullptr;
 	_impl->processData.inputEvents = _impl->inputEvents.get();
-	_impl->processData.outputEvents = nullptr;
+	_impl->processData.outputEvents = _impl->outputEvents.get();
 	_impl->processData.inputParameterChanges = _impl->inputParameterChanges.get();
 	_impl->processData.outputParameterChanges = nullptr;
 	_impl->processData.processContext = &_impl->processContext;
@@ -1567,7 +1608,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 			std::cout << "[Vst3Plugin] ConnectionPoint not available on component/controller" << std::endl;
 	}
 
-	_latencySamples.store(static_cast<int>(std::min<std::uint32_t>(
+	_latencySamples.store(_midiOnly ? 0 : static_cast<int>(std::min<std::uint32_t>(
 		_impl->processor->getLatencySamples(), static_cast<std::uint32_t>(std::numeric_limits<int>::max()))),
 		std::memory_order_release);
 	_isLoaded = true;
@@ -1640,6 +1681,8 @@ void Vst3Plugin::Unload()
 
 	_isLoaded = false;
 	_latencySamples.store(0, std::memory_order_release);
+	_midiOutput = false;
+	_midiOnly = false;
 	_name.clear();
 	_editorSize = { 0, 0 };
 }
@@ -1754,17 +1797,20 @@ void Vst3Plugin::ProcessBlock(float* monoBuf, int32_t numSamples) noexcept
 	if (numSamples <= 0 || static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
 		return;
 
+	if (_midiOnly)
+	{
+		if (numSamples > 0 && static_cast<unsigned int>(numSamples) <= constants::MaxBlockSize)
+			ProcessCurrentBlock(numSamples);
+		return;
+	}
+
 	if (_impl->inputChannelPtrs.empty() || _impl->outputChannelPtrs.empty())
 		return;
 
 	CopyMonoToInputBuffers(monoBuf, numSamples, _impl->inputChannels, _impl->inputChannelPtrs.data());
 
-	// Update sample count (other ProcessData fields are fixed from Load())
-	_impl->processData.numSamples = numSamples;
-
-	_impl->PrepareProcessBlock();
-	_lastMidiBlockProcessed = _impl->processor->process(_impl->processData) == kResultOk;
-	_impl->inputParameterChanges->BeginBlock();
+	ProcessCurrentBlock(numSamples);
+	if (!_lastMidiBlockProcessed) return;
 
 	FoldOutputToMono(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, monoBuf);
 #else
@@ -1790,6 +1836,13 @@ void Vst3Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t num
 	if (numSamples <= 0 || static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
 		return;
 
+	if (_midiOnly)
+	{
+		if (numSamples > 0 && static_cast<unsigned int>(numSamples) <= constants::MaxBlockSize)
+			ProcessCurrentBlock(numSamples);
+		return;
+	}
+
 	if (_impl->inputChannelPtrs.empty() || _impl->outputChannelPtrs.empty())
 		return;
 
@@ -1808,10 +1861,8 @@ void Vst3Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t num
 	float* inputChannels[] = { leftBuf, rightBuf };
 	CopyMultiToInputBuffers(inputChannels, 2, numSamples, _impl->inputChannelPtrs.data(), _impl->inputChannels);
 
-	_impl->processData.numSamples = numSamples;
-	_impl->PrepareProcessBlock();
-	_lastMidiBlockProcessed = _impl->processor->process(_impl->processData) == kResultOk;
-	_impl->inputParameterChanges->BeginBlock();
+	ProcessCurrentBlock(numSamples);
+	if (!_lastMidiBlockProcessed) return;
 
 	float* outputChannels[] = { leftBuf, rightBuf };
 	CopyOutputToMulti(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, outputChannels, 2);
@@ -1841,6 +1892,13 @@ void Vst3Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannel
 		|| _isBypassed.load(std::memory_order_relaxed))
 		return;
 
+	if (_midiOnly)
+	{
+		if (numSamples > 0 && static_cast<unsigned int>(numSamples) <= constants::MaxBlockSize)
+			ProcessCurrentBlock(numSamples);
+		return;
+	}
+
 	if (_impl->inputChannelPtrs.empty() || _impl->outputChannelPtrs.empty())
 		return;
 
@@ -1855,15 +1913,89 @@ void Vst3Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannel
 		return;
 
 	CopyMultiToInputBuffers(channelBufs, numChannels, numSamples, _impl->inputChannelPtrs.data(), _impl->inputChannels);
-	_impl->processData.numSamples = numSamples;
-	_impl->PrepareProcessBlock();
-	const auto result = _impl->processor->process(_impl->processData);
-	_lastMidiBlockProcessed = result == kResultOk;
-	_impl->inputParameterChanges->BeginBlock();
+	ProcessCurrentBlock(numSamples);
 	if (!_lastMidiBlockProcessed) return; // Keep caller input/silent generator scratch on SDK failure.
 	CopyOutputToMulti(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, channelBufs, numChannels);
 #else
 	(void)channelBufs; (void)numChannels; (void)numSamples;
+#endif
+}
+
+void Vst3Plugin::ProcessCurrentBlock(int32_t numSamples) noexcept
+{
+#ifdef JAMMA_VST3_ENABLED
+	BeginGeneratedMidi();
+	auto* events = _impl->outputEvents.get();
+	if (events) events->ClearEvents();
+	_impl->processData.numSamples = numSamples;
+	_impl->PrepareProcessBlock();
+	_impl->inputEvents->SortByOffset();
+	_impl->inputParameterChanges->SortByOffset();
+	_lastMidiBlockProcessed = _impl->processor->process(_impl->processData) == kResultOk;
+	_impl->inputEvents->ClearEvents();
+	_impl->inputParameterChanges->BeginBlock();
+	if (!_lastMidiBlockProcessed || !events) return;
+	if (events->Overflowed()) MarkGeneratedMidiOverflow();
+	const auto midiByte = [](int value) { return static_cast<std::uint8_t>(value & 0x7f); };
+	const auto normalizedByte = [](float value) {
+		return static_cast<std::uint8_t>(std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) * 127.0f + 0.5f : 0.0f);
+	};
+	for (int32 index = 0; index < events->getEventCount(); ++index)
+	{
+		Event event{};
+		if (events->getEvent(index, event) != kResultOk || event.busIndex != 0
+			|| event.sampleOffset < 0 || event.sampleOffset >= numSamples) continue;
+		midi::MidiEvent generated{static_cast<std::uint32_t>(event.sampleOffset), 0, 0, 0};
+		int channel = -1;
+		switch (event.type)
+		{
+		case Event::kNoteOnEvent:
+			channel = event.noteOn.channel;
+			generated.status = 0x90;
+			generated.data1 = midiByte(event.noteOn.pitch);
+			generated.data2 = (std::max)(std::uint8_t{1}, normalizedByte(event.noteOn.velocity));
+			break;
+		case Event::kNoteOffEvent:
+			channel = event.noteOff.channel;
+			generated.status = 0x80;
+			generated.data1 = midiByte(event.noteOff.pitch);
+			generated.data2 = normalizedByte(event.noteOff.velocity);
+			break;
+		case Event::kPolyPressureEvent:
+			channel = event.polyPressure.channel;
+			generated.status = 0xA0;
+			generated.data1 = midiByte(event.polyPressure.pitch);
+			generated.data2 = normalizedByte(event.polyPressure.pressure);
+			break;
+		case Event::kLegacyMIDICCOutEvent:
+		{
+			const auto& cc = event.midiCCOut;
+			channel = cc.channel;
+			if (cc.controlNumber < 128)
+			{
+				generated.status = 0xB0;
+				generated.data1 = cc.controlNumber;
+				generated.data2 = midiByte(cc.value);
+			}
+			else if (cc.controlNumber == kCtrlProgramChange || cc.controlNumber == kAfterTouch || cc.controlNumber == kPitchBend)
+			{
+				generated.status = cc.controlNumber == kCtrlProgramChange ? 0xC0 : cc.controlNumber == kAfterTouch ? 0xD0 : 0xE0;
+				generated.data1 = midiByte(cc.value);
+				generated.data2 = generated.status == 0xE0 ? midiByte(cc.value2) : 0;
+			}
+			break;
+		}
+		default:
+			break;
+		}
+		if (generated.status != 0 && channel >= 0 && channel < 16)
+		{
+			generated.status |= static_cast<std::uint8_t>(channel);
+			CaptureGeneratedMidi(generated);
+		}
+	}
+#else
+	(void)numSamples;
 #endif
 }
 
@@ -2246,7 +2378,7 @@ void Vst3Plugin::PollPendingControllerChanges() const noexcept
 	if (!stateCall) return;
 
 	if (_latencyRefreshRequested.exchange(false, std::memory_order_acq_rel) && _impl->processor)
-		_latencySamples.store(static_cast<int>(std::min<std::uint32_t>(
+		_latencySamples.store(_midiOnly ? 0 : static_cast<int>(std::min<std::uint32_t>(
 			_impl->processor->getLatencySamples(), static_cast<std::uint32_t>(std::numeric_limits<int>::max()))),
 			std::memory_order_release);
 

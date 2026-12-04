@@ -158,9 +158,13 @@ bool Vst2Plugin::_OpenEffect(const std::wstring& path)
 		return false;
 	}
 
-	// Valid MIDI-only/unsupported processors remain loaded, but must never be
-	// activated or fed fabricated audio sockets by this audio-output rack.
-	_audioProcessingSupported = _effect->numOutputs > 0 && _effect->processReplacing;
+	char sendEvents[] = "sendVstEvents";
+	char sendMidi[] = "sendVstMidiEvent";
+	const auto sendsEvents = _effect->dispatcher(_effect, effCanDo, 0, 0, sendEvents, 0.0f);
+	const auto sendsMidi = _effect->dispatcher(_effect, effCanDo, 0, 0, sendMidi, 0.0f);
+	_midiOutput.store(sendsEvents > 0 || sendsMidi > 0, std::memory_order_relaxed);
+	_midiOnly = _effect->numInputs == 0 && _effect->numOutputs == 0 && HasMidiOutput();
+	_audioProcessingSupported = _effect->processReplacing && (_effect->numOutputs > 0 || _midiOnly);
 	if (!_audioProcessingSupported)
 		std::clog << "[VST2] requested='" << utils::EncodeUtf8(path)
 			<< "' stage=OpenEffect/audio-compatibility inputs=" << _effect->numInputs
@@ -256,7 +260,7 @@ bool Vst2Plugin::Load(const std::wstring& path,
 		}
 	}
 
-	_role = (_effect->flags & effFlagsIsSynth) != 0 ? RenderRole::Instrument : RenderRole::Effect;
+	_role = !_midiOnly && (_effect->flags & effFlagsIsSynth) != 0 ? RenderRole::Instrument : RenderRole::Effect;
 	if (!_audioProcessingSupported)
 	{
 		_midiInput = {};
@@ -278,7 +282,7 @@ bool Vst2Plugin::Load(const std::wstring& path,
 			const_cast<char*>(kReceiveVstEvents), 0.0f);
 		const auto receivesMidi = _effect->dispatcher(_effect, effCanDo, 0, 0,
 			const_cast<char*>(kReceiveVstMidiEvent), 0.0f);
-		_role = (_effect->flags & effFlagsIsSynth) != 0 ? RenderRole::Instrument : RenderRole::Effect;
+		_role = !_midiOnly && (_effect->flags & effFlagsIsSynth) != 0 ? RenderRole::Instrument : RenderRole::Effect;
 		const bool accepts = receivesEvents > 0 || receivesMidi > 0 || _role == RenderRole::Instrument;
 		_midiInput = { accepts, accepts, receivesEvents != 0 || receivesMidi != 0 || accepts };
 	}
@@ -379,6 +383,8 @@ void Vst2Plugin::Unload()
 
 	_isLoaded = false;
 	_audioProcessingSupported = true;
+	_midiOnly = false;
+	_midiOutput.store(false, std::memory_order_relaxed);
 	_name.clear();
 	_editorSize = { 0, 0 };
 	_editorParentHwnd.store(nullptr, std::memory_order_release);
@@ -413,7 +419,6 @@ void Vst2Plugin::ProcessBlock(float* monoBuf, int32_t numSamples) noexcept
 	CopyMonoToInputBuffers(monoBuf, numSamples, _inputChannels,
 		_inputChannelPtrs.data());
 
-	DispatchPendingMidiEvents();
 
 	for (int32_t channel = 0; channel < _outputChannels; ++channel)
 		std::fill(_outputChannelPtrs[static_cast<size_t>(channel)],
@@ -422,16 +427,14 @@ void Vst2Plugin::ProcessBlock(float* monoBuf, int32_t numSamples) noexcept
 
 	_clearfp();
 
-	_effect->processReplacing(_effect,
-		_inputChannelPtrs.data(),
-		_outputChannelPtrs.data(),
-		numSamples);
+	ProcessReplacing(numSamples);
 	_lastMidiBlockProcessed = true;
 	_midiEvents.Clear();
 	_midiEventBlock.numEvents = 0;
 
 	_sampleFramePosition.fetch_add(numSamples, std::memory_order_relaxed);
 
+	if (_midiOnly) return;
 	FoldOutputToMono(_outputChannelPtrs.data(), _outputChannels,
 		numSamples, monoBuf);
 #else
@@ -462,6 +465,12 @@ void Vst2Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t num
 	if (_inputChannelPtrs.empty() || _outputChannelPtrs.empty())
 		return;
 
+	if (_midiOnly)
+	{
+		ProcessBlock(leftBuf, numSamples);
+		return;
+	}
+
 	if (_inputChannels != 2 || _outputChannels != 2)
 	{
 		// Not a native stereo plugin — fold to mono and copy to both channels.
@@ -474,7 +483,6 @@ void Vst2Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t num
 	CopyMultiToInputBuffers(inputChans, 2, numSamples,
 		_inputChannelPtrs.data(), _inputChannels);
 
-	DispatchPendingMidiEvents();
 
 	for (int32_t channel = 0; channel < _outputChannels; ++channel)
 		std::fill(_outputChannelPtrs[static_cast<size_t>(channel)],
@@ -483,10 +491,7 @@ void Vst2Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t num
 
 	_clearfp();
 
-	_effect->processReplacing(_effect,
-		_inputChannelPtrs.data(),
-		_outputChannelPtrs.data(),
-		numSamples);
+	ProcessReplacing(numSamples);
 	_lastMidiBlockProcessed = true;
 	_midiEvents.Clear();
 	_midiEventBlock.numEvents = 0;
@@ -530,7 +535,6 @@ void Vst2Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannel
 	CopyMultiToInputBuffers(channelBufs, numChannels, numSamples,
 		_inputChannelPtrs.data(), _inputChannels);
 
-	DispatchPendingMidiEvents();
 
 	for (int32_t channel = 0; channel < _outputChannels; ++channel)
 		std::fill(_outputChannelPtrs[static_cast<size_t>(channel)],
@@ -539,16 +543,14 @@ void Vst2Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannel
 
 	_clearfp();
 
-	_effect->processReplacing(_effect,
-		_inputChannelPtrs.data(),
-		_outputChannelPtrs.data(),
-		numSamples);
+	ProcessReplacing(numSamples);
 	_lastMidiBlockProcessed = true;
 	_midiEvents.Clear();
 	_midiEventBlock.numEvents = 0;
 
 	_sampleFramePosition.fetch_add(numSamples, std::memory_order_relaxed);
 
+	if (_midiOnly) return;
 	CopyOutputToMulti(_outputChannelPtrs.data(), _outputChannels,
 		numSamples, channelBufs, numChannels);
 #else
@@ -662,11 +664,49 @@ bool Vst2Plugin::TrySendMidiEvent(const midi::MidiEvent& event,
 }
 
 #ifdef JAMMA_VST2_ENABLED
+void Vst2Plugin::ProcessReplacing(int32_t numSamples) noexcept
+{
+	BeginGeneratedMidi();
+	_captureMidiSamples = numSamples;
+	DispatchPendingMidiEvents();
+	_effect->processReplacing(_effect,
+		_midiOnly ? nullptr : _inputChannelPtrs.data(),
+		_midiOnly ? nullptr : _outputChannelPtrs.data(), numSamples);
+	_captureMidiSamples = 0;
+}
+
+VstIntPtr Vst2Plugin::CapturePluginMidi(const VstEvents* events) noexcept
+{
+	// VST2 callbacks may also originate from the UI or a plugin worker.
+	if (!events || GetCurrentThreadId() != _audioThreadId.load(std::memory_order_relaxed)
+		|| _captureMidiSamples <= 0) return 0;
+	const auto count = (std::min)(events->numEvents, static_cast<VstInt32>(MaxMidiEventsPerBlock));
+	const auto* eventPointers = reinterpret_cast<VstEvent* const*>(
+		reinterpret_cast<const char*>(events) + offsetof(VstEvents, events));
+	bool captured = false;
+	for (VstInt32 index = 0; index < count; ++index)
+	{
+		const auto* event = eventPointers[index];
+		if (!event || event->type != kVstMidiType || event->byteSize < 24
+			|| event->deltaFrames < 0 || event->deltaFrames >= _captureMidiSamples) continue;
+		const auto& raw = *reinterpret_cast<const VstMidiEvent*>(event);
+		const auto status = static_cast<std::uint8_t>(raw.midiData[0]);
+		if (status < 0x80 || status >= 0xF0) continue;
+		captured |= CaptureGeneratedMidi({static_cast<std::uint32_t>(raw.deltaFrames), status,
+			static_cast<std::uint8_t>(raw.midiData[1] & 0x7f),
+			static_cast<std::uint8_t>(raw.midiData[2] & 0x7f)});
+	}
+	if (events->numEvents > count) MarkGeneratedMidiOverflow();
+	if (captured) _midiOutput.store(true, std::memory_order_relaxed);
+	return captured ? 1 : 0;
+}
+
 void Vst2Plugin::DispatchPendingMidiEvents() noexcept
 {
 	if (!_audioProcessingSupported || _midiEvents.Count() == 0u || !_effect)
 		return;
 
+	_midiEvents.SortByOffset([](const VstMidiEvent& event) { return event.deltaFrames; });
 	_midiEventBlock.numEvents = static_cast<VstInt32>(_midiEvents.Count());
 	for (size_t i = 0; i < _midiEvents.Count(); ++i)
 		_midiEventBlock.events[i] = reinterpret_cast<VstEvent*>(&_midiEvents.At(i));
@@ -804,6 +844,8 @@ VstIntPtr __cdecl Vst2Plugin::HostCallback(AEffect* effect,
 		return static_cast<VstIntPtr>(self->_blockSize);
 	case audioMasterGetAutomationState:
 		return kVstAutomationRead;
+	case audioMasterProcessEvents:
+		return self->CapturePluginMidi(static_cast<const VstEvents*>(ptr));
 	case audioMasterGetTime:
 		if (self)
 		{

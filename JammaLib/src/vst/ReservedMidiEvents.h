@@ -27,6 +27,23 @@ namespace vst
 			}
 			return true;
 		}
+		template<class SampleOffset>
+		void SortByOffset(SampleOffset offset) noexcept
+		{
+			// The queues are bounded and typically already chronological. Keep
+			// equal-offset events stable and recovery's dedicated entries first.
+			for (std::size_t index = 1; index < _normalCount; ++index)
+			{
+				auto position = index;
+				const auto event = _events[index];
+				while (position > 0 && offset(event) < offset(_events[position - 1]))
+				{
+					_events[position] = _events[position - 1];
+					--position;
+				}
+				if (position != index) _events[position] = event;
+			}
+		}
 		std::size_t NormalCount() const noexcept { return _normalCount; }
 		std::size_t Count() const noexcept { return _normalCount + _panicCount; }
 		// Expose panic first without moving/copying any buffered normal events.
