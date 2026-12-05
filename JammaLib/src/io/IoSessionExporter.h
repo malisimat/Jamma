@@ -35,6 +35,8 @@ namespace io
         // writers and recheck capture admission. afterCapture releases caller
         // exclusions after audio restoration, before disk work owns only copies.
         // Caller must also release exclusions on early preflight/pause failure.
+        // With a live host, the window owner reads guarded VST state after
+        // beforeCapture and outside the Scene mutex unless a receipt was supplied.
         static ExportResult ExportSessionVersionToDirectory(const std::vector<std::shared_ptr<engine::Station>>& stations,
             const std::shared_ptr<const engine::RigSnapshot>& rigSnapshot,
             const engine::Quantiser& quantisation,

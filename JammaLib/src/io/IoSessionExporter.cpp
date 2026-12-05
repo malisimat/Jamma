@@ -388,6 +388,22 @@ namespace io
                 return result;
             }
         }
+		// The lifecycle writer has excluded structural job work and audio/MIDI
+		// readers are stopped. Plugin SDK calls may still pump window messages.
+		std::shared_ptr<const VstSaveState> currentVstState;
+		if (host && !vstState)
+		{
+			try { currentVstState = CaptureVstStateOnUiThread(stations, sceneMutex); }
+			catch (const std::exception& error) { appendError(std::string("Could not capture VST state: ") + error.what()); }
+			catch (...) { appendError("Could not capture VST state"); }
+			if (!currentVstState)
+			{
+				if (result.Error.empty()) appendError("A VST rack is busy. Retry saving the Jam.");
+				finishCapture();
+				return result;
+			}
+			vstState = currentVstState.get();
+		}
         const bool captured = [&]() -> bool
         {
 			std::scoped_lock lock(sceneMutex);

@@ -420,8 +420,8 @@ namespace engine
         {
             auto effects=scene._ControlEffects(); const auto capture=effects.CaptureSession;
             io::IoSessionExporter::ExportResult result;
-            effects.CaptureSession=[&](const auto& folder,const auto& actual,const auto& restore,const auto& eligible,const auto* vstState) {
-                result=capture(folder,actual,restore,eligible,vstState); return result;
+            effects.CaptureSession=[&](const auto& folder,const auto& actual,const auto& restore,const auto& eligible) {
+                result=capture(folder,actual,restore,eligible); return result;
             };
             scene._operation._pendingSaveFolder=directory;
             scene._operation._CaptureSession(scene._audioEngine->GetStreamParams(),{scene._sceneMutex,scene._stations},effects);

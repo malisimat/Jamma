@@ -361,8 +361,7 @@ void SessionControl::RequestSave(bool chooseFolder, bool asDefault, const Effect
 	if (eligibility.StructuralBusy) { ReportFileOutcome("Another operation is busy; retry Save"); return; }
 	if (eligibility.CaptureBusy) { ReportFileOutcome("Save unavailable during capture or pending actions; retry Save"); return; }
 	if (asDefault && (_defaultJamPath.empty() || !_defaultJamSaver)) { ReportFileOutcome("Startup jam path unavailable"); return; }
-	// The folder picker and plugin state calls can both pump the window.
-	// Commit a complete save request only after they return.
+	// The folder picker can pump the window before the destination is available.
 	Begin(SessionControl::SavePreparing);
 	auto folder = asDefault && _currentJamPath.empty() ? utils::GetParentDirectory(_defaultJamPath) : _sessionSaveFolder;
 	if (chooseFolder || folder.empty())
@@ -375,16 +374,6 @@ void SessionControl::RequestSave(bool chooseFolder, bool asDefault, const Effect
 		{ Begin(None); ReportFileOutcome("Save folder selection failed"); return; }
 	}
 	if (folder.empty()) { Begin(SessionControl::None); return; }
-	if (effects.CaptureVstSaveStateOnUiThread)
-	{
-		try { _pendingVstSaveState = effects.CaptureVstSaveStateOnUiThread(); }
-		catch (const std::exception& error)
-		{ Begin(None); ReportFileOutcome(std::string("Could not capture VST state: ") + error.what()); return; }
-		catch (...)
-		{ Begin(None); ReportFileOutcome("Could not capture VST state"); return; }
-		if (!_pendingVstSaveState)
-		{ Begin(None); ReportFileOutcome("A VST rack is busy. Retry saving the Jam."); return; }
-	}
 	_pendingSaveAsDefault = asDefault;
 	_pendingSaveFolder = std::move(folder);
 	Begin(SessionControl::Save);
@@ -472,7 +461,8 @@ void SessionControl::FinishSessionLoad(bool replaced, const std::string& error, 
 
 void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, bool quitting)
 {
-	if (quitting) return;
+	// VST state calls may pump native messages while Save holds the boundary.
+	if (quitting || Current() == SavePreparing || (Current() == Save && HoldsWriter())) return;
 	const bool deviceChange = _audioChangeHintRequested.exchange(false, std::memory_order_acq_rel) && !_manualAudioRefresh;
 	if (_audio->ObserveBackendReset(deviceChange))
 	{
@@ -485,7 +475,6 @@ void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, 
 	const auto actual = _audio->GetStreamParams();
 	_UpdateWindowPresentation(actual, eligibility.StructuralBusy);
 	if (!_ScheduleWindowOperation(now, actual, effects, eligibility.StructuralBusy)) return;
-	if (Current() == SavePreparing) return;
 	if (Current() == Midi) { _CompleteMidiRequest(); return; }
 	if (_AdmitBoundary(access, now)) _ApplyAdmittedOperation(actual, now, access, effects);
 }
@@ -777,7 +766,6 @@ void SessionControl::_CaptureSession(const audio::AudioStreamParams& actual, Sta
 	ReportFileStatus("Capturing/saving session");
 	const auto folder = std::move(_pendingSaveFolder);
 	const auto asDefault = _pendingSaveAsDefault;
-	const auto vstState = std::move(_pendingVstSaveState);
 	const auto result = effects.CaptureSession(folder, actual,
 		[this, &access](std::string& restoreError) { return FinishOperation(&restoreError, access); },
 		[this, &access, &effects](std::string& eligibilityError) {
@@ -788,7 +776,7 @@ void SessionControl::_CaptureSession(const audio::AudioStreamParams& actual, Sta
 			for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
 			if (effects.CheckEligibility().CaptureBusy) { eligibilityError = "Save unavailable during capture or pending actions"; return false; }
 			return true;
-		}, vstState.get());
+		});
 	CompleteSessionSave(result.Success, result.Path, result.Error, folder, asDefault);
 	if (!result.AudioResumed) ReportFileOutcome("Save outcome: " + utils::EncodeUtf8(result.Path) + "; audio restoration failed: " + result.Error);
 	if (Current() != SessionControl::None) FinishOperation(nullptr, access);
