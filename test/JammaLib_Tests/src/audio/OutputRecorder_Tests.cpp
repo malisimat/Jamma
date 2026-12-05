@@ -144,6 +144,36 @@ TEST_F(OutputRecorderTest, VaryingMultichannelBlocksWrapAndNullOutputIsIgnored)
 	EXPECT_FALSE(data.Incomplete);
 }
 
+TEST_F(OutputRecorderTest, AlignsAdcWithEarlierDacAcrossWrappedBatchesAndDrainsTail)
+{
+	recorder.Start({16, 2}, 4, [this] { return std::make_unique<RecordingSinkProbe>(data); }, {3, 3});
+	ASSERT_TRUE(PumpUntil([&] { return recorder.Current() == State::Recording; }));
+	const std::array<float, 18> output{1, 10, 2, 20, 3, 30, 4, 40, 5, 50, 6, 60, 7, 70, 8, 80, 9, 90};
+	const std::array<float, 15> input{
+		0.25f, 0.5f, 0.125f, 0.25f, 0.5f, 0.125f, 0.25f, 0.5f, 0.125f,
+		0.25f, 0.5f, 0.125f, 0.25f, 0.5f, 0.125f};
+	recorder.Capture(output.data(), 5, input.data());
+	ASSERT_TRUE(PumpUntil([&] { return audio::OutputRecorderTestAccess::Empty(recorder); }));
+	recorder.Capture(output.data() + 10, 4); // Null input must clear the wrapped cells.
+	recorder.Join();
+	EXPECT_EQ(data.Samples, (std::vector<float>{
+		0.375f, 0.5f, 0.375f, 0.5f, 0.375f, 0.5f, 1.375f, 10.5f, 2.375f, 20.5f,
+		3, 30, 4, 40, 5, 50, 6, 60, 7, 70, 8, 80, 9, 90}));
+	EXPECT_TRUE(data.WasPublished);
+}
+
+TEST_F(OutputRecorderTest, ShortRecordingKeepsRoundTripDelayBeforeOutputTail)
+{
+	recorder.Start({16, 2}, 4, [this] { return std::make_unique<RecordingSinkProbe>(data); }, {1, 7});
+	ASSERT_TRUE(PumpUntil([&] { return recorder.Current() == State::Recording; }));
+	const std::array<float, 4> output{0.5f, 1.0f, -0.25f, -1.0f};
+	const std::array<float, 2> input{0.25f, -0.125f};
+	recorder.Capture(output.data(), 2, input.data());
+	recorder.Join();
+	EXPECT_EQ(data.Samples, (std::vector<float>{
+		0.25f, 0, -0.125f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5f, 1, -0.25f, -1}));
+}
+
 TEST_F(OutputRecorderTest, StopDrainsTheAdmittedCopyAndClosesStaleBorrow)
 {
 	Start();

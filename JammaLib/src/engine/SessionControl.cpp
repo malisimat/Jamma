@@ -354,10 +354,14 @@ void SessionControl::SetOutputRecording(bool start)
 		_Notice("Record Output", "Recording is unavailable while audio is stopped or changing");
 		return;
 	}
+	const auto& config = _audio->GetUserConfig().Audio;
+	const auto inputLatency = actual.InputLatency ? actual.InputLatency : config.LatencyIn;
+	const auto outputLatency = actual.OutputLatency ? actual.OutputLatency : config.LatencyOut;
+	const auto roundTrip = static_cast<std::uint64_t>(inputLatency) + outputLatency;
 	recorder.Start({actual.SampleRate, actual.NumOutputChannels}, actual.BufSize, [] {
 		const std::filesystem::path music = GetPath(PATH_MUSIC);
 		return std::make_unique<io::FloatWaveWriter>(music.empty() ? music : music / L"Jamma" / L"Recordings");
-	});
+	}, {actual.NumInputChannels, roundTrip});
 }
 
 void SessionControl::_PumpOutputRecording(const audio::AudioStreamParams& actual)

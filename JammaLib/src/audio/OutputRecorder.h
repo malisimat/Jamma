@@ -7,6 +7,12 @@
 
 namespace audio
 {
+	struct OutputRecordingInputs
+	{
+		unsigned int Channels = 0;
+		std::uint64_t OutputDelayFrames = 0;
+	};
+
 	// Control calls are serialized by the window owner. Capture has one reader
 	// (AudioHost's CallbackLease); destruction requires that reader to be stopped.
 	class OutputRecorder
@@ -16,11 +22,12 @@ namespace audio
 		using MakeSink = std::function<std::unique_ptr<io::OutputRecordingSink>()>;
 
 		~OutputRecorder();
-		void Start(io::FloatWaveFormat format, unsigned int blockFrames, MakeSink makeSink);
+		void Start(io::FloatWaveFormat format, unsigned int blockFrames, MakeSink makeSink,
+			OutputRecordingInputs inputs = {});
 		void Stop();
 		void Pump();
 		void Join();
-		void Capture(const float* output, unsigned int frames) noexcept;
+		void Capture(const float* output, unsigned int frames, const float* input = nullptr) noexcept;
 		State Current() const noexcept { return _state; }
 		const io::OutputRecordingResult& Result() const noexcept { return _result; }
 
@@ -28,20 +35,27 @@ namespace audio
 		friend class OutputRecorderTestAccess;
 		struct Session
 		{
-			Session(io::FloatWaveFormat format, std::size_t capacity);
+			Session(io::FloatWaveFormat format, std::size_t capacity, OutputRecordingInputs inputs);
 			bool TryEnter() noexcept;
 			void Leave() noexcept;
 			void Close() noexcept;
 			bool Closed() const noexcept;
 			bool Drained() const noexcept;
-			void Copy(const float* output, std::size_t frames) noexcept;
+			void Copy(const float* output, std::size_t frames, const float* input = nullptr) noexcept;
+			void CopyFrames(std::vector<float>& buffer, const float* source, unsigned int channels,
+				std::size_t at, std::size_t first, std::size_t frames) noexcept;
+			void MixInputs(std::size_t at, std::size_t frames, std::uint64_t consumed) noexcept;
 			bool WriteAvailable(io::OutputRecordingSink& sink);
+			bool WriteOutputTail(io::OutputRecordingSink& sink);
 			void Run(MakeSink makeSink) noexcept;
 
 			static constexpr unsigned int Entered = 1, Closing = 2, Overflow = 4;
+			static constexpr std::size_t WriterBatchFrames = 4096;
 			const io::FloatWaveFormat Format;
 			const std::size_t Capacity;
-			std::vector<float> Samples;
+			const unsigned int InputChannels;
+			const std::size_t OutputDelayFrames;
+			std::vector<float> Samples, InputSamples, DelayedOutput;
 			std::atomic<unsigned int> Gate{0};
 			alignas(64) std::atomic<std::uint64_t> Produced{0};
 			alignas(64) std::atomic<std::uint64_t> Consumed{0};
