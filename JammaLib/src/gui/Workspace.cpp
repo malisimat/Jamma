@@ -577,7 +577,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	_racks->UpdateLocked(static_cast<base::SelectDepth>(depth));
 	const bool rackCtrlBlocked = _popupManager.IsOpen() || _editor->IsEngaged() || _focusManager.IsEditingText()
 		|| presentation.Quitting || presentation.RigSaveInProgress;
-	_racks->LayoutLiveView(_size, !rackCtrlBlocked);
+	_racks->LayoutLiveView(_size, !rackCtrlBlocked, _hudPanel ? _hudPanel->OccupiedRightRailBounds() : Rect2d{});
 	if (rackCtrlBlocked) _vstCtrlHover = false;
 	_VisitVstRacksLocked(stations, [this, rackCtrlBlocked](GuiVstRack& rack) {
 		rack.SetViewport(_size);

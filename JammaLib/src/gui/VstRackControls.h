@@ -37,7 +37,7 @@ namespace gui
 		void ResetTemplateKeys() noexcept { _templateKeys.reset(); }
 		bool HandleTemplateShortcut(const actions::KeyAction& action, base::SelectDepth depth);
 		void UpdateLocked(base::SelectDepth depth);
-		void LayoutLiveView(utils::Size2d viewport, bool visible);
+		void LayoutLiveView(utils::Size2d viewport, bool visible, utils::Rect2d occupiedRightRail);
 		const std::shared_ptr<GuiVstRack>& LiveView() const noexcept { return _liveView; }
 		void Pump();
 		void Reset();

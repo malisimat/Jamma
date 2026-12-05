@@ -406,12 +406,13 @@ void VstRackControls::_PumpTemplateLoads()
 	}
 }
 
-void VstRackControls::LayoutLiveView(utils::Size2d viewport, bool visible)
+void VstRackControls::LayoutLiveView(utils::Size2d viewport, bool visible, utils::Rect2d occupiedRightRail)
 {
 	_liveView->SetVisible(visible && _hasLiveSlots);
 	if (!_liveView->IsVisible()) return;
-	const auto width = std::min(246u, std::max(64u, viewport.Width / 3u));
-	_liveView->SetPosition({std::max(0, static_cast<int>(viewport.Width - std::min(viewport.Width, width + 10u))),
+	const auto right = occupiedRightRail.IsEmpty() ? static_cast<int>(viewport.Width) : occupiedRightRail.Left;
+	const auto width = std::min({246u, std::max(64u, viewport.Width / 3u), static_cast<unsigned int>(std::max(1, right - 10))});
+	_liveView->SetPosition({std::max(0, right - static_cast<int>(width) - 10),
 		std::max(0, static_cast<int>(viewport.Height) - 94)});
 	_liveView->SetViewport(viewport);
 	if (_liveView->GetSize().Width != width) _liveView->Layout(width, 0, {}, {});

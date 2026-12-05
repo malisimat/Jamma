@@ -603,7 +603,9 @@ TEST(VstStaging, RackTemplateLiveSlotsStayEditableBeforeAnyRecordedTake)
 	const auto view = controls.LiveView();
 	view->Init();
 	controls.UpdateLocked(base::DEPTH_LOOPTAKE);
-	controls.LayoutLiveView({900u, 650u}, true);
+	const utils::Rect2d rightRail{744, 30, 900, 560};
+	controls.LayoutLiveView({900u, 650u}, true, rightRail);
+	EXPECT_LE(controls.LiveView()->Position().X + static_cast<int>(controls.LiveView()->GetSize().Width), rightRail.Left);
 	ASSERT_TRUE(view->IsVisible());
 	ASSERT_TRUE(view->SlotButton(0u));
 	const auto effect = view->SlotButton(1u);
@@ -634,7 +636,7 @@ TEST(VstStaging, RackTemplateLiveSlotsStayEditableBeforeAnyRecordedTake)
 	EXPECT_NE(std::string::npos, feedback.find("Rack template saved"));
 
 	controls.UpdateLocked(base::DEPTH_LOOP);
-	controls.LayoutLiveView({900u, 650u}, true);
+	controls.LayoutLiveView({900u, 650u}, true, rightRail);
 	EXPECT_FALSE(view->IsVisible());
 	view->DetachGuiOwnershipForRetirement();
 }
