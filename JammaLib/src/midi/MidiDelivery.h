@@ -112,6 +112,12 @@ namespace midi
 			std::size_t ReleaseSlot = 0u; // Audio only; preserves the per-block ingress budget.
 			bool ReleaseQueued = false; // Job producer only.
 			bool EmitSourceLossRelease = true; // Frozen before queue publication.
+			bool WaitForRecordedSeam = false; // Callback-owned after construction.
+			bool OpenedAtSeam = false;
+			bool RetrySeamChase = false;
+			std::bitset<16> AcceptedSustain;
+			std::shared_ptr<const MidiDestination> AdmittedMonitor;
+			unsigned int MonitorChannel = 0u;
 		};
 	private:
 		struct ImmediateMidi
@@ -145,11 +151,16 @@ namespace midi
 			std::array<MidiChannelRoute,16> ChannelRoutes{};
 			std::string GroupId;
 			std::optional<base::SelectDepth> TransientDepth;
+			const midi::MidiLoop* RecordedSource = nullptr;
+			bool MidiStreamOwner = false;
+			bool WaitForRecordedSeam = false;
+			std::shared_ptr<vst::IVstPlugin> AdmittedMonitor;
+			unsigned int MonitorChannel = 0u;
 
 			base::SelectDepth LiveDepth() const noexcept
 			{
 				if (TransientDepth) return *TransientDepth;
-				if (Loop) return base::DEPTH_LOOP;
+				if (Loop || MidiStreamOwner) return base::DEPTH_LOOP;
 				return Take ? base::DEPTH_LOOPTAKE : base::DEPTH_STATION;
 			}
 		};
@@ -226,10 +237,14 @@ namespace midi
 		public:
 			explicit MidiPlaybackSink(const PreparedState& state) noexcept : _state(state) {}
 			void OnEvent(unsigned int outputIndex, const midi::MidiEvent& event) noexcept override;
+			bool OnLoopSeam(unsigned int outputIndex) noexcept override;
+			void FinishLoopSeam() noexcept override { _chasingSeam = false; }
 			bool TryOnEvent(unsigned int outputIndex, const midi::MidiEvent& event) noexcept override;
 			bool TryOnVoiceEvent(unsigned int outputIndex, const midi::MidiEvent& event, const midi::MidiVoiceEvent& voice) noexcept override;
 		private:
 			const PreparedState& _state;
+			bool _chasingSeam = false;
+			std::bitset<MaxSources> _chasedThisBlock;
 		};
 
 		static bool _TryDeliverMidi(MidiDestination& destination, const midi::MidiEvent& event, bool isRealtime, MidiPlaybackBinding* owner = nullptr, const midi::MidiVoiceEvent& voice = {}) noexcept;

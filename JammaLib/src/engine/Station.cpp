@@ -1202,6 +1202,7 @@ ActionResult Station::OnAction(TriggerAction action)
         for (const auto& entry : replay.Events)
             newLoopTake->RecordMidiEvent(entry.Event, entry.Device, *timing.TriggerSample);
         if (!midiInputChannels.empty()) _captureHistory.TrackTarget(newLoopTake);
+        _AdmitCapturedRack(action, newLoopTake);
 		if (pendingSeed && !IsRemote())
 			newLoopTake->SetTransportMidiBaseGrid(static_cast<std::uint32_t>(pendingSeed->LengthSamps),
 				static_cast<std::uint32_t>(pendingSeed->LengthSamps / pendingSeed->GrainSamps), pendingSeed->RecordingPlaybackRate);
@@ -1424,6 +1425,7 @@ ActionResult Station::OnAction(TriggerAction action)
 			transportStartSamps);
 		newLoopTake->SetActiveBounce(sourceLoopTake, action.OverdubWriter);
         if (!midiInputChannels.empty()) _captureHistory.TrackTarget(newLoopTake);
+        _AdmitCapturedRack(action, newLoopTake);
 
 		res.SourceId = sourceId;
 		res.TargetId = newLoopTake->Id();
@@ -1736,6 +1738,7 @@ void Station::Reset()
 	}
 	Jammable::Reset();
 	_captureHistory.Reset();
+	_CancelRackGroupLoads();
 
 	if (_stationModel)
 		_stationModel->ResetStationLevel();
@@ -1823,6 +1826,7 @@ void Station::AddTake(std::shared_ptr<LoopTake> take)
 	take->SetRemoteMidiQuantisationGrid(_remoteMidiGrid, _remoteMidiGridOriginSamps, _remoteMidiSourceLength);
 	take->SetInitialLocalTransportOffsetSamps(TransportOffsetSamps());
 	_backLoopTakes.push_back(take);
+	_QueueRestoredMidiStreamRacks(take);
 	_ApplyMidiQuantisationPhaseOffset();
 	_ArrangeChildren();
 	_flipTakeBuffer = true;
@@ -2767,6 +2771,15 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 				break;
 			}
 		}
+	const auto qualifyRecordedRack = [&](midi::MidiDelivery::PreparedRack& rack) {
+		const auto capture = std::find_if(_capturedRacks.begin(), _capturedRacks.end(),
+			[&](const auto& entry) { return entry.Installed.lock() == rack.Chain; });
+		if (capture == _capturedRacks.end()) return;
+		rack.WaitForRecordedSeam = !capture->Restoring;
+		rack.AdmittedMonitor = capture->Monitor.lock();
+		for (auto channel = 0u; channel < rack.ChannelRoutes.size(); ++channel)
+			if (!rack.ChannelRoutes[channel].PluginIds.empty()) { rack.MonitorChannel = channel; break; }
+	};
 	for (const auto& take : state->OwnedLoopTakes)
 	{
 		const auto render = take->PrepareRenderState();
@@ -2774,16 +2787,33 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 		sources.push_back({take, render->MidiSources, render->Audio});
 		const auto width = render->Audio ? static_cast<unsigned int>(render->Audio->VstBlockPtrs.size()) : 0u;
 		if (render->Chain && render->Chain->NumPlugins())
+		{
 			childRacks.push_back({render->Chain, take.get(), nullptr, width,
 				take->AllowedMidiChannelMask(), take->MidiChannelRoutes()});
+			qualifyRecordedRack(childRacks.back());
+		}
+		for (const auto& lane : render->MidiStreamLanes)
+		{
+			std::array<midi::MidiChannelRoute, 16> routes{};
+			routes[lane.Channel].PluginIds.push_back(lane.IngressPluginId);
+			childRacks.push_back({lane.Chain, take.get(), nullptr, static_cast<unsigned int>(lane.Channels.size()),
+				static_cast<std::uint16_t>(1u << lane.Channel), std::move(routes)});
+			auto& rack = childRacks.back();
+			qualifyRecordedRack(rack);
+			rack.RecordedSource = lane.Stream.get();
+			rack.MidiStreamOwner = true;
+		}
 		if (render->Audio)
 			for (auto index = std::size_t{0u}; index < render->Audio->Loops.size(); ++index)
 			{
 				const auto& loop = render->Audio->Loops[index];
 				const auto& loopChain = render->LoopChains[index];
 				if (loop && loopChain && loopChain->NumPlugins())
+				{
 					childRacks.push_back({loopChain, take.get(), loop, 1u,
 						loop->AllowedMidiChannelMask(), loop->MidiChannelRoutes()});
+					qualifyRecordedRack(childRacks.back());
+				}
 			}
 	}
 	state->Midi.Generation = state->Generation;
@@ -2995,6 +3025,11 @@ void Station::_WireVuSliders()
 
 void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, bool flushLiveHeld) noexcept
 {
+	std::erase_if(_capturedRacks, [&](const auto& capture) {
+		if (capture.Take.lock() != take) return false;
+		std::erase(_rackGroupLoads, capture.Job);
+		return true;
+	});
 	if (const auto request = _firstMasterRecording.load(); request && request->Take == take)
 		request->Clock->CancelRecordingSeedOnOwner(request->Timing.Version);
 	if (flushLiveHeld)
@@ -3083,7 +3118,8 @@ std::shared_ptr<vst::RackGroupLoadResult> Station::InstantiateRackTemplate(base:
 	for (const auto& group : LiveRackGroups(depth)) occupy(group.Configuration.Channel);
 	for (const auto& load : _rackGroupLoads)
 	{
-		if (load->Depth != static_cast<unsigned int>(depth)) continue;
+		if (load->Depth != static_cast<unsigned int>(depth) || std::any_of(_capturedRacks.begin(), _capturedRacks.end(),
+			[&](const auto& captured) { return captured.Job == load; })) continue;
 		occupy(load->Configuration.Channel);
 		pendingSlots += load->Configuration.Entries.size();
 	}
@@ -3157,6 +3193,186 @@ bool Station::RestoreStationRackGroup(std::vector<io::JamFile::VstEntry> entries
 	return load.Installed;
 }
 
+void Station::_AdmitCapturedRack(const TriggerAction& action, const std::shared_ptr<LoopTake>& take)
+{
+	if (action.MidiInputDevices.empty()) return;
+
+	std::optional<LiveRackSelection> route;
+	unsigned int channel = 0u;
+	if (action.CaptureMidiSource)
+	{
+		channel = action.CaptureMidiSource->EffectiveChannel;
+		route = ResolveLiveRack(static_cast<std::uint8_t>(channel));
+	}
+	else
+	{
+		for (auto candidate = std::uint8_t{0u}; candidate < 16u; ++candidate)
+		{
+			auto winner = ResolveLiveRack(candidate);
+			if (!winner || !winner->Transient) continue;
+			if (route)
+			{
+				_rackTemplateDiagnostic = "The recording has multiple possible live rack channels.";
+				std::cerr << "[VST][record] " << _rackTemplateDiagnostic << '\n';
+				return;
+			}
+			channel = candidate;
+			route = std::move(winner);
+		}
+	}
+	if (!route || !route->Transient) return;
+	const auto& groups = LiveRackGroups(route->Depth);
+	const auto group = std::find_if(groups.begin(), groups.end(), [&](const auto& candidate) {
+		return candidate.Chain == route->Chain && candidate.Configuration.Channel == channel + 1u;
+	});
+	if (group == groups.end()) return;
+
+	std::optional<std::string> device;
+	if (action.CaptureMidiSource && action.CaptureMidiSource->DeviceIndex &&
+		*action.CaptureMidiSource->DeviceIndex < action.MidiInputDevices.size())
+		device = action.MidiInputDevices[*action.CaptureMidiSource->DeviceIndex];
+	auto stream = take->ResolveCapturedMidiStream(channel, device);
+	auto audioLoop = route->Depth == base::DEPTH_LOOP && !action.InputChannels.empty()
+		? take->ResolveCapturedAudioLoop() : nullptr;
+	if (!stream || (route->Depth == base::DEPTH_LOOP && !action.InputChannels.empty() && !audioLoop))
+	{
+		_rackTemplateDiagnostic = "The recording rack needs a unique capture stream and Loop destination.";
+		std::cerr << "[VST][record] " << _rackTemplateDiagnostic << '\n';
+		return;
+	}
+	std::shared_ptr<vst::IVstPlugin> monitor;
+	std::size_t ingressIndex = 0u;
+	for (; ingressIndex < route->Chain->NumPlugins(); ++ingressIndex)
+	{
+		const auto plugin = route->Chain->GetPlugin(ingressIndex);
+		if (plugin && plugin->Role() == vst::RenderRole::Instrument && plugin->MidiInput().Known && plugin->MidiInput().Notes)
+		{
+			monitor = plugin;
+			break;
+		}
+	}
+
+	auto job = std::make_shared<vst::RackGroupLoad>();
+	job->Configuration = group->Configuration;
+	job->CaptureChain = route->Chain;
+	job->Depth = route->Depth;
+	CapturedRack capture;
+	capture.Take = take;
+	capture.AudioLoop = audioLoop;
+	capture.Stream = stream;
+	if (!monitor) return;
+	capture.Monitor = monitor;
+	capture.IngressIndex = ingressIndex;
+	capture.AudioOwner = !!audioLoop;
+	capture.Job = job;
+	capture.RoutingGeneration = route->RoutingGeneration;
+	capture.CaptureToken = action.CaptureToken;
+	capture.OwnerRevision = audioLoop ? audioLoop->RackRevision() : take->RackRevision();
+	_capturedRacks.push_back(std::move(capture));
+	_QueueRackGroup(std::move(job));
+}
+
+void Station::_QueueRestoredMidiStreamRacks(const std::shared_ptr<LoopTake>& take)
+{
+	for (const auto& rack : take->MidiStreamRacks())
+	{
+		if (rack.Chain) continue;
+		auto job = std::make_shared<vst::RackGroupLoad>();
+		job->Configuration = {rack.Channel + 1u, rack.Configuration.Entries};
+		job->Depth = base::DEPTH_LOOP;
+		CapturedRack capture;
+		capture.Take = take;
+		capture.Stream = rack.Stream;
+		capture.Job = job;
+		capture.Restoring = true;
+		const auto ingress = std::find_if(rack.Configuration.Entries.begin(), rack.Configuration.Entries.end(),
+			[&](const auto& entry) { return entry.Id == rack.Configuration.IngressPluginId; });
+		capture.IngressIndex = static_cast<std::size_t>(ingress - rack.Configuration.Entries.begin());
+		_capturedRacks.push_back(std::move(capture));
+		_QueueRackGroup(std::move(job));
+	}
+}
+
+bool Station::CanRetryCapturedRacks(const std::shared_ptr<LoopTake>& take) const
+{
+	return take && std::any_of(_capturedRacks.begin(), _capturedRacks.end(), [&](const auto& capture) {
+		return capture.Retry && capture.Job && capture.Take.lock() == take;
+	});
+}
+
+bool Station::RetryCapturedRacks(const std::shared_ptr<LoopTake>& take)
+{
+	bool queued = false;
+	for (auto& capture : _capturedRacks)
+	{
+		if (!capture.Retry || !capture.Job || capture.Take.lock() != take) continue;
+		auto job = std::make_shared<vst::RackGroupLoad>();
+		job->Depth = capture.Job->Depth;
+		job->Configuration = capture.Job->Configuration;
+		job->CaptureChain = capture.Job->CaptureChain;
+		job->StateCaptured = capture.Job->StateCaptured;
+		capture.Job = job;
+		capture.Retry = false;
+		_QueueRackGroup(std::move(job));
+		queued = true;
+	}
+	return queued;
+}
+
+void Station::_CompleteCapturedRack(CapturedRack& capture, const std::shared_ptr<vst::VstChain>& chain,
+	const std::shared_ptr<vst::IVstPlugin>& instrument)
+{
+	const auto take = capture.Take.lock();
+	const auto stream = capture.Stream.lock();
+	const auto loop = capture.AudioLoop.lock();
+	const auto& load = capture.Job;
+	if (!take || !stream || (capture.AudioOwner && !loop) || take->IsCaptureCancelled() ||
+		std::find(_backLoopTakes.begin(), _backLoopTakes.end(), take) == _backLoopTakes.end() ||
+		(!capture.Restoring && (loop ? loop->RackRevision() : take->RackRevision()) != capture.OwnerRevision))
+	{
+		capture.Job.reset();
+		return;
+	}
+
+	const auto channel = load->Configuration.Channel - 1u;
+	const bool streamOwner = load->Depth == base::DEPTH_LOOP && !loop;
+	std::string ingress;
+	if ((capture.Restoring || load->StateCaptured) && capture.IngressIndex < load->Configuration.Entries.size())
+		ingress = load->Configuration.Entries[capture.IngressIndex].Id;
+
+	const io::JamFile::MidiStreamRack configuration{load->Configuration.Entries, std::move(ingress)};
+	const auto publish = [&] { return _PublishAudioState(); };
+	bool installed = false;
+	const auto routed = chain && configuration.Valid() ? chain->GetPlugin(capture.IngressIndex) : nullptr;
+	if (instrument && routed && routed->Role() == vst::RenderRole::Instrument && routed->MidiInput().Notes &&
+		vst::RackState::LatencyFeasible(*chain, _RackFormat().MaxChildLatency))
+	{
+		capture.Installed = chain; // Include seam metadata in the same publication.
+		if (streamOwner)
+			installed = take->SetMidiStreamRack({stream, channel, configuration, chain}) && publish();
+		else if (loop)
+			installed = loop->InstallCapturedRack(configuration, channel, chain, publish);
+		else
+			installed = take->InstallCapturedRack(configuration, channel, chain, publish);
+	}
+	if (!installed)
+	{
+		capture.Installed.reset();
+		if (streamOwner && configuration.Valid()) take->SetMidiStreamRack({stream, channel, configuration});
+		for (auto& plugin : load->Processors)
+			if (plugin) vst::QueueForUiThreadDestroy(std::move(plugin));
+		load->Processors.clear();
+		capture.Retry = true;
+		_rackTemplateDiagnostic = "The recorded VST rack is unavailable. The capture was retained. Use Retry VST on the recorded take.";
+		std::cerr << "[VST][record] " << _rackTemplateDiagnostic << '\n';
+		return;
+	}
+	load->Installed = true;
+	capture.Job.reset();
+	_rackTemplateDiagnostic.clear();
+	RebuildAutomationDispatch();
+}
+
 void Station::_QueueRackGroup(std::shared_ptr<vst::RackGroupLoad> load)
 {
 	load->StationId = Id();
@@ -3169,8 +3385,12 @@ void Station::_CompleteRackGroup(const std::shared_ptr<vst::RackGroupLoad>& load
 	if (!load || load->JamGeneration != _rackJamGeneration || load->StationId != Id() ||
 		std::find(_rackGroupLoads.begin(), _rackGroupLoads.end(), load) == _rackGroupLoads.end()) return;
 
+	const auto capture = std::find_if(_capturedRacks.begin(), _capturedRacks.end(),
+		[&](const auto& candidate) { return candidate.Job == load; });
+	auto format = _RackFormat();
+	if (capture != _capturedRacks.end() && !capture->AudioLoop.expired()) format.Channels = 1u;
 	std::shared_ptr<vst::VstChain> chain;
-	try { chain = vst::RackState::PrepareGroup(*load, _RackFormat()); }
+	try { chain = vst::RackState::PrepareGroup(*load, format); }
 	catch (const std::exception& error) { std::cerr << "[VST][rack] " << error.what() << std::endl; }
 	catch (...) { std::cerr << "[VST][rack] Unknown error during rack activation." << std::endl; }
 	const auto fail = [&](std::string diagnostic) {
@@ -3184,18 +3404,24 @@ void Station::_CompleteRackGroup(const std::shared_ptr<vst::RackGroupLoad>& load
 		}
 		std::erase(_rackGroupLoads, load);
 	};
-	if (!chain) { fail("The VST rack could not be prepared. Check plugin availability, state, and latency."); return; }
-
 	std::shared_ptr<vst::IVstPlugin> firstInstrument;
-	for (std::size_t index = 0u; index < chain->NumPlugins(); ++index)
+	if (chain)
+		for (std::size_t index = 0u; index < chain->NumPlugins(); ++index)
+		{
+			auto plugin = chain->GetPlugin(index);
+			if (plugin->Role() != vst::RenderRole::Instrument) continue;
+			const auto midi = plugin->MidiInput();
+			if (!midi.Known || !midi.Notes) continue;
+			firstInstrument = std::move(plugin);
+			break;
+		}
+	if (capture != _capturedRacks.end())
 	{
-		auto plugin = chain->GetPlugin(index);
-		if (plugin->Role() != vst::RenderRole::Instrument) continue;
-		const auto midi = plugin->MidiInput();
-		if (!midi.Known || !midi.Notes) continue;
-		firstInstrument = std::move(plugin);
-		break;
+		_CompleteCapturedRack(*capture, chain, firstInstrument);
+		std::erase(_rackGroupLoads, load);
+		return;
 	}
+	if (!chain) { fail("The VST rack could not be prepared. Check plugin availability, state, and latency."); return; }
 	if (!firstInstrument) { fail("The VST rack has no playable MIDI instrument."); return; }
 
 	if (load->Depth == base::DEPTH_STATION)
@@ -3267,6 +3493,7 @@ void Station::_CancelRackGroupLoads()
 			load->Result->State = vst::RackGroupLoadResult::Status::Failed;
 		}
 	_rackGroupLoads.clear();
+	_capturedRacks.clear();
 }
 
 void Station::LoadVstPlugin(std::wstring path, std::vector<std::uint8_t> initialState)

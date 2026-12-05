@@ -165,6 +165,13 @@ namespace io
 			std::vector<AutomationPoint> Points;
 		};
 
+		struct MidiStreamRack
+		{
+			std::vector<VstEntry> Entries;
+			std::string IngressPluginId;
+			bool Valid() const;
+		};
+
 		// Metadata in the manifest for a native .jammidi sidecar. Event and lane
 		// payloads live in NativeMidiSidecar so a corrupt asset can skip this stream
 		// without invalidating other takes.
@@ -179,6 +186,8 @@ namespace io
 			std::optional<int> MidiQuantFraction;
 			std::optional<std::int32_t> PhaseOffsetSamps;
 			std::string Id;
+			// Channel and device belong to the stream. The rack consumes only this source.
+			std::optional<MidiStreamRack> Rack;
 		};
 
 		struct LoopTake

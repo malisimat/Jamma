@@ -294,6 +294,8 @@ namespace engine
 		std::uint64_t RackRevision() const noexcept { return _rackRevision.load(std::memory_order_acquire); }
 		bool MoveVstSlot(const vst::RackMove& move);
 		void SetAllowedMidiChannels(const std::vector<int>& channels);
+		bool InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
+			const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish);
 		const std::vector<int>& AllowedMidiChannels() const noexcept { return _allowedMidiChannels; }
 		std::uint16_t AllowedMidiChannelMask() const noexcept { return _allowedMidiChannelMask; }
 		const std::array<midi::MidiChannelRoute,16>& MidiChannelRoutes() const noexcept { return _midiChannelRoutes; }
@@ -492,7 +494,20 @@ namespace engine
 			unsigned int Channel = 0u;
 			std::string Device;
 			midi::MidiLoop::ExportState Loop;
+			std::optional<io::JamFile::MidiStreamRack> Rack;
 		};
+		struct MidiStreamRack
+		{
+			std::shared_ptr<midi::MidiLoop> Stream;
+			unsigned int Channel = 0u;
+			io::JamFile::MidiStreamRack Configuration;
+			std::shared_ptr<vst::VstChain> Chain;
+		};
+		const std::vector<MidiStreamRack>& MidiStreamRacks() const noexcept { return _midiStreamRacks; }
+		std::shared_ptr<midi::MidiLoop> ResolveCapturedMidiStream(unsigned int channel,
+			const std::optional<std::string>& device) const;
+		std::shared_ptr<Loop> ResolveCapturedAudioLoop() const;
+		bool SetMidiStreamRack(MidiStreamRack rack);
 		struct MidiExportState
 		{
 			std::vector<MidiStreamExport> Streams;
@@ -593,16 +608,31 @@ namespace engine
 
 		// Captured off callback together with the Station delivery topology. Audio
 		// never independently borrows a newer chain or MIDI source membership.
+		struct MidiStreamRenderLane
+		{
+			std::shared_ptr<midi::MidiLoop> Stream;
+			std::shared_ptr<vst::VstChain> Chain;
+			unsigned int Channel = 0u;
+			std::string IngressPluginId;
+			std::vector<float> Samples;
+			std::vector<float*> Channels;
+			std::vector<float> InstrumentSamples;
+			std::vector<float*> InstrumentChannels;
+		};
+
 		struct RenderState
 		{
 			std::shared_ptr<const AudioState> Audio;
 			std::shared_ptr<vst::VstChain> Chain;
 			std::vector<std::shared_ptr<vst::VstChain>> LoopChains;
 			std::vector<std::shared_ptr<midi::MidiLoop>> MidiSources;
+			std::vector<MidiStreamRenderLane> MidiStreamLanes;
 		};
 	protected:
 
 		using MidiLoopSnapshot = std::vector<std::shared_ptr<midi::MidiLoop>>;
+		// Structural owner only. The audio callback uses the prepared render lanes.
+		std::vector<MidiStreamRack> _midiStreamRacks;
 
 		gui::GuiRackParams _GetRackParams(utils::Size2d size);
 		bool _RecordMidiEventUnlocked(const midi::MidiEvent& ev,

@@ -34,6 +34,8 @@ namespace vst
 		bool PreInitOnUiThread();
 		io::JamFile::VstRackGroup Configuration;
 		std::vector<std::shared_ptr<IVstPlugin>> Processors;
+		std::shared_ptr<VstChain> CaptureChain;
+		bool StateCaptured = false;
 		std::shared_ptr<RackGroupLoadResult> Result;
 		std::string StationId;
 		std::uint64_t JamGeneration = 0u;

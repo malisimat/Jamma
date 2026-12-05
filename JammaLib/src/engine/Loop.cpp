@@ -2502,6 +2502,39 @@ void engine::Loop::_InitialisePlaybackOffset() noexcept
     _playbackOffsetPublished.store(true, std::memory_order_release);
 }
 
+bool Loop::InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
+	const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish)
+{
+	if (channel >= 16u || !rack.Valid() || !chain || chain->NumPlugins() != rack.Entries.size()) return false;
+	std::lock_guard lock(_vstPathsMutex);
+	if (!_vstSavedEntries.empty() || _vstJobsPending.load(std::memory_order_acquire) || _vstChain.load()) return false;
+	auto savedChannels = _allowedMidiChannels;
+	auto savedRoutes = _midiChannelRoutes;
+	const auto savedMask = _allowedMidiChannelMask;
+	std::vector<std::wstring> paths;
+	for (const auto& entry : rack.Entries) paths.push_back(utils::DecodeUtf8(entry.Path));
+	_vstSavedEntries = rack.Entries;
+	_vstPluginPaths = std::move(paths);
+	_allowedMidiChannels = {static_cast<int>(channel + 1u)};
+	_allowedMidiChannelMask = static_cast<std::uint16_t>(1u << channel);
+	_midiChannelRoutes = {};
+	_midiChannelRoutes[channel].PluginIds = {rack.IngressPluginId};
+	_vstChain.store(chain, std::memory_order_release);
+	if (publish())
+	{
+		++_rackRevision;
+		_changesMade = true;
+		return true;
+	}
+	_vstChain.store(nullptr, std::memory_order_release);
+	_vstSavedEntries.clear();
+	_vstPluginPaths.clear();
+	_allowedMidiChannels = std::move(savedChannels);
+	_allowedMidiChannelMask = savedMask;
+	_midiChannelRoutes = std::move(savedRoutes);
+	return false;
+}
+
 void Loop::SetAllowedMidiChannels(const std::vector<int>& channels)
 {
 	std::vector<int> filtered;

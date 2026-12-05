@@ -320,6 +320,8 @@ namespace engine
 		// Jam export uses the stopped-reader plugin state API on the job owner.
 		std::optional<std::vector<io::JamFile::VstRackGroup>> LiveRackEntriesAfterReadersStopped(base::SelectDepth depth) const;
 		std::vector<actions::JobAction> TakeRackGroupJobs();
+		bool CanRetryCapturedRacks(const std::shared_ptr<LoopTake>& take) const;
+		bool RetryCapturedRacks(const std::shared_ptr<LoopTake>& take);
 		bool CaptureRackTemplate(const std::string& pluginId, std::vector<io::JamFile::VstEntry>& output) const;
 		bool SetRackTemplate(std::vector<io::JamFile::VstEntry> entries);
 		const std::optional<std::vector<io::JamFile::VstEntry>>& RackTemplate() const noexcept { return _rackTemplate; }
@@ -557,6 +559,27 @@ namespace engine
 		std::array<std::vector<LiveRackGroup>, 3> _liveRackGroups;
 		std::array<unsigned int, 3> _lastRackGroupChannels{};
 		std::vector<std::shared_ptr<vst::RackGroupLoad>> _rackGroupLoads;
+		struct CapturedRack
+		{
+			std::weak_ptr<LoopTake> Take;
+			std::weak_ptr<Loop> AudioLoop;
+			std::weak_ptr<midi::MidiLoop> Stream;
+			std::weak_ptr<vst::IVstPlugin> Monitor;
+			std::weak_ptr<vst::VstChain> Installed;
+			std::shared_ptr<vst::RackGroupLoad> Job;
+			std::uint64_t RoutingGeneration = 0u;
+			std::uint64_t CaptureToken = 0u;
+			std::uint64_t OwnerRevision = 0u;
+			std::size_t IngressIndex = 0u;
+			bool AudioOwner = false;
+			bool Restoring = false;
+			bool Retry = false;
+		};
+		std::vector<CapturedRack> _capturedRacks;
+		void _AdmitCapturedRack(const actions::TriggerAction& action, const std::shared_ptr<LoopTake>& take);
+		void _QueueRestoredMidiStreamRacks(const std::shared_ptr<LoopTake>& take);
+		void _CompleteCapturedRack(CapturedRack& capture, const std::shared_ptr<vst::VstChain>& chain,
+			const std::shared_ptr<vst::IVstPlugin>& instrument);
 		std::uint64_t _rackJamGeneration = 1u;
 		std::string _rackTemplateDiagnostic;
 		void _QueueRackGroup(std::shared_ptr<vst::RackGroupLoad> load);

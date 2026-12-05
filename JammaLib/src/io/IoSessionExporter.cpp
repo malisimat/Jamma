@@ -572,6 +572,7 @@ namespace io
 							stream.Loop.LoopLengthSamps, stream.Loop.AutomationGlobalSampleOrigin });
 						auto& manifestStream = jamTake.MidiStreams.back();
 						manifestStream.Id = stream.Id;
+						manifestStream.Rack = stream.Rack;
 						const auto& overrides = stream.Loop.LoopQuantisation;
 						manifestStream.MidiQuantEnabled = overrides.Enabled;
 						if (overrides.Fraction)

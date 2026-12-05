@@ -51,7 +51,7 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 		|| destinationCount > MaxDestinations) return false;
 
 	std::erase_if(_midiDestinations, [](const auto& entry) { return entry.expired(); });
-	std::vector<engine::LoopTake*> destinationTakes;
+	std::vector<std::size_t> destinationRacks;
 	std::array<int, 16> livePriorities;
 	livePriorities.fill(-1);
 	const auto stationLatency = chain ? static_cast<std::uint64_t>(std::max(0, chain->GetLatencySamples())) : 0u;
@@ -60,9 +60,9 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 		const auto& rack = state.Racks[rackIndex];
 		if (!rack.Chain) continue;
 		std::uint64_t ancestorLatency = rack.LiveDepth() != base::DEPTH_STATION ? stationLatency : 0u;
-		if (rack.Loop)
+		if (rack.Loop || rack.MidiStreamOwner)
 			for (const auto& ancestor : state.Racks)
-				if (ancestor.Take == rack.Take && !ancestor.Loop && ancestor.Chain)
+				if (ancestor.Take == rack.Take && !ancestor.Loop && !ancestor.MidiStreamOwner && ancestor.Chain)
 					ancestorLatency += static_cast<std::uint64_t>(std::max(0, ancestor.Chain->GetLatencySamples()));
 		for (std::size_t index = 0; index < rack.Chain->NumPlugins(); ++index)
 		{
@@ -87,7 +87,7 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 			// One processor has exactly one block lifecycle even in malformed shared topology.
 			if (std::find(state.MidiDestinations.begin(), state.MidiDestinations.end(), destination) != state.MidiDestinations.end()) return false;
 			state.MidiDestinations.push_back(destination);
-			destinationTakes.push_back(rack.Take);
+			destinationRacks.push_back(rackIndex);
 			state.DestinationLegacyVelocity.push_back(!rack.Take);
 			state.DestinationPathLatency.push_back(ancestorLatency + static_cast<std::uint64_t>(std::max(0, rack.Chain->GetLatencySamplesFrom(index))));
 			std::uint16_t mask = 0u;
@@ -170,20 +170,26 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 			for (auto channel = 0u; channel < 16u; ++channel)
 				if (removed & (1u << channel)) ++retirements[channel];
 		}
-	// No-rack/disabled takes impose no MIDI callback work and must never freeze
-	// ordinary audio membership merely because they contain many recorded streams.
-	std::erase_if(state.SourceGroups, [&](const auto& group) {
-		for (std::size_t index = 0u; index < state.MidiDestinations.size(); ++index)
-			if (state.DestinationHasMidiInput[index] && (!destinationTakes[index] || destinationTakes[index] == group.Take.get())) return false;
-		return true;
-	});
+	const auto acceptsSource = [&](std::size_t index, const auto& group, const auto& stream) {
+		const auto& rack = state.Racks[destinationRacks[index]];
+		return state.DestinationHasMidiInput[index] && (!rack.Take || rack.Take == group.Take.get())
+			&& (!rack.RecordedSource || rack.RecordedSource == stream.get());
+	};
+	// No-rack/disabled streams impose no MIDI callback work.
+	for (auto& group : state.SourceGroups)
+		std::erase_if(group.Sources, [&](const auto& stream) {
+			for (std::size_t index = 0u; index < state.MidiDestinations.size(); ++index)
+				if (acceptsSource(index, group, stream)) return false;
+			return true;
+		});
+	std::erase_if(state.SourceGroups, [](const auto& group) { return group.Sources.empty(); });
 	std::size_t sourceCount = 0u, bindingCount = 0u;
 	for (const auto& group : state.SourceGroups)
 	{
 		sourceCount += group.Sources.size();
-		for (std::size_t index = 0u; index < state.MidiDestinations.size(); ++index)
-			if (state.DestinationHasMidiInput[index] && (!destinationTakes[index] || destinationTakes[index] == group.Take.get()))
-				bindingCount += group.Sources.size();
+		for (const auto& stream : group.Sources)
+			for (std::size_t index = 0u; index < state.MidiDestinations.size(); ++index)
+				if (acceptsSource(index, group, stream)) ++bindingCount;
 	}
 	std::size_t retainedCount = state.MidiDestinations.size();
 	if (previous)
@@ -203,7 +209,7 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 		for (const auto& loop : group.Sources)
 			for (std::size_t index=0u; index<state.MidiDestinations.size(); ++index)
 			{
-				if (!state.DestinationHasMidiInput[index] || (destinationTakes[index] && destinationTakes[index]!=group.Take.get())) continue;
+				if (!acceptsSource(index, group, loop)) continue;
 				const auto& destination=state.MidiDestinations[index];
 				const bool reused=std::any_of(_midiPlaybackBindings.begin(),_midiPlaybackBindings.end(),[&](const auto& existing) {
 					return existing->Take==group.Take && existing->Loop==loop && existing->Destination==destination
@@ -220,7 +226,7 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 			std::vector<std::size_t> indices;
 			for (std::size_t index = 0u; index < state.MidiDestinations.size(); ++index)
 			{
-				if (!state.DestinationHasMidiInput[index] || (destinationTakes[index] && destinationTakes[index] != group.Take.get())) continue;
+				if (!acceptsSource(index, group, loop)) continue;
 				const auto& destination = state.MidiDestinations[index];
 				std::shared_ptr<MidiPlaybackBinding> binding;
 				for (const auto& existing : _midiPlaybackBindings)
@@ -233,6 +239,12 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 					binding->Take = group.Take;
 					binding->Loop = loop;
 					binding->Destination = destination;
+					const auto& rack = state.Racks[destinationRacks[index]];
+					binding->WaitForRecordedSeam = rack.WaitForRecordedSeam;
+					const auto monitor = std::find_if(state.MidiDestinations.begin(), state.MidiDestinations.end(),
+						[&](const auto& candidate) { return rack.AdmittedMonitor && candidate->Plugin == rack.AdmittedMonitor; });
+					if (monitor != state.MidiDestinations.end()) binding->AdmittedMonitor = *monitor;
+					binding->MonitorChannel = rack.MonitorChannel;
 					_midiPlaybackBindings.push_back(binding);
 				}
 				bindings.push_back(binding);
@@ -887,6 +899,40 @@ void MidiDelivery::_DispatchLiveMidi(const PreparedState& state, const MidiEvent
 	}
 }
 
+bool MidiDelivery::MidiPlaybackSink::OnLoopSeam(unsigned int outputIndex) noexcept
+{
+	_chasingSeam = false;
+	if (outputIndex >= _state.MidiPlaybackRoutes.size() || _chasedThisBlock.test(outputIndex)) return false;
+	for (const auto& binding : _state.MidiPlaybackRoutes[outputIndex])
+	{
+		binding->OpenedAtSeam = false;
+		if (binding->RetrySeamChase)
+		{
+			binding->RetrySeamChase = false;
+			binding->OpenedAtSeam = true;
+			_chasingSeam = true;
+			continue;
+		}
+		if (!binding->WaitForRecordedSeam) continue;
+		bool monitored = false;
+		if (const auto* destination = binding->AdmittedMonitor.get())
+		{
+			const auto channel = binding->MonitorChannel;
+			monitored = destination->LiveSustain.test(channel);
+			for (auto note = 0u; note < 128u && !monitored; ++note)
+				monitored = destination->LiveHeld.test(channel * 128u + note);
+		}
+		if (!monitored)
+		{
+			binding->WaitForRecordedSeam = false;
+			binding->OpenedAtSeam = true;
+			_chasingSeam = true;
+		}
+	}
+	if (_chasingSeam) _chasedThisBlock.set(outputIndex);
+	return _chasingSeam;
+}
+
 void MidiDelivery::MidiPlaybackSink::OnEvent(unsigned int outputIndex, const MidiEvent& event) noexcept
 {
 	(void)TryOnEvent(outputIndex, event);
@@ -911,12 +957,16 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 	for (auto routeIndex = std::size_t{0u}; routeIndex < _state.MidiPlaybackRoutes[outputIndex].size(); ++routeIndex)
 	{
 		const auto& binding = _state.MidiPlaybackRoutes[outputIndex][routeIndex];
-		if (binding->Take->IsSourceLossCancelled() && event.IsNoteOn()) continue;
+		if (binding->WaitForRecordedSeam || (_chasingSeam && !binding->OpenedAtSeam) ||
+			(binding->Take->IsSourceLossCancelled() && event.IsNoteOn())) continue;
 		auto& destination = *binding->Destination;
 		const auto channel = event.Channel();
 		if (!(binding->AllowedChannels & (1u << channel)) &&
 			!(event.IsNoteOff() && binding->Held.test(slot)) &&
 			!(sustainRelease && binding->AudibleSustain.test(channel))) continue;
+		const bool sustainAttack = event.MessageType() == 0xb0u && event.data1 == 64u && !sustainRelease;
+		if (_chasingSeam && ((event.IsNoteOn() && binding->Held.test(slot)) ||
+			(sustainAttack && binding->AcceptedSustain.test(channel)))) continue;
 		eligible = true;
 		const bool suppressSource = binding->Take->IsMuted() || binding->Take->IsSourceLossCancelled();
 		if (suppressSource && release)
@@ -934,6 +984,9 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 		}
 		const bool delivered = MidiDelivery::_TryDeliverMidi(destination, deliveredEvent,
 			suppressSource || immediateRelease, binding.get(), voice);
+		if (_chasingSeam && !suppressSource && !delivered) binding->RetrySeamChase = true;
+		if (delivered && sustainRelease) binding->AcceptedSustain.reset(channel);
+		if (delivered && sustainAttack) binding->AcceptedSustain.set(channel);
 		if (release) accepted &= delivered;
 		else accepted |= delivered;
 		if (event.IsNoteOn() && delivered && !binding->Held.test(slot))
@@ -1425,9 +1478,9 @@ bool MidiDelivery::LatencyPathsChanged(const PreparedState& state) noexcept
 	{
 		if (!rack.Chain) continue;
 		auto ancestor = rack.LiveDepth() != base::DEPTH_STATION ? station : 0u;
-		if (rack.Loop)
+		if (rack.Loop || rack.MidiStreamOwner)
 			for (const auto& parent : state.Racks)
-				if (parent.Take == rack.Take && !parent.Loop && parent.Chain)
+				if (parent.Take == rack.Take && !parent.Loop && !parent.MidiStreamOwner && parent.Chain)
 					ancestor += static_cast<std::uint64_t>(std::max(0, parent.Chain->GetLatencySamples()));
 		for (std::size_t index=0u; index<rack.Chain->NumPlugins(); ++index, ++destination)
 			if (destination >= state.DestinationPathLatency.size()

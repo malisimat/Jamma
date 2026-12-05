@@ -292,7 +292,8 @@ ActionResult Trigger::QueueInputEvent(TriggerInputDomain domain,
 	std::optional<std::int64_t> eventTimeUsec,
 	std::optional<std::uint32_t> midiSample,
 	std::optional<KeyboardTriggerReceipt>* admittedDown,
-	std::optional<KeyboardTriggerReceipt>* matchedRelease)
+	std::optional<KeyboardTriggerReceipt>* matchedRelease,
+	std::optional<TriggerAction::MidiCaptureSource> captureMidiSource)
 {
 	if (admittedDown) admittedDown->reset();
 	if (matchedRelease) matchedRelease->reset();
@@ -305,8 +306,7 @@ ActionResult Trigger::QueueInputEvent(TriggerInputDomain domain,
 				action.GetActionTime().time_since_epoch()).count();
 		TriggerInputEdge edge{ rigRevision, bindingIndex, control,
 			match == DualBinding::MATCH_DOWN ? TRIGGER_EDGE_DOWN : TRIGGER_EDGE_UP,
-			edgeTimeUsec, midiSample };
-		edge.InputGeneration = inputGeneration;
+			edgeTimeUsec, midiSample, inputGeneration, captureMidiSource };
 		auto& queue = domain == TRIGGER_INPUT_UI ? _uiInputQueue : _jobInputQueue;
 		if (!queue.Push(edge))
 			_PublishInputFallback(domain, edge);
@@ -376,13 +376,14 @@ ActionResult Trigger::QueueMidiInputEvent(TriggerInputDomain domain,
 	const midi::MidiEvent& event,
 	const base::Action& action,
 	std::int64_t eventTimeUsec,
-	const std::string& device)
+	const std::string& device,
+	std::optional<TriggerAction::MidiCaptureSource> captureMidiSource)
 {
 	unsigned int value = 0u, state = 0u;
 	if (!TryEncodeMidiEvent(event, value, state))
 		return ActionResult::NoAction();
 	return QueueInputEvent(domain, rigRevision, TRIGGER_MIDI, value, state, action,
-		device, eventTimeUsec, event.sampleOffset);
+		device, eventTimeUsec, event.sampleOffset, nullptr, nullptr, captureMidiSource);
 }
 
 void Trigger::OnTick(Time curTime,
@@ -454,9 +455,12 @@ void Trigger::OnTick(Time curTime,
 			_lastActivateTime = Timer::GetZero();
 			_isLastActivateDown = _isLastActivateDownRaw;
 			_currentInputMidiSample = _debouncedActivateMidiSample;
+			_currentInputMidiSource = _debouncedActivateMidiSource;
 			StateMachine(_isLastActivateDownRaw, true, cfg, params);
 			_currentInputMidiSample.reset();
+			_currentInputMidiSource.reset();
 			_debouncedActivateMidiSample.reset();
+			_debouncedActivateMidiSource.reset();
 		}
 
 		elapsedMs = Timer::GetElapsedSeconds(_lastDitchTime, curTime) * 1000.0;
@@ -535,8 +539,10 @@ bool Trigger::_ApplyInputEdge(const TriggerInputEdge& edge,
 	{
 		const auto priorState = _state;
 		_currentInputMidiSample = admittedSample;
+		_currentInputMidiSource = edge.CaptureMidiSource;
 		const auto changed = StateMachine(isDown, isActivate, cfg, params);
 		_currentInputMidiSample.reset();
+		_currentInputMidiSource.reset();
 		if (changed && isActivate && isDown && priorState != _state &&
 			_pendingCompletion == STRUCTURAL_NONE)
 			_activationOutcomeCount.fetch_add(1u, std::memory_order_release);
@@ -566,10 +572,18 @@ bool Trigger::_ApplyInputEdge(const TriggerInputEdge& edge,
 		std::chrono::microseconds(edge.EventTimeUsec));
 	if (!Debounce(isActivate, match, Time(eventDuration)))
 	{
-		if (isActivate) _debouncedActivateMidiSample = admittedSample;
+		if (isActivate)
+		{
+			_debouncedActivateMidiSample = admittedSample;
+			_debouncedActivateMidiSource = edge.CaptureMidiSource;
+		}
 		return false;
 	}
-	if (isActivate) _debouncedActivateMidiSample.reset();
+	if (isActivate)
+	{
+		_debouncedActivateMidiSample.reset();
+		_debouncedActivateMidiSource.reset();
+	}
 	return applyStateMachine();
 }
 
@@ -727,6 +741,9 @@ void Trigger::InputFallback::Publish(const TriggerInputEdge& edge) noexcept
 	EventTimeUsec.store(edge.EventTimeUsec, std::memory_order_relaxed);
 	MidiSample.store(edge.MidiSample.value_or(0u), std::memory_order_relaxed);
 	HasMidiSample.store(edge.MidiSample.has_value(), std::memory_order_relaxed);
+	CaptureMidiChannel.store(edge.CaptureMidiSource ? edge.CaptureMidiSource->EffectiveChannel : 16u, std::memory_order_relaxed);
+	const auto device = edge.CaptureMidiSource ? edge.CaptureMidiSource->DeviceIndex : std::nullopt;
+	CaptureMidiDeviceIndex.store(device ? *device : 65536u, std::memory_order_relaxed);
 	Sequence.fetch_add(1u, std::memory_order_release);
 }
 
@@ -746,6 +763,14 @@ bool Trigger::InputFallback::ReadLatest(std::uint64_t consumedSequence,
 	edge.MidiSample = HasMidiSample.load(std::memory_order_relaxed)
 		? std::optional<std::uint32_t>(MidiSample.load(std::memory_order_relaxed))
 		: std::nullopt;
+	const auto captureChannel = CaptureMidiChannel.load(std::memory_order_relaxed);
+	edge.CaptureMidiSource.reset();
+	if (captureChannel < 16u)
+	{
+		const auto device = CaptureMidiDeviceIndex.load(std::memory_order_relaxed);
+		edge.CaptureMidiSource = TriggerAction::MidiCaptureSource{captureChannel,
+			device < 65536u ? std::optional(static_cast<std::uint16_t>(device)) : std::nullopt};
+	}
 	const auto after = Sequence.load(std::memory_order_acquire);
 	if (before != after || (after & 1u) != 0u)
 		return false;
@@ -1049,7 +1074,9 @@ void Trigger::Reset()
 	_PublishTriggerStateSnapshot();
 	_recordSampCount = 0;
 	_currentInputMidiSample.reset();
+	_currentInputMidiSource.reset();
 	_debouncedActivateMidiSample.reset();
+	_debouncedActivateMidiSource.reset();
 	_loopTakeHistorySize = 0u;
 	_activeHistoryIndex.reset();
 	_delayedActionCount = 0u;
@@ -1191,6 +1218,7 @@ bool Trigger::_QueueStructuralCommand(TriggerAction::TriggerActionType actionTyp
 	command.HistoryToken = historyToken;
 	command.SampleCount = sampleCount;
 	command.MidiSample = _currentInputMidiSample;
+	command.CaptureMidiSource = _currentInputMidiSource;
 	command.PreDelayMs = _preDelayMs;
 	command.ApplyToTargetTake = applyToTargetTake;
 	command.ApplyToSourceTake = applyToSourceTake;
@@ -1336,7 +1364,9 @@ void Trigger::_ResetInputAfterSourceLoss() noexcept
 	_isLastDitchDownRaw = _isLastDitchDown = _isDitchDown = false;
 	_lastActivateTime = _lastDitchTime = Timer::GetZero();
 	_currentInputMidiSample.reset();
+	_currentInputMidiSource.reset();
 	_debouncedActivateMidiSample.reset();
+	_debouncedActivateMidiSource.reset();
 	_consumedInputLossGeneration = generation;
 	_publishedInputLossGeneration.store(generation, std::memory_order_release);
 }
@@ -1508,6 +1538,8 @@ void Trigger::ProcessStructuralActionsOnJob(
 			action.ActionType = command.ActionType;
 			action.SampleCount = command.SampleCount;
 			action.MidiSample = command.MidiSample;
+			action.CaptureMidiSource = command.CaptureMidiSource;
+			action.CaptureToken = command.HistoryToken;
 			action.PreDelayMs = command.PreDelayMs;
 			action.ApplyToTargetTake = command.ApplyToTargetTake;
 			action.ApplyToSourceTake = command.ApplyToSourceTake;
@@ -1898,10 +1930,18 @@ bool Trigger::TryChangeState(DualBinding& binding,
 
 	if (!allowedThrough)
 	{
-		if (isActivate) _debouncedActivateMidiSample = _currentInputMidiSample;
+		if (isActivate)
+		{
+			_debouncedActivateMidiSample = _currentInputMidiSample;
+			_debouncedActivateMidiSource = _currentInputMidiSource;
+		}
 		return false;
 	}
-	if (isActivate) _debouncedActivateMidiSample.reset();
+	if (isActivate)
+	{
+		_debouncedActivateMidiSample.reset();
+		_debouncedActivateMidiSource.reset();
+	}
 
 	switch (trigResult)
 	{

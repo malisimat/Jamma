@@ -18,6 +18,13 @@ bool RackGroupLoad::PreInitOnUiThread()
 {
 	try
 	{
+		if (CaptureChain)
+		{
+			if (!RackState::CaptureEntries(*CaptureChain, Configuration.Entries)) return false;
+			RackState::AssignGroupIdentities(Configuration.Entries);
+			CaptureChain.reset();
+			StateCaptured = true;
+		}
 		for (const auto& entry : Configuration.Entries)
 		{
 			const auto path = utils::DecodeUtf8(entry.Path);

@@ -210,6 +210,7 @@ LoopTake::~LoopTake()
 	_ReleaseReplacementSourceMute();
 	_DrainVstChain(_vstChain.load(std::memory_order_acquire));
 	_DrainVstChain(_backVstChain);
+	for (const auto& rack : _midiStreamRacks) _DrainVstChain(rack.Chain);
 }
 
 std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeParams, io::JamFile::LoopTake takeStruct, std::wstring dir)
@@ -306,6 +307,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 		restored.Channel = streamStruct.Channel;
 		restored.Device = streamStruct.Device;
 		restored.Id = streamStruct.Id;
+		restored.Rack = streamStruct.Rack;
 		restored.Loop.LoopLengthSamps = sidecar->LogicalLength;
         restored.Loop.LoopQuantisation.Enabled = streamStruct.MidiQuantEnabled;
         if (streamStruct.MidiQuantFraction)
@@ -1041,6 +1043,8 @@ void LoopTake::PollPlaybackPluginChanges(const RenderState* prepared) const noex
 {
 	const auto chain = prepared ? prepared->Chain : _vstChain.load(std::memory_order_acquire);
 	if (chain) chain->PollPendingChanges();
+	if (prepared)
+		for (const auto& lane : prepared->MidiStreamLanes) lane.Chain->PollPendingChanges();
 	const auto state = prepared ? prepared->Audio : _AudioStateSnapshot();
 	if (!state) return;
 	for (auto index=std::size_t{0u};index<state->Loops.size();++index)
@@ -1058,6 +1062,10 @@ unsigned int LoopTake::RecordedPlaybackLatencySamps(const RenderState* prepared)
 	const auto state = prepared ? prepared->Audio : _AudioStateSnapshot();
 	if (!state) return own;
 	auto longest = static_cast<std::uint64_t>(own);
+	if (prepared)
+		for (const auto& lane : prepared->MidiStreamLanes)
+			longest = std::max(longest, static_cast<std::uint64_t>(own)
+				+ static_cast<unsigned int>(std::max(0, lane.Chain->GetLatencySamples())));
 	for (auto index=std::size_t{0u};index<state->Loops.size();++index)
 		if (const auto& loop=state->Loops[index])
 		{
@@ -1193,7 +1201,8 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	auto* chain = prepared ? prepared->Chain.get() : chainLease.get();
 	// Keep output routing prepared, but do not scan/mix known silence for a
 	// MIDI-only take. Any local rack must still run for generators and tails.
-	const auto channelCount = state->AudioBuffers.empty() && (!chain || chain->NumPlugins() == 0u)
+	const bool hasStreamLanes = prepared && !prepared->MidiStreamLanes.empty();
+	const auto channelCount = state->AudioBuffers.empty() && (!chain || chain->NumPlugins() == 0u) && !hasStreamLanes
 		? 0u : state->OutputMixers.size();
 	if (channelCount == 0u)
 	{
@@ -1224,6 +1233,17 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		if (srcPtr != scratch)
 			std::copy(srcPtr, srcPtr + sampsToRead, scratch);
 	}
+
+	if (hasStreamLanes)
+		for (const auto& lane : prepared->MidiStreamLanes)
+		{
+			for (auto* channel : lane.Channels) std::fill_n(channel, sampsToRead, 0.0f);
+			lane.Chain->ProcessRack(lane.Channels.data(), lane.InstrumentChannels.data(),
+				static_cast<int>(lane.Channels.size()), sampsToRead);
+			for (std::size_t i = 0u; i < std::min(channelCount, lane.Channels.size()); ++i)
+				for (auto sample = 0u; sample < sampsToRead; ++sample)
+					state->VstBlockPtrs[i][sample] += lane.Channels[i][sample];
+		}
 
 	if (chain && chain->IsActive() && state->VstBlockPtrs.size() >= channelCount
 		&& state->InstrumentPtrs.size() >= channelCount)
@@ -4354,6 +4374,40 @@ bool LoopTake::PublishMidiEdit(const std::shared_ptr<midi::MidiLoop>& loop,
 	return true;
 }
 
+std::shared_ptr<midi::MidiLoop> LoopTake::ResolveCapturedMidiStream(unsigned int channel,
+	const std::optional<std::string>& device) const
+{
+	std::scoped_lock lock(_midiCaptureMutex);
+	std::shared_ptr<midi::MidiLoop> stream;
+	for (std::size_t i = 0u; i < _midiLoops.size(); ++i)
+	{
+		if (!_midiLoops[i] || _midiLoopChannels[i] != channel || (device && _midiLoopDevices[i] != *device))
+			continue;
+		if (stream) return {};
+		stream = _midiLoops[i];
+	}
+	return stream;
+}
+
+std::shared_ptr<Loop> LoopTake::ResolveCapturedAudioLoop() const
+{
+	const auto& loops = _backLoops.empty() ? _loops : _backLoops;
+	return loops.size() == 1u ? loops.front() : nullptr;
+}
+
+bool LoopTake::SetMidiStreamRack(MidiStreamRack rack)
+{
+	if (!rack.Stream || !rack.Configuration.Valid() || rack.Channel >= 16u) return false;
+	std::scoped_lock lock(_midiCaptureMutex);
+	const auto stream = std::find(_midiLoops.begin(), _midiLoops.end(), rack.Stream);
+	if (stream == _midiLoops.end() || rack.Channel != _midiLoopChannels[stream - _midiLoops.begin()]) return false;
+	const auto existing = std::find_if(_midiStreamRacks.begin(), _midiStreamRacks.end(),
+		[&](const auto& candidate) { return candidate.Stream == rack.Stream; });
+	if (existing == _midiStreamRacks.end()) _midiStreamRacks.push_back(std::move(rack));
+	else *existing = std::move(rack);
+	return true;
+}
+
 bool LoopTake::SnapshotMidiForExport(MidiExportState& state) const
 {
 	// The paused scene boundary excludes audio callbacks, but the MIDI ingress
@@ -4401,6 +4455,15 @@ bool LoopTake::SnapshotMidiForExport(MidiExportState& state) const
 		stream.Id = _midiLoops[i]->Id();
 		if (!_midiLoops[i]->SnapshotForExport(stream.Loop, anchorCorrection))
 			return false;
+		const auto rack = std::find_if(_midiStreamRacks.begin(), _midiStreamRacks.end(),
+			[&](const auto& candidate) { return candidate.Stream == _midiLoops[i]; });
+		if (rack != _midiStreamRacks.end() && IsCompletedRecording())
+		{
+			stream.Rack = rack->Configuration;
+			if (rack->Chain && !vst::RackState::CaptureEntries(*rack->Chain, stream.Rack->Entries,
+				vst::RackState::StateCapture::ReadersStopped))
+				return false;
+		}
 		exported.Streams.push_back(std::move(stream));
 	}
 
@@ -4423,6 +4486,7 @@ bool LoopTake::RestoreMidiFromExport(const MidiExportState& state)
 	std::vector<std::shared_ptr<midi::MidiLoop>> restoredLoops;
 	std::vector<unsigned int> restoredChannels;
 	std::vector<std::string> restoredDevices;
+	std::vector<MidiStreamRack> restoredRacks;
 	restoredLoops.reserve(state.Streams.size());
 	restoredChannels.reserve(state.Streams.size());
 	restoredDevices.reserve(state.Streams.size());
@@ -4447,6 +4511,8 @@ bool LoopTake::RestoreMidiFromExport(const MidiExportState& state)
 		auto model = std::make_shared<graphics::MidiModel>(modelParams);
 		loop->AttachModel(model);
 		loop->QueueModelUpdateFromEvents(static_cast<std::uint32_t>(state.LoopLengthSamps), true);
+		if (stream.Rack && stream.Rack->Valid())
+			restoredRacks.push_back({loop, stream.Channel, *stream.Rack});
 		restoredLoops.push_back(std::move(loop));
 		restoredChannels.push_back(stream.Channel);
 		restoredDevices.push_back(stream.Device);
@@ -4454,6 +4520,8 @@ bool LoopTake::RestoreMidiFromExport(const MidiExportState& state)
 
 	_RemoveMidiModelChildren();
 	_midiLoops = std::move(restoredLoops);
+	for (const auto& rack : _midiStreamRacks) _DrainVstChain(rack.Chain);
+	_midiStreamRacks = std::move(restoredRacks);
 	_midiLoopChannels = std::move(restoredChannels);
 	_midiLoopDevices = std::move(restoredDevices);
 	_midiRecordHeld.clear();
@@ -5524,6 +5592,8 @@ bool LoopTake::ReconfigureVstFormat(float sampleRate, unsigned int blockSize)
 	const auto chain = _vstChain.load();
 	if (chain && !chain->ReconfigureAudioFormat(sampleRate, blockSize)) return false;
 	if (_backVstChain && _backVstChain != chain && !_backVstChain->ReconfigureAudioFormat(sampleRate, blockSize)) return false;
+	for (const auto& rack : _midiStreamRacks)
+		if (rack.Chain && !rack.Chain->ReconfigureAudioFormat(sampleRate, blockSize)) return false;
 	for (const auto& loop : _loops)
 		if (loop && !loop->ReconfigureVstFormat(sampleRate, blockSize)) return false;
 	for (const auto& loop : _backLoops)
@@ -5568,6 +5638,8 @@ void LoopTake::ForceUnloadAllVstPlugins()
 	auto chain = _vstChain.exchange(nullptr, std::memory_order_acq_rel);
 	_DrainVstChain(std::move(chain));
 	_DrainVstChain(std::move(_backVstChain));
+	for (auto& rack : _midiStreamRacks) _DrainVstChain(std::move(rack.Chain));
+	_midiStreamRacks.clear();
 	_flipVstChain.store(false, std::memory_order_release);
 	_pendingVstLoads.clear();
 	_pendingVstUnloads.clear();
@@ -5952,6 +6024,39 @@ std::shared_ptr<engine::Loop> engine::LoopTake::FindStagedAudioLoopById(const st
     return found;
 }
 
+bool LoopTake::InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
+	const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish)
+{
+	if (channel >= 16u || !rack.Valid() || !chain || chain->NumPlugins() != rack.Entries.size()) return false;
+	std::lock_guard lock(_vstPathsMutex);
+	if (!_vstSavedEntries.empty() || _vstJobsPending.load(std::memory_order_acquire) || _vstChain.load()) return false;
+	auto savedChannels = _allowedMidiChannels;
+	auto savedRoutes = _midiChannelRoutes;
+	const auto savedMask = _allowedMidiChannelMask;
+	std::vector<std::wstring> paths;
+	for (const auto& entry : rack.Entries) paths.push_back(utils::DecodeUtf8(entry.Path));
+	_vstSavedEntries = rack.Entries;
+	_vstPluginPaths = std::move(paths);
+	_allowedMidiChannels = {static_cast<int>(channel + 1u)};
+	_allowedMidiChannelMask = static_cast<std::uint16_t>(1u << channel);
+	_midiChannelRoutes = {};
+	_midiChannelRoutes[channel].PluginIds = {rack.IngressPluginId};
+	_vstChain.store(chain, std::memory_order_release);
+	if (publish())
+	{
+		++_rackRevision;
+		_changesMade = true;
+		return true;
+	}
+	_vstChain.store(nullptr, std::memory_order_release);
+	_vstSavedEntries.clear();
+	_vstPluginPaths.clear();
+	_allowedMidiChannels = std::move(savedChannels);
+	_allowedMidiChannelMask = savedMask;
+	_midiChannelRoutes = std::move(savedRoutes);
+	return false;
+}
+
 void LoopTake::SetAllowedMidiChannels(const std::vector<int>& channels)
 {
 	std::vector<int> filtered;
@@ -6003,5 +6108,28 @@ std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState() cons
 		for (const auto& loop : state->Audio->Loops)
 			state->LoopChains.push_back(loop ? loop->PreparedVstChain() : nullptr);
 	state->MidiSources = GetMidiLoopSnapshot();
+	if (state->Audio)
+		for (const auto& rack : _midiStreamRacks)
+		{
+			if (!rack.Chain || std::find(state->MidiSources.begin(), state->MidiSources.end(), rack.Stream) == state->MidiSources.end())
+				continue;
+			auto& lane = state->MidiStreamLanes.emplace_back();
+			lane.Stream = rack.Stream;
+			lane.Chain = rack.Chain;
+			lane.Channel = rack.Channel;
+			lane.IngressPluginId = rack.Configuration.IngressPluginId;
+			auto width = state->Audio->VstBlockPtrs.size();
+			for (std::size_t index = 0u; index < rack.Chain->NumPlugins(); ++index)
+				if (const auto plugin = rack.Chain->GetPlugin(index))
+					width = std::max(width, static_cast<std::size_t>(plugin->HostedChannelCount()));
+			lane.Samples.resize(width * constants::MaxBlockSize);
+			lane.InstrumentSamples.resize(width * constants::MaxBlockSize);
+			for (std::size_t channel = 0u; channel < width; ++channel)
+			{
+				const auto offset = channel * constants::MaxBlockSize;
+				lane.Channels.push_back(lane.Samples.data() + offset);
+				lane.InstrumentChannels.push_back(lane.InstrumentSamples.data() + offset);
+			}
+		}
 	return state;
 }

@@ -469,6 +469,8 @@ namespace engine
 		std::uint64_t RackRevision() const noexcept { return _rackRevision.load(std::memory_order_acquire); }
 		bool MoveVstSlot(const vst::RackMove& move);
 		void SetAllowedMidiChannels(const std::vector<int>& channels);
+		bool InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
+			const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish);
 		const std::vector<int>& AllowedMidiChannels() const noexcept { return _allowedMidiChannels; }
 		std::uint16_t AllowedMidiChannelMask() const noexcept { return _allowedMidiChannelMask; }
 		const std::array<midi::MidiChannelRoute,16>& MidiChannelRoutes() const noexcept { return _midiChannelRoutes; }

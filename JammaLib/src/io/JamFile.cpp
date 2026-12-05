@@ -53,6 +53,12 @@ bool JamFile::ValidSavedRouting(const std::vector<VstEntry>& entries,
 	return true;
 }
 
+bool JamFile::MidiStreamRack::Valid() const
+{
+	return ValidSavedRouting(Entries, {}) && !IngressPluginId.empty()
+		&& std::any_of(Entries.begin(), Entries.end(), [&](const auto& entry) { return entry.Id == IngressPluginId; });
+}
+
 bool JamFile::ParseMidiChannelRoutes(const Json::JsonPart& json, std::array<midi::MidiChannelRoute, 16>& routes)
 {
 	if (const auto live = json.KeyValues.find("midiChannelRoutes"); live != json.KeyValues.end())
@@ -894,6 +900,11 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 			if (stream.MidiQuantEnabled) out += "," + kvBool("midiQuantEnabled", *stream.MidiQuantEnabled);
 			if (stream.MidiQuantFraction) out += "," + kvInt("midiQuantFraction", *stream.MidiQuantFraction);
 			if (stream.PhaseOffsetSamps) out += "," + kvInt("phaseOffsetSamps", *stream.PhaseOffsetSamps);
+			if (stream.Rack)
+			{
+				out += "," + quoted("rack") + ":{" + kvStr("ingressPluginId", stream.Rack->IngressPluginId)
+					+ "," + quoted("vst") + ":" + vstChainToJson(stream.Rack->Entries) + "}";
+			}
 			out += "}";
 		}
 		return out + "]";
@@ -933,8 +944,11 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 				if (loop.Length == 0u || loop.Length > MaxLoopLengthSamps || loop.BodyPlayIndex >= loop.Length || !IsSafeSidecarPath(loop.Name))
 					return fail("Invalid audio loop length, position, or sidecar path");
 			for (const auto& stream : take.MidiStreams)
+			{
 				if (stream.LogicalLength == 0u || stream.Channel > 15u || !IsSafeSidecarPath(stream.SidecarPath))
 					return fail("Invalid MIDI stream length, channel, or sidecar path");
+				if (stream.Rack && !stream.Rack->Valid()) return fail("Invalid MIDI stream rack");
+			}
 		}
 	}
 	for (const auto& history : jam.TriggerHistories)
@@ -1622,6 +1636,25 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(Json::JsonPart json
 				if (phase != streamJson.KeyValues.end())
 					stream.PhaseOffsetSamps = ParseInt32Clamped(phase->second, 0);
 
+				if (const auto rackField = streamJson.KeyValues.find("rack"); rackField != streamJson.KeyValues.end())
+				{
+					const auto rack = std::get_if<Json::JsonPart>(&rackField->second);
+					if (rack)
+					{
+						MidiStreamRack saved;
+						saved.IngressPluginId = Json::GetString(*rack, "ingressPluginId").value_or("");
+						const auto vst = rack->KeyValues.find("vst");
+						const auto entries = vst == rack->KeyValues.end() ? nullptr : std::get_if<Json::JsonArray>(&vst->second);
+						const auto objects = entries ? std::get_if<std::vector<Json::JsonPart>>(&entries->Array) : nullptr;
+						if (objects && objects->size() <= MaxActiveRackPlugins)
+						{
+							for (const auto& object : *objects)
+								if (auto entry = VstEntry::FromJson(object)) saved.Entries.push_back(std::move(*entry));
+							if (saved.Entries.size() == objects->size() && saved.Valid()) stream.Rack = std::move(saved);
+						}
+					}
+					if (!stream.Rack) std::cerr << "JamFile: skipped invalid rack on MIDI stream " << stream.Id << std::endl;
+				}
 				midiStreams.push_back(std::move(stream));
 			}
 			else

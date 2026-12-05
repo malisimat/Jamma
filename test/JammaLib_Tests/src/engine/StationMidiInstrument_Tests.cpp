@@ -2052,6 +2052,7 @@ TEST(StationMidiInstrument, ReroutingAudibleUnmatchedNoteReleasesOldDestination)
 class PlaybackReviewDelivery : public midi::MidiDelivery
 {
 public:
+	using MidiDelivery::MidiPlaybackSink;
 	// Direct scheduler fixtures construct the same immutable fanout indices that
 	// production Prepare resolves off callback; source/destination state stays explicit.
 	static void CompleteFixtureTopology(PreparedState& state)
@@ -3924,4 +3925,132 @@ TEST(StationMidiInstrument, EditedDelayedEndpointKeepsSubframeSourceResidualAndC
 TEST(StationMidiInstrument, FiveSimultaneousEditedEndpointsRecoverOwnershipWithinCurrentCallback)
 {
     PlaybackReviewDelivery::CheckEndpointMappingBudgetRecovery();
+}
+
+TEST(StationMidiInstrument, CapturedMidiRackOnlyBindsItsStreamAndWaitsForMonitorReleaseAtSeam)
+{
+	midi::MidiDelivery delivery;
+	auto take = MakeMidiTake("captured-stream");
+	auto captured = std::make_shared<midi::MidiLoop>();
+	auto sibling = std::make_shared<midi::MidiLoop>();
+	auto monitor = std::make_shared<StationMidiInstrumentFakePlugin>();
+	auto instrument = std::make_shared<StationMidiInstrumentFakePlugin>();
+	monitor->RenderRole = instrument->RenderRole = vst::RenderRole::Instrument;
+	ASSERT_TRUE(monitor->Load(L"", 44100.f, 128u, 2u));
+	ASSERT_TRUE(instrument->Load(L"", 44100.f, 128u, 2u));
+	auto monitorChain = std::make_shared<vst::VstChain>();
+	auto recordedChain = std::make_shared<vst::VstChain>();
+	monitorChain->AddSlot(monitor);
+	recordedChain->AddSlot(instrument);
+	std::array<midi::MidiDelivery::SourceGroup, 1> sources{
+		midi::MidiDelivery::SourceGroup{take, {sibling, captured}, take->PrepareRenderState()->Audio}
+	};
+	std::array<midi::MidiDelivery::PreparedRack, 2> racks{
+		midi::MidiDelivery::PreparedRack{monitorChain, nullptr, nullptr, 2u, 1u, {}, "monitor", base::DEPTH_LOOP},
+		midi::MidiDelivery::PreparedRack{recordedChain, take.get(), nullptr, 2u, 1u}
+	};
+	auto& recorded = racks.back();
+	recorded.RecordedSource = captured.get();
+	recorded.MidiStreamOwner = true;
+	recorded.WaitForRecordedSeam = true;
+	recorded.AdmittedMonitor = monitor;
+	midi::MidiDelivery::PreparedState state;
+	ASSERT_TRUE(delivery.Prepare(state, nullptr, {}, {take}, 0u, {}, 2u, racks, sources));
+	ASSERT_EQ(1u, state.SourceGroups.size());
+	ASSERT_EQ(1u, state.SourceGroups.front().Sources.size());
+	EXPECT_EQ(captured, state.SourceGroups.front().Sources.front());
+	ASSERT_EQ(1u, state.MidiPlaybackRoutes.size());
+	ASSERT_EQ(1u, state.MidiPlaybackRoutes.front().size());
+	const auto& binding = state.MidiPlaybackRoutes.front().front();
+	ASSERT_TRUE(binding->AdmittedMonitor);
+	auto& monitorDestination = *state.LiveChannelDestinations[0].front();
+	monitorDestination.LiveHeld.set(60u);
+	PlaybackReviewDelivery::MidiPlaybackSink sink(state);
+	sink.OnLoopSeam(0u);
+	EXPECT_TRUE(binding->WaitForRecordedSeam);
+	monitorDestination.LiveHeld.reset(60u);
+	monitorDestination.LiveSustain.set(0u);
+	sink.OnLoopSeam(0u);
+	EXPECT_TRUE(binding->WaitForRecordedSeam);
+	monitorDestination.LiveSustain.reset(0u);
+	ASSERT_TRUE(sink.OnLoopSeam(0u));
+	EXPECT_FALSE(binding->WaitForRecordedSeam);
+
+	instrument->MaxAcceptedPerBlock = 1u;
+	const auto first = MidiEvent::MakeNoteOn(0u, 0u, 60u, 100u);
+	const auto second = MidiEvent::MakeNoteOn(0u, 0u, 62u, 100u);
+	EXPECT_TRUE(sink.TryOnEvent(0u, first));
+	EXPECT_FALSE(sink.TryOnEvent(0u, second));
+	sink.FinishLoopSeam();
+	EXPECT_FALSE(sink.OnLoopSeam(0u)); // At most one chase per source in an audio block.
+
+	instrument->MaxAcceptedPerBlock = 2u;
+	PlaybackReviewDelivery::MidiPlaybackSink nextBlock(state);
+	ASSERT_TRUE(nextBlock.OnLoopSeam(0u));
+	EXPECT_TRUE(nextBlock.TryOnEvent(0u, first));
+	EXPECT_TRUE(nextBlock.TryOnEvent(0u, second));
+	nextBlock.FinishLoopSeam();
+	ASSERT_EQ(2u, instrument->Events.size());
+	EXPECT_EQ(60u, instrument->Events[0].data1);
+	EXPECT_EQ(62u, instrument->Events[1].data1);
+	delivery.ClearAfterReadersStopped();
+}
+
+TEST(StationMidiInstrument, RecordingAdmitsEffectiveLoopRackAndRejectsLateCancelledAttachment)
+{
+	for (const bool cancelCapture : {false, true})
+	{
+		auto station = MakeStation("recording-rack-admission");
+		auto monitor = std::make_shared<StationMidiInstrumentFakePlugin>();
+		monitor->SetStateId("live-rack-instrument");
+		monitor->RenderRole = vst::RenderRole::Instrument;
+		ASSERT_TRUE(monitor->Load(L"", 44100.f, 128u, 2u));
+		auto live = std::make_shared<vst::VstChain>();
+		live->AddSlot(monitor, "live-rack");
+		station->SetTestLiveRack(base::DEPTH_LOOP, "live-rack", 4u, live);
+		ASSERT_TRUE(station->PublishTestRack(nullptr, {}, 0u));
+
+		TriggerAction start;
+		start.ActionType = TriggerAction::TRIGGER_REC_START;
+		start.MidiSample = 0u;
+		start.MidiInputDevices = {"Keys A", "Keys B"};
+		start.CaptureMidiSource = TriggerAction::MidiCaptureSource{3u, 1u};
+		const auto result = station->OnAction(start);
+		ASSERT_TRUE(result.IsEaten);
+		const auto take = std::dynamic_pointer_cast<LoopTake>(result.TriggerTargetTake.lock());
+		ASSERT_TRUE(take);
+		station->CommitChanges();
+		auto jobs = station->TakeRackGroupJobs();
+		ASSERT_EQ(1u, jobs.size());
+		auto& load = *jobs.front().VstRackLoad;
+		EXPECT_EQ(live, load.CaptureChain);
+		EXPECT_EQ(base::DEPTH_LOOP, load.Depth);
+		ASSERT_EQ(4u, load.Configuration.Channel);
+
+		// Inject the result of UI-owned VST state capture and initialization.
+		load.CaptureChain.reset();
+		load.StateCaptured = true;
+		load.Configuration.Entries.front().Id = "recorded-rack-instrument";
+		load.Configuration.Entries.front().Path = "captured-loop.dll";
+		auto clone = std::make_shared<StationMidiInstrumentFakePlugin>();
+		clone->RenderRole = vst::RenderRole::Instrument;
+		load.Processors.push_back(clone);
+		if (cancelCapture) take->CancelCapture();
+		station->OnAction(jobs.front());
+
+		if (cancelCapture)
+		{
+			EXPECT_TRUE(take->MidiStreamRacks().empty());
+			EXPECT_FALSE(load.Installed);
+			EXPECT_FALSE(station->CanRetryCapturedRacks(take));
+		}
+		else
+		{
+			ASSERT_EQ(1u, take->MidiStreamRacks().size());
+			EXPECT_EQ(take->ResolveCapturedMidiStream(3u, std::string("Keys B")), take->MidiStreamRacks().front().Stream);
+			EXPECT_EQ(clone, take->MidiStreamRacks().front().Chain->GetPlugin(0u));
+			ASSERT_TRUE(station->ResolveLiveRack(3u));
+			EXPECT_EQ(live, station->ResolveLiveRack(3u)->Chain);
+		}
+	}
 }
