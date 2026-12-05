@@ -30,8 +30,17 @@ namespace vst
 
 	struct RackGroupLoad
 	{
+		struct Format
+		{
+			float SampleRate;
+			unsigned int BlockSize, Channels;
+			bool operator==(const Format&) const = default;
+		};
+
 		~RackGroupLoad();
-		bool PreInitOnUiThread();
+		bool PrepareOnUiThread();
+		Format TargetFormat{}; // Structural owner snapshots before UI preparation.
+		std::shared_ptr<VstChain> PreparedChain; // Published back through the job queue.
 		io::JamFile::VstRackGroup Configuration;
 		std::vector<std::shared_ptr<IVstPlugin>> Processors;
 		std::shared_ptr<VstChain> CaptureChain;
@@ -43,6 +52,8 @@ namespace vst
 		bool Restoring = false;
 		bool Installed = false;
 		bool Dispatched = false;
+	private:
+		std::shared_ptr<VstChain> _PrepareChain() const;
 	};
 
 	// Non-audio rack metadata, queued identities and chain staging. The caller
@@ -100,7 +111,6 @@ namespace vst
 		enum class StateCapture { UiThread, ReadersStopped };
 		static bool CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries,
 			StateCapture capture = StateCapture::UiThread, const SavedStateLookup* savedState = nullptr);
-		static std::shared_ptr<VstChain> PrepareGroup(const RackGroupLoad& load, const Format& format);
 		static std::optional<unsigned int> NextGroupChannel(unsigned int last, std::uint16_t occupied) noexcept;
 		using GroupPublication = std::function<bool(const std::shared_ptr<VstChain>&, const std::array<midi::MidiChannelRoute, 16>&)>;
 		bool StageGroup(const io::JamFile::VstRackGroup& group, const std::shared_ptr<VstChain>& chain,

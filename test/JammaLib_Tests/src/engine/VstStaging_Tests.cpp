@@ -388,9 +388,11 @@ public:
 	{
 		if (RejectState) return false;
 		SetState(blob);
+		++StateRestores;
 		return true;
 	}
 	bool RejectState = false;
+	unsigned int StateRestores = 0u;
 
 private:
 	vst::RenderRole _role;
@@ -432,12 +434,18 @@ TEST(VstStaging, RackTemplateCopiesPublishCompleteGroupsWithIndependentStateAndI
 	{
 		ASSERT_EQ(JobAction::JOB_LOADVSTRACK, job.JobActionType);
 		ASSERT_TRUE(job.VstRackLoad);
+		const auto instrument = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument);
 		job.VstRackLoad->Processors = {
-			std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument),
+			instrument,
 			std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect),
 			std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect)
 		};
+		ASSERT_TRUE(job.VstRackLoad->PrepareOnUiThread());
+		ASSERT_TRUE(job.VstRackLoad->PreparedChain);
+		EXPECT_EQ(1u, instrument->StateRestores);
 		station->OnAction(job);
+		EXPECT_EQ(1u, instrument->StateRestores);
+		EXPECT_FALSE(job.VstRackLoad->PreparedChain);
 	}
 	ASSERT_EQ(Status::Ready, first->State) << first->Diagnostic;
 	ASSERT_EQ(Status::Ready, second->State) << second->Diagnostic;
@@ -485,6 +493,7 @@ TEST(VstStaging, RackTemplateBadEntryLeavesNoPartialSlotsOrChannelAssignment)
 	auto badEffect = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
 	badEffect->RejectState = true;
 	jobs.front().VstRackLoad->Processors = {instrument, badEffect};
+	EXPECT_FALSE(jobs.front().VstRackLoad->PrepareOnUiThread());
 	station->OnAction(jobs.front());
 	EXPECT_EQ(Status::Failed, result->State);
 	EXPECT_EQ(entries.front().DecodeState(), instrument->Restored);
@@ -520,6 +529,7 @@ TEST(VstStaging, RackTemplateReservationsRespectExplicitRoutesAndRejectStaleJobs
 	EXPECT_TRUE(station->TakeRackGroupJobs().empty());
 	station->ResetVstRackAfterReadersStopped();
 	jobs.front().VstRackLoad->Processors = {std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument)};
+	ASSERT_TRUE(jobs.front().VstRackLoad->PrepareOnUiThread());
 	station->OnAction(jobs.front());
 	EXPECT_EQ(Status::Failed, reservations.front()->State);
 	EXPECT_EQ(0u, station->RackSlotCount());
@@ -596,6 +606,7 @@ TEST(VstStaging, RackTemplateLiveSlotsStayEditableBeforeAnyRecordedTake)
 		std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument),
 		std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect)
 	};
+	ASSERT_TRUE(jobs.front().VstRackLoad->PrepareOnUiThread());
 	station->OnAction(jobs.front());
 	ASSERT_EQ(vst::RackGroupLoadResult::Status::Ready, ready->State);
 	ASSERT_TRUE(station->GetLoopTakes().empty());

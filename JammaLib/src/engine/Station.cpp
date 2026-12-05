@@ -2566,6 +2566,7 @@ std::vector<JobAction> Station::TakeRackGroupJobs()
 	for (const auto& load : _rackGroupLoads)
 	{
 		if (load->Dispatched) continue;
+		load->TargetFormat = _RackGroupFormat(*load);
 		JobAction job;
 		job.JobActionType = JobAction::JOB_LOADVSTRACK;
 		job.SourceId = Id();
@@ -3178,7 +3179,9 @@ bool Station::RestoreStationRackGroup(std::vector<io::JamFile::VstEntry> entries
 {
 	vst::RackGroupLoad load;
 	load.Configuration.Entries = std::move(entries);
-	const auto chain = load.PreInitOnUiThread() ? vst::RackState::PrepareGroup(load, _RackFormat()) : nullptr;
+	load.TargetFormat = _RackGroupFormat(load);
+	load.PrepareOnUiThread();
+	const auto& chain = load.PreparedChain;
 	if (!_rackState.StageGroup(load.Configuration, chain, 0u)) return false;
 	_rackState.CommitChain();
 	load.Installed = !!chain;
@@ -3388,12 +3391,9 @@ void Station::_CompleteRackGroup(const std::shared_ptr<vst::RackGroupLoad>& load
 
 	const auto capture = std::find_if(_capturedRacks.begin(), _capturedRacks.end(),
 		[&](const auto& candidate) { return candidate.Job == load; });
-	auto format = _RackFormat();
-	if (capture != _capturedRacks.end() && !capture->AudioLoop.expired()) format.Channels = 1u;
-	std::shared_ptr<vst::VstChain> chain;
-	try { chain = vst::RackState::PrepareGroup(*load, format); }
-	catch (const std::exception& error) { std::cerr << "[VST][rack] " << error.what() << std::endl; }
-	catch (...) { std::cerr << "[VST][rack] Unknown error during rack activation." << std::endl; }
+	const bool formatMatches = load->TargetFormat == _RackGroupFormat(*load);
+	auto prepared = std::move(load->PreparedChain);
+	const auto chain = formatMatches ? prepared : nullptr;
 	const auto fail = [&](std::string diagnostic) {
 		_rackTemplateDiagnostic = std::move(diagnostic);
 		std::cerr << "[VST][rack] Station '" << Name() << "' channel " << load->Configuration.Channel
@@ -3422,6 +3422,7 @@ void Station::_CompleteRackGroup(const std::shared_ptr<vst::RackGroupLoad>& load
 		std::erase(_rackGroupLoads, load);
 		return;
 	}
+	if (!formatMatches) { fail("The audio format changed while the VST rack was loading. Retry the rack load."); return; }
 	if (!chain) { fail("The VST rack could not be prepared. Check plugin availability, state, and latency."); return; }
 	if (!firstInstrument) { fail("The VST rack has no playable MIDI instrument."); return; }
 
@@ -3575,6 +3576,14 @@ std::size_t Station::RackSlotCount() const
 std::string Station::RackDiagnostic() const
 {
 	return _rackState.RackDiagnostic();
+}
+
+vst::RackGroupLoad::Format Station::_RackGroupFormat(const vst::RackGroupLoad& load) const
+{
+	const auto capture = std::find_if(_capturedRacks.begin(), _capturedRacks.end(),
+		[&](const auto& candidate) { return candidate.Job.get() == &load; });
+	const auto width = capture != _capturedRacks.end() && capture->AudioOwner ? 1u : NumBusChannels();
+	return {_sampleRate, _blockSize, width};
 }
 
 vst::RackState::Format Station::_RackFormat() const

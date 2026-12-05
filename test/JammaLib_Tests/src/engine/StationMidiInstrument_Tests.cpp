@@ -4048,6 +4048,7 @@ TEST(StationMidiInstrument, RecordingAdmitsEffectiveLoopRackAndRejectsLateCancel
 		auto clone = std::make_shared<StationMidiInstrumentFakePlugin>();
 		clone->RenderRole = vst::RenderRole::Instrument;
 		load.Processors.push_back(clone);
+		ASSERT_TRUE(load.PrepareOnUiThread());
 		if (cancelCapture) take->CancelCapture();
 		station->OnAction(jobs.front());
 

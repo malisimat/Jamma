@@ -10,11 +10,12 @@ using namespace actions;
 RackGroupLoad::~RackGroupLoad()
 {
 	if (Installed) return;
+	PreparedChain.reset();
 	for (auto& plugin : Processors)
 		if (plugin) QueueForUiThreadDestroy(std::move(plugin));
 }
 
-bool RackGroupLoad::PreInitOnUiThread()
+bool RackGroupLoad::PrepareOnUiThread()
 {
 	try
 	{
@@ -25,18 +26,20 @@ bool RackGroupLoad::PreInitOnUiThread()
 			CaptureChain.reset();
 			StateCaptured = true;
 		}
-		for (const auto& entry : Configuration.Entries)
-		{
-			const auto path = utils::DecodeUtf8(entry.Path);
-			auto plugin = MakePluginForPath(path);
-			if (path.empty() || !plugin->PreInit(path))
+		if (Processors.empty())
+			for (const auto& entry : Configuration.Entries)
 			{
-				QueueForUiThreadDestroy(std::move(plugin));
-				return false;
+				const auto path = utils::DecodeUtf8(entry.Path);
+				auto plugin = MakePluginForPath(path);
+				if (path.empty() || !plugin->PreInit(path))
+				{
+					QueueForUiThreadDestroy(std::move(plugin));
+					return false;
+				}
+				Processors.push_back(std::move(plugin));
 			}
-			Processors.push_back(std::move(plugin));
-		}
-		return true;
+		PreparedChain = _PrepareChain();
+		return !!PreparedChain;
 	}
 	catch (const std::exception& error)
 	{
@@ -49,19 +52,19 @@ bool RackGroupLoad::PreInitOnUiThread()
 	return false;
 }
 
-std::shared_ptr<VstChain> RackState::PrepareGroup(const RackGroupLoad& load, const Format& format)
+std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain() const
 {
-	const auto& entries = load.Configuration.Entries;
-	if (entries.empty() || load.Processors.size() != entries.size()) return {};
+	const auto& entries = Configuration.Entries;
+	if (entries.empty() || Processors.size() != entries.size()) return {};
 	auto chain = std::make_shared<VstChain>();
 	for (std::size_t index = 0u; index < entries.size(); ++index)
 	{
 		const auto& entry = entries[index];
-		const auto& plugin = load.Processors[index];
+		const auto& plugin = Processors[index];
 		const auto state = entry.DecodeState();
-		if ((!entry.State.empty() && state.empty()) ||
-			!plugin->Load(utils::DecodeUtf8(entry.Path), format.SampleRate, format.BlockSize,
-				std::max(1u, format.Channels), HostedLayoutMode::Exact) ||
+		if (!plugin || (!entry.State.empty() && state.empty()) ||
+			!plugin->Load(utils::DecodeUtf8(entry.Path), TargetFormat.SampleRate, TargetFormat.BlockSize,
+				std::max(1u, TargetFormat.Channels), HostedLayoutMode::Exact) ||
 			plugin->Role() == RenderRole::Unknown || plugin->GetLatencySamples() > 262144) return {};
 		plugin->SetStateId(entry.Id);
 		if (!state.empty() && !plugin->TrySetState(state)) return {};
@@ -70,7 +73,7 @@ std::shared_ptr<VstChain> RackState::PrepareGroup(const RackGroupLoad& load, con
 		plugin->SetMidiEnabled(entry.MidiEnabled);
 		chain->AddSlot(plugin, entry.GroupId);
 	}
-	return LatencyFeasible(*chain, 0u) ? chain : nullptr;
+	return RackState::LatencyFeasible(*chain, 0u) ? chain : nullptr;
 }
 
 void RackState::AssignGroupIdentities(std::vector<io::JamFile::VstEntry>& entries)

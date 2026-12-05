@@ -1297,8 +1297,14 @@ void Scene::ForceUnloadAllVstPlugins()
 	}
 }
 
-void Scene::CommitChanges()
+void Scene::CommitChanges(bool prepareRackGroups)
 {
+	if (std::exchange(_committingUiChanges, true)) return;
+	struct ResetUiCommit
+	{
+		bool& Active;
+		~ResetUiCommit() { Active = false; }
+	} reset{_committingUiChanges};
 	std::vector<JobAction> syncJobs = {};
 	std::vector<JobAction> jobList = {};
 	std::shared_ptr<Station> closeStationEditors;
@@ -1342,8 +1348,11 @@ void Scene::CommitChanges()
 			_quantisation.RefreshMasterAudioReference(station);
 			station->ReleaseRetiredAudioStates();
 			auto jobs = station->CommitChanges();
-			auto rackJobs = station->TakeRackGroupJobs();
-			jobList.insert(jobList.end(), std::make_move_iterator(rackJobs.begin()), std::make_move_iterator(rackJobs.end()));
+			if (prepareRackGroups)
+			{
+				auto rackJobs = station->TakeRackGroupJobs();
+				jobList.insert(jobList.end(), std::make_move_iterator(rackJobs.begin()), std::make_move_iterator(rackJobs.end()));
+			}
 			if (!jobs.empty())
 			{
 				hoverChanged = true;
@@ -1418,20 +1427,29 @@ void Scene::CommitChanges()
 	bool needsConfirmation;
 	{ std::scoped_lock lock(_sceneMutex); needsConfirmation = std::exchange(_stationManagement.NeedsConfirmation, false); }
 	if (needsConfirmation) _AcceptStationRemoval(false);
-	// Initialize VSTs on the UI thread after releasing _sceneMutex.
+	// Prepare complete groups on the UI owner after releasing the Scene lock.
+	// Admit each finished group independently of any later SDK initialization.
+	std::vector<JobAction> readyJobs;
 	for (auto& job : jobList)
 	{
-		if (job.VstRackLoad) job.VstRackLoad->PreInitOnUiThread();
-		else if (job.JobActionType == JobAction::JOB_LOADVST)
+		if (job.VstRackLoad)
+		{
+			if (!readyJobs.empty()) _QueueJobs(std::exchange(readyJobs, {}));
+			job.VstRackLoad->PrepareOnUiThread();
+			_QueueJobs({std::move(job)});
+			continue;
+		}
+		if (job.JobActionType == JobAction::JOB_LOADVST)
 		{
 			auto plugin = vst::MakePluginForPath(job.VstPath);
 			if (plugin->PreInit(job.VstPath))
 				job.PreInitPlugin = std::move(plugin);
 			// If PreInit fails, fall back to a fresh plugin on the job thread.
 		}
+		readyJobs.push_back(std::move(job));
 	}
 
-	if (!jobList.empty()) _QueueJobs(std::move(jobList));
+	if (!readyJobs.empty()) _QueueJobs(std::move(readyJobs));
 
 	if (hoverChanged)
 		_workspace->InvalidateHover2d();
@@ -2495,7 +2513,7 @@ void Scene::InitAudio(bool generatedRig, const audio::AsioInventory* inventory, 
 		if (_operation.InitAudio(_networkService->GetController(), _quantisation.Clock(), generatedRig, inventory, exactSelection,
 			{ _sceneMutex, _stations }, _ControlEffects()))
 		{
-			CommitChanges();
+			CommitChanges(false); // Group SDK calls run at the next UI commit after lifecycle release.
 			_PumpSourceLossRecovery();
 		}
 	}

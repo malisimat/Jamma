@@ -593,6 +593,7 @@ namespace engine
 		void _QueueRackGroup(std::shared_ptr<vst::RackGroupLoad> load);
 		void _CompleteRackGroup(const std::shared_ptr<vst::RackGroupLoad>& load);
 		void _CancelRackGroupLoads();
+		vst::RackGroupLoad::Format _RackGroupFormat(const vst::RackGroupLoad& load) const;
 		vst::RackState::Format _RackFormat() const;
 		bool _RackLatencyFeasible(const vst::VstChain& chain) const noexcept;
 		static bool _LiveRackLatencyFeasible(const vst::VstChain& chain, unsigned int legacyLatency) noexcept;
