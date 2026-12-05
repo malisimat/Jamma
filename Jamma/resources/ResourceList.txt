@@ -105,6 +105,12 @@
 1 trigger_add
 1 trigger_add_over
 1 trigger_add_down
+1 trigger_manual
+1 trigger_manual_over
+1 trigger_manual_down
+1 trigger_manual_toggled
+1 trigger_manual_toggled_over
+1 trigger_manual_toggled_down
 1 trigger_close
 1 trigger_close_over
 1 trigger_close_down
