@@ -702,9 +702,83 @@ TEST(JamFile, RoundTripsStationWithNoTakesAndVstChain) {
 	ASSERT_EQ(1, parsed->Stations.size());
 	ASSERT_EQ("HiHat", parsed->Stations[0].Name);
 	ASSERT_TRUE(parsed->Stations[0].LoopTakes.empty());
+	EXPECT_FALSE(parsed->Stations[0].RackTemplate);
+	EXPECT_TRUE(parsed->Stations[0].LiveTakeRacks.empty());
+	EXPECT_TRUE(parsed->Stations[0].LiveLoopRacks.empty());
 	ASSERT_EQ(1, parsed->Stations[0].VstChain.size());
 	ASSERT_EQ(entry.Path, parsed->Stations[0].VstChain[0].Path);
 	ASSERT_EQ(entry.State, parsed->Stations[0].VstChain[0].State);
+}
+
+TEST(JamFile, RackTemplateAndBothLiveDepthsRoundTripWithOrderedIndependentState)
+{
+	std::vector<JamFile::VstEntry> entries(3u);
+	for (std::size_t index = 0u; index < entries.size(); ++index)
+	{
+		auto& entry = entries[index];
+		entry.Path = "C:/Plugins/Processor-" + std::to_string(index) + ".vst3";
+		entry.Id = "processor-" + std::to_string(index);
+		entry.State = JamFile::VstEntry::EncodeState({static_cast<std::uint8_t>(index + 1u), 0xA5u});
+		entry.Bypass = index == 1u;
+		entry.AudioEnabled = index != 2u;
+		entry.MidiEnabled = index != 1u;
+	}
+
+	const auto group = [&](const std::string& id) {
+		auto copy = entries;
+		for (auto& entry : copy)
+		{
+			entry.Id = id + "-" + entry.Id;
+			entry.GroupId = id;
+		}
+		return copy;
+	};
+	JamFile::Station station;
+	station.Id = "station";
+	station.Name = "Keys";
+	station.StationType = 0;
+	station.RackTemplate = entries;
+	station.VstChain = group("station-a");
+	const auto second = group("station-b");
+	station.VstChain.insert(station.VstChain.end(), second.begin(), second.end());
+	station.MidiChannelRoutes[1].PluginIds = {station.VstChain[0].Id};
+	station.MidiChannelRoutes[3].PluginIds = {station.VstChain[3].Id};
+	station.LiveTakeRacks = {{7u, group("live-take")}};
+	station.LiveLoopRacks = {{12u, group("live-loop")}};
+	JamFile jam;
+	jam.Version = JamFile::VERSION_V;
+	jam.Name = "export";
+	jam.Stations.push_back(station);
+	std::stringstream manifest;
+	ASSERT_TRUE(JamFile::ToStream(jam, manifest));
+	const auto parsed = JamFile::FromStream(std::move(manifest));
+	ASSERT_TRUE(parsed);
+	ASSERT_EQ(1u, parsed->Stations.size());
+
+	const auto compare = [](const auto& expect, const auto& actual) {
+		ASSERT_EQ(expect.size(), actual.size());
+		for (std::size_t index = 0u; index < expect.size(); ++index)
+		{
+			EXPECT_EQ(expect[index].Path, actual[index].Path);
+			EXPECT_EQ(expect[index].Id, actual[index].Id);
+			EXPECT_EQ(expect[index].GroupId, actual[index].GroupId);
+			EXPECT_EQ(expect[index].DecodeState(), actual[index].DecodeState());
+			EXPECT_EQ(expect[index].Bypass, actual[index].Bypass);
+			EXPECT_EQ(expect[index].AudioEnabled, actual[index].AudioEnabled);
+			EXPECT_EQ(expect[index].MidiEnabled, actual[index].MidiEnabled);
+		}
+	};
+	const auto& saved = parsed->Stations.front();
+	ASSERT_TRUE(saved.RackTemplate);
+	compare(entries, *saved.RackTemplate);
+	compare(station.VstChain, saved.VstChain);
+	EXPECT_EQ(station.MidiChannelRoutes, saved.MidiChannelRoutes);
+	ASSERT_EQ(1u, saved.LiveTakeRacks.size());
+	ASSERT_EQ(1u, saved.LiveLoopRacks.size());
+	EXPECT_EQ(7u, saved.LiveTakeRacks.front().Channel);
+	EXPECT_EQ(12u, saved.LiveLoopRacks.front().Channel);
+	compare(station.LiveTakeRacks.front().Entries, saved.LiveTakeRacks.front().Entries);
+	compare(station.LiveLoopRacks.front().Entries, saved.LiveLoopRacks.front().Entries);
 }
 
 TEST(JamFile, DefaultJsonIncludesNinjamConnectionIdentity) {

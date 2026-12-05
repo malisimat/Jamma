@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -18,6 +19,30 @@
 
 namespace vst
 {
+	struct RackGroupLoadResult
+	{
+		enum class Status { Pending, Ready, Failed };
+		Status State = Status::Pending; // Access serialized by the Scene owner.
+		unsigned int Channel = 0u;
+		std::weak_ptr<IVstPlugin> FirstInstrument;
+		std::string Diagnostic;
+	};
+
+	struct RackGroupLoad
+	{
+		~RackGroupLoad();
+		bool PreInitOnUiThread();
+		io::JamFile::VstRackGroup Configuration;
+		std::vector<std::shared_ptr<IVstPlugin>> Processors;
+		std::shared_ptr<RackGroupLoadResult> Result;
+		std::string StationId;
+		std::uint64_t JamGeneration = 0u;
+		unsigned int Depth = 0u;
+		bool Restoring = false;
+		bool Installed = false;
+		bool Dispatched = false;
+	};
+
 	// Non-audio rack metadata, queued identities and chain staging. The caller
 	// publishes prepared audio topology and owns routing consequences/UI lifetime.
 	class RackState
@@ -69,6 +94,16 @@ namespace vst
 			bool bypass, const std::string& stateId, const Format& format, const std::string& ownerName,
 			const std::function<void()>& chainReady, bool audioEnabled = true, bool midiEnabled = true);
 		std::vector<io::JamFile::VstEntry> VstEntries() const;
+		bool CaptureTemplate(const std::string& pluginId, std::vector<io::JamFile::VstEntry>& output) const;
+		enum class StateCapture { UiThread, ReadersStopped };
+		static bool CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries,
+			StateCapture capture = StateCapture::UiThread);
+		static std::shared_ptr<VstChain> PrepareGroup(const RackGroupLoad& load, const Format& format);
+		static std::optional<unsigned int> NextGroupChannel(unsigned int last, std::uint16_t occupied) noexcept;
+		using GroupPublication = std::function<bool(const std::shared_ptr<VstChain>&, const std::array<midi::MidiChannelRoute, 16>&)>;
+		bool StageGroup(const io::JamFile::VstRackGroup& group, const std::shared_ptr<VstChain>& chain,
+			std::size_t retiredDestinations, const GroupPublication& publish = {});
+		static void AssignGroupIdentities(std::vector<io::JamFile::VstEntry>& entries);
 		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
 		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);
 		actions::ActionResult OnAction(actions::JobAction action, const Format& format, const std::string& ownerName,

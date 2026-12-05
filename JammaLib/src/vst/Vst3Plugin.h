@@ -161,6 +161,7 @@ namespace vst
 		// precondition Load/Unload already require of their callers).
 		std::vector<std::uint8_t> GetState() const override;
 		void SetState(const std::vector<std::uint8_t>& blob) override;
+		bool TrySetState(const std::vector<std::uint8_t>& blob) override;
 		void SendMidiPanicImmediately() noexcept override;
 
 		// Runs the same pending-rebuild housekeeping as IdleEditor() (only

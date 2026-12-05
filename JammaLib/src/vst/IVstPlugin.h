@@ -352,6 +352,8 @@ namespace vst
 		// No-op when the blob is empty or the plugin is not loaded.
 		// Not RT-safe — call from a non-RT (job/UI) thread only.
 		virtual void SetState(const std::vector<std::uint8_t>& /*blob*/) {}
+		// Unpublished group preparation can reject the entire candidate on a bad blob.
+		virtual bool TrySetState(const std::vector<std::uint8_t>& blob) { SetState(blob); return true; }
 	};
 
 	// Records the most recently host-automated plugin parameter so the UI thread

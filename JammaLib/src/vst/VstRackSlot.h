@@ -10,6 +10,7 @@ namespace vst
 		bool Failed = false;
 		std::wstring Path;
 		std::string Identity;
+		std::string GroupId;
 		std::shared_ptr<IVstPlugin> Plugin;
 	};
 }

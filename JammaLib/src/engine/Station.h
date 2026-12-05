@@ -301,6 +301,24 @@ namespace engine
 		void RestoreSavedRack(const std::vector<io::JamFile::VstEntry>& entries,
 			std::array<midi::MidiChannelRoute, 16> routes, bool inactive);
 
+		struct LiveRackGroup
+		{
+			io::JamFile::VstRackGroup Configuration;
+			std::shared_ptr<vst::VstChain> Chain; // Null while restoring or unavailable.
+		};
+		const std::vector<LiveRackGroup>& LiveRackGroups(base::SelectDepth depth) const;
+		// Jam export uses the stopped-reader plugin state API on the job owner.
+		std::optional<std::vector<io::JamFile::VstRackGroup>> LiveRackEntriesAfterReadersStopped(base::SelectDepth depth) const;
+		std::vector<actions::JobAction> TakeRackGroupJobs();
+		bool CaptureRackTemplate(const std::string& pluginId, std::vector<io::JamFile::VstEntry>& output) const;
+		bool SetRackTemplate(std::vector<io::JamFile::VstEntry> entries);
+		const std::optional<std::vector<io::JamFile::VstEntry>>& RackTemplate() const noexcept { return _rackTemplate; }
+		const std::string& RackTemplateDiagnostic() const noexcept { return _rackTemplateDiagnostic; }
+		std::shared_ptr<vst::RackGroupLoadResult> InstantiateRackTemplate(base::SelectDepth depth);
+		void RestoreRackTemplates(std::optional<std::vector<io::JamFile::VstEntry>> rackTemplate,
+			std::vector<io::JamFile::VstRackGroup> liveTakeRacks, std::vector<io::JamFile::VstRackGroup> liveLoopRacks);
+		bool RestoreStationRackGroup(std::vector<io::JamFile::VstEntry> entries);
+
 		// VST chain management (non-RT, queued through the job thread).
 		// LoadVstPlugin queues an async load; once the load completes the plugin
 		// is inserted at the end of the station's effect chain.
@@ -421,7 +439,13 @@ namespace engine
 		void _ApplyMidiQuantisationPhaseOffset() noexcept;
 		void _PublishLoopTakeSnapshot();
 		std::shared_ptr<const LoopTakeSnapshot> _LoopTakeSnapshotState() const;
-		void _PublishAudioState();
+		struct StationRackPublication
+		{
+			std::shared_ptr<vst::VstChain> Chain;
+			const std::array<midi::MidiChannelRoute, 16>& Routes;
+			std::uint16_t AllowedChannels;
+		};
+		bool _PublishAudioState(const StationRackPublication* rack = nullptr);
 		std::shared_ptr<const AudioState> _AudioStateSnapshot() const;
 		base::PublishedAudioSnapshot<const AudioState>::Lease _BorrowAudioState() const noexcept;
 
@@ -504,6 +528,15 @@ namespace engine
 		bool _automationDispatchDirty = false; // Serialized child topology callback; UI commit consumes.
 
 		vst::RackState _rackState;
+		std::optional<std::vector<io::JamFile::VstEntry>> _rackTemplate;
+		std::array<std::vector<LiveRackGroup>, 3> _liveRackGroups;
+		std::array<unsigned int, 3> _lastRackGroupChannels{};
+		std::vector<std::shared_ptr<vst::RackGroupLoad>> _rackGroupLoads;
+		std::uint64_t _rackJamGeneration = 1u;
+		std::string _rackTemplateDiagnostic;
+		void _QueueRackGroup(std::shared_ptr<vst::RackGroupLoad> load);
+		void _CompleteRackGroup(const std::shared_ptr<vst::RackGroupLoad>& load);
+		void _CancelRackGroupLoads();
 		vst::RackState::Format _RackFormat() const;
 		bool _RackLatencyFeasible(const vst::VstChain& chain) const noexcept;
 		midi::MidiDelivery _midiDelivery;

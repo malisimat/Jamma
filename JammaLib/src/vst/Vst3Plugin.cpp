@@ -2463,11 +2463,16 @@ std::vector<std::uint8_t> Vst3Plugin::GetState() const
 
 void Vst3Plugin::SetState(const std::vector<std::uint8_t>& blob)
 {
+	TrySetState(blob);
+}
+
+bool Vst3Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
+{
 	BlobSdkCallGuard blobCall(*this);
-	if (!blobCall) return;
+	if (!blobCall) return false;
 #ifdef JAMMA_VST3_ENABLED
 	if (blob.empty() || !_isLoaded || !_impl || !_impl->component)
-		return;
+		return false;
 
 	// Exclusive live restore (or unpublished startup): producers and consumer
 	// cannot touch this queue here. Discard editor edits predating the blob.
@@ -2477,19 +2482,22 @@ void Vst3Plugin::SetState(const std::vector<std::uint8_t>& blob)
 	if (!Vst3StateBlob::TryParse(blob, parsed))
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] SetState: malformed or unrecognised state blob" << std::endl;
-		return;
+		return false;
 	}
 
 	MemoryIBStream componentStream(parsed.ComponentState.data(), parsed.ComponentState.size());
 	if (_impl->component->setState(&componentStream) != kResultOk)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] SetState: IComponent::setState failed" << std::endl;
-		return; // Do not touch the controller with an unrestored component.
+		return false; // Do not touch the controller with an unrestored component.
 	}
 
+	if (!_impl->controller && !parsed.ControllerState.empty()) return false;
+	bool restored = true;
 	if (_impl->controller)
 	{
 		MemoryIBStream componentStreamForController(parsed.ComponentState.data(), parsed.ComponentState.size());
+		// The controller may decline the optional mirror of component-owned state.
 		if (_impl->controller->setComponentState(&componentStreamForController) != kResultOk)
 			std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] SetState: IEditController::setComponentState failed" << std::endl;
 
@@ -2497,7 +2505,10 @@ void Vst3Plugin::SetState(const std::vector<std::uint8_t>& blob)
 		{
 			MemoryIBStream controllerStream(parsed.ControllerState.data(), parsed.ControllerState.size());
 			if (_impl->controller->setState(&controllerStream) != kResultOk)
+			{
+				restored = false;
 				std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] SetState: IEditController::setState failed" << std::endl;
+			}
 		}
 
 		// Restored programs may change parameter IDs or MIDI-CC assignments.
@@ -2509,8 +2520,10 @@ void Vst3Plugin::SetState(const std::vector<std::uint8_t>& blob)
 				_impl->midiMapRebuildRequested.store(true, std::memory_order_release);
 		}
 	}
+	return restored;
 #else
 	(void)blob;
+	return false;
 #endif
 }
 

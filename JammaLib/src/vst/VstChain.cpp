@@ -19,14 +19,16 @@ VstChain::VstChain() :
 
 void VstChain::AddPlugin(std::shared_ptr<IVstPlugin> plugin)
 {
-	if (plugin)
-		_plugins.push_back(std::move(plugin));
+	if (plugin) AddSlot(std::move(plugin));
 }
 
 void VstChain::RemovePlugin(size_t index)
 {
 	if (index < _plugins.size())
+	{
 		_plugins.erase(_plugins.begin() + index);
+		_slotGroupIds.erase(_slotGroupIds.begin() + index);
+	}
 }
 
 std::shared_ptr<IVstPlugin> VstChain::GetPlugin(size_t index) const

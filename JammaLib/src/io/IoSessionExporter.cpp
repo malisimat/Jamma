@@ -381,6 +381,16 @@ namespace io
 				jamStation.MasterLevel = station->MasterLevelForExport();
 				jamStation.BusLevels = station->BusLevelsForExport();
 				jamStation.VstChain = station->VstEntries();
+				jamStation.RackTemplate = station->RackTemplate();
+				auto liveTakeRacks = station->LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOPTAKE);
+				auto liveLoopRacks = station->LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOP);
+				if (!liveTakeRacks || !liveLoopRacks)
+				{
+					appendError("A live VST rack was busy during state capture. Retry saving the Jam.");
+					return false;
+				}
+				jamStation.LiveTakeRacks = std::move(*liveTakeRacks);
+				jamStation.LiveLoopRacks = std::move(*liveLoopRacks);
 				jamStation.StationPhaseOffsetSamps = station->StationPhaseOffsetSamps();
 				jamStation.Muted = station->RetainedMuted();
 				jamStation.AllowedMidiChannels = station->AllowedMidiChannels();

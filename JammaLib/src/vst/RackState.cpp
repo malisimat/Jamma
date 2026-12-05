@@ -7,6 +7,189 @@
 using namespace vst;
 using namespace actions;
 
+RackGroupLoad::~RackGroupLoad()
+{
+	if (Installed) return;
+	for (auto& plugin : Processors)
+		if (plugin) QueueForUiThreadDestroy(std::move(plugin));
+}
+
+bool RackGroupLoad::PreInitOnUiThread()
+{
+	try
+	{
+		for (const auto& entry : Configuration.Entries)
+		{
+			const auto path = utils::DecodeUtf8(entry.Path);
+			auto plugin = MakePluginForPath(path);
+			if (path.empty() || !plugin->PreInit(path))
+			{
+				QueueForUiThreadDestroy(std::move(plugin));
+				return false;
+			}
+			Processors.push_back(std::move(plugin));
+		}
+		return true;
+	}
+	catch (const std::exception& error)
+	{
+		std::cerr << "[VST][rack] " << error.what() << std::endl;
+	}
+	catch (...)
+	{
+		std::cerr << "[VST][rack] Unknown error during rack initialization." << std::endl;
+	}
+	return false;
+}
+
+std::shared_ptr<VstChain> RackState::PrepareGroup(const RackGroupLoad& load, const Format& format)
+{
+	const auto& entries = load.Configuration.Entries;
+	if (entries.empty() || load.Processors.size() != entries.size()) return {};
+	auto chain = std::make_shared<VstChain>();
+	for (std::size_t index = 0u; index < entries.size(); ++index)
+	{
+		const auto& entry = entries[index];
+		const auto& plugin = load.Processors[index];
+		const auto state = entry.DecodeState();
+		if ((!entry.State.empty() && state.empty()) ||
+			!plugin->Load(utils::DecodeUtf8(entry.Path), format.SampleRate, format.BlockSize,
+				std::max(1u, format.Channels), HostedLayoutMode::Exact) ||
+			plugin->Role() == RenderRole::Unknown || plugin->GetLatencySamples() > 262144) return {};
+		plugin->SetStateId(entry.Id);
+		if (!state.empty() && !plugin->TrySetState(state)) return {};
+		plugin->SetBypassed(entry.Bypass);
+		plugin->SetAudioEnabled(entry.AudioEnabled);
+		plugin->SetMidiEnabled(entry.MidiEnabled);
+		chain->AddSlot(plugin, entry.GroupId);
+	}
+	return LatencyFeasible(*chain, 0u) ? chain : nullptr;
+}
+
+void RackState::AssignGroupIdentities(std::vector<io::JamFile::VstEntry>& entries)
+{
+	const auto groupId = utils::GetGuid();
+	for (auto& entry : entries)
+	{
+		entry.Id = utils::GetGuid();
+		entry.GroupId = groupId;
+	}
+}
+
+std::optional<unsigned int> RackState::NextGroupChannel(unsigned int last, std::uint16_t occupied) noexcept
+{
+	for (unsigned int offset = 0u; offset < 16u; ++offset)
+	{
+		const auto index = (last + offset) % 16u;
+		if ((occupied & (1u << index)) == 0u) return index + 1u;
+	}
+	return {};
+}
+
+bool RackState::StageGroup(const io::JamFile::VstRackGroup& group, const std::shared_ptr<VstChain>& chain,
+	std::size_t retiredDestinations, const GroupPublication& publish)
+{
+	std::lock_guard lock(_vstPathsMutex);
+	const auto& entries = group.Entries;
+	if (_rackInactive || entries.empty() || (!chain && publish) ||
+		(chain && chain->NumPlugins() != entries.size()) ||
+		entries.size() + _vstSavedEntries.size() > MaxRackPlugins ||
+		entries.size() + _vstSavedEntries.size() + retiredDestinations > MaxRackDestinations) return false;
+	std::string ingress;
+	if (publish)
+	{
+		if (group.Channel < 1u || group.Channel > 16u || !_midiChannelRoutes[group.Channel - 1u].PluginIds.empty()) return false;
+		for (std::size_t index = 0u; index < chain->NumPlugins(); ++index)
+		{
+			const auto plugin = chain->GetPlugin(index);
+			if (!plugin) return false;
+			const auto midi = plugin->MidiInput();
+			if (ingress.empty() && plugin->Role() == RenderRole::Instrument && midi.Known && midi.Notes)
+				ingress = plugin->StateId();
+		}
+		if (ingress.empty()) return false;
+	}
+	auto replacement = std::make_shared<VstChain>();
+	const auto prior = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : ActiveChain();
+	if (prior) replacement->AppendSlots(*prior);
+	while (replacement->NumPlugins() < _vstSavedEntries.size())
+		replacement->AddSlot(nullptr, _vstSavedEntries[replacement->NumPlugins()].GroupId);
+	for (std::size_t index = 0u; index < entries.size(); ++index)
+	{
+		const auto& entry = entries[index];
+		replacement->AddSlot(chain ? chain->GetPlugin(index) : nullptr, entry.GroupId);
+	}
+	std::vector<std::wstring> paths;
+	paths.reserve(entries.size());
+	auto savedEntries = entries;
+	for (const auto& entry : entries) paths.push_back(utils::DecodeUtf8(entry.Path));
+	_vstPluginPaths.reserve(_vstPluginPaths.size() + paths.size());
+	_vstSavedEntries.reserve(_vstSavedEntries.size() + savedEntries.size());
+	if (publish)
+	{
+		auto routes = _midiChannelRoutes;
+		for (auto& route : routes)
+			for (const auto& removed : _pendingDeletedVstRouteIds) std::erase(route.PluginIds, removed);
+		routes[group.Channel - 1u].PluginIds.push_back(std::move(ingress));
+		if (!publish(replacement, routes)) return false;
+		_midiChannelRoutes = std::move(routes);
+		_pendingDeletedVstRouteIds.clear();
+	}
+	_vstPluginPaths.insert(_vstPluginPaths.end(), std::make_move_iterator(paths.begin()), std::make_move_iterator(paths.end()));
+	_vstSavedEntries.insert(_vstSavedEntries.end(), std::make_move_iterator(savedEntries.begin()), std::make_move_iterator(savedEntries.end()));
+	_backVstChain = std::move(replacement);
+	++_rackRevision;
+	_flipVstChain.store(true, std::memory_order_release);
+	return true;
+}
+
+bool RackState::CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries, StateCapture capture)
+{
+	if (entries.size() != chain.NumPlugins()) return false;
+	auto captured = entries;
+	for (std::size_t index = 0u; index < captured.size(); ++index)
+	{
+		const auto plugin = chain.GetPlugin(index);
+		std::vector<std::uint8_t> state;
+		if (!plugin || plugin->StateId() != captured[index].Id) return false;
+		if (capture == StateCapture::ReadersStopped) state = plugin->GetState();
+		else if (!plugin->TryCaptureLiveState(state)) return false;
+		if (state.empty()) return false;
+		auto& entry = captured[index];
+		entry.State = io::JamFile::VstEntry::EncodeState(state);
+		entry.Bypass = plugin->IsBypassed();
+		entry.AudioEnabled = plugin->AudioEnabled();
+		entry.MidiEnabled = plugin->MidiEnabled();
+	}
+	entries = std::move(captured);
+	return true;
+}
+
+bool RackState::CaptureTemplate(const std::string& pluginId, std::vector<io::JamFile::VstEntry>& output) const
+{
+	auto group = std::make_shared<VstChain>();
+	std::vector<io::JamFile::VstEntry> entries;
+	const auto revision = Revision();
+	{
+		std::lock_guard lock(_vstPathsMutex);
+		const auto found = std::find_if(_vstSavedEntries.begin(), _vstSavedEntries.end(),
+			[&](const auto& entry) { return entry.Id == pluginId; });
+		if (found == _vstSavedEntries.end()) return false;
+		const auto chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : ActiveChain();
+		if (!chain || chain->NumPlugins() != _vstSavedEntries.size()) return false;
+		for (std::size_t index = 0u; index < _vstSavedEntries.size(); ++index)
+		{
+			const auto& entry = _vstSavedEntries[index];
+			if (entry.GroupId != found->GroupId) continue;
+			group->AddSlot(chain->GetPlugin(index), entry.GroupId);
+			entries.push_back(entry);
+		}
+	}
+	if (!CaptureEntries(*group, entries) || Revision() != revision) return false;
+	output = std::move(entries);
+	return true;
+}
+
 void RackState::_StageRequestLocked(JobAction& action)
 {
     action.VstRequestId=utils::GetGuid();
@@ -90,6 +273,7 @@ std::vector<vst::VstRackSlot> RackState::GetVstRackSlots(std::size_t offset, std
 		const auto& entry = _vstSavedEntries[index];
 		vst::VstRackSlot slot;
 		slot.Identity = entry.Id;
+		slot.GroupId = entry.GroupId;
 		slot.Path = utils::DecodeUtf8(entry.Path);
 		slot.Plugin = chain ? chain->GetPlugin(index) : nullptr;
 		slot.Pending = std::find(_pendingRackIds.begin(), _pendingRackIds.end(), entry.Id) != _pendingRackIds.end();
@@ -206,7 +390,7 @@ bool RackState::TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) c
 			if (!plugin) { entries.push_back(savedEntries[i]); continue; }
 			std::vector<std::uint8_t> blob;
 			if (!plugin->TryCaptureLiveState(blob)) return false;
-			io::JamFile::VstEntry entry;
+			auto entry = savedEntries[i];
 			entry.Id = plugin->StateId();
 			entry.Path = utils::EncodeUtf8(paths[i]);
 			entry.Bypass = plugin->IsBypassed();
@@ -252,6 +436,11 @@ bool RackState::LoadManagedVstSlot(std::wstring path, const std::string& retryId
 		{
 			const auto found = std::find_if(_vstSavedEntries.begin(), _vstSavedEntries.end(), [&](const auto& entry) { return entry.Id == identity; });
 			if (found == _vstSavedEntries.end()) return false;
+			if (!found->GroupId.empty())
+			{
+				_rackDiagnostic = "Reload the Jam to retry an unavailable rack group.";
+				return false;
+			}
 			const auto index = static_cast<std::size_t>(found - _vstSavedEntries.begin());
 			if (chain && chain->GetPlugin(index)) return false;
 			state = found->DecodeState();
@@ -394,11 +583,7 @@ bool RackState::LoadVstPluginSynchronously(const std::wstring& path, const std::
 
 	auto chain = _vstChain.load(std::memory_order_acquire);
 	auto replacement = std::make_shared<vst::VstChain>();
-	if (chain)
-	{
-		for (std::size_t index = 0u; index < chain->NumPlugins(); ++index)
-			replacement->AddSlot(chain->GetPlugin(index));
-	}
+	if (chain) replacement->AppendSlots(*chain);
 	replacement->AddSlot(std::move(plugin));
 	if (!LatencyFeasible(*replacement, format.MaxChildLatency))
 	{
@@ -507,7 +692,7 @@ actions::ActionResult RackState::OnAction(actions::JobAction action, const Forma
 			// against the latest delivered chain so no earlier edit is discarded.
 			const auto chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : _vstChain.load(std::memory_order_acquire);
 			auto replacement = std::make_shared<vst::VstChain>();
-			if (chain) for (size_t i = 0u; i < chain->NumPlugins(); ++i) replacement->AddSlot(chain->GetPlugin(i));
+			if (chain) replacement->AppendSlots(*chain);
 			io::JamFile::VstEntry saved;
 			saved.Id = action.VstIdentity;
 			saved.Path = utils::EncodeUtf8(action.VstPath);
@@ -523,7 +708,7 @@ actions::ActionResult RackState::OnAction(actions::JobAction action, const Forma
 					return ActionResult::NoAction();
 				}
 				const auto index = static_cast<std::size_t>(found - _vstSavedEntries.begin());
-				while (replacement->NumPlugins() <= index) replacement->AddSlot(nullptr);
+				while (replacement->NumPlugins() <= index) replacement->AddSlot(nullptr, _vstSavedEntries[replacement->NumPlugins()].GroupId);
 				replacement->ReplaceSlot(index, std::move(plugin));
 				if (!LatencyFeasible(*replacement, format.MaxChildLatency))
 				{
@@ -532,6 +717,7 @@ actions::ActionResult RackState::OnAction(actions::JobAction action, const Forma
 					replacement->ReplaceSlot(index, nullptr);
 				}
 				_vstPluginPaths[index] = action.VstPath;
+				saved.GroupId = found->GroupId;
 				saved.Bypass = found->Bypass;
 				saved.AudioEnabled = found->AudioEnabled;
 				saved.MidiEnabled = found->MidiEnabled;
@@ -597,7 +783,7 @@ actions::ActionResult RackState::OnAction(actions::JobAction action, const Forma
 				{
 					auto existing = chain->GetPlugin(i);
 					if (i == removeIndex) { if (existing) vst::QueueForUiThreadDestroy(std::move(existing)); }
-					else replacement->AddSlot(std::move(existing));
+					else replacement->AddSlot(std::move(existing), chain->SlotGroupId(i));
 				}
 				_vstPluginPaths.erase(_vstPluginPaths.begin() + static_cast<std::ptrdiff_t>(removeIndex));
 				_vstSavedEntries.erase(_vstSavedEntries.begin() + static_cast<std::ptrdiff_t>(removeIndex));
@@ -728,9 +914,26 @@ bool RackState::MoveSlot(const RackMove& move, const std::string& ownerId)
 	std::lock_guard<std::mutex> lock(_vstPathsMutex);
 	if (_vstJobsPending.load(std::memory_order_acquire) != 0u
 		|| !move.Valid(RackMove::Scope::Station, ownerId, Revision(), _vstSavedEntries)) return false;
+	const auto& group = _vstSavedEntries[move.Source].GroupId;
+	const auto first = std::min(move.Source, move.Target);
+	const auto last = std::max(move.Source, move.Target);
+	for (auto index = first; index <= last; ++index)
+		if (_vstSavedEntries[index].GroupId != group) return false;
 	const auto chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : ActiveChain();
+	// Preserve the first playable instrument as the group's MIDI ingress.
+	if (!group.empty())
+	{
+		if (!chain) return false;
+		for (auto index = first; index <= last; ++index)
+		{
+			const auto plugin = chain->GetPlugin(index);
+			if (!plugin || plugin->Role() == RenderRole::Instrument) return false;
+		}
+	}
 	auto replacement = move.Stage(chain, _vstSavedEntries, _vstPluginPaths);
 	if (!replacement) return false;
+	for (std::size_t index = 0u; index < _vstSavedEntries.size(); ++index)
+		replacement->SetSlotGroupId(index, _vstSavedEntries[index].GroupId);
 	_backVstChain = std::move(replacement);
 	++_rackRevision;
 	_flipVstChain.store(true, std::memory_order_release);

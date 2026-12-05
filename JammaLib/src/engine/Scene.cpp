@@ -1342,6 +1342,8 @@ void Scene::CommitChanges()
 			_quantisation.RefreshMasterAudioReference(station);
 			station->ReleaseRetiredAudioStates();
 			auto jobs = station->CommitChanges();
+			auto rackJobs = station->TakeRackGroupJobs();
+			jobList.insert(jobList.end(), std::make_move_iterator(rackJobs.begin()), std::make_move_iterator(rackJobs.end()));
 			if (!jobs.empty())
 			{
 				hoverChanged = true;
@@ -1419,7 +1421,8 @@ void Scene::CommitChanges()
 	// Initialize VSTs on the UI thread after releasing _sceneMutex.
 	for (auto& job : jobList)
 	{
-		if (job.JobActionType == JobAction::JOB_LOADVST)
+		if (job.VstRackLoad) job.VstRackLoad->PreInitOnUiThread();
+		else if (job.JobActionType == JobAction::JOB_LOADVST)
 		{
 			auto plugin = vst::MakePluginForPath(job.VstPath);
 			if (plugin->PreInit(job.VstPath))

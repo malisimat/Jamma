@@ -96,6 +96,8 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 			if (identity.empty() || !io::NativeMidiSidecar::ValidatePluginIdentity(identity)) rackInactive = true;
 	}
 	station->RestoreSavedRack(stationStruct.VstChain, stationStruct.MidiChannelRoutes, rackInactive);
+	station->RestoreRackTemplates(std::move(stationStruct.RackTemplate), std::move(stationStruct.LiveTakeRacks),
+		std::move(stationStruct.LiveLoopRacks));
 	// Legacy automation sidecars contain indices only. Give saved processors
 	// deterministic IDs before reconstruction, including unavailable Take/Loop
 	// slots, so later compaction cannot change the meaning of those bindings.
@@ -112,9 +114,17 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 				if (savedTake.Loops[loopIndex].VstChain[pluginIndex].Id.empty()) savedTake.Loops[loopIndex].VstChain[pluginIndex].Id
 					= savedTake.Id + ":loop:" + std::to_string(loopIndex) + ":vst:" + std::to_string(pluginIndex);
 	}
-	for (const auto& vstEntry : stationStruct.VstChain)
+	for (std::size_t index = 0u; !rackInactive && index < stationStruct.VstChain.size(); )
 	{
-		if (rackInactive) continue;
+		const auto& vstEntry = stationStruct.VstChain[index];
+		const auto first = index++;
+		if (!vstEntry.GroupId.empty())
+		{
+			while (index < stationStruct.VstChain.size() && stationStruct.VstChain[index].GroupId == vstEntry.GroupId) ++index;
+			if (!station->RestoreStationRackGroup({stationStruct.VstChain.begin() + first, stationStruct.VstChain.begin() + index}))
+				std::cerr << "[VST][restore] Station '" << stationStruct.Name << "': rack group " << vstEntry.GroupId << " is unavailable." << std::endl;
+			continue;
+		}
 		std::cout << "[LOAD] Station '" << stationStruct.Name << "': loading VST " << vstEntry.Path << std::endl;
 		if (!station->LoadVstPluginSynchronously(utils::DecodeUtf8(vstEntry.Path), vstEntry.DecodeState(), vstEntry.Bypass, vstEntry.Id, vstEntry.AudioEnabled, vstEntry.MidiEnabled))
 		{

@@ -107,6 +107,7 @@ namespace io
 
 			bool AudioEnabled = true;
 			bool MidiEnabled = true;
+			std::string GroupId; // Empty for legacy serial rack slots.
 
 			static std::optional<VstEntry> FromJson(Json::JsonPart json);
 
@@ -213,6 +214,12 @@ namespace io
 			static std::optional<LoopTake> FromJson(Json::JsonPart json);
 		};
 
+		struct VstRackGroup
+		{
+			unsigned int Channel = 0u; // One-based local MIDI grid channel.
+			std::vector<VstEntry> Entries;
+		};
+
 		struct Station
 		{
 			std::string Name;
@@ -221,6 +228,9 @@ namespace io
 			std::vector<double> BusLevels;
 			std::vector<LoopTake> LoopTakes;
 			std::vector<VstEntry> VstChain;
+			std::optional<std::vector<VstEntry>> RackTemplate;
+			std::vector<VstRackGroup> LiveTakeRacks;
+			std::vector<VstRackGroup> LiveLoopRacks;
 			std::int32_t StationPhaseOffsetSamps = 0;
 			bool Muted = false; // Retained station intent; absent in legacy sessions.
 			std::vector<int> AllowedMidiChannels;

@@ -858,6 +858,7 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 				+ "," + kvStr("rawIdBase64", utils::Base64Encode(bytes))
 				+ "," + kvBool("bypass", entry.Bypass) + "," + kvStr("state", entry.State);
 		}
+		if (!entry.GroupId.empty()) out += "," + kvStr("groupId", entry.GroupId);
 		out += "," + kvBool("audioEnabled", entry.AudioEnabled) + "," + kvBool("midiEnabled", entry.MidiEnabled) + "}";
 		return out;
 	};
@@ -871,6 +872,15 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 		}
 		out += "]";
 		return out;
+	};
+	auto liveRacksToJson = [&](const std::vector<JamFile::VstRackGroup>& groups) {
+		std::string out = "[";
+		for (const auto& group : groups)
+		{
+			if (out.size() > 1u) out += ",";
+			out += "{" + kvUlong("channel", group.Channel) + "," + quoted("vst") + ":" + vstChainToJson(group.Entries) + "}";
+		}
+		return out + "]";
 	};
 	auto midiStreamsToJson = [&](const std::vector<JamFile::MidiStream>& streams) -> std::string {
 		std::string out = "[";
@@ -1064,6 +1074,12 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 			ss << "," << quoted("audioRoutes") << ":" << audioRoutesToJson(station.AudioRoutes);
 		if (!station.VstChain.empty())
 			ss << "," << quoted("vst") << ":" << vstChainToJson(station.VstChain);
+		if (station.RackTemplate && !station.RackTemplate->empty())
+			ss << "," << quoted("rackTemplate") << ":" << vstChainToJson(*station.RackTemplate);
+		if (!station.LiveTakeRacks.empty())
+			ss << "," << quoted("liveTakeRacks") << ":" << liveRacksToJson(station.LiveTakeRacks);
+		if (!station.LiveLoopRacks.empty())
+			ss << "," << quoted("liveLoopRacks") << ":" << liveRacksToJson(station.LiveLoopRacks);
 		ss << "}";
 	}
 
@@ -1136,6 +1152,7 @@ std::optional<JamFile::VstEntry> JamFile::VstEntry::FromJson(Json::JsonPart json
 {
 	VstEntry entry;
 	entry.Id = Json::GetString(json, "id").value_or("");
+	entry.GroupId = Json::GetString(json, "groupId").value_or("");
 	if (const auto raw = Json::GetString(json, "rawIdBase64"))
 	{
 		const auto bytes = utils::Base64Decode(*raw);
@@ -1875,7 +1892,47 @@ std::optional<JamFile::Station> JamFile::Station::FromJson(Json::JsonPart json)
 	station.MasterLevel = masterLevel;
 	station.BusLevels = std::move(busLevels);
 	station.LoopTakes = takes;
-	station.VstChain = vstChain;
+	station.VstChain = std::move(vstChain);
+	const auto parseRack = [](const Json::JsonPart& part, const char* key) -> std::optional<std::vector<VstEntry>> {
+		const auto found = part.KeyValues.find(key);
+		if (found == part.KeyValues.end()) return std::nullopt;
+		const auto array = std::get_if<Json::JsonArray>(&found->second);
+		if (!array) return std::nullopt;
+		const auto objects = std::get_if<std::vector<Json::JsonPart>>(&array->Array);
+		if (!objects || objects->empty() || objects->size() > MaxActiveRackPlugins) return std::nullopt;
+		std::vector<VstEntry> entries;
+		for (const auto& object : *objects)
+		{
+			auto entry = VstEntry::FromJson(object);
+			if (!entry) return std::nullopt;
+			entries.push_back(std::move(*entry));
+		}
+		return entries;
+	};
+	station.RackTemplate = parseRack(json, "rackTemplate");
+	const auto parseLiveRacks = [&](const char* key, std::vector<VstRackGroup>& groups) {
+		const auto found = json.KeyValues.find(key);
+		if (found == json.KeyValues.end()) return;
+		const auto array = std::get_if<Json::JsonArray>(&found->second);
+		if (!array) return;
+		const auto objects = std::get_if<std::vector<Json::JsonPart>>(&array->Array);
+		if (!objects) return;
+		std::uint16_t usedChannels = 0u;
+		for (const auto& object : *objects)
+		{
+			const auto channel = Json::GetUnsigned(object, "channel");
+			if (!channel || *channel < 1u || *channel > 16u) continue;
+			const auto bit = static_cast<std::uint16_t>(1u << (*channel - 1u));
+			if ((usedChannels & bit) != 0u) continue;
+			if (auto entries = parseRack(object, "vst"))
+			{
+				groups.push_back({static_cast<unsigned int>(*channel), std::move(*entries)});
+				usedChannels |= bit;
+			}
+		}
+	};
+	parseLiveRacks("liveTakeRacks", station.LiveTakeRacks);
+	parseLiveRacks("liveLoopRacks", station.LiveLoopRacks);
 	station.StationPhaseOffsetSamps = stationPhaseOffsetSamps;
 	std::sort(allowedMidiChannels.begin(), allowedMidiChannels.end());
 	allowedMidiChannels.erase(std::unique(allowedMidiChannels.begin(), allowedMidiChannels.end()), allowedMidiChannels.end());

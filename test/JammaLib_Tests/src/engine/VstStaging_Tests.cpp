@@ -375,6 +375,160 @@ public:
  }
 };
 
+class RackTemplateTestPlugin final : public StateGatePlugin
+{
+public:
+	explicit RackTemplateTestPlugin(vst::RenderRole role) : _role(role) {}
+	vst::RenderRole Role() const noexcept override { return _role; }
+	vst::MidiInputCapabilities MidiInput() const noexcept override
+	{
+		return _role == vst::RenderRole::Instrument ? vst::MidiInputCapabilities{true, true, true} : vst::MidiInputCapabilities{};
+	}
+	bool TrySetState(const std::vector<std::uint8_t>& blob) override
+	{
+		if (RejectState) return false;
+		SetState(blob);
+		return true;
+	}
+	bool RejectState = false;
+
+private:
+	vst::RenderRole _role;
+};
+
+static std::shared_ptr<engine::Station> MakeTemplateStation()
+{
+	engine::StationParams params;
+	params.Id = "template-station";
+	params.Name = "Template Station";
+	params.Size = {200u, 200u};
+	return std::make_shared<engine::Station>(params, engine::Station::GetMixerParams(params.Size, MergeMixBehaviourParams{}));
+}
+
+TEST(VstStaging, RackTemplateCopiesPublishCompleteGroupsWithIndependentStateAndIdentities)
+{
+	using Status = vst::RackGroupLoadResult::Status;
+	auto station = MakeTemplateStation();
+	std::vector<io::JamFile::VstEntry> entries(3u);
+	for (std::size_t index = 0u; index < entries.size(); ++index)
+	{
+		entries[index].Path = "test" + std::to_string(index) + ".vst3";
+		entries[index].Id = "source-" + std::to_string(index);
+		entries[index].State = io::JamFile::VstEntry::EncodeState({static_cast<std::uint8_t>(index + 1u)});
+	}
+	ASSERT_TRUE(station->SetRackTemplate(entries));
+	const auto first = station->InstantiateRackTemplate(base::DEPTH_STATION);
+	const auto second = station->InstantiateRackTemplate(base::DEPTH_STATION);
+	ASSERT_TRUE(first);
+	ASSERT_TRUE(second);
+	EXPECT_EQ(1u, first->Channel);
+	EXPECT_EQ(2u, second->Channel);
+	EXPECT_EQ(0u, station->RackSlotCount());
+	ASSERT_TRUE(station->MidiChannelRoutes()[0].PluginIds.empty());
+
+	auto jobs = station->TakeRackGroupJobs();
+	ASSERT_EQ(2u, jobs.size());
+	for (auto& job : jobs)
+	{
+		ASSERT_EQ(JobAction::JOB_LOADVSTRACK, job.JobActionType);
+		ASSERT_TRUE(job.VstRackLoad);
+		job.VstRackLoad->Processors = {
+			std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument),
+			std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect),
+			std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect)
+		};
+		station->OnAction(job);
+	}
+	ASSERT_EQ(Status::Ready, first->State) << first->Diagnostic;
+	ASSERT_EQ(Status::Ready, second->State) << second->Diagnostic;
+	EXPECT_EQ(6u, station->RackSlotCount());
+	const auto slots = station->GetVstRackSlots();
+	ASSERT_EQ(6u, slots.size());
+	EXPECT_NE(slots[0].GroupId, slots[3].GroupId);
+	EXPECT_EQ((std::vector<std::string>{slots[0].Identity}), station->MidiChannelRoutes()[0].PluginIds);
+	EXPECT_EQ((std::vector<std::string>{slots[3].Identity}), station->MidiChannelRoutes()[1].PluginIds);
+	EXPECT_EQ(slots[0].Plugin, first->FirstInstrument.lock());
+	EXPECT_EQ(slots[3].Plugin, second->FirstInstrument.lock());
+	for (std::size_t index = 0u; index < entries.size(); ++index)
+	{
+		EXPECT_EQ(slots[0].GroupId, slots[index].GroupId);
+		EXPECT_EQ(slots[3].GroupId, slots[index + 3u].GroupId);
+		EXPECT_NE(entries[index].Id, slots[index].Identity);
+		EXPECT_NE(slots[index].Identity, slots[index + 3u].Identity);
+		EXPECT_NE(slots[index].Plugin, slots[index + 3u].Plugin);
+		EXPECT_EQ(entries[index].DecodeState(), std::static_pointer_cast<RackTemplateTestPlugin>(slots[index].Plugin)->Restored);
+		EXPECT_EQ(entries[index].DecodeState(), std::static_pointer_cast<RackTemplateTestPlugin>(slots[index + 3u].Plugin)->Restored);
+	}
+	std::vector<io::JamFile::VstEntry> captured;
+	ASSERT_TRUE(station->CaptureRackTemplate(slots[4].Identity, captured));
+	ASSERT_EQ(3u, captured.size());
+	EXPECT_EQ(slots[3].Identity, captured.front().Id);
+	EXPECT_EQ(entries.front().Id, station->RackTemplate()->front().Id);
+}
+
+TEST(VstStaging, RackTemplateBadEntryLeavesNoPartialSlotsOrChannelAssignment)
+{
+	using Status = vst::RackGroupLoadResult::Status;
+	auto station = MakeTemplateStation();
+	std::vector<io::JamFile::VstEntry> entries(2u);
+	for (auto& entry : entries)
+	{
+		entry.Path = "test.vst3";
+		entry.State = io::JamFile::VstEntry::EncodeState({1u, 2u, 3u});
+	}
+	ASSERT_TRUE(station->SetRackTemplate(entries));
+	const auto result = station->InstantiateRackTemplate(base::DEPTH_STATION);
+	ASSERT_TRUE(result);
+	auto jobs = station->TakeRackGroupJobs();
+	ASSERT_EQ(1u, jobs.size());
+	auto instrument = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument);
+	auto badEffect = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
+	badEffect->RejectState = true;
+	jobs.front().VstRackLoad->Processors = {instrument, badEffect};
+	station->OnAction(jobs.front());
+	EXPECT_EQ(Status::Failed, result->State);
+	EXPECT_EQ(entries.front().DecodeState(), instrument->Restored);
+	EXPECT_EQ(0u, station->RackSlotCount());
+	EXPECT_TRUE(station->MidiChannelRoutes()[0].PluginIds.empty());
+	const auto retry = station->InstantiateRackTemplate(base::DEPTH_STATION);
+	ASSERT_TRUE(retry);
+	EXPECT_EQ(result->Channel, retry->Channel);
+}
+
+TEST(VstStaging, RackTemplateReservationsRespectExplicitRoutesAndRejectStaleJobs)
+{
+	using Status = vst::RackGroupLoadResult::Status;
+	auto station = MakeTemplateStation();
+	std::array<midi::MidiChannelRoute, 16> routes{};
+	routes[0].PluginIds = {"legacy-route"};
+	station->RestoreSavedRack({}, routes, false);
+	io::JamFile::VstEntry entry;
+	entry.Path = "instrument.vst3";
+	ASSERT_TRUE(station->SetRackTemplate({entry}));
+	std::vector<std::shared_ptr<vst::RackGroupLoadResult>> reservations;
+	for (unsigned int channel = 2u; channel <= 16u; ++channel)
+	{
+		auto result = station->InstantiateRackTemplate(base::DEPTH_STATION);
+		ASSERT_TRUE(result);
+		EXPECT_EQ(channel, result->Channel);
+		reservations.push_back(std::move(result));
+	}
+	EXPECT_FALSE(station->InstantiateRackTemplate(base::DEPTH_STATION));
+	EXPECT_EQ(0u, station->RackSlotCount());
+	auto jobs = station->TakeRackGroupJobs();
+	ASSERT_EQ(reservations.size(), jobs.size());
+	EXPECT_TRUE(station->TakeRackGroupJobs().empty());
+	station->ResetVstRackAfterReadersStopped();
+	jobs.front().VstRackLoad->Processors = {std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument)};
+	station->OnAction(jobs.front());
+	EXPECT_EQ(Status::Failed, reservations.front()->State);
+	EXPECT_EQ(0u, station->RackSlotCount());
+	EXPECT_TRUE(station->MidiChannelRoutes()[1].PluginIds.empty());
+	const auto replacement = station->InstantiateRackTemplate(base::DEPTH_STATION);
+	ASSERT_TRUE(replacement);
+	EXPECT_EQ(1u, replacement->Channel);
+}
+
 class RackDropPlugin final : public StateGatePlugin
 {
 public:
