@@ -4408,7 +4408,7 @@ bool LoopTake::SetMidiStreamRack(MidiStreamRack rack)
 	return true;
 }
 
-bool LoopTake::SnapshotMidiForExport(MidiExportState& state) const
+bool LoopTake::SnapshotMidiForExport(MidiExportState& state, const vst::SavedStateLookup* savedState) const
 {
 	// The paused scene boundary excludes audio callbacks, but the MIDI ingress
 	// thread owns capture storage under this mutex.  Keep the complete transfer
@@ -4461,7 +4461,7 @@ bool LoopTake::SnapshotMidiForExport(MidiExportState& state) const
 		{
 			stream.Rack = rack->Configuration;
 			if (rack->Chain && !vst::RackState::CaptureEntries(*rack->Chain, stream.Rack->Entries,
-				vst::RackState::StateCapture::ReadersStopped))
+				vst::RackState::StateCapture::ReadersStopped, savedState))
 				return false;
 		}
 		exported.Streams.push_back(std::move(stream));
@@ -5793,7 +5793,7 @@ std::shared_ptr<vst::IVstPlugin> LoopTake::GetVstPlugin(size_t index) const
 	return chain->GetPlugin(index);
 }
 
-std::vector<io::JamFile::VstEntry> LoopTake::VstEntries() const
+std::vector<io::JamFile::VstEntry> LoopTake::VstEntries(const vst::SavedStateLookup* savedState) const
 {
 	std::vector<io::JamFile::VstEntry> entries;
 
@@ -5822,7 +5822,7 @@ std::vector<io::JamFile::VstEntry> LoopTake::VstEntries() const
 				entry.Bypass = plugin->IsBypassed();
 				entry.AudioEnabled = plugin->AudioEnabled();
 				entry.MidiEnabled = plugin->MidiEnabled();
-				auto blob = plugin->GetState();
+				auto blob = savedState ? (*savedState)(*plugin) : plugin->GetState();
 				if (!blob.empty())
 					entry.State = io::JamFile::VstEntry::EncodeState(blob);
 			}

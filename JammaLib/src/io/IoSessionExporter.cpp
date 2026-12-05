@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "IoSessionExporter.h"
+#include <unordered_map>
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -22,6 +23,92 @@ using namespace engine;
 
 namespace io
 {
+	class IoSessionExporter::VstSaveState
+	{
+	public:
+		struct Slot
+		{
+			std::string Identity;
+			std::shared_ptr<vst::IVstPlugin> Plugin;
+			bool operator==(const Slot&) const = default;
+		};
+		struct Rack
+		{
+			enum class Scope { Station, Take, Loop, LiveTake, LiveLoop, MidiStream };
+			Scope Owner;
+			std::string Id;
+			std::uint64_t Revision;
+			std::vector<Slot> Slots;
+			bool operator==(const Rack&) const = default;
+		};
+
+		static std::vector<Rack> Topology(const std::vector<std::shared_ptr<Station>>& stations)
+		{
+			std::vector<Rack> topology;
+			const auto addOwner = [&](Rack::Scope scope, const auto& owner) {
+				Rack rack{scope, owner.Id(), owner.RackRevision(), {}};
+				for (std::size_t offset = 0u;;)
+				{
+					const auto page = owner.GetVstRackSlots(offset);
+					if (page.empty()) break;
+					for (const auto& slot : page) rack.Slots.push_back({slot.Identity, slot.Plugin});
+					offset += page.size();
+				}
+				topology.push_back(std::move(rack));
+			};
+			const auto addGroup = [&](Rack::Scope scope, std::string id, unsigned int channel,
+				const auto& entries, const auto& chain) {
+				Rack rack{scope, std::move(id), channel, {}};
+				for (std::size_t index = 0u; index < entries.size(); ++index)
+					rack.Slots.push_back({entries[index].Id, chain ? chain->GetPlugin(index) : nullptr});
+				topology.push_back(std::move(rack));
+			};
+			for (const auto& station : stations)
+			{
+				if (!station || station->IsRemote()) continue;
+				addOwner(Rack::Scope::Station, *station);
+				for (const auto depth : {base::DEPTH_LOOPTAKE, base::DEPTH_LOOP})
+					for (const auto& group : station->LiveRackGroups(depth))
+						addGroup(depth == base::DEPTH_LOOPTAKE ? Rack::Scope::LiveTake : Rack::Scope::LiveLoop,
+							station->Id(), group.Configuration.Channel, group.Configuration.Entries, group.Chain);
+				for (const auto& take : station->GetLoopTakes())
+				{
+					if (!take) continue;
+					addOwner(Rack::Scope::Take, *take);
+					for (const auto& loop : take->GetLoops())
+						if (loop) addOwner(Rack::Scope::Loop, *loop);
+					for (const auto& rack : take->MidiStreamRacks())
+						addGroup(Rack::Scope::MidiStream, rack.Stream->Id(), rack.Channel, rack.Configuration.Entries, rack.Chain);
+				}
+			}
+			return topology;
+		}
+
+		std::vector<Rack> Racks;
+		std::unordered_map<const vst::IVstPlugin*, std::vector<std::uint8_t>> States;
+	};
+
+	std::shared_ptr<const IoSessionExporter::VstSaveState> IoSessionExporter::CaptureVstStateOnUiThread(
+		const std::vector<std::shared_ptr<Station>>& stations, std::mutex& sceneMutex)
+	{
+		auto saved = std::make_shared<VstSaveState>();
+		{
+			std::scoped_lock lock(sceneMutex);
+			saved->Racks = VstSaveState::Topology(stations);
+		}
+		// SDK calls may pump editor/window messages. Snapshot handles under the
+		// Scene lock and release it before the first editor-owned state read.
+		for (const auto& rack : saved->Racks)
+			for (const auto& slot : rack.Slots)
+			{
+				if (!slot.Plugin || saved->States.contains(slot.Plugin.get())) continue;
+				std::vector<std::uint8_t> state;
+				if (!slot.Plugin->TryReadStateOnUiThread(state)) return {};
+				saved->States.emplace(slot.Plugin.get(), std::move(state));
+			}
+		return saved;
+	}
+
 	actions::ActionResult IoSessionExporter::ExportSession(const std::vector<std::shared_ptr<Station>>& stations,
 		const std::shared_ptr<const engine::RigSnapshot>& rigSnapshot,
 		const engine::Quantiser& quantisation,
@@ -70,7 +157,7 @@ namespace io
         if (device) return false;
         return ExportToDirectory(stations, rigSnapshot, quantisation, globalMidiQuantState,
             transportOffsetLoopFrac, userConfig, streamParams, nullptr, sceneMutex,
-            ninjamController, exportDir, false, {}, {}, groups).Success;
+            ninjamController, exportDir, false, {}, {}, groups, nullptr).Success;
     }
 
 	IoSessionExporter::ExportResult IoSessionExporter::ExportSessionVersionToDirectory(const std::vector<std::shared_ptr<Station>>& stations,
@@ -85,11 +172,12 @@ namespace io
 		const std::shared_ptr<ninjam::NinjamController>& ninjamController,
 		const std::wstring& exportDir,
         const std::function<bool(std::string&)>& afterCapture,
-        const std::function<bool(std::string&)>& beforeCapture, const engine::PerformanceGroups* groups)
+        const std::function<bool(std::string&)>& beforeCapture, const engine::PerformanceGroups* groups,
+		const VstSaveState* vstState)
     {
         return ExportToDirectory(stations, rigSnapshot, quantisation, globalMidiQuantState,
             transportOffsetLoopFrac, userConfig, streamParams, host, sceneMutex,
-            ninjamController, exportDir, true, afterCapture, beforeCapture, groups);
+            ninjamController, exportDir, true, afterCapture, beforeCapture, groups, vstState);
     }
 
 	IoSessionExporter::ExportResult IoSessionExporter::ExportToDirectory(const std::vector<std::shared_ptr<Station>>& stations,
@@ -104,7 +192,8 @@ namespace io
 		const std::shared_ptr<ninjam::NinjamController>& ninjamController,
 		const std::wstring& exportDir, bool numbered,
         const std::function<bool(std::string&)>& afterCapture,
-        const std::function<bool(std::string&)>& beforeCapture, const engine::PerformanceGroups* groups)
+        const std::function<bool(std::string&)>& beforeCapture, const engine::PerformanceGroups* groups,
+		const VstSaveState* vstState)
     {
         ExportResult result;
         const auto appendError = [&](const std::string& error)
@@ -302,6 +391,13 @@ namespace io
         const bool captured = [&]() -> bool
         {
 			std::scoped_lock lock(sceneMutex);
+			if (vstState && vstState->Racks != VstSaveState::Topology(stations))
+			{
+				appendError("VST racks changed during state capture. Retry saving the Jam.");
+				return false;
+			}
+			const vst::SavedStateLookup lookup = [vstState](const auto& plugin) { return vstState->States.at(&plugin); };
+			const auto savedState = vstState ? &lookup : nullptr;
             if (host)
             {
                 const auto rate = host->ObservePlaybackRate();
@@ -380,10 +476,10 @@ namespace io
 				jamStation.StationType = 0;
 				jamStation.MasterLevel = station->MasterLevelForExport();
 				jamStation.BusLevels = station->BusLevelsForExport();
-				jamStation.VstChain = station->VstEntries();
+				jamStation.VstChain = station->VstEntries(savedState);
 				jamStation.RackTemplate = station->RackTemplate();
-				auto liveTakeRacks = station->LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOPTAKE);
-				auto liveLoopRacks = station->LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOP);
+				auto liveTakeRacks = station->LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOPTAKE, savedState);
+				auto liveLoopRacks = station->LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOP, savedState);
 				if (!liveTakeRacks || !liveLoopRacks)
 				{
 					appendError("A live VST rack was busy during state capture. Retry saving the Jam.");
@@ -415,7 +511,7 @@ namespace io
 					jamTake.RecordingBeatsPerInterval = recordingGeometry.Bpi;
 					jamTake.MasterLevel = take->MasterLevelForExport();
 					jamTake.BusLevels = take->BusLevelsForExport();
-					jamTake.VstChain = take->VstEntries();
+					jamTake.VstChain = take->VstEntries(savedState);
 					jamTake.AllowedMidiChannels = take->AllowedMidiChannels();
 					jamTake.MidiChannelRoutes = take->MidiChannelRoutes();
 					jamTake.MidiQuantEnabled = take->MidiQuantisation().Enabled;
@@ -440,7 +536,7 @@ namespace io
 						if (samples.empty())
 							continue;
 
-						auto jamLoop = loop->ToJamFile(wavFilename);
+						auto jamLoop = loop->ToJamFile(wavFilename, savedState);
 						if (loop->LoopLength()) jamLoop.BodyPlayIndex = static_cast<unsigned long>(ninjam::PositiveModulo(
 							static_cast<std::int64_t>(jamLoop.BodyPlayIndex) + take->SavedSharedPlaybackOffset(), loop->LoopLength()));
 						jamTake.Loops.push_back(std::move(jamLoop));
@@ -455,7 +551,7 @@ namespace io
 					}
 
 					LoopTake::MidiExportState midiExport;
-					if (!take->SnapshotMidiForExport(midiExport))
+					if (!take->SnapshotMidiForExport(midiExport, savedState))
 					{
 						std::cout << "Export: could not snapshot MIDI take " << take->Id() << std::endl;
 			            result.Error = "Session capture failed"; return false;
@@ -505,7 +601,7 @@ namespace io
 						{
 							if (!audioLoops[loopIndex])
 								continue;
-							const auto loopVstEntryCount = audioLoops[loopIndex]->ToJamFile("unused.wav").VstChain.size();
+							const auto loopVstEntryCount = audioLoops[loopIndex]->ToJamFile("unused.wav", savedState).VstChain.size();
 							for (std::size_t pluginIndex = 0u; pluginIndex < loopVstEntryCount; ++pluginIndex)
 							{
 								auto plugin = audioLoops[loopIndex]->GetVstPlugin(pluginIndex);

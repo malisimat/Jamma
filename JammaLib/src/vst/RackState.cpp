@@ -150,7 +150,7 @@ bool RackState::StageGroup(const io::JamFile::VstRackGroup& group, const std::sh
 	return true;
 }
 
-bool RackState::CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries, StateCapture capture)
+bool RackState::CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries, StateCapture capture, const SavedStateLookup* savedState)
 {
 	if (entries.size() != chain.NumPlugins()) return false;
 	auto captured = entries;
@@ -159,11 +159,12 @@ bool RackState::CaptureEntries(const VstChain& chain, std::vector<io::JamFile::V
 		const auto plugin = chain.GetPlugin(index);
 		std::vector<std::uint8_t> state;
 		if (!plugin || plugin->StateId() != captured[index].Id) return false;
-		if (capture == StateCapture::ReadersStopped) state = plugin->GetState();
+		if (savedState) state = (*savedState)(*plugin);
+		else if (capture == StateCapture::ReadersStopped) state = plugin->GetState();
 		else if (!plugin->TryCaptureLiveState(state)) return false;
-		if (state.empty()) return false;
+		if (state.empty() && !savedState) return false;
 		auto& entry = captured[index];
-		entry.State = io::JamFile::VstEntry::EncodeState(state);
+		if (!state.empty()) entry.State = io::JamFile::VstEntry::EncodeState(state);
 		entry.Bypass = plugin->IsBypassed();
 		entry.AudioEnabled = plugin->AudioEnabled();
 		entry.MidiEnabled = plugin->MidiEnabled();
@@ -332,7 +333,7 @@ std::size_t RackState::RackSlotCount() const
 
 std::string RackState::RackDiagnostic() const { return _rackDiagnostic; }
 
-std::vector<io::JamFile::VstEntry> RackState::VstEntries() const
+std::vector<io::JamFile::VstEntry> RackState::VstEntries(const SavedStateLookup* savedState) const
 {
 	std::vector<io::JamFile::VstEntry> entries;
 
@@ -361,7 +362,7 @@ std::vector<io::JamFile::VstEntry> RackState::VstEntries() const
 				entry.Bypass = plugin->IsBypassed();
 				entry.AudioEnabled = plugin->AudioEnabled();
 				entry.MidiEnabled = plugin->MidiEnabled();
-				auto blob = plugin->GetState();
+				auto blob = savedState ? (*savedState)(*plugin) : plugin->GetState();
 				if (!blob.empty())
 					entry.State = io::JamFile::VstEntry::EncodeState(blob);
 			}

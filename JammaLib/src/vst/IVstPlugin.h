@@ -11,6 +11,7 @@
 #include <bitset>
 #include <string>
 #include <cstdint>
+#include <functional>
 #include <vector>
 #include <atomic>
 #include <memory>
@@ -22,6 +23,8 @@
 
 namespace vst
 {
+	class IVstPlugin;
+	using SavedStateLookup = std::function<std::vector<std::uint8_t>(const IVstPlugin&)>;
 	enum class RenderRole { Unknown, Effect, Instrument };
 	struct MidiInputCapabilities
 	{
@@ -70,13 +73,20 @@ namespace vst
 		// excluded. Editors and blob work share the same UI owner. No audio wait.
 		bool TryCaptureLiveState(std::vector<std::uint8_t>& output) const
 		{
+			std::vector<std::uint8_t> state;
+			if (!TryReadStateOnUiThread(state) || state.empty()) return false;
+			output = std::move(state);
+			return true;
+		}
+		// A stateless processor can return an empty blob. Save keeps the stored state.
+		bool TryReadStateOnUiThread(std::vector<std::uint8_t>& output) const
+		{
 			if (_blobSdkActive.load(std::memory_order_acquire)) return false;
 			std::uint32_t expected = 0;
 			if (!_stateAccess.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel)) return false;
 			ExclusiveRelease release{_stateAccess};
 			auto blob = GetState();
 			_stateGeneration.fetch_add(1, std::memory_order_release);
-			if (blob.empty()) return false;
 			output = std::move(blob);
 			return true;
 		}

@@ -1135,7 +1135,7 @@ std::vector<float> Loop::ExportOriginalSamplesQuiescent(bool retainPhysicalTail)
 	return out;
 }
 
-io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename) const
+io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename, const vst::SavedStateLookup* savedState) const
 {
 	auto loopLength = _loopLength.load(std::memory_order_relaxed);
 	auto playIndex = _playIndex.load(std::memory_order_relaxed);
@@ -1215,7 +1215,7 @@ io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename) const
 					entry.Bypass = plugin->IsBypassed();
 					entry.AudioEnabled = plugin->AudioEnabled();
 					entry.MidiEnabled = plugin->MidiEnabled();
-					auto blob = plugin->GetState();
+					auto blob = savedState ? (*savedState)(*plugin) : plugin->GetState();
 					if (!blob.empty())
 						entry.State = io::JamFile::VstEntry::EncodeState(blob);
 				}

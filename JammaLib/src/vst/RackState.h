@@ -95,11 +95,11 @@ namespace vst
 		bool LoadVstPluginSynchronously(const std::wstring& path, const std::vector<std::uint8_t>& initialState,
 			bool bypass, const std::string& stateId, const Format& format, const std::string& ownerName,
 			const std::function<void()>& chainReady, bool audioEnabled = true, bool midiEnabled = true);
-		std::vector<io::JamFile::VstEntry> VstEntries() const;
+		std::vector<io::JamFile::VstEntry> VstEntries(const SavedStateLookup* savedState = nullptr) const;
 		bool CaptureTemplate(const std::string& pluginId, std::vector<io::JamFile::VstEntry>& output) const;
 		enum class StateCapture { UiThread, ReadersStopped };
 		static bool CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries,
-			StateCapture capture = StateCapture::UiThread);
+			StateCapture capture = StateCapture::UiThread, const SavedStateLookup* savedState = nullptr);
 		static std::shared_ptr<VstChain> PrepareGroup(const RackGroupLoad& load, const Format& format);
 		static std::optional<unsigned int> NextGroupChannel(unsigned int last, std::uint16_t occupied) noexcept;
 		using GroupPublication = std::function<bool(const std::shared_ptr<VstChain>&, const std::array<midi::MidiChannelRoute, 16>&)>;

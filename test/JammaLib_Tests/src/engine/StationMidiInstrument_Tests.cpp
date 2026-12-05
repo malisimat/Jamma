@@ -1,9 +1,15 @@
 #include "../gui/WorkspaceTestAccess.h"
+#include "../../TestPaths.h"
 #include "gtest/gtest.h"
 
 #include <algorithm>
 #include <array>
 #include <crtdbg.h>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <sstream>
+#include <thread>
 
 #include "actions/JobAction.h"
 #include "audio/PlaybackDelay.h"
@@ -12,6 +18,8 @@
 #include "engine/Station.h"
 #include "engine/Trigger.h"
 #include "engine/Scene.h"
+#include "io/IoSessionExporter.h"
+#include "utils/StringUtils.h"
 #include "midi/MidiLoop.h"
 #include "midi/MidiIndexedOutputSink.h"
 #include "midi/MidiRouter.h"
@@ -109,6 +117,11 @@ public:
 		return true;
 	}
 	bool MidiBlockWasProcessed() const noexcept override { return LastBlockProcessed; }
+	std::function<std::vector<std::uint8_t>()> ReadState;
+	std::vector<std::uint8_t> GetState() const override
+	{
+		return ReadState ? ReadState() : std::vector<std::uint8_t>{};
+	}
 
 	void SetParameter(unsigned int index, float value) noexcept override
 	{
@@ -4053,4 +4066,66 @@ TEST(StationMidiInstrument, RecordingAdmitsEffectiveLoopRackAndRejectsLateCancel
 			EXPECT_EQ(live, station->ResolveLiveRack(3u)->Chain);
 		}
 	}
+}
+
+
+TEST(StationMidiInstrument, JamSaveReadsPluginOnUiOwnerOutsideSceneLockAndRejectsStaleReceipt)
+{
+	auto station = MakeStation("vst-save-receipt");
+	auto plugin = AddPlugin(station, L"state-thread-fixture.dll");
+	std::mutex sceneMutex;
+	const auto uiThread = std::this_thread::get_id();
+	auto readCount = 0u;
+	plugin->ReadState = [&] {
+		EXPECT_EQ(uiThread, std::this_thread::get_id());
+		EXPECT_TRUE(std::async(std::launch::async, [&] {
+			std::unique_lock lock(sceneMutex, std::try_to_lock);
+			return lock.owns_lock();
+		}).get());
+		++readCount;
+		return std::vector<std::uint8_t>{3u, 7u};
+	};
+	const std::vector<std::shared_ptr<Station>> stations{station};
+	{
+		vst::IVstPlugin::PluginCallGuard insideSdk(*plugin);
+		ASSERT_TRUE(static_cast<bool>(insideSdk));
+		EXPECT_FALSE(io::IoSessionExporter::CaptureVstStateOnUiThread(stations, sceneMutex));
+		EXPECT_EQ(0u, readCount);
+	}
+	const auto receipt = io::IoSessionExporter::CaptureVstStateOnUiThread(stations, sceneMutex);
+	ASSERT_TRUE(receipt);
+	EXPECT_EQ(1u, readCount);
+
+	struct Directory
+	{
+		std::filesystem::path Path;
+		~Directory() { std::error_code ignored; std::filesystem::remove_all(Path, ignored); }
+	} directory{TestPaths::FixtureDirectory() / utils::GetGuid()};
+	ASSERT_TRUE(std::filesystem::create_directory(directory.Path));
+	audio::AudioStreamParams stream{};
+	stream.SampleRate = 44100u;
+	stream.NumOutputChannels = 2u;
+	engine::Quantiser quantiser;
+	const auto save = [&] {
+		return std::async(std::launch::async, [&] {
+			return io::IoSessionExporter::ExportSessionVersionToDirectory(
+				stations, {}, quantiser, io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, stream,
+				nullptr, sceneMutex, nullptr, directory.Path.wstring(), {}, {}, nullptr, receipt.get());
+		}).get();
+	};
+	const auto saved = save();
+	ASSERT_TRUE(saved.Success) << saved.Error;
+	std::ifstream manifest(saved.Path);
+	std::stringstream contents;
+	contents << manifest.rdbuf();
+	const auto jam = io::JamFile::FromStream(std::move(contents));
+	ASSERT_TRUE(jam);
+	EXPECT_EQ(std::vector<std::uint8_t>({3u, 7u}), jam->Stations.at(0).VstChain.at(0).DecodeState());
+	EXPECT_EQ(1u, readCount);
+
+	AddPlugin(station, L"changed-topology-fixture.dll");
+	const auto stale = save();
+	EXPECT_FALSE(stale.Success);
+	EXPECT_NE(std::string::npos, stale.Error.find("VST racks changed"));
+	EXPECT_EQ(1u, readCount);
 }

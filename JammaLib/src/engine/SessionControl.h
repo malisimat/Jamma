@@ -27,7 +27,7 @@ namespace engine
 	class SessionControl : public SessionControls
 	{
 	public:
-		enum Kind { None, Audio, Midi, Save, Load, ResetSession, AudioRefresh, AudioRescan, AudioReset };
+		enum Kind { None, Audio, Midi, SavePreparing, Save, Load, ResetSession, AudioRefresh, AudioRescan, AudioReset };
 		struct AudioRestoration { bool Success; bool AdmissionRestored; };
 		Kind Current() const { return _kind; }
 		std::uint64_t Identity() const { return _identity; }
@@ -61,8 +61,9 @@ namespace engine
 			// These synchronous effects never retain borrowed values or callbacks.
 			std::function<Eligibility()> CheckEligibility;
 			std::function<void(const RuntimeAvailability&)> ApplyRuntimeAvailabilityLocked;
-			std::function<io::IoSessionExporter::ExportResult(const std::wstring&, const audio::AudioStreamParams&, const Restore&, const Restore&)> CaptureSession;
+			std::function<io::IoSessionExporter::ExportResult(const std::wstring&, const audio::AudioStreamParams&, const Restore&, const Restore&, const io::IoSessionExporter::VstSaveState*)> CaptureSession;
 			std::function<void(SessionResetMode)> ResetSessionWhileQuiescent;
+			std::function<std::shared_ptr<const io::IoSessionExporter::VstSaveState>()> CaptureVstSaveStateOnUiThread;
 		};
 		template<class T> struct Candidate { T Value; std::uint64_t Revision = 0u; };
 		struct Notice { std::string Title, Message; };
@@ -199,6 +200,7 @@ namespace engine
 		std::shared_ptr<const MidiState> _displayedMidiState;
 		std::function<std::wstring(const std::wstring&)> _pickSessionDirectory;
 		std::wstring _sessionSaveFolder, _pendingSaveFolder, _pendingLoadPath;
+		std::shared_ptr<const io::IoSessionExporter::VstSaveState> _pendingVstSaveState;
 		std::wstring _defaultJamPath, _currentJamPath;
 		std::function<bool(const std::wstring&)> _defaultJamSaver;
 		bool _pendingSaveAsDefault = false;

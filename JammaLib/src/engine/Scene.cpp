@@ -2434,7 +2434,8 @@ SessionControl::Effects Scene::_ControlEffects()
 			return SessionControl::Eligibility{captureBusy, hasTakes, _stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen()};
 		},
 		[this](const SessionControl::RuntimeAvailability& update) { _ApplyRuntimeAvailabilityLocked(update); },
-		[this](const std::wstring& folder, const audio::AudioStreamParams& actual, const SessionControl::Restore& restore, const SessionControl::Restore& eligible) {
+		[this](const std::wstring& folder, const audio::AudioStreamParams& actual, const SessionControl::Restore& restore, const SessionControl::Restore& eligible,
+			const io::IoSessionExporter::VstSaveState* vstState) {
 			bool restorationReady = true;
 			{
 				std::scoped_lock lock(_sceneMutex);
@@ -2450,9 +2451,10 @@ SessionControl::Effects Scene::_ControlEffects()
 			}
 			return io::IoSessionExporter::ExportSessionVersionToDirectory(_stations, AcceptedRigSnapshot(), _quantisation,
 				_globalMidiQuantState, _transportOffsetLoopFrac, _userConfig, actual, _audioEngine.get(), _sceneMutex,
-				_networkService->GetController(), folder, restore, eligible, &_performanceGroups.Groups());
+				_networkService->GetController(), folder, restore, eligible, &_performanceGroups.Groups(), vstState);
 		},
-		[this](SessionResetMode mode) { _ResetSessionWhileQuiescent(mode); }
+		[this](SessionResetMode mode) { _ResetSessionWhileQuiescent(mode); },
+		[this] { return io::IoSessionExporter::CaptureVstStateOnUiThread(_stations, _sceneMutex); }
 	};
 }
 

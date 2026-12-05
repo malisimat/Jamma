@@ -3070,13 +3070,14 @@ const std::vector<Station::LiveRackGroup>& Station::LiveRackGroups(base::SelectD
 	return _liveRackGroups[depth == base::DEPTH_LOOPTAKE || depth == base::DEPTH_LOOP ? depth : base::DEPTH_STATION];
 }
 
-std::optional<std::vector<io::JamFile::VstRackGroup>> Station::LiveRackEntriesAfterReadersStopped(base::SelectDepth depth) const
+std::optional<std::vector<io::JamFile::VstRackGroup>> Station::LiveRackEntriesAfterReadersStopped(base::SelectDepth depth,
+	const vst::SavedStateLookup* savedState) const
 {
 	std::vector<io::JamFile::VstRackGroup> entries;
 	for (const auto& group : LiveRackGroups(depth))
 	{
 		auto saved = group.Configuration;
-		if (group.Chain && !vst::RackState::CaptureEntries(*group.Chain, saved.Entries, vst::RackState::StateCapture::ReadersStopped))
+		if (group.Chain && !vst::RackState::CaptureEntries(*group.Chain, saved.Entries, vst::RackState::StateCapture::ReadersStopped, savedState))
 			return std::nullopt;
 		entries.push_back(std::move(saved));
 	}
@@ -3665,9 +3666,9 @@ std::shared_ptr<vst::IVstPlugin> Station::GetVstPlugin(size_t index) const
 	return _rackState.GetVstPlugin(index);
 }
 
-std::vector<io::JamFile::VstEntry> Station::VstEntries() const
+std::vector<io::JamFile::VstEntry> Station::VstEntries(const vst::SavedStateLookup* savedState) const
 {
-	return _rackState.VstEntries();
+	return _rackState.VstEntries(savedState);
 }
 
 bool Station::TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const

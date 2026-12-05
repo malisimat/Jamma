@@ -310,7 +310,7 @@ namespace engine
 			const auto chain = _vstChain.load(std::memory_order_acquire);
 			return chain ? chain->FindPlugin(observer, identity, index) : nullptr;
 		}
-		std::vector<io::JamFile::VstEntry> VstEntries() const;
+		std::vector<io::JamFile::VstEntry> VstEntries(const vst::SavedStateLookup* savedState = nullptr) const;
 		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
 		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);
 
@@ -534,7 +534,7 @@ namespace engine
 		// Non-RT transfer at the exporter's already-paused, scene-locked boundary.
 		// The per-loop origin is exported with this take's anchor correction folded
 		// in, so loading can reset the live correction to zero.
-		bool SnapshotMidiForExport(MidiExportState& state) const;
+		bool SnapshotMidiForExport(MidiExportState& state, const vst::SavedStateLookup* savedState = nullptr) const;
 		// Non-RT construction before this take enters an audio snapshot.  Replaces
 		// the complete MIDI stream set and publishes one immutable loop snapshot.
 		bool RestoreMidiFromExport(const MidiExportState& state);

@@ -276,7 +276,7 @@ namespace engine
 		// UI owner: follow projected take centres, with a minimum gap between racks.
 		bool LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d viewport);
 		std::shared_ptr<gui::GuiRack> GetGuiRack() const { return _guiRack; }
-		std::vector<io::JamFile::VstEntry> VstEntries() const;
+		std::vector<io::JamFile::VstEntry> VstEntries(const vst::SavedStateLookup* savedState = nullptr) const;
 		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
 		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);
 		bool AcceptsLiveMidiChannel(std::uint8_t channel) const noexcept;
@@ -318,7 +318,8 @@ namespace engine
 		std::optional<LiveRackSelection> ResolveLiveRack(std::uint8_t effectiveChannel) const;
 		const std::vector<LiveRackGroup>& LiveRackGroups(base::SelectDepth depth) const;
 		// Jam export uses the stopped-reader plugin state API on the job owner.
-		std::optional<std::vector<io::JamFile::VstRackGroup>> LiveRackEntriesAfterReadersStopped(base::SelectDepth depth) const;
+		std::optional<std::vector<io::JamFile::VstRackGroup>> LiveRackEntriesAfterReadersStopped(base::SelectDepth depth,
+			const vst::SavedStateLookup* savedState = nullptr) const;
 		std::vector<actions::JobAction> TakeRackGroupJobs();
 		bool CanRetryCapturedRacks(const std::shared_ptr<LoopTake>& take) const;
 		bool RetryCapturedRacks(const std::shared_ptr<LoopTake>& take);
