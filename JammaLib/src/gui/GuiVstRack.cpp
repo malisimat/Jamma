@@ -194,7 +194,11 @@ unsigned int GuiVstRack::BottomExtension() const noexcept
 }
 void GuiVstRack::SetAvailableExtension(unsigned int height)
 {
-	const bool reserveControlStrip = height != (std::numeric_limits<unsigned int>::max)();
+	const bool reserveControlStrip = height != (std::numeric_limits<unsigned int>::max)() &&
+		std::any_of(_model.Slots.begin(), _model.Slots.end(), [](const auto& row) {
+			const auto& slot = row.Value;
+			return !slot.Pending && slot.Plugin && slot.Plugin->IsLoaded();
+		});
 	const auto stripHeight = reserveControlStrip ? _StripHeight() : 0u;
 	unsigned int footerRows = _previous->IsVisible() ? 1u : 0u;
 	for (const auto& control : { _append, _recover, _clearRoutes, _diagnostic })
