@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <functional>
+#include <utility>
 
 namespace resources { class ShaderResource; }
 
@@ -24,7 +25,7 @@ namespace gui
 		using Routes = std::array<midi::MidiChannelRoute, 16>;
 		struct Command
 		{
-			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi };
+			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi, WriteTemplate, RetryCaptureRack };
 			Kind Operation = Kind::Slot;
 			std::string Identity;
 			std::size_t Ordinal = 0u;
@@ -41,10 +42,13 @@ namespace gui
 			std::string PluginName;
 			bool MidiKnown = false;
 			bool Eligible = false;
+			std::string Prefix;
 		};
 		struct Model
 		{
 			std::string OwnerName;
+			std::string Heading;
+			bool ShowStructureControls = true;
 			std::string OwnerId;
 			vst::RackMove::Scope OwnerScope = vst::RackMove::Scope::Station;
 			std::vector<Slot> Slots;
@@ -54,6 +58,7 @@ namespace gui
 			bool Inactive = false;
 			bool Suspended = false;
 			std::string Diagnostic;
+			bool RetryCaptureRack = false;
 			Routes ChannelRoutes{}; // Never populated from unbounded inactive imports.
 		};
 
@@ -78,6 +83,7 @@ namespace gui
 		std::shared_ptr<GuiButton> AppendButton() const;
 		std::shared_ptr<GuiToggle> ChannelsExpander() const;
 		std::shared_ptr<GuiButton> SlotButton(std::size_t index) const;
+		std::shared_ptr<GuiButton> SlotControl(std::size_t index, Command::Kind operation) const;
 		unsigned int BottomExtension() const noexcept;
 		void SetAvailableExtension(unsigned int height);
 		bool HasSlotMove() const noexcept { return _slotMove.has_value(); }
@@ -118,7 +124,7 @@ namespace gui
 			bool Missing = false;
 			bool Eligible = false;
 			std::array<std::shared_ptr<Button>, 4> Buttons;
-			std::array<std::shared_ptr<Button>, 2> StreamButtons;
+			std::array<std::shared_ptr<Button>, 3> StreamButtons;
 			std::shared_ptr<base::GuiElement> Socket;
 		};
 		struct Link { unsigned int Channel; std::string Id; };
@@ -152,12 +158,16 @@ namespace gui
 		static constexpr unsigned int _RowHeight = 36u;
 		static constexpr unsigned int _RowPitch = 40u;
 		unsigned int _rowHeight = _RowHeight;
+		bool _reserveControlStrip = false;
+		std::optional<std::pair<int, int>> _stripAutoScroll;
 		static constexpr unsigned int _PageSize = 32u;
 		std::shared_ptr<Button> _MakeButton(std::string text, std::string texture,
 			std::function<Command()> capture,
 			graphics::FontOptions::FontSize fontSize = graphics::FontOptions::FONT_COMPACT);
 		void _RebuildRows();
 		void _LayoutRows();
+		unsigned int _StripHeight() const noexcept;
+		bool _OverSlotStrip(std::size_t index, utils::Position2d global) const;
 		void _Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 			std::vector<CableInteraction::Cable>& cables, std::vector<Link>& links) const;
 		bool _BeginDrag(utils::Position2d point);
@@ -181,7 +191,7 @@ namespace gui
 		std::shared_ptr<GuiPanel> _content;
 		std::shared_ptr<Button> _append, _recover, _clearRoutes, _diagnostic, _previous, _next;
 		std::shared_ptr<Expander> _collapse;
-		std::shared_ptr<GuiLabel> _midiLabel;
+		std::shared_ptr<GuiLabel> _midiLabel, _heading;
 		std::array<bool, 16> _allowedChannels{};
 		std::vector<Row> _rows;
 		std::size_t _pageOffset = 0u;

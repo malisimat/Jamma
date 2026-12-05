@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bitset>
 #include <functional>
 #include <optional>
 #include "GuiRack.h"
@@ -25,13 +26,19 @@ namespace gui
 			std::function<std::wstring()> PickPlugin;
 			std::function<RuntimeDialogDecision(std::string, std::string, std::string)> Confirm;
 			std::function<void(const std::wstring&)> ShowError;
+			std::function<void(std::string)> Feedback;
 		};
 
 		explicit VstRackControls(Host host) : _host(std::move(host)) {}
 		~VstRackControls() { Reset(); }
 		std::optional<actions::ActionResult> OnKeyboard(const actions::KeyAction& action, base::SelectDepth depth,
 			const std::shared_ptr<base::GuiElement>& hovering, const std::vector<std::shared_ptr<engine::Station>>& stations);
+		bool ConsumeTemplateRelease(const actions::KeyAction& action);
+		void ResetTemplateKeys() noexcept { _templateKeys.reset(); }
+		bool HandleTemplateShortcut(const actions::KeyAction& action, base::SelectDepth depth);
 		void UpdateLocked(base::SelectDepth depth);
+		void LayoutLiveView(utils::Size2d viewport, bool visible);
+		const std::shared_ptr<GuiVstRack>& LiveView() const noexcept { return _liveView; }
 		void Pump();
 		void Reset();
 
@@ -42,6 +49,7 @@ namespace gui
 			std::shared_ptr<engine::LoopTake> Take;
 			std::shared_ptr<engine::Loop> Loop;
 			std::string PluginId;
+			std::optional<base::SelectDepth> LiveDepth;
 		};
 		struct Intent
 		{
@@ -49,7 +57,21 @@ namespace gui
 			base::Action::Modifiers Modifiers;
 			std::optional<GuiVstRack::Command> RackCommand;
 		};
+		struct TemplateLoad
+		{
+			std::weak_ptr<engine::Station> Station;
+			std::shared_ptr<vst::RackGroupLoadResult> Result;
+			base::SelectDepth Depth;
+			unsigned int StationNumber;
+		};
 		bool _AvailableLocked(const Target& target) const;
+		std::vector<vst::VstRackSlot> _SlotsLocked(const Target& target) const;
+		static vst::VstRackSlot _LiveSlot(const engine::Station::LiveRackGroup& group, std::size_t index);
+		void _PresentLiveLocked(base::SelectDepth depth);
+		void _PumpTemplateLoads();
+		void _PumpTemplateWrite(const Intent& intent);
+		void _PumpLive(const Intent& intent);
+		void _Feedback(std::string message) const;
 		struct Confirmation
 		{
 			Intent Captured;
@@ -75,6 +97,10 @@ namespace gui
 		std::optional<Intent> _intent;
 		std::optional<Confirmation> _confirmation;
 		std::vector<Target> _loads;
+		std::vector<TemplateLoad> _templateLoads;
+		std::bitset<9> _templateKeys;
+		std::shared_ptr<GuiVstRack> _liveView = std::make_shared<GuiVstRack>();
+		bool _hasLiveSlots = false;
 		bool _busy = false;
 		std::shared_ptr<int> _lifetime = std::make_shared<int>(0);
 	};

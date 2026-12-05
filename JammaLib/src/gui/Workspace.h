@@ -121,7 +121,7 @@ namespace gui
 		using KeyboardHandler = std::function<std::optional<actions::ActionResult>(KeyboardCommand, const actions::KeyAction&, bool)>;
 		actions::ActionResult OnKeyboard(actions::KeyAction action, StationAccess access, const InputPresentation& presentation,
 			bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard);
-		void InitializeRacks(VstRackControls::Host host) { _racks = std::make_unique<VstRackControls>(std::move(host)); }
+		void InitializeRacks(VstRackControls::Host host);
 		VstRackControls& Racks() noexcept { return *_racks; }
 		struct TakeDitchTarget { std::shared_ptr<engine::Station> Station; std::shared_ptr<engine::LoopTake> Take; std::uint64_t Revision = 0u; };
 		TakeDitchTarget TakeDitchTargetLocked() { return std::exchange(_takeDitchTarget, {}); }
@@ -225,7 +225,7 @@ namespace gui
 	private:
 		friend class WorkspaceTestAccess;
 		GuiVstRack* _UpdateVstCtrlHoverLocked(const std::vector<std::shared_ptr<engine::Station>>& stations, bool enabled);
-		static void _VisitVstRacksLocked(const std::vector<std::shared_ptr<engine::Station>>& stations,
+		void _VisitVstRacksLocked(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const std::function<void(GuiVstRack&)>& visit);
 		std::optional<actions::ActionResult> _RouteQuantisationMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
 

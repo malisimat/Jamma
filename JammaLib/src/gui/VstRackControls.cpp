@@ -1,5 +1,6 @@
 #include "VstRackControls.h"
 #include "../utils/PathUtils.h"
+#include "../utils/StringUtils.h"
 #include <algorithm>
 #include <utility>
 
@@ -18,8 +19,40 @@ bool VstRackControls::_AvailableLocked(const Target& target) const
 	return std::find(loops.begin(), loops.end(), target.Loop) != loops.end();
 }
 
+vst::VstRackSlot VstRackControls::_LiveSlot(const engine::Station::LiveRackGroup& group, std::size_t index)
+{
+	const auto& entry = group.Configuration.Entries[index];
+	vst::VstRackSlot slot;
+	slot.Path = utils::DecodeUtf8(entry.Path);
+	slot.Identity = entry.Id;
+	slot.GroupId = entry.GroupId;
+	slot.Plugin = group.Chain ? group.Chain->GetPlugin(index) : nullptr;
+	slot.Failed = !slot.Plugin;
+	return slot;
+}
+
+std::vector<vst::VstRackSlot> VstRackControls::_SlotsLocked(const Target& target) const
+{
+	if (target.LiveDepth)
+	{
+		std::vector<vst::VstRackSlot> slots;
+		for (const auto& group : target.Station->LiveRackGroups(*target.LiveDepth))
+			for (std::size_t index = 0u; index < group.Configuration.Entries.size(); ++index)
+				slots.push_back(_LiveSlot(group, index));
+		return slots;
+	}
+	if (target.Loop) return target.Loop->GetVstRackSlots();
+	if (target.Take) return target.Take->GetVstRackSlots();
+	return target.Station->GetVstRackSlots();
+}
+
 vst::VstRackSlot VstRackControls::_SlotLocked(const Target& target) const
 {
+	if (target.LiveDepth)
+	{
+		for (auto& slot : _SlotsLocked(target)) if (slot.Identity == target.PluginId) return std::move(slot);
+		return {};
+	}
 	if (target.Loop || target.Take)
 	{
 		if (target.PluginId.empty()) return target.Loop ? target.Loop->GetVstRackSlot() : target.Take->GetVstRackSlot();
@@ -117,6 +150,7 @@ void VstRackControls::UpdateLocked(base::SelectDepth depth)
 			}
 		}
 	}
+	_PresentLiveLocked(depth);
 }
 
 void VstRackControls::Pump()
@@ -124,6 +158,7 @@ void VstRackControls::Pump()
 	if (_busy) return;
 	_busy = true;
 	struct BusyRelease { bool& Busy; ~BusyRelease() { Busy = false; } } release{_busy};
+	_PumpTemplateLoads();
 	std::wstring failure;
 	std::vector<std::pair<Target, std::shared_ptr<vst::IVstPlugin>>> readyEditors;
 	{
@@ -166,7 +201,14 @@ void VstRackControls::Pump()
 	if (_confirmation) { _CompleteConfirmation(); return; }
 	if (!_intent) return;
 	const auto intent = std::exchange(_intent, std::nullopt).value();
-	if (intent.RackCommand) { if (intent.Owner.Take) _PumpChild(intent); else _PumpStation(intent); return; }
+	if (intent.RackCommand)
+	{
+		if (intent.RackCommand->Operation == GuiVstRack::Command::Kind::WriteTemplate) _PumpTemplateWrite(intent);
+		else if (intent.Owner.LiveDepth) _PumpLive(intent);
+		else if (intent.Owner.Take) _PumpChild(intent);
+		else _PumpStation(intent);
+		return;
+	}
 	vst::VstRackSlot slot;
 	std::uint64_t rackRevision = 0u;
 	{
@@ -224,6 +266,8 @@ void VstRackControls::Reset()
 	if (_confirmation) { *_confirmation->Decision = false; _confirmation.reset(); }
 	_intent.reset();
 	_loads.clear();
+	_templateLoads.clear();
+	ResetTemplateKeys();
 }
 
 void VstRackControls::_ShowError(const std::wstring& message) const
@@ -273,6 +317,224 @@ void VstRackControls::_CompleteConfirmation()
 		else changed = _UnloadLocked(intent.Owner,confirmation.Slot.Identity);
 	}
 	if (changed) _host.Commit();
+}
+
+void VstRackControls::_Feedback(std::string message) const
+{
+	if (_host.Feedback) _host.Feedback(std::move(message));
+}
+
+bool VstRackControls::ConsumeTemplateRelease(const actions::KeyAction& action)
+{
+	if (action.KeyActionType != actions::KeyAction::KEY_UP || action.KeyChar < '1' || action.KeyChar > '9') return false;
+	const auto index = action.KeyChar - '1';
+	const auto consumed = _templateKeys.test(index);
+	_templateKeys.reset(index);
+	return consumed;
+}
+
+bool VstRackControls::HandleTemplateShortcut(const actions::KeyAction& action, base::SelectDepth depth)
+{
+	if (action.KeyActionType != actions::KeyAction::KEY_DOWN || action.IsSynthetic ||
+		action.Modifiers != base::Action::MODIFIER_ALT || action.KeyChar < '1' || action.KeyChar > '9') return false;
+	const auto index = action.KeyChar - '1';
+	if (_templateKeys.test(index)) return true;
+	_templateKeys.set(index);
+
+	const auto prefix = "Station " + std::to_string(index + 1u);
+	std::string feedback;
+	{
+		std::scoped_lock lock(_host.Mutex);
+		// Number the same visible Stations the Workspace presents, including remote Stations.
+		unsigned int number = 0u;
+		std::shared_ptr<engine::Station> station;
+		for (const auto& candidate : _host.Stations)
+			if (candidate && candidate->IsVisible() && number++ == index) { station = candidate; break; }
+		if (!_AvailableLocked({station, {}, {}})) feedback = prefix + " is unavailable.";
+		else if (auto result = station->InstantiateRackTemplate(depth))
+		{
+			feedback = prefix + ": loading " + (depth == base::DEPTH_STATION ? "Station" : depth == base::DEPTH_LOOPTAKE ? "live LoopTake" : "live Loop")
+				+ " rack on MIDI ch " + std::to_string(result->Channel) + ".";
+			_templateLoads.push_back({station, std::move(result), depth, index + 1u});
+		}
+		else feedback = prefix + ": " + station->RackTemplateDiagnostic();
+	}
+	_Feedback(std::move(feedback));
+	return true;
+}
+
+void VstRackControls::_PumpTemplateLoads()
+{
+	std::vector<TemplateLoad> completed;
+	{
+		std::scoped_lock lock(_host.Mutex);
+		std::erase_if(_templateLoads, [&](const TemplateLoad& load) {
+			if (load.Result->State == vst::RackGroupLoadResult::Status::Pending && !load.Station.expired()) return false;
+			completed.push_back(load);
+			return true;
+		});
+	}
+	for (const auto& load : completed)
+	{
+		const auto prefix = "Station " + std::to_string(load.StationNumber) + " | "
+			+ (load.Depth == base::DEPTH_STATION ? "Station" : load.Depth == base::DEPTH_LOOPTAKE ? "Live LoopTake" : "Live Loop")
+			+ " | MIDI ch " + std::to_string(load.Result->Channel);
+		const auto station = load.Station.lock();
+		if (!station || load.Result->State == vst::RackGroupLoadResult::Status::Failed)
+		{
+			_Feedback(prefix + ": " + (station ? load.Result->Diagnostic : "Rack load cancelled."));
+			continue;
+		}
+		const auto plugin = load.Result->FirstInstrument.lock();
+		Target target{station, {}, {}, plugin ? plugin->StateId() : std::string{},
+			load.Depth == base::DEPTH_STATION ? std::nullopt : std::optional{load.Depth}};
+		const auto owned = [&] { return plugin && _AvailableLocked(target) && _SlotLocked(target).Plugin == plugin; };
+		bool current = false;
+		{
+			std::scoped_lock lock(_host.Mutex);
+			current = owned();
+		}
+		if (!current) { _Feedback(prefix + ": rack is no longer available."); continue; }
+		const bool opened = _host.Editors.OpenVstEditorForPlugin(plugin);
+		bool stillOwned = false;
+		{
+			std::scoped_lock lock(_host.Mutex);
+			stillOwned = owned();
+		}
+		if (!stillOwned) _host.Editors.CloseVstEditorForPlugin(plugin);
+		else _Feedback(prefix + (opened ? " ready" : " ready. The instrument editor could not be opened."));
+	}
+}
+
+void VstRackControls::LayoutLiveView(utils::Size2d viewport, bool visible)
+{
+	_liveView->SetVisible(visible && _hasLiveSlots);
+	if (!_liveView->IsVisible()) return;
+	const auto width = std::min(246u, std::max(64u, viewport.Width / 3u));
+	_liveView->SetPosition({std::max(0, static_cast<int>(viewport.Width - std::min(viewport.Width, width + 10u))),
+		std::max(0, static_cast<int>(viewport.Height) - 94)});
+	_liveView->SetViewport(viewport);
+	if (_liveView->GetSize().Width != width) _liveView->Layout(width, 0, {}, {});
+}
+
+void VstRackControls::_PresentLiveLocked(base::SelectDepth depth)
+{
+	GuiVstRack::Model model;
+	model.OwnerId = "live-racks-" + std::to_string(depth);
+	model.ShowStructureControls = false;
+	model.Heading = depth == base::DEPTH_LOOP ? "Live Loop racks" : "Live LoopTake racks";
+	std::vector<Target> targets;
+	if (depth != base::DEPTH_STATION)
+	{
+		unsigned int stationNumber = 0u;
+		for (const auto& station : _host.Stations)
+		{
+			if (!station || !station->IsVisible()) continue;
+			++stationNumber;
+			if (station->IsRemote() || station->MembershipRemoving()) continue;
+			const auto& groups = station->LiveRackGroups(depth);
+			for (const auto& group : groups)
+			{
+				const auto prefix = "S" + std::to_string(stationNumber) + " ch" + std::to_string(group.Configuration.Channel) + "  ";
+				for (std::size_t index = 0u; index < group.Configuration.Entries.size(); ++index)
+				{
+					const auto& entry = group.Configuration.Entries[index];
+					const auto ordinal = model.TotalSlots++;
+					if (ordinal < _liveView->PageOffset() || ordinal >= _liveView->PageOffset() + engine::Station::MaxRackPlugins) continue;
+					auto slot = _LiveSlot(group, index);
+					const bool open = slot.Plugin && _host.Editors.IsVstEditorOpen(slot.Plugin);
+					GuiVstRack::Slot row{std::move(slot), open};
+					row.Prefix = prefix;
+					model.Slots.push_back(std::move(row));
+					targets.push_back({station, {}, {}, entry.Id, depth});
+				}
+			}
+		}
+	}
+	model.Editable = _host.EditsEnabled() && !_busy;
+	_hasLiveSlots = model.TotalSlots != 0u;
+	const auto page = _liveView->PageOffset();
+	_liveView->Update(std::move(model), [this, life = std::weak_ptr<int>(_lifetime), targets = std::move(targets), page](GuiVstRack::Command command) {
+		if (life.expired() || _busy || _intent || _confirmation || command.Ordinal < page) return;
+		const auto index = command.Ordinal - page;
+		if (index >= targets.size() || targets[index].PluginId != command.Identity) return;
+		_intent = Intent{targets[index], command.Modifiers, std::move(command)};
+	});
+}
+
+void VstRackControls::_PumpLive(const Intent& intent)
+{
+	using Kind = GuiVstRack::Command::Kind;
+	const auto& target = intent.Owner;
+	const auto valid = [&] { return _AvailableLocked(target); };
+	if (intent.RackCommand->Operation == Kind::ToggleAudio || intent.RackCommand->Operation == Kind::ToggleMidi)
+		return _PumpStream(intent, valid);
+	if (intent.RackCommand->Operation != Kind::Slot || (intent.Modifiers & base::Action::MODIFIER_ALT)) return;
+	std::shared_ptr<vst::IVstPlugin> plugin;
+	{
+		std::scoped_lock lock(_host.Mutex);
+		if (valid()) plugin = _SlotLocked(target).Plugin;
+	}
+	if (!plugin) { _Feedback("The live rack plugin is unavailable."); return; }
+	const bool opened = _host.Editors.ToggleVstEditorForPlugin(plugin);
+	bool owned = false;
+	{
+		std::scoped_lock lock(_host.Mutex);
+		owned = valid() && _SlotLocked(target).Plugin == plugin;
+	}
+	if (!owned) _host.Editors.CloseVstEditorForPlugin(plugin);
+	else if (!opened) _Feedback("The live rack is playable. Its editor could not be opened.");
+}
+
+void VstRackControls::_PumpTemplateWrite(const Intent& intent)
+{
+	const auto& owner = intent.Owner;
+	const auto resolve = [&]() {
+		if (!_AvailableLocked(owner)) return std::vector<vst::VstRackSlot>{};
+		const auto revision = owner.Loop ? owner.Loop->RackRevision() : owner.Take ? owner.Take->RackRevision() : owner.Station->RackRevision();
+		if (!owner.LiveDepth && revision != intent.RackCommand->Revision) return std::vector<vst::VstRackSlot>{};
+		auto slots = _SlotsLocked(owner);
+		const auto found = std::find_if(slots.begin(), slots.end(), [&](const auto& slot) { return slot.Identity == owner.PluginId; });
+		if (found == slots.end()) return std::vector<vst::VstRackSlot>{};
+		const auto groupId = found->GroupId;
+		std::erase_if(slots, [&](const auto& slot) { return slot.GroupId != groupId; });
+		return slots;
+	};
+	std::vector<vst::VstRackSlot> source;
+	{
+		std::scoped_lock lock(_host.Mutex);
+		source = resolve();
+	}
+	auto chain = std::make_shared<vst::VstChain>();
+	std::vector<io::JamFile::VstEntry> entries;
+	for (const auto& slot : source)
+	{
+		io::JamFile::VstEntry entry;
+		entry.Id = slot.Identity;
+		entry.GroupId = slot.GroupId;
+		entry.Path = utils::EncodeUtf8(slot.Path);
+		entries.push_back(std::move(entry));
+		chain->AddSlot(slot.Plugin, slot.GroupId);
+	}
+	if (source.empty() || !vst::RackState::CaptureEntries(*chain, entries))
+	{
+		_Feedback("Rack state could not be captured. Check that its plugins are ready and retry.");
+		return;
+	}
+	bool changed = false;
+	std::string stationName;
+	{
+		std::scoped_lock lock(_host.Mutex);
+		const auto current = resolve();
+		if (source.size() == current.size() && std::equal(source.begin(), source.end(), current.begin(),
+			[](const auto& before, const auto& after) { return before.Identity == after.Identity && before.Plugin == after.Plugin; }))
+		{
+			changed = owner.Station->SetRackTemplate(std::move(entries));
+			stationName = owner.Station->Name();
+		}
+	}
+	if (changed) _Feedback("Rack template saved to " + stationName + ".");
+	else _Feedback("Rack changed while capturing its template. Retry the gesture.");
 }
 
 void VstRackControls::_PresentStationLocked(const std::shared_ptr<engine::Station>& station)
@@ -434,6 +696,7 @@ void VstRackControls::_PresentChildLocked(const std::shared_ptr<GuiRack>& rack, 
 	model.Editable = _AvailableLocked(target) && !_busy;
 	model.ChannelRoutes = target.Loop ? target.Loop->MidiChannelRoutes() : target.Take->MidiChannelRoutes();
 	model.Diagnostic = target.Station->MidiRoutingDiagnostic();
+	model.RetryCaptureRack = model.Editable && target.Station->CanRetryCapturedRacks(target.Take);
 	rack->SetAllowedMidiChannels(target.Loop ? target.Loop->AllowedMidiChannels() : target.Take->AllowedMidiChannels(), true);
 	rack->SetAllowedMidiChannelsCallback([this, life = std::weak_ptr<int>(_lifetime),
 		station = std::weak_ptr<engine::Station>(target.Station), take = std::weak_ptr<engine::LoopTake>(target.Take),
@@ -472,7 +735,8 @@ void VstRackControls::_PumpStream(const Intent& intent, const std::function<bool
 			slot.Plugin->SetMidiEnabled(!slot.Plugin->MidiEnabled());
 		const auto& owner = intent.Owner;
 		const auto rack = owner.Take ? owner.Take->GetGuiRack() : owner.Station->GetGuiRack();
-		if (const auto control = rack->VstRack()) control->RefreshStreamLabels();
+		if (owner.LiveDepth) _liveView->RefreshStreamLabels();
+		else if (const auto control = rack->VstRack()) control->RefreshStreamLabels();
 	}
 	_host.Commit();
 }
@@ -484,6 +748,20 @@ void VstRackControls::_PumpChild(const Intent& intent)
 	using Kind = GuiVstRack::Command::Kind;
 	const auto revision = [&] { return owner.Loop ? owner.Loop->RackRevision() : owner.Take->RackRevision(); };
 	const auto valid = [&] { return _AvailableLocked(owner) && revision() == command.Revision; };
+	if (command.Operation == Kind::RetryCaptureRack)
+	{
+		bool queued;
+		{
+			std::scoped_lock lock(_host.Mutex);
+			queued = valid() && owner.Station->RetryCapturedRacks(owner.Take);
+		}
+		if (queued)
+		{
+			_Feedback("Retrying the recorded VST rack.");
+			_host.Commit();
+		}
+		return;
+	}
 	if (command.Operation == Kind::ToggleAudio || command.Operation == Kind::ToggleMidi)
 		return _PumpStream(intent, valid);
 	vst::VstRackSlot slot;

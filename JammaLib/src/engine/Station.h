@@ -376,7 +376,14 @@ namespace engine
 		bool OwnsPlugin(const vst::IVstPlugin* plugin) const noexcept
 		{
 			const auto chain = _rackState.ActiveChain();
-			return chain && chain->ContainsPlugin(plugin);
+			if (chain && chain->ContainsPlugin(plugin)) return true;
+			const auto state = _AudioStateSnapshot();
+			if (!state) return false;
+			for (const auto& group : state->TransientGroups)
+				if (group.Chain->ContainsPlugin(plugin)) return true;
+			for (const auto& suspended : state->LatencySuspendedLiveGroups)
+				if (suspended->ContainsPlugin(plugin)) return true;
+			return false;
 		}
 
 		// Rebuild the flat parameter-automation dispatch list from the current

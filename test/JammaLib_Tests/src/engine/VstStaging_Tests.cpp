@@ -529,6 +529,195 @@ TEST(VstStaging, RackTemplateReservationsRespectExplicitRoutesAndRejectStaleJobs
 	EXPECT_EQ(1u, replacement->Channel);
 }
 
+TEST(VstStaging, RackTemplateShortcutCapturesVisibleStationAndDepthAndConsumesRelease)
+{
+	auto hidden = MakeTemplateStation();
+	hidden->SetVisible(false);
+	auto first = MakeTemplateStation();
+	auto second = MakeTemplateStation();
+	std::vector<std::shared_ptr<engine::Station>> stations{hidden, first, second};
+	std::mutex scene;
+	vst::VstEditorWindowManager editors;
+	std::string feedback;
+	gui::VstRackControls controls({scene, stations, editors, [] { return true; }, [] {},
+		{}, {}, {}, [&](std::string text) { feedback = std::move(text); }});
+	io::JamFile::VstEntry entry;
+	entry.Path = "test.vst3";
+	ASSERT_TRUE(second->SetRackTemplate({entry}));
+
+	actions::KeyAction key;
+	key.KeyChar = '2';
+	key.KeyActionType = actions::KeyAction::KEY_DOWN;
+	key.Modifiers = base::Action::MODIFIER_NONE;
+	EXPECT_FALSE(controls.HandleTemplateShortcut(key, base::DEPTH_STATION));
+	key.Modifiers = base::Action::MODIFIER_ALT;
+	ASSERT_TRUE(controls.HandleTemplateShortcut(key, base::DEPTH_LOOP));
+	EXPECT_TRUE(controls.HandleTemplateShortcut(key, base::DEPTH_LOOPTAKE)); // Repeated press.
+	EXPECT_NE(std::string::npos, feedback.find("Station 2"));
+	EXPECT_NE(std::string::npos, feedback.find("MIDI ch 1"));
+	EXPECT_TRUE(hidden->TakeRackGroupJobs().empty());
+	EXPECT_TRUE(first->TakeRackGroupJobs().empty());
+	const auto jobs = second->TakeRackGroupJobs();
+	ASSERT_EQ(1u, jobs.size());
+	EXPECT_EQ(base::DEPTH_LOOP, jobs.front().VstRackLoad->Depth);
+
+	key.KeyActionType = actions::KeyAction::KEY_UP;
+	key.Modifiers = base::Action::MODIFIER_NONE; // Alt may be released first.
+	EXPECT_TRUE(controls.ConsumeTemplateRelease(key));
+	EXPECT_FALSE(controls.ConsumeTemplateRelease(key));
+	key.KeyActionType = actions::KeyAction::KEY_DOWN;
+	key.Modifiers = base::Action::MODIFIER_ALT;
+	key.KeyChar = '1';
+	EXPECT_TRUE(controls.HandleTemplateShortcut(key, base::DEPTH_STATION));
+	EXPECT_NE(std::string::npos, feedback.find("no saved rack template"));
+	key.KeyChar = '9';
+	EXPECT_TRUE(controls.HandleTemplateShortcut(key, base::DEPTH_STATION));
+	EXPECT_NE(std::string::npos, feedback.find("unavailable"));
+}
+
+TEST(VstStaging, RackTemplateLiveSlotsStayEditableBeforeAnyRecordedTake)
+{
+	auto station = MakeTemplateStation();
+	std::vector<std::shared_ptr<engine::Station>> stations{station};
+	std::mutex scene;
+	vst::VstEditorWindowManager editors;
+	std::string feedback;
+	gui::VstRackControls controls({scene, stations, editors, [] { return true; }, [] {},
+		{}, {}, {}, [&](std::string text) { feedback = std::move(text); }});
+	std::vector<io::JamFile::VstEntry> templateEntries(2u);
+	templateEntries[0].Path = "instrument.vst3";
+	templateEntries[1].Path = "effect.vst3";
+	ASSERT_TRUE(station->SetRackTemplate(templateEntries));
+	const auto ready = station->InstantiateRackTemplate(base::DEPTH_LOOPTAKE);
+	ASSERT_TRUE(ready);
+	auto jobs = station->TakeRackGroupJobs();
+	ASSERT_EQ(1u, jobs.size());
+	jobs.front().VstRackLoad->Processors = {
+		std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument),
+		std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect)
+	};
+	station->OnAction(jobs.front());
+	ASSERT_EQ(vst::RackGroupLoadResult::Status::Ready, ready->State);
+	ASSERT_TRUE(station->GetLoopTakes().empty());
+
+	const auto view = controls.LiveView();
+	view->Init();
+	controls.UpdateLocked(base::DEPTH_LOOPTAKE);
+	controls.LayoutLiveView({900u, 650u}, true);
+	ASSERT_TRUE(view->IsVisible());
+	ASSERT_TRUE(view->SlotButton(0u));
+	const auto effect = view->SlotButton(1u);
+	ASSERT_TRUE(effect);
+	const auto centre = [](const auto& control) {
+		const auto size = control->GetSize();
+		return control->GlobalPosition() + utils::Position2d{static_cast<int>(size.Width / 2u), static_cast<int>(size.Height / 2u)};
+	};
+	ASSERT_TRUE(view->UpdateStreamHover(view->GlobalToLocal(centre(effect)), true));
+	const auto save = view->SlotControl(1u, gui::GuiVstRack::Command::Kind::WriteTemplate);
+	ASSERT_TRUE(save && save->IsEnabled());
+	EXPECT_FALSE(view->SlotControl(1u, gui::GuiVstRack::Command::Kind::ToggleMidi)->IsEnabled());
+	actions::TouchAction click;
+	click.Position = view->GlobalToLocal(centre(save));
+	click.Index = 0;
+	click.Touch = actions::TouchAction::TOUCH_MOUSE;
+	click.Modifiers = base::Action::MODIFIER_CTRL;
+	click.State = actions::TouchAction::TOUCH_DOWN;
+	view->OnAction(click);
+	click.State = actions::TouchAction::TOUCH_UP;
+	view->OnAction(click);
+	controls.Pump();
+	ASSERT_TRUE(station->RackTemplate());
+	ASSERT_EQ(2u, station->RackTemplate()->size());
+	EXPECT_EQ(templateEntries[0].Path, (*station->RackTemplate())[0].Path);
+	EXPECT_EQ(templateEntries[1].Path, (*station->RackTemplate())[1].Path);
+	EXPECT_EQ((std::vector<std::uint8_t>{1u, 2u, 3u}), (*station->RackTemplate())[0].DecodeState());
+	EXPECT_NE(std::string::npos, feedback.find("Rack template saved"));
+
+	controls.UpdateLocked(base::DEPTH_LOOP);
+	controls.LayoutLiveView({900u, 650u}, true);
+	EXPECT_FALSE(view->IsVisible());
+	view->DetachGuiOwnershipForRetirement();
+}
+
+TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)
+{
+	using Kind = gui::GuiVstRack::Command::Kind;
+	class MidiEffect final : public StateGatePlugin
+	{
+	public:
+		bool HasMidiOutput() const noexcept override { return true; }
+	};
+	for (const auto width : {64u, 220u})
+	{
+		auto rack = std::make_shared<gui::GuiVstRack>();
+		rack->Init();
+		rack->SetPosition({150, 300});
+		rack->Layout(width, 20, {}, {});
+		rack->SetViewport({800u, 650u});
+		gui::GuiVstRack::Model model;
+		model.OwnerId = "strip";
+		model.Editable = true;
+		model.TotalSlots = 1u;
+		gui::GuiVstRack::Slot slot;
+		slot.Value.Identity = "effect";
+		slot.Value.Plugin = std::make_shared<MidiEffect>();
+		model.Slots.push_back(std::move(slot));
+		std::vector<gui::GuiVstRack::Command> commands;
+		rack->Update(std::move(model), [&](auto command) { commands.push_back(std::move(command)); });
+		rack->SetAvailableExtension(100u);
+		const auto extensionBeforeHover = rack->BottomExtension();
+		const auto button = rack->SlotButton(0u);
+		const auto centre = [](const auto& control) {
+			const auto size = control->GetSize();
+			return control->GlobalPosition() + utils::Position2d{static_cast<int>(size.Width / 2u), static_cast<int>(size.Height / 2u)};
+		};
+		ASSERT_TRUE(button);
+		const auto centreBeforeHover = centre(button);
+		ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(centre(button)), true));
+		EXPECT_EQ(centreBeforeHover, centre(button));
+		EXPECT_EQ(extensionBeforeHover, rack->BottomExtension());
+		const auto save = rack->SlotControl(0u, Kind::WriteTemplate);
+		const auto audio = rack->SlotControl(0u, Kind::ToggleAudio);
+		const auto midi = rack->SlotControl(0u, Kind::ToggleMidi);
+		const auto window = utils::Rect2d{0, 0, 800, 650};
+		const auto clip = rack->SlotScroll()->EffectiveContentRect(window);
+		for (const auto& control : {save, audio, midi})
+		{
+			ASSERT_TRUE(control->IsVisible());
+			EXPECT_TRUE(control->IsEnabled());
+			EXPECT_TRUE(clip.Contains(centre(control)));
+			EXPECT_FALSE(button->HitTest(button->GlobalToLocal(centre(control))));
+		}
+		EXPECT_FALSE(audio->HitTest(audio->GlobalToLocal(centre(midi))));
+		ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(centre(save)), true));
+		actions::TouchAction click;
+		click.Index = 0;
+		click.Touch = actions::TouchAction::TOUCH_MOUSE;
+		click.Modifiers = base::Action::MODIFIER_CTRL;
+		click.State = actions::TouchAction::TOUCH_DOWN;
+		click.Position = rack->GlobalToLocal(centre(save));
+		rack->OnAction(click);
+		ASSERT_TRUE(rack->StreamPressActive());
+		click.State = actions::TouchAction::TOUCH_UP;
+		rack->OnAction(click);
+		ASSERT_EQ(1u, commands.size());
+		EXPECT_EQ(Kind::WriteTemplate, commands.back().Operation);
+		EXPECT_EQ("effect", commands.back().Identity);
+
+		click.State = actions::TouchAction::TOUCH_DOWN;
+		rack->OnAction(click);
+		ASSERT_TRUE(rack->StreamPressActive());
+		EXPECT_FALSE(rack->UpdateStreamHover(click.Position, false));
+		EXPECT_FALSE(rack->StreamPressActive());
+		click.State = actions::TouchAction::TOUCH_UP;
+		click.Modifiers = base::Action::MODIFIER_NONE;
+		rack->OnAction(click);
+		EXPECT_EQ(1u, commands.size());
+		EXPECT_FALSE(save->IsVisible());
+		rack->DetachGuiOwnershipForRetirement();
+	}
+}
+
 class RackDropPlugin final : public StateGatePlugin
 {
 public:
