@@ -1888,6 +1888,16 @@ namespace audio
         static void LimitRateHistory(AudioHost& host, std::size_t segments)
         { host._playbackRateHistory.Prepare(segments); }
 
+		static void PrepareRecordingMetronome(AudioHost& host)
+		{
+			auto clock = std::make_shared<utils::Timer>();
+			clock->SetSeedSourceLength(24000u);
+			clock->SetMasterBeatsPerInterval(4u);
+			PrepareRateClock(host, clock, 48000u);
+			host._ninjamMetronome.Configure(48000u);
+			host.SetNinjamMetronomeEnabled(true);
+		}
+
 		static int InvokeCallback(AudioHost& host, float* output, float* input,
 			unsigned int frames) noexcept
 		{
@@ -1951,7 +1961,7 @@ TEST(AudioHostInputMeter, EightChannelInterleavedCaptureReportsPhysicalInputPeak
 		EXPECT_FLOAT_EQ(0.0f, host.GetAdcPeak(channel));
 }
 
-TEST(AudioHostOutputRecording, CapturesAdmittedDeviceBufferAndSkipsRejectedAndNullOutput)
+TEST(AudioHostOutputRecording, CapturesSilenceAndFinalMetronomeMixAndSkipsRejectedAndNullOutput)
 {
 	class Sink final : public io::OutputRecordingSink
 	{
@@ -1986,12 +1996,18 @@ TEST(AudioHostOutputRecording, CapturesAdmittedDeviceBufferAndSkipsRejectedAndNu
 	output.fill(1.0f);
 	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 3u), 0);
 	EXPECT_EQ(output, (std::array<float, 9>{}));
+	audio::AudioHostRealtimeTestAccess::PrepareRecordingMetronome(host);
+	std::array<float, 64u * 3u> mix{};
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, mix.data(), nullptr, 64u), 0);
+	EXPECT_TRUE(std::ranges::any_of(mix, [](float sample) { return sample != 0.0f; }));
 	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, nullptr, nullptr, 3u), 0);
 	ASSERT_TRUE(audio::AudioHostRealtimeTestAccess::Enter(host));
 	EXPECT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 3u), 0);
 	audio::AudioHostRealtimeTestAccess::Leave(host);
 	recorder.Join();
-	EXPECT_EQ(captured, (std::vector<float>(output.size(), 0.0f)));
+	std::vector<float> expected(output.size(), 0.0f);
+	expected.insert(expected.end(), mix.begin(), mix.end());
+	EXPECT_EQ(captured, expected);
 }
 
 TEST(AudioHostQuiescence, AdmissionClosesAndDrainsExistingCallback)

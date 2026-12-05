@@ -215,6 +215,7 @@ void SessionControl::PumpSerial(StationAccess access)
 
 bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& ninjam, const std::shared_ptr<utils::Timer>& clock, bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection, StationAccess access, const Effects& effects)
 {
+	_audio->Recording().Stop();
 	if (inventory) _deviceInventory = *inventory;
 	_devicePageDirty = true;
 	const auto previousMidi = _midiState.load(std::memory_order_acquire);
@@ -298,6 +299,7 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 
 void SessionControl::CloseAudio()
 {
+	_audio->Recording().Stop();
 	CloseMidi();
 	_audio->Close();
 }
@@ -312,6 +314,7 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 	// Stop the device on the window owner; no Scene lock is held while the
 	// backend waits for the final callback. No pause state is saved in the jam.
 	const bool running = device->IsRunning();
+	if (running) _audio->Recording().Stop();
 	if (!running)
 	{
 		std::scoped_lock midiLifecycle(_midiLifecycleMutex);
@@ -327,6 +330,74 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 	}
 	const bool success = running ? device->Pause() : device->Resume();
 	if (!success) _Notice("Audio", "Audio could not pause or resume");
+}
+
+bool SessionControl::_RecordingStartAllowed(const audio::AudioStreamParams& actual) const
+{
+	const auto* device = _audio->GetDevice();
+	return Current() == None && !HoldsWriter() && !IsReplacing() && !_audioResetPending &&
+		actual.NumOutputChannels && device && device->IsRunning() && !device->ResetRequested();
+}
+
+void SessionControl::SetOutputRecording(bool start)
+{
+	auto& recorder = _audio->Recording();
+	if (!start)
+	{
+		recorder.Stop();
+		return;
+	}
+	if (recorder.Current() != OutputRecorder::State::Idle) return;
+	const auto actual = _audio->GetStreamParams();
+	if (!_RecordingStartAllowed(actual))
+	{
+		_Notice("Record Output", "Recording is unavailable while audio is stopped or changing");
+		return;
+	}
+	recorder.Start({actual.SampleRate, actual.NumOutputChannels}, actual.BufSize, [] {
+		const std::filesystem::path music = GetPath(PATH_MUSIC);
+		return std::make_unique<io::FloatWaveWriter>(music.empty() ? music : music / L"Jamma" / L"Recordings");
+	});
+}
+
+void SessionControl::_PumpOutputRecording(const audio::AudioStreamParams& actual)
+{
+	auto& recorder = _audio->Recording();
+	const auto* device = _audio->GetDevice();
+	const auto operation = Current();
+	if (_audioResetPending || IsReplacing() || !device || !device->IsRunning() ||
+		(operation != None && operation != Midi && operation != AudioRefresh))
+		recorder.Stop();
+	const auto previous = recorder.Current();
+	recorder.Pump();
+
+	using State = OutputRecorder::State;
+	const auto state = recorder.Current();
+	_presentation.RecordingCanStop = state == State::Starting || state == State::Recording;
+	_presentation.RecordingEnabled = _presentation.RecordingCanStop ||
+		(state == State::Idle && _RecordingStartAllowed(actual));
+	switch (state)
+	{
+	case State::Starting: _presentation.RecordingStatus = "Starting recording"; break;
+	case State::Recording: _presentation.RecordingStatus = "Recording output"; break;
+	case State::Finishing: _presentation.RecordingStatus = "Finishing recording"; break;
+	case State::Idle:
+	{
+		const auto& result = recorder.Result();
+		_presentation.RecordingStatus = result.Error;
+		if (!result.Path.empty())
+		{
+			if (result.Error.empty()) _presentation.RecordingStatus = "Saved recording";
+			_presentation.RecordingStatus += " - " + EncodeUtf8(result.Path.wstring());
+		}
+		if (previous != State::Idle && !_presentation.RecordingStatus.empty())
+		{
+			std::cout << "[Output recording] " << _presentation.RecordingStatus << std::endl;
+			_Notice("Record Output", _presentation.RecordingStatus);
+		}
+		break;
+	}
+	}
 }
 
 bool SessionControl::_ValidateAudioDraft(std::string& error, const Effects& effects) const
@@ -460,6 +531,7 @@ void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, 
 	const bool deviceChange = _audioChangeHintRequested.exchange(false, std::memory_order_acq_rel) && !_manualAudioRefresh;
 	if (_audio->ObserveBackendReset(deviceChange))
 	{
+		_audio->Recording().Stop();
 		_audioResetPending = true;
 		_SetDeviceStatus("Audio driver requested reset; suspending unavailable device");
 		std::cout << "[ASIO] driver requested reset; suspending stream on window lifecycle owner" << std::endl;
@@ -468,7 +540,9 @@ void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, 
 	const auto now = std::chrono::steady_clock::now();
 	const auto actual = _audio->GetStreamParams();
 	_UpdateWindowPresentation(actual, eligibility.StructuralBusy);
-	if (!_ScheduleWindowOperation(now, actual, effects, eligibility.StructuralBusy)) return;
+	const bool scheduled = _ScheduleWindowOperation(now, actual, effects, eligibility.StructuralBusy);
+	_PumpOutputRecording(actual);
+	if (!scheduled) return;
 	if (Current() == Midi) { _CompleteMidiRequest(); return; }
 	if (_AdmitBoundary(access, now)) _ApplyAdmittedOperation(actual, now, access, effects);
 }
@@ -884,6 +958,9 @@ SessionControl::Presentation SessionControl::TakePresentation()
 {
 	Presentation result;
 	result.AudioPaused = _presentation.AudioPaused; result.AudioPauseEnabled = _presentation.AudioPauseEnabled;
+	result.RecordingCanStop = _presentation.RecordingCanStop;
+	result.RecordingEnabled = _presentation.RecordingEnabled;
+	result.RecordingStatus = _presentation.RecordingStatus;
 	result.SceneId = _sceneIdentity; result.OperationId = Identity();
 	result.SessionEnabled = _presentation.SessionEnabled; result.DefaultEnabled = _presentation.DefaultEnabled;
 	result.DeviceStatus = _presentation.DeviceStatus; result.ActiveAudioStatus = _presentation.ActiveAudioStatus; result.FileStatus = _presentation.FileStatus;

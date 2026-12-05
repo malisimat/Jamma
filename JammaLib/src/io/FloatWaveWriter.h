@@ -34,17 +34,27 @@ namespace io
 	public:
 		explicit FloatWaveWriter(std::filesystem::path directory);
 		~FloatWaveWriter() override;
+		FloatWaveWriter(const FloatWaveWriter&) = delete;
+		FloatWaveWriter& operator=(const FloatWaveWriter&) = delete;
 		OutputRecordingResult Open(FloatWaveFormat format) override;
 		bool Write(std::span<const float> samples) override;
 		OutputRecordingResult Close(bool publish, bool incomplete, std::string error) override;
 
 	private:
 		friend class FloatWaveWriterTestAccess;
+		struct FileOperations
+		{
+			bool (*Write)(void*, const void*, std::uint32_t, std::uint32_t&);
+			bool (*Flush)(void*);
+			bool (*Close)(void*);
+		};
+		static const FileOperations Win32FileOperations;
 		bool WriteHeader();
 		bool WriteBytes(const void* data, std::size_t bytes);
-		std::filesystem::path _directory, _temporary, _filename;
+		std::filesystem::path _directory, _temporary, _filename, _incompleteFilename;
 		void* _file = nullptr;
 		FloatWaveFormat _format{};
 		std::uint64_t _frames = 0;
+		FileOperations _operations = Win32FileOperations;
 	};
 }

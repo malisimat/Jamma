@@ -143,7 +143,9 @@ namespace audio
 		}
 		
 		AudioDevice* GetDevice() const { return _audioDevice.get(); }
-		OutputRecorder& Recording() noexcept { return _outputRecorder; }
+		OutputRecorder& Recording() noexcept { return *_outputRecorder; }
+		// Both control owners have stopped or have yet to start their callbacks.
+		void TransferRecordingTo(AudioHost& successor) noexcept;
 		bool HasMatchingRunningStream(const io::UserConfig::AudioSettings& request);
 		bool HasOpenStream(); // Serialized control callers; includes paused streams.
 		// Window lifecycle owner: notification observation only, no hardware polling.
@@ -478,7 +480,7 @@ namespace audio
 		// Rejected callbacks cannot borrow prepared parameters while the job owner
 		// has the gate. This scalar supplies only the output silencing geometry.
 		std::atomic<unsigned int> _callbackOutputChannels{ 0u };
-		OutputRecorder _outputRecorder;
+		std::unique_ptr<OutputRecorder> _outputRecorder = std::make_unique<OutputRecorder>();
 		std::uint64_t _audioRigRevision = 0u;
 		std::shared_ptr<ninjam::NinjamController> _ninjamController;
 		// Audio-thread owned phase-map geometry. The map is rebased after every

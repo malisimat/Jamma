@@ -8,29 +8,18 @@
 #include <windows.h>
 #include <shobjidl_core.h>
 #include <wrl/client.h>
+#include <memory>
 #include "PathUtils.h"
 #include "VstFileDialogEvents.h"
 
 std::wstring utils::GetPath(PathType pathType)
 {
-	switch (pathType)
-	{
-	case PATH_ROAMING:
-		LPWSTR path = NULL;
-		auto hr = SHGetKnownFolderPath(FOLDERID_RoamingAppData,
-			KF_FLAG_CREATE,
-			nullptr,
-			&path);
-
-		if (SUCCEEDED(hr))
-		{
-			std::wstring result(path);
-			CoTaskMemFree(path);
-			return result;
-		}
-	}
-
-	return std::wstring();
+	if (pathType != PATH_MUSIC && pathType != PATH_ROAMING) return {};
+	const auto& folder = pathType == PATH_MUSIC ? FOLDERID_Music : FOLDERID_RoamingAppData;
+	PWSTR path = nullptr;
+	const auto hr = SHGetKnownFolderPath(folder, KF_FLAG_CREATE, nullptr, &path);
+	const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(path, CoTaskMemFree);
+	return SUCCEEDED(hr) && owned ? std::wstring(owned.get()) : std::wstring();
 }
 
 std::wstring utils::GetParentDirectory(std::wstring dir)

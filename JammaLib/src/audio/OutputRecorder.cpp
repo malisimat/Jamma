@@ -93,12 +93,17 @@ void OutputRecorder::Session::Run(MakeSink makeSink) noexcept
 				{
 					Close();
 					Result = sink->Close(false, false, "Cannot write recording samples");
-					Done.store(true, std::memory_order_release);
-					return;
+					if (Result.Error.empty()) Result.Error = "Cannot write recording samples";
+					break;
 				}
 			}
-			const bool overflow = (Gate.load(std::memory_order_relaxed) & Overflow) != 0;
-			Result = sink->Close(Armed.load(std::memory_order_acquire), overflow, {});
+			if (Result.Error.empty())
+			{
+				const bool overflow = (Gate.load(std::memory_order_relaxed) & Overflow) != 0;
+				const bool armed = Armed.load(std::memory_order_acquire);
+				Result = sink->Close(armed, overflow, {});
+				if (!armed && Result.Error.empty()) Result.Error = "Recording start cancelled";
+			}
 		}
 	}
 	catch (const std::exception&)

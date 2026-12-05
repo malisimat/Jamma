@@ -177,7 +177,7 @@ namespace engine
 		void OnInputFocusLost();
 		bool CapturesContextualKeyboard(unsigned int key) const
 		{ return _operation.RigSaveDialogOpen() || _operation.HoldsWriter() || _workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged() || _contextualKeyboard.Suppresses(key); }
-		void Shutdown();
+		void Shutdown(Scene* successor = nullptr);
 		bool JobThreadFailed() const noexcept { return _jobThreadFailed.load(std::memory_order_acquire); }
 		std::string_view JobThreadFailureDetail() const noexcept { return JobThreadFailed() ? std::string_view(_jobThreadFailureDetail.data()) : std::string_view{}; }
 		void SetLogging(io::LoggingConfig config) noexcept;

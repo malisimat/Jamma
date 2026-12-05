@@ -20,6 +20,17 @@ bool FloatWaveFormat::IsValid() const noexcept
 
 FloatWaveWriter::FloatWaveWriter(std::filesystem::path directory) : _directory(std::move(directory)) {}
 
+const FloatWaveWriter::FileOperations FloatWaveWriter::Win32FileOperations{
+	[](void* file, const void* data, std::uint32_t bytes, std::uint32_t& written) {
+		DWORD count = 0;
+		const bool success = WriteFile(file, data, bytes, &count, nullptr);
+		written = count;
+		return success;
+	},
+	[](void* file) { return FlushFileBuffers(file) != FALSE; },
+	[](void* file) { return CloseHandle(file) != FALSE; }
+};
+
 FloatWaveWriter::~FloatWaveWriter()
 {
 	if (_file) CloseHandle(_file);
@@ -47,6 +58,9 @@ OutputRecordingResult FloatWaveWriter::Open(FloatWaveFormat format)
 	_filename = _directory / (std::wstring(L"Jamma_") + stamp + L"_" + id);
 	_temporary = _filename;
 	_temporary += L".wav.part";
+	_incompleteFilename = _filename;
+	_incompleteFilename += L".incomplete.wav";
+	_filename += L".wav";
 	const auto file = CreateFileW(_temporary.c_str(), GENERIC_WRITE, 0, nullptr,
 		CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file == INVALID_HANDLE_VALUE)
@@ -58,8 +72,8 @@ OutputRecordingResult FloatWaveWriter::Open(FloatWaveFormat format)
 
 bool FloatWaveWriter::WriteBytes(const void* data, std::size_t bytes)
 {
-	DWORD written = 0;
-	return bytes <= MAXDWORD && WriteFile(_file, data, static_cast<DWORD>(bytes), &written, nullptr) &&
+	std::uint32_t written = 0;
+	return bytes <= MAXDWORD && _operations.Write(_file, data, static_cast<std::uint32_t>(bytes), written) &&
 		written == bytes;
 }
 
@@ -128,20 +142,19 @@ OutputRecordingResult FloatWaveWriter::Close(bool publish, bool incomplete, std:
 		LARGE_INTEGER start{};
 		if (!SetFilePointerEx(_file, start, nullptr, FILE_BEGIN) || !WriteHeader())
 			error = "Cannot finalize recording header";
-		else if (!FlushFileBuffers(_file))
+		else if (!_operations.Flush(_file))
 			error = "Cannot flush recording";
 	}
-	if (!CloseHandle(_file)) error = "Cannot close recording";
+	if (!_operations.Close(_file)) error = "Cannot close recording";
 	_file = nullptr;
-	if (!error.empty()) return {_temporary, std::move(error)};
+	if (!error.empty()) return {std::move(_temporary), std::move(error)};
 	if (!publish)
 	{
-		if (!DeleteFileW(_temporary.c_str())) return {_temporary, "Cannot remove cancelled recording"};
+		if (!DeleteFileW(_temporary.c_str())) return {std::move(_temporary), "Cannot remove cancelled recording"};
 		return {};
 	}
-	auto final = _filename;
-	final += incomplete ? L".incomplete.wav" : L".wav";
+	auto& final = incomplete ? _incompleteFilename : _filename;
 	if (!MoveFileExW(_temporary.c_str(), final.c_str(), MOVEFILE_WRITE_THROUGH))
-		return {_temporary, "Cannot publish recording (Windows error " + std::to_string(GetLastError()) + ")"};
+		return {std::move(_temporary), "Cannot publish recording (Windows error " + std::to_string(GetLastError()) + ")"};
 	return {std::move(final), incomplete ? "Recording incomplete: capture buffer overflow" : ""};
 }

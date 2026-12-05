@@ -1,5 +1,6 @@
-#include "pch.h"
-#include "../../../../JammaLib/src/audio/OutputRecorder.h"
+#include "gtest/gtest.h"
+#include "audio/OutputRecorder.h"
+#include "engine/SessionControl.h"
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -27,7 +28,35 @@ namespace io
 	{
 	public:
 		static void SetFrames(FloatWaveWriter& writer, std::uint64_t frames) { writer._frames = frames; }
-		static auto Destination(FloatWaveWriter& writer) { return writer._filename.wstring() + L".wav"; }
+		static auto Destination(FloatWaveWriter& writer) { return writer._filename; }
+		static void ShortWrite(FloatWaveWriter& writer)
+		{
+			writer._operations.Write = [](void* file, const void* data, std::uint32_t bytes, std::uint32_t& written) {
+				return FloatWaveWriter::Win32FileOperations.Write(file, data, bytes - 1, written);
+			};
+		}
+		static void FailFlush(FloatWaveWriter& writer) { writer._operations.Flush = [](void*) { return false; }; }
+		static void FailClose(FloatWaveWriter& writer)
+		{
+			writer._operations.Close = [](void* file) {
+				FloatWaveWriter::Win32FileOperations.Close(file);
+				return false;
+			};
+		}
+	};
+}
+
+namespace engine
+{
+	class OutputRecordingLifecycleTestAccess
+	{
+	public:
+		static void ObserveInactiveOutput(audio::AudioHost& host)
+		{
+			SessionControl control;
+			control._audio = &host;
+			control._PumpOutputRecording({});
+		}
 	};
 }
 
@@ -190,13 +219,62 @@ TEST_F(OutputRecorderTest, SinkWriteFailureClosesRecording)
 	EXPECT_EQ(block[1], -0.5f);
 }
 
+TEST(OutputRecordingLifecycle, QuiescenceAndReplacementDoNotWaitForStalledWriter)
+{
+	RecordingSinkProbe::Data data;
+	audio::AudioHost outgoing(io::UserConfig{});
+	audio::AudioHost successor(io::UserConfig{});
+	auto& recorder = outgoing.Recording();
+	recorder.Start({48000, 2}, 64, [&] { return std::make_unique<RecordingSinkProbe>(data); });
+	const auto wait = [](auto ready) {
+		const auto deadline = std::chrono::steady_clock::now() + 3s;
+		while (!ready() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+		return ready();
+	};
+	ASSERT_TRUE(wait([&] { recorder.Pump(); return recorder.Current() == audio::OutputRecorder::State::Recording; }));
+	data.StallWrite.store(true);
+	const std::array<float, 2> block{0.25f, -0.5f};
+	recorder.Capture(block.data(), 1);
+	ASSERT_TRUE(wait([&] { return data.WriteEntered.load(); }));
+	audio::AudioHost::QuiescenceState state;
+	std::string error;
+	EXPECT_TRUE(outgoing.BeginQuiescence(state, error));
+	EXPECT_EQ(recorder.Current(), audio::OutputRecorder::State::Finishing);
+	outgoing.Close();
+	EXPECT_TRUE(outgoing.CallbackAdmissionIsQuiescent());
+	outgoing.TransferRecordingTo(successor);
+	EXPECT_EQ(&recorder, &successor.Recording());
+	EXPECT_EQ(outgoing.Recording().Current(), audio::OutputRecorder::State::Idle);
+	EXPECT_EQ(successor.Recording().Current(), audio::OutputRecorder::State::Finishing);
+	EXPECT_EQ(data.Written.load(), 0u);
+	data.StallWrite.store(false);
+	successor.Recording().Join();
+	EXPECT_TRUE(data.WasPublished);
+	EXPECT_EQ(data.Samples, (std::vector<float>{0.25f, -0.5f}));
+}
+
+TEST(OutputRecordingLifecycle, InactiveDeviceCancelsPendingOpenWithoutAnotherCallback)
+{
+	RecordingSinkProbe::Data data;
+	audio::AudioHost host(io::UserConfig{});
+	data.StallOpen.store(true);
+	auto& recorder = host.Recording();
+	recorder.Start({48000, 2}, 64, [&] { return std::make_unique<RecordingSinkProbe>(data); });
+	engine::OutputRecordingLifecycleTestAccess::ObserveInactiveOutput(host);
+	EXPECT_EQ(recorder.Current(), audio::OutputRecorder::State::Finishing);
+	data.StallOpen.store(false);
+	recorder.Join();
+	EXPECT_FALSE(data.WasPublished);
+	EXPECT_TRUE(data.Samples.empty());
+}
+
 class FloatWaveWriterTest : public testing::Test
 {
 protected:
 	void SetUp() override
 	{
 		const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
-		directory = std::filesystem::temp_directory_path() / (L"Jamma-Wave-音-" + std::to_wstring(suffix));
+		directory = std::filesystem::temp_directory_path() / (L"Jamma-Wave-\u97f3-" + std::to_wstring(suffix));
 		ASSERT_TRUE(std::filesystem::create_directory(directory));
 	}
 	void TearDown() override
@@ -278,4 +356,34 @@ TEST_F(FloatWaveWriterTest, OpenFailureAndNoReplacePublishReportActualArtifact)
 	EXPECT_TRUE(outcome.Path.filename().wstring().ends_with(L".wav.part"));
 	EXPECT_TRUE(std::filesystem::exists(outcome.Path));
 	EXPECT_EQ(Read(final), "x");
+}
+
+TEST_F(FloatWaveWriterTest, ShortWriteFlushAndCloseFailuresLeaveTemporaryFiles)
+{
+	using Access = io::FloatWaveWriterTestAccess;
+	io::FloatWaveWriter shortWriter(directory);
+	ASSERT_TRUE(shortWriter.Open({48000, 2}).Error.empty());
+	Access::ShortWrite(shortWriter);
+	const std::array<float, 2> block{0.25f, -0.5f};
+	EXPECT_FALSE(shortWriter.Write(block));
+	const auto shortResult = shortWriter.Close(false, false, "Cannot write recording samples");
+	EXPECT_EQ(shortResult.Error, "Cannot write recording samples");
+	EXPECT_EQ(std::filesystem::file_size(shortResult.Path), 94u + sizeof(block) - 1u);
+	EXPECT_FALSE(std::filesystem::exists(Access::Destination(shortWriter)));
+
+	io::FloatWaveWriter flushWriter(directory);
+	ASSERT_TRUE(flushWriter.Open({48000, 2}).Error.empty());
+	Access::FailFlush(flushWriter);
+	const auto flushResult = flushWriter.Close(true, false, {});
+	EXPECT_EQ(flushResult.Error, "Cannot flush recording");
+	EXPECT_TRUE(std::filesystem::exists(flushResult.Path));
+	EXPECT_FALSE(std::filesystem::exists(Access::Destination(flushWriter)));
+
+	io::FloatWaveWriter closeWriter(directory);
+	ASSERT_TRUE(closeWriter.Open({48000, 2}).Error.empty());
+	Access::FailClose(closeWriter);
+	const auto closeResult = closeWriter.Close(true, false, {});
+	EXPECT_EQ(closeResult.Error, "Cannot close recording");
+	EXPECT_TRUE(std::filesystem::exists(closeResult.Path));
+	EXPECT_FALSE(std::filesystem::exists(Access::Destination(closeWriter)));
 }

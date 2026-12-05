@@ -541,6 +541,8 @@ ActionResult Scene::OnAction(GuiAction action)
 	}
 	else if (std::holds_alternative<Settings::ToggleAudioPause>(*change))
 		_operation.ToggleAudioPause({ _sceneMutex, _stations }, _ControlEffects());
+	else if (const auto* recording = std::get_if<Settings::SetOutputRecording>(&*change))
+		_operation.SetOutputRecording(recording->Start);
 	else if (auto quantisation = std::get_if<Settings::GlobalQuantisationChange>(&*change))
 		_SetGlobalMidiQuantState(quantisation->Value);
 	else if (auto subdivision = std::get_if<Settings::SubdivisionChange>(&*change))
@@ -1210,8 +1212,9 @@ bool Scene::PumpGlobalKeyCapture(actions::KeyAction& action) noexcept
 	return _inputSubsystem->PumpGlobalKeyCapture(action);
 }
 
-void Scene::Shutdown()
+void Scene::Shutdown(Scene* successor)
 {
+	_audioEngine->Recording().Stop();
 	if (_workspace->Hud()) _workspace->Hud()->CancelTriggerRenames();
 	for (const auto& station : _stations)
 		if (auto label = station->GetGuiRack()->StationLabel()) label->Cancel();
@@ -1283,6 +1286,8 @@ void Scene::Shutdown()
 			station->SetReceiver({});
 			station->DetachGuiOwnershipForRetirement();
 		}
+	if (successor) _audioEngine->TransferRecordingTo(*successor->_audioEngine);
+	else _audioEngine->Recording().Join();
 }
 
 void Scene::ForceUnloadAllVstPlugins()
