@@ -461,9 +461,11 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 			take->WriteBlock(stationSink, trigger, indexOffset, numSamps, trigger ? nullptr : dac,
 				state->TakeRenders[index].get());
 	_PrepareVstScratch(*state, sampsToRead);
+	if (!trigger) _MixRackGroups(*state, state->TransientGroups, sampsToRead, true);
 	if (vstActive)
 		chain->ProcessRack(state->VstBlockPtrs.data(), state->InstrumentPtrs.data(),
 			static_cast<int>(state->VstRenderChannels), sampsToRead, !trigger);
+	_MixRackGroups(*state, state->StationGroups, sampsToRead, !trigger);
 	if (!trigger) midi::MidiDelivery::RecoverSkippedBlocks(state->Midi);
 	auto masterLevel = static_cast<float>(_masterMixer->Level());
 	auto masterPeak = 0.0f;
@@ -500,8 +502,11 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 
 int Station::CurrentVstLatencySamps() const noexcept
 {
-	const auto chain = _rackState.ActiveChain();
-	return chain && !_rackState.Inactive() && !_rackState.LatencySuspended() ? chain->GetLatencySamples() : 0;
+	const auto state = _AudioStateSnapshot();
+	if (!state) return 0;
+	auto latency = state->Midi.MidiChain ? state->Midi.MidiChain->GetLatencySamples() : 0;
+	for (const auto& group : state->StationGroups) latency = std::max(latency, static_cast<int>(group.PathLatencySamps));
+	return latency;
 }
 
 void Station::PollPlaybackPluginChanges() const noexcept
@@ -509,6 +514,9 @@ void Station::PollPlaybackPluginChanges() const noexcept
 	const auto state = _AudioStateSnapshot();
 	if (!state) return;
 	if (state->Midi.MidiChain) state->Midi.MidiChain->PollPendingChanges();
+	for (const auto& group : state->StationGroups) group.Chain->PollPendingChanges();
+	for (const auto& group : state->TransientGroups) group.Chain->PollPendingChanges();
+	for (const auto& chain : state->LatencySuspendedLiveGroups) chain->PollPendingChanges();
 	for (auto index=std::size_t{0u};index<state->OwnedLoopTakes.size();++index)
 		if (const auto& take=state->OwnedLoopTakes[index])
 			take->PollPlaybackPluginChanges(state->TakeRenders[index].get());
@@ -537,6 +545,12 @@ bool Station::CanConfigureRecordedPlaybackCompensation(unsigned int referenceLat
 	for (auto index=std::size_t{0u};index<state->OwnedLoopTakes.size();++index)
 		if (const auto& take=state->OwnedLoopTakes[index]; take && !take->CanConfigureRecordedPlaybackCompensation(
 			referenceLatencySamps, stationLatency, state->TakeRenders[index].get())) return false;
+	for (const auto& group : state->TransientGroups)
+	{
+		if (group.PathLatencySamps > referenceLatencySamps) return false;
+		for (const auto& delay : group.Compensation)
+			if (!delay->CanConfigure(referenceLatencySamps - group.PathLatencySamps)) return false;
+	}
 	return midi::MidiDelivery::CanConfigureCompensation(state->Midi, referenceLatencySamps);
 }
 
@@ -549,6 +563,9 @@ bool Station::ConfigureRecordedPlaybackCompensation(unsigned int referenceLatenc
 	for (auto index=std::size_t{0u};index<state->OwnedLoopTakes.size();++index)
 		if (const auto& take=state->OwnedLoopTakes[index]; take && !take->ConfigureRecordedPlaybackCompensation(
 			referenceLatencySamps, stationLatency, state->TakeRenders[index].get())) return false;
+	for (const auto& group : state->TransientGroups)
+		for (const auto& delay : group.Compensation)
+			if (!delay->Configure(referenceLatencySamps - group.PathLatencySamps)) return false;
 	return ConfigureRecordedMidiCompensation(referenceLatencySamps);
 }
 
@@ -574,6 +591,24 @@ void Station::_PrepareVstScratch(const AudioState& state, unsigned int sampsToRe
 		auto sourcePtr = source->PlaybackRead(scratch, sampsToRead);
 		if (sourcePtr != scratch)
 			std::copy(sourcePtr, sourcePtr + sampsToRead, scratch);
+	}
+}
+
+void Station::_MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
+	unsigned int sampsToRead, bool routeMidi) noexcept
+{
+	for (const auto& group : groups)
+	{
+		for (auto* channel : group.Channels) std::fill_n(channel, sampsToRead, 0.0f);
+		group.Chain->ProcessRack(group.Channels.data(), state.InstrumentPtrs.data(),
+			static_cast<int>(group.Channels.size()), sampsToRead, routeMidi);
+		for (std::size_t channel = 0u; channel < group.Channels.size(); ++channel)
+		{
+			auto* samples = group.Channels[channel];
+			if (channel < group.Compensation.size()) group.Compensation[channel]->Process(samples, sampsToRead);
+			auto* output = state.VstBlockPtrs[channel];
+			for (auto sample = 0u; sample < sampsToRead; ++sample) output[sample] += samples[sample];
+		}
 	}
 }
 
@@ -2283,15 +2318,19 @@ void Station::SetRackVisibility(bool showStationRack, bool showLoopTakeRacks)
 
 bool Station::AcceptsLiveMidiChannel(std::uint8_t channel) const noexcept
 {
-	const auto mask = _allowedMidiChannelMask.load(std::memory_order_acquire);
-	if (mask == 0u)
-		return false;
+	const auto state = _BorrowAudioState();
+	return state && channel < state->Midi.LiveRackIndices.size() && state->Midi.LiveRackIndices[channel].has_value();
+}
 
-	if (channel >= 16u)
-		return false;
-
-	const auto bit = static_cast<std::uint16_t>(1u << channel);
-	return (mask & bit) != 0u;
+std::optional<Station::LiveRackSelection> Station::ResolveLiveRack(std::uint8_t channel) const
+{
+	const auto state = _AudioStateSnapshot();
+	if (!state || channel >= state->Midi.LiveRackIndices.size()) return {};
+	const auto rackIndex = state->Midi.LiveRackIndices[channel];
+	if (!rackIndex) return {};
+	const auto& rack = state->Midi.Racks[*rackIndex];
+	return LiveRackSelection{rack.LiveDepth(), rack.GroupId, rack.Chain,
+		state->Midi.LiveRouteGenerations[channel], rack.TransientDepth.has_value()};
 }
 
 void Station::SetAllowedMidiChannels(const std::vector<int>& channels)
@@ -2649,7 +2688,7 @@ void Station::_PublishLoopTakeSnapshot()
 	_loopTakeSnapshot.store(std::move(state), std::memory_order_release);
 }
 
-bool Station::_PublishAudioState(const StationRackPublication* rack)
+bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::VstChain* requiredLiveChain)
 {
 	const auto stationChain = rack ? rack->Chain :
 		(_rackState.Inactive() || _rackState.LatencySuspended()) ? nullptr : _rackState.ActiveChain();
@@ -2666,6 +2705,68 @@ bool Station::_PublishAudioState(const StationRackPublication* rack)
 	const auto previous = _AudioStateSnapshot();
 	std::vector<midi::MidiDelivery::PreparedRack> childRacks;
 	std::vector<midi::MidiDelivery::SourceGroup> sources;
+	const auto renderWidth = static_cast<unsigned int>(state->AudioBuffers.size());
+	auto legacyChain = stationChain;
+	if (stationChain)
+	{
+		for (std::size_t index = 0u; index < stationChain->NumPlugins(); ++index)
+		{
+			const auto& groupId = stationChain->SlotGroupId(index);
+			if (groupId.empty()) continue;
+			auto group = std::find_if(state->StationGroups.begin(), state->StationGroups.end(),
+				[&](const auto& lane) { return lane.GroupId == groupId; });
+			if (group == state->StationGroups.end())
+				group = state->StationGroups.insert(group, RackRenderLane{std::make_shared<vst::VstChain>(), groupId});
+			group->Chain->AddSlot(stationChain->GetPlugin(index), groupId);
+		}
+		if (!state->StationGroups.empty())
+		{
+			legacyChain = std::make_shared<vst::VstChain>();
+			for (std::size_t index = 0u; index < stationChain->NumPlugins(); ++index)
+				if (stationChain->SlotGroupId(index).empty()) legacyChain->AddSlot(stationChain->GetPlugin(index));
+			if (!legacyChain->NumPlugins()) legacyChain.reset();
+		}
+	}
+	std::uint16_t explicitStationRoutes = 0u;
+	for (auto channel = 0u; channel < stationRoutes.size(); ++channel)
+		if (!stationRoutes[channel].PluginIds.empty()) explicitStationRoutes |= static_cast<std::uint16_t>(1u << channel);
+	for (auto& group : state->StationGroups)
+	{
+		for (std::size_t index = 0u; index < group.Chain->NumPlugins(); ++index)
+			group.PathLatencySamps = std::max(group.PathLatencySamps,
+				static_cast<unsigned int>(group.Chain->GetLatencySamplesFrom(index)));
+		childRacks.push_back({group.Chain, nullptr, nullptr, renderWidth,
+			static_cast<std::uint16_t>(stationMask & explicitStationRoutes), stationRoutes, group.GroupId});
+	}
+	const auto legacyLatency = legacyChain ? static_cast<unsigned int>(legacyChain->GetLatencySamples()) : 0u;
+	for (const auto depth : {base::DEPTH_LOOPTAKE, base::DEPTH_LOOP})
+		for (const auto& group : LiveRackGroups(depth))
+		{
+			if (!group.Chain || group.Configuration.Entries.empty()
+				|| group.Configuration.Channel < 1u || group.Configuration.Channel > 16u) continue;
+			if (!_LiveRackLatencyFeasible(*group.Chain, legacyLatency))
+			{
+				if (requiredLiveChain == group.Chain.get()) return false;
+				state->LatencySuspendedLiveGroups.push_back(group.Chain);
+				continue;
+			}
+			for (std::size_t index = 0u; index < group.Chain->NumPlugins(); ++index)
+			{
+				const auto plugin = group.Chain->GetPlugin(index);
+				if (!plugin || plugin->Role() != vst::RenderRole::Instrument) continue;
+				const auto midi = plugin->MidiInput();
+				if (!midi.Known || !midi.Notes) continue;
+				const auto path = legacyLatency + static_cast<std::uint64_t>(group.Chain->GetLatencySamplesFrom(index));
+				const auto& id = group.Configuration.Entries.front().GroupId;
+				const auto channel = group.Configuration.Channel - 1u;
+				std::array<midi::MidiChannelRoute, 16> routes{};
+				routes[channel].PluginIds.push_back(plugin->StateId());
+				childRacks.push_back({group.Chain, nullptr, nullptr, renderWidth,
+					static_cast<std::uint16_t>(1u << channel), std::move(routes), id, depth});
+				state->TransientGroups.push_back({group.Chain, id, static_cast<unsigned int>(path)});
+				break;
+			}
+		}
 	for (const auto& take : state->OwnedLoopTakes)
 	{
 		const auto render = take->PrepareRenderState();
@@ -2687,13 +2788,12 @@ bool Station::_PublishAudioState(const StationRackPublication* rack)
 	}
 	state->Midi.Generation = state->Generation;
 	if (!_midiDelivery.Prepare(state->Midi, previous ? &previous->Midi : nullptr,
-		stationChain, state->OwnedLoopTakes, stationMask, stationRoutes,
-		static_cast<unsigned int>(state->AudioBuffers.size()), childRacks, sources))
+		legacyChain, state->OwnedLoopTakes, stationMask, stationRoutes, renderWidth, childRacks, sources))
 		{
 		_midiRoutingDiagnostic = "Routing update is too large. Remove a plugin, take or MIDI route and try again. Previous routing remains active.";
 		return false;
 	}
-	_midiRoutingDiagnostic.clear();
+	_midiRoutingDiagnostic = state->LatencySuspendedLiveGroups.empty() ? "" : "A live rack is paused because it exceeds the playback latency budget.";
 
 	state->VstRenderChannels = static_cast<unsigned int>(state->AudioBuffers.size());
 	for (const auto& destination : state->Midi.MidiDestinations) state->VstRenderChannels = std::max(state->VstRenderChannels, destination->RenderChannels);
@@ -2706,6 +2806,29 @@ bool Station::_PublishAudioState(const StationRackPublication* rack)
 	state->VstBlockPtrs.resize(state->VstRenderChannels, nullptr);
 	for (auto i = 0u; i < state->VstRenderChannels; i++)
 		state->VstBlockPtrs[i] = state->VstBlockScratch.data() + (static_cast<size_t>(i) * constants::MaxBlockSize);
+	const auto prepareLane = [&](RackRenderLane& lane) {
+		auto width = renderWidth;
+		for (std::size_t index = 0u; index < lane.Chain->NumPlugins(); ++index)
+			if (const auto plugin = lane.Chain->GetPlugin(index)) width = std::max(width, plugin->HostedChannelCount());
+		lane.Samples.resize(static_cast<std::size_t>(width) * constants::MaxBlockSize);
+		lane.Channels.resize(width);
+		for (auto channel = 0u; channel < width; ++channel)
+			lane.Channels[channel] = lane.Samples.data() + static_cast<std::size_t>(channel) * constants::MaxBlockSize;
+	};
+	for (auto& lane : state->StationGroups) prepareLane(lane);
+	for (auto& lane : state->TransientGroups)
+	{
+		prepareLane(lane);
+		if (previous)
+		{
+			const auto prior = std::find_if(previous->TransientGroups.begin(), previous->TransientGroups.end(),
+				[&](const auto& former) { return former.Chain == lane.Chain; });
+			if (prior != previous->TransientGroups.end()) lane.Compensation = prior->Compensation;
+		}
+		lane.Compensation.resize(renderWidth);
+		for (auto& delay : lane.Compensation)
+			if (!delay) delay = std::make_shared<audio::PlaybackDelay>();
+	}
 	std::uint8_t expected = 0u;
 	while (!_promotionTopologyGate.compare_exchange_weak(expected, 2u,
 		std::memory_order_seq_cst))
@@ -3115,7 +3238,7 @@ void Station::_CompleteRackGroup(const std::shared_ptr<vst::RackGroupLoad>& load
 			return;
 		}
 		found->Chain = chain;
-		if (!_PublishAudioState())
+		if (!_PublishAudioState(nullptr, chain.get()))
 		{
 			if (load->Restoring) found->Chain.reset();
 			else groups.erase(found);
@@ -3239,6 +3362,14 @@ bool Station::_RackLatencyFeasible(const vst::VstChain& chain) const noexcept
 	return vst::RackState::LatencyFeasible(chain, _RackFormat().MaxChildLatency);
 }
 
+bool Station::_LiveRackLatencyFeasible(const vst::VstChain& chain, unsigned int legacyLatency) noexcept
+{
+	if (legacyLatency > audio::PlaybackDelay::MaxDelaySamps) return false;
+	for (std::size_t index = 0u; index < chain.NumPlugins(); ++index)
+		if (static_cast<unsigned int>(chain.GetLatencySamplesFrom(index)) > audio::PlaybackDelay::MaxDelaySamps - legacyLatency) return false;
+	return true;
+}
+
 void Station::RefreshRackLatency()
 {
 	bool changed = false;
@@ -3256,7 +3387,14 @@ void Station::RefreshRackLatency()
 			changed = _rackState.UpdateLatencyFeasibility(feasible, canResume);
 		}
 	const auto state = _AudioStateSnapshot();
-	if (changed || (state && midi::MidiDelivery::LatencyPathsChanged(state->Midi))) _PublishAudioState();
+	if (state && !state->LatencySuspendedLiveGroups.empty())
+	{
+		const auto legacyLatency = state->Midi.MidiChain ? static_cast<unsigned int>(state->Midi.MidiChain->GetLatencySamples()) : 0u;
+		changed |= std::any_of(state->LatencySuspendedLiveGroups.begin(), state->LatencySuspendedLiveGroups.end(),
+			[&](const auto& chain) { return _LiveRackLatencyFeasible(*chain, legacyLatency); });
+	}
+	if (changed || (state && (midi::MidiDelivery::LatencyPathsChanged(state->Midi)
+		|| midi::MidiDelivery::LiveInputAvailabilityChanged(state->Midi)))) _PublishAudioState();
 }
 
 bool Station::RemoveInactiveRackSlot(std::size_t ordinal, std::uint64_t revision)

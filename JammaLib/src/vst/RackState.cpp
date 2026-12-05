@@ -808,8 +808,27 @@ actions::ActionResult RackState::OnAction(actions::JobAction action, const Forma
 
 bool RackState::LatencyFeasible(const VstChain& chain, std::uint64_t maxChildLatency) noexcept
 {
-	return chain.FitsCompensationCeiling()
-		&& static_cast<std::uint64_t>(std::max(0, chain.GetLatencySamples())) + maxChildLatency <= 262144u;
+	constexpr std::uint64_t limit = 262144u;
+	const auto latency = [](const auto& plugin) -> std::uint64_t {
+		return plugin && plugin->IsLoaded() && !plugin->IsBypassed() && plugin->AudioEnabled()
+			? static_cast<std::uint64_t>(std::max(0, plugin->GetLatencySamples())) : 0u;
+	};
+	for (std::size_t first = 0u; first < chain.NumPlugins(); ++first)
+	{
+		const auto& groupId = chain.SlotGroupId(first);
+		std::uint64_t path = latency(chain.GetPlugin(first));
+		for (auto next = first + 1u; next < chain.NumPlugins(); ++next)
+			if (chain.SlotGroupId(next) == groupId)
+				if (const auto plugin = chain.GetPlugin(next); plugin && plugin->Role() != RenderRole::Instrument)
+					path += latency(plugin);
+		if (path > limit) return false;
+	}
+	std::uint64_t legacyPath = maxChildLatency;
+	for (std::size_t index = 0u; index < chain.NumPlugins(); ++index)
+		if (chain.SlotGroupId(index).empty())
+			if (const auto plugin = chain.GetPlugin(index); plugin && plugin->Role() != RenderRole::Instrument)
+				legacyPath += latency(plugin);
+	return legacyPath <= limit;
 }
 
 bool RackState::UpdateLatencyFeasibility(bool feasible, bool canResume)

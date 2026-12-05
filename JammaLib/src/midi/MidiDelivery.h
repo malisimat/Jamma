@@ -6,7 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
+#include <string>
 #include <vector>
 #include "MidiQueue.h"
 #include "MidiNote.h"
@@ -141,6 +143,15 @@ namespace midi
 			unsigned int RenderChannels = 0u;
 			std::uint16_t EnabledChannels = 0u;
 			std::array<MidiChannelRoute,16> ChannelRoutes{};
+			std::string GroupId;
+			std::optional<base::SelectDepth> TransientDepth;
+
+			base::SelectDepth LiveDepth() const noexcept
+			{
+				if (TransientDepth) return *TransientDepth;
+				if (Loop) return base::DEPTH_LOOP;
+				return Take ? base::DEPTH_LOOPTAKE : base::DEPTH_STATION;
+			}
 		};
 		struct SourceGroup
 		{
@@ -157,12 +168,17 @@ namespace midi
 			std::vector<std::uint64_t> DestinationPathLatency;
 			std::vector<bool> DestinationLegacyVelocity;
 			std::vector<bool> DestinationHasMidiInput;
+			std::vector<bool> DestinationLiveInputReady;
 			std::vector<std::vector<std::size_t>> PlaybackDestinationIndices;
 			std::array<std::vector<std::shared_ptr<MidiDestination>>, 16> LiveChannelDestinations;
+			std::array<std::optional<std::size_t>, 16> LiveRackIndices;
+			std::array<std::uint64_t, 16> LiveRouteGenerations{};
 			std::uint16_t EnabledChannels = 0u;
-			std::vector<std::uint16_t> DestinationChannels; // Shared live/recorded permissions, immutable.
+			std::vector<std::uint16_t> DestinationChannels; // Recorded permissions.
+			std::vector<std::uint16_t> DestinationLiveChannels;
 			// Retirements survive skipped publications, including disable/re-enable between blocks.
 			std::vector<std::array<std::uint64_t, 16>> DestinationRetirements;
+			std::vector<std::array<std::uint64_t, 16>> DestinationLiveRetirements;
 			std::vector<std::shared_ptr<MidiDestination>> MidiDestinations;
 			std::vector<std::shared_ptr<MidiDestination>> RetiredMidiDestinations;
 			mutable std::atomic<bool> RetiredMidiQueueCancelled{ false };
@@ -175,6 +191,7 @@ namespace midi
 			unsigned int renderChannels, std::span<const PreparedRack> childRacks = {},
 			std::span<const SourceGroup> sources = {});
 		static bool LatencyPathsChanged(const PreparedState& state) noexcept; // Structural owner only.
+		static bool LiveInputAvailabilityChanged(const PreparedState& state) noexcept; // Structural owner only.
 		static bool CanConfigureCompensation(const PreparedState& state, unsigned int referenceLatencySamps) noexcept;
 		static bool ConfigureCompensation(const PreparedState& state, unsigned int referenceLatencySamps) noexcept;
 		static void BeginRetiredBlock(const PreparedState& state,
@@ -203,6 +220,7 @@ namespace midi
 		void ClearAfterReadersStopped();
 
 	protected:
+		static bool _LiveInputReady(const vst::IVstPlugin* plugin) noexcept;
 		class MidiPlaybackSink final : public midi::IMidiOutputSink
 		{
 		public:

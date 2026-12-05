@@ -22,6 +22,7 @@
 #include "../base/PublishedAudioSnapshot.h"
 #include "../audio/AudioMixer.h"
 #include "../audio/AudioBuffer.h"
+#include "../audio/PlaybackDelay.h"
 #include "../base/Jammable.h"
 #include "../gui/GuiRack.h"
 #include "../io/InitFile.h"
@@ -306,6 +307,15 @@ namespace engine
 			io::JamFile::VstRackGroup Configuration;
 			std::shared_ptr<vst::VstChain> Chain; // Null while restoring or unavailable.
 		};
+		struct LiveRackSelection
+		{
+			base::SelectDepth Depth;
+			std::string GroupId;
+			std::shared_ptr<vst::VstChain> Chain;
+			std::uint64_t RoutingGeneration;
+			bool Transient;
+		};
+		std::optional<LiveRackSelection> ResolveLiveRack(std::uint8_t effectiveChannel) const;
 		const std::vector<LiveRackGroup>& LiveRackGroups(base::SelectDepth depth) const;
 		// Jam export uses the stopped-reader plugin state API on the job owner.
 		std::optional<std::vector<io::JamFile::VstRackGroup>> LiveRackEntriesAfterReadersStopped(base::SelectDepth depth) const;
@@ -414,6 +424,16 @@ namespace engine
 			Audible::AudioSourceType source) override;
 		virtual void _ArrangeChildren() override;
 
+		struct RackRenderLane
+		{
+			std::shared_ptr<vst::VstChain> Chain;
+			std::string GroupId;
+			unsigned int PathLatencySamps = 0u;
+			std::vector<float> Samples;
+			std::vector<float*> Channels;
+			std::vector<std::shared_ptr<audio::PlaybackDelay>> Compensation;
+		};
+
 		struct AudioState
 		{
 			std::uint64_t Generation = 0u;
@@ -428,6 +448,9 @@ namespace engine
 			std::vector<float*> VstBlockPtrs;
 			std::vector<float> InstrumentScratch;
 			std::vector<float*> InstrumentPtrs;
+			std::vector<RackRenderLane> StationGroups;
+			std::vector<RackRenderLane> TransientGroups;
+			std::vector<std::shared_ptr<vst::VstChain>> LatencySuspendedLiveGroups;
 			midi::MidiDelivery::PreparedState Midi;
 		};
 
@@ -445,7 +468,7 @@ namespace engine
 			const std::array<midi::MidiChannelRoute, 16>& Routes;
 			std::uint16_t AllowedChannels;
 		};
-		bool _PublishAudioState(const StationRackPublication* rack = nullptr);
+		bool _PublishAudioState(const StationRackPublication* rack = nullptr, const vst::VstChain* requiredLiveChain = nullptr);
 		std::shared_ptr<const AudioState> _AudioStateSnapshot() const;
 		base::PublishedAudioSnapshot<const AudioState>::Lease _BorrowAudioState() const noexcept;
 
@@ -458,6 +481,8 @@ namespace engine
 
 		// Copy each audio buffer into the corresponding VST scratch pointer.
 		void _PrepareVstScratch(const AudioState& state, unsigned int sampsToRead) noexcept;
+		static void _MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
+			unsigned int sampsToRead, bool routeMidi) noexcept;
 
 		// Update host time, begin each prepared processor and dispatch MIDI once
 		// before any child audio render. The wrapping device timestamp is shared.
@@ -539,6 +564,7 @@ namespace engine
 		void _CancelRackGroupLoads();
 		vst::RackState::Format _RackFormat() const;
 		bool _RackLatencyFeasible(const vst::VstChain& chain) const noexcept;
+		static bool _LiveRackLatencyFeasible(const vst::VstChain& chain, unsigned int legacyLatency) noexcept;
 		midi::MidiDelivery _midiDelivery;
 		std::string _midiRoutingDiagnostic; // Structural owner; rendered topology remains coherent on admission failure.
 		bool _midiBlockDiscontinuity = false; // Callback-only bounded-borrow recovery.

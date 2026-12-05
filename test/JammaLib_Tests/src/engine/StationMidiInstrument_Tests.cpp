@@ -49,6 +49,7 @@ public:
 		LastBlockProcessed = !SkipNextProcess && !_bypassed && numChannels >= static_cast<int>(HostedChannels);
 		SkipNextProcess = false;
 		if (!LastBlockProcessed) return;
+		if (channels && numChannels > 0 && channels[0] && numSamples > 0) ObservedInput = channels[0][0];
 		if (ReplaceOutput)
 			for (int channel = 0; channel < numChannels; ++channel)
 				std::fill_n(channels[channel], numSamples, OutputValue);
@@ -56,6 +57,12 @@ public:
 			for (int channel = 0; channel < numChannels; ++channel)
 				for (int sample = 0; sample < numSamples; ++sample) channels[channel][sample] *= OutputValue;
 		ProcessedEvents.insert(ProcessedEvents.end(), BlockEvents.begin(), BlockEvents.end());
+		if (EchoGeneratedMidi)
+			for (auto event : BlockEvents)
+			{
+				event.sampleOffset -= BlockStart;
+				CaptureGeneratedMidi(event);
+			}
 		if (RenderMidiImpulses && channels && numChannels > 0 && channels[0])
 			for (const auto& event : BlockEvents)
 				if (event.IsNoteOn() && event.sampleOffset >= BlockStart
@@ -127,6 +134,9 @@ public:
 	unsigned int HostedChannelCount() const noexcept override { return HostedChannels; }
 	vst::RenderRole RenderRole = vst::RenderRole::Effect;
 	bool ReplaceOutput = false;
+	bool EchoGeneratedMidi = false;
+	bool HasMidiOutput() const noexcept override { return EchoGeneratedMidi; }
+	float ObservedInput = 0.0f;
 	float OutputValue = 0.0f;
 	void SetBypassed(bool bypass) noexcept override { _bypassed = bypass; }
 	bool IsBypassed() const noexcept override { return _bypassed; }
@@ -223,6 +233,18 @@ public:
 	auto HoldAudioState() const { return _BorrowAudioState(); }
 	template<class State> void DeliverPrepared(const State& state, std::uint32_t start)
 	{ _DeliverMidiBlock(state, 128u, start); }
+	bool PublishTestRack(const std::shared_ptr<vst::VstChain>& chain,
+		const std::array<midi::MidiChannelRoute, 16>& routes, std::uint16_t mask)
+	{
+		const StationRackPublication rack{chain, routes, mask};
+		return _PublishAudioState(&rack);
+	}
+	void SetTestLiveRack(base::SelectDepth depth, const std::string& id, unsigned int channel, std::shared_ptr<vst::VstChain> chain)
+	{
+		io::JamFile::VstEntry ingress;
+		ingress.GroupId = id;
+		_liveRackGroups[depth] = {LiveRackGroup{{channel, {ingress}}, std::move(chain)}};
+	}
 };
 
 class ChildMidiTestTake final : public LoopTake
@@ -3249,7 +3271,7 @@ TEST(StationMidiInstrument, TakeMasterFaderUsesSliderTravelForRecordedVelocity)
 	EXPECT_FLOAT_EQ(4.0f, take->RecordedMidiVelocityScale());
 }
 
-TEST(StationMidiInstrument, ParentFilterRetirementKeepsChildLiveNotesAndPedalsOwned)
+TEST(StationMidiInstrument, DeepestLiveRackOwnsTheChannelAndReleasesItOnFallback)
 {
 	auto station = MakeStation("local-retirement");
 	auto stationPlugin = AddPlugin(station, L"parent-retirement.dll");
@@ -3259,15 +3281,232 @@ TEST(StationMidiInstrument, ParentFilterRetirementKeepsChildLiveNotesAndPedalsOw
 	station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(0u, 0u, 60u, 100u));
 	station->TryEnqueueImmediateLiveMidi({0u,0xb0u,64u,127u});
 	RenderStationBlock(station, 0u);
-	ASSERT_EQ(2u, stationPlugin->Events.size()); ASSERT_EQ(2u, takePlugin->Events.size());
-	station->SetAllowedMidiChannels({}); RenderStationBlock(station, 128u);
-	EXPECT_EQ(4u, stationPlugin->Events.size()); EXPECT_EQ(2u, takePlugin->Events.size());
+	EXPECT_TRUE(stationPlugin->Events.empty()); ASSERT_EQ(2u, takePlugin->Events.size());
 	takePlugin->MaxAcceptedPerBlock = 0u;
-	take->SetAllowedMidiChannels({}); station->CommitChanges(); RenderStationBlock(station, 256u);
+	take->SetAllowedMidiChannels({}); station->CommitChanges();
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(128u, 0u, 61u, 100u)));
+	RenderStationBlock(station, 128u);
+	ASSERT_EQ(1u, stationPlugin->Events.size()); EXPECT_EQ(61u, stationPlugin->Events.front().data1);
 	EXPECT_EQ(2u, takePlugin->Events.size());
-	takePlugin->MaxAcceptedPerBlock = 64u; RenderStationBlock(station, 384u);
+	takePlugin->MaxAcceptedPerBlock = 64u; RenderStationBlock(station, 256u);
 	EXPECT_EQ(1u, std::count_if(takePlugin->Events.begin(), takePlugin->Events.end(), [](const auto& event) { return event.IsNoteOff(); }));
 	EXPECT_EQ(1u, std::count_if(takePlugin->Events.begin(), takePlugin->Events.end(), [](const auto& event) { return event.MessageType()==0xb0u && event.data1==64u && event.data2==0u; }));
+}
+
+TEST(StationMidiInstrument, ZeroLatencyBypassChangesLiveWinnerAndRestoresTheChildRoute)
+{
+	auto station = MakeStation("live-bypass-fallback");
+	auto stationPlugin = AddPlugin(station, L"bypass-parent.dll");
+	auto take = MakeMidiTake("bypass-child");
+	auto takePlugin = AddChildMidiPlugin(take);
+	take->SetAllowedMidiChannels({1});
+	station->SetAllowedMidiChannels({1});
+	station->AddTake(take);
+	station->CommitChanges();
+	ASSERT_TRUE(station->ResolveLiveRack(0u));
+	EXPECT_EQ(base::DEPTH_LOOPTAKE, station->ResolveLiveRack(0u)->Depth);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(0u, 0u, 60u, 100u)));
+	RenderStationBlock(station, 0u);
+	ASSERT_EQ(1u, takePlugin->Events.size());
+	EXPECT_TRUE(stationPlugin->Events.empty());
+
+	takePlugin->SetBypassed(true);
+	station->RefreshRackLatency();
+	ASSERT_TRUE(station->ResolveLiveRack(0u));
+	EXPECT_EQ(base::DEPTH_STATION, station->ResolveLiveRack(0u)->Depth);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(128u, 0u, 61u, 100u)));
+	RenderStationBlock(station, 128u);
+	ASSERT_EQ(1u, stationPlugin->Events.size());
+	EXPECT_EQ(61u, stationPlugin->Events.front().data1);
+
+	takePlugin->SetBypassed(false);
+	station->RefreshRackLatency();
+	ASSERT_TRUE(station->ResolveLiveRack(0u));
+	EXPECT_EQ(base::DEPTH_LOOPTAKE, station->ResolveLiveRack(0u)->Depth);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(256u, 0u, 62u, 100u)));
+	RenderStationBlock(station, 256u);
+	EXPECT_EQ(1u, std::count_if(takePlugin->Events.begin(), takePlugin->Events.end(),
+		[](const auto& event) { return event.IsNoteOn() && event.data1 == 62u; }));
+	ASSERT_EQ(2u, stationPlugin->Events.size());
+	EXPECT_TRUE(stationPlugin->Events.back().IsNoteOff());
+	EXPECT_EQ(61u, stationPlugin->Events.back().data1);
+}
+
+TEST(StationMidiInstrument, TransientRackWinnersRetireQueuedLiveInputWithoutChangingRecordedRoutes)
+{
+	using Delivery = midi::MidiDelivery;
+	Delivery delivery;
+	auto stationPlugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+	auto takePlugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+	auto loopPlugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+	const auto makeChain = [](const auto& plugin) {
+		EXPECT_TRUE(plugin->Load(L"", 44100.f, 128u, 2u));
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddPlugin(plugin);
+		return chain;
+	};
+	const auto stationChain = makeChain(stationPlugin);
+	const auto takeChain = makeChain(takePlugin);
+	const auto loopChain = makeChain(loopPlugin);
+	auto take = MakeMidiTake("transient-routing");
+	const std::vector<std::shared_ptr<LoopTake>> takes{take};
+	const std::array sources{Delivery::SourceGroup{take, {std::make_shared<midi::MidiLoop>()}, {}}};
+	const std::array racks{
+		Delivery::PreparedRack{takeChain, nullptr, nullptr, 2u, 1u, {}, "take-group", base::DEPTH_LOOPTAKE},
+		Delivery::PreparedRack{loopChain, nullptr, nullptr, 2u, 1u, {}, "loop-group", base::DEPTH_LOOP}
+	};
+	Delivery::PreparedState initial;
+	initial.Generation = 1u;
+	ASSERT_TRUE(delivery.Prepare(initial, nullptr, stationChain, takes, 3u, {}, 2u, racks, sources));
+	ASSERT_TRUE(initial.LiveRackIndices[0]);
+	EXPECT_EQ("loop-group", initial.Racks[*initial.LiveRackIndices[0]].GroupId);
+	ASSERT_TRUE(initial.LiveRackIndices[1]);
+	EXPECT_EQ(stationChain, initial.Racks[*initial.LiveRackIndices[1]].Chain);
+	ASSERT_EQ(1u, initial.MidiPlaybackRoutes.size());
+	ASSERT_EQ(1u, initial.MidiPlaybackRoutes.front().size());
+	EXPECT_EQ(stationPlugin, initial.MidiPlaybackRoutes.front().front()->Destination->Plugin);
+	ASSERT_TRUE(delivery.TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(128u, 0u, 60u, 100u), &initial));
+	ASSERT_TRUE(delivery.TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(128u, 1u, 62u, 100u), &initial));
+
+	Delivery::PreparedState fallback;
+	fallback.Generation = 2u;
+	ASSERT_TRUE(delivery.Prepare(fallback, &initial, stationChain, takes, 3u, {}, 2u, std::span(racks).first(1u), sources));
+	ASSERT_TRUE(fallback.LiveRackIndices[0]);
+	EXPECT_EQ("take-group", fallback.Racks[*fallback.LiveRackIndices[0]].GroupId);
+	ASSERT_TRUE(delivery.TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(128u, 0u, 61u, 100u), &fallback));
+	const std::atomic<bool> removing{false};
+	std::array<float, 128> left{}, right{};
+	const std::array scratch{left.data(), right.data()};
+	Delivery::BeginRetiredBlock(fallback, 128u, 128u);
+	delivery.ProcessBlock(fallback, takes, scratch, true, removing, 128u, 128u, false);
+	ASSERT_EQ(1u, takePlugin->Events.size());
+	EXPECT_EQ(61u, takePlugin->Events.front().data1);
+	ASSERT_EQ(1u, stationPlugin->Events.size());
+	EXPECT_EQ(62u, stationPlugin->Events.front().data1);
+	EXPECT_TRUE(loopPlugin->Events.empty());
+
+	Delivery::PreparedState stationFallback;
+	stationFallback.Generation = 3u;
+	ASSERT_TRUE(delivery.Prepare(stationFallback, &fallback, stationChain, takes, 3u, {}, 2u, {}, sources));
+	ASSERT_TRUE(stationFallback.LiveRackIndices[0]);
+	EXPECT_EQ(stationChain, stationFallback.Racks[*stationFallback.LiveRackIndices[0]].Chain);
+	EXPECT_EQ(initial.MidiPlaybackRoutes.front().front(), stationFallback.MidiPlaybackRoutes.front().front());
+}
+
+TEST(StationMidiInstrument, LiveRackRevivalRetiresOldOwnersAndKeepsNewOwnersAfterSourceLoss)
+{
+	using Delivery = midi::MidiDelivery;
+	Delivery delivery;
+	auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+	ASSERT_TRUE(plugin->Load(L"", 44100.f, 128u, 2u));
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddPlugin(plugin);
+	const std::array racks{Delivery::PreparedRack{chain, nullptr, nullptr, 2u, 1u, {}, "loop-group", base::DEPTH_LOOP}};
+	const std::atomic<bool> removing{false};
+	auto dispatch = [&](const Delivery::PreparedState& state, std::uint32_t start) {
+		chain->BeginMidiBlock(start, 128u);
+		delivery.ProcessBlock(state, {}, {}, true, removing, 128u, start, false);
+	};
+	Delivery::PreparedState initial;
+	initial.Generation = 1u;
+	ASSERT_TRUE(delivery.Prepare(initial, nullptr, nullptr, {}, 0u, {}, 2u, racks));
+	ASSERT_TRUE(delivery.TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(0u, 0u, 60u, 100u), &initial));
+	ASSERT_TRUE(delivery.TryEnqueueImmediateLiveMidi({0u, 0xb0u, 64u, 127u}, &initial));
+	dispatch(initial, 0u);
+	ASSERT_EQ(2u, plugin->Events.size());
+	const auto lostNote = delivery.LiveNoteOnRevision(midi::MidiNote::NoteSlot(0u, 60u));
+	const auto lostPedal = delivery.LiveSustainRevision(0u);
+
+	Delivery::PreparedState removed, revived;
+	removed.Generation = 2u;
+	revived.Generation = 3u;
+	ASSERT_TRUE(delivery.Prepare(removed, &initial, nullptr, {}, 0u, {}, 2u));
+	ASSERT_TRUE(delivery.Prepare(revived, &removed, nullptr, {}, 0u, {}, 2u, racks));
+	EXPECT_EQ(initial.MidiDestinations.front(), revived.MidiDestinations.front());
+	ASSERT_TRUE(delivery.TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(132u, 0u, 60u, 110u), &revived));
+	ASSERT_TRUE(delivery.TryEnqueueImmediateLiveMidi({132u, 0xb0u, 64u, 127u}, &revived));
+	dispatch(revived, 128u);
+	ASSERT_EQ(6u, plugin->Events.size());
+	EXPECT_EQ(0u, plugin->Events[2].data2);
+	EXPECT_TRUE(plugin->Events[3].IsNoteOff());
+	EXPECT_TRUE(plugin->Events[4].IsNoteOn());
+	EXPECT_EQ(127u, plugin->Events[5].data2);
+
+	ASSERT_TRUE(delivery.TryEnqueueSourceLossRelease(MidiEvent::MakeNoteOff(256u, 0u, 60u), lostNote));
+	ASSERT_TRUE(delivery.TryEnqueueSourceLossRelease({256u, 0xb0u, 64u, 0u}, lostPedal));
+	dispatch(revived, 256u);
+	EXPECT_EQ(6u, plugin->Events.size());
+}
+
+TEST(StationMidiInstrument, StationGroupsKeepInstrumentAudioAndGeneratedMidiInTheirOwnLanes)
+{
+	auto station = MakeStation("parallel-station-racks");
+	auto chain = std::make_shared<vst::VstChain>();
+	std::array<std::shared_ptr<StationMidiInstrumentFakePlugin>, 2> effects;
+	std::array<midi::MidiChannelRoute, 16> routes{};
+	for (auto index = 0u; index < effects.size(); ++index)
+	{
+		const auto id = "group-" + std::to_string(index);
+		auto instrument = std::make_shared<StationMidiInstrumentFakePlugin>();
+		instrument->SetStateId(id + "-instrument");
+		instrument->RenderRole = vst::RenderRole::Instrument;
+		instrument->EchoGeneratedMidi = true;
+		instrument->SetMidiEnabled(true);
+		instrument->ReplaceOutput = true;
+		instrument->OutputValue = static_cast<float>(index + 1u) * 0.1f;
+		ASSERT_TRUE(instrument->Load(L"", 44100.f, 128u, 2u));
+		effects[index] = std::make_shared<StationMidiInstrumentFakePlugin>();
+		ASSERT_TRUE(effects[index]->Load(L"", 44100.f, 128u, 2u));
+		chain->AddSlot(instrument, id);
+		chain->AddSlot(effects[index], id);
+		routes[index].PluginIds = {instrument->StateId()};
+	}
+	ASSERT_TRUE(station->PublishTestRack(chain, routes, 7u));
+	EXPECT_FALSE(station->AcceptsLiveMidiChannel(2u));
+	for (auto index = 0u; index < effects.size(); ++index)
+		ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(0u, index, 60u + index, 100u)));
+	const auto audio = RenderStationAudioBlock(station, 0u, 128u);
+	EXPECT_TRUE(std::any_of(audio.begin(), audio.end(), [](float value) { return value > 0.0f; }));
+	for (auto index = 0u; index < effects.size(); ++index)
+	{
+		EXPECT_EQ(1u, effects[index]->ProcessCalls);
+		EXPECT_FLOAT_EQ(static_cast<float>(index + 1u) * 0.1f, effects[index]->ObservedInput);
+		ASSERT_EQ(1u, effects[index]->Events.size());
+		EXPECT_EQ(60u + index, effects[index]->Events.front().data1);
+	}
+}
+
+TEST(StationMidiInstrument, UnrecordedChildRendersThroughStationAndCompensatesLiveLatency)
+{
+	auto station = MakeStation("transient-playback-compensation");
+	auto legacyFx = std::make_shared<StationMidiInstrumentFakePlugin>();
+	legacyFx->OutputValue = 0.5f;
+	ASSERT_TRUE(legacyFx->Load(L"", 44100.f, 128u, 2u));
+	auto legacy = std::make_shared<vst::VstChain>();
+	legacy->AddSlot(legacyFx);
+	auto instrument = std::make_shared<StationMidiInstrumentFakePlugin>();
+	instrument->SetStateId("transient-keys");
+	instrument->RenderRole = vst::RenderRole::Instrument;
+	instrument->RenderMidiImpulses = true;
+	instrument->LatencySamps = 8;
+	instrument->RenderAudioDelay = true;
+	ASSERT_TRUE(instrument->Load(L"", 44100.f, 128u, 2u));
+	auto live = std::make_shared<vst::VstChain>();
+	live->AddSlot(instrument, "transient-group");
+	station->SetTestLiveRack(base::DEPTH_LOOP, "transient-group", 1u, live);
+	ASSERT_TRUE(station->PublishTestRack(legacy, {}, 0u));
+	const auto winner = station->ResolveLiveRack(0u);
+	ASSERT_TRUE(winner);
+	EXPECT_EQ(base::DEPTH_LOOP, winner->Depth);
+	EXPECT_TRUE(winner->Transient);
+	EXPECT_EQ(live, winner->Chain);
+	ASSERT_TRUE(station->ConfigureRecordedPlaybackCompensation(20u));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(8u, 0u, 60u, 100u)));
+	const auto audio = RenderStationAudioBlock(station, 0u, 128u);
+	ASSERT_EQ(128u, audio.size());
+	EXPECT_EQ(audio.begin() + 28, std::find_if(audio.begin(), audio.end(), [](float value) { return value != 0.0f; }));
+	EXPECT_EQ(1u, instrument->ProcessCalls);
+	EXPECT_EQ(1u, legacyFx->ProcessCalls);
 }
 
 TEST(StationMidiInstrument, ChildCablesRejectStaleGesturesAndUnknownSavedIdentityStaysSilent)
