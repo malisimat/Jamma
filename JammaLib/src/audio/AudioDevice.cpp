@@ -366,7 +366,7 @@ std::optional<std::unique_ptr<AudioDevice>> AudioDevice::Open(
 					{
 						// ASIO publishes its latencies during openStream, before the first
 						// callback. Prepare the host with those same values before startStream.
-						AudioStreamParams params{ candidate->Name, rate, options.numberOfBuffers,
+						AudioStreamParams params{ candidate->Name, stream->getStreamSampleRate(), options.numberOfBuffers,
 							bufferSize,
 							static_cast<unsigned int>(stream->getInputStreamLatency()),
 							static_cast<unsigned int>(stream->getOutputStreamLatency()),

@@ -1951,6 +1951,49 @@ TEST(AudioHostInputMeter, EightChannelInterleavedCaptureReportsPhysicalInputPeak
 		EXPECT_FLOAT_EQ(0.0f, host.GetAdcPeak(channel));
 }
 
+TEST(AudioHostOutputRecording, CapturesAdmittedDeviceBufferAndSkipsRejectedAndNullOutput)
+{
+	class Sink final : public io::OutputRecordingSink
+	{
+	public:
+		explicit Sink(std::vector<float>& samples) : _samples(samples) {}
+		io::OutputRecordingResult Open(io::FloatWaveFormat) override { return {}; }
+		bool Write(std::span<const float> samples) override
+		{
+			_samples.insert(_samples.end(), samples.begin(), samples.end());
+			return true;
+		}
+		io::OutputRecordingResult Close(bool, bool, std::string) override { return {}; }
+	private:
+		std::vector<float>& _samples;
+	};
+	std::vector<float> captured;
+	audio::AudioHost host(io::UserConfig{});
+	const audio::AudioStreamParams params{ "Test", 48000u, 2u, 64u, 0u, 0u, 0u, 3u };
+	audio::AudioHostRealtimeTestAccess::Prepare(host,
+		std::make_shared<const std::vector<std::shared_ptr<Station>>>(), params);
+	auto& recorder = host.Recording();
+	recorder.Start({params.SampleRate, params.NumOutputChannels}, params.BufSize,
+		[&] { return std::make_unique<Sink>(captured); });
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+	while (recorder.Current() == audio::OutputRecorder::State::Starting && std::chrono::steady_clock::now() < deadline)
+	{
+		recorder.Pump();
+		std::this_thread::yield();
+	}
+	ASSERT_EQ(recorder.Current(), audio::OutputRecorder::State::Recording);
+	std::array<float, 9> output;
+	output.fill(1.0f);
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 3u), 0);
+	EXPECT_EQ(output, (std::array<float, 9>{}));
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, nullptr, nullptr, 3u), 0);
+	ASSERT_TRUE(audio::AudioHostRealtimeTestAccess::Enter(host));
+	EXPECT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 3u), 0);
+	audio::AudioHostRealtimeTestAccess::Leave(host);
+	recorder.Join();
+	EXPECT_EQ(captured, (std::vector<float>(output.size(), 0.0f)));
+}
+
 TEST(AudioHostQuiescence, AdmissionClosesAndDrainsExistingCallback)
 {
 	audio::AudioHost host(io::UserConfig{});

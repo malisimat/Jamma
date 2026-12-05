@@ -365,6 +365,8 @@
         <ClInclude Include="src\gui\Workspace.h" />
         <ClInclude Include="src\engine\Scene.h" />
     <ClInclude Include="src\audio\AudioHost.h" />
+    <ClInclude Include="src\audio\OutputRecorder.h" />
+    <ClInclude Include="src\io\FloatWaveWriter.h" />
     <ClInclude Include="src\audio\NinjamMetronome.h" />
     <ClInclude Include="src\io\IoInputSubsystem.h" />
     <ClInclude Include="src\vst\VstEditorWindowManager.h" />
@@ -548,6 +550,8 @@
         <ClCompile Include="src\engine\PerformanceGroupService.cpp" />
         <ClCompile Include="src\engine\PerformanceGroupController.cpp" />
     <ClCompile Include="src\audio\AudioHost.cpp" />
+    <ClCompile Include="src\audio\OutputRecorder.cpp" />
+    <ClCompile Include="src\io\FloatWaveWriter.cpp" />
     <ClCompile Include="src\io\IoInputSubsystem.cpp" />
     <ClCompile Include="src\vst\VstEditorWindowManager.cpp" />
     <ClCompile Include="src\ninjam\NinjamNetworkService.cpp" />

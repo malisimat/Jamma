@@ -1381,6 +1381,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		}
 		CallbackLease callbackLease(*engine);
 		engine->_OnAudio((float*)inBuffer, (float*)outBuffer, numSamps, streamTime);
+		engine->_outputRecorder.Capture(static_cast<const float*>(outBuffer), numSamps);
 		return 0;
 	}
 
