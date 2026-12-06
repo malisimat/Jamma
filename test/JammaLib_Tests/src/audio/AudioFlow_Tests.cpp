@@ -2,9 +2,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <string_view>
 #include <thread>
 #include "gtest/gtest.h"
 #include "resources/ResourceLib.h"
+#include "utils/StringUtils.h"
 #include "engine/Station.h"
 #include "engine/Scene.h"
 #include "engine/LoopTake.h"
@@ -2556,9 +2560,19 @@ private:
 	bool _loaded = false, _bypassed = false, _processed = false;
 };
 
-TEST(AudioHostOutputRecording, CapturesUnmonitoredMicLiveVstiAndLoopWithoutChangingDac)
+TEST(AudioHostOutputRecording, CapturesRawInputsWithLiveVstiAndLoopWithoutChangingDac)
 {
-	std::vector<float> captured;
+	struct TestOutput
+	{
+		std::filesystem::path Folder = std::filesystem::temp_directory_path() / ("Jamma-AudioFlow-" + utils::GetGuid());
+		~TestOutput()
+		{
+			std::error_code error;
+			if (!Path.empty()) std::filesystem::remove(Path, error);
+			std::filesystem::remove(Folder, error);
+		}
+		std::filesystem::path Path;
+	} recordingFile;
 	audio::AudioHost host(io::UserConfig{});
 	auto instrument = MakeStation(1u);
 	auto playback = MakeStation(1u);
@@ -2572,7 +2586,7 @@ TEST(AudioHostOutputRecording, CapturesUnmonitoredMicLiveVstiAndLoopWithoutChang
 	ASSERT_TRUE(instrument->StageVstJob(job));
 	instrument->OnAction(job);
 	instrument->CommitChanges();
-	const audio::AudioStreamParams params{"test", 48000u, 2u, 64u, 1u, 2u, 1u, 2u};
+	const audio::AudioStreamParams params{"test", 48000u, 2u, 64u, 1u, 2u, 2u, 2u};
 	auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(
 		std::vector{instrument, playback});
 	audio::AudioHostRealtimeTestAccess::Prepare(host, stations, params);
@@ -2586,13 +2600,19 @@ TEST(AudioHostOutputRecording, CapturesUnmonitoredMicLiveVstiAndLoopWithoutChang
 	constexpr auto loopFrames = 128u;
 	WriteLoopSamples(loop, std::vector<float>(constants::MaxLoopFadeSamps + loopFrames, 0.25f));
 	take->Play(constants::MaxLoopFadeSamps, loopFrames, 0);
+	// Input 2 reaches the recording leaf's MONITOR bus. That buffer drives the
+	// waveform display, while the DAC still plays only the existing take and VSTi.
+	auto recordingTake = playback->AddTake();
+	recordingTake->Record({1u}, "monitor-capture");
+	playback->CommitChanges();
 	ASSERT_TRUE(instrument->TryEnqueueImmediateLiveMidi(midi::MidiEvent::MakeNoteOn(0, 0, 60, 100)));
 
 	auto& recorder = host.Recording();
-	recorder.Start({48000, 2}, 64, [&] { return std::make_unique<OutputRecordingCaptureSink>(captured); }, {1, 3});
+	recorder.Start({48000, 2}, 64, [&] { return std::make_unique<io::FloatWaveWriter>(recordingFile.Folder); }, {2, 3});
 	ASSERT_TRUE(WaitForOutputRecording(recorder));
-	std::array<float, 64> input{};
-	input[3] = 0.125f;
+	std::array<float, 128> input{};
+	input[6] = 0.125f;
+	input[9] = -0.375f;
 	std::array<float, 128> output{};
 	AudioCallbackAllocationProbe::Counts counts;
 	{
@@ -2604,14 +2624,29 @@ TEST(AudioHostOutputRecording, CapturesUnmonitoredMicLiveVstiAndLoopWithoutChang
 	EXPECT_EQ(counts.Reallocations, 0u);
 	EXPECT_EQ(counts.Frees, 0u);
 	recorder.Join();
-	ASSERT_EQ(captured.size(), output.size() + 6);
+	recordingFile.Path = recorder.Result().Path;
+	ASSERT_TRUE(recorder.Result().Error.empty()) << recorder.Result().Error;
+	ASSERT_FALSE(recordingFile.Path.empty());
 	ASSERT_EQ(plugin->Count(0x90u, 60u, 100u), 1u);
 	EXPECT_FLOAT_EQ(output[0], 0.75f); // Live instrument impulse over the loop.
 	EXPECT_FLOAT_EQ(output[1], 0.0f);
-	EXPECT_FLOAT_EQ(output[6], 0.25f); // Loop only. The mic is absent from the DAC.
+	EXPECT_FLOAT_EQ(output[6], 0.25f);
+	EXPECT_FLOAT_EQ(output[8], 0.25f);
+	EXPECT_FLOAT_EQ(output[9], 0.0f); // The MONITOR bus adds nothing to the DAC.
+
 	std::vector<float> expected(6, 0.0f);
 	expected.insert(expected.end(), output.begin(), output.end());
-	expected[6] += input[3];
+	expected[6] += input[6];
+	expected[9] += input[9];
+	std::vector<float> captured(expected.size());
+	std::ifstream wav(recordingFile.Path, std::ios::binary);
+	ASSERT_TRUE(wav.is_open());
+	char riff[4]{};
+	ASSERT_TRUE(wav.read(riff, sizeof(riff)));
+	EXPECT_EQ(std::string_view(riff, sizeof(riff)), "RIFF");
+	const auto sampleBytes = static_cast<std::streamsize>(captured.size() * sizeof(float));
+	wav.seekg(-sampleBytes, std::ios::end);
+	ASSERT_TRUE(wav.read(reinterpret_cast<char*>(captured.data()), sampleBytes));
 	EXPECT_EQ(captured, expected);
 }
 

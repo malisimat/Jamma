@@ -62,12 +62,47 @@ namespace audio
 			control._UpdateWindowPresentation(host.GetStreamParams(), false);
 			return control.TakePresentation();
 		}
+		static engine::SessionControl::Presentation RecordingPresentation(engine::SessionControl& control, AudioHost& host)
+		{
+			control._audio = &host;
+			control._PumpOutputRecording(host.GetStreamParams());
+			return control.TakePresentation();
+		}
 		static void Begin(engine::SessionControl& control, engine::SessionControl::Kind kind) { control.Begin(kind); }
 		static void Inventory(engine::SessionControl& control) { control._deviceInventory.Devices = {{0u, "Primary ASIO device", true}}; }
 	};
 }
 
 using Access = audio::AsioStreamTestAccess;
+
+TEST(OutputRecordingLifecycle, FailedSavePauseDisablesRecordingUntilCallbackRecovery)
+{
+	Access::Calls calls;
+	audio::AudioHost host(io::UserConfig{});
+	engine::SessionControl control;
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls)));
+
+	// Job-side source recovery can close admission briefly with an active backend.
+	host.CloseCallbackAdmission();
+	EXPECT_TRUE(Access::RecordingPresentation(control, host).RecordingEnabled);
+	ASSERT_TRUE(host.ReopenCallbackAdmission());
+
+	Access::Begin(control, engine::SessionControl::Save);
+	calls.Result = ASE_HWMalfunction;
+	audio::AudioHost::QuiescenceState state;
+	std::string error;
+	EXPECT_FALSE(host.BeginQuiescence(state, error));
+	EXPECT_TRUE(host.GetDevice()->IsRunning());
+	EXPECT_FALSE(host.ReopenCallbackAdmission());
+	Access::Begin(control, engine::SessionControl::None);
+
+	const auto recording = Access::RecordingPresentation(control, host);
+	EXPECT_FALSE(recording.RecordingEnabled);
+	EXPECT_FALSE(recording.RecordingCanStop);
+	EXPECT_EQ(host.Recording().Current(), audio::OutputRecorder::State::Idle);
+
+	calls.Result = ASE_OK;
+}
 
 TEST(AsioStreamRecovery, NormalPauseAndCloseNeedNoDrainCallbacksOrDuplicateStop)
 {

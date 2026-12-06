@@ -330,7 +330,8 @@ bool SessionControl::_RecordingStartAllowed(const audio::AudioStreamParams& actu
 {
 	const auto* device = _audio->GetDevice();
 	return Current() == None && !HoldsWriter() && !IsReplacing() && !_audioResetPending &&
-		actual.NumOutputChannels && device && device->IsRunning() && !device->ResetRequested();
+		!_audio->IsCallbackRecoveryBlocked() && actual.NumOutputChannels && device &&
+		device->IsRunning() && !device->ResetRequested();
 }
 
 void SessionControl::SetOutputRecording(bool start)
@@ -363,7 +364,8 @@ void SessionControl::_PumpOutputRecording(const audio::AudioStreamParams& actual
 	auto& recorder = _audio->Recording();
 	const auto* device = _audio->GetDevice();
 	const auto operation = Current();
-	if (_audioResetPending || IsReplacing() || !device || !device->IsRunning() ||
+	if (_audioResetPending || IsReplacing() || _audio->IsCallbackRecoveryBlocked() ||
+		!device || !device->IsRunning() ||
 		(operation != None && operation != Midi && operation != AudioRefresh))
 		recorder.Stop();
 	const auto previous = recorder.Current();

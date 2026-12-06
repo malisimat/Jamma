@@ -119,6 +119,9 @@ namespace audio
 		// and AudioHost lifetime still require the existing driver lifecycle barrier.
 		void CloseCallbackAdmission() noexcept;
 		bool CallbackAdmissionIsQuiescent() const noexcept;
+		// Lifecycle failure can leave admission closed even if the device still runs.
+		bool IsCallbackRecoveryBlocked() const noexcept
+		{ return _callbackRecoveryBlocked.load(std::memory_order_acquire); }
 		bool ReopenCallbackAdmission() noexcept;
 		bool ApplyPendingRigWhileQuiescent() noexcept;
 
