@@ -183,7 +183,7 @@ namespace engine
 		void SetLogging(io::LoggingConfig config) noexcept;
 		bool IsUiVerbose() const noexcept { return _loggingConfig.Ui == "verbose"; }
 		// UI thread only: reconciles pending topology and popup presentation before rendering.
-		void CommitChanges();
+		void CommitChanges(bool prepareRackGroups = true);
 		bool ConsumePanelRigLoadRequest() { return std::exchange(_panelRigLoadRequested, false); }
 		bool ConsumeRigSaveRequest(); // Main/window thread only.
 		using RigSaveMode = SessionControls::RigSaveMode;
@@ -402,6 +402,7 @@ namespace engine
 		std::function<void()> _startupComplete; // Protected by _jobMutex; callback never reads.
 		bool _startupJobDiagnostics = false; // Initial queue admission, protected by _jobMutex.
 		mutable std::mutex _sceneMutex;
+		bool _committingUiChanges = false;
 		io::UserConfig _userConfig;
 	};
 }

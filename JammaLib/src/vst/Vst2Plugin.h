@@ -139,6 +139,7 @@ namespace vst
 		// Not RT-safe; call from a non-RT thread only.
 		std::vector<std::uint8_t> GetState() const override;
 		void SetState(const std::vector<std::uint8_t>& blob) override;
+		bool TrySetState(const std::vector<std::uint8_t>& blob) override;
 		void SendMidiPanicImmediately() noexcept override;
 
 		static bool SupportsHostCanDo(const char* canDo) noexcept

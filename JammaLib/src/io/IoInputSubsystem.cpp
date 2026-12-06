@@ -282,6 +282,11 @@ namespace io
 		return _midiRouter.ForcedChannelOverride();
 	}
 
+	std::optional<std::uint8_t> IoInputSubsystem::ForcedLiveCaptureChannel() const noexcept
+	{
+		return _midiRouter.ForcedLiveCaptureChannel();
+	}
+
 	float IoInputSubsystem::ConsumeMidiInputPeak(const std::string& deviceName) noexcept
 	{
 		return _midiRouter.ConsumeMidiInputPeak(deviceName);

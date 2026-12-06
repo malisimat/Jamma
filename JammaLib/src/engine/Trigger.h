@@ -64,6 +64,7 @@ namespace engine
 		std::int64_t EventTimeUsec = 0;
 		std::optional<std::uint32_t> MidiSample;
 		std::uint64_t InputGeneration = 0u;
+		std::optional<actions::TriggerAction::MidiCaptureSource> CaptureMidiSource;
 	};
 
 	class TriggerBinding
@@ -328,7 +329,8 @@ namespace engine
 			std::optional<std::int64_t> eventTimeUsec = std::nullopt,
 			std::optional<std::uint32_t> midiSample = std::nullopt,
 			std::optional<KeyboardTriggerReceipt>* admittedDown = nullptr,
-			std::optional<KeyboardTriggerReceipt>* matchedRelease = nullptr);
+			std::optional<KeyboardTriggerReceipt>* matchedRelease = nullptr,
+			std::optional<actions::TriggerAction::MidiCaptureSource> captureMidiSource = std::nullopt);
 		bool QueueAdmittedKeyboardRelease(const KeyboardTriggerReceipt& receipt,
 			std::uint64_t rigRevision, const base::Action& action);
 		actions::ActionResult QueueMidiInputEvent(TriggerInputDomain domain,
@@ -336,7 +338,8 @@ namespace engine
 			const midi::MidiEvent& event,
 			const base::Action& action,
 			std::int64_t eventTimeUsec,
-			const std::string& device = "");
+			const std::string& device = "",
+			std::optional<actions::TriggerAction::MidiCaptureSource> captureMidiSource = std::nullopt);
 		virtual void OnTick(Time curTime,
 			unsigned int samps,
 			const std::optional<io::UserConfig>& cfg,
@@ -364,7 +367,8 @@ namespace engine
 		// Hold the Scene mutex while processing commands so they cannot race Station edits.
 		void ProcessStructuralActionsOnJob(
 			const std::optional<io::UserConfig>& cfg,
-			const std::optional<audio::AudioStreamParams>& params);
+			const std::optional<audio::AudioStreamParams>& params,
+			std::optional<std::uint8_t> forcedLiveCaptureChannel = {});
 		// Serialized structural owner only; failed discovery is not availability.
 		void ConfirmMidiAvailabilityOnJob(const std::vector<std::string>& availableNames,
 			const std::vector<std::string>& lostNames, bool activationEndpointLost = false,
@@ -491,6 +495,7 @@ namespace engine
 			std::uint64_t HistoryToken = 0u;
 			unsigned long SampleCount = 0u;
 			std::optional<std::uint32_t> MidiSample;
+			std::optional<actions::TriggerAction::MidiCaptureSource> CaptureMidiSource;
 			double PreDelayMs = 0.0;
 			bool ApplyToTargetTake = true;
 			bool ApplyToSourceTake = true;
@@ -605,6 +610,8 @@ namespace engine
 			std::atomic<std::int64_t> EventTimeUsec{ 0 };
 			std::atomic<std::uint32_t> MidiSample{ 0u };
 			std::atomic<bool> HasMidiSample{ false };
+			std::atomic<std::uint8_t> CaptureMidiChannel{16u};
+			std::atomic<std::uint32_t> CaptureMidiDeviceIndex{65536u};
 		};
 		static std::size_t _InputFallbackIndex(const TriggerInputEdge& edge) noexcept;
 		void _PublishInputFallback(TriggerInputDomain domain, const TriggerInputEdge& edge) noexcept;
@@ -662,10 +669,12 @@ namespace engine
 		// (relaxed) gives a coherent snapshot without locks on the RT path.
 		std::atomic<unsigned long> _recordSampCount;
 		std::optional<std::uint32_t> _currentInputMidiSample;
+		std::optional<actions::TriggerAction::MidiCaptureSource> _currentInputMidiSource;
 		// Audio-owned admission boundary. Untimestamped controls retain this value
 		// through debounce; their unknown physical press time is not sample-exact.
 		std::optional<std::uint32_t> _currentAudioBlockStartSample;
 		std::optional<std::uint32_t> _debouncedActivateMidiSample;
+		std::optional<actions::TriggerAction::MidiCaptureSource> _debouncedActivateMidiSource;
 		Time _lastActivateTime;
 		Time _lastDitchTime;
 		bool _isDitchDown;

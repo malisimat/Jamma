@@ -150,6 +150,7 @@ namespace midi
 		void SetForcedChannelOverride(std::uint8_t forcedChannelOverride,
 			const std::vector<std::shared_ptr<engine::Station>>& stations) noexcept;
 		std::uint8_t ForcedChannelOverride() const noexcept;
+		std::optional<std::uint8_t> ForcedLiveCaptureChannel() const noexcept;
 		static std::uint8_t RewriteIncomingChannel(std::uint8_t status, std::uint8_t forcedChannelOverride) noexcept;
 
 		// Keep the raw ingress event available for trigger matching while deriving
@@ -215,6 +216,7 @@ namespace midi
 				double DriverDeltaSeconds = 0.0;
 				MidiTimestampSource TimestampSource = MidiTimestampSource::InitialArrival;
 				std::uint32_t RoutingGeneration = 0u;
+				std::uint8_t EffectiveStationChannel = 0u;
 			};
 			midi::MidiQueue<1024, RigMidiIngressEvent> Ingress;
 			midi::MidiQueue<1024, LiveMidiIngressEvent> LiveIngress;
@@ -244,6 +246,7 @@ namespace midi
 			std::string DeviceName;
 			std::uint8_t DeviceSlot = UnresolvedMidiDeviceSlot;
 			std::shared_ptr<engine::Trigger> Trigger;
+			std::optional<std::uint16_t> CaptureDeviceIndex;
 		};
 
 		struct PublishedRigInputDispatch
@@ -263,6 +266,7 @@ namespace midi
 
 		TriggerDispatchSummary _DispatchMidiTriggerEvent(std::uint8_t deviceSlot,
 			const midi::MidiEvent& event,
+			std::uint8_t effectiveStationChannel,
 			std::int64_t eventSteadyMicros,
 			const io::UserConfig& userConfig,
 			const audio::AudioStreamParams& audioParams,

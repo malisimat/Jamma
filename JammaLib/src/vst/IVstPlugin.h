@@ -11,6 +11,7 @@
 #include <bitset>
 #include <string>
 #include <cstdint>
+#include <functional>
 #include <vector>
 #include <atomic>
 #include <memory>
@@ -22,6 +23,8 @@
 
 namespace vst
 {
+	class IVstPlugin;
+	using SavedStateLookup = std::function<std::vector<std::uint8_t>(const IVstPlugin&)>;
 	enum class RenderRole { Unknown, Effect, Instrument };
 	struct MidiInputCapabilities
 	{
@@ -70,13 +73,21 @@ namespace vst
 		// excluded. Editors and blob work share the same UI owner. No audio wait.
 		bool TryCaptureLiveState(std::vector<std::uint8_t>& output) const
 		{
+			std::vector<std::uint8_t> state;
+			if (!TryReadStateOnUiThread(state) || state.empty()) return false;
+			output = std::move(state);
+			return true;
+		}
+		// A stateless processor can return an empty blob. Save keeps the stored state.
+		bool TryReadStateOnUiThread(std::vector<std::uint8_t>& output, bool waitForEditorEdits = false) const
+		{
 			if (_blobSdkActive.load(std::memory_order_acquire)) return false;
 			std::uint32_t expected = 0;
 			if (!_stateAccess.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel)) return false;
 			ExclusiveRelease release{_stateAccess};
+			if (waitForEditorEdits && HasPendingEditorEdits()) return false;
 			auto blob = GetState();
-			_stateGeneration.fetch_add(1, std::memory_order_release);
-			if (blob.empty()) return false;
+			if (waitForEditorEdits && blob.empty() && !AcceptsEmptyState()) return false;
 			output = std::move(blob);
 			return true;
 		}
@@ -86,9 +97,9 @@ namespace vst
 			std::uint32_t expected = 0;
 			if (!_stateAccess.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel)) return false;
 			ExclusiveRelease release{_stateAccess};
-			SetState(blob);
+			const bool restored = TrySetState(blob);
 			_stateGeneration.fetch_add(1, std::memory_order_release);
-			return true;
+			return restored;
 		}
 
 	public:
@@ -127,6 +138,8 @@ namespace vst
 			if (_pendingMidiPanic.exchange(false, std::memory_order_acq_rel)) SendMidiPanicImmediately();
 		}
 	protected:
+		virtual bool HasPendingEditorEdits() const noexcept { return false; }
+		virtual bool AcceptsEmptyState() const noexcept { return true; }
 		// Raw export/import callers still require audio quiescence. Track their
 		// SDK activity independently of live exclusive entry so pumped editor
 		// calls defer, and live wrappers can invoke the same raw implementation.
@@ -352,6 +365,8 @@ namespace vst
 		// No-op when the blob is empty or the plugin is not loaded.
 		// Not RT-safe — call from a non-RT (job/UI) thread only.
 		virtual void SetState(const std::vector<std::uint8_t>& /*blob*/) {}
+		// Unpublished group preparation can reject the entire candidate on a bad blob.
+		virtual bool TrySetState(const std::vector<std::uint8_t>& blob) { SetState(blob); return true; }
 	};
 
 	// Records the most recently host-automated plugin parameter so the UI thread

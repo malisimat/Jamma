@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <functional>
+#include <utility>
 
 namespace resources { class ShaderResource; }
 
@@ -24,7 +25,7 @@ namespace gui
 		using Routes = std::array<midi::MidiChannelRoute, 16>;
 		struct Command
 		{
-			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi };
+			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi, WriteTemplate, RetryCaptureRack };
 			Kind Operation = Kind::Slot;
 			std::string Identity;
 			std::size_t Ordinal = 0u;
@@ -41,10 +42,28 @@ namespace gui
 			std::string PluginName;
 			bool MidiKnown = false;
 			bool Eligible = false;
+			std::string Prefix;
+		};
+		struct TemplateChannel
+		{
+			std::string GroupId;
+			std::uint64_t Revision = 0u;
+			unsigned int Channel = 0u;
+			bool operator==(const TemplateChannel&) const = default;
+		};
+		struct TemplateCable
+		{
+			TemplateChannel Assignment;
+			utils::Position2d Socket;
+			bool UseRedChannelText = false;
+			bool operator==(const TemplateCable&) const = default;
 		};
 		struct Model
 		{
 			std::string OwnerName;
+			std::string Heading;
+			bool ShowStructureControls = true;
+			bool ShowMidiChannels = true;
 			std::string OwnerId;
 			vst::RackMove::Scope OwnerScope = vst::RackMove::Scope::Station;
 			std::vector<Slot> Slots;
@@ -54,6 +73,7 @@ namespace gui
 			bool Inactive = false;
 			bool Suspended = false;
 			std::string Diagnostic;
+			bool RetryCaptureRack = false;
 			Routes ChannelRoutes{}; // Never populated from unbounded inactive imports.
 		};
 
@@ -65,6 +85,7 @@ namespace gui
 		void Layout(unsigned int width, int faderBottom,
 			utils::Position2d expanderPosition, utils::Size2d expanderSize);
 		void SetViewport(utils::Size2d viewport);
+		void SetTemplateCable(std::optional<TemplateCable> cable, std::function<void(TemplateChannel)> submit = {});
 		void SetFeedback(std::string message);
 		const std::string& Feedback() const noexcept { return _feedback; }
 		void SetRevealHeld(bool held) { _revealHeld = held; }
@@ -78,7 +99,9 @@ namespace gui
 		std::shared_ptr<GuiButton> AppendButton() const;
 		std::shared_ptr<GuiToggle> ChannelsExpander() const;
 		std::shared_ptr<GuiButton> SlotButton(std::size_t index) const;
+		std::shared_ptr<GuiButton> SlotControl(std::size_t index, Command::Kind operation) const;
 		unsigned int BottomExtension() const noexcept;
+		void SetBottomInset(unsigned int height);
 		void SetAvailableExtension(unsigned int height);
 		bool HasSlotMove() const noexcept { return _slotMove.has_value(); }
 		std::shared_ptr<GuiScrollPanel> SlotScroll() const { return _scroll; }
@@ -118,10 +141,10 @@ namespace gui
 			bool Missing = false;
 			bool Eligible = false;
 			std::array<std::shared_ptr<Button>, 4> Buttons;
-			std::array<std::shared_ptr<Button>, 2> StreamButtons;
+			std::array<std::shared_ptr<Button>, 3> StreamButtons;
 			std::shared_ptr<base::GuiElement> Socket;
 		};
-		struct Link { unsigned int Channel; std::string Id; };
+		struct Link { unsigned int Channel; std::string Id; bool Template = false; };
 		struct Drag
 		{
 			std::uint64_t Revision;
@@ -131,6 +154,7 @@ namespace gui
 			std::string Id;
 			utils::Position2d Pointer;
 			std::optional<CableInteraction::Endpoint> Snap;
+			bool Template = false;
 		};
 		struct SlotMove
 		{
@@ -152,12 +176,17 @@ namespace gui
 		static constexpr unsigned int _RowHeight = 36u;
 		static constexpr unsigned int _RowPitch = 40u;
 		unsigned int _rowHeight = _RowHeight;
+		bool _reserveControlStrip = false;
+		std::optional<std::pair<int, int>> _stripAutoScroll;
 		static constexpr unsigned int _PageSize = 32u;
 		std::shared_ptr<Button> _MakeButton(std::string text, std::string texture,
 			std::function<Command()> capture,
 			graphics::FontOptions::FontSize fontSize = graphics::FontOptions::FONT_COMPACT);
 		void _RebuildRows();
 		void _LayoutRows();
+		void _LayoutChannelPanel();
+		unsigned int _StripHeight() const noexcept;
+		bool _OverSlotStrip(std::size_t index, utils::Position2d global) const;
 		void _Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 			std::vector<CableInteraction::Cable>& cables, std::vector<Link>& links) const;
 		bool _BeginDrag(utils::Position2d point);
@@ -173,6 +202,8 @@ namespace gui
 		actions::ActionResult _Captured();
 		Model _model;
 		std::function<void(Command)> _submit;
+		std::optional<TemplateCable> _templateCable;
+		std::function<void(TemplateChannel)> _submitTemplateChannel;
 		std::function<void()> _channelsOpened;
 		std::shared_ptr<base::GuiElement> _channels;
 		std::vector<std::shared_ptr<GuiToggle>> _toggles;
@@ -181,13 +212,15 @@ namespace gui
 		std::shared_ptr<GuiPanel> _content;
 		std::shared_ptr<Button> _append, _recover, _clearRoutes, _diagnostic, _previous, _next;
 		std::shared_ptr<Expander> _collapse;
-		std::shared_ptr<GuiLabel> _midiLabel;
+		std::shared_ptr<GuiLabel> _midiLabel, _heading;
 		std::array<bool, 16> _allowedChannels{};
 		std::vector<Row> _rows;
 		std::size_t _pageOffset = 0u;
 		unsigned int _width = 64u;
 		int _faderBottom = 40;
+		unsigned int _bottomInset = 0u;
 		utils::Size2d _viewport{1920u, 1080u};
+		utils::Position2d _channelPanelHome{};
 		std::optional<int> _rowsGlobalY;
 		float _cableAlpha = 0.0f;
 		bool _slowCableFade = false;

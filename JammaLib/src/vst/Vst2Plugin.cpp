@@ -1067,11 +1067,16 @@ std::vector<std::uint8_t> Vst2Plugin::GetState() const
 
 void Vst2Plugin::SetState(const std::vector<std::uint8_t>& blob)
 {
+	TrySetState(blob);
+}
+
+bool Vst2Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
+{
 	BlobSdkCallGuard blobCall(*this);
-	if (!blobCall) return;
+	if (!blobCall) return false;
 #ifdef JAMMA_VST2_ENABLED
 	if (!_isLoaded || !_effect)
-		return;
+		return false;
 
 	const std::vector<std::uint8_t>* stateBlob = &blob;
 
@@ -1079,7 +1084,7 @@ void Vst2Plugin::SetState(const std::vector<std::uint8_t>& blob)
 	{
 		std::cerr << "[ERROR][VST2] stage=SetState/header id='" << StateId() << "' name='" << _name
 			<< "' bytes=" << stateBlob->size() << "; state header truncated" << std::endl;
-		return;
+		return false;
 	}
 
 	auto readBe32 = [](const std::uint8_t* bytes) -> std::uint32_t
@@ -1136,7 +1141,7 @@ void Vst2Plugin::SetState(const std::vector<std::uint8_t>& blob)
 
 				char programName[kVstMaxProgNameLen + 1] = {};
 				_effect->dispatcher(_effect, effGetProgramNameIndexed, 0, -1, programName, 0.0f);
-				return;
+				return true;
 			}
 		}
 	}
@@ -1146,18 +1151,18 @@ void Vst2Plugin::SetState(const std::vector<std::uint8_t>& blob)
 	const std::uint8_t typeFlag = (*stateBlob)[1];
 	const std::uint32_t payloadSize = readLe32(stateBlob->data() + 2u);
 
-	if (version != 0x01)
+	if (version != 0x01 || typeFlag > 1u || (typeFlag == 0u && payloadSize % sizeof(float) != 0u))
 	{
 		std::cerr << "[ERROR][VST2] stage=SetState/version id='" << StateId() << "' name='" << _name
 			<< "' unknown blob version=" << (int)version << std::endl;
-		return;
+		return false;
 	}
 
 	if (stateBlob->size() < 6 + static_cast<size_t>(payloadSize))
 	{
 		std::cerr << "[ERROR][VST2] stage=SetState/payload id='" << StateId() << "' name='" << _name
 			<< "' bytes=" << stateBlob->size() << " expected-payload=" << payloadSize << "; blob truncated" << std::endl;
-		return;
+		return false;
 	}
 
 	const std::uint8_t* payload = stateBlob->data() + 6;
@@ -1193,8 +1198,10 @@ void Vst2Plugin::SetState(const std::vector<std::uint8_t>& blob)
 			_effect->setParameter(_effect, i, v);
 		}
 	}
+	return true;
 #else
 	(void)blob;
+	return false;
 #endif
 }
 

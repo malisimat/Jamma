@@ -37,6 +37,41 @@ const utils::Size2d GuiRack::_RouterToggleSize = { 64, 32 };
 const unsigned int GuiRack::_RouterTogglePaddingBottom = 8;
 const utils::Size2d GuiRack::_DragGap = { 4, 4 };
 
+std::shared_ptr<GuiToggle> GuiRack::MakeMidiChannelToggle(unsigned int channel)
+{
+	auto params = GuiToggleParams::PanelSecondary();
+	params.ToggleIndex = MidiChannelToggleBaseIndex + channel;
+	params.Size = params.MinSize = {32u, 32u};
+	params.Text = std::to_string(channel + 1u);
+	params.Rot90 = false;
+	params.TextFontSize = graphics::FontOptions::FONT_SMALL;
+	params.TextPadding = 2u;
+	return std::make_shared<GuiStationMidiToggle>(params);
+}
+
+std::shared_ptr<GuiButton> GuiRack::MakeMidiSelectionButton(bool selectAll)
+{
+	auto params = GuiButtonParams::PanelButton();
+	params.Index = selectAll ? MidiSelectAllIndex : MidiDeselectAllIndex;
+	params.Text = selectAll ? "All" : "None";
+	params.TextFontSize = graphics::FontOptions::FONT_SMALL;
+	params.TextPadding = 2u;
+	params.DispatchCommand = true;
+	return std::make_shared<GuiButton>(params);
+}
+
+void GuiRack::LayoutMidiSelectionButtons(const std::array<std::shared_ptr<GuiButton>, 2>& buttons,
+	unsigned int gridWidth)
+{
+	const auto width = (gridWidth - MidiSelectionGap) / 2u;
+	for (auto i = 0u; i < buttons.size(); ++i)
+	{
+		buttons[i]->SetPosition({static_cast<int>(i * (width + MidiSelectionGap)),
+			-static_cast<int>(MidiSelectionFooterHeight)});
+		buttons[i]->SetSize({width, GuiButtonParams::DefaultHeight});
+	}
+}
+
 GuiRack::GuiRack(GuiRackParams params) :
 	GuiElement(params),
 	_receiversInitialized(false),
@@ -71,29 +106,14 @@ GuiRack::GuiRack(GuiRackParams params) :
 
 	for (auto channel = 0u; params.EnableVstRackMidiRouting && channel < 16u; ++channel)
 	{
-		auto toggleParams = gui::GuiToggleParams::PanelSecondary();
-		toggleParams.ToggleIndex = MidiChannelToggleBaseIndex + channel;
-		toggleParams.Size = {32u, 32u};
-		toggleParams.MinSize = toggleParams.Size;
-		toggleParams.Position = { 0, 0 };
-		toggleParams.Text = std::to_string(channel + 1u);
-		toggleParams.Rot90 = false;
-		toggleParams.TextFontSize = graphics::FontOptions::FONT_SMALL;
-		toggleParams.TextPadding = 2u;
-		auto toggle = std::make_shared<GuiStationMidiToggle>(toggleParams);
+		auto toggle = MakeMidiChannelToggle(channel);
 		_midiChannelToggles.push_back(toggle);
 		_midiChannelPanel->AddChild(toggle);
 	}
 
 	for (auto i = 0u; params.EnableVstRackMidiRouting && i < _midiSelectionButtons.size(); ++i)
 	{
-		auto buttonParams = GuiButtonParams::PanelButton();
-		buttonParams.Index = i == 0u ? MidiDeselectAllIndex : MidiSelectAllIndex;
-		buttonParams.Text = i == 0u ? "None" : "All";
-		buttonParams.TextFontSize = graphics::FontOptions::FONT_SMALL;
-		buttonParams.TextPadding = 2u;
-		buttonParams.DispatchCommand = true;
-		_midiSelectionButtons[i] = std::make_shared<GuiButton>(buttonParams);
+		_midiSelectionButtons[i] = MakeMidiSelectionButton(i != 0u);
 		_midiChannelPanel->AddChild(_midiSelectionButtons[i]);
 	}
 
@@ -213,16 +233,7 @@ void GuiRack::SetSize(utils::Size2d size)
 	}
 
 	if (_rackParams.EnableVstRackMidiRouting)
-	{
-		constexpr unsigned int selectionGap = 6u;
-		const auto selectionWidth = (_midiChannelPanel->GetSize().Width - selectionGap) / 2u;
-		for (auto i = 0u; i < _midiSelectionButtons.size(); ++i)
-		{
-			_midiSelectionButtons[i]->SetPosition({static_cast<int>(i * (selectionWidth + selectionGap)),
-				-static_cast<int>(GuiButtonParams::DefaultHeight + selectionGap)});
-			_midiSelectionButtons[i]->SetSize({selectionWidth, GuiButtonParams::DefaultHeight});
-		}
-	}
+		LayoutMidiSelectionButtons(_midiSelectionButtons, _midiChannelPanel->GetSize().Width);
 
 	for (auto i = 0u; i < _channelSliders.size(); ++i)
 	{
@@ -246,10 +257,7 @@ ActionResult GuiRack::OnAction(GuiAction action)
 	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON &&
 		(action.Index == MidiDeselectAllIndex || action.Index == MidiSelectAllIndex))
 	{
-		std::vector<int> channels;
-		if (action.Index == MidiSelectAllIndex)
-			for (int channel = 1; channel <= 16; ++channel) channels.push_back(channel);
-		SetAllowedMidiChannels(channels, false);
+		SelectAllMidiChannels(action.Index == MidiSelectAllIndex);
 		return ActionResult::NoAction();
 	}
 	bool routerVisible = _routerPanel->IsVisible();
@@ -693,6 +701,14 @@ void GuiRack::AddRoute(unsigned int inputChan, unsigned int outputChan)
 void GuiRack::ClearRoutes()
 {
 	_router->ClearRoutes();
+}
+
+void GuiRack::SelectAllMidiChannels(bool select)
+{
+	std::vector<int> channels;
+	if (select)
+		for (int channel = 1; channel <= 16; ++channel) channels.push_back(channel);
+	SetAllowedMidiChannels(channels, false);
 }
 
 void GuiRack::SetAllowedMidiChannels(const std::vector<int>& channels, bool bypassUpdates)

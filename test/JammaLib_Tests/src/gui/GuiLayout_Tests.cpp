@@ -683,6 +683,23 @@ TEST(GuiHudLayout, StatusBarReservesTempoBeforeMessagesWithoutOverlappingColumns
 	}
 }
 
+TEST(GuiHudLayout, StatusMessageUsesFullWidthAboveTheBarInNarrowWindows)
+{
+	for (const auto width : {160u, 360u, 540u, 799u})
+	{
+		const auto bounds = gui::GuiStyle::StatusMessageBounds({width, 480u});
+		EXPECT_EQ(0, bounds.Left);
+		EXPECT_EQ(static_cast<int>(width), bounds.Right);
+		EXPECT_EQ(gui::GuiStyle::StatusBarHeight, bounds.Bottom);
+		EXPECT_GT(bounds.Top, bounds.Bottom);
+	}
+	const auto wide = gui::GuiStyle::StatusMessageBounds({1400u, 720u});
+	EXPECT_EQ(gui::GuiStyle::TempoColumnWidth(1400) + gui::GuiStyle::StatusColumnWidth(1400), wide.Left);
+	EXPECT_EQ(1400 - gui::GuiStyle::VersionColumnWidth(1400), wide.Right);
+	EXPECT_LE(wide.Top, gui::GuiStyle::StatusBarHeight);
+	EXPECT_TRUE(gui::GuiStyle::StatusMessageBounds({360u, 20u}).IsEmpty());
+}
+
 TEST(GuiHudLayout, AdaptiveCardWidthsUseAvailableSpaceAndRetainMinimumForScrolling)
 {
 	EXPECT_EQ(0u, gui::GuiHud::SourceCardWidth(500u, 0u));

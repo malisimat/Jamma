@@ -41,6 +41,8 @@ namespace midi
 	{
 	public:
 		virtual ~IMidiSink() = default;
+		virtual bool BeginRouteChase() noexcept { return false; }
+		virtual void FinishRouteChase() noexcept {}
 		virtual void OnEvent(const MidiEvent& ev) noexcept = 0;
 		virtual bool TryOnEvent(const MidiEvent& ev) noexcept
 		{
@@ -55,6 +57,8 @@ namespace midi
 	{
 	public:
 		virtual ~IMidiOutputSink() = default;
+		virtual bool BeginRouteChase(unsigned int) noexcept { return false; }
+		virtual void FinishRouteChase() noexcept {}
 		virtual void OnEvent(unsigned int outputIndex, const MidiEvent& ev) noexcept = 0;
 		virtual bool TryOnEvent(unsigned int outputIndex, const MidiEvent& ev) noexcept
 		{
@@ -232,6 +236,7 @@ namespace midi
 			std::bitset<TotalNoteSlots> Held;
 			std::bitset<TotalNoteSlots> Continuing;
 			std::bitset<TotalNoteSlots> MergedContinuing;
+			std::bitset<16> Sustain;
 			std::array<std::uint8_t, TotalNoteSlots> Velocity{};
 			std::array<std::uint8_t, TotalNoteSlots> Flags{};
 			std::array<std::uint16_t, TotalNoteSlots> ContinuationRoot{};
@@ -513,7 +518,7 @@ namespace midi
 		static void AdvanceChaseState(ChaseState& state, const MidiEvent& event,
 			std::uint8_t startKind, std::uint16_t root, std::uint16_t owner) noexcept;
 		static void BuildChaseHead(PlaybackSnapshot& snapshot, bool quantised) noexcept;
-		bool ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept;
+		bool ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink, bool routeChase = false) noexcept;
 		class OwnerPublicationGuard
 		{
 		public:

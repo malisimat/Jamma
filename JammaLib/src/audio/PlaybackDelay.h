@@ -17,6 +17,7 @@ namespace audio
 	public:
 		static constexpr unsigned int MaxDelaySamps = 262144u;
 		static constexpr unsigned int TransitionSamps = 64u;
+		using Channels = std::vector<std::shared_ptr<PlaybackDelay>>;
 
 		bool CanConfigure(unsigned int delaySamps) const
 		{
@@ -92,6 +93,18 @@ namespace audio
 		{
 			const auto descriptor = _state.load();
 			return descriptor ? descriptor->Current->DelaySamps : 0u;
+		}
+
+		unsigned int PendingDelaySamps() const
+		{
+			const auto descriptor = _state.load();
+			if (!descriptor) return 0u;
+			const auto current = descriptor->Current->DelaySamps;
+			if (!descriptor->Previous) return current;
+			const auto position = descriptor->TransitionPosition.load(std::memory_order_acquire);
+			const auto former = std::min(descriptor->Previous->DelaySamps,
+				TransitionSamps - std::min(position, TransitionSamps));
+			return std::max(current, former);
 		}
 
 		std::size_t PublishedProcessorCount() const

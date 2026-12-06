@@ -369,6 +369,15 @@ std::uint8_t MidiRouter::ForcedChannelOverride() const noexcept
 	return _forcedInputChannelOverride.load(std::memory_order_acquire);
 }
 
+std::optional<std::uint8_t> MidiRouter::ForcedLiveCaptureChannel() const noexcept
+{
+	if (!_liveMidiDispatchNotification) return {};
+	const auto config = _liveMidiDispatchNotification->InputConfig.load(std::memory_order_acquire);
+	const auto channel = _LiveMidiConfigForcedChannel(config);
+	if (!_LiveMidiConfigAffectsLive(config) || channel == 0u) return {};
+	return static_cast<std::uint8_t>(channel - 1u);
+}
+
 std::uint8_t MidiRouter::RewriteIncomingChannel(std::uint8_t status, std::uint8_t forcedChannelOverride) noexcept
 {
 	if (forcedChannelOverride == 0u)
@@ -642,15 +651,14 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 				ingress.data1 = data1;
 				ingress.data2 = data2;
 				ingress.flags = 0u;
-					const auto rigRevision = notification->RigRevision.load(std::memory_order_acquire);
-					endpoint->Ingress.Push({ ingress, rigRevision, timestamp.EventMicros,
-						callbackArrivalMicros, deltaSeconds, timestamp.Source,
-						notification->RigIngressGeneration.load(std::memory_order_acquire) });
-
+				const auto rigRevision = notification->RigRevision.load(std::memory_order_acquire);
 				const auto liveEvent = DeriveStationEvent(ingress,
 					_LiveMidiConfigAffectsLive(inputConfig) ? _LiveMidiConfigForcedChannel(inputConfig) : 0u);
-					endpoint->LiveIngress.Push({ liveEvent, rigRevision,
-						_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++ });
+				endpoint->Ingress.Push({ ingress, rigRevision, timestamp.EventMicros,
+					callbackArrivalMicros, deltaSeconds, timestamp.Source,
+					notification->RigIngressGeneration.load(std::memory_order_acquire), liveEvent.Channel() });
+				endpoint->LiveIngress.Push({ liveEvent, rigRevision,
+					_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++ });
 				SetEvent(notification->WorkEvent);
 			},
 			openError, _loggingVerbose);
@@ -897,6 +905,16 @@ void MidiRouter::_PublishRigInputDispatch(std::shared_ptr<const engine::RigSnaps
 		{
 			MidiTriggerRoute resolved{ route.DeviceName.empty() ? "default" : route.DeviceName,
 				UnresolvedMidiDeviceSlot, route.TriggerInstance };
+			const auto definition = std::find_if(published->Snapshot->Triggers.begin(), published->Snapshot->Triggers.end(),
+				[&](const auto& candidate) { return candidate.Instance == route.TriggerInstance; });
+			if (definition != published->Snapshot->Triggers.end() &&
+				definition->RigTriggerIndex < published->Snapshot->Rig.Triggers.size())
+			{
+				const auto& devices = published->Snapshot->Rig.Triggers[definition->RigTriggerIndex].CaptureInputs.Midi;
+				const auto device = std::find(devices.begin(), devices.end(), resolved.DeviceName);
+				if (device != devices.end() && std::distance(devices.begin(), device) <= (std::numeric_limits<std::uint16_t>::max)())
+					resolved.CaptureDeviceIndex = static_cast<std::uint16_t>(std::distance(devices.begin(), device));
+			}
 			for (const auto& input : *midiInputs)
 				if (input && input->ConfiguredName == resolved.DeviceName)
 				{
@@ -1268,7 +1286,7 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpMidi(const std::vector<std::s
 				if (auto binding = io::TriggerBindingLearn::Midi(input->ConfiguredName, triggerEvent))
 					_ObserveTriggerLearn(std::move(*binding), ingress.Channel());
 
-			auto dispatch = _DispatchMidiTriggerEvent(input->DeviceSlot, triggerEvent,
+			auto dispatch = _DispatchMidiTriggerEvent(input->DeviceSlot, triggerEvent, queued.EffectiveStationChannel,
 				queued.EventSteadyMicros,
 				userConfig, audioParams, dispatchState);
 			summary.Activated = summary.Activated || dispatch.Activated;
@@ -1300,13 +1318,15 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpMidi(const std::vector<std::s
 			}
 			if ((msgType >= 0x80u) && (msgType <= 0xE0u))
 			{
+				auto captureEvent = ingress;
+				captureEvent.status = static_cast<std::uint8_t>(msgType | queued.EffectiveStationChannel);
 				if (input->DeviceSlot < dispatchState->LiveMidi.RecipientsByDeviceSlot.size())
 				{
 					for (const auto& recipient : dispatchState->LiveMidi.RecipientsByDeviceSlot[input->DeviceSlot])
 					{
 						if (recipient.Station)
 							recipient.Station->ObservePhysicalMidiForRecording(
-								stationEvent, input->ConfiguredName);
+								captureEvent, input->ConfiguredName);
 					}
 				}
 			}
@@ -1467,6 +1487,7 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std:
 
 MidiRouter::TriggerDispatchSummary MidiRouter::_DispatchMidiTriggerEvent(std::uint8_t deviceSlot,
 	const midi::MidiEvent& event,
+	std::uint8_t effectiveStationChannel,
 	std::int64_t eventSteadyMicros,
 	const io::UserConfig& userConfig,
 	const audio::AudioStreamParams& audioParams,
@@ -1486,8 +1507,9 @@ MidiRouter::TriggerDispatchSummary MidiRouter::_DispatchMidiTriggerEvent(std::ui
 		if ((route.DeviceSlot != deviceSlot) || !route.Trigger)
 			continue;
 
+		const actions::TriggerAction::MidiCaptureSource captureSource{effectiveStationChannel, route.CaptureDeviceIndex};
 		auto res = route.Trigger->QueueMidiInputEvent(engine::TRIGGER_INPUT_JOB,
-			routes->Revision, event, triggerAction, eventSteadyMicros, route.DeviceName);
+			routes->Revision, event, triggerAction, eventSteadyMicros, route.DeviceName, captureSource);
 		if (!res.IsEaten)
 			continue;
 

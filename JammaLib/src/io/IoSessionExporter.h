@@ -18,6 +18,9 @@ namespace io
 	class IoSessionExporter
 	{
 	public:
+		class VstSaveState;
+		static std::shared_ptr<const VstSaveState> CaptureVstStateOnUiThread(
+			const std::vector<std::shared_ptr<engine::Station>>& stations, std::mutex& sceneMutex);
         struct ExportResult
         {
             bool Success = false;
@@ -32,6 +35,8 @@ namespace io
         // writers and recheck capture admission. afterCapture releases caller
         // exclusions after audio restoration, before disk work owns only copies.
         // Caller must also release exclusions on early preflight/pause failure.
+        // With a live host, the window owner reads guarded VST state after
+        // beforeCapture and outside the Scene mutex unless a receipt was supplied.
         static ExportResult ExportSessionVersionToDirectory(const std::vector<std::shared_ptr<engine::Station>>& stations,
             const std::shared_ptr<const engine::RigSnapshot>& rigSnapshot,
             const engine::Quantiser& quantisation,
@@ -44,7 +49,8 @@ namespace io
             const std::shared_ptr<ninjam::NinjamController>& ninjamController,
             const std::wstring& exportDir,
             const std::function<bool(std::string&)>& afterCapture = {},
-            const std::function<bool(std::string&)>& beforeCapture = {}, const engine::PerformanceGroups* groups = nullptr);
+            const std::function<bool(std::string&)>& beforeCapture = {}, const engine::PerformanceGroups* groups = nullptr,
+			const VstSaveState* vstState = nullptr);
 
 		static actions::ActionResult ExportSession(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const std::shared_ptr<const engine::RigSnapshot>& rigSnapshot,
@@ -87,6 +93,7 @@ namespace io
             const std::shared_ptr<ninjam::NinjamController>& ninjamController,
             const std::wstring& exportDir, bool numbered,
             const std::function<bool(std::string&)>& afterCapture,
-            const std::function<bool(std::string&)>& beforeCapture, const engine::PerformanceGroups* groups);
+            const std::function<bool(std::string&)>& beforeCapture, const engine::PerformanceGroups* groups,
+			const VstSaveState* vstState);
 	};
 }

@@ -14,21 +14,31 @@ using namespace audio;
 void IoSessionLoader::AssignMissingIdentities(JamFile& jam)
 {
 	std::set<std::string> stationIds, takeIds, audioLoopIds, midiLoopIds, pluginIds;
+	const auto reservePluginIds = [&](const auto& entries) {
+		for (const auto& plugin : entries)
+			if (!plugin.Id.empty()) pluginIds.insert(plugin.Id);
+	};
 	for (const auto& station : jam.Stations)
 	{
 		if (!station.Id.empty()) stationIds.insert(station.Id);
-		for (const auto& plugin : station.VstChain) if (!plugin.Id.empty()) pluginIds.insert(plugin.Id);
+		reservePluginIds(station.VstChain);
+		if (station.ActiveRack) reservePluginIds(station.ActiveRack->Entries);
+		for (const auto& group : station.LiveTakeRacks) reservePluginIds(group.Entries);
+		for (const auto& group : station.LiveLoopRacks) reservePluginIds(group.Entries);
 		for (const auto& take : station.LoopTakes)
 		{
 			if (!take.Id.empty()) takeIds.insert(take.Id);
-			for (const auto& plugin : take.VstChain) if (!plugin.Id.empty()) pluginIds.insert(plugin.Id);
+			reservePluginIds(take.VstChain);
 			for (const auto& loop : take.Loops)
 			{
 				if (!loop.Id.empty()) audioLoopIds.insert(loop.Id);
-				for (const auto& plugin : loop.VstChain) if (!plugin.Id.empty()) pluginIds.insert(plugin.Id);
+				reservePluginIds(loop.VstChain);
 			}
 			for (const auto& stream : take.MidiStreams)
+			{
 				if (!stream.Id.empty()) midiLoopIds.insert(stream.Id);
+				if (stream.Rack) reservePluginIds(stream.Rack->Entries);
+			}
 		}
 	}
 	const auto assign = [](std::set<std::string>& used, std::string& id, std::string preferred, const char* kind)
@@ -112,9 +122,17 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 				if (savedTake.Loops[loopIndex].VstChain[pluginIndex].Id.empty()) savedTake.Loops[loopIndex].VstChain[pluginIndex].Id
 					= savedTake.Id + ":loop:" + std::to_string(loopIndex) + ":vst:" + std::to_string(pluginIndex);
 	}
-	for (const auto& vstEntry : stationStruct.VstChain)
+	for (std::size_t index = 0u; !rackInactive && index < stationStruct.VstChain.size(); )
 	{
-		if (rackInactive) continue;
+		const auto& vstEntry = stationStruct.VstChain[index];
+		const auto first = index++;
+		if (!vstEntry.GroupId.empty())
+		{
+			while (index < stationStruct.VstChain.size() && stationStruct.VstChain[index].GroupId == vstEntry.GroupId) ++index;
+			if (!station->RestoreStationRackGroup({stationStruct.VstChain.begin() + first, stationStruct.VstChain.begin() + index}))
+				std::cerr << "[VST][restore] Station '" << stationStruct.Name << "': rack group " << vstEntry.GroupId << " is unavailable." << std::endl;
+			continue;
+		}
 		std::cout << "[LOAD] Station '" << stationStruct.Name << "': loading VST " << vstEntry.Path << std::endl;
 		if (!station->LoadVstPluginSynchronously(utils::DecodeUtf8(vstEntry.Path), vstEntry.DecodeState(), vstEntry.Bypass, vstEntry.Id, vstEntry.AudioEnabled, vstEntry.MidiEnabled))
 		{
@@ -230,6 +248,9 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 
 	// Validate the complete pending take hierarchy before Scene admits audio.
 	station->RefreshRackLatency();
+	station->RestoreRackTemplates(std::move(stationStruct.RackTemplate), std::move(stationStruct.LiveTakeRacks),
+		std::move(stationStruct.LiveLoopRacks), stationStruct.RackMode, std::move(stationStruct.ActiveRack),
+		stationStruct.AdoptLegacyRack, std::move(stationStruct.SharedTemplateRoutes));
 	std::cout << "[LOAD] Constructed station '" << stationStruct.Name << "'." << std::endl;
 
 	return station;

@@ -263,7 +263,7 @@ namespace engine
 			unsigned int numSamps, const audio::DacRenderContext* dac = nullptr,
             std::uint32_t trigger = 0u, std::int64_t delay = 0, unsigned int channel = 0u,
 			vst::VstChain* preparedChain = nullptr, bool usePreparedChain = false,
-			const SourceReadTrajectory* sourceTrajectory = nullptr);
+			const SourceReadTrajectory* sourceTrajectory = nullptr, audio::PlaybackDelay* rackOutputDelay = nullptr);
 		virtual void EndMultiPlay(unsigned int numSamps) override;
 		// Audio boundary only. All readers replay the same immutable block; only
 		// EndMultiPlay commits the fractional source phase.
@@ -359,7 +359,7 @@ namespace engine
 		// ExportSpectralSamples with an immutable captured revision.
 		std::vector<float> ExportSamples(bool retainPhysicalTail = false) const;
 		std::vector<float> ExportOriginalSamplesQuiescent(bool retainPhysicalTail = false) const;
-		io::JamFile::Loop ToJamFile(const std::string& wavFilename) const;
+		io::JamFile::Loop ToJamFile(const std::string& wavFilename, const vst::SavedStateLookup* savedState = nullptr) const;
 		void SetMixerLevel(double level);
 		// UI wiring keeps a weak reference; this Loop owns the post-gain source.
 		std::shared_ptr<audio::AudioMixer> Mixer() const noexcept { return _mixer; }
@@ -469,6 +469,9 @@ namespace engine
 		std::uint64_t RackRevision() const noexcept { return _rackRevision.load(std::memory_order_acquire); }
 		bool MoveVstSlot(const vst::RackMove& move);
 		void SetAllowedMidiChannels(const std::vector<int>& channels);
+		bool InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
+			std::string streamId, const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish);
+		const std::string& CapturedMidiStreamId() const noexcept { return _capturedMidiStreamId; }
 		const std::vector<int>& AllowedMidiChannels() const noexcept { return _allowedMidiChannels; }
 		std::uint16_t AllowedMidiChannelMask() const noexcept { return _allowedMidiChannelMask; }
 		const std::array<midi::MidiChannelRoute,16>& MidiChannelRoutes() const noexcept { return _midiChannelRoutes; }
@@ -672,6 +675,7 @@ namespace engine
 		std::vector<int> _allowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
 		std::uint16_t _allowedMidiChannelMask = 0xffffu;
 		std::array<midi::MidiChannelRoute,16> _midiChannelRoutes{};
+		std::string _capturedMidiStreamId;
 
 
 	private:

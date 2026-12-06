@@ -161,6 +161,7 @@ namespace vst
 		// precondition Load/Unload already require of their callers).
 		std::vector<std::uint8_t> GetState() const override;
 		void SetState(const std::vector<std::uint8_t>& blob) override;
+		bool TrySetState(const std::vector<std::uint8_t>& blob) override;
 		void SendMidiPanicImmediately() noexcept override;
 
 		// Runs the same pending-rebuild housekeeping as IdleEditor() (only
@@ -170,6 +171,8 @@ namespace vst
 		void PollPendingControllerChanges() const noexcept;
 
 	private:
+		bool HasPendingEditorEdits() const noexcept override;
+		bool AcceptsEmptyState() const noexcept override { return false; }
 		// Discovery owner writes before publication; no SDK calls from metadata readers.
 		RenderRole _role = RenderRole::Unknown;
 		MidiInputCapabilities _midiInput{};

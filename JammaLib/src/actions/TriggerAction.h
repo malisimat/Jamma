@@ -31,11 +31,19 @@ namespace actions
 		};
 
 	public:
+		struct MidiCaptureSource
+		{
+			std::uint8_t EffectiveChannel = 0u;
+			std::optional<std::uint16_t> DeviceIndex;
+		};
+
 		TriggerActionType ActionType;
 		std::string TargetId;
 		std::string SourceId;
 		unsigned long SampleCount;
 		std::optional<std::uint32_t> MidiSample;
+		std::optional<MidiCaptureSource> CaptureMidiSource;
+		std::uint64_t CaptureToken = 0u;
 		double PreDelayMs = 0.0;
 		std::vector<unsigned int> InputChannels;
 		std::vector<std::string> MidiInputDevices;

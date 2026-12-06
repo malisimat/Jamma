@@ -11,6 +11,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
 #include "engine/Scene.h"
+#include "gui/GuiDropDown.h"
 #include "gui/GuiScrollPanel.h"
 #include "gui/GuiVstRack.h"
 #include "gui/SceneSelector.h"
@@ -1075,6 +1076,59 @@ TEST_F(SceneRoutingIntegrationTest, ExpandedRackSuppressesOtherStationsAndRestor
 	scene->Shutdown();
 }
 
+TEST_F(SceneRoutingIntegrationTest, OpeningDropDownsKeepsTheStationRackVisible)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({ Station("Keys") }, {});
+	ASSERT_TRUE(scene);
+	scene->SetSize({ 1200, 800 });
+	auto& workspace = Access::Workspace(*scene);
+	const auto station = scene->SnapshotStations().front();
+	scene->AdvanceUiAnimations();
+	const auto liveView = workspace.Racks().LiveView(station);
+	ASSERT_TRUE(liveView && liveView->Parent());
+	const auto panel = liveView->Parent();
+	ASSERT_TRUE(panel->IsVisible());
+
+	const auto collapser = panel->TryGetChild(1u);
+	ASSERT_TRUE(collapser);
+	actions::GuiAction expand;
+	expand.ElementType = actions::GuiAction::ACTIONELEMENT_TOGGLE;
+	expand.Index = collapser->Index();
+	panel->OnAction(expand);
+	workspace.Racks().Pump();
+	scene->AdvanceUiAnimations();
+	const auto mode = std::dynamic_pointer_cast<gui::GuiDropDown>(panel->TryGetChild(2u));
+	const auto templateView = panel->TryGetChild(4u);
+	ASSERT_TRUE(mode && mode->IsVisible());
+	ASSERT_TRUE(templateView && templateView->IsVisible());
+
+	mode->Open();
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(mode->IsOpen());
+	EXPECT_TRUE(panel->IsVisible());
+	EXPECT_TRUE(templateView->IsVisible());
+	mode->Close();
+
+	auto params = gui::GuiDropDownParams::PanelInput(160u);
+	params.Items = { "Device A", "Device B" };
+	auto device = std::make_shared<gui::GuiDropDown>(params);
+	device->SetPopupManager(&workspace.Popups());
+	device->Open();
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(device->IsOpen());
+	EXPECT_TRUE(panel->IsVisible());
+	device->Close();
+
+	workspace.OpenPopup(std::make_shared<gui::GuiPopup>());
+	scene->AdvanceUiAnimations();
+	EXPECT_FALSE(panel->IsVisible());
+	workspace.CloseTopPopup();
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(panel->IsVisible());
+	scene->Shutdown();
+}
+
 TEST_F(SceneRoutingIntegrationTest, SelectingAnotherTakeCollapsesRackButHoverAndRackInputPreserveIt)
 {
 	auto scene = FreshScene({ Station("Keys") }, {});
@@ -1772,6 +1826,40 @@ TEST_F(SceneRoutingIntegrationTest, PluginFocusLossDefersSceneEntryUntilStateCal
     DestroyWindow(host);
 }
 
+TEST_F(SceneRoutingIntegrationTest, EditorFocusLossClearsAltLearnOverlayWithoutAltKeyUp)
+{
+    auto scene = FreshScene({Station("Keys")}, {Trigger("record", "Keys")});
+    ASSERT_TRUE(scene);
+    resources::ResourceLib resources;
+    graphics::Window window(*scene, resources);
+    const auto hud = engine::SourceLossIntegrationTestAccess::Workspace(*scene).Hud();
+    const auto rail = hud->TryGetChild(1u);
+    ASSERT_TRUE(rail);
+    const auto scroll = std::dynamic_pointer_cast<gui::GuiScrollPanel>(rail->TryGetChild(1u));
+    ASSERT_TRUE(scroll && scroll->Content());
+    const auto card = scroll->Content()->TryGetChild(0u);
+    ASSERT_TRUE(card);
+    const auto learn = card->TryGetChild(0u);
+    ASSERT_TRUE(learn && learn->IsVisible() && learn->IsEnabled());
+
+    const auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(host, nullptr);
+    SetWindowLongPtrW(host, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&window));
+    graphics::Window::WindowProcedure(host, WM_SYSKEYDOWN, VK_MENU, 1u << 29u);
+    graphics::Window::WindowProcedure(host, WM_SYSKEYDOWN, '1', 1u << 29u);
+    EXPECT_EQ(base::Action::MODIFIER_ALT, window.Modifiers());
+    EXPECT_FALSE(learn->IsVisible());
+    EXPECT_FALSE(learn->IsEnabled());
+
+    graphics::Window::WindowProcedure(host, WM_KILLFOCUS, 0, 0);
+    EXPECT_EQ(base::Action::MODIFIER_NONE, window.Modifiers());
+    EXPECT_TRUE(window.ProcessDeferredInputLoss());
+    EXPECT_TRUE(learn->IsVisible());
+    EXPECT_TRUE(learn->IsEnabled());
+    DestroyWindow(host);
+}
+
 TEST_F(SceneRoutingIntegrationTest, GroupFunctionKeyAndFocusLossDoNotReachConfiguredTrigger)
 {
     auto triggerConfig = Trigger("Record", "Keys");
@@ -1941,6 +2029,48 @@ TEST_F(SceneRoutingIntegrationTest, RawStationPickBelowSelectionDepthDoesNotBeco
     ASSERT_TRUE(engine::SourceLossIntegrationTestAccess::ApplyMuteBoundary(*scene));
     EXPECT_TRUE(take->IsMuted());
     scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, StationTemplateCollapserReceivesWindowPressAndRelease)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("Keys")}, {Trigger("source", "Keys")});
+	ASSERT_TRUE(scene);
+	resources::ResourceLib resources;
+	engine::PressPickWindow window(*scene, resources);
+	window.Resize({1400u, 1000u});
+	Settle(scene);
+	auto hud = Access::PrepareHud(*scene);
+	LayoutHud(hud);
+	const auto station = scene->SnapshotStations().front();
+	auto& workspace = Access::Workspace(*scene);
+	scene->AdvanceUiAnimations();
+	const auto live = workspace.Racks().LiveView(station);
+	ASSERT_TRUE(live && live->Parent());
+	const auto panel = live->Parent();
+	const auto collapser = panel->TryGetChild(1u);
+	const auto mode = panel->TryGetChild(2u);
+	ASSERT_TRUE(collapser && mode);
+	ASSERT_TRUE(collapser->IsEnabled());
+	EXPECT_FALSE(mode->IsVisible());
+
+	const auto size = collapser->GetSize();
+	actions::TouchAction click;
+	click.Touch = actions::TouchAction::TOUCH_MOUSE;
+	click.Index = 0;
+	click.Position = collapser->GlobalPosition() +
+		utils::Position2d{static_cast<int>(size.Width / 2u), static_cast<int>(size.Height / 2u)};
+	click.State = actions::TouchAction::TOUCH_DOWN;
+	EXPECT_EQ(collapser, window.OnAction(click).ActiveElement.lock());
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(gui::WorkspaceTestAccess::HasCapture(workspace));
+	click.State = actions::TouchAction::TOUCH_UP;
+	window.OnAction(click);
+	scene->AdvanceUiAnimations();
+	EXPECT_FALSE(gui::WorkspaceTestAccess::HasCapture(workspace));
+	EXPECT_TRUE(mode->IsVisible());
+	EXPECT_EQ(42u, mode->GetSize().Height);
+	scene->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, WindowFreshPressPickWinsOverStaleBackgroundAndItemHover)
@@ -3035,6 +3165,7 @@ class ResetPreservationPlugin final : public vst::IVstPlugin
 {
 public:
     float Parameter = 0.73f;
+    vst::RenderRole RenderRole = vst::RenderRole::Effect;
     unsigned int Unloads = 0u;
     bool PreInit(const std::wstring&) override { return true; }
     bool Load(const std::wstring&, float, unsigned int, unsigned int, vst::HostedLayoutMode) override { return true; }
@@ -3051,13 +3182,170 @@ public:
     utils::Size2d GetEditorSize() const noexcept override { return {}; }
     bool IsLoaded() const noexcept override { return true; }
     const std::string& Name() const noexcept override { return StateId(); }
-    vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+    vst::RenderRole Role() const noexcept override { return RenderRole; }
     vst::MidiInputCapabilities MidiInput() const noexcept override { return {true, true, true}; }
     void SetBypassed(bool) noexcept override {}
     bool IsBypassed() const noexcept override { return false; }
     std::vector<std::uint8_t> GetState() const override { return {7u, 3u}; }
     void SetState(const std::vector<std::uint8_t>&) override {}
 };
+
+TEST_F(SceneRoutingIntegrationTest, TemplateCableCapturesTheWindowPointerInStationTakeAndLoopViews)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	using Endpoint = gui::CableInteraction::EndpointKind;
+	auto scene = FreshScene({Station("Keys")}, {Trigger("source", "Keys")});
+	ASSERT_TRUE(scene);
+	resources::ResourceLib resources;
+	engine::PressPickWindow window(*scene, resources);
+	window.Resize({1400u, 1000u});
+	Settle(scene);
+	LayoutHud(Access::PrepareHud(*scene));
+	const auto station = scene->SnapshotStations().front();
+	auto take = station->AddTake();
+	take->AddLoop(0u, station->Id());
+	scene->CommitChanges();
+
+	auto plugin = std::make_shared<ResetPreservationPlugin>();
+	plugin->RenderRole = vst::RenderRole::Instrument;
+	io::JamFile::VstEntry entry;
+	entry.Path = "window-template.vst3";
+	ASSERT_TRUE(station->EditActiveRackTemplate({entry}));
+	auto jobs = station->TakeRackGroupJobs();
+	ASSERT_EQ(1u, jobs.size());
+	jobs.front().VstRackLoad->Processors = {plugin};
+	ASSERT_TRUE(jobs.front().VstRackLoad->PrepareOnUiThread());
+	station->OnAction(jobs.front());
+	auto occupied = std::make_shared<ResetPreservationPlugin>();
+	actions::JobAction load;
+	load.JobActionType = actions::JobAction::JOB_LOADVST;
+	load.VstPath = L"window-occupied.vst3";
+	load.PreInitPlugin = occupied;
+	ASSERT_TRUE(station->StageVstJob(load));
+	station->OnAction(load);
+	station->CommitChanges();
+	auto routes = station->MidiChannelRoutes();
+	routes[10].PluginIds = {occupied->StateId()};
+	ASSERT_TRUE(station->SetMidiChannelRoutes(routes, station->RackRevision()));
+
+	auto& workspace = Access::Workspace(*scene);
+	scene->AdvanceUiAnimations();
+	const auto live = workspace.Racks().LiveView(station);
+	ASSERT_TRUE(live && live->Parent());
+	const auto panel = live->Parent();
+	const auto collapser = panel->TryGetChild(1u);
+	const auto templateView = panel->TryGetChild(4u);
+	const auto channelLabel = panel->TryGetChild(5u);
+	const auto channelSocket = panel->TryGetChild(6u);
+	const auto mirroredGrid = std::dynamic_pointer_cast<gui::GuiVstRack>(panel->TryGetChild(7u));
+	const auto ordinary = station->GetGuiRack()->VstRack();
+	ASSERT_TRUE(collapser && templateView && channelLabel && channelSocket && mirroredGrid && ordinary);
+	EXPECT_EQ((utils::Size2d{64u, 32u}), collapser->GetSize());
+
+	actions::TouchAction touch;
+	touch.Index = 0;
+	touch.Touch = actions::TouchAction::TOUCH_MOUSE;
+	touch.Position = collapser->GlobalPosition() + utils::Position2d{16, 10};
+	touch.State = actions::TouchAction::TOUCH_DOWN;
+	ASSERT_EQ(collapser, window.OnAction(touch).ActiveElement.lock());
+	touch.State = actions::TouchAction::TOUCH_UP;
+	window.OnAction(touch);
+	workspace.Racks().Pump();
+	scene->AdvanceUiAnimations();
+
+	auto requested = 5u;
+	for (const auto depth : {engine::Scene::VIEW_STATION, engine::Scene::VIEW_LOOPTAKE, engine::Scene::VIEW_LOOP})
+	{
+		SCOPED_TRACE(depth);
+		if (depth != engine::Scene::VIEW_STATION) Access::SetDepth(*scene, depth);
+		scene->AdvanceUiAnimations();
+		const bool mirror = depth != engine::Scene::VIEW_STATION;
+		ASSERT_EQ(mirror, mirroredGrid->IsVisible());
+		const auto rack = mirror ? mirroredGrid : ordinary;
+		EXPECT_EQ(channelLabel->GlobalPosition().X,
+			channelSocket->GlobalPosition().X + static_cast<int>(channelSocket->GetSize().Width / 2u));
+		EXPECT_EQ(templateView->GetSize().Width,
+			channelLabel->GetSize().Width + 2u * static_cast<unsigned int>(channelLabel->Position().X));
+		if (mirror)
+		{
+			const auto grid = mirroredGrid->ChannelsPanel();
+			const auto expander = mirroredGrid->ChannelsExpander();
+			EXPECT_LT(grid->GlobalPosition().X + static_cast<int>(grid->GetSize().Width), expander->GlobalPosition().X);
+			EXPECT_LT(expander->GlobalPosition().X + static_cast<int>(expander->GetSize().Width), channelLabel->GlobalPosition().X);
+			for (const bool collapse : {true, false})
+			{
+				touch.Position = expander->GlobalPosition() + utils::Position2d{16, 32};
+				touch.State = actions::TouchAction::TOUCH_DOWN;
+				ASSERT_EQ(expander, window.OnAction(touch).ActiveElement.lock());
+				touch.State = actions::TouchAction::TOUCH_UP;
+				window.OnAction(touch);
+				scene->AdvanceUiAnimations();
+				EXPECT_EQ(collapse, rack->ChannelsCollapsed());
+				EXPECT_EQ(!collapse, grid->IsVisible());
+				EXPECT_TRUE(expander->IsVisible());
+			}
+		}
+		ASSERT_FALSE(rack->ChannelsCollapsed());
+		const auto drag = [&](unsigned int channel) {
+			std::vector<gui::CableInteraction::Endpoint> endpoints;
+			std::vector<gui::CableInteraction::Cable> cables;
+			rack->BuildInteractionGeometry(endpoints, cables);
+			const auto source = std::ranges::find(endpoints, Endpoint::RackTemplate, &gui::CableInteraction::Endpoint::Kind);
+			const auto target = std::ranges::find_if(endpoints,
+				[&](const auto& endpoint) { return endpoint.MidiChannel == channel - 1u; });
+			ASSERT_NE(endpoints.end(), source);
+			ASSERT_NE(endpoints.end(), target);
+			ASSERT_FALSE(source->Continuation);
+			ASSERT_FALSE(target->Continuation);
+			touch.Position = source->Position + rack->GlobalPosition();
+			touch.State = actions::TouchAction::TOUCH_DOWN;
+			touch.MouseButtonsDown = 1u;
+			ASSERT_EQ(rack, window.OnAction(touch).ActiveElement.lock());
+			EXPECT_TRUE(gui::WorkspaceTestAccess::HasCapture(workspace));
+			actions::TouchMoveAction move;
+			move.Index = 0;
+			move.Touch = touch.Touch;
+			move.Position = target->Position + rack->GlobalPosition();
+			move.MouseButtonsDown = 1u;
+			window.OnAction(move);
+			touch.Position = move.Position;
+			touch.State = actions::TouchAction::TOUCH_UP;
+			touch.MouseButtonsDown = 0u;
+			window.OnAction(touch);
+			workspace.Racks().Pump();
+			scene->AdvanceUiAnimations();
+			EXPECT_FALSE(gui::WorkspaceTestAccess::HasCapture(workspace));
+		};
+		drag(requested);
+		EXPECT_EQ(requested, station->ActiveRackTemplate()->Configuration.Channel);
+		drag(11u);
+		EXPECT_EQ(requested, station->ActiveRackTemplate()->Configuration.Channel);
+		EXPECT_NE(std::string::npos, station->RackTemplateDiagnostic().find("MIDI ch 11"));
+		++requested;
+	}
+	const auto assignedChannel = station->ActiveRackTemplate()->Configuration.Channel;
+	for (const auto index : {gui::GuiRack::MidiDeselectAllIndex, gui::GuiRack::MidiSelectAllIndex})
+	{
+		const bool selectAll = index == gui::GuiRack::MidiSelectAllIndex;
+		const auto grid = mirroredGrid->ChannelsPanel();
+		const auto button = std::dynamic_pointer_cast<gui::GuiButton>(grid->TryGetChild(static_cast<unsigned char>(index)));
+		ASSERT_TRUE(button);
+		EXPECT_EQ(selectAll ? "All" : "None", button->Text());
+		EXPECT_LT(button->GlobalPosition().Y + static_cast<int>(button->GetSize().Height), grid->GlobalPosition().Y);
+		touch.Position = button->GlobalPosition() + utils::Position2d{10, 10};
+		touch.State = actions::TouchAction::TOUCH_DOWN;
+		ASSERT_EQ(button, window.OnAction(touch).ActiveElement.lock());
+		touch.State = actions::TouchAction::TOUCH_UP;
+		window.OnAction(touch);
+		workspace.Racks().Pump();
+		scene->AdvanceUiAnimations();
+		EXPECT_EQ(selectAll ? 16u : 0u, station->AllowedMidiChannels().size());
+		for (auto channel = 0u; channel < 16u; ++channel)
+			EXPECT_EQ(selectAll, mirroredGrid->ChannelShownActive(channel));
+		EXPECT_EQ(assignedChannel, station->ActiveRackTemplate()->Configuration.Channel);
+	}
+	scene->Shutdown();
+}
 
 class ResetPinnedTakeUndo final : public base::ActionUndo
 {

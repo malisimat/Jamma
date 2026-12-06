@@ -131,6 +131,24 @@ std::optional<CaptureHistory::Replay> CaptureHistory::PrepareReplay(std::uint32_
 	return result;
 }
 
+std::optional<std::pair<std::uint8_t, std::string>> CaptureHistory::LatestNoteOn(
+	const std::vector<std::string>& devices, std::uint32_t through) const
+{
+	std::scoped_lock lock(_liveHeldMidiMutex);
+	const RecentPhysicalMidi* latest = nullptr;
+	// Endpoints are drained separately. Use event time, with ingestion order
+	// breaking ties for note-ons at the same sample.
+	for (const auto& item : _recentPhysicalMidi)
+	{
+		if (!item.Event.IsNoteOn() || MidiSampleDelta(item.Event.sampleOffset, through) > 0 ||
+			std::ranges::find(devices, item.Device) == devices.end()) continue;
+		if (!latest || MidiSampleDelta(item.Event.sampleOffset, latest->Event.sampleOffset) >= 0)
+			latest = &item;
+	}
+	if (latest) return std::pair{latest->Event.Channel(), latest->Device};
+	return std::nullopt;
+}
+
 std::vector<MidiEvent> CaptureHistory::RemoveChannels(std::uint16_t removedMask)
 {
 	std::vector<MidiEvent> noteOffs;

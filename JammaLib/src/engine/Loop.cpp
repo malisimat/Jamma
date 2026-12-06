@@ -430,6 +430,7 @@ std::optional<std::shared_ptr<Loop>> Loop::FromFile(LoopParams loopParams, io::J
 	loopParams.Id = loopStruct.Id.empty() ? utils::GetGuid() : loopStruct.Id;
 	loopParams.Channel = loopStruct.Channel;
 	auto loop = std::make_shared<Loop>(loopParams, mixerParams);
+	loop->_capturedMidiStreamId = loopStruct.CapturedMidiStreamId;
 
 	if (!loop->Load(io::WavReadWriter()) || loopStruct.Length == 0ul
 		|| loopStruct.Length > loop->LoopLength())
@@ -956,7 +957,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	int sampOffset, unsigned int numSamps, const audio::DacRenderContext* dac,
 	std::uint32_t trigger, std::int64_t delay, unsigned int channel,
 	vst::VstChain* preparedChain, bool usePreparedChain,
-	const SourceReadTrajectory* sourceTrajectory)
+	const SourceReadTrajectory* sourceTrajectory, audio::PlaybackDelay* rackOutputDelay)
 {
 	base::PublishedAudioSnapshot<vst::VstChain>::Lease chainLease;
 	if (!usePreparedChain) chainLease = _vstChain.borrow();
@@ -1010,6 +1011,11 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	}
 	if (sourceResidual && bounceWriter)
 		for (unsigned int frame = 0; frame < rendered; ++frame) tempBuf[frame] -= drySource[frame];
+	if (!bounceWriter && rackOutputDelay)
+	{
+		if (IsMuted()) rackOutputDelay->Clear();
+		else rackOutputDelay->Process(tempBuf, rendered);
+	}
 	if (!bounceWriter) _mixer->WriteBlock(dest, tempBuf, rendered);
 	else bounceWriter->WriteBlock(dest, tempBuf, rendered, LoopChannel());
 }
@@ -1135,7 +1141,7 @@ std::vector<float> Loop::ExportOriginalSamplesQuiescent(bool retainPhysicalTail)
 	return out;
 }
 
-io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename) const
+io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename, const vst::SavedStateLookup* savedState) const
 {
 	auto loopLength = _loopLength.load(std::memory_order_relaxed);
 	auto playIndex = _playIndex.load(std::memory_order_relaxed);
@@ -1145,6 +1151,7 @@ io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename) const
 	loop.AllowedMidiChannels = _allowedMidiChannels;
 	loop.MidiChannelRoutes = _midiChannelRoutes;
 	loop.Id = _loopParams.Id;
+	loop.CapturedMidiStreamId = _capturedMidiStreamId;
 	loop.Channel = _loopParams.Channel;
 	loop.Length = loopLength;
 	loop.Index = (playIndex >= constants::MaxLoopFadeSamps) ?
@@ -1215,7 +1222,7 @@ io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename) const
 					entry.Bypass = plugin->IsBypassed();
 					entry.AudioEnabled = plugin->AudioEnabled();
 					entry.MidiEnabled = plugin->MidiEnabled();
-					auto blob = plugin->GetState();
+					auto blob = savedState ? (*savedState)(*plugin) : plugin->GetState();
 					if (!blob.empty())
 						entry.State = io::JamFile::VstEntry::EncodeState(blob);
 				}
@@ -2500,6 +2507,41 @@ void engine::Loop::_InitialisePlaybackOffset() noexcept
     _playbackOffsetLength = length;
     _appliedPlaybackOffsetSamps.store(_playbackOffsetStart, std::memory_order_relaxed);
     _playbackOffsetPublished.store(true, std::memory_order_release);
+}
+
+bool Loop::InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
+	std::string streamId, const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish)
+{
+	if (channel >= 16u || streamId.empty() || !rack.Valid() || !chain || chain->NumPlugins() != rack.Entries.size()) return false;
+	std::lock_guard lock(_vstPathsMutex);
+	if (!_vstSavedEntries.empty() || _vstJobsPending.load(std::memory_order_acquire) || _vstChain.load()) return false;
+	auto savedChannels = _allowedMidiChannels;
+	auto savedRoutes = _midiChannelRoutes;
+	const auto savedMask = _allowedMidiChannelMask;
+	std::vector<std::wstring> paths;
+	for (const auto& entry : rack.Entries) paths.push_back(utils::DecodeUtf8(entry.Path));
+	_vstSavedEntries = rack.Entries;
+	_vstPluginPaths = std::move(paths);
+	_allowedMidiChannels = {static_cast<int>(channel + 1u)};
+	_allowedMidiChannelMask = static_cast<std::uint16_t>(1u << channel);
+	_midiChannelRoutes = {};
+	_midiChannelRoutes[channel].PluginIds = {rack.IngressPluginId};
+	std::swap(_capturedMidiStreamId, streamId);
+	_vstChain.store(chain, std::memory_order_release);
+	if (publish())
+	{
+		++_rackRevision;
+		_changesMade = true;
+		return true;
+	}
+	_vstChain.store(nullptr, std::memory_order_release);
+	_vstSavedEntries.clear();
+	_vstPluginPaths.clear();
+	_allowedMidiChannels = std::move(savedChannels);
+	_allowedMidiChannelMask = savedMask;
+	_midiChannelRoutes = std::move(savedRoutes);
+	_capturedMidiStreamId = std::move(streamId);
+	return false;
 }
 
 void Loop::SetAllowedMidiChannels(const std::vector<int>& channels)

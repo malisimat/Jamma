@@ -1098,6 +1098,38 @@ TEST(GuiTextBox, LateBoundReceiverGetsNotifications) {
 
 // GuiNumericInput tests
 
+TEST(GuiNumericInput, LeftAlignedControlsShareHorizontalInset)
+{
+	class NumericInput final : public GuiNumericInput
+	{
+	public:
+		using GuiNumericInput::GuiNumericInput;
+		utils::Position2d TextPosition() const { return _label->Position(); }
+	};
+
+	NumericInput number(GuiNumericInputParams::PanelInput(100u));
+	auto params = GuiButtonParams::PanelButton(100u);
+	params.Text = "Value";
+	auto centered = std::make_shared<GuiButton>(params);
+	params.CenterText = false;
+	auto leftAligned = std::make_shared<GuiButton>(params);
+	const auto centeredLabel = centered->TryGetChild(0u);
+	const auto leftLabel = leftAligned->TryGetChild(0u);
+	ASSERT_TRUE(centeredLabel && leftLabel);
+
+	for (const auto width : {100u, 180u})
+	{
+		const utils::Size2d size{width, GuiButtonParams::DefaultHeight};
+		number.SetSize(size);
+		centered->SetSize(size);
+		leftAligned->SetSize(size);
+		EXPECT_EQ(12, number.TextPosition().X);
+		EXPECT_EQ(number.TextPosition(), leftLabel->Position());
+		EXPECT_EQ(8, centeredLabel->Position().X);
+		EXPECT_EQ(centeredLabel->Position().Y, leftLabel->Position().Y);
+	}
+}
+
 TEST(GuiNumericInput, SeedsFormattedInitialValue) {
 	GuiNumericInputParams np;
 	np.Min = 0.0; np.Max = 100.0; np.Step = 1.0;

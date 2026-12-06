@@ -6,7 +6,7 @@ using namespace actions;
 using base::GuiElement;
 
 void GuiPopupManager::Open(std::shared_ptr<GuiElement> element,
-	std::shared_ptr<GuiElement> owner, std::function<void()> onClosed, std::function<bool()> canDismiss)
+	std::shared_ptr<GuiElement> owner, std::function<void()> onClosed, std::function<bool()> canDismiss, Kind kind)
 {
 	if (!element)
 		return;
@@ -23,7 +23,7 @@ void GuiPopupManager::Open(std::shared_ptr<GuiElement> element,
 		root->ClearPointerState();
 	}
 
-	_popups.push_back({ element, owner, std::move(onClosed), std::move(canDismiss) });
+	_popups.push_back({ element, owner, std::move(onClosed), std::move(canDismiss), kind });
 }
 
 void GuiPopupManager::Close()
@@ -87,6 +87,11 @@ bool GuiPopupManager::Contains(const std::shared_ptr<GuiElement>& element) const
 bool GuiPopupManager::IsOpen() const
 {
 	return !_popups.empty();
+}
+
+bool GuiPopupManager::HasDialog() const
+{
+	return std::any_of(_popups.begin(), _popups.end(), [](const auto& popup) { return popup.Type == Kind::Dialog; });
 }
 
 std::shared_ptr<GuiElement> GuiPopupManager::Top() const
