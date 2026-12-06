@@ -310,7 +310,7 @@ ActionResult Trigger::QueueInputEvent(TriggerInputDomain domain,
 		auto& queue = domain == TRIGGER_INPUT_UI ? _uiInputQueue : _jobInputQueue;
 		if (!queue.Push(edge))
 			_PublishInputFallback(domain, edge);
-		if (domain == TRIGGER_INPUT_UI && source == TRIGGER_KEY)
+		if (admittedDown || matchedRelease)
 		{
 			const auto& binding = (control == TRIGGER_CONTROL_ACTIVATE ? _activateBindings : _ditchBindings)[bindingIndex];
 			auto* output = match == DualBinding::MATCH_DOWN ? admittedDown : matchedRelease;
@@ -377,13 +377,30 @@ ActionResult Trigger::QueueMidiInputEvent(TriggerInputDomain domain,
 	const base::Action& action,
 	std::int64_t eventTimeUsec,
 	const std::string& device,
-	std::optional<TriggerAction::MidiCaptureSource> captureMidiSource)
+	std::optional<TriggerAction::MidiCaptureSource> captureMidiSource,
+	std::optional<KeyboardTriggerReceipt>* admittedDown)
 {
 	unsigned int value = 0u, state = 0u;
 	if (!TryEncodeMidiEvent(event, value, state))
 		return ActionResult::NoAction();
 	return QueueInputEvent(domain, rigRevision, TRIGGER_MIDI, value, state, action,
-		device, eventTimeUsec, event.sampleOffset, nullptr, nullptr, captureMidiSource);
+		device, eventTimeUsec, event.sampleOffset, admittedDown, nullptr, captureMidiSource);
+}
+
+void Trigger::QueueAdmittedControlCancel(const KeyboardTriggerReceipt& receipt, TriggerInputDomain domain,
+	std::uint64_t rigRevision, std::int64_t timeUsec)
+{
+	const auto& bindings = ControlBindings(receipt.Control);
+	const auto binding = std::find_if(bindings.begin(), bindings.end(), [&](const auto& candidate)
+	{
+		return candidate.Down() == receipt.Down && candidate.Release() == receipt.Release;
+	});
+	if (binding == bindings.end()) return;
+	TriggerInputEdge edge{rigRevision, static_cast<std::uint16_t>(binding - bindings.begin()),
+		receipt.Control, TRIGGER_EDGE_CANCEL, timeUsec};
+	edge.InputGeneration = _inputLossGeneration.load(std::memory_order_acquire);
+	auto& queue = domain == TRIGGER_INPUT_UI ? _uiInputQueue : _jobInputQueue;
+	if (!queue.Push(edge)) _PublishInputFallback(domain, edge);
 }
 
 void Trigger::OnTick(Time curTime,
@@ -404,13 +421,20 @@ void Trigger::OnTick(Time curTime,
 	_currentAudioBlockStartSample = blockStartSample;
 	_ProcessStructuralResults();
 	_ApplyReceiverRemovalAtAudioBoundary();
+	const bool controlsReady = _ApplyControlFence(cfg, params);
+	if (_retiringManualPunch && (_state != TRIGSTATE_PUNCHEDIN || EndPunchIn(cfg, params)))
+	{
+		_retiringManualPunch = false;
+		_manualPunchOwner = 0u;
+		_punchStartSample.reset();
+	}
 	if (_removingReceiver.load(std::memory_order_acquire) == _receiver.get() && _receiver)
 	{
-		_ProcessQueuedInputActions(rigRevision, cfg, params);
+		if (controlsReady) _ProcessQueuedInputActions(rigRevision, cfg, params);
 		_PublishTriggerStateSnapshot();
 		return;
 	}
-	if (!_ProcessSourceLoss(cfg, params))
+	if (!_ProcessSourceLoss(cfg, params) && controlsReady && !_retiringManualPunch)
 		_ProcessQueuedInputActions(rigRevision, cfg, params);
 
 	bool isRecording = (TriggerState::TRIGSTATE_RECORDING == _state) ||
@@ -446,7 +470,7 @@ void Trigger::OnTick(Time curTime,
 
 	_FlushDelayedPunchActions(samps);
 
-	if (0 != _debounceTimeMs && _pendingCompletion == STRUCTURAL_NONE)
+	if (controlsReady && 0 != _debounceTimeMs && _pendingCompletion == STRUCTURAL_NONE)
 	{
 		// Eventually flick to new state (if held long enough).
 		auto elapsedMs = Timer::GetElapsedSeconds(_lastActivateTime, curTime) * 1000.0;
@@ -524,14 +548,181 @@ bool Trigger::_CanApplyCaptureRoutingAtAudioBoundary() const noexcept
 		_jobStructuralActionsInFlight.load(std::memory_order_acquire) == 0u;
 }
 
+bool Trigger::CanQueueManualEdge(TriggerInputDomain domain) const noexcept
+{
+	return (domain == TRIGGER_INPUT_UI ? _uiInputQueue : _jobInputQueue).CanPush();
+}
+
+void Trigger::QueueManualEdge(TriggerInputDomain domain, TriggerInputEdge edge) noexcept
+{
+	edge.InputGeneration = _inputLossGeneration.load(std::memory_order_acquire);
+	const auto stored = (domain == TRIGGER_INPUT_UI ? _uiInputQueue : _jobInputQueue).Push(edge);
+	assert(stored);
+	(void)stored;
+}
+
+void Trigger::_RetireManualDitchHolds() noexcept
+{
+	++_manualDitchEpoch;
+	_manualDitchHolds = 0u;
+	_isDitchDown = _isLastDitchDown = _isLastDitchDownRaw = false;
+}
+
+bool Trigger::_ApplyControlFence(const std::optional<io::UserConfig>& cfg,
+	const std::optional<audio::AudioStreamParams>& params) noexcept
+{
+	const auto requested = _requestedControlFence.load(std::memory_order_acquire);
+	if (requested == _controlGeneration) return true;
+
+	// Admission is closed until this receipt. Each lane is single-reader and
+	// bounded, and the fence also accounts for the legacy overflow mailboxes.
+	TriggerInputEdge discarded;
+	for (std::size_t i = 0; i < _InputQueueCapacity && _uiInputQueue.Pop(discarded); ++i) {}
+	for (std::size_t i = 0; i < _InputQueueCapacity && _jobInputQueue.Pop(discarded); ++i) {}
+	for (std::size_t i = 0; i < _InputFallbackCount; ++i)
+	{
+		_consumedUiFallbackSequences[i] = _uiInputFallbacks[i].Sequence.load(std::memory_order_acquire);
+		_consumedJobFallbackSequences[i] = _jobInputFallbacks[i].Sequence.load(std::memory_order_acquire);
+	}
+	_consumedUiFallbackPublicationCount = _uiFallbackPublicationCount.load(std::memory_order_acquire);
+	_consumedJobFallbackPublicationCount = _jobFallbackPublicationCount.load(std::memory_order_acquire);
+	for (auto& binding : _activateBindings) binding.Reset();
+	for (auto& binding : _ditchBindings) binding.Reset();
+	_isLastActivateDown = _isLastActivateDownRaw = false;
+	_lastActivateTime = _lastDitchTime = Timer::GetZero();
+	_debouncedActivateMidiSample.reset();
+	_debouncedActivateMidiSource.reset();
+	_manualActivateHolds = 0u;
+	_pendingManualActivate = nullptr;
+	_RetireManualDitchHolds();
+	if (_state == TRIGSTATE_PUNCHEDIN && !EndPunchIn(cfg, params)) return false;
+	_manualPunchOwner = 0u;
+	_legacyPunchBinding.reset();
+	_retiringManualPunch = false;
+	_punchStartSample.reset();
+	_controlGeneration = requested;
+	_PublishTriggerStateSnapshot();
+	_acknowledgedControlFence.store(requested, std::memory_order_release);
+	return true;
+}
+
+const Trigger::RuntimeTriggerTake* Trigger::_EligibleDitchTake() const noexcept
+{
+	if (_activeHistoryIndex) return &_loopTakeHistory[*_activeHistoryIndex];
+	return _loopTakeHistorySize ? &_loopTakeHistory[_loopTakeHistorySize - 1u] : nullptr;
+}
+
+void Trigger::_ApplyManualEdge(const TriggerInputEdge& edge,
+	const std::optional<io::UserConfig>& cfg,
+	const std::optional<audio::AudioStreamParams>& params) noexcept
+{
+	auto& gesture = *edge.Gesture;
+	const bool down = edge.Edge == TRIGGER_EDGE_DOWN;
+	const bool activate = edge.Control == TRIGGER_CONTROL_ACTIVATE;
+	const bool current = edge.ManualGeneration == _controlGeneration &&
+		edge.InputGeneration == _consumedInputLossGeneration &&
+		edge.InputGeneration == _inputLossGeneration.load(std::memory_order_acquire) &&
+		(!_receiver || _removingReceiver.load(std::memory_order_acquire) != _receiver.get());
+	const auto sample = edge.MidiSample ? edge.MidiSample : _currentAudioBlockStartSample;
+	const auto earlier = [&](std::optional<std::uint32_t> start)
+	{
+		return start && sample && (*sample - *start) >= 0x80000000u;
+	};
+	const auto* ditchTake = _EligibleDitchTake();
+	const bool staleAnchor = (activate ? _activeHistoryIndex.has_value() : ditchTake != nullptr) &&
+		earlier(ditchTake->StartSample);
+	const auto debounceUsec = static_cast<std::int64_t>(_debounceTimeMs) * 1000;
+	const bool bounced = gesture.PreviousReleaseUsec &&
+		edge.EventTimeUsec - *gesture.PreviousReleaseUsec < debounceUsec;
+	const auto priorState = _state;
+	if (down && current && !gesture.IsHeld && !staleAnchor && !bounced)
+	{
+		gesture.PressTimeUsec = edge.EventTimeUsec;
+		gesture.InputGeneration = edge.InputGeneration;
+		_currentInputMidiSample = sample;
+		_currentInputMidiSource = edge.CaptureMidiSource;
+		if (activate && _state != TRIGSTATE_PUNCHEDIN)
+		{
+			const bool chord = _manualDitchHolds != 0u;
+			StateMachine(true, true, cfg, params);
+			if (_pendingCompletion != STRUCTURAL_NONE || _state != priorState)
+			{
+				gesture.IsHeld = true;
+				++_manualActivateHolds;
+				if (_pendingCompletion != STRUCTURAL_NONE) _pendingManualActivate = &gesture;
+				if (chord) _RetireManualDitchHolds();
+				if (_state == TRIGSTATE_PUNCHEDIN)
+				{
+					_manualPunchOwner = gesture.Id;
+					_punchStartSample = sample;
+					_activationOutcomeCount.fetch_add(1u, std::memory_order_release);
+				}
+			}
+			else _isDitchDown = _manualDitchHolds != 0u;
+		}
+		else if (!activate && _state != TRIGSTATE_PUNCHEDIN)
+		{
+			gesture.IsHeld = true;
+			gesture.DitchEpoch = _manualDitchEpoch;
+			gesture.DitchToken = ditchTake ? ditchTake->Token : 0u;
+			++_manualDitchHolds;
+		}
+		_currentInputMidiSample.reset();
+		_currentInputMidiSource.reset();
+	}
+	else if (!down)
+	{
+		if (gesture.IsHeld && gesture.InputGeneration == _consumedInputLossGeneration)
+		{
+			const bool release = current && edge.Edge == TRIGGER_EDGE_UP &&
+				edge.EventTimeUsec >= gesture.PressTimeUsec && !staleAnchor;
+			if (activate)
+			{
+				if (_manualActivateHolds) --_manualActivateHolds;
+				if (_manualPunchOwner == gesture.Id && _state == TRIGSTATE_PUNCHEDIN)
+				{
+					_currentInputMidiSample = release && !earlier(_punchStartSample) ? sample : _currentAudioBlockStartSample;
+					if (!EndPunchIn(cfg, params)) _retiringManualPunch = true;
+					else
+					{
+						_manualPunchOwner = 0u;
+						_punchStartSample.reset();
+						_activationOutcomeCount.fetch_add(1u, std::memory_order_release);
+					}
+					_currentInputMidiSample.reset();
+				}
+			}
+			else if (gesture.DitchEpoch == _manualDitchEpoch && _manualDitchHolds)
+			{
+				--_manualDitchHolds;
+				if (release && _state != TRIGSTATE_PUNCHEDIN && gesture.DitchToken &&
+					ditchTake && gesture.DitchToken == ditchTake->Token)
+				{
+					_currentInputMidiSample = sample;
+					Ditch(cfg, params);
+					_currentInputMidiSample.reset();
+					if (_pendingCompletion == STRUCTURAL_DITCH) _RetireManualDitchHolds();
+				}
+			}
+		}
+		gesture.Finished.store(true, std::memory_order_release);
+	}
+	_isLastActivateDown = _isLastActivateDownRaw = _manualActivateHolds != 0u;
+	_isDitchDown = _isLastDitchDown = _isLastDitchDownRaw = _manualDitchHolds != 0u;
+}
+
 bool Trigger::_ApplyInputEdge(const TriggerInputEdge& edge,
 	const std::optional<io::UserConfig>& cfg,
 	const std::optional<audio::AudioStreamParams>& params) noexcept
 {
 	const auto removed = _removingReceiver.load(std::memory_order_acquire);
+	if (edge.ManualSequence)
+	{
+		_ApplyManualEdge(edge, cfg, params);
+		return true;
+	}
 	if (removed && removed == _receiver.get()) return false;
-	if (edge.InputGeneration != _inputLossGeneration.load(std::memory_order_acquire))
-		return false;
+	if (edge.InputGeneration != _inputLossGeneration.load(std::memory_order_acquire)) return false;
 	const bool isActivate = edge.Control == TRIGGER_CONTROL_ACTIVATE;
 	const bool isDown = edge.Edge == TRIGGER_EDGE_DOWN;
 	const auto admittedSample = edge.MidiSample ? edge.MidiSample : _currentAudioBlockStartSample;
@@ -541,6 +732,11 @@ bool Trigger::_ApplyInputEdge(const TriggerInputEdge& edge,
 		_currentInputMidiSample = admittedSample;
 		_currentInputMidiSource = edge.CaptureMidiSource;
 		const auto changed = StateMachine(isDown, isActivate, cfg, params);
+		if (priorState != _state)
+		{
+			if (_state == TRIGSTATE_PUNCHEDIN) _legacyPunchBinding = edge.BindingIndex;
+			else _legacyPunchBinding.reset();
+		}
 		_currentInputMidiSample.reset();
 		_currentInputMidiSource.reset();
 		if (changed && isActivate && isDown && priorState != _state &&
@@ -565,6 +761,24 @@ bool Trigger::_ApplyInputEdge(const TriggerInputEdge& edge,
 
 	auto& bindings = isActivate ? _activateBindings : _ditchBindings;
 	if (edge.BindingIndex >= bindings.size()) return false;
+	if (edge.Edge == TRIGGER_EDGE_CANCEL)
+	{
+		if (bindings[edge.BindingIndex].ApplyResolved(DualBinding::MATCH_RELEASE) == DualBinding::MATCH_NONE)
+			return false;
+		if (isActivate)
+		{
+			_isLastActivateDown = _isLastActivateDownRaw = false;
+			_debouncedActivateMidiSample.reset();
+			_debouncedActivateMidiSource.reset();
+			if (_legacyPunchBinding == edge.BindingIndex && _state == TRIGSTATE_PUNCHEDIN)
+			{
+				if (!EndPunchIn(cfg, params)) _retiringManualPunch = true;
+				_legacyPunchBinding.reset();
+			}
+		}
+		else _isDitchDown = _isLastDitchDown = _isLastDitchDownRaw = false;
+		return true;
+	}
 	const auto match = bindings[edge.BindingIndex].ApplyResolved(
 		isDown ? DualBinding::MATCH_DOWN : DualBinding::MATCH_RELEASE);
 	if (match == DualBinding::MATCH_NONE || !IgnoreRepeats(isActivate, match)) return false;
@@ -591,6 +805,17 @@ void Trigger::_ProcessQueuedInputActions(std::uint64_t rigRevision,
 	const std::optional<io::UserConfig>& cfg,
 	const std::optional<audio::AudioStreamParams>& params) noexcept
 {
+	const auto committed = [](const TriggerInputEdge& edge)
+	{
+		return !edge.ManualSequence || edge.ManualSequence <=
+			edge.CommittedSequence->load(std::memory_order_acquire);
+	};
+	const auto before = [](const TriggerInputEdge& first, const TriggerInputEdge& second)
+	{
+		if (first.ManualSequence && second.ManualSequence)
+			return first.ManualSequence <= second.ManualSequence;
+		return first.EventTimeUsec <= second.EventTimeUsec;
+	};
 	const auto uiFallbackPublicationCount =
 		_uiFallbackPublicationCount.load(std::memory_order_acquire);
 	const auto jobFallbackPublicationCount =
@@ -600,7 +825,7 @@ void Trigger::_ProcessQueuedInputActions(std::uint64_t rigRevision,
 	{
 		for (std::size_t consumed = 0u; consumed < (_InputQueueCapacity * 2u); ++consumed)
 		{
-			if (_pendingCompletion != STRUCTURAL_NONE)
+			if (_pendingCompletion != STRUCTURAL_NONE || _retiringManualPunch)
 				return;
 			TriggerInputEdge uiEdge, jobEdge, edge;
 			// Producers publish accepted revisions monotonically. A future queue
@@ -609,12 +834,24 @@ void Trigger::_ProcessQueuedInputActions(std::uint64_t rigRevision,
 			const bool hasJob = _jobInputQueue.Peek(jobEdge) && jobEdge.RigRevision <= rigRevision;
 			if (!hasUi && !hasJob)
 				return;
-			if (hasUi && (!hasJob || uiEdge.EventTimeUsec <= jobEdge.EventTimeUsec))
+			const bool chooseUi = hasUi && (!hasJob || before(uiEdge, jobEdge));
+			// Read the commit before refreshing an empty lane. An earlier batch may
+			// have reached that lane between its peek and the other lane's peek.
+			const auto& candidate = chooseUi ? uiEdge : jobEdge;
+			if (!committed(candidate)) return;
+			TriggerInputEdge other;
+			if (candidate.ManualSequence &&
+				(chooseUi ? !hasJob && _jobInputQueue.Peek(other) : !hasUi && _uiInputQueue.Peek(other)) &&
+				other.RigRevision <= rigRevision && before(other, candidate))
+				continue;
+			if (chooseUi)
 				_uiInputQueue.Pop(edge);
 			else
 				_jobInputQueue.Pop(edge);
 			if (edge.RigRevision == rigRevision)
 				_ApplyInputEdge(edge, cfg, params);
+			else if (edge.Gesture && edge.Edge != TRIGGER_EDGE_DOWN)
+				edge.Gesture->Finished.store(true, std::memory_order_release);
 		}
 		return;
 	}
@@ -636,7 +873,7 @@ void Trigger::_ProcessQueuedInputActions(std::uint64_t rigRevision,
 	constexpr auto maxActions = (_InputQueueCapacity * 2u) + (_InputFallbackCount * 2u);
 	for (std::size_t consumed = 0u; consumed < maxActions; ++consumed)
 	{
-		if (_pendingCompletion != STRUCTURAL_NONE)
+		if (_pendingCompletion != STRUCTURAL_NONE || _retiringManualPunch)
 			break;
 		TriggerInputEdge uiEdge, jobEdge;
 		const bool hasUi = _uiInputQueue.Peek(uiEdge);
@@ -649,7 +886,7 @@ void Trigger::_ProcessQueuedInputActions(std::uint64_t rigRevision,
 		{
 			// Input dispatch can publish the next rig before its audio boundary.
 			// Preserve that revision's release in both queues and fallback mailboxes.
-			if (available && candidate.RigRevision <= rigRevision && (candidate.EventTimeUsec < selectedTime ||
+			if (available && committed(candidate) && candidate.RigRevision <= rigRevision && (candidate.EventTimeUsec < selectedTime ||
 				(candidate.EventTimeUsec == selectedTime &&
 					(selectedDomain < 0 || domain < selectedDomain ||
 						(domain == selectedDomain && fallbackIndex < selectedFallback)))))
@@ -1056,6 +1293,14 @@ void Trigger::Reset()
 	_consumedInputLossGeneration = _inputLossGeneration.fetch_add(1u, std::memory_order_acq_rel) + 1u;
 	_publishedInputLossGeneration.store(_consumedInputLossGeneration, std::memory_order_release);
 	_state = TRIGSTATE_DEFAULT;
+	_manualActivateHolds = 0u;
+	_pendingManualActivate = nullptr;
+	_manualPunchOwner = 0u;
+	_legacyPunchBinding.reset();
+	_retiringManualPunch = false;
+	_RetireManualDitchHolds();
+	_pendingStartSample.reset();
+	_punchStartSample.reset();
 	_isDitchDown = false;
 	_isLastActivateDown = false;
 	_isLastDitchDown = false;
@@ -1241,6 +1486,7 @@ bool Trigger::_QueueStructuralCommand(TriggerAction::TriggerActionType actionTyp
 		_pendingCompletion = completion;
 		_pendingSequence = command.Sequence;
 		_pendingHistoryToken = historyToken;
+		_pendingStartSample = _currentInputMidiSample;
 		_pendingRecordSamps = 0u;
 		_pendingDitchDelayedActionCount = 0u;
 		_pendingDitchDelayedPunchActionCount = 0u;
@@ -1358,6 +1604,11 @@ void Trigger::_ResetInputAfterSourceLoss() noexcept
 {
 	const auto generation = _inputLossGeneration.load(std::memory_order_acquire);
 	if (generation == _consumedInputLossGeneration) return;
+	_pendingManualActivate = nullptr;
+	_manualActivateHolds = 0u;
+	_manualPunchOwner = 0u;
+	_punchStartSample.reset();
+	_RetireManualDitchHolds();
 	for (auto& binding : _activateBindings) binding.Reset();
 	for (auto& binding : _ditchBindings) binding.Reset();
 	_isLastActivateDownRaw = _isLastActivateDown = false;
@@ -1690,6 +1941,16 @@ void Trigger::_ApplyStructuralResult(const StructuralResult& result) noexcept
 		result.Sequence != _pendingSequence || result.Completion != _pendingCompletion)
 		return;
 
+	if (_pendingManualActivate)
+	{
+		if (!result.IsEaten)
+		{
+			_pendingManualActivate->IsHeld = false;
+			if (_manualActivateHolds) --_manualActivateHolds;
+			_isLastActivateDownRaw = _isLastActivateDown = _manualActivateHolds != 0u;
+		}
+		_pendingManualActivate = nullptr;
+	}
 	switch (result.Completion)
 	{
 	case STRUCTURAL_START_RECORDING:
@@ -1704,6 +1965,7 @@ void Trigger::_ApplyStructuralResult(const StructuralResult& result) noexcept
 			take.SourceTake = result.SourceTake;
 			take.TargetTake = result.TargetTake;
 			_activeHistoryIndex = _loopTakeHistorySize++;
+			take.StartSample = _pendingStartSample;
 			_publishedLiveSessionToken.store(take.Token, std::memory_order_release);
 			if (take.Session) take.Session->PublishedToAudio.store(true, std::memory_order_release);
 			_state = result.Completion == STRUCTURAL_START_RECORDING ?

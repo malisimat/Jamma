@@ -1206,10 +1206,13 @@ TEST(Scene, HudLabelAndPanelCaptureBeforeUnderlyingControlsAndKeepTheirRelease) 
 	const auto card = stack->TryGetChild(0);
 	const auto rename = std::dynamic_pointer_cast<gui::GuiTriggerRename>(card->TryGetChild(4));
 	ASSERT_TRUE(rename);
-	const auto label = rename->TryGetChild(1);
+	const utils::Position2d manualPoint{10, gui::GuiTriggerRename::RowY + 10};
+	const utils::Position2d labelPoint{gui::GuiTriggerRename::ManualCellSize + 10, gui::GuiTriggerRename::RowY + 10};
+	EXPECT_FALSE(rename->HitLabel(manualPoint));
+	ASSERT_TRUE(rename->HitLabel(labelPoint));
 	auto underneath = std::make_shared<GuiButton>(MakeButtonParams(1200u, 800u)); scene.AddChild(underneath);
 	TouchAction touch; touch.Touch = TouchAction::TOUCH_MOUSE; touch.Index = 0u;
-	touch.Position = label->GlobalPosition() + utils::Position2d{10, 10}; touch.State = TouchAction::TOUCH_DOWN;
+	touch.Position = rename->GlobalPosition() + labelPoint; touch.State = TouchAction::TOUCH_DOWN;
 	EXPECT_EQ(hud, scene.OnAction(touch).ActiveElement.lock()); EXPECT_FALSE(rename->Active());
 	EXPECT_EQ(base::GuiElement::STATE_NORMAL, underneath->GetState());
 	touch.Position.X += 2; touch.State = TouchAction::TOUCH_UP;

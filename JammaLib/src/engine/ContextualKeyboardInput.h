@@ -71,6 +71,8 @@ namespace engine
             });
         }
 
+        void RetireControlGestures() { _held.clear(); }
+
         void ClearAfterReadersStopped() { _held.clear(); _suppressed.fill(false); }
 
         // Window owner queries before its own shortcuts; the matching release

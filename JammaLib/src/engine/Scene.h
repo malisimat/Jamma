@@ -53,6 +53,7 @@
 #include "HierarchySelection.h"
 #include "StationRemote.h"
 #include "RigCoordinator.h"
+#include "ManualTriggerRouting.h"
 #include "StationManagement.h"
 #include "../gui/GuiStationControls.h"
 
@@ -362,6 +363,7 @@ namespace engine
 		std::array<char, 4096> _jobThreadFailureDetail{}; // Job writes once, before release-publishing failure.
 		std::atomic_bool _isSceneReset;
 		std::unique_ptr<audio::AudioHost> _audioEngine;
+		ManualTriggerRouting _manualRouting;
 		std::unique_ptr<io::IoInputSubsystem> _inputSubsystem;
 		engine::SessionControl _operation;
 		bool _panelRigLoadRequested = false;

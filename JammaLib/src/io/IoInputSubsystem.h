@@ -47,6 +47,7 @@ namespace io
 		void CloseMidi();
 		// Off-callback; use under the same Scene lifecycle serialization as Init/Close.
 		std::vector<std::string> ConnectedSerialDeviceIds() const;
+		void SetManualTriggerRouting(engine::ManualTriggerRouting& routing) noexcept { _midiRouter.SetManualTriggerRouting(routing); }
 		void PublishRigInputDispatch(std::shared_ptr<const engine::RigSnapshot> snapshot);
 		void PublishEmptyRigInputDispatch();
 		bool OpenRigTriggerInput(std::uint64_t revision) noexcept;

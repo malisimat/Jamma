@@ -121,16 +121,9 @@ void SessionControl::ConfirmMidiConnectionChange(const midi::MidiConnectionResul
 		const auto isLost = [&lostIds](const std::string& id) {
 			return std::find(lostIds.begin(), lostIds.end(), id) != lostIds.end();
 		};
-		const auto lostControl = [&](const std::vector<io::RigFile::Binding>& bindings) {
-			return std::any_of(bindings.begin(), bindings.end(), [&](const io::RigFile::Binding& binding) {
-				return binding.Source == io::RigFile::BindingSource::Midi && isLost(binding.Device);
-			});
-		};
-		const bool controlLost = lostControl(configured.ControlBindings.Activate) ||
-			lostControl(configured.ControlBindings.Ditch);
 		const bool captureLost = std::any_of(configured.CaptureInputs.Midi.begin(),
 			configured.CaptureInputs.Midi.end(), isLost);
-		runtime.Instance->ConfirmMidiAvailabilityOnJob(connectedIds, lostIds, controlLost, captureLost);
+		runtime.Instance->ConfirmMidiAvailabilityOnJob(connectedIds, lostIds, false, captureLost);
 	}
 	for (const auto& station : access.Stations)
 		if (station)
