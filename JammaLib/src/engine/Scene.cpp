@@ -53,6 +53,7 @@ Scene::Scene(SceneParams params,
 	_windowSubsystem(std::make_unique<vst::VstEditorWindowManager>()),
 	_networkService(std::make_unique<ninjam::NinjamNetworkService>())
 {
+	_inputSubsystem->SetManualTriggerRouting(_manualRouting);
 	_operation.Bind(*_audioEngine, *_inputSubsystem, _rigCoordinator, _userConfig, _sceneIdentity);
 	_operation.BindEffects(_ControlEffects());
 	_operation.InitializeCandidates(user.Audio, user.Midi.Devices);
@@ -83,6 +84,22 @@ Scene::Scene(SceneParams params,
 	hudParams.AcceptTriggerInput = [this](std::uint64_t revision)
 	{
 		return _inputSubsystem && _inputSubsystem->TryAcceptUiRigTriggerInput(revision);
+	};
+	hudParams.ManualSelection = [this] { return _manualRouting.Applied(); };
+	hudParams.ToggleManual = [this](std::uint64_t revision, const std::string& id)
+	{
+		const auto availability = _RoutingEditAvailability();
+		if (availability != gui::RoutingEditAvailability::Ready && !_audioEngine->CallbackAdmissionIsQuiescent())
+			return std::string("Manual selection unavailable while audio is inactive or the rig is applying");
+		if (!_inputSubsystem->TryAcceptUiRigTriggerInput(revision) || !_manualRouting.Toggle(revision, id))
+			return std::string("The trigger rig changed before Manual selection could apply");
+		_contextualKeyboard.RetireControlGestures();
+		return std::string{};
+	};
+	hudParams.DirectTriggerInput = [this](const auto& trigger, bool activate, auto revision, const auto& action)
+	{
+		return _manualRouting.Direct(trigger, activate, revision, action,
+			_inputSubsystem->TryAcceptUiRigTriggerInput(revision));
 	};
 	hudParams.SubmitRigEdit = [this](const io::RigFile& candidate)
 	{
@@ -299,6 +316,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	scene->_performanceGroups.Groups().Selection.Restore(jamStruct.SelectionGroups,
 		jamStruct.SelectionActiveGroup ? std::optional<std::size_t>(*jamStruct.SelectionActiveGroup + 1u) : std::nullopt);
 	scene->_audioEngine->PublishPendingRigSnapshot(acceptedRig);
+	scene->_manualRouting.PublishRig(acceptedRig);
 	scene->_inputSubsystem->PublishRigInputDispatch(acceptedRig);
 
 	if (scene->_workspace->Hud())
@@ -405,7 +423,7 @@ void Scene::UpdateCamera()
 		{
 			base::Action release;
 			release.SetActionTime(Timer::GetTime());
-			_contextualKeyboard.Flush(*rig, release);
+			_manualRouting.RunNormal(rig->Revision, [&] { _contextualKeyboard.Flush(*rig, release); });
 		}
 	// Keep camera state on the window thread; audio never reads or advances it.
 	const auto now = Timer::GetTime();
@@ -651,6 +669,15 @@ void Scene::OnJobTick(Time curTime)
 	_operation.PumpOnJob({ _sceneMutex, _stations }, _ControlEffects(), _isSceneQuitting.load(std::memory_order_acquire));
 	_PumpTriggerStructuralActions();
 	_PumpSourceLossRecovery();
+	{
+		std::scoped_lock sceneLock(_sceneMutex);
+		_manualRouting.Pump([this](const RigSnapshot& rig)
+		{
+			if (!_audioEngine->CallbackAdmissionIsQuiescent()) return;
+			for (const auto& row : rig.Triggers)
+				row.Instance->OnTick(Timer::GetTime(), 0u, _userConfig, _audioEngine->GetStreamParams(), rig.Revision);
+		});
+	}
 	_AdvanceRigPublication();
 	_operation.PumpMidi({ _sceneMutex, _stations });
 	_operation.PumpSerial({ _sceneMutex, _stations });
@@ -855,7 +882,8 @@ void Scene::_AdvanceRigPublication()
 		if (_rigTransitionRequestedRevision != revision)
 		{
 			const auto accepted = _rigCoordinator.Accepted();
-			if (!accepted || !_inputSubsystem->RigTriggerInputReadyForAudioBoundary(accepted->Revision))
+			if (!accepted || !_inputSubsystem->RigTriggerInputReadyForAudioBoundary(accepted->Revision) ||
+				!_manualRouting.PrepareRigChange(revision))
 				return;
 			if (staged->RemovedStation && !_stationManagement.Confirmed &&
 				!staged->RemovedStation->GetLoopTakeSnapshot().empty() && !_stationManagement.CancellationStarted)
@@ -937,6 +965,7 @@ void Scene::_AdvanceRigPublication()
 		if (update.CandidateIndex < pending->Triggers.size()) pending->Triggers[update.CandidateIndex].Receiver.reset();
 	if (!_rigCoordinator.PromoteAcknowledged())
 		return;
+	_manualRouting.PublishRig(pending);
 	_userConfig.Loop.MidiSeamMergeWindowMs = pending->Rig.User.Loop.MidiSeamMergeWindowMs;
 	for (const auto& station : _stations)
 		if (station) station->SetSampleRate(station->GetSampleRate(), _userConfig.Loop.MidiSeamMergeWindowMs);
@@ -1128,6 +1157,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
 		}
 		if (const auto rig = _rigCoordinator.Accepted())
 			for (const auto& runtime : rig->Triggers) if (runtime.Instance) runtime.Instance->Reset();
+		_manualRouting.ResetAfterReadersStopped();
 		_contextualKeyboard.ClearAfterReadersStopped();
 		_performanceGroups.ResetKeys();
 		_performanceGroups.CancelPending();
@@ -1852,12 +1882,15 @@ void Scene::_ClearStationQuantisation()
 void Scene::OnInputFocusLost()
 {
 	_workspace->ResetKeyboardObservation();
+	_manualRouting.RetireEndpoint(TRIGGER_KEY, std::nullopt, TRIGGER_INPUT_UI, false);
+	_manualRouting.RetirePointers();
 	_contextualKeyboard.FocusLost();
+	_contextualKeyboard.RetireControlGestures();
 	if (const auto rig = _rigCoordinator.Accepted(); rig && _inputSubsystem->TryAcceptUiRigTriggerInput(rig->Revision))
 	{
 		base::Action release;
 		release.SetActionTime(Timer::GetTime());
-		_contextualKeyboard.Flush(*rig, release);
+		_manualRouting.RunNormal(rig->Revision, [&] { _contextualKeyboard.Flush(*rig, release); });
 	}
 	// Window-owned focus finalization synchronously notifies the settings owner,
 	// which takes its own scene lock (e.g. SnapshotStations). Commit before locking.
@@ -2252,6 +2285,7 @@ void Scene::ApplyDeferredHoverUpdates()
 
 ActionResult Scene::OnAction(KeyAction action)
 {
+	action.SetActionTime(Timer::GetTime());
 	const bool freshLearnKey = _workspace->PrepareKeyboard(action, { _sceneMutex, _stations });
 	const bool contextual = _operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
 		_workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged();
@@ -2261,10 +2295,20 @@ ActionResult Scene::OnAction(KeyAction action)
 	// Complete older physical releases before a fresh press can be admitted.
 	// Observation follows this flush, so a current ordinary UP is queued once by
 	// normal dispatch below; contextual/suppressed releases use the exact receipt.
-	if (admissionOpen) _contextualKeyboard.Flush(*inputRig, action);
+	if (admissionOpen) _manualRouting.RunNormal(inputRig->Revision, [&] { _contextualKeyboard.Flush(*inputRig, action); });
 	const bool suppressedKey = _contextualKeyboard.Observe(action, contextual, admissionOpen);
 	if (admissionOpen && (contextual || suppressedKey))
-		_contextualKeyboard.Flush(*inputRig, action);
+		_manualRouting.RunNormal(inputRig->Revision, [&] { _contextualKeyboard.Flush(*inputRig, action); });
+	static const std::string EmptyDevice;
+	const auto keyState = action.KeyActionType == KeyAction::KEY_DOWN ? 1u : 0u;
+	const auto time = std::chrono::duration_cast<std::chrono::microseconds>(action.GetActionTime().time_since_epoch()).count();
+	const ManualTriggerRouting::PhysicalEdge keyEdge{TRIGGER_KEY, action.KeyChar, keyState,
+		action.KeyChar, EmptyDevice, time, {}};
+	const ManualTriggerRouting::NormalDispatch contextualRelease = contextual || suppressedKey ?
+		ManualTriggerRouting::NormalDispatch{[](auto*) {}} : ManualTriggerRouting::NormalDispatch{};
+	const bool manualRelease = inputRig &&
+		_manualRouting.Route(inputRig->Revision, TRIGGER_INPUT_UI, keyEdge, false, admissionOpen, contextualRelease);
+	if (manualRelease && !contextual) return {true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
 	if (_workspace->OwnsBackgroundClick() && action.KeyActionType == KeyAction::KEY_DOWN && action.KeyChar == 27u)
 	{
 		_workspace->CancelBackgroundClick();
@@ -2275,7 +2319,6 @@ ActionResult Scene::OnAction(KeyAction action)
 	if (_operation.RigSaveDialogOpen() || _operation.HoldsWriter() || _workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged())
 		_performanceGroups.BlockContextualPress(action);
 	if (_isSceneQuitting.load(std::memory_order_acquire)) return ActionResult::NoAction();
-	action.SetActionTime(Timer::GetTime());
 	action.SetUserConfig(_userConfig);
 	action.SetAudioParams(_audioEngine->GetStreamParams());
 
@@ -2350,64 +2393,36 @@ std::optional<ActionResult> Scene::_HandleKeyboardCommand(gui::Workspace::Keyboa
 			return automationRes;
 	}
 
-	bool checkReset = false;
 	auto result = ActionResult::NoAction();
-
-	const auto acceptedRig = _rigCoordinator.Accepted();
-	if (!contextual && !suppressedKey && acceptedRig && _inputSubsystem->TryAcceptUiRigTriggerInput(acceptedRig->Revision))
+	const auto inputRig = _rigCoordinator.Accepted();
+	if (!contextual && !suppressedKey && inputRig && _inputSubsystem->TryAcceptUiRigTriggerInput(inputRig->Revision))
 	{
-		static const std::string EmptyDevice;
+		static const std::string emptyDevice;
 		const auto keyState = action.KeyActionType == KeyAction::KEY_DOWN ? 1u : 0u;
-		const auto& keyboardTriggers = acceptedRig->InputDispatch.KeyboardTriggers;
-		for (const auto& trigger : keyboardTriggers)
+		const auto time = std::chrono::duration_cast<std::chrono::microseconds>(action.GetActionTime().time_since_epoch()).count();
+		const ManualTriggerRouting::PhysicalEdge keyEdge{TRIGGER_KEY, action.KeyChar, keyState,
+			action.KeyChar, emptyDevice, time, {}};
+		const auto normal = [&](std::vector<ManualTriggerRouting::NormalDestination>* recipients)
 		{
-			if (!trigger)
-				continue;
-			std::optional<KeyboardTriggerReceipt> admitted, released;
-			auto res = trigger->QueueInputEvent(TRIGGER_INPUT_UI,
-				acceptedRig->Revision, TriggerSource::TRIGGER_KEY,
-				action.KeyChar, keyState, action, EmptyDevice, std::nullopt, std::nullopt, &admitted, &released);
-			if (released) _contextualKeyboard.Retire(trigger, *released);
-			if (admitted)
+			for (const auto& trigger : inputRig->InputDispatch.KeyboardTriggers)
 			{
-				const auto runtime = std::find_if(acceptedRig->Triggers.begin(), acceptedRig->Triggers.end(),
-					[&](const auto& entry) { return entry.Instance == trigger; });
-				if (runtime != acceptedRig->Triggers.end()) _contextualKeyboard.Record(*acceptedRig, *runtime, *admitted);
+				if (!trigger) continue;
+				std::optional<KeyboardTriggerReceipt> admitted, released;
+				auto response = trigger->QueueInputEvent(TRIGGER_INPUT_UI, inputRig->Revision,
+					TRIGGER_KEY, action.KeyChar, keyState, action, emptyDevice, time, {}, &admitted, &released);
+				if (released) _contextualKeyboard.Retire(trigger, *released);
+				if (admitted)
+				{
+					if (recipients) recipients->push_back({trigger, *admitted});
+					const auto runtime = std::find_if(inputRig->Triggers.begin(), inputRig->Triggers.end(),
+						[&](const auto& entry) { return entry.Instance == trigger; });
+					if (runtime != inputRig->Triggers.end()) _contextualKeyboard.Record(*inputRig, *runtime, *admitted);
+				}
+				if (response.IsEaten) result = std::move(response);
 			}
-
-			if (!res.IsEaten)
-				continue;
-
-		switch (res.ResultType)
-		{
-		case ACTIONRESULT_ACTIVATE:
-			_isSceneReset.store(false, std::memory_order_relaxed);
-			checkReset = true;
-			// Propagate any grain the clock just acquired (e.g. from first-loop seed).
-			// _SetQuantisation is not called by Station's TrySeedClockFromFirstLoop, so
-			// do it here after every activation so all LoopTakes see the current grain.
-			if (auto clock = _quantisation.Clock())
-			{
-				std::scoped_lock lock(_sceneMutex);
-				_SetMidiQuantisationGrain(clock->QuantiseSamps(), "loop activated");
-			}
-			break;
-		case ACTIONRESULT_DITCH:
-			checkReset = true;
-			break;
-		default:
-			break;
-		}
-
-			if (!result.IsEaten || (res.ResultType != ACTIONRESULT_DEFAULT))
-				result = res;
-		}
-	}
-
-	if (checkReset)
-	{
-		std::scoped_lock lock(_sceneMutex);
-		_ResetIfEmpty();
+		};
+		if (_manualRouting.Route(inputRig->Revision, TRIGGER_INPUT_UI, keyEdge, true, true, normal))
+			result = {true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
 	}
 
 	if (result.IsEaten) return result;
@@ -2459,6 +2474,7 @@ void Scene::_ApplyRuntimeAvailabilityLocked(const SessionControl::RuntimeAvailab
 	{
 		_audioEngine->PublishPendingRigSnapshot(runtime);
 		if (update.ApplyWhileQuiescent) _audioEngine->ApplyPendingRigWhileQuiescent();
+		_manualRouting.PublishRig(runtime);
 		_inputSubsystem->PublishRigInputDispatch(runtime);
 		if (update.OpenInput) _inputSubsystem->OpenRigTriggerInput(runtime->Revision);
 		if (update.Present && _workspace->Hud()) _workspace->Hud()->PublishRoutingConfig(update.Inputs, update.Midi, runtime);

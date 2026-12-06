@@ -11,6 +11,7 @@
 #include "GuiPopup.h"
 #include "GuiPopupManager.h"
 #include "GuiTriggerRename.h"
+#include "GuiToggle.h"
 #include "GuiScrollPanel.h"
 #include "GlUtils.h"
 #include "../engine/Trigger.h"
@@ -74,6 +75,55 @@ namespace gui
 		glm::vec3 _tint;
 		bool _highlighted = false;
 	};
+	class GuiHudManualToggle : public GuiToggle
+	{
+	public:
+		explicit GuiHudManualToggle(std::function<void()> request) : GuiToggle(_Params()), _request(std::move(request)) {}
+		using GuiToggle::OnAction;
+
+		actions::ActionResult OnAction(actions::TouchAction action) override
+		{
+			if (action.Touch != actions::TouchAction::TOUCH_MOUSE || action.Index != 0)
+				return actions::ActionResult::NoAction();
+			auto result = GuiElement::OnAction(action);
+			if (action.State == actions::TouchAction::TOUCH_DOWN)
+			{
+				_pressed = result.IsEaten;
+				if (_pressed) result.ActiveElement = shared_from_this();
+			}
+			else
+			{
+				const bool fire = _pressed && result.IsEaten && HitTest(action.Position);
+				_pressed = false;
+				if (fire) _request();
+			}
+			return result;
+		}
+
+		actions::ActionResult OnAction(actions::KeyAction) override { return actions::ActionResult::NoAction(); }
+		void ClearPointerState() override { _pressed = false; GuiToggle::ClearPointerState(); }
+
+	private:
+		static GuiToggleParams _Params()
+		{
+			GuiToggleParams params;
+			params.Position = {0, GuiTriggerRename::RowY};
+			params.Size = {GuiTriggerRename::ManualCellSize, GuiTriggerRename::ManualCellSize};
+			params.MinSize = params.Size;
+			params.TextureShader = "texture";
+			params.Texture = "trigger_manual";
+			params.OverTexture = "trigger_manual_over";
+			params.DownTexture = "trigger_manual_down";
+			params.ToggledTexture = "trigger_manual_toggled";
+			params.ToggledOverTexture = "trigger_manual_toggled_over";
+			params.ToggledDownTexture = "trigger_manual_toggled_down";
+			return params;
+		}
+
+		std::function<void()> _request;
+		bool _pressed = false;
+	};
+
 	class GuiHudActionButton : public GuiButton
 	{
 	public:
@@ -207,12 +257,13 @@ namespace gui
 			bool isActivate,
 			std::uint64_t rigRevision,
 			std::function<bool(std::uint64_t)> acceptInput,
+			decltype(GuiHudParams::DirectTriggerInput) directInput,
 			std::function<void(bool)> learn = {}) :
 			GuiElement(_ControlParams(params)),
 			_trigger(std::move(trigger)),
 			_isActivate(isActivate),
 			_rigRevision(rigRevision),
-			_acceptInput(std::move(acceptInput)), _learn(std::move(learn))
+			_acceptInput(std::move(acceptInput)), _directInput(std::move(directInput)), _learn(std::move(learn))
 		{
 			params.Position = {0,0}; params.GuiPassThrough = true;
 			_normalArt = std::make_shared<GuiHudPedalArt>(params);
@@ -289,14 +340,16 @@ namespace gui
 		}
 		actions::ActionResult _Dispatch(const actions::TouchAction& action)
 		{
-			if (!_acceptInput || !_acceptInput(_rigRevision))
-				return actions::ActionResult::NoAction();
 			if (auto trigger = _trigger.lock())
 			{
-				auto result = trigger->QueueExternalControlAction(_isActivate,
-					actions::TouchAction::TOUCH_DOWN == action.State,
-					action,
-					_rigRevision);
+				actions::ActionResult result;
+				if (_directInput) result = _directInput(trigger, _isActivate, _rigRevision, action);
+				else
+				{
+					if (!_acceptInput || !_acceptInput(_rigRevision)) return actions::ActionResult::NoAction();
+					result = trigger->QueueExternalControlAction(_isActivate,
+						action.State == actions::TouchAction::TOUCH_DOWN, action, _rigRevision);
+				}
 				result.ActiveElement = std::static_pointer_cast<base::GuiElement>(shared_from_this());
 				return result;
 			}
@@ -308,6 +361,7 @@ namespace gui
 		bool _isActivate;
 		std::uint64_t _rigRevision;
 		std::function<bool(std::uint64_t)> _acceptInput;
+		decltype(GuiHudParams::DirectTriggerInput) _directInput;
 		std::function<void(bool)> _learn;
 		std::shared_ptr<GuiHudPedalArt> _normalArt, _learnArt;
 		std::shared_ptr<GuiLabel> _altLabel;
@@ -328,6 +382,9 @@ GuiHud::GuiHud(GuiHudParams params) :
 	_routingEditAvailability(std::move(params.RoutingEditAvailabilityState)),
 	_currentRigRevision(std::move(params.CurrentRigRevision)),
 	_acceptTriggerInput(std::move(params.AcceptTriggerInput)),
+	_manualSelection(std::move(params.ManualSelection)),
+	_toggleManual(std::move(params.ToggleManual)),
+	_directTriggerInput(std::move(params.DirectTriggerInput)),
 	_popupManager(params.PopupManager)
 {
 	_cableEndIcon = std::make_shared<GuiHudSocket>(utils::Position2d{}, _CableEndSize, glm::vec3(1.0f));
@@ -702,14 +759,20 @@ void GuiHud::_BuildTriggerRail()
 
 	for (std::size_t i = 0u; i < _triggerNames.size(); ++i)
 	{
+		const auto id = i < _displayedRig.Triggers.size() ? _displayedRig.Triggers[i].Id : std::string{};
 		auto button = _MakeTriggerButton(_triggerNames[i],
-			i < _triggers.size() ? _triggers[i] : std::weak_ptr<engine::Trigger>(), i < _displayedRig.Triggers.size() ? _displayedRig.Triggers[i].Id : std::string{});
+			i < _triggers.size() ? _triggers[i] : std::weak_ptr<engine::Trigger>(), id);
 		auto rename = std::make_shared<GuiTriggerRename>();
 		rename->Focus = _focusEditor;
 		rename->Submit = [this](const auto& name, const auto& id, auto revision) { return _SubmitRename(name, id, revision); };
 		rename->Feedback = [this](const auto& message) { SetQuantisationFeedback(message); };
 		rename->SetDisplay(_triggerNames[i]);
 		button->AddChild(rename); // Init relinks descendants after shared ownership exists.
+		auto manual = std::make_shared<GuiHudManualToggle>([this, id, revision = _displayedRevision]
+		{
+			if (_toggleManual) SetQuantisationFeedback(_toggleManual(revision, id));
+		});
+		button->AddChild(manual);
 		GuiButtonParams closeParams;
 		closeParams.Texture = "trigger_close";
 		closeParams.OverTexture = "trigger_close_over";
@@ -747,7 +810,7 @@ void GuiHud::_BuildTriggerRail()
 		sourceParams.ClipText = true; sourceParams.Ellipsize = true; sourceParams.GuiPassThrough = true;
 		auto sourceLabel = std::make_shared<GuiLabel>(sourceParams);
 		button->AddChild(sourceLabel);
-		_triggerWidgets.push_back({ button, close, edit, rename, inputSocket, outputSocket, sourceLabel });
+		_triggerWidgets.push_back({ button, close, edit, rename, inputSocket, outputSocket, sourceLabel, manual });
 		_triggerList->AddChild(button);
 	}
 	const auto logicalHeight = _triggerNames.empty() ? 1u :
@@ -1543,6 +1606,7 @@ void GuiHud::_FilterCableHits(std::vector<CableInteraction::Endpoint>& endpoints
 			const auto control = widgets.Card->FindTopmostDescendant(widgets.Card->GlobalToLocal(global));
 			if (widgets.Edit->HitTest(widgets.Edit->GlobalToLocal(global)) ||
 				widgets.Close->HitTest(widgets.Close->GlobalToLocal(global)) ||
+				widgets.Manual->HitTest(widgets.Manual->GlobalToLocal(global)) ||
 				std::dynamic_pointer_cast<GuiHudTriggerPedal>(control) ||
 				std::dynamic_pointer_cast<GuiHudActionButton>(control) ||
 				widgets.Rename->HitLabel(widgets.Rename->GlobalToLocal(global)))
@@ -1709,6 +1773,8 @@ void GuiHud::_UpdateRoutingEditPresentation()
 	const bool ready = availability == RoutingEditAvailability::Ready;
 	if (_addTriggerButton)
 		_addTriggerButton->SetEnabled(ready);
+	const auto manual = _manualSelection ? _manualSelection() : nullptr;
+	const bool manualActive = manual && manual->RigRevision == _displayedRevision && !manual->Selected.empty();
 	for (size_t i = 0u; i < _triggerWidgets.size(); ++i)
 	{
 		const auto trigger = i < _triggers.size() ? _triggers[i].lock() : nullptr;
@@ -1716,6 +1782,10 @@ void GuiHud::_UpdateRoutingEditPresentation()
 		_triggerWidgets[i].Edit->SetEnabled(_CanEditTrigger(i));
 		_triggerWidgets[i].Edit->SetVisible(!_triggerWidgets[i].Rename->Active());
 		_triggerWidgets[i].Rename->Update(availability == RoutingEditAvailability::Applying);
+		const bool selected = manualActive && i < _displayedRig.Triggers.size() &&
+			std::find(manual->Selected.begin(), manual->Selected.end(), _displayedRig.Triggers[i].Id) != manual->Selected.end();
+		_triggerWidgets[i].Manual->SetToggleState(selected ? GuiToggleParams::TOGGLE_ON : GuiToggleParams::TOGGLE_OFF, true);
+		_triggerWidgets[i].Rename->SetManualAppearance(manualActive, selected);
 	}
 
 	if (!_routingStatusLabel || !_overdubSourceFeedback.empty() || !_performanceGroupFeedback.empty() || !_quantisationFeedback.empty() || _lastRoutingEditAvailability == availability)
@@ -2567,7 +2637,7 @@ std::shared_ptr<GuiButton> GuiHud::_MakeTriggerButton(const std::string& text,
 	activateParams.OutTexture = "trigger_activate_down_out";
 	activateParams.GuiPassThrough = false;
 	auto activatePedal = std::make_shared<GuiHudTriggerPedal>(activateParams, trigger, true,
-		_displayedRevision, _acceptTriggerInput, [this, id](bool alt) { _OpenTriggerLearn(id, true, alt); });
+		_displayedRevision, _acceptTriggerInput, _directTriggerInput, [this, id](bool alt) { _OpenTriggerLearn(id, true, alt); });
 	activatePedal->SetAltOverlay(_altLearnHeld); button->AddChild(activatePedal);
 
 	base::GuiElementParams ditchParams;
@@ -2580,7 +2650,7 @@ std::shared_ptr<GuiButton> GuiHud::_MakeTriggerButton(const std::string& text,
 	ditchParams.OutTexture = "trigger_ditch_down_out";
 	ditchParams.GuiPassThrough = false;
 	auto ditchPedal = std::make_shared<GuiHudTriggerPedal>(ditchParams, std::move(trigger), false,
-		_displayedRevision, _acceptTriggerInput, [this, id](bool alt) { _OpenTriggerLearn(id, false, alt); });
+		_displayedRevision, _acceptTriggerInput, _directTriggerInput, [this, id](bool alt) { _OpenTriggerLearn(id, false, alt); });
 	ditchPedal->SetAltOverlay(_altLearnHeld); button->AddChild(ditchPedal);
 	return button;
 }

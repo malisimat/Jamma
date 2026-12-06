@@ -135,6 +135,9 @@
 	<ClInclude Include="src\engine\RigCoordinator.h">
 	  <Filter>src\engine</Filter>
 	</ClInclude>
+	<ClInclude Include="src\engine\ManualTriggerRouting.h">
+	  <Filter>src\engine</Filter>
+	</ClInclude>
     <ClInclude Include="lib\rtaudio\RtAudio.h">
       <Filter>lib\rtaudio</Filter>
     </ClInclude>
@@ -722,6 +725,9 @@
 	  <Filter>src\engine</Filter>
 	</ClCompile>
 	<ClCompile Include="src\engine\RigCoordinator.cpp">
+	  <Filter>src\engine</Filter>
+	</ClCompile>
+	<ClCompile Include="src\engine\ManualTriggerRouting.cpp">
 	  <Filter>src\engine</Filter>
 	</ClCompile>
     <ClCompile Include="src\engine\Loop.cpp">

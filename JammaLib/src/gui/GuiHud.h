@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../engine/ManualTriggerRouting.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -57,11 +59,16 @@ namespace gui
 		// Scene-serialized observation; unlike AcceptTriggerInput this never admits an edge.
 		std::function<std::uint64_t()> CurrentRigRevision;
 		std::function<bool(std::uint64_t)> AcceptTriggerInput;
+		std::function<std::shared_ptr<const engine::ManualTriggerRouting::View>()> ManualSelection;
+		std::function<std::string(std::uint64_t, const std::string&)> ToggleManual;
+		std::function<actions::ActionResult(const std::shared_ptr<engine::Trigger>&, bool,
+			std::uint64_t, const actions::TouchAction&)> DirectTriggerInput;
 		std::function<void(const std::shared_ptr<base::GuiElement>&, bool)> FocusEditor;
 		GuiPopupManager* PopupManager = nullptr;
 	};
 
 	class GuiButton;
+	class GuiToggle;
 	class GuiLabel;
 	class GuiPopup;
 	class GuiScrollPanel;
@@ -274,6 +281,7 @@ namespace gui
 			std::shared_ptr<base::GuiElement> InputSocket;
 			std::shared_ptr<base::GuiElement> OutputSocket;
 			std::shared_ptr<GuiLabel> SourceLabel;
+			std::shared_ptr<GuiToggle> Manual;
 		};
 
 
@@ -354,6 +362,9 @@ namespace gui
 		std::function<RoutingEditAvailability()> _routingEditAvailability;
 		std::function<std::uint64_t()> _currentRigRevision;
 		std::function<bool(std::uint64_t)> _acceptTriggerInput;
+		decltype(GuiHudParams::ManualSelection) _manualSelection;
+		decltype(GuiHudParams::ToggleManual) _toggleManual;
+		decltype(GuiHudParams::DirectTriggerInput) _directTriggerInput;
 		std::optional<RoutingEditAvailability> _lastRoutingEditAvailability;
 		GuiPopupManager* _popupManager = nullptr;
 		bool _revealNewestTrigger = false;

@@ -100,6 +100,9 @@ RigCoordinator::SnapshotPtr RigCoordinator::_BuildSnapshot(std::uint64_t revisio
 					{ acceptedSnapshot->Triggers[acceptedIndex].Instance, instance });
 			}
 		}
+		for (const auto control : {TRIGGER_CONTROL_ACTIVATE, TRIGGER_CONTROL_DITCH})
+			for (const auto& binding : instance->ControlBindings(control))
+				snapshot->InputDispatch.ManualBindings.Add(control, binding);
 		std::shared_ptr<base::ActionReceiver> receiver;
 		if (stationIndex.has_value())
 		{
