@@ -212,7 +212,7 @@ void SessionControl::PumpSerial(StationAccess access)
 {
 	std::scoped_lock midiLock(_midiLifecycleMutex);
 	if (!_midiActive.load(std::memory_order_acquire)) return;
-	_input->PumpSerial(access.Stations, _audio->GetStreamParams(), access.Mutex);
+	_input->PumpSerial(_audio->GetStreamParams(), access.Mutex);
 }
 
 bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& ninjam, const std::shared_ptr<utils::Timer>& clock, bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection, StationAccess access, const Effects& effects)

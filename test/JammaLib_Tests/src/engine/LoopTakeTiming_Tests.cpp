@@ -1548,12 +1548,12 @@ TEST(TriggerBindingLearn, FreshValidatedPassiveIngressFreezesOneCandidateAndInfe
     router.RequestTriggerLearn({10u,2u,1u}); router.PumpMidi({station},230u,config,params);
     const std::string serial = "serial-test";
     midi::MidiRouterCaptureTestAccess::Serial(router,serial,true);
-    router.PumpSerial({station},config,params); ASSERT_TRUE(router.TriggerLearnObservation()->Binding);
+    router.PumpSerial(config,params); ASSERT_TRUE(router.TriggerLearnObservation()->Binding);
     EXPECT_EQ(io::RigFile::BindingSource::Serial,router.TriggerLearnObservation()->Binding->Source);
     router.RequestTriggerLearn({10u,3u,1u}); router.PumpMidi({station},240u,config,params);
-    midi::MidiRouterCaptureTestAccess::Serial(router,serial,true); router.PumpSerial({station},config,params);
+    midi::MidiRouterCaptureTestAccess::Serial(router,serial,true); router.PumpSerial(config,params);
     EXPECT_FALSE(router.TriggerLearnObservation()->Binding); // Repeated reports cannot teach a fresh edge.
-    midi::MidiRouterCaptureTestAccess::Serial(router,serial,false); router.PumpSerial({station},config,params);
+    midi::MidiRouterCaptureTestAccess::Serial(router,serial,false); router.PumpSerial(config,params);
     ASSERT_TRUE(router.TriggerLearnObservation()->Binding); EXPECT_EQ(0u,router.TriggerLearnObservation()->Binding->Press.State);
     router.RequestTriggerLearn({10u,4u,1u}); router.PumpMidi({station},250u,config,params);
     router.ObserveTriggerLearnKey(69u); EXPECT_FALSE(router.TriggerLearnObservation()->Binding);

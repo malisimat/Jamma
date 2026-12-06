@@ -22,12 +22,6 @@ namespace io
 		std::shared_ptr<const TriggerBindingLearn::Observation> TriggerLearnObservation() const { return _midiRouter.TriggerLearnObservation(); }
 		void ObserveTriggerLearnKey(unsigned int key) { _midiRouter.ObserveTriggerLearnKey(key); }
 		bool VstCcLearnActive() const { return _midiRouter.VstCcLearnActive(); }
-	    struct PumpResult
-		{
-			bool Activated = false;
-			bool Ditched = false;
-		};
-
 		IoInputSubsystem(io::UserConfig userConfig, io::LoggingConfig loggingConfig);
 		~IoInputSubsystem();
 		midi::MidiInputInventory InventoryMidiInputs();
@@ -62,14 +56,12 @@ namespace io
 		void CloseGlobalKeyCapture();
 		bool PumpGlobalKeyCapture(actions::KeyAction& action) noexcept;
 
-		PumpResult PumpMidi(std::vector<std::shared_ptr<engine::Station>>& stations,
+		void PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			std::uint64_t audioSampleCounter,
 			const audio::AudioStreamParams& streamParams,
 			std::mutex& audioMutex);
 
-		PumpResult PumpSerial(const std::vector<std::shared_ptr<engine::Station>>& stations,
-			const audio::AudioStreamParams& streamParams,
-			std::mutex& audioMutex);
+		void PumpSerial(const audio::AudioStreamParams& streamParams, std::mutex& audioMutex);
 
 		actions::ActionResult HandleAutomationKey(const actions::KeyAction& action,
 			const std::vector<std::shared_ptr<engine::Station>>& stations,

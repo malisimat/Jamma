@@ -91,12 +91,6 @@ namespace midi
 			std::vector<std::vector<LiveMidiRecipient>> RecipientsByDeviceSlot;
 		};
 
-		struct TriggerDispatchSummary
-		{
-			bool Activated = false;
-			bool Ditched = false;
-		};
-
 		MidiRouter() = default;
 		~MidiRouter() { CloseMidi(); CloseSerial(); }
 
@@ -130,13 +124,12 @@ namespace midi
 		// through Scene lifecycle ownership. CloseSerial joins readers and clears devices.
 		std::vector<std::string> ConnectedSerialDeviceIds() const;
 
-		TriggerDispatchSummary PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
+		void PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			std::uint64_t globalSampleNow,
 			const io::UserConfig& userConfig,
 			const audio::AudioStreamParams& audioParams) noexcept;
 
-		TriggerDispatchSummary PumpSerial(const std::vector<std::shared_ptr<engine::Station>>& stations,
-			const io::UserConfig& userConfig,
+		void PumpSerial(const io::UserConfig& userConfig,
 			const audio::AudioStreamParams& audioParams) noexcept;
 
 		actions::ActionResult HandleAutomationKey(const actions::KeyAction& action,
@@ -267,7 +260,7 @@ namespace midi
 			std::int64_t EventTimeUsec = 0;
 		};
 
-		TriggerDispatchSummary _DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
+		void _DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
 			const midi::MidiEvent& event, unsigned int physicalChannel, std::uint8_t effectiveStationChannel,
 			std::int64_t eventSteadyMicros,
 			const io::UserConfig& userConfig,

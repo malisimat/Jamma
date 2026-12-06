@@ -1265,23 +1265,22 @@ void MidiRouter::_ConsumeEditorAutomation(const std::vector<std::shared_ptr<engi
 	}
 }
 
-MidiRouter::TriggerDispatchSummary MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
+void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
 	std::uint64_t globalSampleNow,
 	const io::UserConfig& userConfig,
 	const audio::AudioStreamParams& audioParams) noexcept
 {
-	TriggerDispatchSummary summary;
 	_ArmTriggerLearn();
 	bool captureOverflow = false;
 	MidiInputEndpoint::RigMidiIngressEvent queued{};
 	const auto midiInputs = _midiInputs.load(std::memory_order_acquire);
 	if (!midiInputs)
 	{
-	    for (const auto& station : stations)
-        if (station) station->CompleteMidiIngressPump(static_cast<std::uint32_t>(globalSampleNow), captureOverflow);
+		for (const auto& station : stations)
+			if (station) station->CompleteMidiIngressPump(static_cast<std::uint32_t>(globalSampleNow), captureOverflow);
 
-	_ConsumeEditorAutomation(stations, globalSampleNow, audioParams);
-		return summary;
+		_ConsumeEditorAutomation(stations, globalSampleNow, audioParams);
+		return;
 	}
 	for (const auto& input : *midiInputs)
 	{
@@ -1322,10 +1321,8 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpMidi(const std::vector<std::s
 					_ObserveTriggerLearn(std::move(*binding), ingress.Channel());
 
 			lost |= observeDrop();
-			auto dispatch = _DispatchMidiTriggerEvent(*input, triggerEvent, ingress.Channel(), queued.EffectiveStationChannel,
+			_DispatchMidiTriggerEvent(*input, triggerEvent, ingress.Channel(), queued.EffectiveStationChannel,
 				queued.EventSteadyMicros, userConfig, audioParams, dispatchState, lost);
-			summary.Activated = summary.Activated || dispatch.Activated;
-			summary.Ditched = summary.Ditched || dispatch.Ditched;
 			// Derive trigger and station events independently from the raw ingress event.
 			const auto msgType = ingress.MessageType();
 			if (_loggingVerbose && (msgType == midi::MidiEvent::NoteOn || msgType == midi::MidiEvent::NoteOff))
@@ -1434,15 +1431,11 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpMidi(const std::vector<std::s
         if (station) station->CompleteMidiIngressPump(static_cast<std::uint32_t>(globalSampleNow), captureOverflow);
 
 	_ConsumeEditorAutomation(stations, globalSampleNow, audioParams);
-
-	return summary;
 }
 
-MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std::shared_ptr<engine::Station>>& stations,
-	const io::UserConfig& userConfig,
+void MidiRouter::PumpSerial(const io::UserConfig& userConfig,
 	const audio::AudioStreamParams& audioParams) noexcept
 {
-	TriggerDispatchSummary summary;
 	_ArmTriggerLearn();
 	static const std::string EmptyDevice;
 	const auto generation = _triggerLearnLifecycle.load(std::memory_order_acquire);
@@ -1509,7 +1502,7 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std:
 			{
 				if (!trigger) continue;
 				std::optional<engine::KeyboardTriggerReceipt> admitted;
-				auto res = trigger->QueueInputEvent(engine::TRIGGER_INPUT_JOB,
+				trigger->QueueInputEvent(engine::TRIGGER_INPUT_JOB,
 					dispatch->Revision,
 					engine::TriggerSource::TRIGGER_SERIAL,
 					ev.ButtonIndex,
@@ -1517,12 +1510,6 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std:
 					action,
 					device, std::nullopt, std::nullopt, recipients ? &admitted : nullptr, nullptr, std::nullopt, pressOnly);
 				if (admitted) recipients->push_back({trigger, std::move(*admitted)});
-				if (!res.IsEaten)
-					continue;
-				if (res.ResultType == actions::ACTIONRESULT_ACTIVATE)
-					summary.Activated = true;
-				else if (res.ResultType == actions::ACTIONRESULT_DITCH)
-					summary.Ditched = true;
 			}
 		};
 		if (_manualRouting)
@@ -1535,24 +1522,21 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std:
 		}
 		else if (gateOpen) dispatchNormal(nullptr, false);
 	}
-
-	return summary;
 }
 
-MidiRouter::TriggerDispatchSummary MidiRouter::_DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
+void MidiRouter::_DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
 	const midi::MidiEvent& event, unsigned int physicalChannel, std::uint8_t effectiveStationChannel,
 	std::int64_t eventSteadyMicros,
 	const io::UserConfig& userConfig,
 	const audio::AudioStreamParams& audioParams,
 	const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost)
 {
-	TriggerDispatchSummary summary;
+	if (!routes) return;
 	base::Action triggerAction;
 	triggerAction.SetUserConfig(userConfig);
 	triggerAction.SetAudioParams(audioParams);
 	triggerAction.SetActionTime(utils::Timer::GetTime());
 
-	if (!routes) return summary;
 	const auto gateOpen = _rigTriggerInputGate.TryAcceptJob(routes->Revision);
 	const auto dispatchNormal = [&](std::vector<engine::ManualTriggerRouting::NormalDestination>* recipients, bool pressOnly)
 	{
@@ -1563,20 +1547,11 @@ MidiRouter::TriggerDispatchSummary MidiRouter::_DispatchMidiTriggerEvent(const M
 
 			const actions::TriggerAction::MidiCaptureSource captureSource{effectiveStationChannel, route.CaptureDeviceIndex};
 			std::optional<engine::KeyboardTriggerReceipt> admitted;
-			auto res = route.Trigger->QueueMidiInputEvent(engine::TRIGGER_INPUT_JOB,
+			route.Trigger->QueueMidiInputEvent(engine::TRIGGER_INPUT_JOB,
 				routes->Revision, event, triggerAction, eventSteadyMicros, route.DeviceName, captureSource,
 				recipients ? &admitted : nullptr, pressOnly);
 			if (admitted) recipients->push_back({route.Trigger, std::move(*admitted)});
-			if (!res.IsEaten)
-				continue;
-
-			if (res.ResultType == actions::ACTIONRESULT_ACTIVATE)
-				summary.Activated = true;
-			else if (res.ResultType == actions::ACTIONRESULT_DITCH)
-				summary.Ditched = true;
-
 		}
-
 	};
 	if (_manualRouting)
 	{
@@ -1590,8 +1565,6 @@ MidiRouter::TriggerDispatchSummary MidiRouter::_DispatchMidiTriggerEvent(const M
 				[&](auto* recipients) { dispatchNormal(recipients, true); });
 	}
 	else if (gateOpen) dispatchNormal(nullptr, false);
-
-	return summary;
 }
 
 std::uint64_t MidiRouter::_PackLiveMidiInputConfig(std::uint32_t generation,
