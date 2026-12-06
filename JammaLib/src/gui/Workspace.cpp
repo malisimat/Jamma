@@ -1845,6 +1845,8 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 	if (17u == action.KeyChar)
 	{
 		const bool wasCtrlHeld = _ctrlHeld;
+		// HUD pedals and name presses own their matching mouse release.
+		const bool hudCapture = _pointer.IsCapturedBy(PointerInteraction::Owner::Hud);
 		_ctrlHeld = actions::KeyAction::KEY_DOWN == action.KeyActionType;
 		// The loop grid keeps its existing Ctrl/Space overlay gestures; only its
 		// text editor (and true modal/text capture) suppresses those shortcuts.
@@ -1855,10 +1857,10 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 			const bool rackCtrl = _ctrlHeld && !contextualText && !_editor->IsEngaged() &&
 				!_interaction->OwnsPointer() && !_pointer.Captured() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
 			_UpdateVstCtrlHoverLocked(access.Stations, rackCtrl);
-			_interaction->OnCtrlModifierChanged(_ctrlHeld && !contextualText && !_vstCtrlHover, action.GetActionTime(),
+			_interaction->OnCtrlModifierChanged(_ctrlHeld && !contextualText && !_vstCtrlHover && !hudCapture, action.GetActionTime(),
 				InteractionContextLocked(access, presentation), [this, &access, &presentation](const auto& path) { return _ChildFromPathLocked(path, access); });
 		}
-		if (_ctrlHeld && !wasCtrlHeld && !contextualText && !(*_editor).IsEngaged() && !_vstCtrlHover)
+		if (_ctrlHeld && !wasCtrlHeld && !contextualText && !(*_editor).IsEngaged() && !_vstCtrlHover && !hudCapture)
 		{
 			_focusManager.ClearFocus();
 			if (auto active = _pointer.Captured()) active->ClearPointerState();
@@ -2252,7 +2254,6 @@ bool Workspace::PrepareKeyboard(KeyAction& action, StationAccess access)
 
 void Workspace::ResetKeyboardObservation()
 {
-	if (_racks) _racks->ResetTemplateKeys();
 	const bool leftWindowsHeld = _learnKeysDown[VK_LWIN], rightWindowsHeld = _learnKeysDown[VK_RWIN];
 	_learnKeysDown.fill(false);
 	// Windows modifiers have no Action flag. Require their observed release,

@@ -1187,6 +1187,13 @@ TEST(Scene, SettingsReceivesNextPressAndReleaseAfterWheelScroll) {
 TEST(Scene, HudLabelAndPanelCaptureBeforeUnderlyingControlsAndKeepTheirRelease) {
 	SettingsTestScene scene(SceneParams({ "" }, {}, { 1200u, 800u }), io::UserConfig{});
 	gui::GuiHudParams params; params.Size = {1200u, 800u};
+	std::vector<actions::TouchAction::TouchState> pedalEdges;
+	params.DirectTriggerInput = [&](const auto&, bool activate, std::uint64_t revision, const actions::TouchAction& action) {
+		EXPECT_TRUE(activate);
+		EXPECT_EQ(7u, revision);
+		pedalEdges.push_back(action.State);
+		return actions::ActionResult{true};
+	};
 	const auto hud = std::make_shared<gui::GuiHud>(params);
 	scene.SetHudForInputTest(hud); // Idle test-owned routing; no audio-device heartbeat.
 	engine::RigSnapshot routing; routing.Revision = 7u;
@@ -1238,6 +1245,24 @@ TEST(Scene, HudLabelAndPanelCaptureBeforeUnderlyingControlsAndKeepTheirRelease) 
 	EXPECT_EQ(base::GuiElement::STATE_NORMAL, underneath->GetState()); EXPECT_FALSE(scene.HasSelection());
 	touch.State = TouchAction::TOUCH_DOWN;
 	EXPECT_EQ(underneath, scene.OnAction(touch).ActiveElement.lock());
+	touch.State = TouchAction::TOUCH_UP;
+	scene.OnAction(touch);
+
+	const auto activate = card->TryGetChild(2);
+	ASSERT_TRUE(activate);
+	touch.Position = activate->GlobalPosition() + utils::Position2d{10, 10};
+	touch.State = TouchAction::TOUCH_DOWN;
+	ASSERT_EQ(activate, scene.OnAction(touch).ActiveElement.lock());
+	actions::KeyAction ctrl;
+	ctrl.KeyChar = 17u;
+	ctrl.KeyActionType = actions::KeyAction::KEY_DOWN;
+	scene.OnAction(ctrl);
+	touch.Position = {500, 400};
+	touch.State = TouchAction::TOUCH_UP;
+	EXPECT_TRUE(scene.OnAction(touch).IsEaten);
+	EXPECT_EQ((std::vector{TouchAction::TOUCH_DOWN, TouchAction::TOUCH_UP}), pedalEdges);
+	ctrl.KeyActionType = actions::KeyAction::KEY_UP;
+	scene.OnAction(ctrl);
 }
 
 TEST(Scene, SettingsReceivesNextControlAfterGuiCaptureCancellation) {

@@ -2312,7 +2312,6 @@ void Scene::ApplyDeferredHoverUpdates()
 
 ActionResult Scene::OnAction(KeyAction action)
 {
-	action.SetActionTime(Timer::GetTime());
 	const bool freshLearnKey = _workspace->PrepareKeyboard(action, { _sceneMutex, _stations });
 	const bool contextual = _operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
 		_workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged();
