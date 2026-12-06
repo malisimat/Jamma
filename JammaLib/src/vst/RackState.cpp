@@ -212,31 +212,6 @@ bool RackState::CaptureEntries(const VstChain& chain, std::vector<io::JamFile::V
 	return true;
 }
 
-bool RackState::CaptureTemplate(const std::string& pluginId, std::vector<io::JamFile::VstEntry>& output) const
-{
-	auto group = std::make_shared<VstChain>();
-	std::vector<io::JamFile::VstEntry> entries;
-	const auto revision = Revision();
-	{
-		std::lock_guard lock(_vstPathsMutex);
-		const auto found = std::find_if(_vstSavedEntries.begin(), _vstSavedEntries.end(),
-			[&](const auto& entry) { return entry.Id == pluginId; });
-		if (found == _vstSavedEntries.end()) return false;
-		const auto chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : ActiveChain();
-		if (!chain || chain->NumPlugins() != _vstSavedEntries.size()) return false;
-		for (std::size_t index = 0u; index < _vstSavedEntries.size(); ++index)
-		{
-			const auto& entry = _vstSavedEntries[index];
-			if (entry.GroupId != found->GroupId) continue;
-			group->AddSlot(chain->GetPlugin(index), entry.GroupId);
-			entries.push_back(entry);
-		}
-	}
-	if (!CaptureEntries(*group, entries) || Revision() != revision) return false;
-	output = std::move(entries);
-	return true;
-}
-
 void RackState::_StageRequestLocked(JobAction& action)
 {
     action.VstRequestId=utils::GetGuid();

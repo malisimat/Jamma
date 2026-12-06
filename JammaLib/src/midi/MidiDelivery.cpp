@@ -1127,12 +1127,10 @@ void MidiDelivery::BeginRetiredBlock(const PreparedState& state,
 }
 
 void MidiDelivery::ProcessBlock(const PreparedState& state,
-	std::span<const std::shared_ptr<engine::LoopTake>> takes, std::span<float* const> instrumentPtrs,
-	bool vstActive, const std::atomic<bool>& membershipRemoving,
+	std::span<float* const> instrumentPtrs, const std::atomic<bool>& membershipRemoving,
 	unsigned int sampsToRead,
 	std::uint32_t blockStartSample, bool discontinuity) noexcept
 {
-	(void)takes; // SourceGroups pin the accepted membership.
 	if (discontinuity)
 	{
 		_hasDiscontinuityCutoff = true;
@@ -1149,98 +1147,94 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 				if (binding && binding->Loop) binding->Loop->RequestHeldFlush();
 	}
 
-	if (vstActive)
+	// A route/mask publication releases only this live owner's contribution.
+	// Recorded owners keep their notes and pedal state on the same processor.
+	for (auto index = 0u; index < state.MidiDestinations.size(); ++index)
 	{
-		// A route/mask publication releases only this live owner's contribution.
-		// Recorded owners keep their notes and pedal state on the same processor.
-		for (auto index = 0u; index < state.MidiDestinations.size(); ++index)
+		const auto& destination = state.MidiDestinations[index];
+		// A preceding callback can finish retiring a processor after its
+		// revival has already been prepared. Re-arm retirement on adoption.
+		if (destination->RetirementReleased.load(std::memory_order_relaxed))
+			destination->RetirementReleased.store(false, std::memory_order_release);
+		const auto effective = state.DestinationLiveChannels[index];
+		auto removed = static_cast<std::uint16_t>(destination->AppliedLiveChannels & ~effective);
+		for (auto channel = 0u; channel < 16u; ++channel)
+			if (destination->AppliedLiveRetirements[channel] != state.DestinationLiveRetirements[index][channel])
+				removed |= static_cast<std::uint16_t>(1u << channel);
+		destination->AppliedLiveRetirements = state.DestinationLiveRetirements[index];
+		destination->AppliedLiveChannels = effective;
+		if (!removed) continue;
+		for (auto channel = 0u; channel < 16u; ++channel)
 		{
-			const auto& destination = state.MidiDestinations[index];
-			// A preceding callback can finish retiring a processor after its
-			// revival has already been prepared. Re-arm retirement on adoption.
-			if (destination->RetirementReleased.load(std::memory_order_relaxed))
-				destination->RetirementReleased.store(false, std::memory_order_release);
-			const auto effective = state.DestinationLiveChannels[index];
-			auto removed = static_cast<std::uint16_t>(destination->AppliedLiveChannels & ~effective);
-			for (auto channel = 0u; channel < 16u; ++channel)
-				if (destination->AppliedLiveRetirements[channel] != state.DestinationLiveRetirements[index][channel])
-					removed |= static_cast<std::uint16_t>(1u << channel);
-			destination->AppliedLiveRetirements = state.DestinationLiveRetirements[index];
-			destination->AppliedLiveChannels = effective;
-			if (!removed) continue;
-			for (auto channel = 0u; channel < 16u; ++channel)
+			if (!(removed & (1u << channel))) continue;
+			if (destination->LiveSustain.test(channel))
 			{
-				if (!(removed & (1u << channel))) continue;
-				if (destination->LiveSustain.test(channel))
-				{
-					destination->LiveSustain.reset(channel);
-					if (!destination->RecordedSustainOwners[channel]) destination->PendingSustainRelease.set(channel);
-				}
-				for (auto note = 0u; note < 128u; ++note)
-				{
-					const auto slot = midi::MidiNote::NoteSlot(static_cast<std::uint8_t>(channel), static_cast<std::uint8_t>(note));
-					if (!destination->LiveHeld.test(slot)) continue;
-					destination->LiveHeld.reset(slot);
-					if (!destination->RecordedAudibleOwners[slot]) destination->PendingReleases.set(slot);
-				}
+				destination->LiveSustain.reset(channel);
+				if (!destination->RecordedSustainOwners[channel]) destination->PendingSustainRelease.set(channel);
+			}
+			for (auto note = 0u; note < 128u; ++note)
+			{
+				const auto slot = midi::MidiNote::NoteSlot(static_cast<std::uint8_t>(channel), static_cast<std::uint8_t>(note));
+				if (!destination->LiveHeld.test(slot)) continue;
+				destination->LiveHeld.reset(slot);
+				if (!destination->RecordedAudibleOwners[slot]) destination->PendingReleases.set(slot);
 			}
 		}
-		for (const auto& destination : state.MidiDestinations)
+	}
+	for (const auto& destination : state.MidiDestinations)
+	{
+		destination->RecoveringCompensationChange = false;
+		const auto epoch = destination->CompensationEpoch.load(std::memory_order_acquire);
+		if (epoch != destination->AppliedCompensationEpoch)
 		{
-			destination->RecoveringCompensationChange = false;
-			const auto epoch = destination->CompensationEpoch.load(std::memory_order_acquire);
-			if (epoch != destination->AppliedCompensationEpoch)
-			{
-				const auto recordedHeld = destination->PluginHeld & ~destination->LiveHeld;
+			const auto recordedHeld = destination->PluginHeld & ~destination->LiveHeld;
+			for (const auto& routes : state.MidiPlaybackRoutes)
+				for (const auto& binding : routes)
+					if (binding && binding->Destination == destination)
+						_DropRecordedAudibleOwner(*destination, *binding);
+			const bool affected = destination->ScheduledCount > 0u || recordedHeld.any();
+			for (auto index = std::size_t{ 0u }; index < destination->ScheduledCount; ++index)
+				if (auto* owner = destination->Scheduled[index].Owner)
+					owner->QueuedEvents.fetch_sub(1u, std::memory_order_release);
+			destination->ScheduledCount = 0u;
+			destination->PendingReleases |= recordedHeld;
+			destination->ActiveCompensationDelaySamps = destination->CompensationDelaySamps.load(std::memory_order_acquire);
+			destination->AppliedCompensationEpoch = epoch;
+			destination->RecoveringCompensationChange = affected;
+			if (affected)
 				for (const auto& routes : state.MidiPlaybackRoutes)
 					for (const auto& binding : routes)
-						if (binding && binding->Destination == destination)
-							_DropRecordedAudibleOwner(*destination, *binding);
-				const bool affected = destination->ScheduledCount > 0u || recordedHeld.any();
-				for (auto index = std::size_t{ 0u }; index < destination->ScheduledCount; ++index)
-					if (auto* owner = destination->Scheduled[index].Owner)
-						owner->QueuedEvents.fetch_sub(1u, std::memory_order_release);
-				destination->ScheduledCount = 0u;
-				destination->PendingReleases |= recordedHeld;
-				destination->ActiveCompensationDelaySamps = destination->CompensationDelaySamps.load(std::memory_order_acquire);
-				destination->AppliedCompensationEpoch = epoch;
-				destination->RecoveringCompensationChange = affected;
-				if (affected)
-					for (const auto& routes : state.MidiPlaybackRoutes)
-						for (const auto& binding : routes)
-							if (binding && binding->Destination == destination && binding->Loop)
-								binding->Loop->RequestHeldFlush();
-			}
-			destination->BlockHeldAtStart = destination->PluginHeld;
-			destination->BlockSustainAtStart = destination->PluginSustain;
-			destination->BlockTouched.reset();
+						if (binding && binding->Destination == destination && binding->Loop)
+							binding->Loop->RequestHeldFlush();
 		}
-		_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, discontinuity);
-		_DrainPendingMidiReleases(state, blockStartSample);
+		destination->BlockHeldAtStart = destination->PluginHeld;
+		destination->BlockSustainAtStart = destination->PluginSustain;
+		destination->BlockTouched.reset();
 	}
+	_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, discontinuity);
+	_DrainPendingMidiReleases(state, blockStartSample);
 
 	constexpr auto MaxLiveMidiEventsPerBlock = 64u;
 	// Reset releases are staged while quiescent, then delivered after the plugin
 	// begins its block. Sending them on the UI thread would be cleared by Begin.
 	unsigned int resetReleaseBudget = MaxLiveMidiEventsPerBlock;
 	auto resetScanBudget = midi::MidiNote::TotalNoteSlots;
-	if (vstActive)
-		for (const auto& destination : state.MidiDestinations)
+	for (const auto& destination : state.MidiDestinations)
+	{
+		if (resetScanBudget == 0u || resetReleaseBudget == 0u) break;
+		if (destination->PendingLiveReset.none()) continue;
+		for (std::size_t slot = 0; slot < midi::MidiNote::TotalNoteSlots && resetReleaseBudget > 0u && resetScanBudget > 0u; ++slot)
 		{
-			if (resetScanBudget == 0u || resetReleaseBudget == 0u) break;
-			if (destination->PendingLiveReset.none()) continue;
-			for (std::size_t slot = 0; slot < midi::MidiNote::TotalNoteSlots && resetReleaseBudget > 0u && resetScanBudget > 0u; ++slot)
-			{
-				--resetScanBudget;
-				if (!destination->PendingLiveReset.test(slot)) continue;
-				destination->PendingLiveReset.reset(slot);
-				--resetReleaseBudget;
-				if (destination->RecordedAudibleOwners[slot] == 0u && !destination->LiveHeld.test(slot)
-					&& destination->PluginHeld.test(slot))
-					_TryDeliverMidiNow(*destination, MidiEvent::MakeNoteOff(blockStartSample,
-						static_cast<std::uint8_t>(slot / 128u), static_cast<std::uint8_t>(slot % 128u)), true);
-			}
+			--resetScanBudget;
+			if (!destination->PendingLiveReset.test(slot)) continue;
+			destination->PendingLiveReset.reset(slot);
+			--resetReleaseBudget;
+			if (destination->RecordedAudibleOwners[slot] == 0u && !destination->LiveHeld.test(slot)
+				&& destination->PluginHeld.test(slot))
+				_TryDeliverMidiNow(*destination, MidiEvent::MakeNoteOff(blockStartSample,
+					static_cast<std::uint8_t>(slot / 128u), static_cast<std::uint8_t>(slot % 128u)), true);
 		}
+	}
 	auto releaseSlotBudget = static_cast<unsigned int>(midi::MidiNote::TotalNoteSlots);
 	for (auto dispatched = 0u; dispatched < MaxLiveMidiEventsPerBlock; ++dispatched)
 	{
@@ -1301,7 +1295,7 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 			blockStartSample,
 			blockStartSample);
 		const bool release = liveMidi.IsNoteOff() || (liveMidi.MessageType() == 0xb0u && liveMidi.data1 == 64u && liveMidi.data2 < 64u);
-		if (vstActive && (!membershipRemoving.load(std::memory_order_acquire) || release) && ((state.EnabledChannels & (1u << liveMidi.Channel())) != 0u || release))
+		if ((!membershipRemoving.load(std::memory_order_acquire) || release) && ((state.EnabledChannels & (1u << liveMidi.Channel())) != 0u || release))
 		{
 			auto revision = syntheticEntry.LiveNoteOnRevision;
 			if (liveMidi.MessageType() == 0xb0u && liveMidi.data1 == 64u && liveMidi.data2 >= 64u)
@@ -1370,11 +1364,6 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 		allRetiredReleased &= released;
 	}
 	if (allRetiredReleased) state.RetiredMidiQueueCancelled.store(true, std::memory_order_release);
-	if (!vstActive)
-	{
-		_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, true);
-		return;
-	}
 
 	auto midiOutputIndex = 0u;
 	MidiPlaybackSink midiSink(state);

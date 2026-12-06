@@ -3457,7 +3457,7 @@ TEST(StationMidiInstrument, TransientRackWinnersRetireQueuedLiveInputWithoutChan
 	std::array<float, 128> left{}, right{};
 	const std::array scratch{left.data(), right.data()};
 	Delivery::BeginRetiredBlock(fallback, 128u, 128u);
-	delivery.ProcessBlock(fallback, takes, scratch, true, removing, 128u, 128u, false);
+	delivery.ProcessBlock(fallback, scratch, removing, 128u, 128u, false);
 	ASSERT_EQ(1u, takePlugin->Events.size());
 	EXPECT_EQ(61u, takePlugin->Events.front().data1);
 	ASSERT_EQ(1u, stationPlugin->Events.size());
@@ -3484,7 +3484,7 @@ TEST(StationMidiInstrument, LiveRackRevivalRetiresOldOwnersAndKeepsNewOwnersAfte
 	const std::atomic<bool> removing{false};
 	auto dispatch = [&](const Delivery::PreparedState& state, std::uint32_t start) {
 		chain->BeginMidiBlock(start, 128u);
-		delivery.ProcessBlock(state, {}, {}, true, removing, 128u, start, false);
+		delivery.ProcessBlock(state, {}, removing, 128u, start, false);
 	};
 	Delivery::PreparedState initial;
 	initial.Generation = 1u;

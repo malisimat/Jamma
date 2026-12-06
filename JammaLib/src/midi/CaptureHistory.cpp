@@ -149,40 +149,6 @@ std::optional<std::pair<std::uint8_t, std::string>> CaptureHistory::LatestNoteOn
 	return std::nullopt;
 }
 
-std::vector<MidiEvent> CaptureHistory::RemoveChannels(std::uint16_t removedMask)
-{
-	std::vector<MidiEvent> noteOffs;
-	{
-		std::scoped_lock lock(_liveHeldMidiMutex);
-		for (std::uint8_t channel = 0; channel < 16; ++channel)
-			if ((removedMask & (1u << channel)) != 0u)
-				for (std::uint8_t note = 0; note < 128; ++note)
-					_anonymousLiveHeldMidi.Clear(channel, note);
-		for (auto& [deviceName, heldSnapshot] : _liveHeldMidi)
-		{
-			const bool queueNoteOffs = deviceName.empty();
-			for (std::uint8_t ch = 0u; ch < 16u; ++ch)
-			{
-				const auto bit = static_cast<std::uint16_t>(1u << ch);
-				if ((removedMask & bit) == 0u)
-					continue;
-
-				for (std::uint8_t note = 0u; note < 128u; ++note)
-				{
-					if (!heldSnapshot.Held.test(MidiNote::NoteSlot(ch, note)))
-						continue;
-
-					if (queueNoteOffs)
-						noteOffs.push_back(MidiEvent::MakeNoteOff(0u, ch, note));
-					heldSnapshot.Clear(ch, note);
-				}
-			}
-		}
-	}
-
-	return noteOffs;
-}
-
 midi::MidiNoteSnapshot CaptureHistory::ClearSources() noexcept
 {
 	midi::MidiNoteSnapshot heldSnapshot;

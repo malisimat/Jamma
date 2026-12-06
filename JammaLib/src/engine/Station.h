@@ -330,7 +330,6 @@ namespace engine
 		}
 		bool CanRetryCapturedRacks(const std::shared_ptr<LoopTake>& take) const;
 		bool RetryCapturedRacks(const std::shared_ptr<LoopTake>& take);
-		bool CaptureRackTemplate(const std::string& pluginId, std::vector<io::JamFile::VstEntry>& output) const;
 		bool SetRackTemplate(std::vector<io::JamFile::VstEntry> entries);
 		io::JamFile::VstRackMode RackMode() const noexcept { return _rackMode; }
 		bool SetRackMode(io::JamFile::VstRackMode mode);

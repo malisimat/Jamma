@@ -120,7 +120,6 @@ namespace vst
 			bool bypass, const std::string& stateId, const Format& format, const std::string& ownerName,
 			const std::function<void()>& chainReady, bool audioEnabled = true, bool midiEnabled = true);
 		std::vector<io::JamFile::VstEntry> VstEntries(const SavedStateLookup* savedState = nullptr) const;
-		bool CaptureTemplate(const std::string& pluginId, std::vector<io::JamFile::VstEntry>& output) const;
 		enum class StateCapture { UiThread, ReadersStopped, RackCopy };
 		static bool CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries,
 			StateCapture capture = StateCapture::UiThread, const SavedStateLookup* savedState = nullptr);

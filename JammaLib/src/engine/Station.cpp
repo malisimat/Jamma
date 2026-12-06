@@ -687,8 +687,8 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 			rack.Chain->UpdateHostTime(hostTime);
 			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead, _midiBlockDiscontinuity);
 		}
-	_midiDelivery.ProcessBlock(state.Midi, state.OwnedLoopTakes, state.InstrumentPtrs,
-		true, _membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity);
+	_midiDelivery.ProcessBlock(state.Midi, state.InstrumentPtrs,
+		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity);
 	_midiBlockDiscontinuity = false;
 
 }
@@ -3376,11 +3376,6 @@ std::optional<std::vector<io::JamFile::VstRackGroup>> Station::LiveRackEntriesAf
 		entries.push_back(std::move(saved));
 	}
 	return entries;
-}
-
-bool Station::CaptureRackTemplate(const std::string& pluginId, std::vector<io::JamFile::VstEntry>& output) const
-{
-	return _rackState.CaptureTemplate(pluginId, output);
 }
 
 bool Station::SetRackTemplate(std::vector<io::JamFile::VstEntry> entries)

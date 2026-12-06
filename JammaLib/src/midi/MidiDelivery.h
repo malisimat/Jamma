@@ -225,8 +225,7 @@ namespace midi
 		static void BeginRetiredBlock(const PreparedState& state,
 			std::uint32_t blockStartSample, unsigned int numSamps) noexcept;
 		void ProcessBlock(const PreparedState& state,
-			std::span<const std::shared_ptr<engine::LoopTake>> takes, std::span<float* const> instrumentPtrs,
-			bool vstActive, const std::atomic<bool>& membershipRemoving,
+			std::span<float* const> instrumentPtrs, const std::atomic<bool>& membershipRemoving,
 			unsigned int numSamps,
 			std::uint32_t blockStartSample, bool discontinuity = false) noexcept;
 		static void RecoverSkippedBlocks(const PreparedState& state) noexcept { _RecoverSkippedMidiBlocks(state); }
