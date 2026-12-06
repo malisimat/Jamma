@@ -11,34 +11,44 @@ RackGroupLoad::~RackGroupLoad()
 {
 	if (Installed) return;
 	PreparedChain.reset();
+	if (ReturnedChain)
+		for (std::size_t index = 0; index < ReturnedChain->NumPlugins(); ++index)
+			QueueForUiThreadDestroy(ReturnedChain->GetPlugin(index));
 	for (auto& plugin : Processors)
 		if (plugin) QueueForUiThreadDestroy(std::move(plugin));
+	for (auto& plugin : LoadedProcessors)
+		QueueForUiThreadDestroy(std::move(plugin));
 }
 
 bool RackGroupLoad::PrepareOnUiThread()
 {
 	try
 	{
+		if (ReturnedChain)
+		{
+			PreparedChain = ReturnedChain;
+			for (std::size_t index = 0; index < CapturedEntries.size(); ++index)
+			{
+				const auto baseline = CapturedEntries[index].DecodeState();
+				if (baseline.empty()) continue;
+				const auto plugin = ReturnedChain->GetPlugin(index);
+				std::vector<std::uint8_t> current;
+				if ((!plugin->TryReadStateOnUiThread(current) || current != baseline) &&
+					!plugin->TryRestoreLiveState(baseline)) return false;
+			}
+			CaptureSucceeded = !CapturedEntries.empty();
+			return CaptureSucceeded;
+		}
 		if (CaptureChain)
 		{
-			if (!RackState::CaptureEntries(*CaptureChain, Configuration.Entries)) return false;
-			RackState::AssignGroupIdentities(Configuration.Entries);
-			CaptureChain.reset();
-			StateCaptured = true;
+			CapturedEntries = Configuration.Entries;
+			CaptureSucceeded = RackState::CaptureEntries(*CaptureChain, CapturedEntries, RackState::StateCapture::RackCopy);
+			if (CaptureOnly) return CaptureSucceeded;
+			if (!CaptureSucceeded) return false;
+			RackState::AssignGroupIdentities(CapturedEntries);
 		}
-		if (Processors.empty())
-			for (const auto& entry : Configuration.Entries)
-			{
-				const auto path = utils::DecodeUtf8(entry.Path);
-				auto plugin = MakePluginForPath(path);
-				if (path.empty() || !plugin->PreInit(path))
-				{
-					QueueForUiThreadDestroy(std::move(plugin));
-					return false;
-				}
-				Processors.push_back(std::move(plugin));
-			}
-		PreparedChain = _PrepareChain();
+		if (CaptureInitialState) InitialEntries = Configuration.Entries;
+		PreparedChain = _PrepareChain(CaptureChain ? CapturedEntries : Configuration.Entries);
 		return !!PreparedChain;
 	}
 	catch (const std::exception& error)
@@ -52,15 +62,35 @@ bool RackGroupLoad::PrepareOnUiThread()
 	return false;
 }
 
-std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain() const
+std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain(const std::vector<io::JamFile::VstEntry>& entries)
 {
-	const auto& entries = Configuration.Entries;
-	if (entries.empty() || Processors.size() != entries.size()) return {};
+	if (entries.empty() || (!Processors.empty() && Processors.size() != entries.size())) return {};
 	auto chain = std::make_shared<VstChain>();
 	for (std::size_t index = 0u; index < entries.size(); ++index)
 	{
 		const auto& entry = entries[index];
-		const auto& plugin = Processors[index];
+		std::shared_ptr<IVstPlugin> plugin;
+		if (ReuseChain)
+			for (std::size_t prior = 0u; prior < ReuseChain->NumPlugins(); ++prior)
+				if (const auto candidate = ReuseChain->GetPlugin(prior); candidate && candidate->StateId() == entry.Id)
+				{
+					plugin = candidate;
+					break;
+				}
+		if (plugin)
+		{
+			chain->AddSlot(plugin, entry.GroupId);
+			continue;
+		}
+		if (!Processors.empty()) plugin = Processors[index];
+		else
+		{
+			const auto path = utils::DecodeUtf8(entry.Path);
+			if (path.empty()) return {};
+			plugin = MakePluginForPath(path);
+			LoadedProcessors.push_back(plugin);
+			if (!plugin || !plugin->PreInit(path)) return {};
+		}
 		const auto state = entry.DecodeState();
 		if (!plugin || (!entry.State.empty() && state.empty()) ||
 			!plugin->Load(utils::DecodeUtf8(entry.Path), TargetFormat.SampleRate, TargetFormat.BlockSize,
@@ -71,6 +101,12 @@ std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain() const
 		plugin->SetBypassed(entry.Bypass);
 		plugin->SetAudioEnabled(entry.AudioEnabled);
 		plugin->SetMidiEnabled(entry.MidiEnabled);
+		if (CaptureInitialState && entry.State.empty())
+		{
+			std::vector<std::uint8_t> initialState;
+			if (plugin->TryReadStateOnUiThread(initialState) && !initialState.empty())
+				InitialEntries[index].State = io::JamFile::VstEntry::EncodeState(initialState);
+		}
 		chain->AddSlot(plugin, entry.GroupId);
 	}
 	return RackState::LatencyFeasible(*chain, 0u) ? chain : nullptr;
@@ -164,9 +200,9 @@ bool RackState::CaptureEntries(const VstChain& chain, std::vector<io::JamFile::V
 		if (!plugin || plugin->StateId() != captured[index].Id) return false;
 		if (savedState) state = (*savedState)(*plugin);
 		else if (capture == StateCapture::ReadersStopped) state = plugin->GetState();
-		else if (!plugin->TryCaptureLiveState(state)) return false;
-		if (state.empty() && !savedState) return false;
+		else if (!plugin->TryReadStateOnUiThread(state, capture == StateCapture::RackCopy)) return false;
 		auto& entry = captured[index];
+		if (capture == StateCapture::RackCopy && state.empty() && !entry.State.empty()) return false;
 		if (!state.empty()) entry.State = io::JamFile::VstEntry::EncodeState(state);
 		entry.Bypass = plugin->IsBypassed();
 		entry.AudioEnabled = plugin->AudioEnabled();
@@ -824,22 +860,22 @@ bool RackState::LatencyFeasible(const VstChain& chain, std::uint64_t maxChildLat
 		return plugin && plugin->IsLoaded() && !plugin->IsBypassed() && plugin->AudioEnabled()
 			? static_cast<std::uint64_t>(std::max(0, plugin->GetLatencySamples())) : 0u;
 	};
+	std::uint64_t parentLatency = 0u;
+	for (std::size_t index = 0u; index < chain.NumPlugins(); ++index)
+		if (chain.SlotGroupId(index).empty())
+			if (const auto plugin = chain.GetPlugin(index); plugin && plugin->Role() != RenderRole::Instrument)
+				parentLatency += latency(plugin);
 	for (std::size_t first = 0u; first < chain.NumPlugins(); ++first)
 	{
 		const auto& groupId = chain.SlotGroupId(first);
-		std::uint64_t path = latency(chain.GetPlugin(first));
+		std::uint64_t path = latency(chain.GetPlugin(first)) + (groupId.empty() ? 0u : parentLatency);
 		for (auto next = first + 1u; next < chain.NumPlugins(); ++next)
 			if (chain.SlotGroupId(next) == groupId)
 				if (const auto plugin = chain.GetPlugin(next); plugin && plugin->Role() != RenderRole::Instrument)
 					path += latency(plugin);
 		if (path > limit) return false;
 	}
-	std::uint64_t legacyPath = maxChildLatency;
-	for (std::size_t index = 0u; index < chain.NumPlugins(); ++index)
-		if (chain.SlotGroupId(index).empty())
-			if (const auto plugin = chain.GetPlugin(index); plugin && plugin->Role() != RenderRole::Instrument)
-				legacyPath += latency(plugin);
-	return legacyPath <= limit;
+	return parentLatency + maxChildLatency <= limit;
 }
 
 bool RackState::UpdateLatencyFeasibility(bool feasible, bool canResume)

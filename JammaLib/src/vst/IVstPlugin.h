@@ -79,14 +79,15 @@ namespace vst
 			return true;
 		}
 		// A stateless processor can return an empty blob. Save keeps the stored state.
-		bool TryReadStateOnUiThread(std::vector<std::uint8_t>& output) const
+		bool TryReadStateOnUiThread(std::vector<std::uint8_t>& output, bool waitForEditorEdits = false) const
 		{
 			if (_blobSdkActive.load(std::memory_order_acquire)) return false;
 			std::uint32_t expected = 0;
 			if (!_stateAccess.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel)) return false;
 			ExclusiveRelease release{_stateAccess};
+			if (waitForEditorEdits && HasPendingEditorEdits()) return false;
 			auto blob = GetState();
-			_stateGeneration.fetch_add(1, std::memory_order_release);
+			if (waitForEditorEdits && blob.empty() && !AcceptsEmptyState()) return false;
 			output = std::move(blob);
 			return true;
 		}
@@ -96,9 +97,9 @@ namespace vst
 			std::uint32_t expected = 0;
 			if (!_stateAccess.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel)) return false;
 			ExclusiveRelease release{_stateAccess};
-			SetState(blob);
+			const bool restored = TrySetState(blob);
 			_stateGeneration.fetch_add(1, std::memory_order_release);
-			return true;
+			return restored;
 		}
 
 	public:
@@ -137,6 +138,8 @@ namespace vst
 			if (_pendingMidiPanic.exchange(false, std::memory_order_acq_rel)) SendMidiPanicImmediately();
 		}
 	protected:
+		virtual bool HasPendingEditorEdits() const noexcept { return false; }
+		virtual bool AcceptsEmptyState() const noexcept { return true; }
 		// Raw export/import callers still require audio quiescence. Track their
 		// SDK activity independently of live exclusive entry so pumped editor
 		// calls defer, and live wrappers can invoke the same raw implementation.

@@ -42,7 +42,7 @@ GuiLabelParams GuiTextBox::_MakeLabelParams(const GuiTextBoxParams& params)
 	const GuiTextFrame frame = GuiLabelParams::ResolveTextFrame(
 		params.Size.Width,
 		params.Size.Height,
-		params.Padding,
+		params.HorizontalPadding.value_or(params.Padding),
 		params.Padding,
 		true);
 	lp.Position = { (int)frame.PaddingX, frame.OffsetY };
@@ -57,6 +57,7 @@ GuiTextBox::GuiTextBox(GuiTextBoxParams params) :
 	_caret((unsigned int)params.Text.size()),
 	_anchor((unsigned int)params.Text.size()),
 	_padding(params.Padding),
+	_horizontalPadding(params.HorizontalPadding.value_or(params.Padding)),
 	_editing(false),
 	_label(std::make_shared<GuiLabel>(_MakeLabelParams(params))),
 	_selectionQuad(_MakeSelectionParams()),
@@ -106,7 +107,7 @@ void GuiTextBox::SetSize(Size2d size)
 	const GuiTextFrame frame = GuiLabelParams::ResolveTextFrame(
 		size.Width,
 		size.Height,
-		_padding,
+		_horizontalPadding,
 		_padding,
 		true);
 	_label->SetPosition({ (int)frame.PaddingX, frame.OffsetY });

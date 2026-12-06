@@ -702,7 +702,9 @@ TEST(JamFile, RoundTripsStationWithNoTakesAndVstChain) {
 	ASSERT_EQ(1, parsed->Stations.size());
 	ASSERT_EQ("HiHat", parsed->Stations[0].Name);
 	ASSERT_TRUE(parsed->Stations[0].LoopTakes.empty());
+	EXPECT_EQ(JamFile::VstRackMode::SharedStation, parsed->Stations[0].RackMode);
 	EXPECT_FALSE(parsed->Stations[0].RackTemplate);
+	EXPECT_FALSE(parsed->Stations[0].ActiveRack);
 	EXPECT_TRUE(parsed->Stations[0].LiveTakeRacks.empty());
 	EXPECT_TRUE(parsed->Stations[0].LiveLoopRacks.empty());
 	ASSERT_EQ(1, parsed->Stations[0].VstChain.size());
@@ -737,7 +739,10 @@ TEST(JamFile, RackTemplateAndBothLiveDepthsRoundTripWithOrderedIndependentState)
 	station.Id = "station";
 	station.Name = "Keys";
 	station.StationType = 0;
+	station.RackMode = JamFile::VstRackMode::NewRackPerLoop;
 	station.RackTemplate = entries;
+	station.ActiveRack = JamFile::VstRackGroup{15u, group("active")};
+	station.ActiveRack->Entries[0].State = JamFile::VstEntry::EncodeState({0xB5u});
 	station.VstChain = group("station-a");
 	const auto second = group("station-b");
 	station.VstChain.insert(station.VstChain.end(), second.begin(), second.end());
@@ -769,8 +774,13 @@ TEST(JamFile, RackTemplateAndBothLiveDepthsRoundTripWithOrderedIndependentState)
 		}
 	};
 	const auto& saved = parsed->Stations.front();
+	EXPECT_EQ(station.RackMode, saved.RackMode);
 	ASSERT_TRUE(saved.RackTemplate);
 	compare(entries, *saved.RackTemplate);
+	ASSERT_TRUE(saved.ActiveRack);
+	EXPECT_EQ(station.ActiveRack->Channel, saved.ActiveRack->Channel);
+	compare(station.ActiveRack->Entries, saved.ActiveRack->Entries);
+	EXPECT_FALSE(saved.AdoptLegacyRack);
 	compare(station.VstChain, saved.VstChain);
 	EXPECT_EQ(station.MidiChannelRoutes, saved.MidiChannelRoutes);
 	ASSERT_EQ(1u, saved.LiveTakeRacks.size());
@@ -779,6 +789,62 @@ TEST(JamFile, RackTemplateAndBothLiveDepthsRoundTripWithOrderedIndependentState)
 	EXPECT_EQ(12u, saved.LiveLoopRacks.front().Channel);
 	compare(station.LiveTakeRacks.front().Entries, saved.LiveTakeRacks.front().Entries);
 	compare(station.LiveLoopRacks.front().Entries, saved.LiveLoopRacks.front().Entries);
+}
+
+TEST(JamFile, SavesActiveFxTemplateWithoutStoreAndDistinguishesLegacyAdoption)
+{
+	JamFile::VstEntry effect;
+	effect.Path = "Effect.vst3";
+	effect.Id = "effect-slot";
+	effect.GroupId = "active-group";
+	effect.MidiEnabled = false;
+	effect.State = JamFile::VstEntry::EncodeState({0x57u});
+
+	JamFile::Station station{};
+	station.Name = "Before Store";
+	station.ActiveRack = JamFile::VstRackGroup{0u, {effect}};
+	JamFile::Station legacy = station;
+	legacy.Name = "Older JAM";
+	legacy.ActiveRack.reset();
+	legacy.AdoptLegacyRack = true;
+	legacy.RackMode = JamFile::VstRackMode::NewRackPerTake;
+	legacy.LiveTakeRacks = {{8u, {effect}}, {3u, {effect}}};
+	auto emptyTemplate = legacy;
+	emptyTemplate.Name = "No Active Rack";
+	emptyTemplate.AdoptLegacyRack = false;
+	auto duplicateSlotIds = station;
+	duplicateSlotIds.Name = "Invalid Active Rack";
+	duplicateSlotIds.ActiveRack->Entries.push_back(effect);
+
+	JamFile jam{};
+	jam.Version = JamFile::VERSION_V;
+	jam.Name = "Templates";
+	jam.Stations = {station, legacy, emptyTemplate, duplicateSlotIds};
+	std::stringstream output;
+	ASSERT_TRUE(JamFile::ToStream(jam, output));
+	const auto restored = JamFile::FromStream(std::move(output));
+	ASSERT_TRUE(restored);
+	ASSERT_EQ(4u, restored->Stations.size());
+	const auto& beforeStore = restored->Stations[0];
+	EXPECT_FALSE(beforeStore.RackTemplate);
+	EXPECT_FALSE(beforeStore.AdoptLegacyRack);
+	ASSERT_TRUE(beforeStore.ActiveRack);
+	EXPECT_EQ(0u, beforeStore.ActiveRack->Channel);
+	ASSERT_EQ(1u, beforeStore.ActiveRack->Entries.size());
+	EXPECT_EQ(effect.State, beforeStore.ActiveRack->Entries.front().State);
+	EXPECT_FALSE(beforeStore.ActiveRack->Entries.front().MidiEnabled);
+
+	const auto& older = restored->Stations[1];
+	EXPECT_TRUE(older.AdoptLegacyRack);
+	EXPECT_FALSE(older.ActiveRack);
+	ASSERT_EQ(2u, older.LiveTakeRacks.size());
+	EXPECT_EQ(8u, older.LiveTakeRacks[0].Channel);
+	EXPECT_EQ(3u, older.LiveTakeRacks[1].Channel);
+	const auto& empty = restored->Stations[2];
+	EXPECT_FALSE(empty.AdoptLegacyRack);
+	EXPECT_FALSE(empty.ActiveRack);
+	EXPECT_EQ(2u, empty.LiveTakeRacks.size());
+	EXPECT_FALSE(restored->Stations[3].ActiveRack);
 }
 
 TEST(JamFile, DefaultJsonIncludesNinjamConnectionIdentity) {
@@ -871,6 +937,50 @@ TEST(JamFile, MidiStreamOverridesRoundTripAndAbsentFieldsInherit)
 	EXPECT_FALSE(streams[1].MidiQuantEnabled.has_value());
 	EXPECT_FALSE(streams[1].MidiQuantFraction.has_value());
 	EXPECT_FALSE(streams[1].PhaseOffsetSamps.has_value());
+}
+
+TEST(JamFile, CapturedTakeAndLoopRackOwnersRoundTripTheirExactMidiStream)
+{
+	JamFile jam{};
+	jam.Version = JamFile::VERSION_V;
+	jam.Name = "capture";
+	JamFile::Station station{};
+	station.Name = "Keys";
+	JamFile::LoopTake take{};
+	take.Name = "take";
+	JamFile::MidiStream keys{"keys.jmid", 2u, "Keys", 480u, 0u};
+	keys.Id = "keys-stream";
+	JamFile::MidiStream synth{"synth.jmid", 2u, "Synth", 480u, 0u};
+	synth.Id = "synth-stream";
+	take.MidiStreams = {keys, synth};
+
+	JamFile::VstEntry rack;
+	rack.Path = "Instrument.vst3";
+	rack.Id = "take-rack-instrument";
+	take.VstChain = {rack};
+	take.CapturedMidiStreamId = keys.Id;
+
+	JamFile::Loop loop{};
+	loop.Name = "synth.wav";
+	loop.Length = 480u;
+	loop.Level = loop.Speed = 1.0;
+	rack.Id = "loop-rack-instrument";
+	loop.VstChain = {rack};
+	loop.CapturedMidiStreamId = synth.Id;
+	take.Loops = {loop};
+	station.LoopTakes = {take};
+	station.SharedTemplateRoutes = {{keys.Id, "promoted-group"}, {synth.Id, "active-group"}};
+	jam.Stations = {station};
+
+	std::stringstream output;
+	ASSERT_TRUE(JamFile::ToStream(jam, output));
+	const auto restored = JamFile::FromStream(std::move(output));
+	ASSERT_TRUE(restored);
+	EXPECT_EQ(station.SharedTemplateRoutes, restored->Stations.at(0).SharedTemplateRoutes);
+	const auto& saved = restored->Stations.at(0).LoopTakes.at(0);
+	EXPECT_EQ(saved.MidiStreams.at(0).Id, saved.CapturedMidiStreamId);
+	EXPECT_EQ(saved.MidiStreams.at(1).Id, saved.Loops.at(0).CapturedMidiStreamId);
+	EXPECT_NE(saved.CapturedMidiStreamId, saved.Loops.at(0).CapturedMidiStreamId);
 }
 
 TEST(JamFile, TapBaseGridRoundTripAndMissingFields)

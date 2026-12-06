@@ -79,6 +79,7 @@ namespace io
 		void SetForcedChannelOverride(std::uint8_t forcedChannelOverride,
 			const std::vector<std::shared_ptr<engine::Station>>& stations) noexcept;
 		std::uint8_t ForcedChannelOverride() const noexcept;
+		std::optional<std::uint8_t> ForcedLiveCaptureChannel() const noexcept;
 
 	private:
 		static LRESULT CALLBACK _LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) noexcept;

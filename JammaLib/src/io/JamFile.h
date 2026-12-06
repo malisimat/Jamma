@@ -138,6 +138,7 @@ namespace io
 			bool Muted;
 			LoopMix Mix;
 			std::vector<VstEntry> VstChain;
+			std::string CapturedMidiStreamId;
 			// Each rack owns its channel choices independently.
 			std::vector<int> AllowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
 			std::array<midi::MidiChannelRoute, 16> MidiChannelRoutes{};
@@ -197,6 +198,7 @@ namespace io
 			std::vector<double> BusLevels;
 			std::vector<Loop> Loops;
 			std::vector<VstEntry> VstChain;
+			std::string CapturedMidiStreamId;
 			// Each rack owns its channel choices independently.
 			std::vector<int> AllowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
 			std::array<midi::MidiChannelRoute, 16> MidiChannelRoutes{};
@@ -223,9 +225,16 @@ namespace io
 			static std::optional<LoopTake> FromJson(Json::JsonPart json);
 		};
 
+		enum class VstRackMode
+		{
+			SharedStation,
+			NewRackPerTake,
+			NewRackPerLoop
+		};
+
 		struct VstRackGroup
 		{
-			unsigned int Channel = 0u; // One-based local MIDI grid channel.
+			unsigned int Channel = 0u; // One-based MIDI grid channel, or zero when unassigned.
 			std::vector<VstEntry> Entries;
 		};
 
@@ -237,7 +246,11 @@ namespace io
 			std::vector<double> BusLevels;
 			std::vector<LoopTake> LoopTakes;
 			std::vector<VstEntry> VstChain;
+			VstRackMode RackMode = VstRackMode::SharedStation;
 			std::optional<std::vector<VstEntry>> RackTemplate;
+			std::optional<VstRackGroup> ActiveRack;
+			bool AdoptLegacyRack = false;
+			std::map<std::string, std::string> SharedTemplateRoutes; // MIDI stream ID to rack group ID.
 			std::vector<VstRackGroup> LiveTakeRacks;
 			std::vector<VstRackGroup> LiveLoopRacks;
 			std::int32_t StationPhaseOffsetSamps = 0;

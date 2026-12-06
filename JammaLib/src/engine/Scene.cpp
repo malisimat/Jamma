@@ -835,9 +835,10 @@ void Scene::_PumpTriggerStructuralActions()
 		return;
 	const auto streamParams = _audioEngine->GetStreamParams();
 	std::scoped_lock lock(_sceneMutex);
+	const auto forcedLiveCaptureChannel = _inputSubsystem->ForcedLiveCaptureChannel();
 	for (const auto& runtime : accepted->Triggers)
 		if (runtime.Instance)
-			runtime.Instance->ProcessStructuralActionsOnJob(_userConfig, streamParams);
+			runtime.Instance->ProcessStructuralActionsOnJob(_userConfig, streamParams, forcedLiveCaptureChannel);
 	// Deferred punch transitions publish only a bounded audio revision. Refresh
 	// current capture truth here so even a complete between-frame punch is retained.
 	for (const auto& station : _stations)

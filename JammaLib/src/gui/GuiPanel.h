@@ -14,19 +14,34 @@ namespace gui
 		static glm::vec3 Edge() { return { 0.66f, 0.77f, 0.80f }; }
 		static constexpr int StatusBarHeight = 28;
 		static int StatusBarWidth(int viewportWidth) { return std::max(0, viewportWidth); }
-		// Reserve tempo first so narrow windows lose messages before BPM/BPI.
+		// Reserve tempo first so narrow windows retain BPM/BPI.
 		// 19px Inter: widest three-digit BPM/BPI text fits with 8px padding.
 		static constexpr int TempoColumnMaxWidth = 160;
 		static int TempoColumnWidth(int barWidth) { return std::min(TempoColumnMaxWidth, barWidth); }
 		static int VersionColumnWidth(int barWidth) { return std::min(160, std::max(0, barWidth - TempoColumnWidth(barWidth))); }
 		static int StatusColumnWidth(int barWidth) { return std::min(220, std::max(0, barWidth - TempoColumnWidth(barWidth) - VersionColumnWidth(barWidth))); }
 		static int MessageColumnWidth(int barWidth) { return std::max(0, barWidth - TempoColumnWidth(barWidth) - StatusColumnWidth(barWidth) - VersionColumnWidth(barWidth)); }
+		static utils::Rect2d StatusMessageBounds(utils::Size2d viewport)
+		{
+			constexpr int labelHeight = 22;
+			constexpr int minimumInlineWidth = 260;
+			const int width = StatusBarWidth(static_cast<int>(viewport.Width));
+			const int height = static_cast<int>(viewport.Height);
+			const int messageWidth = MessageColumnWidth(width);
+			if (messageWidth < minimumInlineWidth && height >= StatusBarHeight + labelHeight)
+				return {0, StatusBarHeight, width, StatusBarHeight + labelHeight};
+			if (height < labelHeight) return {};
+			const int left = TempoColumnWidth(width) + StatusColumnWidth(width);
+			const int bottom = (std::min(height, StatusBarHeight) - labelHeight) / 2;
+			return {left, bottom, left + messageWidth, bottom + labelHeight};
+		}
 		static constexpr float PanelFillOpacity = 0.80f;
 		static constexpr float HudFillOpacity = 0.48f;
 		static constexpr float HudBorderOpacity = 0.50f;
 		static constexpr float PanelTransitionSeconds = 0.22f;
 		static constexpr unsigned int ControlHeight = 36u;
 		static constexpr unsigned int TextPadding = 8u;
+		static constexpr unsigned int LeftAlignedTextPadding = 12u;
 	};
 	// A value forwarded between GUI owners; all bounds use viewport coordinates.
 	// Reserve the final part of a collapse for docking Inputs above the retracted

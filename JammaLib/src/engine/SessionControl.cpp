@@ -178,11 +178,12 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 	_audio->ApplyPendingRigWhileQuiescent();
 	const auto revision = _audio->AppliedRigRevision();
 	const auto streamParams = _audio->GetStreamParams();
+	const auto forcedLiveCaptureChannel = _input->ForcedLiveCaptureChannel();
 	for (const auto& runtime : accepted->Triggers)
 		if (runtime.Instance)
 		{
 			runtime.Instance->OnTick(Timer::GetTime(), 0u, (*_config), streamParams, revision);
-			runtime.Instance->ProcessStructuralActionsOnJob((*_config), streamParams);
+			runtime.Instance->ProcessStructuralActionsOnJob((*_config), streamParams, forcedLiveCaptureChannel);
 			runtime.Instance->OnTick(Timer::GetTime(), 0u, (*_config), streamParams, revision);
 		}
 	_audio->ApplyPendingRigWhileQuiescent();

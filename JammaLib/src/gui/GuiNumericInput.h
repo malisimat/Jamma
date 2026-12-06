@@ -7,6 +7,8 @@ namespace gui
 {
 	struct GuiNumericInputParams : public GuiTextBoxParams
 	{
+		GuiNumericInputParams() { HorizontalPadding = GuiStyle::LeftAlignedTextPadding; }
+
 		double Min       = 0.0;
 		double Max       = 1.0;
 		double Step      = 0.01;   // value change per pixel of drag.

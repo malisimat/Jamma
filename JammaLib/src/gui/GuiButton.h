@@ -63,6 +63,11 @@ namespace gui
 		unsigned int TextPadding = DefaultTextPadding;
 		std::optional<graphics::FontOptions::FontSize> TextFontSize;
 		bool TextEllipsize = false;
+		bool CenterText = true;
+		unsigned int HorizontalTextPadding() const
+		{
+			return CenterText ? TextPadding : std::max(TextPadding, GuiStyle::LeftAlignedTextPadding);
+		}
 	};
 
 	class GuiButton :
@@ -77,6 +82,7 @@ namespace gui
 		actions::ActionResult OnAction(actions::KeyAction action) override;
 		void ClearPointerState() override;
 		void SetText(const std::string& text);
+		void SetTextHighlight(std::optional<glm::vec3> color) { _textHighlight = color; }
 		const std::string& Text() const noexcept { return _buttonParams.Text; }
 
 	private:
@@ -85,6 +91,7 @@ namespace gui
 		bool _pressed = false;
 		base::Action::Modifiers _pressModifiers = base::Action::MODIFIER_NONE;
 		GuiButtonParams _buttonParams;
+		std::optional<glm::vec3> _textHighlight;
 		std::shared_ptr<GuiLabel> _label;
 	};
 }

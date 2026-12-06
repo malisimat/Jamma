@@ -13,6 +13,7 @@
 #include "VstChain.h"
 #include "RackMove.h"
 #include "VstRackSlot.h"
+#include "../base/Jammable.h"
 #include "../actions/JobAction.h"
 #include "../actions/ActionResult.h"
 #include "../io/JamFile.h"
@@ -24,7 +25,10 @@ namespace vst
 		enum class Status { Pending, Ready, Failed };
 		Status State = Status::Pending; // Access serialized by the Scene owner.
 		unsigned int Channel = 0u;
+		base::SelectDepth Depth = base::DEPTH_STATION;
 		std::weak_ptr<IVstPlugin> FirstInstrument;
+		std::weak_ptr<IVstPlugin> EditedPlugin;
+		std::uint64_t TemplateRevision = 0u;
 		std::string Diagnostic;
 	};
 
@@ -43,8 +47,17 @@ namespace vst
 		std::shared_ptr<VstChain> PreparedChain; // Published back through the job queue.
 		io::JamFile::VstRackGroup Configuration;
 		std::vector<std::shared_ptr<IVstPlugin>> Processors;
-		std::shared_ptr<VstChain> CaptureChain;
-		bool StateCaptured = false;
+		// Immutable edit source. Borrow matching processors without reinitializing them.
+		std::shared_ptr<VstChain> ReuseChain;
+		std::shared_ptr<VstChain> ReturnedChain;
+		bool CaptureInitialState = false;
+		std::vector<io::JamFile::VstEntry> InitialEntries;
+		std::vector<std::shared_ptr<IVstPlugin>> LoadedProcessors;
+		std::shared_ptr<VstChain> CaptureChain; // Immutable after dispatch.
+		bool CaptureOnly = false;
+		std::vector<io::JamFile::VstEntry> CapturedEntries;
+		bool CaptureSucceeded = false; // Read after UI completion is queued.
+		unsigned int CaptureAttempts = 0u;
 		std::shared_ptr<RackGroupLoadResult> Result;
 		std::string StationId;
 		std::uint64_t JamGeneration = 0u;
@@ -53,7 +66,7 @@ namespace vst
 		bool Installed = false;
 		bool Dispatched = false;
 	private:
-		std::shared_ptr<VstChain> _PrepareChain() const;
+		std::shared_ptr<VstChain> _PrepareChain(const std::vector<io::JamFile::VstEntry>& entries);
 	};
 
 	// Non-audio rack metadata, queued identities and chain staging. The caller
@@ -108,7 +121,7 @@ namespace vst
 			const std::function<void()>& chainReady, bool audioEnabled = true, bool midiEnabled = true);
 		std::vector<io::JamFile::VstEntry> VstEntries(const SavedStateLookup* savedState = nullptr) const;
 		bool CaptureTemplate(const std::string& pluginId, std::vector<io::JamFile::VstEntry>& output) const;
-		enum class StateCapture { UiThread, ReadersStopped };
+		enum class StateCapture { UiThread, ReadersStopped, RackCopy };
 		static bool CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries,
 			StateCapture capture = StateCapture::UiThread, const SavedStateLookup* savedState = nullptr);
 		static std::optional<unsigned int> NextGroupChannel(unsigned int last, std::uint16_t occupied) noexcept;

@@ -1166,7 +1166,23 @@ namespace midi
         { ASSERT_TRUE(router._serialIngress.Push({{&device, 7u, down},1u,++router._serialEnqueueSequence})); }
         static void OverrideTriggers(MidiRouter& router)
         { router._channelOverrideTriggers.store(true); router._channelOverrideLive.store(false); router.SetForcedChannelOverride(3u, {}); }
+        static void PublishLiveOverride(MidiRouter& router, std::uint8_t channel, bool affectsLive)
+        { router._PublishLiveMidiInputConfig(1u, channel, affectsLive); }
     };
+}
+
+TEST(TriggerPredelayStation, RecordingHintUsesThePublishedLiveOverride)
+{
+    auto station = TriggerPredelayStationTest::MakeStation();
+    midi::MidiRouter router;
+    EXPECT_FALSE(router.ForcedLiveCaptureChannel());
+    midi::MidiRouterCaptureTestAccess::Setup(router, station);
+    midi::MidiRouterCaptureTestAccess::PublishLiveOverride(router, 4u, false);
+    EXPECT_FALSE(router.ForcedLiveCaptureChannel());
+    midi::MidiRouterCaptureTestAccess::PublishLiveOverride(router, 0u, true);
+    EXPECT_FALSE(router.ForcedLiveCaptureChannel());
+    midi::MidiRouterCaptureTestAccess::PublishLiveOverride(router, 4u, true);
+    EXPECT_EQ(3u, router.ForcedLiveCaptureChannel());
 }
 
 TEST(TriggerPredelayStation, RouterDrainsEveryEndpointBeforeClosingAndCapturesUpwardQuantisation)

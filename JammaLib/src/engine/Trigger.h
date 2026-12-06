@@ -367,7 +367,8 @@ namespace engine
 		// Hold the Scene mutex while processing commands so they cannot race Station edits.
 		void ProcessStructuralActionsOnJob(
 			const std::optional<io::UserConfig>& cfg,
-			const std::optional<audio::AudioStreamParams>& params);
+			const std::optional<audio::AudioStreamParams>& params,
+			std::optional<std::uint8_t> forcedLiveCaptureChannel = {});
 		// Serialized structural owner only; failed discovery is not availability.
 		void ConfirmMidiAvailabilityOnJob(const std::vector<std::string>& availableNames,
 			const std::vector<std::string>& lostNames, bool activationEndpointLost = false,

@@ -4173,6 +4173,53 @@ TEST(Trigger, UntimestampedKeyboardUsesAdmissionBoundaryThroughDebounce)
 	EXPECT_EQ(3000u, receiver->Actions()[1].MidiSample);
 }
 
+TEST(Trigger, KeyboardCaptureUsesForcedLiveChannelOnlyWhenPresent)
+{
+	for (const auto channel : {std::optional<std::uint8_t>{}, std::optional<std::uint8_t>{3u}})
+	{
+		auto receiver = std::make_shared<SequenceTriggerReceiver>();
+		auto trigger = MakeDefaultTrigger(receiver, 0u);
+		const auto start = GetTime();
+		base::Action action;
+		action.SetActionTime(start);
+		ASSERT_TRUE(trigger->QueueInputEvent(engine::TRIGGER_INPUT_UI, 0u,
+			engine::TRIGGER_KEY, ActivateChar, 1u, action).IsEaten);
+		trigger->OnTick(start, 0u, std::nullopt, std::nullopt, 0u, 1000u);
+		trigger->ProcessStructuralActionsOnJob(std::nullopt, std::nullopt, channel);
+		ASSERT_EQ(1u, receiver->Actions().size());
+		const auto& recording = receiver->Actions().front();
+		EXPECT_EQ(TriggerAction::TRIGGER_REC_START, recording.ActionType);
+		ASSERT_EQ(channel.has_value(), recording.CaptureMidiSource.has_value());
+		if (channel)
+		{
+			EXPECT_EQ(*channel, recording.CaptureMidiSource->EffectiveChannel);
+			EXPECT_FALSE(recording.CaptureMidiSource->DeviceIndex);
+		}
+	}
+}
+
+TEST(Trigger, MidiCaptureKeepsIngressProvenanceWhenForcedChannelChanges)
+{
+	auto trigger = MakeTriggerFromRigDefinition(MakeMidiRigTrigger("TimedMidi"), 0u);
+	ASSERT_TRUE(trigger);
+	auto receiver = std::make_shared<SequenceTriggerReceiver>();
+	trigger->SetReceiver(receiver);
+	const auto start = GetTime();
+	base::Action action;
+	action.SetActionTime(start);
+	const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(start.time_since_epoch()).count();
+	ASSERT_TRUE(trigger->QueueMidiInputEvent(engine::TRIGGER_INPUT_JOB, 0u,
+		midi::MidiEvent::MakeNoteOn(1000u, 0u, 60u, 100u), action, micros, "TriggerPad",
+		TriggerAction::MidiCaptureSource{2u, 1u}).IsEaten);
+	trigger->OnTick(start, 0u, std::nullopt, std::nullopt);
+	trigger->ProcessStructuralActionsOnJob(std::nullopt, std::nullopt, 3u);
+	ASSERT_EQ(1u, receiver->Actions().size());
+	const auto& source = receiver->Actions().front().CaptureMidiSource;
+	ASSERT_TRUE(source);
+	EXPECT_EQ(2u, source->EffectiveChannel);
+	EXPECT_EQ(1u, source->DeviceIndex);
+}
+
 TEST(Trigger, UntimestampedSerialUsesAdmissionBoundary)
 {
 	TriggerParams params;

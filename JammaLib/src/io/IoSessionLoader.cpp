@@ -14,21 +14,31 @@ using namespace audio;
 void IoSessionLoader::AssignMissingIdentities(JamFile& jam)
 {
 	std::set<std::string> stationIds, takeIds, audioLoopIds, midiLoopIds, pluginIds;
+	const auto reservePluginIds = [&](const auto& entries) {
+		for (const auto& plugin : entries)
+			if (!plugin.Id.empty()) pluginIds.insert(plugin.Id);
+	};
 	for (const auto& station : jam.Stations)
 	{
 		if (!station.Id.empty()) stationIds.insert(station.Id);
-		for (const auto& plugin : station.VstChain) if (!plugin.Id.empty()) pluginIds.insert(plugin.Id);
+		reservePluginIds(station.VstChain);
+		if (station.ActiveRack) reservePluginIds(station.ActiveRack->Entries);
+		for (const auto& group : station.LiveTakeRacks) reservePluginIds(group.Entries);
+		for (const auto& group : station.LiveLoopRacks) reservePluginIds(group.Entries);
 		for (const auto& take : station.LoopTakes)
 		{
 			if (!take.Id.empty()) takeIds.insert(take.Id);
-			for (const auto& plugin : take.VstChain) if (!plugin.Id.empty()) pluginIds.insert(plugin.Id);
+			reservePluginIds(take.VstChain);
 			for (const auto& loop : take.Loops)
 			{
 				if (!loop.Id.empty()) audioLoopIds.insert(loop.Id);
-				for (const auto& plugin : loop.VstChain) if (!plugin.Id.empty()) pluginIds.insert(plugin.Id);
+				reservePluginIds(loop.VstChain);
 			}
 			for (const auto& stream : take.MidiStreams)
+			{
 				if (!stream.Id.empty()) midiLoopIds.insert(stream.Id);
+				if (stream.Rack) reservePluginIds(stream.Rack->Entries);
+			}
 		}
 	}
 	const auto assign = [](std::set<std::string>& used, std::string& id, std::string preferred, const char* kind)
@@ -96,8 +106,6 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 			if (identity.empty() || !io::NativeMidiSidecar::ValidatePluginIdentity(identity)) rackInactive = true;
 	}
 	station->RestoreSavedRack(stationStruct.VstChain, stationStruct.MidiChannelRoutes, rackInactive);
-	station->RestoreRackTemplates(std::move(stationStruct.RackTemplate), std::move(stationStruct.LiveTakeRacks),
-		std::move(stationStruct.LiveLoopRacks));
 	// Legacy automation sidecars contain indices only. Give saved processors
 	// deterministic IDs before reconstruction, including unavailable Take/Loop
 	// slots, so later compaction cannot change the meaning of those bindings.
@@ -240,6 +248,9 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 
 	// Validate the complete pending take hierarchy before Scene admits audio.
 	station->RefreshRackLatency();
+	station->RestoreRackTemplates(std::move(stationStruct.RackTemplate), std::move(stationStruct.LiveTakeRacks),
+		std::move(stationStruct.LiveLoopRacks), stationStruct.RackMode, std::move(stationStruct.ActiveRack),
+		stationStruct.AdoptLegacyRack, std::move(stationStruct.SharedTemplateRoutes));
 	std::cout << "[LOAD] Constructed station '" << stationStruct.Name << "'." << std::endl;
 
 	return station;

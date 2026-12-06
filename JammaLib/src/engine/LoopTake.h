@@ -137,7 +137,14 @@ namespace engine
 		virtual void OnBlockWriteChannel(unsigned int channel,
 			const base::AudioWriteRequest& request,
 			int writeOffset) override;
-		std::shared_ptr<const RenderState> PrepareRenderState() const;
+		struct RackOutputDelay
+		{
+			std::shared_ptr<vst::VstChain> Chain;
+			std::shared_ptr<const audio::PlaybackDelay::Channels> Compensation;
+			unsigned int PathLatencySamps = 0u;
+			std::size_t IngressIndex = 0u;
+		};
+		std::shared_ptr<const RenderState> PrepareRenderState(std::span<const RackOutputDelay> outputDelays = {}) const;
 		void ZeroPrepared(unsigned int numSamps, base::Audible::AudioSourceType source, const RenderState* prepared);
 		void WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 			const std::shared_ptr<base::BounceWriter> bounceWriter,
@@ -295,7 +302,9 @@ namespace engine
 		bool MoveVstSlot(const vst::RackMove& move);
 		void SetAllowedMidiChannels(const std::vector<int>& channels);
 		bool InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
-			const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish);
+			std::string streamId, const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish);
+		void ReleaseReturnedRack(const std::shared_ptr<vst::VstChain>& chain);
+		const std::string& CapturedMidiStreamId() const noexcept { return _capturedMidiStreamId; }
 		const std::vector<int>& AllowedMidiChannels() const noexcept { return _allowedMidiChannels; }
 		std::uint16_t AllowedMidiChannelMask() const noexcept { return _allowedMidiChannelMask; }
 		const std::array<midi::MidiChannelRoute,16>& MidiChannelRoutes() const noexcept { return _midiChannelRoutes; }
@@ -507,7 +516,7 @@ namespace engine
 		std::shared_ptr<midi::MidiLoop> ResolveCapturedMidiStream(unsigned int channel,
 			const std::optional<std::string>& device) const;
 		std::shared_ptr<Loop> ResolveCapturedAudioLoop() const;
-		bool SetMidiStreamRack(MidiStreamRack rack);
+		bool SetMidiStreamRack(MidiStreamRack rack, const std::function<bool()>& publish);
 		struct MidiExportState
 		{
 			std::vector<MidiStreamExport> Streams;
@@ -614,6 +623,7 @@ namespace engine
 			std::shared_ptr<vst::VstChain> Chain;
 			unsigned int Channel = 0u;
 			std::string IngressPluginId;
+			std::shared_ptr<const audio::PlaybackDelay::Channels> OutputDelay;
 			std::vector<float> Samples;
 			std::vector<float*> Channels;
 			std::vector<float> InstrumentSamples;
@@ -625,11 +635,18 @@ namespace engine
 			std::shared_ptr<const AudioState> Audio;
 			std::shared_ptr<vst::VstChain> Chain;
 			std::vector<std::shared_ptr<vst::VstChain>> LoopChains;
+			std::shared_ptr<const audio::PlaybackDelay::Channels> OutputDelay;
+			std::vector<std::shared_ptr<const audio::PlaybackDelay::Channels>> LoopOutputDelays;
+			std::vector<unsigned int> LoopOutputPathLatencySamps;
+			unsigned int OutputPathLatencySamps = 0u;
 			std::vector<std::shared_ptr<midi::MidiLoop>> MidiSources;
 			std::vector<MidiStreamRenderLane> MidiStreamLanes;
 		};
 	protected:
 
+		static std::optional<unsigned int> _RecordedMaterialDelay(unsigned int referenceLatencySamps,
+			unsigned int stationLatencySamps, unsigned int takeLatencySamps, unsigned int leafLatencySamps,
+			const RenderState* prepared, std::size_t leafIndex) noexcept;
 		using MidiLoopSnapshot = std::vector<std::shared_ptr<midi::MidiLoop>>;
 		// Structural owner only. The audio callback uses the prepared render lanes.
 		std::vector<MidiStreamRack> _midiStreamRacks;
@@ -938,6 +955,7 @@ namespace engine
 		std::vector<int> _allowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
 		std::uint16_t _allowedMidiChannelMask = 0xffffu;
 		std::array<midi::MidiChannelRoute,16> _midiChannelRoutes{};
+		std::string _capturedMidiStreamId;
 		std::vector<std::shared_ptr<audio::AudioMixer>> _generatorMixers;
 
 		// Startup-only metadata. Runtime lane pointers are installed by Station only

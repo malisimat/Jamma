@@ -23,12 +23,14 @@ namespace gui
 	class GuiPopupManager
 	{
 	public:
+		enum class Kind { Dialog, DropDown };
+
 		// Push a popup onto the stack. `owner` is informational (the control
 		// that opened it) and is held weakly.
 		void Open(std::shared_ptr<base::GuiElement> element,
 			std::shared_ptr<base::GuiElement> owner = nullptr,
 			std::function<void()> onClosed = {},
-			std::function<bool()> canDismiss = {});
+			std::function<bool()> canDismiss = {}, Kind kind = Kind::Dialog);
 		bool ConsumeDismissedRelease(actions::TouchAction action);
 
 		// Close the topmost popup. No-op when empty.
@@ -39,6 +41,7 @@ namespace gui
 		void CloseOwnedBy(const std::shared_ptr<base::GuiElement>& subtree);
 
 		bool IsOpen() const;
+		bool HasDialog() const;
 		bool Contains(const std::shared_ptr<base::GuiElement>& element) const;
 		std::shared_ptr<base::GuiElement> Top() const;
 		std::shared_ptr<base::GuiElement> OwnerOfTop() const;
@@ -59,6 +62,7 @@ namespace gui
 			std::function<void()> OnClosed;
 			// Guards user dismissal only; owner teardown/accepted revisions always close.
 			std::function<bool()> CanDismiss;
+			Kind Type;
 		};
 
 		std::vector<Popup> _popups;

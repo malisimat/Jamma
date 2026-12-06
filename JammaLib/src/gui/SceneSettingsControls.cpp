@@ -480,7 +480,13 @@ SceneSettingsControls::DevicePages SceneSettingsControls::BuildDevicePages(
 	for (auto entry : SettingsEntries())
 		if (entry.Page == SettingsPage::Midi) midiEntries.push_back(std::move(entry));
 	_audioChoiceNames.clear();
-	auto dropdown = GuiDropDownParams::PanelInput(300u);
+	const auto settingsDropdown = [](unsigned int width) {
+		auto params = GuiDropDownParams::PanelInput(width);
+		params.ListTintColor = glm::vec3(0.12f);
+		params.ListOpacity = 0.90f;
+		return params;
+	};
+	auto dropdown = settingsDropdown(300u);
 	dropdown.HorizSizing = base::LayoutSizing::Fill;
 	for (const auto& device : inventory.Devices)
 	{
@@ -517,7 +523,7 @@ SceneSettingsControls::DevicePages SceneSettingsControls::BuildDevicePages(
 			_audioRateDeviceName = audioDraft.Name;
 			_audioRateChoices = selected != inventory.Devices.end() && selected->Probed
 				? selected->SampleRates : std::vector<unsigned int>{};
-			auto rates = GuiDropDownParams::PanelInput(140u);
+			auto rates = settingsDropdown(140u);
 			for (const auto rate : _audioRateChoices) rates.Items.push_back(std::to_string(rate) + " Hz");
 			const auto current = std::find(_audioRateChoices.begin(), _audioRateChoices.end(), audioDraft.SampleRate);
 			if (current == _audioRateChoices.end() && audioDraft.SampleRate != 0u)

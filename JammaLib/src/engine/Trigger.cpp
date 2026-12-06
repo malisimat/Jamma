@@ -1433,7 +1433,8 @@ bool Trigger::_ProcessSourceLoss(const std::optional<io::UserConfig>& cfg,
 
 void Trigger::ProcessStructuralActionsOnJob(
 	const std::optional<io::UserConfig>& cfg,
-	const std::optional<audio::AudioStreamParams>& params)
+	const std::optional<audio::AudioStreamParams>& params,
+	std::optional<std::uint8_t> forcedLiveCaptureChannel)
 {
 	// A removed target can be reclaimed only after its result was consumed and
 	// every Station snapshot released its strong pin. The callback never releases owners.
@@ -1539,6 +1540,8 @@ void Trigger::ProcessStructuralActionsOnJob(
 			action.SampleCount = command.SampleCount;
 			action.MidiSample = command.MidiSample;
 			action.CaptureMidiSource = command.CaptureMidiSource;
+			if (isStart && !action.CaptureMidiSource && forcedLiveCaptureChannel)
+				action.CaptureMidiSource = TriggerAction::MidiCaptureSource{*forcedLiveCaptureChannel, std::nullopt};
 			action.CaptureToken = command.HistoryToken;
 			action.PreDelayMs = command.PreDelayMs;
 			action.ApplyToTargetTake = command.ApplyToTargetTake;

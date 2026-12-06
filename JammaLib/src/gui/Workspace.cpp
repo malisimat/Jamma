@@ -44,10 +44,13 @@ base::PointerCursor Workspace::CursorHint() const
 
 void Workspace::InitializeRacks(VstRackControls::Host host)
 {
-	host.Feedback = [this](std::string text) { SetFeedback(std::move(text)); };
+	host.Feedback = [this](std::string text) {
+		std::clog << "[VST][rack] " << text << std::endl;
+		if (_editor) _editor->SetRackFeedback(std::move(text));
+	};
+	host.Popups = &_popupManager;
 	_racks = std::make_unique<VstRackControls>(std::move(host));
-	_racks->LiveView()->SetVisible(false);
-	AddChild(_racks->LiveView());
+	AddChild(_racks->StationViews());
 }
 
 void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset,
@@ -142,7 +145,8 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	}
 	if (_hudPanel) _hudPanel->Draw(ctx);
 	_compositor.DrawStatus(ctx, _size, presentation.Tempo);
-	if (!_popupManager.IsOpen()) _editor->Draw(ctx);
+	_editor->DrawFeedback(ctx);
+	if (!_popupManager.HasDialog()) _editor->Draw(ctx);
 	{
 		auto opacity = ctx.WithOpacity(1.0f - quantisation.PanelAlpha());
 		_mainPanel->Draw(ctx);
@@ -368,6 +372,7 @@ void Workspace::UpdateRackVisibilityLocked(const std::vector<std::shared_ptr<Sta
 
 void Workspace::CollapseRacksLocked(const std::vector<std::shared_ptr<Station>>& stations)
 {
+	_pointer.OnSubtreeHidden(_racks->StationViews(), _focusManager);
 	const auto collapse = [this](const std::shared_ptr<GuiRack>& rack) {
 		if (!rack) return;
 		if (const auto vst = rack->VstRack())
@@ -527,7 +532,7 @@ void Workspace::InitDynamicResourcesLocked(ResourceLib& resourceLib, const std::
 	if (_stationDeleteDialog) _stationDeleteDialog->InitResources(resourceLib, false);
 	if (_hudPanel)
 		_hudPanel->InitResources(resourceLib, false);
-	_racks->LiveView()->InitResources(resourceLib, false);
+	_racks->StationViews()->InitResources(resourceLib, false);
 }
 
 
@@ -574,10 +579,12 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 		_pointer.InvalidateHover();
 	}
 	UpdateRackVisibilityLocked(stations, _editor->IsEngaged());
-	_racks->UpdateLocked(static_cast<base::SelectDepth>(depth));
-	const bool rackCtrlBlocked = _popupManager.IsOpen() || _editor->IsEngaged() || _focusManager.IsEditingText()
+	const bool hideRackControls = _popupManager.HasDialog() || _editor->IsEngaged() || _focusManager.IsEditingText()
 		|| presentation.Quitting || presentation.RigSaveInProgress;
-	_racks->LayoutLiveView(_size, !rackCtrlBlocked, _hudPanel ? _hudPanel->OccupiedRightRailBounds() : Rect2d{});
+	if (_racks->UpdateLocked(static_cast<base::SelectDepth>(depth), _viewProj, _size, !hideRackControls)) _pointer.InvalidateHover();
+	if (hideRackControls)
+		_pointer.OnSubtreeHidden(_racks->StationViews(), _focusManager);
+	const bool rackCtrlBlocked = hideRackControls || _popupManager.IsOpen();
 	if (rackCtrlBlocked) _vstCtrlHover = false;
 	_VisitVstRacksLocked(stations, [this, rackCtrlBlocked](GuiVstRack& rack) {
 		rack.SetViewport(_size);
@@ -1446,7 +1453,7 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 	if (std::any_of(guiPath.begin(), guiPath.end(), [this](const auto& element) {
 		const auto shared = element.lock();
 		return nullptr != std::dynamic_pointer_cast<GuiRack>(shared) ||
-			shared == _mainPanel || shared == _selectionPanel || shared == _racks->LiveView();
+			shared == _mainPanel || shared == _selectionPanel || shared == _racks->StationViews();
 	}))
 		elementPath.clear();
 
@@ -1996,7 +2003,7 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 		return { _undoHistory.Undo() };
 	}
 
-	if (!contextual && _racks->HandleTemplateShortcut(action, _selector->CurrentSelectDepth())) return {true};
+	if (!contextual && _racks->HandleTemplateShortcut(action)) return {true};
 
 	if (auto result = _racks->OnKeyboard(action, _selector->CurrentSelectDepth(),
 		_ChildFromPath(_selector->CurrentHover(), access), access.Snapshot())) return *result;
@@ -2030,7 +2037,7 @@ GuiVstRack* Workspace::_UpdateVstCtrlHoverLocked(
 void Workspace::_VisitVstRacksLocked(const std::vector<std::shared_ptr<Station>>& stations,
 	const std::function<void(GuiVstRack&)>& visit)
 {
-	if (_racks) visit(*_racks->LiveView());
+	if (_racks) _racks->VisitStationViews(visit);
 	for (const auto& station : stations)
 	{
 		if (const auto rack = station->GetGuiRack()->VstRack()) visit(*rack);
@@ -2261,7 +2268,11 @@ void Workspace::OnFocusLostLocked(StationAccess access, const InputPresentation&
 	if (auto popup = _popupManager.Top()) popup->ClearPointerState();
 	_stationControls.Cancel();
 	ReleaseQuantisationInputLocked(access, presentation);
-	if (_hudPanel) _hudPanel->ClearPointerState();
+	if (_hudPanel)
+	{
+		_hudPanel->SetAltLearnHeld(false);
+		_hudPanel->ClearPointerState();
+	}
 	_pointer.ReleaseCapture();
 	_pointer.ClearConsumedRelease();
 	(*_editor).CancelInput();
@@ -2283,7 +2294,7 @@ void Workspace::ClearReceivers()
 	if (_racks)
 	{
 		_racks->Reset();
-		_racks->LiveView()->DetachGuiOwnershipForRetirement();
+		_racks->StationViews()->DetachGuiOwnershipForRetirement();
 	}
 	_selector->SetReceiver({});
 	if (_stationDeleteDialog) _stationDeleteDialog->SetButtonReceiver({});

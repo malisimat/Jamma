@@ -2427,6 +2427,15 @@ void Vst3Plugin::PollPendingControllerChanges() const noexcept
 // cycle is added.
 // ---------------------------------------------------------------------------
 
+bool Vst3Plugin::HasPendingEditorEdits() const noexcept
+{
+#ifdef JAMMA_VST3_ENABLED
+	return _impl && !IsBypassed() && !_impl->controllerEditQueue.Empty();
+#else
+	return false;
+#endif
+}
+
 std::vector<std::uint8_t> Vst3Plugin::GetState() const
 {
 	BlobSdkCallGuard blobCall(*this);

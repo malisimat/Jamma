@@ -192,6 +192,12 @@ unsigned int GuiVstRack::BottomExtension() const noexcept
 		if (control->IsVisible()) bottom = std::min(bottom, control->Position().Y);
 	return static_cast<unsigned int>(-bottom);
 }
+void GuiVstRack::SetBottomInset(unsigned int height)
+{
+	if (_bottomInset == height) return;
+	_bottomInset = height;
+	_LayoutRows();
+}
 void GuiVstRack::SetAvailableExtension(unsigned int height)
 {
 	const bool reserveControlStrip = height != (std::numeric_limits<unsigned int>::max)() &&
@@ -266,6 +272,7 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 		&& (_rows.empty() || _rows.front().Ordinal == _pageOffset)
 		&& _model.OwnerName == model.OwnerName && _model.OwnerId == model.OwnerId
 		&& _model.Heading == model.Heading && _model.ShowStructureControls == model.ShowStructureControls
+		&& _model.ShowMidiChannels == model.ShowMidiChannels
 		&& _model.OwnerScope == model.OwnerScope && _model.Revision == model.Revision
 		&& _model.TotalSlots == model.TotalSlots && _model.Editable == model.Editable
 		&& _model.Inactive == model.Inactive && _model.Suspended == model.Suspended
@@ -347,7 +354,7 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 		const bool linked = std::any_of(_model.ChannelRoutes.begin(), _model.ChannelRoutes.end(), [&](const auto& route) {
 			return std::find(route.PluginIds.begin(), route.PluginIds.end(), row.Id) != route.PluginIds.end();
 		});
-		row.Socket->SetVisible(!_model.Inactive && !_toggles.empty() && (row.Eligible || linked));
+		row.Socket->SetVisible(!_model.Inactive && _model.ShowMidiChannels && !_toggles.empty() && (row.Eligible || linked));
 	}
 	_heading->SetString(_model.Heading);
 	_heading->SetVisible(!_model.Heading.empty());
@@ -358,6 +365,8 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 	_clearRoutes->SetVisible(_model.Inactive); _clearRoutes->SetEnabled(_model.Editable);
 	_diagnostic->SetVisible(_model.RetryCaptureRack || !_model.Diagnostic.empty() || !_feedback.empty());
 	_diagnostic->SetText(_model.RetryCaptureRack ? "Retry VST" : _model.Inactive || _model.Suspended ? "Rack paused" : "Rack info");
+	if (!_model.ShowMidiChannels && !_collapsed) SetChannelsCollapsed(true);
+	_collapse->SetVisible(_model.ShowMidiChannels && !_toggles.empty());
 	_collapse->SetEnabled(_model.Editable && !_model.Inactive);
 	for (const auto& toggle : _toggles) toggle->SetEnabled(_model.Editable && !_model.Inactive);
 	_previous->SetVisible(_model.TotalSlots > _PageSize); _next->SetVisible(_model.TotalSlots > _PageSize);
@@ -433,7 +442,7 @@ void GuiVstRack::Layout(unsigned int width, int faderBottom,
 	SetSize({width, static_cast<unsigned int>(std::max(1, faderBottom))});
 	const Size2d channelPanelSize{148u, 148u};
 	_channels->SetSize(channelPanelSize);
-	_channels->SetPosition({expanderPosition.X - static_cast<int>(channelPanelSize.Width) - 2, faderBottom});
+	_channelPanelHome = {expanderPosition.X - static_cast<int>(channelPanelSize.Width) - 2, faderBottom};
 	for (auto channel = 0u; channel < _toggles.size(); ++channel)
 	{
 		_toggles[channel]->SetPosition({static_cast<int>((channel % 4u) * 38u), static_cast<int>((3u - channel / 4u) * 38u)});
@@ -441,6 +450,7 @@ void GuiVstRack::Layout(unsigned int width, int faderBottom,
 		_sourceSockets[channel]->SetPosition({static_cast<int>((channel % 4u) * 38u + 25u), static_cast<int>((3u - channel / 4u) * 38u + 12u)});
 	}
 	_midiLabel->SetPosition({0, 154}); _midiLabel->SetSize({148u, 22u});
+	_LayoutChannelPanel();
 	_collapse->SetPosition(expanderPosition); _collapse->SetSize(expanderSize);
 	_LayoutRows();
 }
@@ -456,7 +466,8 @@ void GuiVstRack::_LayoutRows()
 	unsigned int footerRows = _previous->IsVisible() ? 1u : 0u;
 	for (const auto& control : {_append, _recover, _clearRoutes, _diagnostic})
 		if (control->IsVisible()) ++footerRows;
-	const int available = std::clamp(GlobalPosition().Y + top - GuiStyle::StatusBarHeight - static_cast<int>(footerRows * rowPitch) - 4, static_cast<int>(rowPitch), 280);
+	const int available = std::clamp(GlobalPosition().Y + top - GuiStyle::StatusBarHeight
+		- static_cast<int>(_bottomInset + footerRows * rowPitch) - 4, static_cast<int>(rowPitch), 280);
 	const auto height = std::min(rowsHeight, std::max(rowPitch + stripHeight, static_cast<unsigned int>(available)));
 	_heading->SetPosition({0, _faderBottom});
 	_heading->SetSize({_width, 22u});
@@ -520,9 +531,49 @@ bool GuiVstRack::_OverSlotStrip(std::size_t index, Position2d global) const
 
 void GuiVstRack::SetViewport(Size2d viewport)
 {
-	if (_viewport == viewport && _rowsGlobalY == GlobalPosition().Y) return;
+	const bool changed = _viewport != viewport || _rowsGlobalY != GlobalPosition().Y;
 	_viewport = viewport;
+	_LayoutChannelPanel();
+	if (!changed) return;
+	if (_templateCable) CancelInteraction();
 	_LayoutRows();
+}
+
+void GuiVstRack::_LayoutChannelPanel()
+{
+	auto position = _channelPanelHome;
+	if (_templateCable)
+	{
+		const auto origin = GlobalPosition();
+		const auto size = _channels->GetSize();
+		const auto heading = _midiLabel->Position().Y + static_cast<int>(_midiLabel->GetSize().Height);
+		const auto dockX = std::max(0, static_cast<int>(_viewport.Width) - static_cast<int>(size.Width));
+		const auto dockY = std::max(GuiStyle::StatusBarHeight, static_cast<int>(_viewport.Height) - heading);
+		const auto global = origin + position;
+		position = Position2d{std::clamp(global.X, 0, dockX),
+			std::clamp(global.Y, GuiStyle::StatusBarHeight, dockY)} - origin;
+	}
+	if (_channels->Position() == position) return;
+	if (_drag) CancelInteraction();
+	_channels->SetPosition(position);
+}
+
+void GuiVstRack::SetTemplateCable(std::optional<TemplateCable> cable, std::function<void(TemplateChannel)> submit)
+{
+	if (_templateCable != cable)
+	{
+		CancelInteraction();
+		_templateCable = std::move(cable);
+		_LayoutChannelPanel();
+		for (auto index = 0u; index < _toggles.size(); ++index)
+		{
+			std::optional<glm::vec3> highlight;
+			if (_templateCable && _templateCable->Assignment.Channel == index + 1u)
+				highlight = _templateCable->UseRedChannelText ? glm::vec3{1.0f, 0.12f, 0.12f} : glm::vec3{1.0f, 0.78f, 0.38f};
+			_toggles[index]->SetTextHighlight(highlight);
+		}
+	}
+	_submitTemplateChannel = std::move(submit);
 }
 void GuiVstRack::SetFeedback(std::string message)
 {
@@ -604,8 +655,18 @@ bool GuiVstRack::IsPresented() const
 void GuiVstRack::_Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 	std::vector<CableInteraction::Cable>& cables, std::vector<Link>& links) const
 {
-	if (_model.Inactive || _toggles.size() != 16u) return;
+	if ((_model.Inactive && !_templateCable) || _toggles.size() != 16u) return;
 	const auto origin = GlobalPosition();
+	const auto bounds = Rect2d{0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)}
+		.Translated({-origin.X, -origin.Y});
+	const auto clipEndpoint = [](CableInteraction::Endpoint& endpoint, const Rect2d& clip) {
+		if (const auto bounded = CableInteraction::ResolveBoundary(glm::dvec2{endpoint.Position.X, endpoint.Position.Y}, clip))
+		{
+			endpoint.Position = bounded->Position;
+			endpoint.Continuation |= bounded->Clipped;
+		}
+		else endpoint.Continuation = true;
+	};
 	for (auto channel = 0u; channel < _toggles.size(); ++channel)
 	{
 		CableInteraction::Endpoint endpoint; endpoint.Kind = CableInteraction::EndpointKind::RackMidiChannel;
@@ -615,6 +676,7 @@ void GuiVstRack::_Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 		endpoint.Position = {p.X + static_cast<int>(s.Width) - 3, p.Y + static_cast<int>(s.Height / 2u)};
 		if (_collapsed) endpoint.Position.Y += static_cast<int>(channel) - 8;
 		endpoint.Continuation = _collapsed;
+		if (_templateCable) clipEndpoint(endpoint, bounds);
 		endpoints.push_back(std::move(endpoint));
 	}
 	const auto clip = _scroll->EffectiveContentRect({0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)})
@@ -625,9 +687,7 @@ void GuiVstRack::_Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 		endpoint.PluginId = row.Id; endpoint.Available = row.Eligible && !_model.Suspended;
 		const auto p = row.Socket->GlobalPosition() - origin;
 		endpoint.Position = {p.X + 5, p.Y + 5};
-		if (const auto bounded = CableInteraction::ResolveBoundary(glm::dvec2{endpoint.Position.X, endpoint.Position.Y}, clip))
-		{ endpoint.Position = bounded->Position; endpoint.Continuation = bounded->Clipped; }
-		else endpoint.Continuation = true;
+		clipEndpoint(endpoint, clip);
 		endpoints.push_back(std::move(endpoint));
 	}
 	for (auto channel = 0u; channel < 16u; ++channel)
@@ -640,6 +700,25 @@ void GuiVstRack::_Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 			cable.Route.RouteIndex = links.size(); cable.Start = endpoints[channel]; cable.Finish = *finish;
 			cables.push_back(std::move(cable)); links.push_back({channel, id});
 		}
+	if (_templateCable)
+	{
+		const auto& assignment = _templateCable->Assignment;
+		auto& socket = endpoints.emplace_back();
+		socket.Kind = CableInteraction::EndpointKind::RackTemplate;
+		socket.PluginId = assignment.GroupId;
+		socket.Position = _templateCable->Socket - origin;
+		clipEndpoint(socket, bounds);
+		if (assignment.Channel >= 1u && assignment.Channel <= 16u)
+		{
+			const auto channel = assignment.Channel - 1u;
+			CableInteraction::Cable cable;
+			cable.Route = {assignment.Revision, 0u, CableInteraction::RouteKind::StationRack, links.size()};
+			cable.Start = endpoints[channel];
+			cable.Finish = socket;
+			cables.push_back(std::move(cable));
+			links.push_back({channel, assignment.GroupId, true});
+		}
+	}
 }
 
 void GuiVstRack::BuildInteractionGeometry(std::vector<CableInteraction::Endpoint>& endpoints,
@@ -655,7 +734,7 @@ ActionResult GuiVstRack::_Captured()
 
 bool GuiVstRack::_BeginDrag(Position2d point)
 {
-	if (!_model.Editable || _model.Inactive || _model.Suspended) return false;
+	if (!_model.Editable || ((_model.Inactive || _model.Suspended) && !_templateCable)) return false;
 	std::vector<CableInteraction::Endpoint> endpoints;
 	std::vector<CableInteraction::Cable> cables; std::vector<Link> links;
 	_Geometry(endpoints, cables, links);
@@ -670,14 +749,18 @@ bool GuiVstRack::_BeginDrag(Position2d point)
 		const bool source = moving == CableInteraction::End::Start;
 		if (source && !connection.Finish.Available) return false;
 		const auto& link = links[*cable];
-		_drag = Drag{_model.Revision, source, link, link.Channel, link.Id, point, {}};
+		if (link.Template)
+			_drag = Drag{_model.Revision, true, link, link.Channel, link.Id, point, {}, true};
+		else
+			_drag = Drag{_model.Revision, source, link, link.Channel, link.Id, point, {}};
 	}
 	else if (const auto index = CableInteraction::HitEndpoint(endpoints, point, 9.0f))
 	{
 		const auto& endpoint = endpoints[*index];
 		if (endpoint.Continuation || !endpoint.Available) return false;
 		const bool source = endpoint.Kind == CableInteraction::EndpointKind::RackMidiChannel;
-		_drag = Drag{_model.Revision, !source, {}, endpoint.MidiChannel.value_or(0u), endpoint.PluginId, point, {}};
+		_drag = Drag{_model.Revision, !source, {}, endpoint.MidiChannel.value_or(0u), endpoint.PluginId, point, {},
+			endpoint.Kind == CableInteraction::EndpointKind::RackTemplate};
 	}
 	if (!_drag) return false;
 	_UpdateDrag(point); return true;
@@ -690,7 +773,7 @@ void GuiVstRack::_UpdateDrag(Position2d point)
 	std::vector<CableInteraction::Endpoint> endpoints;
 	std::vector<CableInteraction::Cable> cables; std::vector<Link> links;
 	_Geometry(endpoints, cables, links);
-	if (!_drag->MoveSource && endpoints.size() == 16u + _rows.size())
+	if (!_drag->MoveSource && endpoints.size() >= 16u + _rows.size())
 	{
 		// Drop onto the visible slot control while keeping the cable anchored to its socket.
 		const auto origin = GlobalPosition();
@@ -708,6 +791,7 @@ void GuiVstRack::_UpdateDrag(Position2d point)
 	for (const auto& endpoint : endpoints)
 		if (!endpoint.Continuation && endpoint.Available &&
 			((endpoint.Kind == CableInteraction::EndpointKind::RackMidiChannel) == _drag->MoveSource) &&
+			(!(_drag->Original && !_drag->Template) || endpoint.Kind != CableInteraction::EndpointKind::RackTemplate) &&
 			CableInteraction::HitTest(endpoint, point, 13.0f)) { _drag->Snap = endpoint; break; }
 }
 
@@ -720,6 +804,17 @@ void GuiVstRack::_FinishDrag()
 {
 	const auto drag = std::exchange(_drag, std::nullopt);
 	if (!drag || drag->Revision != _model.Revision || !_model.Editable) return;
+	if (drag->Template || (drag->Snap && drag->Snap->Kind == CableInteraction::EndpointKind::RackTemplate))
+	{
+		if (_templateCable && _submitTemplateChannel && drag->Snap)
+		{
+			auto assignment = _templateCable->Assignment;
+			assignment.Channel = 1u + (drag->MoveSource ? drag->Snap->MidiChannel.value() : drag->Channel);
+			_submitTemplateChannel(std::move(assignment));
+		}
+		return;
+	}
+	if (_model.Inactive || _model.Suspended) return;
 	Command command; command.Operation = Command::Kind::Routes; command.Revision = drag->Revision;
 	command.ChannelRoutes = _model.ChannelRoutes;
 	if (!drag->Snap && drag->Original)
@@ -1097,7 +1192,7 @@ void GuiVstRack::_DrawCables(base::DrawContext& context)
 	_lastCableFrame = now;
 	const bool revealed = _revealHeld || _hovered || _drag || now < _cableEditRevealUntil;
 	_cableAlpha = CableInteraction::FadeAlpha(_cableAlpha, revealed, elapsed, _slowCableFade);
-	if (_cableAlpha <= 0.0f)
+	if (_cableAlpha <= 0.0f && !_templateCable)
 	{
 		_slowCableFade = false;
 		return;
@@ -1115,7 +1210,8 @@ void GuiVstRack::_DrawCables(base::DrawContext& context)
 			CableInteraction::Cable preview; preview.Route.Kind = CableInteraction::RouteKind::StationRack;
 			CableInteraction::Endpoint moving; moving.Position = _drag->Snap ? _drag->Snap->Position : _drag->Pointer;
 			preview.Start = _drag->MoveSource ? moving : *fixed; preview.Finish = _drag->MoveSource ? *fixed : moving;
-			cables.push_back(std::move(preview)); links.push_back({_drag->Channel, _drag->Id});
+			const bool templateDrag = _drag->Template || (_drag->Snap && _drag->Snap->Kind == CableInteraction::EndpointKind::RackTemplate);
+			cables.push_back(std::move(preview)); links.push_back({_drag->Channel, _drag->Id, templateDrag});
 		}
 	}
 	auto& gl = dynamic_cast<graphics::GlDrawContext&>(context);
@@ -1140,8 +1236,14 @@ void GuiVstRack::_DrawCables(base::DrawContext& context)
 			colors[i] = enabled && cable.Finish.Available
 				? glm::vec4{0.3f + hue * 0.6f, 0.9f - hue * 0.4f, 1.0f - hue * 0.3f, 0.85f}
 				: glm::vec4{0.55f, 0.55f, 0.55f, 0.55f};
-				if (width > 4.0f) colors[i] *= glm::vec4{0.45f, 0.45f, 0.45f, 1.0f};
-				colors[i].a *= context.Opacity() * _cableAlpha;
+				if (links[first + i].Template)
+					colors[i] = width > 4.0f ? glm::vec4{0.63f, 0.63f, 0.63f, 0.9f} : glm::vec4{0.24f, 0.24f, 0.24f, 1.0f};
+				else
+				{
+					if (width > 4.0f) colors[i] *= glm::vec4{0.45f, 0.45f, 0.45f, 1.0f};
+					colors[i].a *= _cableAlpha;
+				}
+				colors[i].a *= context.Opacity();
 			}
 			glUniform4fv(glGetUniformLocation(program, "CableControlPoints"), static_cast<GLsizei>(count * 4u), reinterpret_cast<const GLfloat*>(points.data()));
 			glUniform4fv(glGetUniformLocation(program, "CableColors"), static_cast<GLsizei>(count), reinterpret_cast<const GLfloat*>(colors.data()));

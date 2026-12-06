@@ -18,14 +18,14 @@ GuiLabelParams GuiButton::_MakeLabelParams(const GuiButtonParams& params)
 	const GuiTextFrame frame = GuiLabelParams::ResolveTextFrame(
 		params.Size.Width,
 		params.Size.Height,
-		params.TextPadding,
+		params.HorizontalTextPadding(),
 		params.TextPadding,
 		true);
 
 	lp.Position = { (int)frame.PaddingX, frame.OffsetY };
 	lp.Size = { frame.ContentWidth, frame.TextHeight };
 	lp.MinSize = { 1u, frame.TextHeight };
-	lp.CenterHorizontally = true;
+	lp.CenterHorizontally = params.CenterText;
 	return lp;
 }
 
@@ -46,7 +46,7 @@ void GuiButton::Draw(base::DrawContext& context)
 		if (IsEnabled() && _state == STATE_OVER) color = _buttonParams.OverTextColor.value_or(color);
 		else if (IsEnabled() && _state == STATE_DOWN)
 			color = _buttonParams.DownTextColor.value_or(_buttonParams.OverTextColor.value_or(color));
-		_label->SetTextColor(color);
+		_label->SetTextColor(_textHighlight.value_or(color));
 	}
 	GuiElement::Draw(context);
 }
@@ -83,7 +83,7 @@ void GuiButton::SetSize(Size2d size)
 	const GuiTextFrame frame = GuiLabelParams::ResolveTextFrame(
 		size.Width,
 		size.Height,
-		_buttonParams.TextPadding,
+		_buttonParams.HorizontalTextPadding(),
 		_buttonParams.TextPadding,
 		true);
 
@@ -119,7 +119,7 @@ void GuiButton::SetText(const std::string& text)
 	const GuiTextFrame frame = GuiLabelParams::ResolveTextFrame(
 		_sizeParams.Size.Width,
 		_sizeParams.Size.Height,
-		_buttonParams.TextPadding,
+		_buttonParams.HorizontalTextPadding(),
 		_buttonParams.TextPadding,
 		true);
 

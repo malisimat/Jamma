@@ -28,6 +28,7 @@
 #include "../vst/Vst3Plugin.h"
 #include <objbase.h>
 #include <dbt.h>
+#include <shellapi.h>
 #include <atomic>
 #include <algorithm>
 #include <chrono>
@@ -576,6 +577,33 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		return -1;
 	}
 
+	std::wstring startupJamPath;
+	std::optional<JamFile> startupJam;
+	if (lpCmdLine && *lpCmdLine)
+	{
+		int argumentCount = 0;
+		const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(
+			CommandLineToArgvW(GetCommandLineW(), &argumentCount), LocalFree);
+		const auto reportStartupError = [&](const std::wstring& message) {
+			startupLog.Write("[BOOT] " + EncodeUtf8(message));
+			MessageBoxW(nullptr, message.c_str(), L"Jamma startup", MB_OK | MB_ICONERROR);
+		};
+		if (!arguments || argumentCount != 3 || std::wstring_view(arguments.get()[1]) != L"--jam" ||
+			!arguments.get()[2][0])
+		{
+			reportStartupError(L"Usage: Jamma.exe --jam <session.jam>");
+			return -1;
+		}
+		std::error_code error;
+		startupJamPath = std::filesystem::absolute(arguments.get()[2], error).wstring();
+		if (!error) startupJam = LoadJamFile(startupJamPath);
+		if (!startupJam || !io::StartupConfig::ValidateJam(*startupJam))
+		{
+			reportStartupError(L"Could not load the requested JAM: " + std::wstring(arguments.get()[2]));
+			return -1;
+		}
+	}
+
 	SceneParams sceneParams(DrawableParams{ "" },
 		MoveableParams{ {0, 0}, {0, 0, 0}, 1.0 },
 		SizeableParams{ 1400, 1000 });
@@ -614,7 +642,12 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		if (!IsWindowPlacementVisible(sceneParams.Position, sceneParams.Size))
 			sceneParams.Position = Window::Center(sceneParams.Size);
 
-		try
+		if (startupJam)
+		{
+			jam = std::move(*startupJam);
+			jamGenerated = false;
+		}
+		else try
 		{
 			const bool jamExists = GetFileAttributesW(defaults->Jam.c_str()) != INVALID_FILE_ATTRIBUTES;
 			bool jamReadable = false;
@@ -683,7 +716,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 
 	std::function<bool(const io::RigFile&)> publishInitialRig;
 	const auto generatedDirectory = utils::GetParentDirectory(initPath);
-	const auto generatedRigPath = rigGenerated ? NewGeneratedPath(generatedDirectory, L"default", L".rig") : std::nullopt;
+	// A temporary Jam may need a rig tailored to its Stations. Leave the saved default rig alone.
+	const auto generatedRigPath = rigGenerated && !startupJam ?
+		NewGeneratedPath(generatedDirectory, L"default", L".rig") : std::nullopt;
 	const auto generatedRigPublished = std::make_shared<std::atomic<bool>>(false);
 	if (generatedRigPath)
 	{
@@ -709,8 +744,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	};
 	if (jamGenerated)
 		jam = RecoveryJam(rig, !rigGenerated);
-	const auto jamDirectory = !defaults->Jam.empty() ?
-		utils::GetParentDirectory(defaults->Jam) :
+	const auto& selectedJamPath = startupJam ? startupJamPath : defaults->Jam;
+	const auto jamDirectory = !selectedJamPath.empty() ?
+		utils::GetParentDirectory(selectedJamPath) :
 		utils::GetParentDirectory(initPath);
 	startupLog.Write("[BOOT] generated-directory=" + EncodeUtf8(generatedDirectory));
 	const auto createScene = [&](JamFile source)
@@ -737,6 +773,12 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 
 	if (!scene.has_value())
 	{
+		if (startupJam)
+		{
+			startupLog.Write("[BOOT] Could not restore the requested JAM: " + EncodeUtf8(startupJamPath));
+			MessageBoxW(nullptr, startupJamPath.c_str(), L"Could not restore the requested JAM", MB_OK | MB_ICONERROR);
+			return -1;
+		}
 		std::cout << "[BOOT] Could not restore JAM; starting with an empty session." << std::endl;
 		jamGenerated = true;
 		jamSceneFallback = true;
@@ -846,7 +888,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 					"' status=" + MidiStatusText(attempt.Status) + "; selected file retained");
 	}
 
-	if (rigGenerated && asioReport.StartedParams && generatedRigPath)
+	if (rigGenerated && asioReport.StartedParams)
 	{
 		const auto& actual = *asioReport.StartedParams;
 		const auto connection = scene.value()->Controls().GetMidiConnectionResult();
@@ -891,7 +933,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		if (accepted) RigFile::ToJsonStream(accepted->Rig, acceptedStream);
 		// First-run publication is explicit and independent of runtime transition acceptance.
 		if (accepted && acceptedStream.str() == finalStream.str() && publishInitialRig) publishInitialRig(accepted->Rig);
-		if (generatedRigPublished->load(std::memory_order_acquire) && acceptedStream.str() == finalStream.str())
+		if (generatedRigPath && generatedRigPublished->load(std::memory_order_acquire) &&
+			acceptedStream.str() == finalStream.str())
 		{
 			defaults->Rig = *generatedRigPath;
 			defaults->RigOrigin = std::string(io::StartupConfig::GeneratedOrigin);
@@ -901,6 +944,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			startupLog.Write("[RIG] published=" + EncodeUtf8(*generatedRigPath) +
 				" target=" + *rig.Triggers.front().StationTarget + " input indices are zero-based");
 		}
+		else if (startupJam)
+			startupLog.Write("[RIG] generated routing for the requested JAM is session-only");
 		else
 		{
 			std::cerr << "[RIG] Final routing was not accepted and published; retaining in-memory startup rig." << std::endl;
@@ -993,16 +1038,16 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	startupSummary << " stations=" << scene.value()->SnapshotStations().size()
 		<< " triggers=" << rig.Triggers.size()
 		<< " rig=" << EncodeUtf8(defaults->Rig)
-		<< " jam=" << EncodeUtf8(defaults->Jam)
+		<< " jam=" << EncodeUtf8(selectedJamPath)
 		<< " defaults=" << EncodeUtf8(publishedDefaultsPath)
 		<< " log=" << EncodeUtf8(startupLog.Path());
 	startupLog.Write(startupSummary.str());
 
 	if (!jamGenerated && defaults)
 	{
-		scene.value()->Controls().SetSessionSaveFolder(utils::GetParentDirectory(defaults->Jam));
-		if (defaults->JamOrigin != io::StartupConfig::GeneratedOrigin)
-			scene.value()->Controls().SetCurrentJamPath(defaults->Jam);
+		scene.value()->Controls().SetSessionSaveFolder(jamDirectory);
+		if (startupJam || defaults->JamOrigin != io::StartupConfig::GeneratedOrigin)
+			scene.value()->Controls().SetCurrentJamPath(selectedJamPath);
 	}
 	const auto configureDefaultJamSave = [&]() {
 		scene.value()->SetRuntimeDialogFallback([owner = window.GetWindowHandle()](const std::string& title, const std::string& message) {

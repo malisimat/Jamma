@@ -171,6 +171,8 @@ namespace vst
 		void PollPendingControllerChanges() const noexcept;
 
 	private:
+		bool HasPendingEditorEdits() const noexcept override;
+		bool AcceptsEmptyState() const noexcept override { return false; }
 		// Discovery owner writes before publication; no SDK calls from metadata readers.
 		RenderRole _role = RenderRole::Unknown;
 		MidiInputCapabilities _midiInput{};

@@ -1003,13 +1003,14 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
 		// Also handle a previous block ending exactly at the seam.
 		// Only paired held notes are released; continuations survive both paths.
 		if (loopOffset == 0u)
-		{
 			FlushHeldNotes(cursor, sink, HeldFlushPolicy::Seam);
-			if (sink.OnLoopSeam())
-			{
-				ChaseAtCursor(cursor, *snapshot, sink, true);
-				sink.FinishLoopSeam();
-			}
+
+		// Rack ownership may publish after the first seam of an accepted take.
+		// Reconstruct the transferred route at its first available cursor.
+		if (remaining == numSamples && sink.BeginRouteChase())
+		{
+			ChaseAtCursor(cursor, *snapshot, sink, true);
+			sink.FinishRouteChase();
 		}
 
 		// globalBase is the absolute sample corresponding to loopOffset.
@@ -1875,6 +1876,8 @@ bool MidiLoop::ShouldSuppressContinuedAttack(bool continuing, bool merged,
 void MidiLoop::AdvanceChaseState(ChaseState& state, const MidiEvent& event,
 	std::uint8_t startKind, std::uint16_t root, std::uint16_t owner) noexcept
 {
+	if (event.MessageType() == 0xb0u && event.data1 == 64u)
+		state.Sustain.set(event.Channel(), event.data2 >= 64u);
 	if (!event.IsNoteOn() && !event.IsNoteOff()) return;
 	const auto slot = NoteSlot(event.Channel(), event.data1);
 	if (event.IsNoteOff())
@@ -1915,7 +1918,7 @@ void MidiLoop::BuildChaseHead(PlaybackSnapshot& snapshot, bool quantised) noexce
 }
 
 bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot,
-	IMidiSink& sink, bool seam) noexcept
+	IMidiSink& sink, bool routeChase) noexcept
 {
 	const bool quantised = snapshot.PlaybackViewActive;
 	auto state = quantised ? snapshot.QuantisedChaseHead : snapshot.RawChaseHead;
@@ -1928,18 +1931,20 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 			AdvanceChaseState(state, events[i], unmatched[i],
 				quantised ? snapshot.QuantisedContinuationRoots[i] : 0u,
 			quantised ? snapshot.PlaybackOwners[i] : snapshot.RawOwners[i]);
-	if (seam)
+	if (routeChase)
 		for (std::uint8_t channel = 0u; channel < 16u; ++channel)
-			if (_sustainHeld.test(channel))
+			if (_sustainHeld.test(channel) || state.Sustain.test(channel))
 			{
 				MidiEvent pedal{sample, static_cast<std::uint8_t>(0xb0u | channel), 64u, 127u};
-				accepted &= sink.TryOnEvent(pedal);
+				const bool delivered = sink.TryOnEvent(pedal);
+				if (delivered) _sustainHeld.set(channel);
+				accepted &= delivered;
 			}
 	for (std::uint8_t channel = 0u; channel < 16u; ++channel)
 		for (std::uint8_t note = 0u; note < 128u; ++note)
 		{
 			const auto slot = NoteSlot(channel, note);
-			if (!state.Held.test(slot) || (seam ? !_held.test(slot) : _held.test(slot))) continue;
+			if (!state.Held.test(slot) || (!routeChase && _held.test(slot))) continue;
 			const auto attack = MidiEvent::MakeNoteOn(sample, channel, note,
 				state.Velocity[slot]).WithFlags(state.Flags[slot]);
 			MidiVoiceEvent provenance;
@@ -1949,7 +1954,7 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 				provenance = {snapshot.Tokens[description.SourceOn], description.Start, description.Duration, snapshot.LoopLengthSamps};
 			}
 			if (!sink.TryOnVoiceEvent(attack, provenance)) { accepted = false; continue; }
-			if (seam) continue; // Other destinations already own the shared source voice.
+			if (_held.test(slot)) continue; // Another binding may already own the source voice.
 			_held.set(slot);
 			_continuing.set(slot, state.Continuing.test(slot));
 			_mergedContinuing.set(slot, state.MergedContinuing.test(slot));

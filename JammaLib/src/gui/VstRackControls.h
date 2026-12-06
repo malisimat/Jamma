@@ -27,18 +27,20 @@ namespace gui
 			std::function<RuntimeDialogDecision(std::string, std::string, std::string)> Confirm;
 			std::function<void(const std::wstring&)> ShowError;
 			std::function<void(std::string)> Feedback;
+			GuiPopupManager* Popups = nullptr;
 		};
 
 		explicit VstRackControls(Host host) : _host(std::move(host)) {}
-		~VstRackControls() { Reset(); }
+		~VstRackControls();
 		std::optional<actions::ActionResult> OnKeyboard(const actions::KeyAction& action, base::SelectDepth depth,
 			const std::shared_ptr<base::GuiElement>& hovering, const std::vector<std::shared_ptr<engine::Station>>& stations);
 		bool ConsumeTemplateRelease(const actions::KeyAction& action);
 		void ResetTemplateKeys() noexcept { _templateKeys.reset(); }
-		bool HandleTemplateShortcut(const actions::KeyAction& action, base::SelectDepth depth);
-		void UpdateLocked(base::SelectDepth depth);
-		void LayoutLiveView(utils::Size2d viewport, bool visible, utils::Rect2d occupiedRightRail);
-		const std::shared_ptr<GuiVstRack>& LiveView() const noexcept { return _liveView; }
+		bool HandleTemplateShortcut(const actions::KeyAction& action);
+		bool UpdateLocked(base::SelectDepth depth, const glm::mat4& projection, utils::Size2d viewport, bool visible);
+		const std::shared_ptr<base::GuiElement>& StationViews() const noexcept { return _stationViews; }
+		std::shared_ptr<GuiVstRack> LiveView(const std::shared_ptr<engine::Station>& station) const;
+		void VisitStationViews(const std::function<void(GuiVstRack&)>& visit) const;
 		void Pump();
 		void Reset();
 
@@ -50,6 +52,7 @@ namespace gui
 			std::shared_ptr<engine::Loop> Loop;
 			std::string PluginId;
 			std::optional<base::SelectDepth> LiveDepth;
+			std::shared_ptr<midi::MidiLoop> Stream;
 		};
 		struct Intent
 		{
@@ -61,16 +64,32 @@ namespace gui
 		{
 			std::weak_ptr<engine::Station> Station;
 			std::shared_ptr<vst::RackGroupLoadResult> Result;
-			base::SelectDepth Depth;
 			unsigned int StationNumber;
+			bool OpenInstrument = true;
+			std::weak_ptr<vst::IVstPlugin> RemovedPlugin;
+		};
+		class StationRackPanel;
+		enum class TemplateEdit { Open, Mode, Store, Add, Slot, Move, Audio, Midi, Channel, SelectNoMidiChannels, SelectAllMidiChannels };
+		struct TemplateIntent
+		{
+			std::weak_ptr<engine::Station> Station;
+			TemplateEdit Edit;
+			GuiVstRack::Command Slot;
+			std::optional<io::JamFile::VstRackMode> Mode;
+			std::optional<GuiVstRack::TemplateChannel> Channel;
 		};
 		bool _AvailableLocked(const Target& target) const;
 		std::vector<vst::VstRackSlot> _SlotsLocked(const Target& target) const;
-		static vst::VstRackSlot _LiveSlot(const engine::Station::LiveRackGroup& group, std::size_t index);
-		void _PresentLiveLocked(base::SelectDepth depth);
+		static vst::VstRackSlot _GroupSlot(const std::vector<io::JamFile::VstEntry>& entries,
+			const std::shared_ptr<vst::VstChain>& chain, std::size_t index);
+		bool _PresentStationPanelLocked(const std::shared_ptr<engine::Station>& station, base::SelectDepth depth,
+			const glm::mat4& projection, utils::Size2d viewport, bool visible);
+		void _PresentLiveLocked(const std::shared_ptr<engine::Station>& station, base::SelectDepth depth, GuiVstRack& view);
+		void _PresentTemplateLocked(const std::shared_ptr<engine::Station>& station, StationRackPanel& panel);
+		void _PumpTemplateEditor(const TemplateIntent& intent);
 		void _PumpTemplateLoads();
 		void _PumpTemplateWrite(const Intent& intent);
-		void _PumpLive(const Intent& intent);
+		void _PumpGroup(const Intent& intent);
 		void _Feedback(std::string message) const;
 		struct Confirmation
 		{
@@ -99,8 +118,9 @@ namespace gui
 		std::vector<Target> _loads;
 		std::vector<TemplateLoad> _templateLoads;
 		std::bitset<9> _templateKeys;
-		std::shared_ptr<GuiVstRack> _liveView = std::make_shared<GuiVstRack>();
-		bool _hasLiveSlots = false;
+		std::shared_ptr<base::GuiElement> _stationViews = std::make_shared<base::GuiElement>(base::GuiElementParams{});
+		std::vector<std::shared_ptr<StationRackPanel>> _stationPanels;
+		std::optional<TemplateIntent> _templateIntent;
 		bool _busy = false;
 		std::shared_ptr<int> _lifetime = std::make_shared<int>(0);
 	};

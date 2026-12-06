@@ -546,9 +546,10 @@ static void VerifySerialRenderedPath(bool indexedStationDestination)
 	take->Play(0u, loopLength, 0u);
 	auto loop = MakeRecordedLatencyImpulseLoop(musicalSample);
 	take->AddLoop(loop);
-	const auto loadDelay = [](const auto& target, const wchar_t* path)
+	const auto loadDelay = [](const auto& target, const wchar_t* path, bool acceptsMidi)
 	{
-		auto plugin = std::make_shared<RecordedLatencyImpulsePlugin>();
+		auto plugin = std::make_shared<RecordedLatencyImpulsePlugin>(vst::RenderRole::Effect,
+			RecordedLatencyImpulsePlugin::LatencySamps, acceptsMidi);
 		actions::JobAction job;
 		job.JobActionType = actions::JobAction::JOB_LOADVST;
 		job.VstPath = path;
@@ -557,13 +558,14 @@ static void VerifySerialRenderedPath(bool indexedStationDestination)
 		target->CommitChanges();
 		return plugin;
 	};
-	auto loopEffect = loadDelay(loop, L"fake-loop-delay.dll");
-	auto takeEffect = loadDelay(take, L"fake-take-delay.dll");
-	auto firstStationEffect = loadDelay(station, L"fake-station-delay.dll");
+	// These two processors delay the audio path. The MIDI destination is in the Station rack.
+	auto loopEffect = loadDelay(loop, L"fake-loop-delay.dll", false);
+	auto takeEffect = loadDelay(take, L"fake-take-delay.dll", false);
+	auto firstStationEffect = loadDelay(station, L"fake-station-delay.dll", true);
 	std::shared_ptr<RecordedLatencyImpulsePlugin> secondStationEffect;
 	if (indexedStationDestination)
 	{
-		secondStationEffect = loadDelay(station, L"fake-station-synth.dll");
+		secondStationEffect = loadDelay(station, L"fake-station-synth.dll", true);
 		ASSERT_TRUE(station->SetMidiChannelRoute(0u, {{secondStationEffect->StateId()}}, station->RackRevision()));
 	}
 	station->AddTake(take);
@@ -1309,6 +1311,46 @@ TEST(RecordedPlaybackLatency, ChildLoopInstrumentMeetsSourceAudioBeforeAncestorE
 	fixture.ExpectImpulses(samples,{output,output+fixture.LoopLength},2.0f);
 	EXPECT_EQ(2u,instrument->AttackCount);
 	EXPECT_EQ(fixture.MusicalSample + fixture.Reference - 60u,instrument->FirstAttackSample);
+}
+
+TEST(RecordedPlaybackLatency, CapturedTakeOutputDelayAlignsDryAndInstrumentImpulses)
+{
+	constexpr auto instrumentLatency = 29u;
+	for (const auto dryLatency : {0u, 53u})
+	{
+		SCOPED_TRACE(dryLatency);
+		RecordedChildLatencyFixture fixture(true);
+		if (dryLatency) fixture.Install(fixture.Take, vst::RenderRole::Effect, dryLatency);
+		const auto instrument = fixture.Install(fixture.Take, vst::RenderRole::Instrument, instrumentLatency, true);
+		fixture.Station->CommitChanges();
+		const auto chain = fixture.Take->PrepareRenderState()->Chain;
+		ASSERT_TRUE(chain);
+		const auto alignment = std::max(dryLatency, instrumentLatency);
+		const auto delay = std::make_shared<audio::PlaybackDelay>();
+		ASSERT_TRUE(delay->Configure(fixture.Reference - alignment));
+		const auto channels = std::make_shared<const audio::PlaybackDelay::Channels>(
+			audio::PlaybackDelay::Channels{delay});
+		const std::array outputDelays{engine::LoopTake::RackOutputDelay{
+			chain, channels, alignment, dryLatency ? 1u : 0u}};
+		const auto render = fixture.Take->PrepareRenderState(outputDelays);
+		ASSERT_TRUE(fixture.Take->ConfigureRecordedPlaybackCompensation(fixture.Reference, 0u, render.get()));
+
+		std::vector<float> samples;
+		for (auto block = 0u; block < 2u; ++block)
+		{
+			const auto start = block * fixture.BlockSize;
+			instrument->BeginMidiBlock(start, fixture.BlockSize);
+			if (!block)
+				ASSERT_TRUE(instrument->TrySendMidiEvent(midi::MidiEvent::MakeNoteOn(
+					fixture.MusicalSample + alignment - instrumentLatency, 0u, 60u, 100u), false));
+			auto sink = std::make_shared<RecordedLatencyCaptureBus>(fixture.BlockSize);
+			fixture.Take->ZeroPrepared(fixture.BlockSize, base::Audible::AUDIOSOURCE_LOOPS, render.get());
+			fixture.Take->WriteBlock(sink, nullptr, 0, fixture.BlockSize, nullptr, render.get());
+			fixture.Take->EndMultiPlay(fixture.BlockSize);
+			samples.insert(samples.end(), sink->Sink->Samples.begin(), sink->Sink->Samples.end());
+		}
+		fixture.ExpectImpulses(samples, {fixture.MusicalSample + fixture.Reference}, 2.0f);
+	}
 }
 
 TEST(RecordedPlaybackLatency, PureMidiTakeInstrumentSkipsUpstreamAndAdditiveAncestorLatency)

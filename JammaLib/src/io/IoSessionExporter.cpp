@@ -34,7 +34,7 @@ namespace io
 		};
 		struct Rack
 		{
-			enum class Scope { Station, Take, Loop, LiveTake, LiveLoop, MidiStream };
+			enum class Scope { Station, Take, Loop, ActiveTemplate, LiveTake, LiveLoop, MidiStream };
 			Scope Owner;
 			std::string Id;
 			std::uint64_t Revision;
@@ -67,6 +67,9 @@ namespace io
 			{
 				if (!station || station->IsRemote()) continue;
 				addOwner(Rack::Scope::Station, *station);
+				if (const auto& active = station->ActiveRackTemplate())
+					addGroup(Rack::Scope::ActiveTemplate, station->Id(), active->Configuration.Channel,
+						active->Configuration.Entries, active->Chain);
 				for (const auto depth : {base::DEPTH_LOOPTAKE, base::DEPTH_LOOP})
 					for (const auto& group : station->LiveRackGroups(depth))
 						addGroup(depth == base::DEPTH_LOOPTAKE ? Rack::Scope::LiveTake : Rack::Scope::LiveLoop,
@@ -493,10 +496,13 @@ namespace io
 				jamStation.MasterLevel = station->MasterLevelForExport();
 				jamStation.BusLevels = station->BusLevelsForExport();
 				jamStation.VstChain = station->VstEntries(savedState);
+				jamStation.RackMode = station->RackMode();
 				jamStation.RackTemplate = station->RackTemplate();
+				jamStation.SharedTemplateRoutes = station->SharedTemplateRoutes();
 				auto liveTakeRacks = station->LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOPTAKE, savedState);
 				auto liveLoopRacks = station->LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOP, savedState);
-				if (!liveTakeRacks || !liveLoopRacks)
+				if (!liveTakeRacks || !liveLoopRacks
+					|| !station->CaptureActiveRackAfterReadersStopped(savedState, jamStation.ActiveRack))
 				{
 					appendError("A live VST rack was busy during state capture. Retry saving the Jam.");
 					return false;
@@ -528,6 +534,7 @@ namespace io
 					jamTake.MasterLevel = take->MasterLevelForExport();
 					jamTake.BusLevels = take->BusLevelsForExport();
 					jamTake.VstChain = take->VstEntries(savedState);
+					jamTake.CapturedMidiStreamId = take->CapturedMidiStreamId();
 					jamTake.AllowedMidiChannels = take->AllowedMidiChannels();
 					jamTake.MidiChannelRoutes = take->MidiChannelRoutes();
 					jamTake.MidiQuantEnabled = take->MidiQuantisation().Enabled;

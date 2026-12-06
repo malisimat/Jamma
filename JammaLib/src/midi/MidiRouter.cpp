@@ -369,6 +369,15 @@ std::uint8_t MidiRouter::ForcedChannelOverride() const noexcept
 	return _forcedInputChannelOverride.load(std::memory_order_acquire);
 }
 
+std::optional<std::uint8_t> MidiRouter::ForcedLiveCaptureChannel() const noexcept
+{
+	if (!_liveMidiDispatchNotification) return {};
+	const auto config = _liveMidiDispatchNotification->InputConfig.load(std::memory_order_acquire);
+	const auto channel = _LiveMidiConfigForcedChannel(config);
+	if (!_LiveMidiConfigAffectsLive(config) || channel == 0u) return {};
+	return static_cast<std::uint8_t>(channel - 1u);
+}
+
 std::uint8_t MidiRouter::RewriteIncomingChannel(std::uint8_t status, std::uint8_t forcedChannelOverride) noexcept
 {
 	if (forcedChannelOverride == 0u)

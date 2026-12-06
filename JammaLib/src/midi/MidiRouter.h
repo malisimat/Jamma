@@ -150,6 +150,7 @@ namespace midi
 		void SetForcedChannelOverride(std::uint8_t forcedChannelOverride,
 			const std::vector<std::shared_ptr<engine::Station>>& stations) noexcept;
 		std::uint8_t ForcedChannelOverride() const noexcept;
+		std::optional<std::uint8_t> ForcedLiveCaptureChannel() const noexcept;
 		static std::uint8_t RewriteIncomingChannel(std::uint8_t status, std::uint8_t forcedChannelOverride) noexcept;
 
 		// Keep the raw ingress event available for trigger matching while deriving

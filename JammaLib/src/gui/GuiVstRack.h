@@ -44,11 +44,26 @@ namespace gui
 			bool Eligible = false;
 			std::string Prefix;
 		};
+		struct TemplateChannel
+		{
+			std::string GroupId;
+			std::uint64_t Revision = 0u;
+			unsigned int Channel = 0u;
+			bool operator==(const TemplateChannel&) const = default;
+		};
+		struct TemplateCable
+		{
+			TemplateChannel Assignment;
+			utils::Position2d Socket;
+			bool UseRedChannelText = false;
+			bool operator==(const TemplateCable&) const = default;
+		};
 		struct Model
 		{
 			std::string OwnerName;
 			std::string Heading;
 			bool ShowStructureControls = true;
+			bool ShowMidiChannels = true;
 			std::string OwnerId;
 			vst::RackMove::Scope OwnerScope = vst::RackMove::Scope::Station;
 			std::vector<Slot> Slots;
@@ -70,6 +85,7 @@ namespace gui
 		void Layout(unsigned int width, int faderBottom,
 			utils::Position2d expanderPosition, utils::Size2d expanderSize);
 		void SetViewport(utils::Size2d viewport);
+		void SetTemplateCable(std::optional<TemplateCable> cable, std::function<void(TemplateChannel)> submit = {});
 		void SetFeedback(std::string message);
 		const std::string& Feedback() const noexcept { return _feedback; }
 		void SetRevealHeld(bool held) { _revealHeld = held; }
@@ -85,6 +101,7 @@ namespace gui
 		std::shared_ptr<GuiButton> SlotButton(std::size_t index) const;
 		std::shared_ptr<GuiButton> SlotControl(std::size_t index, Command::Kind operation) const;
 		unsigned int BottomExtension() const noexcept;
+		void SetBottomInset(unsigned int height);
 		void SetAvailableExtension(unsigned int height);
 		bool HasSlotMove() const noexcept { return _slotMove.has_value(); }
 		std::shared_ptr<GuiScrollPanel> SlotScroll() const { return _scroll; }
@@ -127,7 +144,7 @@ namespace gui
 			std::array<std::shared_ptr<Button>, 3> StreamButtons;
 			std::shared_ptr<base::GuiElement> Socket;
 		};
-		struct Link { unsigned int Channel; std::string Id; };
+		struct Link { unsigned int Channel; std::string Id; bool Template = false; };
 		struct Drag
 		{
 			std::uint64_t Revision;
@@ -137,6 +154,7 @@ namespace gui
 			std::string Id;
 			utils::Position2d Pointer;
 			std::optional<CableInteraction::Endpoint> Snap;
+			bool Template = false;
 		};
 		struct SlotMove
 		{
@@ -166,6 +184,7 @@ namespace gui
 			graphics::FontOptions::FontSize fontSize = graphics::FontOptions::FONT_COMPACT);
 		void _RebuildRows();
 		void _LayoutRows();
+		void _LayoutChannelPanel();
 		unsigned int _StripHeight() const noexcept;
 		bool _OverSlotStrip(std::size_t index, utils::Position2d global) const;
 		void _Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
@@ -183,6 +202,8 @@ namespace gui
 		actions::ActionResult _Captured();
 		Model _model;
 		std::function<void(Command)> _submit;
+		std::optional<TemplateCable> _templateCable;
+		std::function<void(TemplateChannel)> _submitTemplateChannel;
 		std::function<void()> _channelsOpened;
 		std::shared_ptr<base::GuiElement> _channels;
 		std::vector<std::shared_ptr<GuiToggle>> _toggles;
@@ -197,7 +218,9 @@ namespace gui
 		std::size_t _pageOffset = 0u;
 		unsigned int _width = 64u;
 		int _faderBottom = 40;
+		unsigned int _bottomInset = 0u;
 		utils::Size2d _viewport{1920u, 1080u};
+		utils::Position2d _channelPanelHome{};
 		std::optional<int> _rowsGlobalY;
 		float _cableAlpha = 0.0f;
 		bool _slowCableFade = false;
