@@ -347,6 +347,8 @@ namespace engine
 		}
 		bool SetActiveRackTemplateChannel(const std::string& groupId, std::uint64_t revision, unsigned int channel);
 		std::shared_ptr<vst::RackGroupLoadResult> EditActiveRackTemplate(std::vector<io::JamFile::VstEntry> entries);
+		// Window or job owner under the Scene lock.
+		bool HasPendingRackWorkForSave() const;
 		bool CaptureActiveRackAfterReadersStopped(const vst::SavedStateLookup* savedState,
 			std::optional<io::JamFile::VstRackGroup>& output) const;
 		const std::map<std::string, std::string>& SharedTemplateRoutes() const noexcept { return _sharedTemplateRoutes; }

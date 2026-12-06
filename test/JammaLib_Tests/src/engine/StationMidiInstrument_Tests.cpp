@@ -4403,6 +4403,29 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 	{
 		SCOPED_TRACE(static_cast<int>(successorStatus));
 		auto station = MakeStation("return-ditched-rack");
+		const std::vector<std::shared_ptr<Station>> stations{station};
+		std::mutex sceneMutex;
+		struct Directory
+		{
+			std::filesystem::path Path;
+			~Directory() { std::error_code ignored; std::filesystem::remove_all(Path, ignored); }
+		} directory{TestPaths::FixtureDirectory() / utils::GetGuid()};
+		ASSERT_TRUE(std::filesystem::create_directory(directory.Path));
+		engine::Quantiser quantiser;
+		const audio::AudioStreamParams stream{"test", 44100u, 2u, 128u, 0u, 0u, 0u, 2u};
+		const auto save = [&] {
+			return io::IoSessionExporter::ExportSessionVersionToDirectory(
+				stations, {}, quantiser, io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, stream,
+				nullptr, sceneMutex, nullptr, directory.Path.wstring(), {}, {});
+		};
+		const auto expectSaveBlocked = [&] {
+			EXPECT_TRUE(station->HasPendingRackWorkForSave());
+			EXPECT_FALSE(io::IoSessionExporter::CaptureVstStateOnUiThread(stations, sceneMutex));
+			const auto blocked = save();
+			EXPECT_FALSE(blocked.Success);
+			EXPECT_NE(blocked.Error.find("VST rack changes"), std::string::npos);
+			EXPECT_TRUE(std::filesystem::is_empty(directory.Path));
+		};
 		auto fx = AddPlugin(station, L"parent-fx.dll");
 		fx->OutputValue = 0.5f;
 		auto instrument = std::make_shared<StationMidiInstrumentFakePlugin>();
@@ -4468,6 +4491,7 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 			jobs = station->TakeRackGroupJobs();
 			ASSERT_EQ(1u, jobs.size());
 			const auto successorJob = jobs.front();
+			if (cycle == 0u) expectSaveBlocked();
 			auto successor = std::make_shared<StationMidiInstrumentFakePlugin>();
 			successor->RenderRole = successorStatus == Status::Failed ? vst::RenderRole::Unknown : vst::RenderRole::Instrument;
 			successorJob.VstRackLoad->Processors = {successor};
@@ -4529,6 +4553,7 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 			ASSERT_TRUE(station->OnAction(ditch).IsEaten);
 			EXPECT_FALSE(take->GetVstPlugin(0u));
 			EXPECT_TRUE(station->TemplateChannelReserved(3u));
+			if (cycle == 0u) expectSaveBlocked();
 			EXPECT_TRUE(station->TakeRackGroupJobs().empty());
 			if (successorStatus == Status::Pending)
 			{
@@ -4554,6 +4579,23 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 			EXPECT_EQ(cycle + 1u, instrument->RestoreCalls);
 			EXPECT_TRUE(station->GetLoopTakes().empty());
 			EXPECT_EQ(stored.front().State, station->RackTemplate()->front().State);
+			if (cycle == 0u)
+			{
+				EXPECT_FALSE(station->HasPendingRackWorkForSave());
+				const auto saved = save();
+				ASSERT_TRUE(saved.Success) << saved.Error;
+				std::ifstream manifest(saved.Path);
+				std::stringstream contents;
+				contents << manifest.rdbuf();
+				const auto jam = io::JamFile::FromStream(std::move(contents));
+				ASSERT_TRUE(jam);
+				ASSERT_TRUE(jam->Stations.at(0).ActiveRack);
+				const auto& active = *jam->Stations.at(0).ActiveRack;
+				EXPECT_EQ(4u, active.Channel);
+				ASSERT_EQ(1u, active.Entries.size());
+				EXPECT_EQ("original-group", active.Entries.front().GroupId);
+				EXPECT_EQ((std::vector<std::uint8_t>{60u}), active.Entries.front().DecodeState());
+			}
 			const auto calls = instrument->ProcessCalls;
 			ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(origin + 512u, 3u, 65u, 100u)));
 			const auto returned = RenderStationAudioBlock(station, origin + 512u, 128u);

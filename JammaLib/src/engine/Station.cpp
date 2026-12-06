@@ -3522,6 +3522,17 @@ std::shared_ptr<vst::RackGroupLoadResult> Station::_QueueActiveRack(ActiveRackLo
 	return load->Result;
 }
 
+bool Station::HasPendingRackWorkForSave() const
+{
+	// Active rack work includes successor publication and Ditch returns. A
+	// capture handoff can still be pending after the trigger has finished.
+	return _activeRackLoad || std::ranges::any_of(_capturedRacks, [](const auto& capture) {
+		const auto take = capture.Take.lock();
+		return capture.Source && !capture.Retry && take && !take->IsCaptureCancelled()
+			&& (capture.Job || (!take->FirstMasterActivationPending() && take->HasCompletedTimingMaterial()));
+	});
+}
+
 bool Station::CaptureActiveRackAfterReadersStopped(const vst::SavedStateLookup* savedState,
 	std::optional<io::JamFile::VstRackGroup>& output) const
 {

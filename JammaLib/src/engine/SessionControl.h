@@ -45,7 +45,7 @@ namespace engine
 			const std::vector<std::shared_ptr<Station>>& Stations;
 			std::vector<std::shared_ptr<Station>> Snapshot() const { std::scoped_lock lock(Mutex); return Stations; }
 		};
-		struct Eligibility { bool CaptureBusy, HasTakes, StructuralBusy; };
+		struct Eligibility { bool CaptureBusy, HasTakes, StructuralBusy; bool SaveRackBusy = false; };
 		struct RuntimeAvailability
 		{
 			unsigned int Inputs;

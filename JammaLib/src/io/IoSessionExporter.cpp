@@ -42,6 +42,15 @@ namespace io
 			bool operator==(const Rack&) const = default;
 		};
 
+		static constexpr auto PendingRackMessage = "Wait for VST rack changes to finish, then retry Save";
+
+		static bool HasPendingRackWork(const std::vector<std::shared_ptr<Station>>& stations)
+		{
+			return std::ranges::any_of(stations, [](const auto& station) {
+				return station && !station->IsRemote() && station->HasPendingRackWorkForSave();
+			});
+		}
+
 		static std::vector<Rack> Topology(const std::vector<std::shared_ptr<Station>>& stations)
 		{
 			std::vector<Rack> topology;
@@ -97,6 +106,7 @@ namespace io
 		auto saved = std::make_shared<VstSaveState>();
 		{
 			std::scoped_lock lock(sceneMutex);
+			if (VstSaveState::HasPendingRackWork(stations)) return {};
 			saved->Racks = VstSaveState::Topology(stations);
 		}
 		// SDK calls may pump editor/window messages. Snapshot handles under the
@@ -369,6 +379,16 @@ namespace io
 		std::vector<LoopSnapshot> loops;
 		std::vector<MidiSnapshot> midiStreams;
 
+        {
+            // A pending rack return may need another audio boundary. Reject
+            // this attempt before pausing audio so the return can finish.
+            std::scoped_lock lock(sceneMutex);
+            if (VstSaveState::HasPendingRackWork(stations))
+            {
+                appendError(VstSaveState::PendingRackMessage);
+                return result;
+            }
+        }
         if (!pause.Pause()) return result;
         const auto finishCapture = [&]()
         {
@@ -410,6 +430,11 @@ namespace io
         const bool captured = [&]() -> bool
         {
 			std::scoped_lock lock(sceneMutex);
+			if (VstSaveState::HasPendingRackWork(stations))
+			{
+				appendError(VstSaveState::PendingRackMessage);
+				return false;
+			}
 			if (vstState && vstState->Racks != VstSaveState::Topology(stations))
 			{
 				appendError("VST racks changed during state capture. Retry saving the Jam.");

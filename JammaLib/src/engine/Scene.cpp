@@ -2470,7 +2470,11 @@ SessionControl::Effects Scene::_ControlEffects()
 		[this] {
 			const bool captureBusy = _CaptureIsBusy(), hasTakes = _SessionHasTakes();
 			std::scoped_lock lock(_sceneMutex);
-			return SessionControl::Eligibility{captureBusy, hasTakes, _stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen()};
+			const bool saveRackBusy = std::ranges::any_of(_stations, [](const auto& station) {
+				return station && !station->IsRemote() && station->HasPendingRackWorkForSave();
+			});
+			return SessionControl::Eligibility{captureBusy, hasTakes,
+				_stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen(), saveRackBusy};
 		},
 		[this](const SessionControl::RuntimeAvailability& update) { _ApplyRuntimeAvailabilityLocked(update); },
 		[this](const std::wstring& folder, const audio::AudioStreamParams& actual, const SessionControl::Restore& restore, const SessionControl::Restore& eligible) {

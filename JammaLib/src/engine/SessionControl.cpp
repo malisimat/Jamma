@@ -429,6 +429,7 @@ void SessionControl::RequestSave(bool chooseFolder, bool asDefault, const Effect
 	const auto eligibility = effects.CheckEligibility();
 	if (eligibility.StructuralBusy) { ReportFileOutcome("Another operation is busy; retry Save"); return; }
 	if (eligibility.CaptureBusy) { ReportFileOutcome("Save unavailable during capture or pending actions; retry Save"); return; }
+	if (eligibility.SaveRackBusy) { ReportFileOutcome("Wait for VST rack changes to finish, then retry Save"); return; }
 	if (asDefault && (_defaultJamPath.empty() || !_defaultJamSaver)) { ReportFileOutcome("Startup jam path unavailable"); return; }
 	// The folder picker can pump the window before the destination is available.
 	Begin(SessionControl::SavePreparing);
