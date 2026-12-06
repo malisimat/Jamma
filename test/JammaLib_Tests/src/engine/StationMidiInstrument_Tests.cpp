@@ -2134,6 +2134,7 @@ class PlaybackReviewDelivery : public midi::MidiDelivery
 {
 public:
 	using MidiDelivery::MidiPlaybackSink;
+	using MidiDelivery::_ReleaseLostPlaybackMidi;
 	// Direct scheduler fixtures construct the same immutable fanout indices that
 	// production Prepare resolves off callback; source/destination state stays explicit.
 	static void CompleteFixtureTopology(PreparedState& state)
@@ -4087,6 +4088,52 @@ TEST(StationMidiInstrument, EditedDelayedEndpointKeepsSubframeSourceResidualAndC
 TEST(StationMidiInstrument, FiveSimultaneousEditedEndpointsRecoverOwnershipWithinCurrentCallback)
 {
     PlaybackReviewDelivery::CheckEndpointMappingBudgetRecovery();
+}
+
+TEST(StationMidiInstrument, RetiringPlaybackBindingRejectsAttacksInAnOlderGraph)
+{
+	using Delivery = PlaybackReviewDelivery;
+	Delivery::PreparedState oldState;
+	auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+	ASSERT_TRUE(plugin->Load(L"", 44100.f, 128u, 2u));
+	auto destination = std::make_shared<Delivery::MidiDestination>();
+	destination->Plugin = plugin;
+	auto binding = std::make_shared<Delivery::MidiPlaybackBinding>();
+	binding->Take = MakeMidiTake("retiring-binding");
+	binding->Loop = std::make_shared<midi::MidiLoop>();
+	binding->Destination = destination;
+	oldState.MidiDestinations.push_back(destination);
+	oldState.MidiPlaybackRoutes.push_back({binding});
+	Delivery::CompleteFixtureTopology(oldState);
+
+	Delivery::MidiPlaybackSink firstBlock(oldState);
+	ASSERT_TRUE(firstBlock.TryOnEvent(0u, MidiEvent::MakeNoteOn(0u, 0u, 12u, 100u)));
+	ASSERT_TRUE(firstBlock.TryOnEvent(0u, MidiEvent::MakeNoteOn(0u, 0u, 60u, 100u)));
+	binding->RoutingActive.store(false, std::memory_order_release);
+
+	// Leave the scan cursor after the low note while audio still borrows the old graph.
+	auto releaseBudget = 1u;
+	auto slotBudget = static_cast<unsigned int>(midi::MidiNote::TotalNoteSlots);
+	ASSERT_FALSE(Delivery::_ReleaseLostPlaybackMidi(*binding, 128u, releaseBudget, slotBudget));
+	ASSERT_FALSE(binding->Held.test(12u));
+	ASSERT_TRUE(binding->Held.test(60u));
+	const auto eventCount = plugin->Events.size();
+	binding->RetryRouteChase = true;
+	Delivery::MidiPlaybackSink oldBlock(oldState);
+	EXPECT_FALSE(oldBlock.BeginRouteChase(0u));
+	// Consume the source event without adding ownership in the retired binding.
+	EXPECT_TRUE(oldBlock.TryOnEvent(0u, MidiEvent::MakeNoteOn(129u, 0u, 12u, 100u)));
+	EXPECT_EQ(eventCount, plugin->Events.size());
+	EXPECT_FALSE(binding->Held.test(12u));
+
+	releaseBudget = 64u;
+	slotBudget = static_cast<unsigned int>(midi::MidiNote::TotalNoteSlots);
+	ASSERT_TRUE(Delivery::_ReleaseLostPlaybackMidi(*binding, 256u, releaseBudget, slotBudget));
+	EXPECT_FALSE(binding->HasHeld.load(std::memory_order_acquire));
+	EXPECT_TRUE(binding->Held.none());
+	EXPECT_TRUE(binding->AudibleHeld.none());
+	EXPECT_EQ(0u, destination->PlaybackOwners[12u]);
+	EXPECT_EQ(0u, destination->PlaybackOwners[60u]);
 }
 
 TEST(StationMidiInstrument, RetriedPlaybackChaseDoesNotRequireTheDefaultMonitorChannel)

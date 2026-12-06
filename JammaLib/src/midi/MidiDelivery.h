@@ -108,6 +108,7 @@ namespace midi
 			bool CancelScheduledThisBlock = false;
 			std::uint64_t ObservedRelocationGeneration = 0u; // Audio callback.
 			std::atomic<bool> ReleaseConsumed{ false };
+			bool ReleaseStarted = false; // Callback only. Older snapshots can still borrow this binding.
 			std::size_t ReleaseSlot = 0u; // Audio only; preserves the per-block ingress budget.
 			bool ReleaseQueued = false; // Job producer only.
 			bool EmitSourceLossRelease = true; // Frozen before queue publication.

@@ -943,7 +943,7 @@ bool MidiDelivery::MidiPlaybackSink::BeginRouteChase(unsigned int outputIndex) n
 	for (const auto& binding : _state.MidiPlaybackRoutes[outputIndex])
 	{
 		binding->ChaseRoute = false;
-		if (!binding->AllowedChannels) continue;
+		if (binding->ReleaseStarted || !binding->AllowedChannels) continue;
 		if (binding->RetryRouteChase)
 		{
 			binding->RetryRouteChase = false;
@@ -998,7 +998,7 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 	for (auto routeIndex = std::size_t{0u}; routeIndex < _state.MidiPlaybackRoutes[outputIndex].size(); ++routeIndex)
 	{
 		const auto& binding = _state.MidiPlaybackRoutes[outputIndex][routeIndex];
-		if (binding->WaitForLiveRelease || (_chasingRoute && !binding->ChaseRoute) ||
+		if (binding->ReleaseStarted || binding->WaitForLiveRelease || (_chasingRoute && !binding->ChaseRoute) ||
 			(binding->Take->IsSourceLossCancelled() && event.IsNoteOn())) continue;
 		auto& destination = *binding->Destination;
 		const auto channel = event.Channel();
@@ -1050,6 +1050,7 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 bool MidiDelivery::_ReleaseLostPlaybackMidi(MidiPlaybackBinding& binding, std::uint32_t sample,
 	unsigned int& budget, unsigned int& slotBudget) noexcept
 {
+	binding.ReleaseStarted = true;
 	auto& destination = *binding.Destination;
 	_DropRecordedAudibleOwner(destination, binding, false);
 	const auto cancelled = _CancelScheduledMidiForOwner(destination, &binding);
