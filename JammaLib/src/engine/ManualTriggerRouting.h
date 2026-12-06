@@ -50,7 +50,7 @@ namespace engine
 		void RetireEndpoint(TriggerSource source, std::optional<std::string_view> device,
 			TriggerInputDomain domain, bool reset);
 		bool Route(std::uint64_t revision, TriggerInputDomain domain, const PhysicalEdge& edge,
-			bool allowPress, bool gateOpen, const NormalDispatch& normal);
+			bool allowPress, bool gateOpen, const NormalDispatch& normal, const NormalDispatch& normalPress = {});
 		void RunNormal(std::uint64_t revision, const std::function<void()>& normal);
 		actions::ActionResult Direct(const std::shared_ptr<Trigger>& instance, bool activate,
 			std::uint64_t revision, const actions::TouchAction& action, bool gateOpen);
@@ -92,7 +92,7 @@ namespace engine
 
 		static std::int64_t TimeUsec(const base::Action& action);
 		static const RigManualBinding* _Press(const PhysicalEdge& edge, const std::vector<RigManualBinding>* candidates);
-		static bool _MatchesRelease(const Hold& hold, const PhysicalEdge& edge);
+		static bool _MatchesRelease(const Hold& hold, const TriggerBinding& release, const PhysicalEdge& edge);
 		Batch* _Prepare(std::optional<std::int64_t> previousRelease = {}, const PhysicalEdge* press = nullptr);
 		bool _Queue(Batch& batch, TriggerControl control, TriggerEdge edge,
 			TriggerInputDomain domain, std::int64_t time, std::optional<std::uint32_t> sample);

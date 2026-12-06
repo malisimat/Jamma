@@ -348,7 +348,8 @@ namespace engine
 			std::optional<std::uint32_t> midiSample = std::nullopt,
 			std::optional<KeyboardTriggerReceipt>* admittedDown = nullptr,
 			std::optional<KeyboardTriggerReceipt>* matchedRelease = nullptr,
-			std::optional<actions::TriggerAction::MidiCaptureSource> captureMidiSource = std::nullopt);
+			std::optional<actions::TriggerAction::MidiCaptureSource> captureMidiSource = std::nullopt,
+			bool pressOnly = false);
 		bool QueueAdmittedKeyboardRelease(const KeyboardTriggerReceipt& receipt,
 			std::uint64_t rigRevision, const base::Action& action);
 		actions::ActionResult QueueMidiInputEvent(TriggerInputDomain domain,
@@ -358,9 +359,11 @@ namespace engine
 			std::int64_t eventTimeUsec,
 			const std::string& device = "",
 			std::optional<actions::TriggerAction::MidiCaptureSource> captureMidiSource = std::nullopt,
-			std::optional<KeyboardTriggerReceipt>* admittedDown = nullptr);
-		void QueueAdmittedControlCancel(const KeyboardTriggerReceipt& receipt, TriggerInputDomain domain,
-			std::uint64_t rigRevision, std::int64_t timeUsec);
+			std::optional<KeyboardTriggerReceipt>* admittedDown = nullptr,
+			bool pressOnly = false);
+		void QueueAdmittedControlEnd(const KeyboardTriggerReceipt& receipt, TriggerInputDomain domain,
+			std::uint64_t rigRevision, TriggerEdge kind, std::int64_t timeUsec,
+			std::optional<std::uint32_t> midiSample = {});
 		virtual void OnTick(Time curTime,
 			unsigned int samps,
 			const std::optional<io::UserConfig>& cfg,

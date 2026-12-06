@@ -293,7 +293,7 @@ ActionResult Trigger::QueueInputEvent(TriggerInputDomain domain,
 	std::optional<std::uint32_t> midiSample,
 	std::optional<KeyboardTriggerReceipt>* admittedDown,
 	std::optional<KeyboardTriggerReceipt>* matchedRelease,
-	std::optional<TriggerAction::MidiCaptureSource> captureMidiSource)
+	std::optional<TriggerAction::MidiCaptureSource> captureMidiSource, bool pressOnly)
 {
 	if (admittedDown) admittedDown->reset();
 	if (matchedRelease) matchedRelease->reset();
@@ -339,13 +339,13 @@ ActionResult Trigger::QueueInputEvent(TriggerInputDomain domain,
 	for (std::size_t i = 0u; i < _activateBindings.size() && i < _DirectBindingIndex; ++i)
 	{
 		const auto match = _activateBindings[i].Match(source, value, state, device);
-		if (match != DualBinding::MATCH_NONE)
+		if (match == DualBinding::MATCH_DOWN || (!pressOnly && match == DualBinding::MATCH_RELEASE))
 			return enqueue(TRIGGER_CONTROL_ACTIVATE, static_cast<std::uint16_t>(i), match);
 	}
 	for (std::size_t i = 0u; i < _ditchBindings.size() && i < _DirectBindingIndex; ++i)
 	{
 		const auto match = _ditchBindings[i].Match(source, value, state, device);
-		if (match != DualBinding::MATCH_NONE)
+		if (match == DualBinding::MATCH_DOWN || (!pressOnly && match == DualBinding::MATCH_RELEASE))
 			return enqueue(TRIGGER_CONTROL_DITCH, static_cast<std::uint16_t>(i), match);
 	}
 	return ActionResult::NoAction();
@@ -378,17 +378,17 @@ ActionResult Trigger::QueueMidiInputEvent(TriggerInputDomain domain,
 	std::int64_t eventTimeUsec,
 	const std::string& device,
 	std::optional<TriggerAction::MidiCaptureSource> captureMidiSource,
-	std::optional<KeyboardTriggerReceipt>* admittedDown)
+	std::optional<KeyboardTriggerReceipt>* admittedDown, bool pressOnly)
 {
 	unsigned int value = 0u, state = 0u;
 	if (!TryEncodeMidiEvent(event, value, state))
 		return ActionResult::NoAction();
 	return QueueInputEvent(domain, rigRevision, TRIGGER_MIDI, value, state, action,
-		device, eventTimeUsec, event.sampleOffset, admittedDown, nullptr, captureMidiSource);
+		device, eventTimeUsec, event.sampleOffset, admittedDown, nullptr, captureMidiSource, pressOnly);
 }
 
-void Trigger::QueueAdmittedControlCancel(const KeyboardTriggerReceipt& receipt, TriggerInputDomain domain,
-	std::uint64_t rigRevision, std::int64_t timeUsec)
+void Trigger::QueueAdmittedControlEnd(const KeyboardTriggerReceipt& receipt, TriggerInputDomain domain,
+	std::uint64_t rigRevision, TriggerEdge kind, std::int64_t timeUsec, std::optional<std::uint32_t> midiSample)
 {
 	const auto& bindings = ControlBindings(receipt.Control);
 	const auto binding = std::find_if(bindings.begin(), bindings.end(), [&](const auto& candidate)
@@ -397,7 +397,7 @@ void Trigger::QueueAdmittedControlCancel(const KeyboardTriggerReceipt& receipt, 
 	});
 	if (binding == bindings.end()) return;
 	TriggerInputEdge edge{rigRevision, static_cast<std::uint16_t>(binding - bindings.begin()),
-		receipt.Control, TRIGGER_EDGE_CANCEL, timeUsec};
+		receipt.Control, kind, timeUsec, midiSample};
 	edge.InputGeneration = _inputLossGeneration.load(std::memory_order_acquire);
 	auto& queue = domain == TRIGGER_INPUT_UI ? _uiInputQueue : _jobInputQueue;
 	if (!queue.Push(edge)) _PublishInputFallback(domain, edge);

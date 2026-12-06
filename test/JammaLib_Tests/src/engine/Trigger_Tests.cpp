@@ -4602,6 +4602,161 @@ TEST_F(ManualTriggerRoutingTest, SplitMidiReleasePinsDeviceAndOriginalChannelAcr
 	EXPECT_EQ(FirstReceiver->Actions().size(), 2u);
 }
 
+TEST_F(ManualTriggerRoutingTest, ManualMidiStartKeepsStationChannelAndEachRecipientsCaptureDevice)
+{
+	const auto physical = Trigger::MidiValueOnChannel(0x103cu, 1u);
+	const auto effectiveTrigger = Trigger::MidiValueOnChannel(0x103cu, 7u);
+	constexpr std::uint8_t effectiveStation = 4u;
+	const std::string device = "pad";
+	Binding(engine::TRIGGER_CONTROL_ACTIVATE, engine::TRIGGER_MIDI, effectiveTrigger, effectiveTrigger, device);
+	Rig->Rig.Triggers.resize(3u);
+	Rig->Rig.Triggers[0].CaptureInputs.Midi = {"keys", device};
+	Rig->Rig.Triggers[1].CaptureInputs.Midi = {device, "keys"};
+	Rig->Rig.Triggers[2].CaptureInputs.Midi = {"keys"};
+	auto thirdReceiver = std::make_shared<SequenceTriggerReceiver>();
+	Unassigned->SetReceiver(thirdReceiver);
+	Apply({"a", "b", "unassigned"});
+
+	ASSERT_TRUE(Routing.Route(Revision, engine::TRIGGER_INPUT_JOB,
+		{engine::TRIGGER_MIDI, effectiveTrigger, 1u, physical, device, TimeUsec, 100u, effectiveStation},
+		true, true, {}));
+	Settle();
+
+	const auto expectSource = [=](const auto& receiver, std::optional<std::uint16_t> deviceIndex)
+	{
+		ASSERT_EQ(receiver->Actions().size(), 1u);
+		const auto& action = receiver->Actions().front();
+		EXPECT_EQ(action.ActionType, TriggerAction::TRIGGER_REC_START);
+		ASSERT_TRUE(action.CaptureMidiSource);
+		EXPECT_EQ(action.CaptureMidiSource->EffectiveChannel, effectiveStation);
+		EXPECT_EQ(action.CaptureMidiSource->DeviceIndex, deviceIndex);
+	};
+	expectSource(FirstReceiver, 1u);
+	expectSource(SecondReceiver, 0u);
+	expectSource(thirdReceiver, std::nullopt);
+}
+
+TEST_F(ManualTriggerRoutingTest, NormalMidiReleaseUsesAdmittedBindingAcrossOverrideChanges)
+{
+	using namespace engine;
+	const auto original = Trigger::MidiValueOnChannel(0x103cu, 1u);
+	const auto effective = Trigger::MidiValueOnChannel(0x103cu, 7u);
+	const auto splitRelease = Trigger::MidiValueOnChannel(0x103du, 7u);
+	const auto physicalRelease = Trigger::MidiValueOnChannel(0x103du, 1u);
+	const std::string device = "pad";
+	Binding(TRIGGER_CONTROL_ACTIVATE, TRIGGER_MIDI, effective, splitRelease, device, 1u);
+	ASSERT_TRUE(A->AddBinding({{TRIGGER_MIDI, effective, 1u, device}, {TRIGGER_MIDI, splitRelease, 1u, device}}, {}));
+	Apply({});
+
+	int normalDispatches = 0;
+	auto press = [&]
+	{
+		TimeUsec += 100000;
+		const auto normal = [&](std::vector<ManualTriggerRouting::NormalDestination>* recipients)
+		{
+			++normalDispatches;
+			ASSERT_NE(recipients, nullptr);
+			base::Action action;
+			std::optional<KeyboardTriggerReceipt> receipt;
+			A->QueueInputEvent(TRIGGER_INPUT_JOB, Revision, TRIGGER_MIDI, effective, 1u, action, device,
+				TimeUsec, {}, &receipt);
+			ASSERT_TRUE(receipt);
+			recipients->push_back({A, *receipt});
+		};
+		Routing.Route(Revision, TRIGGER_INPUT_JOB,
+			{TRIGGER_MIDI, effective, 1u, original, device, TimeUsec, {}}, true, true, normal);
+	};
+	press();
+	Settle();
+	ASSERT_TRUE(A->IsActivateInputDown());
+
+	TimeUsec += 100000;
+	Routing.Route(Revision, TRIGGER_INPUT_JOB,
+		{TRIGGER_MIDI, physicalRelease, 1u, physicalRelease, device, TimeUsec, {}},
+		true, true, [&](auto*) { ++normalDispatches; });
+	Settle();
+	EXPECT_FALSE(A->IsActivateInputDown());
+	EXPECT_EQ(normalDispatches, 1);
+	press();
+	Settle();
+	EXPECT_EQ(normalDispatches, 2);
+	ASSERT_EQ(FirstReceiver->Actions().size(), 2u);
+	EXPECT_EQ(FirstReceiver->Actions().back().ActionType, TriggerAction::TRIGGER_REC_END);
+}
+
+TEST_F(ManualTriggerRoutingTest, SharedSplitReleaseRetiresEveryMatchingManualPress)
+{
+	using namespace engine;
+	Binding(TRIGGER_CONTROL_ACTIVATE, TRIGGER_SERIAL, 10u, 12u, "pedals", 1u);
+	Binding(TRIGGER_CONTROL_ACTIVATE, TRIGGER_SERIAL, 11u, 12u, "pedals", 1u);
+	Binding(TRIGGER_CONTROL_DITCH, TRIGGER_SERIAL, 12u, 13u, "pedals");
+	Apply({"a"});
+
+	ASSERT_TRUE(Physical(TRIGGER_SERIAL, 10u, 10u, true, "pedals"));
+	Settle();
+	ASSERT_TRUE(Physical(TRIGGER_SERIAL, 11u, 11u, true, "pedals"));
+	Settle();
+	ASSERT_TRUE(A->IsActivateInputDown());
+	EXPECT_TRUE(Physical(TRIGGER_SERIAL, 12u, 12u, true, "pedals"));
+	Settle();
+	EXPECT_FALSE(A->IsActivateInputDown());
+	EXPECT_FALSE(A->IsDitchInputDown());
+}
+
+TEST_F(ManualTriggerRoutingTest, NormalSplitReleaseAlsoAdmitsAnotherTriggersPress)
+{
+	using namespace engine;
+	const auto cc = [](unsigned int number)
+	{
+		midi::MidiEvent event{};
+		event.status = 0xB0u;
+		event.data1 = static_cast<std::uint8_t>(number);
+		event.data2 = 127u;
+		unsigned int value = 0u, state = 0u;
+		EXPECT_TRUE(Trigger::TryEncodeMidiEvent(event, value, state));
+		return value;
+	};
+	const std::string device = "pad";
+	Binding(TRIGGER_CONTROL_ACTIVATE, TRIGGER_MIDI, cc(10u), cc(11u), device, 1u);
+	Binding(TRIGGER_CONTROL_ACTIVATE, TRIGGER_MIDI, cc(11u), cc(12u), device, 1u);
+	ASSERT_TRUE(A->AddBinding({{TRIGGER_MIDI, cc(10u), 1u, device}, {TRIGGER_MIDI, cc(11u), 1u, device}}, {}));
+	ASSERT_TRUE(B->AddBinding({{TRIGGER_MIDI, cc(11u), 1u, device}, {TRIGGER_MIDI, cc(12u), 1u, device}}, {}));
+	Apply({});
+
+	const auto routeControl = [&](unsigned int number)
+	{
+		TimeUsec += 100000;
+		const auto value = cc(number);
+		const auto dispatch = [&](std::vector<ManualTriggerRouting::NormalDestination>* recipients, bool pressOnly)
+		{
+			for (const auto& trigger : {A, B})
+			{
+				base::Action action;
+				std::optional<KeyboardTriggerReceipt> admitted, released;
+				trigger->QueueInputEvent(TRIGGER_INPUT_JOB, Revision, TRIGGER_MIDI, value, 1u, action, device,
+					TimeUsec, {}, &admitted, &released, std::nullopt, pressOnly);
+				EXPECT_FALSE(released);
+				if (admitted && recipients) recipients->push_back({trigger, *admitted});
+			}
+		};
+		Routing.Route(Revision, TRIGGER_INPUT_JOB, {TRIGGER_MIDI, value, 1u, value, device, TimeUsec, {}},
+			true, true, [&](auto* recipients) { dispatch(recipients, false); },
+			[&](auto* recipients) { dispatch(recipients, true); });
+		Settle();
+	};
+
+	routeControl(10u);
+	ASSERT_TRUE(A->IsActivateInputDown());
+	ASSERT_FALSE(B->IsActivateInputDown());
+	routeControl(11u);
+	EXPECT_FALSE(A->IsActivateInputDown());
+	EXPECT_TRUE(B->IsActivateInputDown());
+	routeControl(12u);
+	EXPECT_FALSE(B->IsActivateInputDown());
+	ASSERT_EQ(FirstReceiver->Actions().size(), 1u);
+	ASSERT_EQ(SecondReceiver->Actions().size(), 1u);
+}
+
 TEST_F(ManualTriggerRoutingTest, ExcludedAssignedPedalAndSourceCancellationUseTheManualRecipients)
 {
 	Apply({"a"});

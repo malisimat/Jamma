@@ -119,17 +119,13 @@ const RigManualBinding* ManualTriggerRouting::_Press(const PhysicalEdge& edge,
 	return ditch;
 }
 
-bool ManualTriggerRouting::_MatchesRelease(const Hold& hold, const PhysicalEdge& edge)
+bool ManualTriggerRouting::_MatchesRelease(const Hold& hold, const TriggerBinding& release, const PhysicalEdge& edge)
 {
-	if (hold.Source != edge.Source || hold.Device != edge.Device) return false;
-	return std::any_of(hold.Releases.begin(), hold.Releases.end(), [&](const auto& release)
-	{
-		// The held channel is physical. The release descriptor was pinned
-		// using the effective channel from the press, before any override edit.
-		const auto value = edge.Source == TRIGGER_MIDI ?
-			Trigger::MidiValueOnChannel(release.Value, (hold.PhysicalValue >> 8u) & 0x0fu) : release.Value;
-		return value == edge.PhysicalValue && release.State == edge.State;
-	});
+	// The held channel is physical. The release descriptor was pinned
+	// using the effective channel from the press, before any override edit.
+	const auto value = edge.Source == TRIGGER_MIDI ?
+		Trigger::MidiValueOnChannel(release.Value, (hold.PhysicalValue >> 8u) & 0x0fu) : release.Value;
+	return value == edge.PhysicalValue && release.State == edge.State;
 }
 
 ManualTriggerRouting::Batch* ManualTriggerRouting::_Prepare(std::optional<std::int64_t> previousRelease,
@@ -182,42 +178,64 @@ bool ManualTriggerRouting::_Queue(Batch& batch, TriggerControl control, TriggerE
 }
 
 bool ManualTriggerRouting::Route(std::uint64_t revision, TriggerInputDomain domain, const PhysicalEdge& edge,
-	bool allowPress, bool gateOpen, const NormalDispatch& normal)
+	bool allowPress, bool gateOpen, const NormalDispatch& normal, const NormalDispatch& normalPress)
 {
 	std::scoped_lock lock(_mutex);
 	if (!_rig || revision != _rig->Revision) return false;
-	const auto held = std::find_if(_holds.begin(), _holds.end(), [&](const auto& hold) { return _MatchesRelease(hold, edge); });
-	if (held != _holds.end())
+	bool released = false;
+	bool manualRelease = false;
+	for (auto held = _holds.begin(); held != _holds.end();)
 	{
+		const auto matchingRelease = [&](const TriggerBinding& release) { return _MatchesRelease(*held, release, edge); };
+		if (held->Source != edge.Source || held->Device != edge.Device ||
+			std::none_of(held->Releases.begin(), held->Releases.end(), matchingRelease))
+		{
+			++held;
+			continue;
+		}
+
 		const bool manual = held->Quarantined || held->Admitted || !_selected.empty() || _closing;
-		if (!manual && !normal) return false;
+		// The contextual keyboard owns ordinary keyboard releases, including its
+		// initial release-only observation pass.
+		const bool normalKeyboard = !manual && edge.Source == TRIGGER_KEY;
+		if (normalKeyboard && !normal) return false;
+		released = true;
+		manualRelease |= manual;
+		const auto kind = gateOpen ? TRIGGER_EDGE_UP : TRIGGER_EDGE_CANCEL;
 		if (auto* batch = held->Admitted)
 		{
-			const auto kind = gateOpen ? TRIGGER_EDGE_UP : TRIGGER_EDGE_CANCEL;
 			if (gateOpen) _lastReleases.insert_or_assign({held->Source, held->Device, held->PhysicalValue}, edge.TimeUsec);
 			if (!_Queue(*batch, held->Control, kind, domain, edge.TimeUsec, edge.MidiSample)) _Fence();
 		}
-		if (!manual && gateOpen)
+		if (!manual)
 		{
-			normal(nullptr);
-			const auto matchingRelease = [&](const TriggerBinding& release)
-			{
-				return release.Test(edge.Source, edge.Value, edge.State, edge.Device);
-			};
+			if (normalKeyboard && gateOpen) normal(nullptr);
 			std::erase_if(held->NormalRecipients, [&](const auto& destination)
 			{
-				return !destination.Receipt.Release || matchingRelease(*destination.Receipt.Release);
+				if (!destination.Receipt.Release) return true;
+				if (!matchingRelease(*destination.Receipt.Release)) return false;
+				if (!normalKeyboard)
+					if (const auto instance = destination.Instance.lock())
+						instance->QueueAdmittedControlEnd(destination.Receipt, domain, revision, kind,
+							edge.TimeUsec, edge.MidiSample);
+				return true;
 			});
 			std::erase_if(held->Releases, matchingRelease);
-			if (!held->Releases.empty()) return false;
 		}
-		_holds.erase(held);
-		return manual;
+		if (manual || held->Releases.empty() || (normalKeyboard && !gateOpen))
+			held = _holds.erase(held);
+		else
+			++held;
+		if (normalKeyboard) return false;
 	}
+	if (manualRelease) return true;
 
 	const bool manual = !_selected.empty() || _closing;
 	const auto* candidates = _rig->InputDispatch.ManualBindings.Find(edge.Source, edge.Value, edge.State);
 	const auto* press = _Press(edge, candidates);
+	// In normal mode a pinned split release can also be a fresh press.
+	// Dispatch only the new downs because receipt handling completed the ups.
+	if (released && (!press || !gateOpen || !normalPress)) return false;
 	const auto samePhysical = [&](const Hold& hold)
 	{
 		return hold.Source == edge.Source && hold.Device == edge.Device && hold.PhysicalValue == edge.PhysicalValue;
@@ -253,7 +271,8 @@ bool ManualTriggerRouting::Route(std::uint64_t revision, TriggerInputDomain doma
 			}
 		}
 	}
-	if (!manual && allowPress && gateOpen && normal) normal(normalRecipients);
+	const auto& normalDispatch = released ? normalPress : normal;
+	if (!manual && allowPress && gateOpen && normalDispatch) normalDispatch(normalRecipients);
 	return manual && press && allowPress;
 }
 
@@ -325,7 +344,7 @@ void ManualTriggerRouting::RetireEndpoint(TriggerSource source, std::optional<st
 			utils::Timer::GetTime().time_since_epoch()).count();
 		for (const auto& destination : hold.NormalRecipients)
 			if (const auto instance = destination.Instance.lock())
-				instance->QueueAdmittedControlCancel(destination.Receipt, domain, _rig->Revision, time);
+				instance->QueueAdmittedControlEnd(destination.Receipt, domain, _rig->Revision, TRIGGER_EDGE_CANCEL, time);
 		hold.NormalRecipients.clear();
 		if (hold.Admitted && !_Queue(*hold.Admitted, hold.Control, TRIGGER_EDGE_CANCEL, domain, 0, {}))
 			_Fence();

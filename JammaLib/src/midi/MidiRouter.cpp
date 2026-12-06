@@ -1503,7 +1503,7 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std:
 				_ObserveTriggerLearn(io::TriggerBindingLearn::Serial(device, ev.ButtonIndex, ev.IsPressed));
 		}
 
-		const auto normal = [&](std::vector<engine::ManualTriggerRouting::NormalDestination>* recipients)
+		const auto dispatchNormal = [&](std::vector<engine::ManualTriggerRouting::NormalDestination>* recipients, bool pressOnly)
 		{
 			for (const auto& trigger : dispatch->Snapshot->InputDispatch.SerialTriggers)
 			{
@@ -1515,7 +1515,7 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std:
 					ev.ButtonIndex,
 					ev.IsPressed ? 1u : 0u,
 					action,
-					device, std::nullopt, std::nullopt, recipients ? &admitted : nullptr);
+					device, std::nullopt, std::nullopt, recipients ? &admitted : nullptr, nullptr, std::nullopt, pressOnly);
 				if (admitted) recipients->push_back({trigger, std::move(*admitted)});
 				if (!res.IsEaten)
 					continue;
@@ -1529,9 +1529,11 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std:
 		{
 			_manualRouting->Route(dispatch->Revision, engine::TRIGGER_INPUT_JOB,
 				{engine::TRIGGER_SERIAL, ev.ButtonIndex, ev.IsPressed ? 1u : 0u, ev.ButtonIndex, device, queued.EventTimeUsec, {}},
-				true, gateOpen && std::find(lost.begin(), lost.end(), device) == lost.end(), normal);
+				true, gateOpen && std::find(lost.begin(), lost.end(), device) == lost.end(),
+				[&](auto* recipients) { dispatchNormal(recipients, false); },
+				[&](auto* recipients) { dispatchNormal(recipients, true); });
 		}
-		else if (gateOpen) normal(nullptr);
+		else if (gateOpen) dispatchNormal(nullptr, false);
 	}
 
 	return summary;
@@ -1552,7 +1554,7 @@ MidiRouter::TriggerDispatchSummary MidiRouter::_DispatchMidiTriggerEvent(const M
 
 	if (!routes) return summary;
 	const auto gateOpen = _rigTriggerInputGate.TryAcceptJob(routes->Revision);
-	const auto normal = [&](std::vector<engine::ManualTriggerRouting::NormalDestination>* recipients)
+	const auto dispatchNormal = [&](std::vector<engine::ManualTriggerRouting::NormalDestination>* recipients, bool pressOnly)
 	{
 		for (const auto& route : routes->MidiTriggers)
 		{
@@ -1563,7 +1565,7 @@ MidiRouter::TriggerDispatchSummary MidiRouter::_DispatchMidiTriggerEvent(const M
 			std::optional<engine::KeyboardTriggerReceipt> admitted;
 			auto res = route.Trigger->QueueMidiInputEvent(engine::TRIGGER_INPUT_JOB,
 				routes->Revision, event, triggerAction, eventSteadyMicros, route.DeviceName, captureSource,
-				recipients ? &admitted : nullptr);
+				recipients ? &admitted : nullptr, pressOnly);
 			if (admitted) recipients->push_back({route.Trigger, std::move(*admitted)});
 			if (!res.IsEaten)
 				continue;
@@ -1583,9 +1585,11 @@ MidiRouter::TriggerDispatchSummary MidiRouter::_DispatchMidiTriggerEvent(const M
 			_manualRouting->Route(routes->Revision, engine::TRIGGER_INPUT_JOB,
 				{engine::TRIGGER_MIDI, value, state, engine::Trigger::MidiValueOnChannel(value, physicalChannel),
 					endpoint.ConfiguredName, eventSteadyMicros, event.sampleOffset, effectiveStationChannel},
-				true, gateOpen && !lost, normal);
+				true, gateOpen && !lost,
+				[&](auto* recipients) { dispatchNormal(recipients, false); },
+				[&](auto* recipients) { dispatchNormal(recipients, true); });
 	}
-	else if (gateOpen) normal(nullptr);
+	else if (gateOpen) dispatchNormal(nullptr, false);
 
 	return summary;
 }
