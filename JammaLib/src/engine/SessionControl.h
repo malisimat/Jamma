@@ -72,6 +72,8 @@ namespace engine
 			std::uint64_t SceneId = 0u, OperationId = 0u;
 			bool SessionEnabled = false, DefaultEnabled = false, PagesChanged = true;
 			bool AudioPaused = false, AudioPauseEnabled = false;
+			bool RecordingCanStop = false, RecordingEnabled = false;
+			std::string RecordingStatus;
 			std::string DeviceStatus, ActiveAudioStatus, FileStatus;
 			audio::AsioInventory Inventory;
 			std::unordered_map<std::string, std::vector<unsigned int>> AcceptedBufferSizes;
@@ -110,6 +112,7 @@ namespace engine
 		void CloseMidi();
 		void CloseAudio() override;
 		void ToggleAudioPause(StationAccess access, const Effects& effects);
+		void SetOutputRecording(bool start);
 		void SetMidiInputInventory(midi::MidiInputInventory inventory) override { _midiInputInventory = std::move(inventory); }
 		void SetHardwarePreferenceSaver(std::function<bool(const io::RigFile&)> saver) { _saveHardwarePreferences = std::move(saver); }
 		bool SaveHardwarePreferences(const io::RigFile& rig) const { return _saveHardwarePreferences && _saveHardwarePreferences(rig); }
@@ -159,8 +162,11 @@ namespace engine
 
 	private:
 		friend class SourceLossIntegrationTestAccess;
+		friend class OutputRecordingLifecycleTestAccess;
 		Effects _effects; // Bound once by Scene; synchronous callbacks never outlive it.
 		void Begin(Kind kind) { _kind = kind; }
+		bool _RecordingStartAllowed(const audio::AudioStreamParams& actual) const;
+		void _PumpOutputRecording(const audio::AudioStreamParams& actual);
 		void NextIdentity() { ++_identity; }
 		void RequestBoundary(io::IoInputSubsystem& input, std::uint64_t revision);
 		bool TryAcquireBoundary(io::IoInputSubsystem& input);

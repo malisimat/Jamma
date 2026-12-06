@@ -215,6 +215,9 @@ SceneSettingsControls::SceneSettingsControls(std::uint8_t channel, double offset
 	_saveAsJamButton = _SessionButton("Save As...");
 	_reclockButton = _SessionButton("Reclock");
 	_audioPauseButton = _SessionButton("Pause");
+	_outputRecordingButton = _SessionButton("Record Output");
+	_outputRecordingButton->SetEnabled(false);
+	_outputRecordingStatus = _StatusLabel("", 66u);
     _useMasterButton=_SessionButton("Use as master");
     _masterTarget=_StatusLabel("Reclock from this loop - Shift-click", GuiLabelParams::DefaultHeight);
     _masterStatus=_StatusLabel("No chosen master",44u);
@@ -229,6 +232,8 @@ std::vector<GuiSettingEntry> SceneSettingsControls::SettingsEntries() const
 {
 	return {
 		{ SettingsPage::Timing, "", _audioPauseButton, AudioPauseControlIndex },
+		{ SettingsPage::Timing, "", _outputRecordingButton, OutputRecordingControlIndex },
+		{ SettingsPage::Timing, "", _outputRecordingStatus, 0u },
 		{ SettingsPage::Timing, "Global MIDI quantisation", _globalMidiQuantRadio, 101u },
 		{ SettingsPage::Timing, "Playback rate", _playbackRateSlider, PlaybackRateControlIndex },
         { SettingsPage::Timing, "", _playbackRateLabel, 0u },
@@ -267,6 +272,8 @@ std::optional<SceneSettingsControls::Change> SceneSettingsControls::Decode(const
 {
 	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON && action.Index == AudioPauseControlIndex)
 		return ToggleAudioPause{};
+	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON && action.Index == OutputRecordingControlIndex)
+		return SetOutputRecording{!_outputRecordingCanStop};
 	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON && action.Index == RequestServerTempoControlIndex)
         return RequestServerTempo{};
     if (action.ElementType == GuiAction::ACTIONELEMENT_SLIDER && action.Index == PlaybackRateControlIndex)
@@ -693,4 +700,12 @@ void SceneSettingsControls::RefreshAudioPause(bool paused, bool enabled)
 {
 	_audioPauseButton->SetText(paused ? "Resume" : "Pause");
 	_audioPauseButton->SetEnabled(enabled);
+}
+
+void SceneSettingsControls::RefreshOutputRecording(bool canStop, bool enabled, const std::string& status)
+{
+	_outputRecordingCanStop = canStop;
+	_outputRecordingButton->SetText(canStop ? "Stop Recording" : "Record Output");
+	_outputRecordingButton->SetEnabled(enabled);
+	_outputRecordingStatus->SetString(status);
 }

@@ -1278,7 +1278,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			{
 				if (defaults) replacement.value()->SetLogging(defaults->Logging);
 				scene.value()->FinishSessionLoad(true);
-				scene.value()->Shutdown();
+				scene.value()->Shutdown(replacement.value().get());
 				if (scene.value()->JobThreadFailed()) break; // Keep outgoing failure for owner notification below.
 				rigDefaultSave.PollLoadedPath(scene.value()->Identity()); // Replacement carries this accepted rig.
 				window.ReplaceScene(*replacement.value());

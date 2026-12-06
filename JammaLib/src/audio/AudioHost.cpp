@@ -510,6 +510,7 @@ namespace audio
 
 	void AudioHost::Close()
 	{
+		_outputRecorder->Stop();
 		std::scoped_lock lock(_audioMutex);
 		CloseCallbackAdmission();
 		const bool deviceStopped = !_audioDevice || _audioDevice->TryStop();
@@ -541,8 +542,16 @@ namespace audio
 
 	}
 
+	void AudioHost::TransferRecordingTo(AudioHost& successor) noexcept
+	{
+		assert(CallbackAdmissionIsQuiescent());
+		assert(!successor.GetDevice() && successor.Recording().Current() == OutputRecorder::State::Idle);
+		_outputRecorder.swap(successor._outputRecorder);
+	}
+
 	bool AudioHost::BeginQuiescence(QuiescenceState& state, std::string& error)
 	{
+		_outputRecorder->Stop();
 		std::scoped_lock lock(_audioMutex);
 		error.clear();
 		if (_backendResetObserved) { error = "Audio device reset is awaiting reconciliation"; return false; }
@@ -654,6 +663,7 @@ namespace audio
 
 	bool AudioHost::Reconfigure(const io::UserConfig::AudioSettings& settings, std::string& error)
 	{
+		_outputRecorder->Stop();
 		std::scoped_lock lock(_audioMutex);
 		error.clear();
 		if (_backendLifetimeUncertain && !_audioDevice) { error = "Backend teardown is unconfirmed; replacement remains unsafe"; return false; }
@@ -1381,6 +1391,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		}
 		CallbackLease callbackLease(*engine);
 		engine->_OnAudio((float*)inBuffer, (float*)outBuffer, numSamps, streamTime);
+		engine->_outputRecorder->Capture(static_cast<const float*>(outBuffer), numSamps,
+			static_cast<const float*>(inBuffer));
 		return 0;
 	}
 

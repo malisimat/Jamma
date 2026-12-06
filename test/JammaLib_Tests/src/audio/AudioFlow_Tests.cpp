@@ -1888,6 +1888,16 @@ namespace audio
         static void LimitRateHistory(AudioHost& host, std::size_t segments)
         { host._playbackRateHistory.Prepare(segments); }
 
+		static void PrepareRecordingMetronome(AudioHost& host)
+		{
+			auto clock = std::make_shared<utils::Timer>();
+			clock->SetSeedSourceLength(24000u);
+			clock->SetMasterBeatsPerInterval(4u);
+			PrepareRateClock(host, clock, 48000u);
+			host._ninjamMetronome.Configure(48000u);
+			host.SetNinjamMetronomeEnabled(true);
+		}
+
 		static int InvokeCallback(AudioHost& host, float* output, float* input,
 			unsigned int frames) noexcept
 		{
@@ -1949,6 +1959,61 @@ TEST(AudioHostInputMeter, EightChannelInterleavedCaptureReportsPhysicalInputPeak
 	EXPECT_FLOAT_EQ(0.25f, host.GetAdcPeak(1u));
 	for (unsigned int channel = 2u; channel < 8u; ++channel)
 		EXPECT_FLOAT_EQ(0.0f, host.GetAdcPeak(channel));
+}
+
+class OutputRecordingCaptureSink final : public io::OutputRecordingSink
+{
+public:
+	explicit OutputRecordingCaptureSink(std::vector<float>& samples) : _samples(samples) {}
+	io::OutputRecordingResult Open(io::FloatWaveFormat) override { return {}; }
+	bool Write(std::span<const float> samples) override
+	{
+		_samples.insert(_samples.end(), samples.begin(), samples.end());
+		return true;
+	}
+	io::OutputRecordingResult Close(bool, bool, std::string) override { return {}; }
+private:
+	std::vector<float>& _samples;
+};
+
+static bool WaitForOutputRecording(audio::OutputRecorder& recorder)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+	while (recorder.Current() == audio::OutputRecorder::State::Starting && std::chrono::steady_clock::now() < deadline)
+	{
+		recorder.Pump();
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return recorder.Current() == audio::OutputRecorder::State::Recording;
+}
+
+TEST(AudioHostOutputRecording, CapturesSilenceAndFinalMetronomeMixAndSkipsRejectedAndNullOutput)
+{
+	std::vector<float> captured;
+	audio::AudioHost host(io::UserConfig{});
+	const audio::AudioStreamParams params{ "Test", 48000u, 2u, 64u, 0u, 0u, 0u, 3u };
+	audio::AudioHostRealtimeTestAccess::Prepare(host,
+		std::make_shared<const std::vector<std::shared_ptr<Station>>>(), params);
+	auto& recorder = host.Recording();
+	recorder.Start({params.SampleRate, params.NumOutputChannels}, params.BufSize,
+		[&] { return std::make_unique<OutputRecordingCaptureSink>(captured); });
+	ASSERT_TRUE(WaitForOutputRecording(recorder));
+	std::array<float, 9> output;
+	output.fill(1.0f);
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 3u), 0);
+	EXPECT_EQ(output, (std::array<float, 9>{}));
+	audio::AudioHostRealtimeTestAccess::PrepareRecordingMetronome(host);
+	std::array<float, 64u * 3u> mix{};
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, mix.data(), nullptr, 64u), 0);
+	EXPECT_TRUE(std::ranges::any_of(mix, [](float sample) { return sample != 0.0f; }));
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, nullptr, nullptr, 3u), 0);
+	ASSERT_TRUE(audio::AudioHostRealtimeTestAccess::Enter(host));
+	EXPECT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 3u), 0);
+	audio::AudioHostRealtimeTestAccess::Leave(host);
+	recorder.Join();
+	std::vector<float> expected(output.size(), 0.0f);
+	expected.insert(expected.end(), mix.begin(), mix.end());
+	EXPECT_EQ(captured, expected);
 }
 
 TEST(AudioHostQuiescence, AdmissionClosesAndDrainsExistingCallback)
@@ -2435,8 +2500,16 @@ public:
 	void Unload() override { _loaded = false; }
 	void ProcessBlock(float*, int32_t) noexcept override { _processed = true; }
 	void ProcessBlockStereo(float*, float*, int32_t) noexcept override { _processed = true; }
-	void ProcessBlockMulti(float* const*, int32_t, int32_t) noexcept override { _processed = true; ++ProcessCalls; }
-	void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override { _processed = false; }
+	void ProcessBlockMulti(float* const* channels, int32_t count, int32_t frames) noexcept override
+	{
+		_processed = true;
+		++ProcessCalls;
+		if (RenderNotes && count > 0 && frames > 0)
+			for (auto i = _firstBlockEvent; i < _eventCount; ++i)
+				if (_events[i].IsNoteOn()) channels[0][0] += 0.5f;
+	}
+	void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override
+	{ _processed = false; _firstBlockEvent = _eventCount; }
 	void SendMidiEvent(const midi::MidiEvent& event, bool realtime) noexcept override { (void)TrySendMidiEvent(event, realtime); }
 	bool TrySendMidiEvent(const midi::MidiEvent& event, bool) noexcept override
 	{
@@ -2472,14 +2545,75 @@ public:
 		});
 	}
 	bool RejectSustainRelease = false, Overflow = false;
+	bool RenderNotes = false;
 	unsigned int RejectedReleases = 0u, ProcessCalls = 0u;
 private:
 	std::array<midi::MidiEvent, 128u> _events{};
 	std::size_t _eventCount = 0u;
+	std::size_t _firstBlockEvent = 0u;
 	std::string _name = "fixed-midi";
 	unsigned int _channels = 0u;
 	bool _loaded = false, _bypassed = false, _processed = false;
 };
+
+TEST(AudioHostOutputRecording, CapturesUnmonitoredMicLiveVstiAndLoopWithoutChangingDac)
+{
+	std::vector<float> captured;
+	audio::AudioHost host(io::UserConfig{});
+	auto instrument = MakeStation(1u);
+	auto playback = MakeStation(1u);
+	instrument->SetAllowedMidiChannels({1});
+	auto plugin = std::make_shared<CallbackMidiFixedPlugin>();
+	plugin->RenderNotes = true;
+	actions::JobAction job;
+	job.JobActionType = actions::JobAction::JOB_LOADVST;
+	job.VstPath = L"recording-live-instrument.dll";
+	job.PreInitPlugin = plugin;
+	ASSERT_TRUE(instrument->StageVstJob(job));
+	instrument->OnAction(job);
+	instrument->CommitChanges();
+	const audio::AudioStreamParams params{"test", 48000u, 2u, 64u, 1u, 2u, 1u, 2u};
+	auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(
+		std::vector{instrument, playback});
+	audio::AudioHostRealtimeTestAccess::Prepare(host, stations, params);
+
+	auto take = MakeTake();
+	playback->AddTake(take);
+	take->Record({}, "recording-test");
+	auto loop = take->AddLoop(0, "test");
+	loop->Record();
+	playback->CommitChanges();
+	constexpr auto loopFrames = 128u;
+	WriteLoopSamples(loop, std::vector<float>(constants::MaxLoopFadeSamps + loopFrames, 0.25f));
+	take->Play(constants::MaxLoopFadeSamps, loopFrames, 0);
+	ASSERT_TRUE(instrument->TryEnqueueImmediateLiveMidi(midi::MidiEvent::MakeNoteOn(0, 0, 60, 100)));
+
+	auto& recorder = host.Recording();
+	recorder.Start({48000, 2}, 64, [&] { return std::make_unique<OutputRecordingCaptureSink>(captured); }, {1, 3});
+	ASSERT_TRUE(WaitForOutputRecording(recorder));
+	std::array<float, 64> input{};
+	input[3] = 0.125f;
+	std::array<float, 128> output{};
+	AudioCallbackAllocationProbe::Counts counts;
+	{
+		AudioCallbackAllocationProbe::Scope probe;
+		audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), 64);
+		counts = probe.GetCounts();
+	}
+	EXPECT_EQ(counts.Allocations, 0u);
+	EXPECT_EQ(counts.Reallocations, 0u);
+	EXPECT_EQ(counts.Frees, 0u);
+	recorder.Join();
+	ASSERT_EQ(captured.size(), output.size() + 6);
+	ASSERT_EQ(plugin->Count(0x90u, 60u, 100u), 1u);
+	EXPECT_FLOAT_EQ(output[0], 0.75f); // Live instrument impulse over the loop.
+	EXPECT_FLOAT_EQ(output[1], 0.0f);
+	EXPECT_FLOAT_EQ(output[6], 0.25f); // Loop only. The mic is absent from the DAC.
+	std::vector<float> expected(6, 0.0f);
+	expected.insert(expected.end(), output.begin(), output.end());
+	expected[6] += input[3];
+	EXPECT_EQ(captured, expected);
+}
 
 TEST(AudioCallbackRealtime, OrdinaryMidiDeliveryQueueReconciliationAndDrainDoNotUseHeap)
 {
