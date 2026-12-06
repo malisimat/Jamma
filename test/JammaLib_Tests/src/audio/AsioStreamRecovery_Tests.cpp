@@ -345,6 +345,10 @@ TEST(AsioStreamRecovery, PausedStreamAppliesManualCutoverAndCancelsControlWithou
 	using namespace engine;
 	Access::Calls calls;
 	io::UserConfig config{};
+	config.Audio.Name = "Primary ASIO device";
+	config.Audio.BufSize = 128u;
+	config.Audio.NumBuffers = 2u;
+	config.Audio.NumChannelsIn = config.Audio.NumChannelsOut = 2u;
 	audio::AudioHost host(config);
 	SessionControl control;
 	io::IoInputSubsystem input(config, io::LoggingConfig{});
