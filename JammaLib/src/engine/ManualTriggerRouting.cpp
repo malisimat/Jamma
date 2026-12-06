@@ -173,6 +173,9 @@ bool ManualTriggerRouting::_Queue(Batch& batch, TriggerControl control, TriggerE
 		destination.Instance->QueueManualEdge(domain, input);
 	}
 	_committed.store(sequence, std::memory_order_release);
+	if (edge == TRIGGER_EDGE_CANCEL)
+		for (std::size_t i = 0; i < batch.Size; ++i)
+			batch.Destinations[i].Instance->RequestControlDrain();
 	if (edge != TRIGGER_EDGE_DOWN) batch.Released = true;
 	return true;
 }

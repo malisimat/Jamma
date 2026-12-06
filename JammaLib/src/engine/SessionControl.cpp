@@ -143,9 +143,14 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 			_audio->ReopenCallbackAdmission()) _sourceLossRecoveryGateClosed = false;
 		return;
 	}
-	const auto pending = [this, &accepted, membershipBusy]() {
-		return membershipBusy || std::any_of(accepted->Triggers.begin(), accepted->Triggers.end(),
-			[](const auto& runtime) { return runtime.Instance && runtime.Instance->HasPendingSourceLoss(); });
+	const auto controlBoundaryPending = [&accepted]() {
+		return std::any_of(accepted->Triggers.begin(), accepted->Triggers.end(),
+			[](const auto& runtime) { return runtime.Instance && runtime.Instance->HasPendingControlBoundary(); });
+	};
+	const auto pending = [&accepted, &controlBoundaryPending, membershipBusy]() {
+		return membershipBusy || controlBoundaryPending() ||
+			std::any_of(accepted->Triggers.begin(), accepted->Triggers.end(),
+				[](const auto& runtime) { return runtime.Instance && runtime.Instance->HasPendingSourceLoss(); });
 	};
 	const auto publicationNeedsAcknowledgement = [&access]() {
 		return std::any_of(access.Stations.begin(), access.Stations.end(),
@@ -160,8 +165,11 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 	}
 	if (!_sourceLossRecoveryGateClosed)
 	{
-		if ((!pending() && !publicationNeedsAcknowledgement()) ||
-			(heartbeat != 0u && now - _sourceRecoveryHeartbeatAt < std::chrono::milliseconds(500))) return;
+		if (!pending() && !publicationNeedsAcknowledgement()) return;
+		const bool recentCallback = heartbeat != 0u &&
+			now - _sourceRecoveryHeartbeatAt < std::chrono::milliseconds(500);
+		const auto* device = _audio->GetDevice();
+		if (recentCallback && ((device && device->IsRunning()) || !controlBoundaryPending())) return;
 		// Heartbeat is only a stalled-reader hint. Admission closure plus the
 		// active-reader acknowledgement below is the authority to borrow fields.
 		_audio->CloseCallbackAdmission();

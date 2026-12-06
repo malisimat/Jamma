@@ -1,6 +1,7 @@
 #define __WINDOWS_ASIO__
 #include "audio/AsioStream.h"
 #include "audio/AudioHost.h"
+#include "engine/ManualTriggerRouting.h"
 #include "engine/SessionControl.h"
 #include "rtaudio/include/asio.h"
 #include <gtest/gtest.h>
@@ -337,6 +338,74 @@ TEST(AsioStreamRecovery, WindowLossWaitsForInputJobBoundaryPreservesPreferencesA
 	control.PumpOnWindow({sceneMutex, stations}, effects, false);
 	EXPECT_EQ(calls.Stops, 1u); // No periodic recovery or discovery.
 	}
+}
+
+TEST(AsioStreamRecovery, PausedStreamAppliesManualCutoverAndCancelsControlWithoutCallback)
+{
+	using namespace engine;
+	Access::Calls calls;
+	io::UserConfig config{};
+	audio::AudioHost host(config);
+	SessionControl control;
+	io::IoInputSubsystem input(config, io::LoggingConfig{});
+	RigCoordinator rig;
+	const std::vector<std::shared_ptr<Station>> stations;
+	std::mutex sceneMutex;
+	io::RigFile rigFile;
+	rigFile.Name = "paused Manual controls";
+	rigFile.User = config;
+	auto& configured = rigFile.Triggers.emplace_back();
+	configured.Id = "target";
+	configured.Name = "Target";
+	const std::string keyboard = "keyboard";
+	configured.ControlBindings.Ditch.push_back({io::RigFile::BindingSource::Keyboard,
+		keyboard, {113u, 1u}, {113u, 0u}});
+	ASSERT_TRUE(rig.BuildInitial(rigFile, {}, stations, 2u, {}, {}, {}));
+	const auto accepted = rig.Accepted();
+	ASSERT_TRUE(accepted && accepted->Triggers.size() == 1u);
+	const auto trigger = accepted->Triggers.front().Instance;
+	ASSERT_TRUE(trigger);
+	ManualTriggerRouting routing;
+	routing.PublishRig(accepted);
+	control.Bind(host, input, rig, config, 1u);
+	host.PublishPendingRigSnapshot(accepted);
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls)));
+	SessionControl::Effects effects;
+	effects.CheckEligibility = [] { return SessionControl::Eligibility{}; };
+	const auto recover = [&] {
+		std::scoped_lock lock(control.LifecycleMutex(), sceneMutex);
+		control.RecoverSourcesLocked({sceneMutex, stations}, false, false);
+		routing.Pump({});
+	};
+
+	Access::Heartbeat(host);
+	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	ASSERT_FALSE(host.GetDevice()->IsRunning());
+	const auto sample = host.GetAudioSampleCounter();
+	ASSERT_TRUE(routing.Toggle(accepted->Revision, configured.Id));
+	ASSERT_TRUE(routing.Applied()->Selected.empty());
+	recover();
+	EXPECT_EQ(routing.Applied()->Selected, std::vector<std::string>{configured.Id});
+	EXPECT_EQ(host.GetAudioSampleCounter(), sample);
+
+	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	ASSERT_TRUE(host.GetDevice()->IsRunning());
+	ASSERT_TRUE(routing.Route(accepted->Revision, TRIGGER_INPUT_UI,
+		{TRIGGER_KEY, 113u, 1u, 113u, keyboard, 10, {}}, true, true, {}));
+	trigger->OnTick(utils::Timer::GetTime(), 0u, config, host.GetStreamParams(), accepted->Revision);
+	ASSERT_TRUE(trigger->IsDitchInputDown());
+
+	Access::Heartbeat(host);
+	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	ASSERT_FALSE(host.GetDevice()->IsRunning());
+	routing.RetireEndpoint(TRIGGER_KEY, std::nullopt, TRIGGER_INPUT_UI, false);
+	ASSERT_FALSE(trigger->HasPendingSourceLoss());
+	ASSERT_TRUE(trigger->IsDitchInputDown());
+	recover();
+	EXPECT_FALSE(trigger->IsDitchInputDown());
+	EXPECT_EQ(trigger->DitchOutcomeCount(), 0u);
+	EXPECT_EQ(host.GetAudioSampleCounter(), sample);
+	EXPECT_EQ(routing.Applied()->Selected, std::vector<std::string>{configured.Id});
 }
 
 TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)

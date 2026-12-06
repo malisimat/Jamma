@@ -401,6 +401,7 @@ void Trigger::QueueAdmittedControlEnd(const KeyboardTriggerReceipt& receipt, Tri
 	edge.InputGeneration = _inputLossGeneration.load(std::memory_order_acquire);
 	auto& queue = domain == TRIGGER_INPUT_UI ? _uiInputQueue : _jobInputQueue;
 	if (!queue.Push(edge)) _PublishInputFallback(domain, edge);
+	if (kind == TRIGGER_EDGE_CANCEL) RequestControlDrain();
 }
 
 void Trigger::OnTick(Time curTime,
@@ -419,6 +420,9 @@ void Trigger::OnTick(Time curTime,
 	std::optional<std::uint32_t> blockStartSample)
 {
 	_currentAudioBlockStartSample = blockStartSample;
+	// Claim before draining so a later cancellation can leave a fresh request.
+	const bool drain = _controlDrainRequested.load(std::memory_order_acquire) &&
+		_controlDrainRequested.exchange(false, std::memory_order_acq_rel);
 	_ProcessStructuralResults();
 	_ApplyReceiverRemovalAtAudioBoundary();
 	const bool controlsReady = _ApplyControlFence(cfg, params);
@@ -428,14 +432,22 @@ void Trigger::OnTick(Time curTime,
 		_manualPunchOwner = 0u;
 		_punchStartSample.reset();
 	}
-	if (_removingReceiver.load(std::memory_order_acquire) == _receiver.get() && _receiver)
+	const bool removing = _removingReceiver.load(std::memory_order_acquire) == _receiver.get() && _receiver;
+	if (removing)
 	{
 		if (controlsReady) _ProcessQueuedInputActions(rigRevision, cfg, params);
+	}
+	else if (!_ProcessSourceLoss(cfg, params) && controlsReady && !_retiringManualPunch)
+		_ProcessQueuedInputActions(rigRevision, cfg, params);
+	if (drain && (_retiringManualPunch || !_uiInputQueue.Empty() || !_jobInputQueue.Empty() ||
+		_uiFallbackPublicationCount.load(std::memory_order_acquire) != _consumedUiFallbackPublicationCount ||
+		_jobFallbackPublicationCount.load(std::memory_order_acquire) != _consumedJobFallbackPublicationCount))
+		RequestControlDrain();
+	if (removing)
+	{
 		_PublishTriggerStateSnapshot();
 		return;
 	}
-	if (!_ProcessSourceLoss(cfg, params) && controlsReady && !_retiringManualPunch)
-		_ProcessQueuedInputActions(rigRevision, cfg, params);
 
 	bool isRecording = (TriggerState::TRIGSTATE_RECORDING == _state) ||
 		(TriggerState::TRIGSTATE_OVERDUBBING == _state) ||

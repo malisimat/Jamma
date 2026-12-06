@@ -393,6 +393,13 @@ namespace engine
 		{
 			return _acknowledgedControlFence.load(std::memory_order_acquire) >= generation;
 		}
+		// A cancelled binding or a mode fence may need a boundary after audio stops.
+		void RequestControlDrain() noexcept { _controlDrainRequested.exchange(true, std::memory_order_acq_rel); }
+		bool HasPendingControlBoundary() const noexcept
+		{
+			return _controlDrainRequested.load(std::memory_order_acquire) ||
+				!ControlFenceAcknowledged(_requestedControlFence.load(std::memory_order_acquire));
+		}
 		std::uint64_t UiInputDropCount() const noexcept { return _uiInputQueue.DroppedCount(); }
 		std::uint64_t JobInputDropCount() const noexcept { return _jobInputQueue.DroppedCount(); }
 		std::uint64_t StructuralCommandDropCount() const noexcept { return _structuralCommandDropCount.load(std::memory_order_acquire); }
@@ -719,8 +726,7 @@ namespace engine
 		std::atomic<unsigned long> _recordSampCount;
 		std::optional<std::uint32_t> _currentInputMidiSample;
 		std::optional<actions::TriggerAction::MidiCaptureSource> _currentInputMidiSource;
-		// Audio-owned admission boundary. Untimestamped controls retain this value
-		// through debounce; their unknown physical press time is not sample-exact.
+		std::atomic<bool> _controlDrainRequested{false};
 		std::atomic<std::uint64_t> _requestedControlFence{0u};
 		std::atomic<std::uint64_t> _acknowledgedControlFence{0u};
 		std::uint64_t _controlGeneration = 0u;
@@ -733,6 +739,7 @@ namespace engine
 		ManualTriggerGesture* _pendingManualActivate = nullptr;
 		std::optional<std::uint32_t> _pendingStartSample;
 		std::optional<std::uint32_t> _punchStartSample;
+		// Untimestamped controls use the audio boundary as their admission sample.
 		std::optional<std::uint32_t> _currentAudioBlockStartSample;
 		std::optional<std::uint32_t> _debouncedActivateMidiSample;
 		std::optional<actions::TriggerAction::MidiCaptureSource> _debouncedActivateMidiSource;
