@@ -277,11 +277,10 @@ namespace engine
 		bool _isDown;
 	};
 
-	// UI-only admission evidence; descriptors are immutable, never callback hold state.
+	// Input-owner admission evidence. The immutable descriptors identify the admitted binding.
 	struct KeyboardTriggerReceipt
 	{
 		TriggerControl Control = TRIGGER_CONTROL_ACTIVATE;
-		std::uint16_t BindingIndex = 0u; // Revalidated lookup hint, never identity.
 		TriggerBinding Down;
 		std::optional<TriggerBinding> Release;
 	};
@@ -361,7 +360,7 @@ namespace engine
 			std::optional<actions::TriggerAction::MidiCaptureSource> captureMidiSource = std::nullopt,
 			std::optional<KeyboardTriggerReceipt>* admittedDown = nullptr,
 			bool pressOnly = false);
-		void QueueAdmittedControlEnd(const KeyboardTriggerReceipt& receipt, TriggerInputDomain domain,
+		bool QueueAdmittedControlEnd(const KeyboardTriggerReceipt& receipt, TriggerInputDomain domain,
 			std::uint64_t rigRevision, TriggerEdge kind, std::int64_t timeUsec,
 			std::optional<std::uint32_t> midiSample = {});
 		virtual void OnTick(Time curTime,

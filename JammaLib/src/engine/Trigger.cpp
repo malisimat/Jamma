@@ -314,7 +314,7 @@ ActionResult Trigger::QueueInputEvent(TriggerInputDomain domain,
 		{
 			const auto& binding = (control == TRIGGER_CONTROL_ACTIVATE ? _activateBindings : _ditchBindings)[bindingIndex];
 			auto* output = match == DualBinding::MATCH_DOWN ? admittedDown : matchedRelease;
-			if (output) *output = KeyboardTriggerReceipt{ control, bindingIndex, binding.Down(), binding.Release() };
+			if (output) *output = KeyboardTriggerReceipt{ control, binding.Down(), binding.Release() };
 		}
 		if (source == TRIGGER_MIDI)
 		{
@@ -355,20 +355,9 @@ bool Trigger::QueueAdmittedKeyboardRelease(const KeyboardTriggerReceipt& receipt
 	std::uint64_t rigRevision, const base::Action& action)
 {
 	if (receipt.Down.TriggerSource != TRIGGER_KEY || !receipt.Release) return false;
-	const auto& bindings = receipt.Control == TRIGGER_CONTROL_ACTIVATE ? _activateBindings : _ditchBindings;
-	for (std::size_t index = 0u; index < bindings.size(); ++index)
-	{
-		const auto& binding = bindings[index];
-		if (!(binding.Down() == receipt.Down) || binding.Release() != receipt.Release) continue;
-		const auto time = std::chrono::duration_cast<std::chrono::microseconds>(
-			action.GetActionTime().time_since_epoch()).count();
-		TriggerInputEdge edge{ rigRevision, static_cast<std::uint16_t>(index), receipt.Control,
-			TRIGGER_EDGE_UP, time };
-		edge.InputGeneration = _inputLossGeneration.load(std::memory_order_acquire);
-		if (!_uiInputQueue.Push(edge)) _PublishInputFallback(TRIGGER_INPUT_UI, edge);
-		return true;
-	}
-	return false;
+	const auto time = std::chrono::duration_cast<std::chrono::microseconds>(
+		action.GetActionTime().time_since_epoch()).count();
+	return QueueAdmittedControlEnd(receipt, TRIGGER_INPUT_UI, rigRevision, TRIGGER_EDGE_UP, time);
 }
 
 ActionResult Trigger::QueueMidiInputEvent(TriggerInputDomain domain,
@@ -387,7 +376,7 @@ ActionResult Trigger::QueueMidiInputEvent(TriggerInputDomain domain,
 		device, eventTimeUsec, event.sampleOffset, admittedDown, nullptr, captureMidiSource, pressOnly);
 }
 
-void Trigger::QueueAdmittedControlEnd(const KeyboardTriggerReceipt& receipt, TriggerInputDomain domain,
+bool Trigger::QueueAdmittedControlEnd(const KeyboardTriggerReceipt& receipt, TriggerInputDomain domain,
 	std::uint64_t rigRevision, TriggerEdge kind, std::int64_t timeUsec, std::optional<std::uint32_t> midiSample)
 {
 	const auto& bindings = ControlBindings(receipt.Control);
@@ -395,13 +384,14 @@ void Trigger::QueueAdmittedControlEnd(const KeyboardTriggerReceipt& receipt, Tri
 	{
 		return candidate.Down() == receipt.Down && candidate.Release() == receipt.Release;
 	});
-	if (binding == bindings.end()) return;
+	if (binding == bindings.end()) return false;
 	TriggerInputEdge edge{rigRevision, static_cast<std::uint16_t>(binding - bindings.begin()),
 		receipt.Control, kind, timeUsec, midiSample};
 	edge.InputGeneration = _inputLossGeneration.load(std::memory_order_acquire);
 	auto& queue = domain == TRIGGER_INPUT_UI ? _uiInputQueue : _jobInputQueue;
 	if (!queue.Push(edge)) _PublishInputFallback(domain, edge);
 	if (kind == TRIGGER_EDGE_CANCEL) RequestControlDrain();
+	return true;
 }
 
 void Trigger::OnTick(Time curTime,

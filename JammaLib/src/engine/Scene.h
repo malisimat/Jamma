@@ -287,7 +287,7 @@ namespace engine
 		SessionControl::Effects _ControlEffects();
 		void _ApplyRuntimeAvailabilityLocked(const SessionControl::RuntimeAvailability& update);
 		std::optional<actions::ActionResult> _HandleKeyboardCommand(gui::Workspace::KeyboardCommand command, const actions::KeyAction& action,
-			bool groupsEnabled, bool contextual, bool suppressedKey);
+			const ManualTriggerRouting::PhysicalEdge& keyEdge, bool groupsEnabled, bool contextual, bool suppressedKey);
 		void _PrepareStation(const std::shared_ptr<Station>& station);
 		void _AddStation(std::shared_ptr<Station> station, bool publishAudioStations = true);
 		void _RequestStationControl(gui::GuiStationControls::Intent intent);

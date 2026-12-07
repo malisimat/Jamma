@@ -2359,15 +2359,15 @@ ActionResult Scene::OnAction(KeyAction action)
 	}
 	const auto result = _workspace->OnKeyboard(action, { _sceneMutex, _stations }, _WorkspaceInputPresentation(),
 		contextual, suppressedKey, freshLearnKey,
-		[this, contextual, suppressedKey](gui::Workspace::KeyboardCommand command, const KeyAction& key, bool groupsEnabled) {
-			return _HandleKeyboardCommand(command, key, groupsEnabled, contextual, suppressedKey);
+		[this, &keyEdge, contextual, suppressedKey](gui::Workspace::KeyboardCommand command, const KeyAction& key, bool groupsEnabled) {
+			return _HandleKeyboardCommand(command, key, keyEdge, groupsEnabled, contextual, suppressedKey);
 		});
 	_CompleteWorkspaceInput();
 	return result;
 }
 
 std::optional<ActionResult> Scene::_HandleKeyboardCommand(gui::Workspace::KeyboardCommand command, const KeyAction& action,
-	bool groupsEnabled, bool contextual, bool suppressedKey)
+	const ManualTriggerRouting::PhysicalEdge& keyEdge, bool groupsEnabled, bool contextual, bool suppressedKey)
 {
 	if (command == gui::Workspace::KeyboardCommand::TapTempo) { _HandleTapTempo(action.GetActionTime()); return std::nullopt; }
 	if (command == gui::Workspace::KeyboardCommand::ObserveTriggerLearnKey)
@@ -2423,11 +2423,6 @@ std::optional<ActionResult> Scene::_HandleKeyboardCommand(gui::Workspace::Keyboa
 	const auto inputRig = _rigCoordinator.Accepted();
 	if (!contextual && !suppressedKey && inputRig && _inputSubsystem->TryAcceptUiRigTriggerInput(inputRig->Revision))
 	{
-		static const std::string emptyDevice;
-		const auto keyState = action.KeyActionType == KeyAction::KEY_DOWN ? 1u : 0u;
-		const auto time = std::chrono::duration_cast<std::chrono::microseconds>(action.GetActionTime().time_since_epoch()).count();
-		const ManualTriggerRouting::PhysicalEdge keyEdge{TRIGGER_KEY, action.KeyChar, keyState,
-			action.KeyChar, emptyDevice, time, {}};
 		const auto normal = [&](std::vector<ManualTriggerRouting::NormalDestination>* recipients)
 		{
 			for (const auto& trigger : inputRig->InputDispatch.KeyboardTriggers)
@@ -2435,7 +2430,7 @@ std::optional<ActionResult> Scene::_HandleKeyboardCommand(gui::Workspace::Keyboa
 				if (!trigger) continue;
 				std::optional<KeyboardTriggerReceipt> admitted, released;
 				auto response = trigger->QueueInputEvent(TRIGGER_INPUT_UI, inputRig->Revision,
-					TRIGGER_KEY, action.KeyChar, keyState, action, emptyDevice, time, {}, &admitted, &released);
+					keyEdge.Source, keyEdge.Value, keyEdge.State, action, keyEdge.Device, keyEdge.TimeUsec, {}, &admitted, &released);
 				if (released) _contextualKeyboard.Retire(trigger, *released);
 				if (admitted)
 				{
