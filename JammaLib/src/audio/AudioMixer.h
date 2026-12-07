@@ -2,6 +2,7 @@
 
 #include <vector>
 #include <memory>
+#include <span>
 #include <variant>
 #include "AudioSource.h"
 #include "MultiAudioSink.h"
@@ -15,6 +16,8 @@
 
 namespace audio
 {
+	class LiveInputMonitor;
+
 	class MixBehaviourParams {};
 
 	class WireMixBehaviourParams : public MixBehaviourParams
@@ -87,12 +90,13 @@ namespace audio
 
 	protected:
 		// Shared helper for channel-iterated block writes (Wire, Bounce, Merge).
-		void _ApplyBlockToChannels(const std::shared_ptr<base::MultiAudioSink>& dest,
+		static void _ApplyBlockToChannels(const std::shared_ptr<base::MultiAudioSink>& dest,
+			std::span<const unsigned int> channels,
 			const float* srcBuf,
 			float fadeCurrent,
 			float fadeNew,
 			unsigned int numSamps,
-			unsigned int startIndex) const;
+			unsigned int startIndex);
 
 		WireMixBehaviourParams _mixParams;
 	};
@@ -162,6 +166,9 @@ namespace audio
 			float fadeLevel,
 			unsigned int numSamps,
 			unsigned int startIndex) const override;
+		static void ApplyToChannels(const std::shared_ptr<base::MultiAudioSink>& dest,
+			std::span<const unsigned int> channels, const float* srcBuf, float fadeLevel,
+			unsigned int numSamps, unsigned int startIndex);
 	};
 
 	typedef std::variant<MixBehaviourParams, WireMixBehaviourParams, PanMixBehaviourParams, BounceMixBehaviourParams, MergeMixBehaviourParams> BehaviourParams;
@@ -254,7 +261,8 @@ namespace audio
 			{ return _behaviour ? _behaviour->GetParams() : BehaviourParams{}; }
 		void WriteBlock(const std::shared_ptr<base::MultiAudioSink>& dest,
 			const float* srcBuf,
-			unsigned int numSamps);
+			unsigned int numSamps, const std::span<const unsigned int>* stationOutputs = nullptr,
+			LiveInputMonitor* monitor = nullptr);
 		void Offset(unsigned int numSamps);
 		void SetChannels(std::vector<unsigned int> channels);
 		void SetMaxChannels(unsigned int channels);

@@ -338,6 +338,7 @@
     <ClInclude Include="src\gui\GuiDropDown.h" />
     <ClInclude Include="src\gui\GuiMainPanel.h" />
     <ClInclude Include="src\gui\GuiHud.h" />
+    <ClInclude Include="src\gui\CableMonitorControls.h" />
 	<ClInclude Include="src\gui\CableInteraction.h" />
     <ClInclude Include="src\gui\GuiScrollBar.h" />
     <ClInclude Include="src\gui\GuiScrollPanel.h" />
@@ -366,6 +367,8 @@
         <ClInclude Include="src\engine\Scene.h" />
     <ClInclude Include="src\audio\AudioHost.h" />
     <ClInclude Include="src\audio\OutputRecorder.h" />
+    <ClInclude Include="src\audio\LiveInputMonitor.h" />
+    <ClInclude Include="src\audio\StationOutputRoutes.h" />
     <ClInclude Include="src\io\FloatWaveWriter.h" />
     <ClInclude Include="src\audio\NinjamMetronome.h" />
     <ClInclude Include="src\io\IoInputSubsystem.h" />
@@ -523,6 +526,7 @@
     <ClCompile Include="src\gui\GuiDropDown.cpp" />
     <ClCompile Include="src\gui\GuiMainPanel.cpp" />
     <ClCompile Include="src\gui\GuiHud.cpp" />
+    <ClCompile Include="src\gui\CableMonitorControls.cpp" />
 	<ClCompile Include="src\gui\CableInteraction.cpp" />
     <ClCompile Include="src\gui\GuiScrollBar.cpp" />
     <ClCompile Include="src\gui\GuiScrollPanel.cpp" />
@@ -553,6 +557,8 @@
         <ClCompile Include="src\engine\PerformanceGroupController.cpp" />
     <ClCompile Include="src\audio\AudioHost.cpp" />
     <ClCompile Include="src\audio\OutputRecorder.cpp" />
+    <ClCompile Include="src\audio\LiveInputMonitor.cpp" />
+    <ClCompile Include="src\audio\StationOutputRoutes.cpp" />
     <ClCompile Include="src\io\FloatWaveWriter.cpp" />
     <ClCompile Include="src\io\IoInputSubsystem.cpp" />
     <ClCompile Include="src\vst\VstEditorWindowManager.cpp" />

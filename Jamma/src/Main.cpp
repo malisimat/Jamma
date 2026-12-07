@@ -1018,8 +1018,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		std::ostringstream route;
 		route << "[RIG] trigger='" << trigger.Name << "' id='" << trigger.Id
 			<< "' station='" << (trigger.StationTarget ? *trigger.StationTarget : "none") << "' adc=";
-		for (const auto channel : trigger.CaptureInputs.Audio)
-			route << channel << "(physical " << channel + 1u << "),";
+		for (const auto& input : trigger.CaptureInputs.Audio)
+			route << input.Channel << "(physical " << input.Channel + 1u << "),";
 		route << " loop-midi=";
 		for (const auto& name : trigger.CaptureInputs.Midi) route << "'" << name << "',";
 		startupLog.Write(route.str());

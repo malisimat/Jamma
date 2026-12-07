@@ -890,7 +890,7 @@ TEST_F(SceneRoutingIntegrationTest, ConfiguredMissingMidiSourceCreatesEditableTa
 TEST_F(SceneRoutingIntegrationTest, SuccessfulMidiConnectionLossCancelsCaptureThroughStoppedRecovery)
 {
     auto configured = Trigger("record", "Keys");
-    configured.CaptureInputs.Audio = { 0u };
+    configured.CaptureInputs.Audio = { {0u} };
     configured.CaptureInputs.Midi = { "lost" };
     auto scene = FreshScene({ Station("Keys") }, { configured });
     ASSERT_TRUE(scene);
@@ -1443,14 +1443,18 @@ TEST_F(SceneRoutingIntegrationTest, RoutingEditLivenessExpiresAndRecoversOnNewHe
 
 TEST_F(SceneRoutingIntegrationTest, StoppedStreamMembershipPreservesSelectionAndRouteIdentity)
 {
+ using Access = engine::SourceLossIntegrationTestAccess;
  auto scene = FreshScene({Station("A"), Station("B")}, {Trigger("record", "B")});
  ASSERT_TRUE(scene);
  auto before = scene->SnapshotStations();
  auto trigger = scene->AcceptedRigSnapshot()->Triggers.front().Instance;
- before[1]->Select();
- before[0]->SetAllowedMidiChannels({9});
- before[1]->AddTake(); scene->CommitChanges();
- engine::SourceLossIntegrationTestAccess::RemoteGrid(*scene, {88200u, 4u, 0u, 120.0f, 1u}, 1234);
+ {
+  auto exclusion = Access::ExcludeJob(*scene);
+  before[1]->Select();
+  before[0]->SetAllowedMidiChannels({9});
+  before[1]->AddTake(); scene->CommitChanges();
+  Access::RemoteGrid(*scene, {88200u, 4u, 0u, 120.0f, 1u}, 1234);
+ }
  engine::SourceLossIntegrationTestAccess::Manage(*scene, true);
  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
  while (engine::SourceLossIntegrationTestAccess::Busy(*scene) && std::chrono::steady_clock::now() < deadline)
@@ -1462,9 +1466,13 @@ TEST_F(SceneRoutingIntegrationTest, StoppedStreamMembershipPreservesSelectionAnd
  EXPECT_EQ(trigger, scene->AcceptedRigSnapshot()->Triggers.front().Instance);
  EXPECT_EQ(before[1], scene->AcceptedRigSnapshot()->Triggers.front().BoundReceiver);
  EXPECT_EQ((std::vector<int>{9}), before[0]->AllowedMidiChannels());
- auto newTake = added[0]->AddTake(); added[0]->CommitChanges();
- const auto grid = newTake->ResolvedMidiQuantisation();
- EXPECT_TRUE(grid.HasRemoteGrid()); EXPECT_EQ(88200u, grid.RemoteIntervalSamps); EXPECT_EQ(1234, grid.RemoteOriginSamps);
+ {
+  // Source recovery also retires Station render states on the Scene job thread.
+  auto exclusion = Access::ExcludeJob(*scene);
+  auto newTake = added[0]->AddTake(); added[0]->CommitChanges();
+  const auto grid = newTake->ResolvedMidiQuantisation();
+  EXPECT_TRUE(grid.HasRemoteGrid()); EXPECT_EQ(88200u, grid.RemoteIntervalSamps); EXPECT_EQ(1234, grid.RemoteOriginSamps);
+ }
  engine::SourceLossIntegrationTestAccess::Manage(*scene, false, added[0]);
  engine::SourceLossIntegrationTestAccess::ConfirmRemoval(*scene);
  const auto deleteDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);

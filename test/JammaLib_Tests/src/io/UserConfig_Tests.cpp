@@ -443,7 +443,7 @@ TEST(StartupConfig, GeneratedRigUsesOpenedInputsAndFirstConnectedMidiWithoutCapt
 		const auto& trigger = rig.Triggers.front();
 		EXPECT_EQ("first-run-trigger-1", trigger.Id); ASSERT_TRUE(trigger.StationTarget); EXPECT_EQ("Station1", *trigger.StationTarget);
 		EXPECT_EQ(std::min(channels, 2u), trigger.CaptureInputs.Audio.size());
-		for (unsigned int index = 0u; index < trigger.CaptureInputs.Audio.size(); ++index) EXPECT_EQ(index, trigger.CaptureInputs.Audio[index]);
+		for (unsigned int index = 0u; index < trigger.CaptureInputs.Audio.size(); ++index) EXPECT_EQ(index, trigger.CaptureInputs.Audio[index].Channel);
 		EXPECT_TRUE(trigger.CaptureInputs.Midi.empty());
 		ASSERT_FALSE(trigger.ControlBindings.Activate.empty()); ASSERT_FALSE(trigger.ControlBindings.Ditch.empty());
 		const auto& activate = trigger.ControlBindings.Activate.back();

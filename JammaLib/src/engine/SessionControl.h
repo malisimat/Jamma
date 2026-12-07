@@ -72,7 +72,9 @@ namespace engine
 			std::uint64_t SceneId = 0u, OperationId = 0u;
 			bool SessionEnabled = false, DefaultEnabled = false, PagesChanged = true;
 			bool AudioPaused = false, AudioPauseEnabled = false;
-			bool RecordingCanStop = false, RecordingEnabled = false;
+			bool RecordingCanStop = false, RecordingEnabled = false, RecordingModeEditable = false;
+			audio::OutputRecordingMode RecordingMode = audio::OutputRecordingMode::AllDeviceChannels;
+			unsigned int RecordingAdcChannels = 0u, RecordingDacChannels = 0u;
 			std::string RecordingStatus;
 			std::string DeviceStatus, ActiveAudioStatus, FileStatus;
 			audio::AsioInventory Inventory;
@@ -113,6 +115,8 @@ namespace engine
 		void CloseAudio() override;
 		void ToggleAudioPause(StationAccess access, const Effects& effects);
 		void SetOutputRecording(bool start);
+		void SetOutputRecordingMode(audio::OutputRecordingMode mode);
+		void TransferOutputRecordingTo(SessionControl& successor) noexcept;
 		void SetMidiInputInventory(midi::MidiInputInventory inventory) override { _midiInputInventory = std::move(inventory); }
 		void SetHardwarePreferenceSaver(std::function<bool(const io::RigFile&)> saver) { _saveHardwarePreferences = std::move(saver); }
 		bool SaveHardwarePreferences(const io::RigFile& rig) const { return _saveHardwarePreferences && _saveHardwarePreferences(rig); }

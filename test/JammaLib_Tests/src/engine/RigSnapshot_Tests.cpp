@@ -482,7 +482,7 @@ TEST_F(RigSnapshotTest, RuntimeAvailabilityUsesOpenedInputsWithoutRewritingSelec
 	auto rig = EmptyRig();
 	rig.User.Audio.NumChannelsIn = 4u;
 	auto trigger = TriggerDescriptor("capture", "Station");
-	trigger.CaptureInputs.Audio = { 0u, 3u };
+	trigger.CaptureInputs.Audio = { {0u}, {3u, true} };
 	rig.Triggers = { trigger };
 	auto station = RuntimeStation("Station");
 	engine::RigCoordinator coordinator;
@@ -490,18 +490,75 @@ TEST_F(RigSnapshotTest, RuntimeAvailabilityUsesOpenedInputsWithoutRewritingSelec
 		4u, {}, engine::TriggerParams(), {}));
 	ASSERT_TRUE(coordinator.Accepted());
 	ASSERT_TRUE(coordinator.Accepted()->Graph.Triggers[0].Sources[1].Available);
+	const std::vector<audio::LiveInputRoute> routes{{station.get(), 3u, 1u}};
+	EXPECT_EQ(routes, coordinator.Accepted()->LiveInputRoutes);
 
 	const auto runtime = coordinator.RefreshRuntimeAvailability(1u, {});
 	ASSERT_TRUE(runtime);
 	EXPECT_EQ(4u, runtime->Rig.User.Audio.NumChannelsIn);
-	EXPECT_EQ(std::vector<unsigned int>({ 0u, 3u }), runtime->Rig.Triggers[0].CaptureInputs.Audio);
+	EXPECT_EQ(std::vector<unsigned int>({ 0u, 3u }), runtime->Rig.Triggers[0].CaptureInputs.AudioChannels());
 	ASSERT_EQ(2u, runtime->Graph.Triggers[0].Sources.size());
 	EXPECT_TRUE(runtime->Graph.Triggers[0].Sources[0].Available);
 	EXPECT_FALSE(runtime->Graph.Triggers[0].Sources[1].Available);
+	EXPECT_TRUE(runtime->Graph.Triggers[0].Sources[1].Monitor);
+	EXPECT_TRUE(runtime->LiveInputRoutes.empty());
+	const auto reopened = coordinator.RefreshRuntimeAvailability(4u, {});
+	ASSERT_TRUE(reopened);
+	EXPECT_EQ(routes, reopened->LiveInputRoutes);
+	ASSERT_TRUE(coordinator.RefreshRuntimeAvailability(1u, {}));
 
 	EXPECT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(runtime->Rig));
 	ASSERT_TRUE(coordinator.Staged());
 	EXPECT_FALSE(coordinator.Staged()->Graph.Triggers[0].Sources[1].Available);
+}
+
+TEST_F(RigSnapshotTest, MonitorEditPreservesCaptureAndDeduplicatesOnlyIdenticalStationBusRoutes)
+{
+	auto rig = EmptyRig();
+	auto primary = TriggerDescriptor("primary", "First");
+	primary.CaptureInputs.Audio = { {3u}, {1u, true} };
+	auto duplicate = TriggerDescriptor("duplicate", "First");
+	duplicate.CaptureInputs.Audio = primary.CaptureInputs.Audio;
+	auto distinct = TriggerDescriptor("distinct", "Second");
+	distinct.CaptureInputs.Audio = primary.CaptureInputs.Audio;
+	rig.Triggers = { primary, duplicate, distinct };
+	const auto first = RuntimeStation("First");
+	const auto second = RuntimeStation("Second");
+	engine::RigCoordinator coordinator;
+	ASSERT_TRUE(coordinator.BuildInitial(rig, { StationDescriptor("First"), StationDescriptor("Second") },
+		{ first, second }, 4u, {}, engine::TriggerParams(), {}));
+	const auto accepted = coordinator.Accepted();
+	const std::vector<audio::LiveInputRoute> initial{{first.get(), 1u, 1u}, {second.get(), 1u, 1u}};
+	ASSERT_EQ(initial, accepted->LiveInputRoutes);
+	const auto edit = io::RigFileRouting::WithAdcMonitor(accepted->Rig, 0u, 3u, true);
+	ASSERT_TRUE(edit);
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(*edit));
+	const auto staged = coordinator.Staged();
+	ASSERT_TRUE(staged);
+	EXPECT_EQ(initial, coordinator.Accepted()->LiveInputRoutes);
+	const std::vector<audio::LiveInputRoute> expected{{first.get(), 3u, 0u}, {first.get(), 1u, 1u}, {second.get(), 1u, 1u}};
+	EXPECT_EQ(expected, staged->LiveInputRoutes);
+	EXPECT_EQ((std::vector<unsigned int>{3u, 1u}), staged->Triggers[0].InputChannels);
+	EXPECT_EQ(accepted->Triggers[0].Instance, staged->Triggers[0].Instance);
+	EXPECT_TRUE(staged->TriggerRouteUpdates.empty());
+}
+
+TEST_F(RigSnapshotTest, MonitorCapacityReportsTheAffectedCablesWhileKeepingTheirSelection)
+{
+	auto rig = EmptyRig();
+	auto trigger = TriggerDescriptor("capture", "Station");
+	const unsigned int limit = audio::LiveInputMonitor::MaxInputRoutes;
+	for (unsigned int channel = 0u; channel <= limit; ++channel)
+		trigger.CaptureInputs.Audio.push_back({channel, true});
+	rig.Triggers = {trigger};
+	const auto runtime = BuildSnapshot(rig, {StationDescriptor("Station")}, limit + 1u, {});
+	ASSERT_TRUE(runtime);
+	EXPECT_EQ(limit, runtime->LiveInputRoutes.size());
+	const auto& cables = runtime->Graph.Triggers.front().Sources;
+	ASSERT_EQ(limit + 1u, cables.size());
+	EXPECT_FALSE(cables[limit - 1u].MonitorLimited);
+	EXPECT_TRUE(cables[limit].MonitorLimited);
+	EXPECT_TRUE(runtime->Rig.Triggers.front().CaptureInputs.Audio[limit].Monitor);
 }
 
 TEST_F(RigSnapshotTest, ReopenedRegistryInputRestoresCaptureWithoutReplacingTriggerOrSavedSelectors)
@@ -545,7 +602,7 @@ TEST_F(RigSnapshotTest, RetainsUnavailableSourcesWithoutCreatingWildcardMidiRout
 {
 	auto rig = EmptyRig();
 	auto first = TriggerDescriptor("first", "Shared");
-	first.CaptureInputs.Audio = { 0u, 3u };
+	first.CaptureInputs.Audio = { {0u}, {3u} };
 	first.CaptureInputs.Midi = { "Missing keyboard" };
 	auto second = TriggerDescriptor("second", "Shared");
 	rig.Triggers = { first, second };
@@ -592,7 +649,7 @@ TEST_F(RigSnapshotTest, CaptureAndStationEditsReuseTriggerAndStageNewMidiDispatc
 	auto secondStation = RuntimeStation("Second");
 	auto initial = EmptyRig();
 	auto trigger = TriggerDescriptor("record", "First");
-	trigger.CaptureInputs.Audio = { 0u };
+	trigger.CaptureInputs.Audio = { {0u} };
 	trigger.CaptureInputs.Midi = { "Keys A" };
 	initial.Triggers = { trigger };
 	ConfigureMidiRegistry(initial, { "Keys A", "Keys B" });
@@ -605,7 +662,7 @@ TEST_F(RigSnapshotTest, CaptureAndStationEditsReuseTriggerAndStageNewMidiDispatc
 	ASSERT_TRUE(accepted);
 
 	auto candidate = initial;
-	candidate.Triggers[0].CaptureInputs.Audio.push_back(1u);
+	candidate.Triggers[0].CaptureInputs.Audio.push_back({1u});
 	candidate.Triggers[0].CaptureInputs.Midi = { "Keys B" };
 	candidate.Triggers[0].StationTarget = "Second";
 	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(candidate));
@@ -1013,7 +1070,7 @@ TEST_F(RigSnapshotTest, RetainedTriggerRecordsAcrossRealRoutePublicationAndDitch
 	const std::vector<io::JamFile::Station> stationFiles{
 		StationDescriptor("A"), StationDescriptor("B") };
 	auto descriptor = TriggerDescriptor("record", "A");
-	descriptor.CaptureInputs.Audio = { 0u };
+	descriptor.CaptureInputs.Audio = { {0u} };
 	auto initial = EmptyRig();
 	initial.Triggers = { descriptor };
 	engine::RigCoordinator coordinator;
@@ -1088,7 +1145,7 @@ TEST_F(RigSnapshotTest, RetainedTriggerRecordsAcrossRealRoutePublicationAndDitch
 		EXPECT_TRUE(stationA->GetLoopTakes()[0]->HasPendingTriggerCapture());
 	}
 	auto candidate = coordinator.Accepted()->Rig;
-	candidate.Triggers[0].CaptureInputs.Audio = { 0u, 1u };
+	candidate.Triggers[0].CaptureInputs.Audio = { {0u}, {1u} };
 	publishEdit(candidate);
 	record(coordinator.Accepted()->Revision);
 	ASSERT_EQ(2u, stationA->NumTakes());
@@ -1101,7 +1158,7 @@ TEST_F(RigSnapshotTest, RetainedTriggerRecordsAcrossRealRoutePublicationAndDitch
 	trigger->OnTick(utils::Timer::GetTime(), 0u, cfg, std::nullopt, coordinator.Accepted()->Revision);
 	EXPECT_TRUE(trigger->CanApplyCaptureRouting(true));
 	candidate = coordinator.Accepted()->Rig;
-	candidate.Triggers[0].CaptureInputs.Audio = { 0u };
+	candidate.Triggers[0].CaptureInputs.Audio = { {0u} };
 	candidate.Triggers[0].StationTarget = "B";
 	publishEdit(candidate);
 	record(coordinator.Accepted()->Revision);
@@ -1718,7 +1775,7 @@ TEST_F(RigSnapshotTest, LearnedPedalPreservesImportedRowsAndUsesAcknowledgedAtom
     auto rig = EmptyRig(); auto descriptor = TriggerDescriptor("learn-target","Station");
     for (auto key = 65u; key < 71u; ++key) descriptor.ControlBindings.Activate.push_back(KeyboardButton(key));
     descriptor.ControlBindings.Ditch = {KeyboardButton(90u)};
-    descriptor.CaptureInputs.Audio = {0u}; rig.Triggers.push_back(descriptor);
+    descriptor.CaptureInputs.Audio = { {0u} }; rig.Triggers.push_back(descriptor);
     auto edited = descriptor.ControlBindings.Activate; edited.back() = KeyboardButton(75u);
     std::string error;
     const auto candidate = io::TriggerBindingLearn::ReplacePedal(rig,descriptor.Id,io::RigFile::Control::Activate,edited,error);

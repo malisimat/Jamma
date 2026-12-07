@@ -597,6 +597,7 @@ void GuiHud::_InitResources(ResourceLib& resourceLib, bool forceInit)
 	_LayoutSourceIdentity();
 	_cableEndIcon->InitResources(resourceLib, forceInit);
 	_stationSocketIcon->InitResources(resourceLib, forceInit);
+	_cableMonitors.InitResources(resourceLib, forceInit);
 
 	GlUtils::CheckError("GuiHud::_InitResources()");
 }
@@ -619,6 +620,7 @@ void GuiHud::_ReleaseResources()
 	_sourceInfoPanel->ReleaseResources();
 	_cableEndIcon->ReleaseResources();
 	_stationSocketIcon->ReleaseResources();
+	_cableMonitors.ReleaseResources();
 }
 
 void GuiHud::_BuildPanels()
@@ -942,6 +944,7 @@ void GuiHud::SetRoutingConfig(unsigned int audioInputCount,
 	std::vector<std::string> midiInputNames,
 	const engine::RigSnapshot& routing)
 {
+	_cableMonitors.Reset();
 	if (_displayedRevision != 0u && _displayedRevision != routing.Revision)
 	{
 		_CancelCableDrag();
@@ -1547,6 +1550,7 @@ void GuiHud::ClearPointerState()
 {
     // Exclusive visual hover also calls this; semantic hint lifetime belongs to Workspace.
 	_labelPress.reset();
+	_cableMonitors.CancelPress();
 	GuiPanel::ClearPointerState();
 	if (_cableDrag) _CancelCableDrag();
 }
@@ -1560,6 +1564,7 @@ void GuiHud::CancelTriggerRenames()
 bool GuiHud::CapturesPointer(Position2d point) const
 {
 	if (!IsVisible() || !IsEnabled()) return false;
+	if (_cableMonitors.Contains(point)) return true;
 	for (const auto& panel : {_topStrip, _triggerRail, _statusPanel})
 		if (panel && panel->IsVisible() && Size2d::RectTest(panel->GetSize(), panel->ParentToLocal(point))) return true;
 	return false;
@@ -1718,6 +1723,15 @@ void GuiHud::_DrawCableSockets(base::DrawContext& ctx)
 		}
 		glCtx.PopScissorRect();
 	}
+	_LayoutCableMonitors(cables);
+	_cableMonitors.Draw(ctx);
+}
+
+void GuiHud::_LayoutCableMonitors(std::span<const CableInteraction::Cable> cables)
+{
+	const std::array<const base::GuiElement*, 3u> occluders{_topStrip.get(), _triggerRail.get(), _statusPanel.get()};
+	if (_cableDrag) cables = {};
+	_cableMonitors.Layout(cables, *this, occluders, [this](const auto& cable) { return _CableVisible(cable); });
 }
 
 int GuiHud::RevealScrollOffset(int currentOffset, int viewportHeight,
@@ -1914,6 +1928,14 @@ void GuiHud::_RevealTrigger(size_t triggerIndex)
 actions::ActionResult GuiHud::OnAction(actions::TouchAction action)
 {
 	if (!IsVisible() || !IsEnabled()) return actions::ActionResult::NoAction();
+	const auto monitor = _cableMonitors.Touch(action, [this] { return _RoutingEditAvailability() == RoutingEditAvailability::Ready; });
+	if (monitor.Consumed)
+	{
+		if (const auto& edit = monitor.Request; edit && CurrentRigRevision() == _displayedRevision)
+			if (const auto candidate = io::RigFileRouting::WithAdcMonitor(_displayedRig, edit->TriggerIndex, edit->Channel, edit->Enabled))
+				_SubmitCandidate(*candidate);
+		return {true, {}, {}, actions::ACTIONRESULT_DEFAULT, nullptr, shared_from_this()};
+	}
 	if (_labelPress)
 	{
 		if (action.State == actions::TouchAction::TOUCH_UP &&
@@ -1981,6 +2003,8 @@ actions::ActionResult GuiHud::OnAction(actions::TouchAction action)
 
 actions::ActionResult GuiHud::OnAction(actions::TouchMoveAction action)
 {
+	if (_cableMonitors.Move(action))
+		return {true, {}, {}, actions::ACTIONRESULT_DEFAULT, nullptr, shared_from_this()};
 	if (_labelPress)
 	{
 		_labelPress->Moved |= std::abs(action.Position.X - _labelPress->Position.X) > 4 ||
@@ -2031,6 +2055,8 @@ actions::ActionResult GuiHud::OnAction(actions::TouchMoveAction action)
 void GuiHud::_UpdateCableHover(Position2d point)
 {
 	_cableHoverPoint = point;
+	// Keep the current reveal while the pointer crosses from the wire onto its control.
+	if (_cableMonitors.Contains(point)) return;
 	std::vector<CableInteraction::Endpoint> endpoints;
 	std::vector<CableInteraction::Cable> cables;
 	BuildInteractionGeometry(endpoints, cables);
@@ -2296,8 +2322,10 @@ void GuiHud::BuildInteractionGeometry(std::vector<CableInteraction::Endpoint>& e
 				input.ActualPosition = CableInteraction::FannedPoint(
 					glm::dvec2{ input.Position.X, input.Position.Y }, ys[routeIndex] - pinY, false, triggerClip);
 				input.Continuation = !triggerInputVisible[trigger.TriggerIndex];
+				auto output = *sourceEndpoint;
+				output.Source = source;
 				cables.push_back({ { _displayedRevision, trigger.TriggerIndex,
-					CableInteraction::RouteKind::Capture, routeIndex }, *sourceEndpoint, input });
+					CableInteraction::RouteKind::Capture, routeIndex }, std::move(output), input });
 			}
 		}
 		if (trigger.TriggerIndex < stationEnds.size() &&

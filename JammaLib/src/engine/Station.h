@@ -33,6 +33,8 @@
 #include "../midi/MidiChannelRoute.h"
 #include "../vst/VstChain.h"
 
+namespace audio { class StationOutputRoutes; }
+
 namespace engine
 {
 	enum class StationVisualState : std::uint8_t
@@ -449,6 +451,7 @@ namespace engine
 			std::vector<std::shared_ptr<const LoopTake::RenderState>> TakeRenders;
 			std::vector<std::weak_ptr<LoopTake>> LoopTakes;
 			std::vector<std::shared_ptr<audio::AudioMixer>> AudioMixers;
+			std::shared_ptr<audio::StationOutputRoutes> OutputRoutes;
 			std::vector<std::shared_ptr<audio::AudioBuffer>> AudioBuffers;
 			std::vector<float> VstBlockScratch;
 			unsigned int VstRenderChannels = 0u; // Prepared padded width includes retiring processors.
@@ -547,6 +550,7 @@ namespace engine
 		std::atomic<unsigned long> _firstMasterRecordingPhase{ 0ul };
 		std::atomic<std::uint8_t> _firstMasterRecordingStatus{ 0u };
 		base::PublishedAudioSnapshot<const AudioState> _audioState;
+		std::shared_ptr<audio::StationOutputRoutes> _outputRoutes;
 		const AudioState* _renderAudioState = nullptr; // Scoped synchronous DAC routing only.
 		std::atomic<std::uint8_t> _promotionTopologyGate{ 0u }; // 1 callback, 2 owner.
 		base::PublishedAudioSnapshot<const AudioState>::Lease _promotionAudioLease; // Callback only.

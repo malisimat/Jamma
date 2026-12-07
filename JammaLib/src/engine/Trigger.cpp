@@ -156,7 +156,7 @@ std::optional<std::shared_ptr<Trigger>> Trigger::FromFile(TriggerParams trigPara
 	trigParams.Activate.insert(trigParams.Activate.end(), activate->begin(), activate->end());
 	trigParams.Ditch.insert(trigParams.Ditch.end(), ditch->begin(), ditch->end());
 	trigParams.Name = definition.Name;
-	trigParams.InputChannels = definition.CaptureInputs.Audio;
+	trigParams.InputChannels = definition.CaptureInputs.AudioChannels();
 	trigParams.MidiInputDevices = definition.CaptureInputs.Midi;
 	trigParams.PreDelayMs = definition.PreDelayMs;
 	return std::make_shared<Trigger>(std::move(trigParams));

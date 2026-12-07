@@ -1,4 +1,5 @@
 #include "AudioMixer.h"
+#include "LiveInputMonitor.h"
 #include <algorithm>
 #include <cmath>
 
@@ -128,11 +129,17 @@ void AudioMixer::SetUnmutedLevel(double level)
 
 void AudioMixer::WriteBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	const float* srcBuf,
-	unsigned int numSamps)
+	unsigned int numSamps, const std::span<const unsigned int>* stationOutputs,
+	LiveInputMonitor* monitor)
 {
 	_ApplyFadeTargetAtAudioBoundary();
 	if (!_behaviour)
 		return;
+	const auto applyBlock = [&](const float* samples, float gain, unsigned int frames, unsigned int offset)
+	{
+		if (stationOutputs) MergeMixBehaviour::ApplyToChannels(dest, *stationOutputs, samples, gain, frames, offset);
+		else _behaviour->ApplyBlock(dest, samples, gain, frames, offset);
+	};
 
 	float peak = 0.0f;
 	if (_fade->IsSettled())
@@ -140,7 +147,8 @@ void AudioMixer::WriteBlock(const std::shared_ptr<MultiAudioSink>& dest,
 		_fade->Jump(_appliedFadeTarget);
 		const auto level = static_cast<float>(_fade->Current());
 		for (auto i = 0u; i < numSamps; ++i) peak = std::max(peak, std::abs(srcBuf[i] * level));
-		_behaviour->ApplyBlock(dest, srcBuf, level, numSamps, 0u);
+		applyBlock(srcBuf, level, numSamps, 0u);
+		if (monitor) monitor->MixBus(nullptr, level, numSamps, 0u);
 	}
 	else if (dynamic_cast<const BounceMixBehaviour*>(_behaviour.get()))
 	{
@@ -160,16 +168,20 @@ void AudioMixer::WriteBlock(const std::shared_ptr<MultiAudioSink>& dest,
 		// or extending every destination's write protocol. Steady gain keeps the
 		// existing direct block path. All channels share the same gain envelope.
 		float scaled[256];
+		float gains[256];
 		for (auto offset = 0u; offset < numSamps;)
 		{
 			const auto count = std::min(256u, numSamps - offset);
 			for (auto i = 0u; i < count; ++i)
 			{
-				scaled[i] = srcBuf[offset + i] * static_cast<float>(_fade->Current());
+				const auto gain = static_cast<float>(_fade->Current());
+				scaled[i] = srcBuf[offset + i] * gain;
+				if (monitor) gains[i] = gain;
 				_fade->Next();
 				peak = std::max(peak, std::abs(scaled[i]));
 			}
-			_behaviour->ApplyBlock(dest, scaled, 1.0f, count, offset);
+			applyBlock(scaled, 1.0f, count, offset);
+			if (monitor) monitor->MixBus(gains, 1.0f, count, offset);
 			offset += count;
 		}
 	}
@@ -268,11 +280,12 @@ void AudioMixer::_ReleaseResources()
 }
 
 void WireMixBehaviour::_ApplyBlockToChannels(const std::shared_ptr<MultiAudioSink>& dest,
+	std::span<const unsigned int> channels,
 	const float* srcBuf,
 	float fadeCurrent,
 	float fadeNew,
 	unsigned int numSamps,
-	unsigned int startIndex) const
+	unsigned int startIndex)
 {
 	if (nullptr == dest)
 		return;
@@ -285,7 +298,7 @@ void WireMixBehaviour::_ApplyBlockToChannels(const std::shared_ptr<MultiAudioSin
 	request.fadeNew = fadeNew;
 	request.source = base::Audible::AUDIOSOURCE_MIXER;
 
-	for (auto chan : _mixParams.Channels)
+	for (auto chan : channels)
 	{
 		dest->OnBlockWriteChannel(chan, request, startIndex);
 	}
@@ -297,7 +310,7 @@ void WireMixBehaviour::ApplyBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	unsigned int numSamps,
 	unsigned int startIndex) const
 {
-	_ApplyBlockToChannels(dest, srcBuf, 0.0f, fadeLevel, numSamps, startIndex);
+	_ApplyBlockToChannels(dest, _mixParams.Channels, srcBuf, 0.0f, fadeLevel, numSamps, startIndex);
 }
 
 void PanMixBehaviour::ApplyBlock(const std::shared_ptr<MultiAudioSink>& dest,
@@ -355,5 +368,12 @@ void MergeMixBehaviour::ApplyBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	unsigned int numSamps,
 	unsigned int startIndex) const
 {
-	_ApplyBlockToChannels(dest, srcBuf, 1.0f, fadeLevel, numSamps, startIndex);
+	ApplyToChannels(dest, _mixParams.Channels, srcBuf, fadeLevel, numSamps, startIndex);
+}
+
+void MergeMixBehaviour::ApplyToChannels(const std::shared_ptr<MultiAudioSink>& dest,
+	std::span<const unsigned int> channels, const float* srcBuf, float fadeLevel,
+	unsigned int numSamps, unsigned int startIndex)
+{
+	_ApplyBlockToChannels(dest, channels, srcBuf, 1.0f, fadeLevel, numSamps, startIndex);
 }

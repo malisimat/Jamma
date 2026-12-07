@@ -265,8 +265,8 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 	result.HudAudioInputCount = std::max(1u, rig.User.Audio.NumChannelsIn);
 	for (const auto& triggerCfg : rig.Triggers)
 	{
-		for (const auto channel : triggerCfg.CaptureInputs.Audio)
-			result.HudAudioInputCount = std::max(result.HudAudioInputCount, channel + 1u);
+		for (const auto& input : triggerCfg.CaptureInputs.Audio)
+			result.HudAudioInputCount = std::max(result.HudAudioInputCount, input.Channel + 1u);
 	}
 
 	result.HudMidiInputs.reserve(rig.User.Midi.Devices.size());

@@ -1,4 +1,6 @@
 #include "Station.h"
+#include "../audio/LiveInputMonitor.h"
+#include "../audio/StationOutputRoutes.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -85,6 +87,7 @@ Station::Station(StationParams params,
 	_backAudioMixers(),
 	_audioBuffers(),
 	_backAudioBuffers(),
+	_outputRoutes(std::make_shared<StationOutputRoutes>()),
 	_allowedMidiChannels({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
 	_allowedMidiChannelMask(0xffffu),
 	_midiSeamMergeWindowMs(params.MidiSeamMergeWindowMs),
@@ -222,6 +225,7 @@ bool Station::RestoreAudioRoutes(const std::vector<std::vector<unsigned long>>& 
 		_audioMixers[input]->SetChannels(validated[input]);
 	for (std::size_t input = 0u; input < _backAudioMixers.size(); ++input)
 		_backAudioMixers[input]->SetChannels(validated[input]);
+	_outputRoutes->Publish(_audioMixers, Name());
 	return true;
 }
 
@@ -486,6 +490,10 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 		return;
 	}
 
+	auto* monitor = !trigger && dac ? dac->Monitor : nullptr;
+	if (monitor && !monitor->SelectStation(this)) monitor = nullptr;
+	const bool monitorMuted = monitor && RetainedMuted();
+	const auto* routes = state->OutputRoutes->ReadAtAudioBoundary();
 	for (auto i = 0u; i < channelCount; i++)
 	{
 		auto* scratch = state->VstBlockPtrs[i];
@@ -497,7 +505,10 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 				masterPeak = absSamp;
 		}
 
-		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead);
+		const auto* bus = routes ? &routes->Buses[i] : nullptr;
+		const auto outputs = bus ? std::span<const unsigned int>{bus->Playback} : std::span<const unsigned int>{};
+		const bool monitorBus = monitor && bus && monitor->SelectBus(i, routes->Revision, bus->Monitor, masterLevel, monitorMuted);
+		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, monitorBus ? monitor : nullptr);
 	}
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);
@@ -1101,6 +1112,7 @@ ActionResult Station::OnAction(GuiAction action)
 	{
 		for (auto channel = 0u; channel < _audioMixers.size(); ++channel)
 			_audioMixers[channel]->SetChannels(routes->OutputsFor(channel));
+		_outputRoutes->Publish(_audioMixers, Name());
 	}
 	else if (const auto* level = std::get_if<gui::GuiRack::LevelChange>(&intent))
 	{
@@ -2251,6 +2263,7 @@ void Station::SetNumDacChannels(unsigned int chans)
 			i++;
 		}
 	}
+	if (&mixers == &_audioMixers) _outputRoutes->Publish(_audioMixers, Name());
 }
 
 unsigned int Station::NumBusChannels() const
@@ -2564,6 +2577,7 @@ std::vector<JobAction> Station::_CommitChanges()
 		audioStateChanged = true;
 		_audioBuffers = _backAudioBuffers;
 		_audioMixers = _backAudioMixers;
+		_outputRoutes = _outputRoutes->BuildForMixerBank(_audioMixers, Name());
 
 		_guiRack->SetNumInputChannels((unsigned int)_audioBuffers.size());
 
@@ -2733,6 +2747,7 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	for (const auto& take : state->OwnedLoopTakes)
 		state->LoopTakes.push_back(take);
 	state->AudioMixers = _audioMixers;
+	state->OutputRoutes = _outputRoutes;
 	state->AudioBuffers = _audioBuffers;
 	const auto previous = _AudioStateSnapshot();
 	if (_liveRacks.ActiveRackTemplate()) state->ActiveTemplateChain = _liveRacks.ActiveRackTemplate()->Chain;
@@ -3019,6 +3034,7 @@ bool Station::HasUnacknowledgedAudioState() const noexcept
 void Station::ReleaseRetiredAudioStates()
 {
 	_audioState.collect();
+	_outputRoutes->Collect();
 	_automationPlayback.Collect();
 	// The frame owner reclaims automation point versions even when MIDI produces
 	// no further edits. These prepared states also cover takes pending retirement.

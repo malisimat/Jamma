@@ -449,6 +449,7 @@ namespace audio
 		_callbackOutputChannels.store(audioStreamParams.NumOutputChannels, std::memory_order_release);
 		_callbackContext->OutputChannels.store(audioStreamParams.NumOutputChannels, std::memory_order_release);
 		_ninjamMetronome.Configure(audioStreamParams.SampleRate);
+		_liveInputMonitor.Prepare(audioStreamParams.NumOutputChannels, constants::MaxBlockSize);
 		_playbackRate.Configure(audioStreamParams.SampleRate);
 
 		auto inLatency = (0u == audioStreamParams.InputLatency) ?
@@ -1390,13 +1391,17 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			return 0;
 		}
 		CallbackLease callbackLease(*engine);
-		engine->_OnAudio((float*)inBuffer, (float*)outBuffer, numSamps, streamTime);
+		const bool monitor = engine->_OnAudio(static_cast<float*>(inBuffer), static_cast<float*>(outBuffer), numSamps, streamTime);
+		const auto outputChannels = engine->_callbackOutputChannels.load(std::memory_order_relaxed);
 		engine->_outputRecorder->Capture(static_cast<const float*>(outBuffer), numSamps,
-			static_cast<const float*>(inBuffer));
+			static_cast<const float*>(inBuffer), outputChannels,
+			monitor ? engine->_liveInputMonitor.OutputChannel(0u) : nullptr,
+			monitor ? engine->_liveInputMonitor.OutputChannel(1u) : nullptr);
+		if (monitor) engine->_liveInputMonitor.EndBlock(static_cast<float*>(outBuffer), outputChannels);
 		return 0;
 	}
 
-	void AudioHost::_OnAudio(float* inBuf,
+	bool AudioHost::_OnAudio(float* inBuf,
 		float* outBuf,
 		unsigned int numSamps,
 		double streamTime)
@@ -1423,7 +1428,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 				_tickCallback(Timer::GetTime(), numSamps,
 					_tickUserConfig, _preparedStreamParams);
 			PublishAudioCallbackProgress(blockStartSample, numSamps);
-			return;
+			return false;
 		}
 
 		ApplyPendingRigSnapshotAtAudioBoundary();
@@ -1650,6 +1655,11 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			&& timingClock && !_mappedSourceHandledAtCommandBoundary)
 			RestoreMappedSourceAtScene(&stations, timingClock->SceneSamplePos());
 
+		const auto monitorRoutes = _audioAppliedRigSnapshot
+			? std::span<const LiveInputRoute>{_audioAppliedRigSnapshot->LiveInputRoutes} : std::span<const LiveInputRoute>{};
+		const bool monitor = _liveInputMonitor.BeginBlock(outBuf ? inBuf : nullptr,
+			audioStreamParams.NumInputChannels, numSamps, _audioRigRevision, monitorRoutes);
+		if (monitor) dacContext.Monitor = &_liveInputMonitor;
 		if (nullptr != outBuf)
 		{
 			std::fill(outBuf, outBuf + numSamps * audioStreamParams.NumOutputChannels, 0.0f);
@@ -1724,6 +1734,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		PublishRigTriggerTransitionAtAudioBoundary();
 
 		PublishAudioCallbackProgress(blockStartSample, numSamps);
+		return monitor;
 	}
 }
 

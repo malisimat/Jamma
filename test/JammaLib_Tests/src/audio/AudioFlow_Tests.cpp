@@ -14,6 +14,7 @@
 #include "engine/LoopTake.h"
 #include "engine/Loop.h"
 #include "engine/PerformanceGroupService.h"
+#include "engine/RigSnapshot.h"
 #include "engine/Trigger.h"
 #include "audio/ChannelMixer.h"
 #include "audio/AudioMixer.h"
@@ -1864,6 +1865,7 @@ namespace audio
 		{
 			host._preparedStreamParams = params;
 			host._callbackOutputChannels.store(params.NumOutputChannels, std::memory_order_release);
+			host._liveInputMonitor.Prepare(params.NumOutputChannels, constants::MaxBlockSize);
 			host._channelMixer = std::make_shared<ChannelMixer>(ChannelMixerParams{
 				params.BufSize, ChannelMixer::DefaultBufferSize,
 				params.NumInputChannels, params.NumOutputChannels });
@@ -2559,6 +2561,97 @@ private:
 	unsigned int _channels = 0u;
 	bool _loaded = false, _bypassed = false, _processed = false;
 };
+
+TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecordingModes)
+{
+	constexpr auto blockFrames = 64u;
+	constexpr auto deviceChannels = 3u;
+	constexpr auto roundTrip = 3u;
+	const audio::AudioStreamParams params{
+		"Test", 48000u, 2u, blockFrames, 1u, 2u, deviceChannels, deviceChannels };
+	std::vector<float> captured;
+	audio::AudioHost host(io::UserConfig{});
+	auto playback = MakeStation(deviceChannels);
+	auto monitor = MakeStation(deviceChannels);
+	auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(
+		std::vector{playback, monitor});
+	audio::AudioHostRealtimeTestAccess::Prepare(host, stations, params);
+	auto take = playback->AddTake();
+	take->Record({}, "playback");
+	auto loop = take->AddLoop(0, "playback");
+	loop->Record();
+	playback->CommitChanges();
+	constexpr auto loopFrames = 4u * blockFrames;
+	WriteLoopSamples(loop, std::vector<float>(constants::MaxLoopFadeSamps + loopFrames, 0.25f));
+	take->Play(constants::MaxLoopFadeSamps, loopFrames, 0);
+	ASSERT_TRUE(monitor->RestoreAudioRoutes({{0u, 1u}, {2u}}));
+	ASSERT_TRUE(monitor->RestoreMixerLevels(0.5, {0.5, 1.0}));
+	monitor->CommitChanges();
+	auto rig = std::make_shared<engine::RigSnapshot>();
+	rig->Revision = rig->Graph.Revision = 1u;
+	rig->Stations = stations;
+	rig->LiveInputRoutes = {{monitor.get(), 0u, 0u}, {monitor.get(), 1u, 1u}};
+	host.PublishPendingRigSnapshot(rig);
+
+	std::array<float, blockFrames * deviceChannels> input{};
+	std::array<float, blockFrames * deviceChannels> output{};
+	// Let the Station's exponential gain ramps settle before comparing exact samples.
+	for (auto block = 0u; block < 32u; ++block)
+		ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
+	ASSERT_FLOAT_EQ(output.front(), 0.25f);
+	const auto playbackOnly = output;
+
+	constexpr auto micFrame = 6u;
+	input[micFrame * deviceChannels] = 0.5f;
+	input[micFrame * deviceChannels + 1u] = 0.75f;
+	input[micFrame * deviceChannels + 2u] = 0.375f;
+	auto expectedDac = playbackOnly;
+	expectedDac[micFrame * deviceChannels] += 0.125f;
+	expectedDac[micFrame * deviceChannels + 1u] += 0.125f;
+	expectedDac[micFrame * deviceChannels + 2u] += 0.375f;
+
+	auto& recorder = host.Recording();
+	for (const bool stereo : {true, false})
+	{
+		const auto fileChannels = stereo ? 2u : deviceChannels;
+		const audio::OutputRecordingInputs inputs = stereo
+			? audio::OutputRecordingInputs{deviceChannels, roundTrip,
+				audio::OutputRecordingMode::StereoPerformance, deviceChannels}
+			: audio::OutputRecordingInputs{deviceChannels, roundTrip};
+		captured.clear();
+		recorder.Start({params.SampleRate, fileChannels}, blockFrames,
+			[&] { return std::make_unique<OutputRecordingCaptureSink>(captured); }, inputs);
+		ASSERT_TRUE(WaitForOutputRecording(recorder));
+		AudioCallbackAllocationProbe::Counts counts;
+		{
+			AudioCallbackAllocationProbe::Scope probe;
+			audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames);
+			counts = probe.GetCounts();
+		}
+		EXPECT_EQ(output, expectedDac);
+		EXPECT_EQ(counts.Allocations, 0u);
+		EXPECT_EQ(counts.Reallocations, 0u);
+		EXPECT_EQ(counts.Frees, 0u);
+		recorder.Join();
+		ASSERT_TRUE(recorder.Result().Error.empty()) << recorder.Result().Error;
+
+		std::vector<float> expected((blockFrames + roundTrip) * fileChannels, 0.0f);
+		for (auto frame = 0u; frame < blockFrames; ++frame)
+			std::copy_n(playbackOnly.data() + frame * deviceChannels, fileChannels,
+				expected.data() + (frame + roundTrip) * fileChannels);
+		if (stereo)
+		{
+			expected[micFrame * fileChannels] += 0.125f;
+			expected[micFrame * fileChannels + 1u] += 0.125f;
+		}
+		else
+		{
+			for (auto channel = 0u; channel < deviceChannels; ++channel)
+				expected[micFrame * fileChannels + channel] += input[micFrame * deviceChannels + channel];
+		}
+		EXPECT_EQ(captured, expected);
+	}
+}
 
 TEST(AudioHostOutputRecording, CapturesRawInputsWithLiveVstiAndLoopWithoutChangingDac)
 {

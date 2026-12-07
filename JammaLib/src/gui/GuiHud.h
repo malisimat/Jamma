@@ -14,6 +14,7 @@
 #include "GuiStackPanel.h"
 #include "GuiVu.h"
 #include "CableInteraction.h"
+#include "CableMonitorControls.h"
 #include "../io/RigFile.h"
 #include "../actions/TouchAction.h"
 #include "TriggerLearnController.h"
@@ -238,6 +239,7 @@ namespace gui
 		bool _InitCableVertexArray();
 		void _DrawCables(base::DrawContext& ctx);
 		void _DrawCableSockets(base::DrawContext& ctx);
+		void _LayoutCableMonitors(std::span<const CableInteraction::Cable> cables);
 		void _DrawOverlayElement(base::DrawContext& ctx,
 			const std::shared_ptr<base::GuiElement>& element) const;
 		void _RebuildCableVertices();
@@ -375,6 +377,7 @@ namespace gui
 		std::optional<CableInteraction::End> _hoveredCableEnd;
 		std::shared_ptr<GuiHudSocket> _cableEndIcon;
 		std::shared_ptr<GuiHudSocket> _stationSocketIcon;
+		CableMonitorControls _cableMonitors;
 		struct CableFade
 		{
 			CableInteraction::Handle Route;

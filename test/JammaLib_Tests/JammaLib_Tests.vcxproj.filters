@@ -21,6 +21,9 @@
     <ClCompile Include="src\audio\AudioFlow_Tests.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>
+    <ClCompile Include="src\audio\LiveInputMonitor_Tests.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
     <ClCompile Include="src\audio\RecordedPlaybackLatency_Tests.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>

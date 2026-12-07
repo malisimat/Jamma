@@ -339,6 +339,15 @@
     <ClInclude Include="src\audio\OutputRecorder.h">
       <Filter>src\audio</Filter>
     </ClInclude>
+    <ClInclude Include="src\audio\LiveInputMonitor.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\audio\StationOutputRoutes.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\CableMonitorControls.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
     <ClInclude Include="src\io\FloatWaveWriter.h">
       <Filter>src\io</Filter>
     </ClInclude>
@@ -918,6 +927,15 @@
     </ClCompile>
     <ClCompile Include="src\audio\OutputRecorder.cpp">
       <Filter>src\audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\audio\LiveInputMonitor.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\audio\StationOutputRoutes.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\CableMonitorControls.cpp">
+      <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\io\FloatWaveWriter.cpp">
       <Filter>src\io</Filter>

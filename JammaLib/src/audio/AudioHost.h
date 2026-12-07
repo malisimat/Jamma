@@ -14,6 +14,7 @@
 #include <chrono>
 #include "AudioDevice.h"
 #include "OutputRecorder.h"
+#include "LiveInputMonitor.h"
 #include "ChannelMixer.h"
 #include "NinjamMetronome.h"
 #include "../io/UserConfig.h"
@@ -314,7 +315,7 @@ namespace audio
 		static int BackendAudioCallback(void* outBuffer, void* inBuffer,
 			unsigned int numSamps, double streamTime, RtAudioStreamStatus status, void* userData);
 
-		void _OnAudio(float* inBuffer,
+		bool _OnAudio(float* inBuffer,
 			float* outBuffer,
 			unsigned int numSamps,
 			double streamTime);
@@ -484,6 +485,7 @@ namespace audio
 		// has the gate. This scalar supplies only the output silencing geometry.
 		std::atomic<unsigned int> _callbackOutputChannels{ 0u };
 		std::unique_ptr<OutputRecorder> _outputRecorder = std::make_unique<OutputRecorder>();
+		LiveInputMonitor _liveInputMonitor;
 		std::uint64_t _audioRigRevision = 0u;
 		std::shared_ptr<ninjam::NinjamController> _ninjamController;
 		// Audio-thread owned phase-map geometry. The map is rebased after every

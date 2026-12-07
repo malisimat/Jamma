@@ -7,6 +7,7 @@
 #include <vector>
 #include <unordered_map>
 #include "Station.h"
+#include "../audio/LiveInputMonitor.h"
 #include "../io/RigFile.h"
 
 namespace engine
@@ -121,6 +122,7 @@ namespace engine
 		std::vector<std::string> AvailableMidiDevices;
 		std::optional<std::vector<std::string>> AvailableSerialDevices;
 		RoutingGraph Graph;
+		std::vector<audio::LiveInputRoute> LiveInputRoutes;
 		std::vector<RigSnapshotTrigger> Triggers;
 		std::vector<TriggerReplacementCheck> TriggerReplacementChecks;
 		std::vector<TriggerRouteUpdate> TriggerRouteUpdates;

@@ -561,6 +561,8 @@ ActionResult Scene::OnAction(GuiAction action)
 		_operation.ToggleAudioPause({ _sceneMutex, _stations }, _ControlEffects());
 	else if (const auto* recording = std::get_if<Settings::SetOutputRecording>(&*change))
 		_operation.SetOutputRecording(recording->Start);
+	else if (const auto* recordingMode = std::get_if<Settings::SetOutputRecordingMode>(&*change))
+		_operation.SetOutputRecordingMode(recordingMode->Value);
 	else if (auto quantisation = std::get_if<Settings::GlobalQuantisationChange>(&*change))
 		_SetGlobalMidiQuantState(quantisation->Value);
 	else if (auto subdivision = std::get_if<Settings::SubdivisionChange>(&*change))
@@ -1317,7 +1319,7 @@ void Scene::Shutdown(Scene* successor)
 			station->SetReceiver({});
 			station->DetachGuiOwnershipForRetirement();
 		}
-	if (successor) _audioEngine->TransferRecordingTo(*successor->_audioEngine);
+	if (successor) _operation.TransferOutputRecordingTo(successor->_operation);
 	else _audioEngine->Recording().Join();
 }
 

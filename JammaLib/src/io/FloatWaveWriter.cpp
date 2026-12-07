@@ -6,6 +6,7 @@
 #include <bit>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 using namespace io;
 
@@ -137,6 +138,7 @@ bool FloatWaveWriter::Write(std::span<const float> samples)
 
 OutputRecordingResult FloatWaveWriter::Close(bool publish, bool incomplete, std::string error)
 {
+	auto incompleteReason = publish && incomplete ? std::exchange(error, {}) : std::string{};
 	if (publish)
 	{
 		LARGE_INTEGER start{};
@@ -156,5 +158,6 @@ OutputRecordingResult FloatWaveWriter::Close(bool publish, bool incomplete, std:
 	auto& final = incomplete ? _incompleteFilename : _filename;
 	if (!MoveFileExW(_temporary.c_str(), final.c_str(), MOVEFILE_WRITE_THROUGH))
 		return {std::move(_temporary), "Cannot publish recording (Windows error " + std::to_string(GetLastError()) + ")"};
-	return {std::move(final), incomplete ? "Recording incomplete: capture buffer overflow" : ""};
+	if (incomplete && incompleteReason.empty()) incompleteReason = "Recording incomplete: capture buffer overflow";
+	return {std::move(final), std::move(incompleteReason)};
 }

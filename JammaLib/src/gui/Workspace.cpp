@@ -2323,7 +2323,8 @@ void Workspace::ApplyControlPresentation(SessionControl::Presentation presentati
 	_settingsControls->SetSessionEnabled(presentation.SessionEnabled, presentation.DefaultEnabled);
 	_settingsControls->RefreshAudioPause(presentation.AudioPaused, presentation.AudioPauseEnabled);
 	_settingsControls->RefreshOutputRecording(presentation.RecordingCanStop,
-		presentation.RecordingEnabled, presentation.RecordingStatus);
+		presentation.RecordingEnabled, presentation.RecordingModeEditable, presentation.RecordingMode,
+		presentation.RecordingAdcChannels, presentation.RecordingDacChannels, presentation.RecordingStatus);
 	_settingsControls->SetDeviceStatus(presentation.DeviceStatus);
 	_settingsControls->SetActiveAudioStatus(presentation.ActiveAudioStatus);
 	_settingsControls->SetFileStatus(presentation.FileStatus);

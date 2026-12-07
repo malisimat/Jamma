@@ -35,6 +35,23 @@ public:
 	}
 };
 
+TEST(RigFile, AudioMonitorDefaultsOffAndRoundTripsInCableOrder)
+{
+	const auto legacy = RigFileTest::Read(RigFileTest::Trigger("[]", "[]", "null", R"({"audio":[3,1],"midi":[]})"));
+	ASSERT_TRUE(legacy);
+	const std::vector<RigFile::AudioInput> oldInputs{{3u, false}, {1u, false}};
+	EXPECT_EQ(oldInputs, legacy->Triggers.front().CaptureInputs.Audio);
+	const auto monitored = io::RigFileRouting::WithAdcMonitor(*legacy, 0u, 1u, true);
+	ASSERT_TRUE(monitored);
+	std::stringstream serialized;
+	ASSERT_TRUE(RigFile::ToJsonStream(*monitored, serialized));
+	const auto restored = RigFile::FromStream(std::move(serialized));
+	ASSERT_TRUE(restored);
+	const std::vector<RigFile::AudioInput> newInputs{{3u, false}, {1u, true}};
+	EXPECT_EQ(newInputs, restored->Triggers.front().CaptureInputs.Audio);
+	EXPECT_FALSE(RigFileTest::Read(RigFileTest::Trigger("[]", "[]", "null", R"({"audio":[{"channel":1,"monitor":1}],"midi":[]})")));
+}
+
 TEST(RigFile, StrictParserRejectsMalformedUnsupportedAndDuplicateFields)
 {
 	for (const auto& json : {std::string{}, std::string("{}"),
@@ -322,7 +339,7 @@ TEST(RigFileRouting, SupportsManyToOneAndReportsUnavailableSources) {
 	rig.Triggers.push_back(rig.Triggers[0]); rig.Triggers[1].Id = "second-id"; rig.Triggers[1].Name = "second";
 	for (auto& trigger : rig.Triggers) trigger.StationTarget = "One";
 	rig.User.Midi.Devices = {{"Present hardware", true, "Present"}, {"Missing hardware", true, "Missing"}};
-	rig.Triggers[0].CaptureInputs.Audio = {0u, 5u}; rig.Triggers[0].CaptureInputs.Midi = {"Present", "Missing"};
+	rig.Triggers[0].CaptureInputs.Audio = { {0u}, {5u} }; rig.Triggers[0].CaptureInputs.Midi = {"Present", "Missing"};
 	const auto result = io::RigFileRouting::Resolve(rig, {{"One"}}, 2u, {"Present"});
 	ASSERT_TRUE(result.IsValid); ASSERT_EQ(2u, result.Triggers.size());
 	EXPECT_EQ(0u, result.Triggers[0].StationIndex); EXPECT_EQ(0u, result.Triggers[1].StationIndex);
@@ -374,7 +391,7 @@ TEST(RigFileRouting, LifecycleAddIsUnboundAndDeleteRemovesTheWholeTriggerRouteSe
 	EXPECT_TRUE(added.Triggers[0].CaptureInputs.Audio.empty()); EXPECT_TRUE(added.Triggers[0].CaptureInputs.Midi.empty());
 	EXPECT_TRUE(added.Triggers[0].ControlBindings.Activate.empty()); EXPECT_TRUE(added.Triggers[0].ControlBindings.Ditch.empty());
 	added.User.Midi.Devices = {{"Keys hardware", true, "Keys"}};
-	added.Triggers[0].StationTarget = "Station A"; added.Triggers[0].CaptureInputs.Audio = {1u, 2u}; added.Triggers[0].CaptureInputs.Midi = {"Keys"};
+	added.Triggers[0].StationTarget = "Station A"; added.Triggers[0].CaptureInputs.Audio = { {1u}, {2u} }; added.Triggers[0].CaptureInputs.Midi = {"Keys"};
 	const auto deleted = io::RigFileRouting::WithoutTrigger(added, 0u); ASSERT_TRUE(deleted);
 	EXPECT_TRUE(deleted->Triggers.empty()); EXPECT_EQ(1u, added.Triggers.size());
 }

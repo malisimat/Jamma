@@ -337,9 +337,24 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 bool SessionControl::_RecordingStartAllowed(const audio::AudioStreamParams& actual) const
 {
 	const auto* device = _audio->GetDevice();
+	const auto requiredOutputs = _presentation.RecordingMode == audio::OutputRecordingMode::StereoPerformance ? 2u : 1u;
 	return Current() == None && !HoldsWriter() && !IsReplacing() && !_audioResetPending &&
-		!_audio->IsCallbackRecoveryBlocked() && actual.NumOutputChannels && device &&
+		!_audio->IsCallbackRecoveryBlocked() && actual.NumOutputChannels >= requiredOutputs && device &&
 		device->IsRunning() && !device->ResetRequested();
+}
+
+void SessionControl::SetOutputRecordingMode(audio::OutputRecordingMode mode)
+{
+	if (_audio->Recording().Current() == OutputRecorder::State::Idle)
+		_presentation.RecordingMode = mode;
+}
+
+void SessionControl::TransferOutputRecordingTo(SessionControl& successor) noexcept
+{
+	_audio->TransferRecordingTo(*successor._audio);
+	successor._presentation.RecordingMode = _presentation.RecordingMode;
+	successor._presentation.RecordingAdcChannels = _presentation.RecordingAdcChannels;
+	successor._presentation.RecordingDacChannels = _presentation.RecordingDacChannels;
 }
 
 void SessionControl::SetOutputRecording(bool start)
@@ -352,19 +367,25 @@ void SessionControl::SetOutputRecording(bool start)
 	}
 	if (recorder.Current() != OutputRecorder::State::Idle) return;
 	const auto actual = _audio->GetStreamParams();
+	const auto mode = _presentation.RecordingMode;
+	const bool stereo = mode == audio::OutputRecordingMode::StereoPerformance;
 	if (!_RecordingStartAllowed(actual))
 	{
-		_Notice("Record Output", "Recording is unavailable while audio is stopped or changing");
+		_Notice("Record Output", stereo && actual.NumOutputChannels < 2u
+			? "Stereo performance requires DAC 1/2"
+			: "Recording is unavailable while audio is stopped or changing");
 		return;
 	}
 	const auto& config = _audio->GetUserConfig().Audio;
 	const auto inputLatency = actual.InputLatency ? actual.InputLatency : config.LatencyIn;
 	const auto outputLatency = actual.OutputLatency ? actual.OutputLatency : config.LatencyOut;
 	const auto roundTrip = static_cast<std::uint64_t>(inputLatency) + outputLatency;
-	recorder.Start({actual.SampleRate, actual.NumOutputChannels}, actual.BufSize, [] {
+	_presentation.RecordingAdcChannels = actual.NumInputChannels;
+	_presentation.RecordingDacChannels = actual.NumOutputChannels;
+	recorder.Start({actual.SampleRate, stereo ? 2u : actual.NumOutputChannels}, actual.BufSize, [] {
 		const std::filesystem::path music = GetPath(PATH_MUSIC);
 		return std::make_unique<io::FloatWaveWriter>(music.empty() ? music : music / L"Jamma" / L"Recordings");
-	}, {actual.NumInputChannels, roundTrip});
+	}, {actual.NumInputChannels, roundTrip, mode, actual.NumOutputChannels});
 }
 
 void SessionControl::_PumpOutputRecording(const audio::AudioStreamParams& actual)
@@ -382,8 +403,14 @@ void SessionControl::_PumpOutputRecording(const audio::AudioStreamParams& actual
 	using State = OutputRecorder::State;
 	const auto state = recorder.Current();
 	_presentation.RecordingCanStop = state == State::Starting || state == State::Recording;
+	_presentation.RecordingModeEditable = state == State::Idle;
 	_presentation.RecordingEnabled = _presentation.RecordingCanStop ||
-		(state == State::Idle && _RecordingStartAllowed(actual));
+		(_presentation.RecordingModeEditable && _RecordingStartAllowed(actual));
+	if (_presentation.RecordingModeEditable)
+	{
+		_presentation.RecordingAdcChannels = actual.NumInputChannels;
+		_presentation.RecordingDacChannels = actual.NumOutputChannels;
+	}
 	switch (state)
 	{
 	case State::Starting: _presentation.RecordingStatus = "Starting recording"; break;
@@ -977,6 +1004,10 @@ SessionControl::Presentation SessionControl::TakePresentation()
 	result.AudioPaused = _presentation.AudioPaused; result.AudioPauseEnabled = _presentation.AudioPauseEnabled;
 	result.RecordingCanStop = _presentation.RecordingCanStop;
 	result.RecordingEnabled = _presentation.RecordingEnabled;
+	result.RecordingModeEditable = _presentation.RecordingModeEditable;
+	result.RecordingMode = _presentation.RecordingMode;
+	result.RecordingAdcChannels = _presentation.RecordingAdcChannels;
+	result.RecordingDacChannels = _presentation.RecordingDacChannels;
 	result.RecordingStatus = _presentation.RecordingStatus;
 	result.SceneId = _sceneIdentity; result.OperationId = Identity();
 	result.SessionEnabled = _presentation.SessionEnabled; result.DefaultEnabled = _presentation.DefaultEnabled;

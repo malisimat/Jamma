@@ -26,6 +26,7 @@ namespace io
 		virtual ~OutputRecordingSink() = default;
 		virtual OutputRecordingResult Open(FloatWaveFormat format) = 0;
 		virtual bool Write(std::span<const float> samples) = 0;
+		// A published incomplete file can carry a capture error together with its path.
 		virtual OutputRecordingResult Close(bool publish, bool incomplete, std::string error) = 0;
 	};
 

@@ -6,7 +6,8 @@
 using namespace audio;
 
 OutputRecorder::Session::Session(io::FloatWaveFormat format, std::size_t capacity, OutputRecordingInputs inputs)
-	: Format(format), Capacity(capacity), InputChannels(inputs.Channels),
+	: Format(format), Capacity(capacity), Mode(inputs.Mode), OutputStride(inputs.DeviceOutputChannels),
+	InputChannels(inputs.Channels),
 	OutputDelayFrames(static_cast<std::size_t>(inputs.OutputDelayFrames)),
 	Samples(capacity * format.Channels, 0.0f), InputSamples(capacity * InputChannels, 0.0f),
 	DelayedOutput(OutputDelayFrames * format.Channels, 0.0f)
@@ -40,22 +41,35 @@ bool OutputRecorder::Session::Drained() const noexcept
 	return (Gate.load(std::memory_order_acquire) & (Entered | Closing)) == Closing;
 }
 
-void OutputRecorder::Session::Copy(const float* output, std::size_t frames, const float* input) noexcept
+void OutputRecorder::Session::Copy(const float* output, std::size_t frames, const float* input,
+	unsigned int outputStride, const float* monitorLeft, const float* monitorRight) noexcept
 {
+	if (outputStride && outputStride != OutputStride)
+	{
+		Gate.fetch_or(Closing | Incomplete | OutputGeometryChanged, std::memory_order_relaxed);
+		return;
+	}
 	const auto produced = Produced.load(std::memory_order_relaxed);
 	const auto consumed = Consumed.load(std::memory_order_acquire);
 	if (frames > Capacity - (produced - consumed))
 	{
 		// Publish failure while the admitted copy is still in flight, including
 		// when Stop has already set Closing.
-		Gate.fetch_or(Closing | Overflow, std::memory_order_relaxed);
+		Gate.fetch_or(Closing | Incomplete, std::memory_order_relaxed);
 		return;
 	}
 
 	const auto at = static_cast<std::size_t>(produced % Capacity);
 	const auto first = (std::min)(frames, Capacity - at);
-	CopyFrames(Samples, output, Format.Channels, at, first, frames);
-	if (InputChannels) CopyFrames(InputSamples, input, InputChannels, at, first, frames);
+	if (Mode == OutputRecordingMode::StereoPerformance)
+	{
+		CopyStereo(output, OutputStride, monitorLeft, monitorRight, at, first, frames);
+	}
+	else
+	{
+		CopyFrames(Samples, output, Format.Channels, at, first, frames);
+		if (InputChannels) CopyFrames(InputSamples, input, InputChannels, at, first, frames);
+	}
 	Produced.store(produced + frames, std::memory_order_release);
 }
 
@@ -76,6 +90,37 @@ void OutputRecorder::Session::CopyFrames(std::vector<float>& buffer, const float
 	}
 }
 
+void OutputRecorder::Session::CopyStereo(const float* output, unsigned int outputStride,
+	const float* left, const float* right, std::size_t at, std::size_t first, std::size_t frames) noexcept
+{
+	if (outputStride == 2u) CopyFrames(Samples, output, 2u, at, first, frames);
+	if (!left && !right) CopyFrames(InputSamples, nullptr, 2u, at, first, frames);
+
+	const auto copyChunk = [&](std::size_t destinationFrame, std::size_t frame, std::size_t end) {
+		auto* playback = Samples.data() + destinationFrame * 2u;
+		auto* monitor = InputSamples.data() + destinationFrame * 2u;
+		if (outputStride != 2u)
+		{
+			const auto* source = output + frame * outputStride;
+			for (auto i = frame; i < end; ++i, source += outputStride, playback += 2u)
+			{
+				playback[0] = source[0];
+				playback[1] = source[1];
+			}
+		}
+		if (left || right)
+		{
+			for (auto i = frame; i < end; ++i, monitor += 2u)
+			{
+				monitor[0] = left ? left[i] : 0.0f;
+				monitor[1] = right ? right[i] : 0.0f;
+			}
+		}
+	};
+	copyChunk(at, 0, first);
+	if (first < frames) copyChunk(0, first, frames);
+}
+
 void OutputRecorder::Session::MixInputs(std::size_t at, std::size_t frames, std::uint64_t consumed) noexcept
 {
 	// The writer owns these occupied cells until it release-publishes Consumed.
@@ -92,8 +137,8 @@ void OutputRecorder::Session::MixInputs(std::size_t at, std::size_t frames, std:
 			if (++delayFrame == OutputDelayFrames) delayFrame = 0;
 		}
 		const auto* input = InputSamples.data() + frame * InputChannels;
-		// Preserve numbered channels where possible. Fold excess inputs into
-		// the available output channels in device order.
+		// Stereo input is already routed to DAC 1/2. In the all-device mode,
+		// preserve numbered channels and fold any excess raw inputs.
 		for (unsigned int channel = 0; channel < InputChannels; ++channel)
 			output[channel % Format.Channels] += input[channel];
 	}
@@ -160,11 +205,14 @@ void OutputRecorder::Session::Run(MakeSink makeSink) noexcept
 			}
 			if (Result.Error.empty())
 			{
-				const bool overflow = (Gate.load(std::memory_order_relaxed) & Overflow) != 0;
+				const auto gate = Gate.load(std::memory_order_relaxed);
+				const bool incomplete = (gate & Incomplete) != 0;
 				const bool armed = Armed.load(std::memory_order_acquire);
 				const bool tailWritten = WriteOutputTail(*sink);
-				Result = sink->Close(armed && tailWritten, overflow,
-					tailWritten ? "" : "Cannot write recording output tail");
+				std::string error;
+				if (!tailWritten) error = "Cannot write recording output tail";
+				else if (gate & OutputGeometryChanged) error = "Recording incomplete: device output channels changed";
+				Result = sink->Close(armed && tailWritten, incomplete, std::move(error));
 				if (!armed && Result.Error.empty()) Result.Error = "Recording start cancelled";
 			}
 		}
@@ -190,9 +238,15 @@ void OutputRecorder::Start(io::FloatWaveFormat format, unsigned int blockFrames,
 	const auto capacity = (std::max)(static_cast<std::uint64_t>(format.SampleRate) / 2,
 		static_cast<std::uint64_t>(blockFrames));
 	constexpr std::uint64_t maxSamples = 64ull * 1024 * 1024 / sizeof(float);
+	const bool stereo = inputs.Mode == OutputRecordingMode::StereoPerformance;
+	if (stereo) inputs.Channels = 2u;
+	if (!inputs.DeviceOutputChannels) inputs.DeviceOutputChannels = format.Channels;
+	const bool validOutput = stereo ? format.Channels == 2u && inputs.DeviceOutputChannels >= 2u
+		: inputs.DeviceOutputChannels == format.Channels;
 	const auto bufferedChannels = static_cast<std::uint64_t>(format.Channels) + inputs.Channels;
 	if (!inputs.Channels) inputs.OutputDelayFrames = 0;
-	if (!format.IsValid() || !blockFrames || capacity > maxSamples / bufferedChannels ||
+	if (!format.IsValid() || !validOutput || !blockFrames ||
+		capacity > maxSamples / bufferedChannels ||
 		inputs.OutputDelayFrames > (maxSamples - capacity * bufferedChannels) / format.Channels)
 	{
 		_result.Error = "Unsupported recording stream format";
@@ -256,7 +310,8 @@ void OutputRecorder::Join()
 	_state = State::Idle;
 }
 
-void OutputRecorder::Capture(const float* output, unsigned int frames, const float* input) noexcept
+void OutputRecorder::Capture(const float* output, unsigned int frames, const float* input,
+	unsigned int outputStride, const float* monitorLeft, const float* monitorRight) noexcept
 {
 	if (!_tap.has_value()) return;
 	auto session = _tap.borrow();
@@ -264,6 +319,6 @@ void OutputRecorder::Capture(const float* output, unsigned int frames, const flo
 	// publication churn, so no stable recording can lose a block here.
 	if (!session.ReadSucceeded() || !session || !output || !frames) return;
 	if (!session->TryEnter()) return;
-	session->Copy(output, frames, input);
+	session->Copy(output, frames, input, outputStride, monitorLeft, monitorRight);
 	session->Leave();
 }

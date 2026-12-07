@@ -4,6 +4,8 @@
 
 namespace audio
 {
+    class LiveInputMonitor;
+
     // Borrowed only during one audio callback. The owner must not ingest/resize
     // until the render returns. No cursor mutation or sample ownership transfer.
     struct InputHistoryChannel
@@ -41,5 +43,6 @@ namespace audio
     struct DacRenderContext
     {
         InputHistoryView History;
+        LiveInputMonitor* Monitor = nullptr;
     };
 }
