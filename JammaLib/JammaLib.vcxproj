@@ -400,6 +400,7 @@
     <ClInclude Include="include\targetver.h" />
     <ClInclude Include="src\utils\StringUtils.h" />
     <ClInclude Include="src\engine\Station.h" />
+    <ClInclude Include="src\engine\StationLiveRacks.h" />
     <ClInclude Include="src\engine\StationRemote.h" />
 	<ClInclude Include="src\engine\RigSnapshot.h" />
 	<ClInclude Include="src\engine\RigCoordinator.h" />
@@ -563,6 +564,7 @@
     <ClCompile Include="src\ninjam\NinjamTimingDiagnosticPresenter.cpp" />
     <ClCompile Include="src\io\IoSessionExporter.cpp" />
     <ClCompile Include="src\engine\Station.cpp" />
+    <ClCompile Include="src\engine\StationLiveRacks.cpp" />
     <ClCompile Include="src\engine\Loop.cpp" />
     <ClCompile Include="src\graphics\Shader.cpp" />
     <ClCompile Include="src\graphics\Image.cpp" />

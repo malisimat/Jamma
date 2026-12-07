@@ -59,8 +59,6 @@ namespace vst
 		bool CaptureSucceeded = false; // Read after UI completion is queued.
 		unsigned int CaptureAttempts = 0u;
 		std::shared_ptr<RackGroupLoadResult> Result;
-		std::string StationId;
-		std::uint64_t JamGeneration = 0u;
 		unsigned int Depth = 0u;
 		bool Restoring = false;
 		bool Installed = false;

@@ -247,6 +247,34 @@ private:
 	std::vector<std::shared_ptr<StationMidiInstrumentCaptureSink>> _sinks;
 };
 
+class engine::StationLiveRacksTestAccess
+{
+public:
+	static void SetLiveRack(StationLiveRacks& racks, base::SelectDepth depth, const std::string& id, unsigned int channel,
+		std::shared_ptr<vst::VstChain> chain, bool activeTemplate = false)
+	{
+		std::vector<io::JamFile::VstEntry> entries;
+		for (std::size_t index = 0u; index < chain->NumPlugins(); ++index)
+		{
+			auto& entry = entries.emplace_back();
+			entry.GroupId = id;
+			entry.Id = chain->GetPlugin(index)->StateId();
+			entry.Path = "test-live-rack.dll";
+		}
+		StationLiveRacks::LiveRackGroup group{{channel, std::move(entries)}, std::move(chain)};
+		if (!activeTemplate)
+		{
+			racks._liveRackGroups[depth] = {std::move(group)};
+			return;
+		}
+		using Mode = io::JamFile::VstRackMode;
+		racks._activeRackTemplate = std::move(group);
+		racks._initialTemplateEntries = racks._activeRackTemplate->Configuration.Entries;
+		if (depth != base::DEPTH_STATION)
+			racks.SetRackMode(depth == base::DEPTH_LOOP ? Mode::NewRackPerLoop : Mode::NewRackPerTake);
+	}
+};
+
 class ChildMidiTestStation final : public Station
 {
 public:
@@ -263,25 +291,7 @@ public:
 	void SetTestLiveRack(base::SelectDepth depth, const std::string& id, unsigned int channel,
 		std::shared_ptr<vst::VstChain> chain, bool activeTemplate = false)
 	{
-		std::vector<io::JamFile::VstEntry> entries;
-		for (std::size_t index = 0u; index < chain->NumPlugins(); ++index)
-		{
-			auto& entry = entries.emplace_back();
-			entry.GroupId = id;
-			entry.Id = chain->GetPlugin(index)->StateId();
-			entry.Path = "test-live-rack.dll";
-		}
-		LiveRackGroup group{{channel, std::move(entries)}, std::move(chain)};
-		if (!activeTemplate)
-		{
-			_liveRackGroups[depth] = {std::move(group)};
-			return;
-		}
-		using Mode = io::JamFile::VstRackMode;
-		_activeRackTemplate = std::move(group);
-		_initialTemplateEntries = _activeRackTemplate->Configuration.Entries;
-		if (depth != base::DEPTH_STATION)
-			SetRackMode(depth == base::DEPTH_LOOP ? Mode::NewRackPerLoop : Mode::NewRackPerTake);
+		engine::StationLiveRacksTestAccess::SetLiveRack(LiveRacks(), depth, id, channel, std::move(chain), activeTemplate);
 	}
 };
 
@@ -4241,11 +4251,11 @@ TEST(StationMidiInstrument, AcceptedChildRecordingKeepsThePlayingProcessorAndRea
 		ASSERT_TRUE(statelessEffect->Load(L"", 44100.f, 128u, 2u));
 		live->AddSlot(statelessEffect, "live-rack");
 		station->SetTestLiveRack(depth, "live-rack", 4u, live, true);
-		auto stored = station->ActiveRackTemplate()->Configuration.Entries;
+		auto stored = station->LiveRacks().ActiveRackTemplate()->Configuration.Entries;
 		if (store)
 		{
 			ASSERT_TRUE(vst::RackState::CaptureEntries(*live, stored, vst::RackState::StateCapture::RackCopy));
-			ASSERT_TRUE(station->SetRackTemplate(stored));
+			ASSERT_TRUE(station->LiveRacks().SetRackTemplate(stored));
 		}
 		monitor->Patch = 60u;
 		ASSERT_TRUE(station->PublishTestRack(nullptr, {}, 0u));
@@ -4271,13 +4281,13 @@ TEST(StationMidiInstrument, AcceptedChildRecordingKeepsThePlayingProcessorAndRea
 		const auto take = std::dynamic_pointer_cast<LoopTake>(result.TriggerTargetTake.lock());
 		ASSERT_TRUE(take);
 		station->CommitChanges();
-		EXPECT_TRUE(station->TakeRackGroupJobs().empty());
-		EXPECT_TRUE(station->TakeAutomaticRackLoadResults().empty());
-		ASSERT_TRUE(station->ActiveRackTemplate());
-		EXPECT_EQ(live, station->ActiveRackTemplate()->Chain);
-		EXPECT_FALSE(station->EditActiveRackTemplate({}));
+		EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
+		EXPECT_TRUE(station->LiveRacks().TakeAutomaticRackLoadResults().empty());
+		ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+		EXPECT_EQ(live, station->LiveRacks().ActiveRackTemplate()->Chain);
+		EXPECT_FALSE(station->LiveRacks().EditActiveRackTemplate({}));
 		// The playing rack remains reserved for the accepted destination.
-		ASSERT_TRUE(station->SetRackMode(io::JamFile::VstRackMode::SharedStation));
+		ASSERT_TRUE(station->LiveRacks().SetRackMode(io::JamFile::VstRackMode::SharedStation));
 
 		auto stop = start;
 		stop.ActionType = TriggerAction::TRIGGER_REC_END;
@@ -4285,7 +4295,7 @@ TEST(StationMidiInstrument, AcceptedChildRecordingKeepsThePlayingProcessorAndRea
 		stop.MidiSample = 256u;
 		stop.SampleCount = 128u;
 		ASSERT_TRUE(station->OnAction(stop).IsEaten);
-		EXPECT_TRUE(station->TakeRackGroupJobs().empty());
+		EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
 		station->CompleteMidiIngressPump(256u + 4410u);
 		station->CommitChanges();
 		ASSERT_TRUE(take->HasCompletedTimingMaterial());
@@ -4297,7 +4307,7 @@ TEST(StationMidiInstrument, AcceptedChildRecordingKeepsThePlayingProcessorAndRea
 		RenderStationBlock(station, 256u, 16u);
 		EXPECT_EQ(16u, take->MidiPlayIndex());
 
-		auto jobs = station->TakeRackGroupJobs();
+		auto jobs = station->LiveRacks().TakeRackGroupJobs();
 		ASSERT_EQ(1u, jobs.size());
 		const auto stateRead = jobs.front();
 		if (depth == base::DEPTH_LOOPTAKE)
@@ -4310,12 +4320,12 @@ TEST(StationMidiInstrument, AcceptedChildRecordingKeepsThePlayingProcessorAndRea
 				EXPECT_FALSE(stateRead.VstRackLoad->PrepareOnUiThread());
 				station->OnAction(stateRead);
 			}
-			jobs = station->TakeRackGroupJobs();
+			jobs = station->LiveRacks().TakeRackGroupJobs();
 			ASSERT_EQ(1u, jobs.size());
 			ASSERT_EQ(stateRead.VstRackLoad, jobs.front().VstRackLoad);
 			ASSERT_TRUE(stateRead.VstRackLoad->PrepareOnUiThread());
 			station->OnAction(stateRead);
-			jobs = station->TakeRackGroupJobs();
+			jobs = station->LiveRacks().TakeRackGroupJobs();
 			ASSERT_EQ(1u, jobs.size());
 		}
 		auto& load = *jobs.front().VstRackLoad;
@@ -4323,7 +4333,7 @@ TEST(StationMidiInstrument, AcceptedChildRecordingKeepsThePlayingProcessorAndRea
 		EXPECT_EQ(copiesOutgoing ? live : nullptr, load.CaptureChain);
 		EXPECT_EQ(base::DEPTH_STATION, load.Depth);
 		EXPECT_NE(4u, load.Configuration.Channel);
-		EXPECT_FALSE(station->ActiveRackTemplate());
+		EXPECT_FALSE(station->LiveRacks().ActiveRackTemplate());
 		EXPECT_FALSE(station->ResolveLiveRack(3u));
 		if (depth == base::DEPTH_LOOP)
 		{
@@ -4336,7 +4346,7 @@ TEST(StationMidiInstrument, AcceptedChildRecordingKeepsThePlayingProcessorAndRea
 			EXPECT_EQ(monitor, take->GetVstPlugin(0u));
 			EXPECT_EQ(stream->Id(), take->CapturedMidiStreamId());
 		}
-		const auto receipt = station->TakeAutomaticRackLoadResults();
+		const auto receipt = station->LiveRacks().TakeAutomaticRackLoadResults();
 		ASSERT_EQ(1u, receipt.size());
 		EXPECT_EQ(load.Result, receipt.front());
 		EXPECT_EQ(vst::RackGroupLoadResult::Status::Pending, load.Result->State);
@@ -4348,7 +4358,7 @@ TEST(StationMidiInstrument, AcceptedChildRecordingKeepsThePlayingProcessorAndRea
 			EXPECT_FALSE(load.PrepareOnUiThread());
 			station->OnAction(jobs.front());
 			EXPECT_EQ(vst::RackGroupLoadResult::Status::Pending, load.Result->State);
-			jobs = station->TakeRackGroupJobs();
+			jobs = station->LiveRacks().TakeRackGroupJobs();
 			ASSERT_EQ(1u, jobs.size());
 			ASSERT_EQ(&load, jobs.front().VstRackLoad.get());
 		}
@@ -4367,14 +4377,14 @@ TEST(StationMidiInstrument, AcceptedChildRecordingKeepsThePlayingProcessorAndRea
 		EXPECT_NE(monitor->StateId(), clone->StateId());
 		station->OnAction(jobs.front());
 		ASSERT_EQ(vst::RackGroupLoadResult::Status::Ready, load.Result->State);
-		ASSERT_TRUE(station->ActiveRackTemplate());
-		EXPECT_EQ(clone, station->ActiveRackTemplate()->Chain->GetPlugin(0u));
-		EXPECT_EQ(clonedEffect, station->ActiveRackTemplate()->Chain->GetPlugin(1u));
+		ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+		EXPECT_EQ(clone, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u));
+		EXPECT_EQ(clonedEffect, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(1u));
 		EXPECT_EQ(nextPatch, clone->Patch);
 		EXPECT_EQ(60u, monitor->Patch);
 		EXPECT_EQ(0u, monitor->RestoreCalls);
-		ASSERT_EQ(store, station->RackTemplate().has_value());
-		if (store) EXPECT_EQ(stored.front().State, station->RackTemplate()->front().State);
+		ASSERT_EQ(store, station->LiveRacks().RackTemplate().has_value());
+		if (store) EXPECT_EQ(stored.front().State, station->LiveRacks().RackTemplate()->front().State);
 
 		ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(
 			MidiEvent::MakeNoteOn(274u, static_cast<std::uint8_t>(load.Result->Channel - 1u), 67u, 100u)));
@@ -4423,20 +4433,20 @@ TEST(StationMidiInstrument, CancelledChildCaptureDoesNotConsumeItsArmedRack)
 	const auto take = std::dynamic_pointer_cast<LoopTake>(started.TriggerTargetTake.lock());
 	ASSERT_TRUE(take);
 	station->CommitChanges();
-	EXPECT_FALSE(station->EditActiveRackTemplate({}));
+	EXPECT_FALSE(station->LiveRacks().EditActiveRackTemplate({}));
 	auto ditch = start;
 	ditch.ActionType = TriggerAction::TRIGGER_DITCH;
 	ditch.TargetId = take->Id();
 	ASSERT_TRUE(station->OnAction(ditch).IsEaten);
 	station->CommitChanges();
-	EXPECT_TRUE(station->TakeRackGroupJobs().empty());
-	EXPECT_TRUE(station->TakeAutomaticRackLoadResults().empty());
+	EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
+	EXPECT_TRUE(station->LiveRacks().TakeAutomaticRackLoadResults().empty());
 	EXPECT_TRUE(take->MidiStreamRacks().empty());
 	ASSERT_TRUE(station->ResolveLiveRack(3u));
 	EXPECT_EQ(live, station->ResolveLiveRack(3u)->Chain);
-	const auto edit = station->EditActiveRackTemplate({});
+	const auto edit = station->LiveRacks().EditActiveRackTemplate({});
 	ASSERT_TRUE(edit);
-	const auto jobs = station->TakeRackGroupJobs();
+	const auto jobs = station->LiveRacks().TakeRackGroupJobs();
 	ASSERT_EQ(1u, jobs.size());
 	station->OnAction(jobs.front());
 	EXPECT_EQ(vst::RackGroupLoadResult::Status::Ready, edit->State);
@@ -4466,7 +4476,7 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 				nullptr, sceneMutex, nullptr, directory.Path.wstring(), {}, {});
 		};
 		const auto expectSaveBlocked = [&] {
-			EXPECT_TRUE(station->HasPendingRackWorkForSave());
+			EXPECT_TRUE(station->LiveRacks().HasPendingRackWorkForSave());
 			EXPECT_FALSE(io::IoSessionExporter::CaptureVstStateOnUiThread(stations, sceneMutex));
 			const auto blocked = save();
 			EXPECT_FALSE(blocked.Success);
@@ -4486,9 +4496,9 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 		station->SetTestLiveRack(base::DEPTH_LOOPTAKE, "original-group", 4u, chain, true);
 		ASSERT_TRUE(station->SetMidiChannelRoutes(station->MidiChannelRoutes(), station->RackRevision()));
 		ASSERT_TRUE(station->ResolveLiveRack(3u));
-		auto stored = station->ActiveRackTemplate()->Configuration.Entries;
+		auto stored = station->LiveRacks().ActiveRackTemplate()->Configuration.Entries;
 		stored.front().State = io::JamFile::VstEntry::EncodeState({20u});
-		ASSERT_TRUE(station->SetRackTemplate(stored));
+		ASSERT_TRUE(station->LiveRacks().SetRackTemplate(stored));
 		ASSERT_TRUE(station->ConfigureRecordedPlaybackCompensation(32u));
 
 		auto otherStation = MakeStation("other-rack-owner");
@@ -4530,12 +4540,12 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 			ASSERT_TRUE(station->OnAction(stop).IsEaten);
 			station->CompleteMidiIngressPump(origin + 256u + 4410u);
 			station->CommitChanges();
-			auto jobs = station->TakeRackGroupJobs();
+			auto jobs = station->LiveRacks().TakeRackGroupJobs();
 			ASSERT_EQ(1u, jobs.size());
 			ASSERT_TRUE(jobs.front().VstRackLoad->CaptureOnly);
 			ASSERT_TRUE(jobs.front().VstRackLoad->PrepareOnUiThread());
 			station->OnAction(jobs.front());
-			jobs = station->TakeRackGroupJobs();
+			jobs = station->LiveRacks().TakeRackGroupJobs();
 			ASSERT_EQ(1u, jobs.size());
 			const auto successorJob = jobs.front();
 			if (cycle == 0u) expectSaveBlocked();
@@ -4551,8 +4561,8 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 			if (successorStatus == Status::Ready)
 			{
 				EXPECT_EQ(20u, successor->Patch);
-				const auto group = station->ActiveRackTemplate()->Configuration.Entries.front().GroupId;
-				ASSERT_TRUE(station->SetActiveRackTemplateChannel(group, station->ActiveRackTemplateRevision(), 9u));
+				const auto group = station->LiveRacks().ActiveRackTemplate()->Configuration.Entries.front().GroupId;
+				ASSERT_TRUE(station->LiveRacks().SetActiveRackTemplateChannel(group, station->LiveRacks().ActiveRackTemplateRevision(), 9u));
 				successor->Patch = 90u;
 			}
 			ASSERT_EQ(instrument, take->GetVstPlugin(0u));
@@ -4577,7 +4587,7 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 					ASSERT_TRUE(station->OnAction(ditch).IsEaten);
 					ASSERT_TRUE(station->ResolveLiveRack(8u));
 					EXPECT_EQ(successor, station->ResolveLiveRack(8u)->Chain->GetPlugin(0u));
-					EXPECT_TRUE(std::ranges::any_of(station->TakeAutomaticRackLoadResults(), [](const auto& result) {
+					EXPECT_TRUE(std::ranges::any_of(station->LiveRacks().TakeAutomaticRackLoadResults(), [](const auto& result) {
 						return result->Diagnostic.find("MIDI ch 4: the channel is occupied") != std::string::npos;
 					}));
 				}
@@ -4593,15 +4603,15 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 					EXPECT_TRUE(station->DitchTake(take));
 				station->CommitChanges();
 				EXPECT_TRUE(station->GetLoopTakes().empty());
-				EXPECT_FALSE(station->TemplateChannelReserved(3u));
-				EXPECT_TRUE(station->TakeRackGroupJobs().empty());
+				EXPECT_FALSE(station->LiveRacks().TemplateChannelReserved(3u));
+				EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
 				break;
 			}
 			ASSERT_TRUE(station->OnAction(ditch).IsEaten);
 			EXPECT_FALSE(take->GetVstPlugin(0u));
-			EXPECT_TRUE(station->TemplateChannelReserved(3u));
+			EXPECT_TRUE(station->LiveRacks().TemplateChannelReserved(3u));
 			if (cycle == 0u) expectSaveBlocked();
-			EXPECT_TRUE(station->TakeRackGroupJobs().empty());
+			EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
 			if (successorStatus == Status::Pending)
 			{
 				ASSERT_TRUE(successorJob.VstRackLoad->PrepareOnUiThread());
@@ -4614,7 +4624,7 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 				[](const auto& event) { return event.IsNoteOff() && event.Channel() == 3u; }));
 			EXPECT_TRUE(std::ranges::any_of(instrument->Events,
 				[](const auto& event) { return event.status == 0xb3u && event.data1 == 64u && event.data2 == 0u; }));
-			jobs = station->TakeRackGroupJobs();
+			jobs = station->LiveRacks().TakeRackGroupJobs();
 			ASSERT_EQ(1u, jobs.size());
 			EXPECT_EQ(chain, jobs.front().VstRackLoad->ReturnedChain);
 			ASSERT_TRUE(jobs.front().VstRackLoad->PrepareOnUiThread());
@@ -4625,10 +4635,10 @@ TEST(StationMidiInstrument, PerformanceDitchRearmsTheOriginalPatchAfterPendingRe
 			EXPECT_EQ(60u, instrument->Patch);
 			EXPECT_EQ(cycle + 1u, instrument->RestoreCalls);
 			EXPECT_TRUE(station->GetLoopTakes().empty());
-			EXPECT_EQ(stored.front().State, station->RackTemplate()->front().State);
+			EXPECT_EQ(stored.front().State, station->LiveRacks().RackTemplate()->front().State);
 			if (cycle == 0u)
 			{
-				EXPECT_FALSE(station->HasPendingRackWorkForSave());
+				EXPECT_FALSE(station->LiveRacks().HasPendingRackWorkForSave());
 				const auto saved = save();
 				ASSERT_TRUE(saved.Success) << saved.Error;
 				std::ifstream manifest(saved.Path);
@@ -4668,13 +4678,13 @@ TEST(StationMidiInstrument, TemplateChannelMigrationRetiresOldNotesPedalAndQueue
 	chain->AddSlot(instrument, "template");
 	station->SetTestLiveRack(base::DEPTH_LOOPTAKE, "template", 4u, chain, true);
 	ASSERT_TRUE(station->PublishTestRack(nullptr, {}, 0u));
-	const auto revision = station->ActiveRackTemplateRevision();
+	const auto revision = station->LiveRacks().ActiveRackTemplateRevision();
 	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(0u, 3u, 60u, 100u)));
 	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi({1u, 0xb3u, 64u, 127u}));
 	RenderStationBlock(station, 0u);
 	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(128u, 3u, 61u, 100u)));
-	ASSERT_TRUE(station->SetActiveRackTemplateChannel("template", revision, 7u));
-	EXPECT_FALSE(station->SetActiveRackTemplateChannel("template", revision, 8u));
+	ASSERT_TRUE(station->LiveRacks().SetActiveRackTemplateChannel("template", revision, 7u));
+	EXPECT_FALSE(station->LiveRacks().SetActiveRackTemplateChannel("template", revision, 8u));
 	EXPECT_FALSE(station->ResolveLiveRack(3u));
 	ASSERT_TRUE(station->ResolveLiveRack(6u));
 	EXPECT_EQ(chain, station->ResolveLiveRack(6u)->Chain);
@@ -4728,8 +4738,8 @@ TEST(StationMidiInstrument, RawSharedChannelRecordingLeavesAnUnrelatedChildRackA
 	station->CompleteMidiIngressPump(256u + 4410u);
 	station->CommitChanges();
 	ASSERT_TRUE(take->HasCompletedTimingMaterial());
-	EXPECT_TRUE(station->TakeRackGroupJobs().empty());
-	EXPECT_TRUE(station->TakeAutomaticRackLoadResults().empty());
+	EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
+	EXPECT_TRUE(station->LiveRacks().TakeAutomaticRackLoadResults().empty());
 	EXPECT_FALSE(take->GetVstPlugin(0u));
 	ASSERT_TRUE(station->ResolveLiveRack(3u));
 	EXPECT_EQ(childRack, station->ResolveLiveRack(3u)->Chain);
@@ -4782,12 +4792,12 @@ TEST(StationMidiInstrument, RearmFailureOrFullChannelGridKeepsTheAcceptedOrigina
 		station->CompleteMidiIngressPump(256u + 4410u);
 		station->CommitChanges();
 		ASSERT_TRUE(take->HasCompletedTimingMaterial());
-		auto jobs = station->TakeRackGroupJobs();
+		auto jobs = station->LiveRacks().TakeRackGroupJobs();
 		ASSERT_EQ(1u, jobs.size());
 		ASSERT_TRUE(jobs.front().VstRackLoad->CaptureOnly);
 		ASSERT_TRUE(jobs.front().VstRackLoad->PrepareOnUiThread());
 		station->OnAction(jobs.front());
-		jobs = station->TakeRackGroupJobs();
+		jobs = station->LiveRacks().TakeRackGroupJobs();
 		ASSERT_EQ(1u, jobs.size());
 		auto& load = *jobs.front().VstRackLoad;
 		auto successor = std::make_shared<StationMidiInstrumentFakePlugin>();
@@ -4795,25 +4805,25 @@ TEST(StationMidiInstrument, RearmFailureOrFullChannelGridKeepsTheAcceptedOrigina
 		load.Processors = {successor};
 		EXPECT_EQ(channelsFull, load.PrepareOnUiThread());
 		station->OnAction(jobs.front());
-		const auto receipt = station->TakeAutomaticRackLoadResults();
+		const auto receipt = station->LiveRacks().TakeAutomaticRackLoadResults();
 		ASSERT_EQ(1u, receipt.size());
 		using Status = vst::RackGroupLoadResult::Status;
 		EXPECT_EQ(channelsFull ? Status::Ready : Status::Failed, receipt.front()->State);
 		EXPECT_FALSE(receipt.front()->Diagnostic.empty());
 		EXPECT_EQ(monitor, take->GetVstPlugin(0u));
-		ASSERT_TRUE(station->ActiveRackTemplate());
-		EXPECT_EQ(channelsFull ? successor : nullptr, station->ActiveRackTemplate()->Chain
-			? station->ActiveRackTemplate()->Chain->GetPlugin(0u) : nullptr);
+		ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+		EXPECT_EQ(channelsFull ? successor : nullptr, station->LiveRacks().ActiveRackTemplate()->Chain
+			? station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u) : nullptr);
 		if (channelsFull)
 		{
-			EXPECT_EQ(0u, station->ActiveRackTemplate()->Configuration.Channel);
+			EXPECT_EQ(0u, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
 			auto routes = station->MidiChannelRoutes();
 			routes[4].PluginIds.clear();
 			ASSERT_TRUE(station->SetMidiChannelRoutes(std::move(routes), station->RackRevision()));
-			EXPECT_TRUE(station->TakeRackGroupJobs().empty());
-			EXPECT_EQ(5u, station->ActiveRackTemplate()->Configuration.Channel);
+			EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
+			EXPECT_EQ(5u, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
 		}
-		EXPECT_FALSE(station->CanRetryCapturedRacks(take));
+		EXPECT_FALSE(station->LiveRacks().CanRetryCapturedRacks(take));
 		RenderStationBlock(station, 256u);
 		EXPECT_TRUE(std::any_of(monitor->Events.begin(), monitor->Events.end(),
 			[](const auto& event) { return event.IsNoteOn() && event.data1 == 60u; }));
@@ -4832,9 +4842,9 @@ TEST(StationMidiInstrument, SharedCaptureKeepsItsOriginalRackWhenChildCaptureCop
 	auto chain = std::make_shared<vst::VstChain>();
 	chain->AddSlot(original, "shared-template");
 	station->SetTestLiveRack(base::DEPTH_STATION, "shared-template", 4u, chain, true);
-	auto stored = station->ActiveRackTemplate()->Configuration.Entries;
+	auto stored = station->LiveRacks().ActiveRackTemplate()->Configuration.Entries;
 	stored.front().State = io::JamFile::VstEntry::EncodeState({20u});
-	ASSERT_TRUE(station->SetRackTemplate(stored));
+	ASSERT_TRUE(station->LiveRacks().SetRackTemplate(stored));
 	ASSERT_TRUE(station->PublishTestRack(nullptr, {}, 0u));
 
 	const auto record = [&](unsigned int sample, std::uint8_t pitch) -> std::shared_ptr<LoopTake> {
@@ -4864,39 +4874,39 @@ TEST(StationMidiInstrument, SharedCaptureKeepsItsOriginalRackWhenChildCaptureCop
 	const auto sharedStream = sharedTake->ResolveCapturedMidiStream(3u, std::string("Keys"));
 	ASSERT_TRUE(sharedStream);
 	EXPECT_EQ("shared-template", station->SharedTemplateRoutes().at(sharedStream->Id()));
-	EXPECT_TRUE(station->TakeRackGroupJobs().empty());
-	EXPECT_EQ(chain, station->ActiveRackTemplate()->Chain);
-	ASSERT_TRUE(station->SetActiveRackTemplateChannel("shared-template", station->ActiveRackTemplateRevision(), 7u));
+	EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
+	EXPECT_EQ(chain, station->LiveRacks().ActiveRackTemplate()->Chain);
+	ASSERT_TRUE(station->LiveRacks().SetActiveRackTemplateChannel("shared-template", station->LiveRacks().ActiveRackTemplateRevision(), 7u));
 	EXPECT_FALSE(station->ResolveLiveRack(3u));
 	ASSERT_TRUE(station->ResolveLiveRack(6u));
 	RenderStationBlock(station, 256u);
 	EXPECT_TRUE(std::ranges::any_of(original->Events, [](const auto& event) {
 		return event.IsNoteOn() && event.Channel() == 3u && event.data1 == 60u;
 	}));
-	ASSERT_TRUE(station->SetActiveRackTemplateChannel("shared-template", station->ActiveRackTemplateRevision(), 4u));
+	ASSERT_TRUE(station->LiveRacks().SetActiveRackTemplateChannel("shared-template", station->LiveRacks().ActiveRackTemplateRevision(), 4u));
 
-	ASSERT_TRUE(station->SetRackMode(io::JamFile::VstRackMode::NewRackPerTake));
-	EXPECT_TRUE(station->TakeRackGroupJobs().empty());
-	EXPECT_EQ(chain, station->ActiveRackTemplate()->Chain);
+	ASSERT_TRUE(station->LiveRacks().SetRackMode(io::JamFile::VstRackMode::NewRackPerTake));
+	EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
+	EXPECT_EQ(chain, station->LiveRacks().ActiveRackTemplate()->Chain);
 	const auto childTake = record(6144u, 62u);
 	ASSERT_TRUE(childTake);
 	const auto childStream = childTake->ResolveCapturedMidiStream(3u, std::string("Keys"));
 	ASSERT_TRUE(childStream);
 
-	auto jobs = station->TakeRackGroupJobs();
+	auto jobs = station->LiveRacks().TakeRackGroupJobs();
 	ASSERT_EQ(1u, jobs.size());
 	auto bad = std::make_shared<StationMidiInstrumentFakePlugin>();
 	bad->RenderRole = vst::RenderRole::Unknown;
 	jobs.front().VstRackLoad->Processors = {bad};
 	EXPECT_FALSE(jobs.front().VstRackLoad->PrepareOnUiThread());
 	station->OnAction(jobs.front());
-	ASSERT_TRUE(station->ActiveRackTemplate());
-	EXPECT_EQ(chain, station->ActiveRackTemplate()->Chain);
+	ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+	EXPECT_EQ(chain, station->LiveRacks().ActiveRackTemplate()->Chain);
 	EXPECT_FALSE(childTake->GetVstPlugin(0u));
-	EXPECT_TRUE(station->CanRetryCapturedRacks(childTake));
+	EXPECT_TRUE(station->LiveRacks().CanRetryCapturedRacks(childTake));
 
-	ASSERT_TRUE(station->RetryCapturedRacks(childTake));
-	jobs = station->TakeRackGroupJobs();
+	ASSERT_TRUE(station->LiveRacks().RetryCapturedRacks(childTake));
+	jobs = station->LiveRacks().TakeRackGroupJobs();
 	ASSERT_EQ(1u, jobs.size());
 	auto copied = std::make_shared<StationMidiInstrumentFakePlugin>();
 	copied->RenderRole = vst::RenderRole::Instrument;
@@ -4911,16 +4921,16 @@ TEST(StationMidiInstrument, SharedCaptureKeepsItsOriginalRackWhenChildCaptureCop
 	EXPECT_EQ((std::vector<std::string>{original->StateId()}), station->MidiChannelRoutes()[3u].PluginIds);
 	EXPECT_TRUE(station->ResolveLiveRack(3u));
 
-	jobs = station->TakeRackGroupJobs();
+	jobs = station->LiveRacks().TakeRackGroupJobs();
 	ASSERT_EQ(1u, jobs.size());
 	auto next = std::make_shared<StationMidiInstrumentFakePlugin>();
 	next->RenderRole = vst::RenderRole::Instrument;
 	jobs.front().VstRackLoad->Processors = {next};
 	ASSERT_TRUE(jobs.front().VstRackLoad->PrepareOnUiThread());
 	station->OnAction(jobs.front());
-	ASSERT_TRUE(station->ActiveRackTemplate());
-	EXPECT_EQ(5u, station->ActiveRackTemplate()->Configuration.Channel);
-	EXPECT_EQ(next, station->ActiveRackTemplate()->Chain->GetPlugin(0u));
+	ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+	EXPECT_EQ(5u, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
+	EXPECT_EQ(next, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u));
 	EXPECT_EQ(20u, next->Patch);
 	EXPECT_EQ(42u, copied->Patch);
 	EXPECT_EQ(0u, original->RestoreCalls);
@@ -4939,7 +4949,7 @@ TEST(StationMidiInstrument, LegacyRestoreAdoptsFirstAvailableRackAndRetainsOther
 	};
 	station->RestoreRackTemplates({}, {legacy(4u, "missing"), legacy(6u, "chosen"), legacy(8u, "extra")}, {},
 		Mode::NewRackPerTake);
-	auto jobs = station->TakeRackGroupJobs();
+	auto jobs = station->LiveRacks().TakeRackGroupJobs();
 	ASSERT_EQ(3u, jobs.size());
 	auto absent = std::make_shared<StationMidiInstrumentFakePlugin>();
 	absent->RenderRole = vst::RenderRole::Unknown;
@@ -4955,18 +4965,18 @@ TEST(StationMidiInstrument, LegacyRestoreAdoptsFirstAvailableRackAndRetainsOther
 	// Later SDK completions cannot overtake earlier descriptors in saved order.
 	complete(2u, extra);
 	complete(1u, chosen);
-	EXPECT_FALSE(station->ActiveRackTemplate());
+	EXPECT_FALSE(station->LiveRacks().ActiveRackTemplate());
 	complete(0u, absent);
-	ASSERT_TRUE(station->ActiveRackTemplate());
-	EXPECT_EQ(6u, station->ActiveRackTemplate()->Configuration.Channel);
-	EXPECT_EQ(chosen, station->ActiveRackTemplate()->Chain->GetPlugin(0u));
-	const auto& remaining = station->LiveRackGroups(base::DEPTH_LOOPTAKE);
+	ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+	EXPECT_EQ(6u, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
+	EXPECT_EQ(chosen, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u));
+	const auto& remaining = station->LiveRacks().LiveRackGroups(base::DEPTH_LOOPTAKE);
 	ASSERT_EQ(2u, remaining.size());
 	EXPECT_EQ(4u, remaining[0].Configuration.Channel);
 	EXPECT_FALSE(remaining[0].Chain);
 	EXPECT_EQ(8u, remaining[1].Configuration.Channel);
 	EXPECT_EQ(extra, remaining[1].Chain->GetPlugin(0u));
-	EXPECT_TRUE(station->TakeRackGroupJobs().empty());
+	EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
 }
 
 TEST(StationMidiInstrument, JamSaveReadsPluginOnUiOwnerOutsideSceneLockAndRejectsStaleReceipt)

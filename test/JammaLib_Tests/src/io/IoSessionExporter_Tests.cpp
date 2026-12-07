@@ -865,13 +865,13 @@ TEST(IoSessionExporter, PreservesUnavailableActiveTemplateAcrossReloadsWithoutAr
 		SCOPED_TRACE(pass);
 		const auto loaded = io::IoSessionLoader::Reconstruct(jam, io::RigFile{}, L"");
 		ASSERT_EQ(1u, loaded.Stations.size());
-		auto jobs = loaded.Stations.front()->TakeRackGroupJobs();
+		auto jobs = loaded.Stations.front()->LiveRacks().TakeRackGroupJobs();
 		ASSERT_EQ(1u, jobs.size());
 		ASSERT_TRUE(jobs.front().VstRackLoad);
 		jobs.front().VstRackLoad->Processors = {nullptr};
 		EXPECT_FALSE(jobs.front().VstRackLoad->PrepareOnUiThread());
 		loaded.Stations.front()->OnAction(jobs.front());
-		EXPECT_TRUE(loaded.Stations.front()->TakeRackGroupJobs().empty());
+		EXPECT_TRUE(loaded.Stations.front()->LiveRacks().TakeRackGroupJobs().empty());
 
 		const auto exported = IoSessionExporterTest::ExportManifest(loaded.Stations);
 		ASSERT_TRUE(exported);

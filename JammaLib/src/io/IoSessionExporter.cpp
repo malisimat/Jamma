@@ -47,7 +47,7 @@ namespace io
 		static bool HasPendingRackWork(const std::vector<std::shared_ptr<Station>>& stations)
 		{
 			return std::ranges::any_of(stations, [](const auto& station) {
-				return station && !station->IsRemote() && station->HasPendingRackWorkForSave();
+				return station && !station->IsRemote() && station->LiveRacks().HasPendingRackWorkForSave();
 			});
 		}
 
@@ -76,11 +76,11 @@ namespace io
 			{
 				if (!station || station->IsRemote()) continue;
 				addOwner(Rack::Scope::Station, *station);
-				if (const auto& active = station->ActiveRackTemplate())
+				if (const auto& active = station->LiveRacks().ActiveRackTemplate())
 					addGroup(Rack::Scope::ActiveTemplate, station->Id(), active->Configuration.Channel,
 						active->Configuration.Entries, active->Chain);
 				for (const auto depth : {base::DEPTH_LOOPTAKE, base::DEPTH_LOOP})
-					for (const auto& group : station->LiveRackGroups(depth))
+					for (const auto& group : station->LiveRacks().LiveRackGroups(depth))
 						addGroup(depth == base::DEPTH_LOOPTAKE ? Rack::Scope::LiveTake : Rack::Scope::LiveLoop,
 							station->Id(), group.Configuration.Channel, group.Configuration.Entries, group.Chain);
 				for (const auto& take : station->GetLoopTakes())
@@ -521,13 +521,13 @@ namespace io
 				jamStation.MasterLevel = station->MasterLevelForExport();
 				jamStation.BusLevels = station->BusLevelsForExport();
 				jamStation.VstChain = station->VstEntries(savedState);
-				jamStation.RackMode = station->RackMode();
-				jamStation.RackTemplate = station->RackTemplate();
+				jamStation.RackMode = station->LiveRacks().RackMode();
+				jamStation.RackTemplate = station->LiveRacks().RackTemplate();
 				jamStation.SharedTemplateRoutes = station->SharedTemplateRoutes();
-				auto liveTakeRacks = station->LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOPTAKE, savedState);
-				auto liveLoopRacks = station->LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOP, savedState);
+				auto liveTakeRacks = station->LiveRacks().LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOPTAKE, savedState);
+				auto liveLoopRacks = station->LiveRacks().LiveRackEntriesAfterReadersStopped(base::DEPTH_LOOP, savedState);
 				if (!liveTakeRacks || !liveLoopRacks
-					|| !station->CaptureActiveRackAfterReadersStopped(savedState, jamStation.ActiveRack))
+					|| !station->LiveRacks().CaptureActiveRackAfterReadersStopped(savedState, jamStation.ActiveRack))
 				{
 					appendError("A live VST rack was busy during state capture. Retry saving the Jam.");
 					return false;

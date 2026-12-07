@@ -1386,7 +1386,7 @@ void Scene::CommitChanges(bool prepareRackGroups)
 			auto jobs = station->CommitChanges();
 			if (prepareRackGroups)
 			{
-				auto rackJobs = station->TakeRackGroupJobs();
+				auto rackJobs = station->LiveRacks().TakeRackGroupJobs();
 				jobList.insert(jobList.end(), std::make_move_iterator(rackJobs.begin()), std::make_move_iterator(rackJobs.end()));
 			}
 			if (!jobs.empty())
@@ -2470,7 +2470,7 @@ SessionControl::Effects Scene::_ControlEffects()
 			const bool captureBusy = _CaptureIsBusy(), hasTakes = _SessionHasTakes();
 			std::scoped_lock lock(_sceneMutex);
 			const bool saveRackBusy = std::ranges::any_of(_stations, [](const auto& station) {
-				return station && !station->IsRemote() && station->HasPendingRackWorkForSave();
+				return station && !station->IsRemote() && station->LiveRacks().HasPendingRackWorkForSave();
 			});
 			return SessionControl::Eligibility{captureBusy, hasTakes,
 				_stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen(), saveRackBusy};

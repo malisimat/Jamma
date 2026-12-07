@@ -197,7 +197,7 @@ std::vector<vst::VstRackSlot> VstRackControls::_SlotsLocked(const Target& target
 	if (target.LiveDepth)
 	{
 		std::vector<vst::VstRackSlot> slots;
-		for (const auto& group : target.Station->LiveRackGroups(*target.LiveDepth))
+		for (const auto& group : target.Station->LiveRacks().LiveRackGroups(*target.LiveDepth))
 			for (std::size_t index = 0u; index < group.Configuration.Entries.size(); ++index)
 				slots.push_back(_GroupSlot(group.Configuration.Entries, group.Chain, index));
 		return slots;
@@ -517,8 +517,8 @@ void VstRackControls::_CompleteConfirmation()
 				current.Plugin != confirmation.Slot.Plugin) return;
 			for (const auto& slot : _SlotsLocked(intent.Owner))
 				if (slot.GroupId == current.GroupId && slot.Plugin) plugins.push_back(slot.Plugin);
-			if (!station->RemoveLiveRackGroup(*intent.Owner.LiveDepth, current.GroupId))
-				failure = station->RackTemplateDiagnostic();
+			if (!station->LiveRacks().RemoveLiveRackGroup(*intent.Owner.LiveDepth, current.GroupId))
+				failure = station->LiveRacks().RackTemplateDiagnostic();
 		}
 		if (!failure.empty()) { _Feedback(std::move(failure)); return; }
 		for (const auto& plugin : plugins) _host.Editors.CloseVstEditorForPlugin(plugin);
@@ -587,12 +587,12 @@ bool VstRackControls::HandleTemplateShortcut(const actions::KeyAction& action)
 		if (!_AvailableLocked({station, {}, {}})) feedback = prefix + " is unavailable.";
 		else
 		{
-			if (station->RackMode() != io::JamFile::VstRackMode::SharedStation)
+			if (station->LiveRacks().RackMode() != io::JamFile::VstRackMode::SharedStation)
 				for (const auto& panel : _stationPanels)
 					if (panel->Station.lock() == station) panel->Expanded = true;
-			if (auto result = station->InstantiateRackTemplate())
+			if (auto result = station->LiveRacks().InstantiateRackTemplate())
 				_templateLoads.push_back({station, std::move(result), index + 1u});
-			else feedback = prefix + " | " + station->RackTemplateDiagnostic();
+			else feedback = prefix + " | " + station->LiveRacks().RackTemplateDiagnostic();
 		}
 	}
 	if (!feedback.empty()) _Feedback(std::move(feedback));
@@ -610,10 +610,10 @@ void VstRackControls::_PumpTemplateLoads()
 		for (const auto& station : _host.Stations)
 		{
 			if (!station) continue;
-			auto retired = station->TakeRetiredRackEditors();
+			auto retired = station->LiveRacks().TakeRetiredRackEditors();
 			retiredEditors.insert(retiredEditors.end(), std::make_move_iterator(retired.begin()), std::make_move_iterator(retired.end()));
 			if (station->IsVisible()) ++number;
-			for (auto& result : station->TakeAutomaticRackLoadResults())
+			for (auto& result : station->LiveRacks().TakeAutomaticRackLoadResults())
 				_templateLoads.push_back({station, std::move(result), station->IsVisible() ? number : 0u});
 		}
 		std::erase_if(_templateLoads, [&](const TemplateLoad& load) {
@@ -639,10 +639,10 @@ void VstRackControls::_PumpTemplateLoads()
 		}
 		const auto current = [&] {
 			if (!_AvailableLocked({station, {}, {}})) return false;
-			if (result.TemplateRevision) return result.TemplateRevision == station->ActiveRackTemplateRevision();
+			if (result.TemplateRevision) return result.TemplateRevision == station->LiveRacks().ActiveRackTemplateRevision();
 			if (result.State == vst::RackGroupLoadResult::Status::Failed) return true;
 			const auto instrument = result.FirstInstrument.lock();
-			return instrument && std::ranges::any_of(station->LiveRackGroups(result.Depth), [&](const auto& group) {
+			return instrument && std::ranges::any_of(station->LiveRacks().LiveRackGroups(result.Depth), [&](const auto& group) {
 				return group.Configuration.Channel == result.Channel && group.Chain && group.Chain->ContainsPlugin(instrument.get());
 			});
 		};
@@ -658,7 +658,7 @@ void VstRackControls::_PumpTemplateLoads()
 			else if (result.Channel)
 				message += std::string(result.TemplateRevision ? "VST template" : "Live VST rack")
 					+ " ready on MIDI ch " + std::to_string(result.Channel) + ".";
-			else if (station->ActiveRackTemplate()) message += "Add a MIDI instrument to play the template.";
+			else if (station->LiveRacks().ActiveRackTemplate()) message += "Add a MIDI instrument to play the template.";
 			else message += "VST template rack cleared.";
 			if (result.State == vst::RackGroupLoadResult::Status::Ready)
 			{
@@ -862,11 +862,11 @@ bool VstRackControls::_PresentStationPanelLocked(const std::shared_ptr<engine::S
 	}
 	if (source)
 	{
-		const auto& active = *station->ActiveRackTemplate();
+		const auto& active = *station->LiveRacks().ActiveRackTemplate();
 		const auto point = panel.ChannelSocket->GlobalPosition() +
 			utils::Position2d{static_cast<int>(socketSize.Width / 2u), static_cast<int>(socketSize.Height / 2u)};
 		source->SetTemplateCable(GuiVstRack::TemplateCable{{active.Configuration.Entries.front().GroupId,
-			station->ActiveRackTemplateRevision(), active.Configuration.Channel}, point, mirror},
+			station->LiveRacks().ActiveRackTemplateRevision(), active.Configuration.Channel}, point, mirror},
 			[submit = panel.Submit, weak = panel.Station](GuiVstRack::TemplateChannel channel) {
 				submit({weak, TemplateEdit::Channel, {}, {}, std::move(channel)});
 			});
@@ -884,7 +884,7 @@ void VstRackControls::_PresentLiveLocked(const std::shared_ptr<engine::Station>&
 	const auto page = view.PageOffset();
 	if (depth != base::DEPTH_STATION)
 	{
-		for (const auto& group : station->LiveRackGroups(depth))
+		for (const auto& group : station->LiveRacks().LiveRackGroups(depth))
 		{
 			const auto prefix = "Ch " + std::to_string(group.Configuration.Channel) + "  ";
 			for (std::size_t index = 0u; index < group.Configuration.Entries.size(); ++index)
@@ -918,14 +918,14 @@ void VstRackControls::_PresentTemplateLocked(const std::shared_ptr<engine::Stati
 	panel.Collapser->SetToggleState(panel.Expanded ? GuiToggleParams::TOGGLE_ON : GuiToggleParams::TOGGLE_OFF, true);
 	panel.Collapser->SetEnabled(editable);
 	const auto& modes = StationRackPanel::Modes;
-	const auto selected = static_cast<int>(std::find(modes.begin(), modes.end(), station->RackMode()) - modes.begin());
+	const auto selected = static_cast<int>(std::find(modes.begin(), modes.end(), station->LiveRacks().RackMode()) - modes.begin());
 	if (panel.Mode->SelectedIndex() != selected) panel.Mode->SetSelectedIndex(selected);
 	panel.Mode->SetVisible(panel.Expanded);
 	panel.Mode->SetEnabled(editable);
 	panel.Channel->SetVisible(panel.Expanded);
-	const auto& active = station->ActiveRackTemplate();
+	const auto& active = station->LiveRacks().ActiveRackTemplate();
 	const auto channel = active && active->Chain ? active->Configuration.Channel : 0u;
-	panel.ChannelSocket->SetVisible(panel.Expanded && station->ActiveRackHasMidiInstrument());
+	panel.ChannelSocket->SetVisible(panel.Expanded && station->LiveRacks().ActiveRackHasMidiInstrument());
 	panel.Channel->SetString(channel ? "MIDI ch " + std::to_string(channel) : "No live MIDI channel");
 	panel.Store->SetVisible(panel.Expanded);
 	panel.Store->SetEnabled(editable && active && active->Chain);
@@ -934,7 +934,7 @@ void VstRackControls::_PresentTemplateLocked(const std::shared_ptr<engine::Stati
 
 	GuiVstRack::Model model;
 	model.OwnerId = station->Id() + "-template";
-	model.Revision = station->ActiveRackTemplateRevision();
+	model.Revision = station->LiveRacks().ActiveRackTemplateRevision();
 	model.Editable = editable;
 	model.ShowMidiChannels = false;
 	if (active)
@@ -999,21 +999,21 @@ void VstRackControls::_PumpTemplateEditor(const TemplateIntent& intent)
 		}
 		if (intent.Edit == TemplateEdit::Mode)
 		{
-			modeChanged = intent.Mode && station->SetRackMode(*intent.Mode);
+			modeChanged = intent.Mode && station->LiveRacks().SetRackMode(*intent.Mode);
 		}
 		else if (intent.Edit == TemplateEdit::Channel && intent.Channel)
 		{
 			const auto& channel = *intent.Channel;
-			channelChanged = station->SetActiveRackTemplateChannel(channel.GroupId, channel.Revision, channel.Channel);
+			channelChanged = station->LiveRacks().SetActiveRackTemplateChannel(channel.GroupId, channel.Revision, channel.Channel);
 			channelFeedback = station->Name() + " | " + (channelChanged ?
-				"VST template on MIDI ch " + std::to_string(channel.Channel) + "." : station->RackTemplateDiagnostic());
+				"VST template on MIDI ch " + std::to_string(channel.Channel) + "." : station->LiveRacks().RackTemplateDiagnostic());
 		}
 		else
 		{
-			revision = station->ActiveRackTemplateRevision();
+			revision = station->LiveRacks().ActiveRackTemplateRevision();
 			if (intent.Edit != TemplateEdit::Store && command.Revision != revision) return;
 			stationLabel = station->Name();
-			if (const auto& active = station->ActiveRackTemplate())
+			if (const auto& active = station->LiveRacks().ActiveRackTemplate())
 			{
 				chain = active->Chain;
 				entries = active->Configuration.Entries;
@@ -1034,8 +1034,8 @@ void VstRackControls::_PumpTemplateEditor(const TemplateIntent& intent)
 
 	const auto feedback = [&](std::string message) { _Feedback(stationLabel + " | " + std::move(message)); };
 	const auto current = [&] {
-		const auto& active = station->ActiveRackTemplate();
-		return _AvailableLocked(target) && station->ActiveRackTemplateRevision() == revision &&
+		const auto& active = station->LiveRacks().ActiveRackTemplate();
+		return _AvailableLocked(target) && station->LiveRacks().ActiveRackTemplateRevision() == revision &&
 			(active ? active->Chain : nullptr) == chain &&
 			std::find(_stationPanels.begin(), _stationPanels.end(), panel) != _stationPanels.end();
 	};
@@ -1049,7 +1049,7 @@ void VstRackControls::_PumpTemplateEditor(const TemplateIntent& intent)
 		bool stored = false;
 		{
 			std::scoped_lock lock(_host.Mutex);
-			stored = current() && station->SetRackTemplate(std::move(entries));
+			stored = current() && station->LiveRacks().SetRackTemplate(std::move(entries));
 		}
 		feedback(stored ? "VST template stored." : "The active rack changed. Retry Store.");
 		return;
@@ -1118,8 +1118,8 @@ void VstRackControls::_PumpTemplateEditor(const TemplateIntent& intent)
 		std::scoped_lock lock(_host.Mutex);
 		if (current())
 		{
-			result = station->EditActiveRackTemplate(std::move(entries));
-			failure = station->RackTemplateDiagnostic();
+			result = station->LiveRacks().EditActiveRackTemplate(std::move(entries));
+			failure = station->LiveRacks().RackTemplateDiagnostic();
 		}
 	}
 	if (!result)
@@ -1211,7 +1211,7 @@ void VstRackControls::_PumpTemplateWrite(const Intent& intent)
 		if (source.size() == current.size() && std::equal(source.begin(), source.end(), current.begin(),
 			[](const auto& before, const auto& after) { return before.Identity == after.Identity && before.Plugin == after.Plugin; }))
 		{
-			changed = owner.Station->SetRackTemplate(std::move(entries));
+			changed = owner.Station->LiveRacks().SetRackTemplate(std::move(entries));
 			stationName = owner.Station->Name();
 		}
 	}
@@ -1319,7 +1319,7 @@ void VstRackControls::_PumpStation(const Intent& intent)
 				}
 				if (!changed)
 				{
-					if (command.Operation == Kind::Routes) failure = station->RackTemplateDiagnostic();
+					if (command.Operation == Kind::Routes) failure = station->LiveRacks().RackTemplateDiagnostic();
 					if (failure.empty()) failure = station->RackDiagnostic();
 				}
 			}
@@ -1392,7 +1392,7 @@ void VstRackControls::_PresentChildLocked(const std::shared_ptr<GuiRack>& rack, 
 	model.Revision = target.Loop ? target.Loop->RackRevision() : target.Take->RackRevision();
 	model.Editable = _AvailableLocked(target) && !_busy;
 	model.Diagnostic = target.Station->MidiRoutingDiagnostic();
-	model.RetryCaptureRack = model.Editable && target.Station->CanRetryCapturedRacks(target.Take);
+	model.RetryCaptureRack = model.Editable && target.Station->LiveRacks().CanRetryCapturedRacks(target.Take);
 	if (target.Stream)
 	{
 		model.ShowStructureControls = false;
@@ -1476,7 +1476,7 @@ void VstRackControls::_PumpChild(const Intent& intent)
 		bool queued;
 		{
 			std::scoped_lock lock(_host.Mutex);
-			queued = valid() && owner.Station->RetryCapturedRacks(owner.Take);
+			queued = valid() && owner.Station->LiveRacks().RetryCapturedRacks(owner.Take);
 		}
 		if (queued)
 		{
@@ -1526,7 +1526,7 @@ void VstRackControls::_PumpChild(const Intent& intent)
 				for (auto channel = 0u; channel < command.ChannelRoutes.size(); ++channel)
 				{
 					const auto& next = command.ChannelRoutes[channel].PluginIds;
-					if (!next.empty() && next != before[channel].PluginIds && owner.Station->TemplateChannelReserved(channel))
+					if (!next.empty() && next != before[channel].PluginIds && owner.Station->LiveRacks().TemplateChannelReserved(channel))
 					{
 						feedback = owner.Station->Name() + " | The active VST template reserves MIDI ch " + std::to_string(channel + 1u) + ".";
 						break;

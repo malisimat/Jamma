@@ -1,5 +1,5 @@
 #pragma once
-#include "../vst/RackState.h"
+#include "StationLiveRacks.h"
 #include "../audio/InputHistory.h"
 
 // Performance/mixing channel and LoopTake owner; fans neutral operations downward
@@ -303,11 +303,6 @@ namespace engine
 		void RestoreSavedRack(const std::vector<io::JamFile::VstEntry>& entries,
 			std::array<midi::MidiChannelRoute, 16> routes, bool inactive);
 
-		struct LiveRackGroup
-		{
-			io::JamFile::VstRackGroup Configuration;
-			std::shared_ptr<vst::VstChain> Chain; // Null while restoring or unavailable.
-		};
 		struct LiveRackSelection
 		{
 			base::SelectDepth Depth;
@@ -317,39 +312,8 @@ namespace engine
 			bool Transient;
 		};
 		std::optional<LiveRackSelection> ResolveLiveRack(std::uint8_t effectiveChannel) const;
-		const std::vector<LiveRackGroup>& LiveRackGroups(base::SelectDepth depth) const;
-		bool RemoveLiveRackGroup(base::SelectDepth depth, const std::string& groupId);
-		// Jam export uses the stopped-reader plugin state API on the job owner.
-		std::optional<std::vector<io::JamFile::VstRackGroup>> LiveRackEntriesAfterReadersStopped(base::SelectDepth depth,
-			const vst::SavedStateLookup* savedState = nullptr) const;
-		std::vector<actions::JobAction> TakeRackGroupJobs();
-		std::vector<std::shared_ptr<vst::RackGroupLoadResult>> TakeAutomaticRackLoadResults();
-		std::vector<std::shared_ptr<vst::IVstPlugin>> TakeRetiredRackEditors()
-		{
-			return std::exchange(_retiredRackEditors, {});
-		}
-		bool CanRetryCapturedRacks(const std::shared_ptr<LoopTake>& take) const;
-		bool RetryCapturedRacks(const std::shared_ptr<LoopTake>& take);
-		bool SetRackTemplate(std::vector<io::JamFile::VstEntry> entries);
-		io::JamFile::VstRackMode RackMode() const noexcept { return _rackMode; }
-		bool SetRackMode(io::JamFile::VstRackMode mode);
-		static base::SelectDepth RackDepthForMode(io::JamFile::VstRackMode mode) noexcept;
-		const std::optional<std::vector<io::JamFile::VstEntry>>& RackTemplate() const noexcept { return _rackTemplate; }
-		const std::string& RackTemplateDiagnostic() const noexcept { return _rackTemplateDiagnostic; }
-		std::shared_ptr<vst::RackGroupLoadResult> InstantiateRackTemplate();
-		const std::optional<LiveRackGroup>& ActiveRackTemplate() const noexcept { return _activeRackTemplate; }
-		std::uint64_t ActiveRackTemplateRevision() const noexcept { return _activeRackTemplateRevision; }
-		bool TemplateChannelReserved(unsigned int zeroBasedChannel) const noexcept;
-		bool ActiveRackHasMidiInstrument() const
-		{
-			return _activeRackTemplate && _activeRackTemplate->Chain && _FirstTemplateInstrument(*_activeRackTemplate->Chain).has_value();
-		}
-		bool SetActiveRackTemplateChannel(const std::string& groupId, std::uint64_t revision, unsigned int channel);
-		std::shared_ptr<vst::RackGroupLoadResult> EditActiveRackTemplate(std::vector<io::JamFile::VstEntry> entries);
-		// Window or job owner under the Scene lock.
-		bool HasPendingRackWorkForSave() const;
-		bool CaptureActiveRackAfterReadersStopped(const vst::SavedStateLookup* savedState,
-			std::optional<io::JamFile::VstRackGroup>& output) const;
+		StationLiveRacks& LiveRacks() noexcept { return _liveRacks; }
+		const StationLiveRacks& LiveRacks() const noexcept { return _liveRacks; }
 		const std::map<std::string, std::string>& SharedTemplateRoutes() const noexcept { return _sharedTemplateRoutes; }
 		void RestoreRackTemplates(std::optional<std::vector<io::JamFile::VstEntry>> rackTemplate,
 			std::vector<io::JamFile::VstRackGroup> liveTakeRacks, std::vector<io::JamFile::VstRackGroup> liveLoopRacks,
@@ -602,82 +566,20 @@ namespace engine
 		bool _automationDispatchDirty = false; // Serialized child topology callback; UI commit consumes.
 
 		vst::RackState _rackState;
-		io::JamFile::VstRackMode _rackMode = io::JamFile::VstRackMode::SharedStation;
-		std::optional<std::vector<io::JamFile::VstEntry>> _rackTemplate;
-		enum class ActiveRackLoad { Edit, Restore, Successor, Promote, Return };
-		std::optional<LiveRackGroup> _activeRackTemplate;
-		std::vector<io::JamFile::VstEntry> _initialTemplateEntries;
+		friend class StationLiveRacks;
+		StationLiveRacks _liveRacks{*this};
 		std::map<std::string, std::string> _sharedTemplateRoutes;
-		std::uint64_t _activeRackTemplateRevision = 1u;
-		std::shared_ptr<vst::RackGroupLoad> _activeRackLoad;
-		ActiveRackLoad _activeRackLoadKind = ActiveRackLoad::Edit;
-		std::optional<base::SelectDepth> _legacyTemplateDepth;
-		void _AdoptAvailableLegacyTemplate();
-		std::uint16_t _OccupiedRackChannels(const LoopTake* removedTake = nullptr) const;
+		std::uint16_t _OccupiedRackChannels(const LoopTake* removedTake) const;
 		unsigned int _FirstRackChannelCursor() const noexcept;
-		void _ArmUnassignedTemplate();
-		std::shared_ptr<vst::RackGroupLoadResult> _QueueActiveRack(ActiveRackLoad kind,
-			io::JamFile::VstRackGroup group, std::shared_ptr<vst::VstChain> source = {});
-		void _CompleteActiveRack(const std::shared_ptr<vst::RackGroupLoad>& load);
-		bool _PromoteActiveRack(std::optional<LiveRackGroup> replacement);
-		static std::optional<std::size_t> _FirstTemplateInstrument(const vst::VstChain& chain);
-		void _PruneSharedTemplateRoutes();
-		bool _HasSharedTemplateRecordings(const std::string& groupId) const;
-		std::shared_ptr<vst::RackGroupLoadResult> _QueueLiveRackCopy(base::SelectDepth depth,
-			std::vector<io::JamFile::VstEntry> entries, std::shared_ptr<vst::VstChain> source = {},
-			unsigned int excludedChannel = 0u);
-		std::array<std::vector<LiveRackGroup>, 3> _liveRackGroups;
-		std::array<unsigned int, 3> _lastRackGroupChannels{};
-		std::vector<std::shared_ptr<vst::RackGroupLoad>> _rackGroupLoads;
-		struct CapturedRack
-		{
-			std::weak_ptr<LoopTake> Take;
-			std::weak_ptr<Loop> AudioLoop;
-			std::weak_ptr<midi::MidiLoop> Stream;
-			std::weak_ptr<vst::IVstPlugin> Monitor;
-			std::weak_ptr<vst::VstChain> Installed;
-			std::shared_ptr<vst::VstChain> Source;
-			std::shared_ptr<vst::RackGroupLoad> Job;
-			std::uint64_t OwnerRevision = 0u;
-			std::size_t IngressIndex = 0u;
-			base::SelectDepth Depth = base::DEPTH_STATION;
-			unsigned int Channel = 0u;
-			bool AudioOwner = false;
-			bool ActiveTemplate = false;
-			bool SharedTemplate = false;
-			bool CopyForSharedPlayback = false;
-			bool Retry = false;
-		};
-		std::vector<CapturedRack> _capturedRacks;
-		struct TakeRackReturn
-		{
-			std::weak_ptr<LoopTake> Take;
-			std::weak_ptr<vst::VstChain> Chain;
-			std::uint64_t TakeRackRevision;
-			io::JamFile::VstRackGroup Rack;
-			std::vector<io::JamFile::VstEntry> InitialEntries;
-			std::vector<io::JamFile::VstEntry> LiveEntries;
-			std::weak_ptr<vst::RackGroupLoad> Successor;
-			std::string SuccessorGroup;
-		};
-		std::optional<TakeRackReturn> _takeRackReturn;
-		std::uint64_t _returnRackAfterGeneration = 0u;
-		bool _ReturnDitchedTakeRack(const std::shared_ptr<LoopTake>& take);
+		bool _InstallStationRackGroup(const io::JamFile::VstRackGroup& group, const std::shared_ptr<vst::VstChain>& chain,
+			const vst::VstChain* required = nullptr);
+		bool _HasCaptureTake(const std::shared_ptr<LoopTake>& take) const;
+		bool _KeepCaptureForTake(const std::shared_ptr<LoopTake>& take, const std::weak_ptr<midi::MidiLoop>& sharedStream);
+		bool _CanRearmReturnedRack(const vst::VstChain& chain, std::uint64_t generation) const;
 		void _AdmitCapturedRack(const actions::TriggerAction& action, const std::shared_ptr<LoopTake>& take,
 			std::optional<std::uint32_t> triggerSample);
-		bool _HandOffCapturedRack(CapturedRack& capture, const vst::RackGroupLoad* capturedState = nullptr);
-		void _FinalizeAcceptedRackCaptures();
-		void _QueueRestoredMidiStreamRacks(const std::shared_ptr<LoopTake>& take);
-		void _CompleteCapturedRack(CapturedRack& capture, const std::shared_ptr<vst::VstChain>& chain,
-			const std::shared_ptr<vst::IVstPlugin>& instrument);
-		std::vector<std::shared_ptr<vst::RackGroupLoadResult>> _automaticRackLoadResults;
-		std::vector<std::shared_ptr<vst::IVstPlugin>> _retiredRackEditors;
-		void _ReportAutomaticRackFailure(base::SelectDepth depth, const std::string& diagnostic);
-		std::uint64_t _rackJamGeneration = 1u;
-		std::string _rackTemplateDiagnostic;
-		void _QueueRackGroup(std::shared_ptr<vst::RackGroupLoad> load);
-		void _CompleteRackGroup(const std::shared_ptr<vst::RackGroupLoad>& load);
-		void _CancelRackGroupLoads(bool preserveActiveLoad = false);
+		void _PruneSharedTemplateRoutes();
+		bool _HasSharedTemplateRecordings(const std::string& groupId) const;
 		vst::RackGroupLoad::Format _RackGroupFormat() const;
 		vst::RackState::Format _RackFormat() const;
 		bool _RackLatencyFeasible(const vst::VstChain& chain) const noexcept;

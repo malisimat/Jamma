@@ -414,7 +414,7 @@ static void CompleteTemplateLoad(const std::shared_ptr<engine::Station>& station
 	std::vector<std::shared_ptr<vst::IVstPlugin>> processors, bool prepared = true)
 {
 	ASSERT_TRUE(result);
-	auto jobs = station->TakeRackGroupJobs();
+	auto jobs = station->LiveRacks().TakeRackGroupJobs();
 	const auto found = std::ranges::find_if(jobs, [&](const auto& job) {
 		return job.VstRackLoad && job.VstRackLoad->Result == result;
 	});
@@ -429,12 +429,12 @@ TEST(VstStaging, ManuallyAssignedTemplateChannelSurvivesJamReload)
 	auto station = MakeTemplateStation();
 	io::JamFile::VstEntry entry;
 	entry.Path = "channel-round-trip.dll";
-	auto arm = station->EditActiveRackTemplate({entry});
+	auto arm = station->LiveRacks().EditActiveRackTemplate({entry});
 	const auto instrument = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument);
 	CompleteTemplateLoad(station, arm, {instrument});
-	ASSERT_TRUE(station->ActiveRackTemplate());
-	const auto groupId = station->ActiveRackTemplate()->Configuration.Entries.front().GroupId;
-	ASSERT_TRUE(station->SetActiveRackTemplateChannel(groupId, station->ActiveRackTemplateRevision(), 13u));
+	ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+	const auto groupId = station->LiveRacks().ActiveRackTemplate()->Configuration.Entries.front().GroupId;
+	ASSERT_TRUE(station->LiveRacks().SetActiveRackTemplateChannel(groupId, station->LiveRacks().ActiveRackTemplateRevision(), 13u));
 	ASSERT_TRUE(station->ResolveLiveRack(12u));
 	EXPECT_EQ(instrument, station->ResolveLiveRack(12u)->Chain->GetPlugin(0u));
 
@@ -444,20 +444,20 @@ TEST(VstStaging, ManuallyAssignedTemplateChannelSurvivesJamReload)
 	auto& savedStation = jam.Stations.emplace_back();
 	savedStation.Name = station->Name();
 	savedStation.Id = station->Id();
-	ASSERT_TRUE(station->CaptureActiveRackAfterReadersStopped(nullptr, savedStation.ActiveRack));
+	ASSERT_TRUE(station->LiveRacks().CaptureActiveRackAfterReadersStopped(nullptr, savedStation.ActiveRack));
 	std::stringstream stream;
 	ASSERT_TRUE(io::JamFile::ToStream(jam, stream));
 	const auto loaded = io::JamFile::FromStream(std::move(stream));
 	ASSERT_TRUE(loaded);
 	const auto restored = io::IoSessionLoader::Reconstruct(*loaded, io::RigFile{}, L"");
 	ASSERT_EQ(1u, restored.Stations.size());
-	auto jobs = restored.Stations.front()->TakeRackGroupJobs();
+	auto jobs = restored.Stations.front()->LiveRacks().TakeRackGroupJobs();
 	ASSERT_EQ(1u, jobs.size());
 	jobs.front().VstRackLoad->Processors = {std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument)};
 	ASSERT_TRUE(jobs.front().VstRackLoad->PrepareOnUiThread());
 	restored.Stations.front()->OnAction(jobs.front());
 	ASSERT_TRUE(restored.Stations.front()->ResolveLiveRack(12u));
-	EXPECT_EQ(13u, restored.Stations.front()->ActiveRackTemplate()->Configuration.Channel);
+	EXPECT_EQ(13u, restored.Stations.front()->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
 }
 
 TEST(VstStaging, SharedPromotionKeepsExactGroupAndUsesTheStoredOrInitialSettingsForItsSuccessor)
@@ -472,26 +472,26 @@ TEST(VstStaging, SharedPromotionKeepsExactGroupAndUsesTheStoredOrInitialSettings
 		for (auto& entry : entries) entry.State = io::JamFile::VstEntry::EncodeState({4u});
 		const auto instrument = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument);
 		const auto effect = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
-		const auto arm = station->EditActiveRackTemplate(entries);
+		const auto arm = station->LiveRacks().EditActiveRackTemplate(entries);
 		CompleteTemplateLoad(station, arm, {instrument, effect});
 		ASSERT_TRUE(arm);
 		ASSERT_EQ(Status::Ready, arm->State) << arm->Diagnostic;
 		EXPECT_EQ(1u, arm->Channel);
-		EXPECT_FALSE(station->RackTemplate());
-		ASSERT_TRUE(station->ActiveRackTemplate());
-		EXPECT_EQ(instrument, station->ActiveRackTemplate()->Chain->GetPlugin(0u));
+		EXPECT_FALSE(station->LiveRacks().RackTemplate());
+		ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+		EXPECT_EQ(instrument, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u));
 		EXPECT_EQ(0u, station->RackSlotCount());
 		if (store)
 		{
 			for (auto& entry : entries) entry.State = io::JamFile::VstEntry::EncodeState({9u});
-			ASSERT_TRUE(station->SetRackTemplate(entries));
-			EXPECT_EQ(instrument, station->ActiveRackTemplate()->Chain->GetPlugin(0u));
+			ASSERT_TRUE(station->LiveRacks().SetRackTemplate(entries));
+			EXPECT_EQ(instrument, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u));
 		}
 		instrument->SetState({8u});
-		const auto promote = station->InstantiateRackTemplate();
+		const auto promote = station->LiveRacks().InstantiateRackTemplate();
 		ASSERT_TRUE(promote);
 		EXPECT_EQ(2u, promote->Channel);
-		EXPECT_FALSE(station->InstantiateRackTemplate()); // Only one pending replacement.
+		EXPECT_FALSE(station->LiveRacks().InstantiateRackTemplate()); // Only one pending replacement.
 		EXPECT_EQ(0u, station->RackSlotCount());
 		const auto successor = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument);
 		const auto successorFx = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
@@ -504,12 +504,12 @@ TEST(VstStaging, SharedPromotionKeepsExactGroupAndUsesTheStoredOrInitialSettings
 		EXPECT_EQ(slots[0].GroupId, slots[1].GroupId);
 		EXPECT_EQ((std::vector<std::string>{slots[0].Identity}), station->MidiChannelRoutes()[0].PluginIds);
 		EXPECT_EQ((std::vector<std::uint8_t>{8u}), instrument->Restored);
-		ASSERT_TRUE(station->ActiveRackTemplate());
-		EXPECT_EQ(successor, station->ActiveRackTemplate()->Chain->GetPlugin(0u));
-		EXPECT_NE(slots[0].GroupId, station->ActiveRackTemplate()->Configuration.Entries[0].GroupId);
+		ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+		EXPECT_EQ(successor, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u));
+		EXPECT_NE(slots[0].GroupId, station->LiveRacks().ActiveRackTemplate()->Configuration.Entries[0].GroupId);
 		EXPECT_NE(slots[0].Identity, successor->StateId());
 		EXPECT_EQ((std::vector<std::uint8_t>{static_cast<std::uint8_t>(store ? 9u : 4u)}), successor->Restored);
-		EXPECT_EQ(store, station->RackTemplate().has_value());
+		EXPECT_EQ(store, station->LiveRacks().RackTemplate().has_value());
 	}
 }
 
@@ -521,8 +521,8 @@ TEST(VstStaging, FailedSharedSuccessorLeavesTheOriginalPlayableAndReleasesItsRes
 	entry.Path = "instrument.vst3";
 	entry.State = io::JamFile::VstEntry::EncodeState({1u});
 	const auto original = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument);
-	CompleteTemplateLoad(station, station->EditActiveRackTemplate({entry}), {original});
-	const auto promotion = station->InstantiateRackTemplate();
+	CompleteTemplateLoad(station, station->LiveRacks().EditActiveRackTemplate({entry}), {original});
+	const auto promotion = station->LiveRacks().InstantiateRackTemplate();
 	const auto rejected = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument);
 	rejected->RejectState = true;
 	CompleteTemplateLoad(station, promotion, {rejected}, false);
@@ -530,11 +530,11 @@ TEST(VstStaging, FailedSharedSuccessorLeavesTheOriginalPlayableAndReleasesItsRes
 	EXPECT_EQ(Status::Failed, promotion->State);
 	EXPECT_EQ(0u, station->RackSlotCount());
 	EXPECT_TRUE(station->MidiChannelRoutes()[0].PluginIds.empty());
-	ASSERT_TRUE(station->ActiveRackTemplate());
-	EXPECT_EQ(original, station->ActiveRackTemplate()->Chain->GetPlugin(0u));
-	EXPECT_EQ(1u, station->ActiveRackTemplate()->Configuration.Channel);
-	EXPECT_FALSE(station->TemplateChannelReserved(1u));
-	const auto retry = station->InstantiateRackTemplate();
+	ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+	EXPECT_EQ(original, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u));
+	EXPECT_EQ(1u, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
+	EXPECT_FALSE(station->LiveRacks().TemplateChannelReserved(1u));
+	const auto retry = station->LiveRacks().InstantiateRackTemplate();
 	ASSERT_TRUE(retry);
 	EXPECT_EQ(promotion->Channel, retry->Channel);
 }
@@ -549,8 +549,8 @@ TEST(VstStaging, TemplateAllocationStartsAfterExplicitRoutesAndIgnoresStaleCompl
 	station->RestoreSavedRack({}, routes, false);
 	io::JamFile::VstEntry entry;
 	entry.Path = "instrument.vst3";
-	const auto stale = station->EditActiveRackTemplate({entry});
-	auto jobs = station->TakeRackGroupJobs();
+	const auto stale = station->LiveRacks().EditActiveRackTemplate({entry});
+	auto jobs = station->LiveRacks().TakeRackGroupJobs();
 	ASSERT_EQ(1u, jobs.size());
 	station->ResetVstRackAfterReadersStopped();
 	jobs.front().VstRackLoad->Processors = {std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument)};
@@ -558,15 +558,15 @@ TEST(VstStaging, TemplateAllocationStartsAfterExplicitRoutesAndIgnoresStaleCompl
 	station->OnAction(jobs.front());
 	ASSERT_TRUE(stale);
 	EXPECT_EQ(Status::Failed, stale->State);
-	EXPECT_FALSE(station->ActiveRackTemplate());
+	EXPECT_FALSE(station->LiveRacks().ActiveRackTemplate());
 
 	station->RestoreSavedRack({}, routes, false);
-	const auto arm = station->EditActiveRackTemplate({entry});
+	const auto arm = station->LiveRacks().EditActiveRackTemplate({entry});
 	CompleteTemplateLoad(station, arm, {std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument)});
 	ASSERT_TRUE(arm);
 	ASSERT_EQ(Status::Ready, arm->State) << arm->Diagnostic;
 	EXPECT_EQ(6u, arm->Channel);
-	EXPECT_TRUE(station->TemplateChannelReserved(5u));
+	EXPECT_TRUE(station->LiveRacks().TemplateChannelReserved(5u));
 	auto conflict = station->MidiChannelRoutes();
 	conflict[5].PluginIds = {"legacy-route"};
 	EXPECT_FALSE(station->SetMidiChannelRoutes(conflict, station->RackRevision()));
@@ -583,19 +583,19 @@ TEST(VstStaging, FullGridKeepsTheTemplateEditableAndRearmsItWhenAReservationIsRe
 	for (auto channel = 1u; channel <= 16u; ++channel)
 		savedGroups.push_back({channel, {entry}});
 	station->RestoreRackTemplates({}, std::move(savedGroups), {}, Mode::SharedStation, {}, false);
-	const auto arm = station->EditActiveRackTemplate({entry});
+	const auto arm = station->LiveRacks().EditActiveRackTemplate({entry});
 	const auto instrument = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument);
 	CompleteTemplateLoad(station, arm, {instrument});
-	ASSERT_TRUE(station->ActiveRackTemplate());
-	EXPECT_EQ(0u, station->ActiveRackTemplate()->Configuration.Channel);
-	EXPECT_EQ(instrument, station->ActiveRackTemplate()->Chain->GetPlugin(0u));
-	const auto& groups = station->LiveRackGroups(base::DEPTH_LOOPTAKE);
+	ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+	EXPECT_EQ(0u, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
+	EXPECT_EQ(instrument, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u));
+	const auto& groups = station->LiveRacks().LiveRackGroups(base::DEPTH_LOOPTAKE);
 	ASSERT_EQ(16u, groups.size());
 	const auto id = groups[7].Configuration.Entries.front().GroupId;
-	ASSERT_TRUE(station->RemoveLiveRackGroup(base::DEPTH_LOOPTAKE, id));
-	station->TakeRackGroupJobs();
-	EXPECT_EQ(8u, station->ActiveRackTemplate()->Configuration.Channel);
-	EXPECT_EQ(instrument, station->ActiveRackTemplate()->Chain->GetPlugin(0u));
+	ASSERT_TRUE(station->LiveRacks().RemoveLiveRackGroup(base::DEPTH_LOOPTAKE, id));
+	station->LiveRacks().TakeRackGroupJobs();
+	EXPECT_EQ(8u, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
+	EXPECT_EQ(instrument, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u));
 }
 
 TEST(VstStaging, SharedSuccessorWrapsFromChannelSixteenAndReservesChannelOneUntilPublication)
@@ -606,20 +606,20 @@ TEST(VstStaging, SharedSuccessorWrapsFromChannelSixteenAndReservesChannelOneUnti
 	entry.Path = "instrument.vst3";
 	station->RestoreRackTemplates({}, {}, {}, io::JamFile::VstRackMode::SharedStation,
 		io::JamFile::VstRackGroup{16u, {entry}}, false);
-	auto restored = station->TakeAutomaticRackLoadResults();
+	auto restored = station->LiveRacks().TakeAutomaticRackLoadResults();
 	ASSERT_EQ(1u, restored.size());
 	CompleteTemplateLoad(station, restored.front(), {std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument)});
 	ASSERT_EQ(Status::Ready, restored.front()->State) << restored.front()->Diagnostic;
 	ASSERT_EQ(16u, restored.front()->Channel);
-	const auto promotion = station->InstantiateRackTemplate();
+	const auto promotion = station->LiveRacks().InstantiateRackTemplate();
 	ASSERT_TRUE(promotion);
 	EXPECT_EQ(1u, promotion->Channel);
-	EXPECT_TRUE(station->TemplateChannelReserved(0u));
-	EXPECT_TRUE(station->TemplateChannelReserved(15u));
+	EXPECT_TRUE(station->LiveRacks().TemplateChannelReserved(0u));
+	EXPECT_TRUE(station->LiveRacks().TemplateChannelReserved(15u));
 	CompleteTemplateLoad(station, promotion, {std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument)});
 	ASSERT_EQ(Status::Ready, promotion->State) << promotion->Diagnostic;
-	EXPECT_TRUE(station->TemplateChannelReserved(0u));
-	EXPECT_FALSE(station->TemplateChannelReserved(15u));
+	EXPECT_TRUE(station->LiveRacks().TemplateChannelReserved(0u));
+	EXPECT_FALSE(station->LiveRacks().TemplateChannelReserved(15u));
 	EXPECT_FALSE(station->MidiChannelRoutes()[15].PluginIds.empty());
 }
 
@@ -631,36 +631,36 @@ TEST(VstStaging, FxOnlyTemplateCanBeStoredAndModeChangesKeepTheLiveProcessors)
 	io::JamFile::VstEntry effectEntry;
 	effectEntry.Path = "effect.vst3";
 	const auto effect = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
-	const auto fxOnly = station->EditActiveRackTemplate({effectEntry});
+	const auto fxOnly = station->LiveRacks().EditActiveRackTemplate({effectEntry});
 	CompleteTemplateLoad(station, fxOnly, {effect});
 	ASSERT_TRUE(fxOnly);
 	ASSERT_EQ(Status::Ready, fxOnly->State) << fxOnly->Diagnostic;
 	EXPECT_EQ(0u, fxOnly->Channel);
 	EXPECT_NE(std::string::npos, fxOnly->Diagnostic.find("instrument"));
-	ASSERT_TRUE(station->ActiveRackTemplate());
-	const auto& active = *station->ActiveRackTemplate();
+	ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+	const auto& active = *station->LiveRacks().ActiveRackTemplate();
 	auto entries = active.Configuration.Entries;
 	ASSERT_TRUE(vst::RackState::CaptureEntries(*active.Chain, entries));
-	ASSERT_TRUE(station->SetRackTemplate(entries));
+	ASSERT_TRUE(station->LiveRacks().SetRackTemplate(entries));
 	io::JamFile::VstEntry instrumentEntry;
 	instrumentEntry.Path = "instrument.vst3";
 	entries.push_back(instrumentEntry);
 	const auto instrument = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument);
-	const auto append = station->EditActiveRackTemplate(entries);
+	const auto append = station->LiveRacks().EditActiveRackTemplate(entries);
 	CompleteTemplateLoad(station, append, {nullptr, instrument});
 	ASSERT_TRUE(append);
 	ASSERT_EQ(Status::Ready, append->State) << append->Diagnostic;
 	EXPECT_EQ(1u, append->Channel);
-	ASSERT_TRUE(station->SetRackMode(Mode::NewRackPerTake));
-	ASSERT_TRUE(station->SetRackMode(Mode::NewRackPerLoop));
-	ASSERT_TRUE(station->SetRackMode(Mode::SharedStation));
-	EXPECT_TRUE(station->TakeRackGroupJobs().empty());
-	ASSERT_TRUE(station->ActiveRackTemplate());
-	EXPECT_EQ(effect, station->ActiveRackTemplate()->Chain->GetPlugin(0u));
-	EXPECT_EQ(instrument, station->ActiveRackTemplate()->Chain->GetPlugin(1u));
-	EXPECT_EQ(1u, station->ActiveRackTemplate()->Configuration.Channel);
-	ASSERT_TRUE(station->RackTemplate());
-	EXPECT_EQ(1u, station->RackTemplate()->size());
+	ASSERT_TRUE(station->LiveRacks().SetRackMode(Mode::NewRackPerTake));
+	ASSERT_TRUE(station->LiveRacks().SetRackMode(Mode::NewRackPerLoop));
+	ASSERT_TRUE(station->LiveRacks().SetRackMode(Mode::SharedStation));
+	EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
+	ASSERT_TRUE(station->LiveRacks().ActiveRackTemplate());
+	EXPECT_EQ(effect, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(0u));
+	EXPECT_EQ(instrument, station->LiveRacks().ActiveRackTemplate()->Chain->GetPlugin(1u));
+	EXPECT_EQ(1u, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
+	ASSERT_TRUE(station->LiveRacks().RackTemplate());
+	EXPECT_EQ(1u, station->LiveRacks().RackTemplate()->size());
 }
 
 TEST(VstStaging, RackTemplateShortcutUsesTheNumberedStationModeAcrossViewsAndConsumesRelease)
@@ -677,9 +677,9 @@ TEST(VstStaging, RackTemplateShortcutUsesTheNumberedStationModeAcrossViewsAndCon
 		{}, {}, {}, [&](std::string text) { feedback = std::move(text); }});
 	io::JamFile::VstEntry entry;
 	entry.Path = "test.vst3";
-	ASSERT_TRUE(second->SetRackMode(io::JamFile::VstRackMode::NewRackPerLoop));
+	ASSERT_TRUE(second->LiveRacks().SetRackMode(io::JamFile::VstRackMode::NewRackPerLoop));
 	for (const auto& station : {first, second})
-		CompleteTemplateLoad(station, station->EditActiveRackTemplate({entry}),
+		CompleteTemplateLoad(station, station->LiveRacks().EditActiveRackTemplate({entry}),
 			{std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument)});
 
 	actions::KeyAction key;
@@ -697,9 +697,9 @@ TEST(VstStaging, RackTemplateShortcutUsesTheNumberedStationModeAcrossViewsAndCon
 		controls.Pump();
 		EXPECT_NE(std::string::npos, feedback.find("Station 2"));
 		EXPECT_NE(std::string::npos, feedback.find("MIDI ch 1"));
-		EXPECT_TRUE(hidden->TakeRackGroupJobs().empty());
-		EXPECT_TRUE(first->TakeRackGroupJobs().empty());
-		EXPECT_TRUE(second->TakeRackGroupJobs().empty());
+		EXPECT_TRUE(hidden->LiveRacks().TakeRackGroupJobs().empty());
+		EXPECT_TRUE(first->LiveRacks().TakeRackGroupJobs().empty());
+		EXPECT_TRUE(second->LiveRacks().TakeRackGroupJobs().empty());
 
 		key.KeyActionType = actions::KeyAction::KEY_UP;
 		key.Modifiers = base::Action::MODIFIER_NONE;
@@ -710,7 +710,7 @@ TEST(VstStaging, RackTemplateShortcutUsesTheNumberedStationModeAcrossViewsAndCon
 	}
 	key.KeyChar = '1';
 	EXPECT_TRUE(controls.HandleTemplateShortcut(key));
-	const auto shared = first->TakeRackGroupJobs();
+	const auto shared = first->LiveRacks().TakeRackGroupJobs();
 	ASSERT_EQ(1u, shared.size());
 	EXPECT_EQ(base::DEPTH_STATION, shared.front().VstRackLoad->Depth);
 	key.KeyChar = '3';
@@ -797,9 +797,9 @@ TEST(VstStaging, RackTemplateModePickerCanSelectLoopDirectlyAndReopenAfterDismis
 	key.KeyChar = 0x0D;
 	EXPECT_TRUE(popups.OnAction(key).IsEaten);
 	controls.Pump();
-	EXPECT_EQ(io::JamFile::VstRackMode::NewRackPerLoop, station->RackMode());
-	EXPECT_TRUE(station->LiveRackGroups(base::DEPTH_LOOPTAKE).empty());
-	EXPECT_TRUE(station->TakeRackGroupJobs().empty());
+	EXPECT_EQ(io::JamFile::VstRackMode::NewRackPerLoop, station->LiveRacks().RackMode());
+	EXPECT_TRUE(station->LiveRacks().LiveRackGroups(base::DEPTH_LOOPTAKE).empty());
+	EXPECT_TRUE(station->LiveRacks().TakeRackGroupJobs().empty());
 }
 
 TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)

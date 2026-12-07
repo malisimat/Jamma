@@ -3210,8 +3210,8 @@ TEST_F(SceneRoutingIntegrationTest, TemplateCableCapturesTheWindowPointerInStati
 	plugin->RenderRole = vst::RenderRole::Instrument;
 	io::JamFile::VstEntry entry;
 	entry.Path = "window-template.vst3";
-	ASSERT_TRUE(station->EditActiveRackTemplate({entry}));
-	auto jobs = station->TakeRackGroupJobs();
+	ASSERT_TRUE(station->LiveRacks().EditActiveRackTemplate({entry}));
+	auto jobs = station->LiveRacks().TakeRackGroupJobs();
 	ASSERT_EQ(1u, jobs.size());
 	jobs.front().VstRackLoad->Processors = {plugin};
 	ASSERT_TRUE(jobs.front().VstRackLoad->PrepareOnUiThread());
@@ -3317,13 +3317,13 @@ TEST_F(SceneRoutingIntegrationTest, TemplateCableCapturesTheWindowPointerInStati
 			EXPECT_FALSE(gui::WorkspaceTestAccess::HasCapture(workspace));
 		};
 		drag(requested);
-		EXPECT_EQ(requested, station->ActiveRackTemplate()->Configuration.Channel);
+		EXPECT_EQ(requested, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
 		drag(11u);
-		EXPECT_EQ(requested, station->ActiveRackTemplate()->Configuration.Channel);
-		EXPECT_NE(std::string::npos, station->RackTemplateDiagnostic().find("MIDI ch 11"));
+		EXPECT_EQ(requested, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
+		EXPECT_NE(std::string::npos, station->LiveRacks().RackTemplateDiagnostic().find("MIDI ch 11"));
 		++requested;
 	}
-	const auto assignedChannel = station->ActiveRackTemplate()->Configuration.Channel;
+	const auto assignedChannel = station->LiveRacks().ActiveRackTemplate()->Configuration.Channel;
 	for (const auto index : {gui::GuiRack::MidiDeselectAllIndex, gui::GuiRack::MidiSelectAllIndex})
 	{
 		const bool selectAll = index == gui::GuiRack::MidiSelectAllIndex;
@@ -3342,7 +3342,7 @@ TEST_F(SceneRoutingIntegrationTest, TemplateCableCapturesTheWindowPointerInStati
 		EXPECT_EQ(selectAll ? 16u : 0u, station->AllowedMidiChannels().size());
 		for (auto channel = 0u; channel < 16u; ++channel)
 			EXPECT_EQ(selectAll, mirroredGrid->ChannelShownActive(channel));
-		EXPECT_EQ(assignedChannel, station->ActiveRackTemplate()->Configuration.Channel);
+		EXPECT_EQ(assignedChannel, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
 	}
 	scene->Shutdown();
 }

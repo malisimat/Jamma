@@ -125,6 +125,9 @@
     <ClInclude Include="src\engine\Station.h">
       <Filter>src\engine</Filter>
     </ClInclude>
+    <ClInclude Include="src\engine\StationLiveRacks.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
     <ClInclude Include="src\engine\StationRemote.h">
       <Filter>src\engine</Filter>
     </ClInclude>
@@ -722,6 +725,9 @@
       <Filter>src\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\engine\Station.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\StationLiveRacks.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
     <ClCompile Include="src\engine\StationRemote.cpp">
