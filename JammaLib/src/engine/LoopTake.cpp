@@ -4464,12 +4464,12 @@ bool LoopTake::SnapshotMidiForExport(MidiExportState& state, const vst::SavedSta
 		exported.PlayIndex = static_cast<unsigned long>(ninjam::PositiveModulo(*exported.SourcePosition, exported.LoopLengthSamps));
 	}
 	exported.Quantisation = MidiQuantisation();
-	const auto base = _midiBaseGridPacked.load(std::memory_order_acquire);
-	exported.BaseIntervalSamps = ResolvedMidiQuantisation().BaseIntervalSamps;
-	exported.BaseDivisions = static_cast<std::uint32_t>(base);
+	const auto resolved = _ResolvedMidiQuantisation(exported.Quantisation);
+	exported.BaseIntervalSamps = resolved.BaseIntervalSamps;
+	exported.BaseDivisions = resolved.BaseDivisions;
 	// A saved session starts locally; remote beat geometry belongs to the live
 	// authority lifetime rather than the portable local tap grid.
-	if (ResolvedMidiQuantisation().HasRemoteGrid())
+	if (resolved.HasRemoteGrid())
 	{
 		exported.BaseIntervalSamps = 0u;
 		exported.BaseDivisions = 0u;
