@@ -17,7 +17,6 @@ LoopGridEditor::LoopGridEditor(Host host, utils::Size2d size) :
 {
 	auto feedbackParams = gui::GuiLabelParams::PanelHeader("", 330u);
 	feedbackParams.UseDarkFlatBackground();
-	feedbackParams.FontSize = graphics::FontOptions::FONT_COMPACT;
 	feedbackParams.Position = {};
 	_feedback = std::make_shared<gui::GuiLabel>(feedbackParams);
 	_feedback->Init();
