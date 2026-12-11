@@ -58,6 +58,17 @@ entries when either limit is reached. At most 32 entries are appended per main
 loop iteration so bursts do not cause an unbounded UI update. Restarting Jamma
 clears this in-memory history.
 
+## Record the live output
+
+In **Timing** settings, choose a **Recording mode**, then click **Record Output**.
+
+- **Stereo performance** records DAC 1 and 2 with the routed live monitor mix.
+- **All device channels** records every active DAC and mixes in the raw ADC channels with latency alignment. Extra ADC channels wrap across the available DAC channels.
+
+Click **Stop Recording** and wait for the saved path in the recording status.
+Recordings are floating-point WAV files in the Windows Music folder under
+`Jamma/Recordings`.
+
 ## Performance controls reference
 
 The same reference is available through `/help`. Main-window bindings depend on

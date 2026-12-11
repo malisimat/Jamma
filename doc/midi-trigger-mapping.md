@@ -142,3 +142,14 @@ Older assets retain their known semantics: an unmarked L-1 release is treated as
 real because its physical origin cannot be recovered. Naturally unmatched legacy
 tails can still use seam matching. Source persistence stays unquantised. Replacing
 an endpoint in the editor clears obsolete held-boundary provenance.
+
+## Live audio input monitoring
+
+Use **M** on a wired ADC input card to hear the input through its local
+Station even while the trigger is idle. The button lights when any binding
+for that ADC has monitoring enabled. Toggling it applies to the existing
+bindings for that ADC and keeps them available for loop capture.
+
+Monitoring defaults to off in existing rigs. Keep the original rig if you
+need to reopen it in Jamma 5.0.9. A rig saved with monitoring enabled uses
+input entries that require the newer reader.
