@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <optional>
 #include <tuple>
 #include "MusicalTransport.h"
 #include "../base/PublishedAudioSnapshot.h"
@@ -47,7 +48,15 @@ namespace utils
 		std::shared_ptr<const RecordingSeed> ReserveRecordingSeedOnOwner(RecordingSeed seed);
 		void CancelRecordingSeedOnOwner(std::uint64_t version) noexcept;
 		bool RecordingSeedReadyAtAudioBoundary(std::uint64_t version) const noexcept;
-		void ConsumeRecordingSeedAtAudioBoundary(std::uint64_t version) noexcept;
+		struct AcceptedRecordingSeedAnchor
+		{
+			std::uint64_t DeviceSample = 0u;
+			std::uint64_t EpochStartDeviceSample = 0u;
+		};
+		void ConsumeRecordingSeedAtAudioBoundary(std::uint64_t version,
+			std::optional<std::uint64_t> acceptedDeviceSample = std::nullopt) noexcept;
+		std::optional<AcceptedRecordingSeedAnchor> RecordingSeedAnchorAtAudioBoundary() const noexcept;
+		void BeginRecordingSeedEpoch() noexcept;
 
 		enum class CommandType : std::uint8_t
 		{
@@ -150,11 +159,16 @@ namespace utils
 		MusicalPosition CurrentMusicalPosition(unsigned int sampleRate) const noexcept;
 
 	private:
+		void _InvalidateRecordingSeedAnchor() noexcept;
 		base::PublishedAudioSnapshot<const RecordingSeed> _recordingSeed;
 		std::uint64_t _recordingSeedOwnerVersion = 0u; // Serialized job owner.
 		std::atomic<std::uint64_t> _recordingSeedPublishedVersion{ 0u };
 		std::atomic<std::uint64_t> _recordingSeedConsumedVersion{ 0u }; // Callback writes.
 		std::atomic<std::uint64_t> _recordingSeedCancelledVersion{ 0u }; // Clear cancels pending work.
+		std::atomic<std::uint64_t> _recordingSeedAcceptedVersion{ 0u };
+		std::atomic<std::uint64_t> _recordingSeedEpochSceneSample{ 0u };
+		AcceptedRecordingSeedAnchor _recordingSeedAnchor; // Callback owner.
+		std::uint64_t _recordingSeedAnchorEpochSceneSample = 0u; // Callback owner.
 		std::atomic<std::uint64_t> _loopCount;
 		std::atomic<std::uint64_t> _sceneSamplePos{ 0u };
 		std::atomic_uint _sampOffset;

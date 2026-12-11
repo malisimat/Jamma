@@ -135,7 +135,8 @@ namespace audio
 		{
 			return *_callbackStations;
 		}
-		std::uint64_t GetAudioSampleCounter() const { return _audioSampleCounter.load(std::memory_order_relaxed); }
+		// MIDI ingress closes capture using completed callbacks, including their grid origins.
+		std::uint64_t GetAudioSampleCounter() const { return _audioSampleCounter.load(std::memory_order_acquire); }
 		const midi::MidiClockAnchor& GetMidiClockAnchor() const { return _midiClockAnchor; }
 		midi::MidiClockAnchor& GetMidiClockAnchor_Ref() { return _midiClockAnchor; }
 		const io::UserConfig& GetUserConfig() const { return _userConfig; }

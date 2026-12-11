@@ -1017,6 +1017,333 @@ TEST(LoopTakeMidiTiming, FirstMasterRecordsFromMidiPressBeforeAudioTakeIsPublish
 	EXPECT_EQ(200u, LoopTake::ResolveMidiRecordSampleFromTrigger(100u, 0xffff'ff9cu));
 }
 
+static void CheckFirstMidiMasterRepeats(bool prepareWhileIngressIsPending)
+{
+	auto station = MakeStation("midi-master");
+	auto take = MakeLoopTake();
+	auto clock = std::make_shared<Timer>();
+	station->SetClock(clock);
+	station->AddTake(take);
+	station->SetGlobalMidiQuantState(io::JamFile::GlobalMidiQuantState::All);
+
+	constexpr std::uint32_t triggerSample = 10000u;
+	constexpr std::uint32_t loopLength = 88200u;
+	constexpr std::uint32_t stopSample = triggerSample + loopLength;
+	constexpr std::uint32_t grace = 4410u;
+	constexpr std::uint32_t activationSample = stopSample + grace;
+	constexpr std::uint32_t gridOnset = 22050u;
+	audio::PlaybackRateHistory history(16u);
+	ASSERT_TRUE(history.Append(triggerSample - 128u, { 1.0, 1.0, 1.0, 128u, 1u }));
+	clock->Tick(triggerSample, 0u);
+	take->ConfigureTriggerCapture({ triggerSample, 0, 2u * grace, 0u, 0u });
+	take->Record({}, station->Name(), { 0u }, {}, {}, 0u, triggerSample);
+	station->CommitChanges();
+	ASSERT_EQ(1u, take->GetMidiLoops().size());
+
+	MidiLoopCapturingOutputSink output;
+	output.events.reserve(4u);
+	std::uint32_t deviceSample = triggerSample;
+	const auto runBlock = [&](std::uint32_t frames, bool readMidi)
+	{
+		station->ApplyFirstMasterRecordingAtAudioBoundary(*clock, deviceSample);
+		clock->AdvanceMusicalTransport();
+		audio::PlaybackRateBlock block{ 1.0, 1.0, 1.0, frames, 1u };
+		block.MasterPositionWhole = clock->AbsoluteSamplePos();
+		block.MasterPositionFraction = clock->MusicalFractionAtAudioBoundary();
+		block.MasterLength = clock->SeedSourceLength();
+		ASSERT_TRUE(history.Append(deviceSample, block));
+		take->BeginPlaybackRateBlock(block, deviceSample, &history, false, 1.0);
+		clock->SetBlockMusicalAdvance(block.Advance(frames), block.RateAt(0u));
+		station->BeginCaptureAudioBoundary(deviceSample, clock->SceneSamplePos(), clock->AbsoluteSamplePos());
+		if (readMidi)
+			EXPECT_EQ(1u, take->ReadMidiBlock(deviceSample, frames, output));
+		take->EndMultiPlay(frames);
+		take->EndMultiWrite(frames, true, Audible::AUDIOSOURCE_ADC);
+		clock->Tick(frames, 0u);
+		deviceSample += frames;
+	};
+	ASSERT_NO_FATAL_FAILURE(runBlock(prepareWhileIngressIsPending ? loopLength : loopLength + grace, false));
+	ASSERT_TRUE(take->RecordMidiEvent(MidiEvent::MakeNoteOn(triggerSample + 22000u, 0u, 60u, 100u), deviceSample));
+	ASSERT_TRUE(take->RecordMidiEvent(MidiEvent::MakeNoteOff(triggerSample + 23000u, 0u, 60u), deviceSample));
+
+	actions::TriggerAction stop;
+	stop.ActionType = actions::TriggerAction::TRIGGER_REC_END;
+	stop.TargetId = take->Id();
+	stop.SampleCount = loopLength;
+	stop.MidiSample = stopSample;
+	io::UserConfig config{};
+	config.Audio.SampleRate = 44100u;
+	stop.SetUserConfig(config);
+	ASSERT_TRUE(station->OnAction(stop).IsEaten);
+	station->CommitChanges();
+	ASSERT_TRUE(take->FirstMasterActivationPending());
+	ASSERT_TRUE(take->MidiTriggerCapturePending());
+	ASSERT_EQ(loopLength, take->VisualLoopLengthSamps());
+	if (prepareWhileIngressIsPending)
+	{
+		ASSERT_NO_FATAL_FAILURE(runBlock(grace, true));
+		EXPECT_TRUE(output.events.empty());
+		EXPECT_EQ(0u, clock->SeedSourceLength());
+		ASSERT_TRUE(take->FirstMasterActivationPending());
+	}
+
+	ASSERT_EQ(activationSample, deviceSample);
+	take->CompleteMidiIngressPump(deviceSample);
+	ASSERT_FALSE(take->MidiTriggerCapturePending());
+	ASSERT_EQ(2u, take->GetMidiLoops().front()->EventCount());
+	EXPECT_TRUE(take->ResolvedMidiQuantisation().Enabled);
+	EXPECT_EQ(MidiQuantisationFraction::Quarter, take->ResolvedMidiQuantisation().Fraction);
+
+	// Let one repeat settle. Each subsequent read covers the grid line and
+	// the late onset the stale cursor would emit at the same phase each lap.
+	constexpr std::uint32_t lead = 32u;
+	constexpr std::uint32_t readFrames = grace + 2048u;
+	ASSERT_NO_FATAL_FAILURE(runBlock(loopLength + gridOnset - grace - lead, false));
+	ASSERT_FALSE(take->FirstMasterActivationPending());
+	ASSERT_EQ(loopLength, clock->SeedSourceLength());
+	for (const auto repeat : { 2u, 3u })
+	{
+		SCOPED_TRACE(repeat);
+		ASSERT_EQ(gridOnset - lead, clock->SampOffset());
+		const auto expectedOnset = deviceSample + gridOnset - clock->SampOffset();
+		EXPECT_EQ(triggerSample + repeat * loopLength + gridOnset, expectedOnset);
+		output.events.clear();
+		ASSERT_NO_FATAL_FAILURE(runBlock(readFrames, true));
+		const auto onset = std::find_if(output.events.begin(), output.events.end(),
+			[](const auto& captured) { return captured.event.IsNoteOn(); });
+		ASSERT_NE(output.events.end(), onset);
+		EXPECT_EQ(expectedOnset, onset->event.sampleOffset);
+		EXPECT_EQ(1, std::count_if(output.events.begin(), output.events.end(),
+			[](const auto& captured) { return captured.event.IsNoteOn(); }));
+		if (repeat == 2u)
+			ASSERT_NO_FATAL_FAILURE(runBlock(loopLength - readFrames, false));
+	}
+}
+
+TEST(LoopTakeMidiTiming, FirstMasterRepeatsOnTransportGridAfterPendingIngress)
+{
+	CheckFirstMidiMasterRepeats(true);
+}
+
+TEST(LoopTakeMidiTiming, FirstMasterRepeatsOnTransportGridWhenIngressIsReady)
+{
+	CheckFirstMidiMasterRepeats(false);
+}
+
+enum class PredelayGridTransition { Stable, RateChange, Reclock, RemoveMaster };
+
+static void CheckPredelayRepeatsOnAcceptedMasterGrid(int startFromActivation, double delayMs,
+	PredelayGridTransition transition = PredelayGridTransition::Stable)
+{
+	auto station = MakeStation("predelay-grid");
+	auto master = MakeLoopTake();
+	auto clock = std::make_shared<Timer>();
+	station->SetClock(clock);
+	station->SetSampleRate(48000.0f);
+	station->SetVisible(true);
+	station->SetEnabled(true);
+	station->AddTake(master);
+	station->SetGlobalMidiQuantState(io::JamFile::GlobalMidiQuantState::All);
+
+	constexpr std::uint32_t loopLength = 48000u;
+	constexpr std::uint32_t activation = 200000u;
+	constexpr std::uint32_t masterStart = activation - loopLength - 5000u;
+	constexpr std::uint32_t stopSample = masterStart + loopLength;
+	const auto trigger = static_cast<std::uint32_t>(activation + startFromActivation);
+	const auto effective = static_cast<std::uint32_t>(trigger - std::llround(delayMs * 48.0));
+	audio::PlaybackRateHistory history(16u);
+	ASSERT_TRUE(history.Append(100000u, { 1.0, 1.0, 1.0, masterStart - 100000u }));
+	clock->Tick(masterStart, 0u);
+	master->ConfigureTriggerCapture({ masterStart, 0, 9600u, 0u, 0u });
+	master->Record({}, station->Name(), { 0u }, {}, {}, 0u, masterStart);
+	station->CommitChanges();
+
+	std::uint32_t deviceSample = masterStart;
+	std::shared_ptr<LoopTake> take;
+	MidiLoopCapturingOutputSink output;
+	output.events.reserve(4u);
+	const auto runBlock = [&](std::uint32_t frames, bool readMidi = false, double rate = 1.0)
+	{
+		station->ApplyFirstMasterRecordingAtAudioBoundary(*clock, deviceSample);
+		clock->AdvanceMusicalTransport();
+		audio::PlaybackRateBlock block{ rate, rate, 1.0, frames };
+		block.MasterPositionWhole = clock->AbsoluteSamplePos();
+		block.MasterPositionFraction = clock->MusicalFractionAtAudioBoundary();
+		block.MasterRecordingRate = clock->MasterRecordingPlaybackRate();
+		block.MasterLength = clock->SeedSourceLength();
+		ASSERT_TRUE(history.Append(deviceSample, block));
+		station->BeginPlaybackRateBlock(block, deviceSample, &history, false, 1.0);
+		station->BeginCaptureAudioBoundary(deviceSample, clock->SceneSamplePos(), clock->AbsoluteSamplePos(),
+			std::nullopt, {}, clock.get());
+		if (readMidi) take->ReadMidiBlock(deviceSample, frames, output);
+		for (const auto& active : { master, take })
+			if (active)
+			{
+				active->EndMultiPlay(frames);
+				active->EndMultiWrite(frames, true, Audible::AUDIOSOURCE_ADC);
+			}
+		clock->SetBlockMusicalAdvance(block.Advance(frames, block.MasterRecordingRate), block.RateAt(0u));
+		clock->Tick(frames, 0u);
+		deviceSample += frames;
+	};
+	const auto firstStopBoundary = (std::min)(trigger, activation);
+	if (transition == PredelayGridTransition::Stable || transition == PredelayGridTransition::RemoveMaster)
+		ASSERT_NO_FATAL_FAILURE(runBlock(firstStopBoundary - masterStart));
+	else
+	{
+		ASSERT_NO_FATAL_FAILURE(runBlock(firstStopBoundary - masterStart - 1024u));
+		if (transition == PredelayGridTransition::Reclock) clock->Clear();
+		ASSERT_NO_FATAL_FAILURE(runBlock(1024u, false, transition == PredelayGridTransition::RateChange ? 1.5 : 1.0));
+	}
+	ASSERT_TRUE(master->RecordMidiEvent(MidiEvent::MakeNoteOn(masterStart + 12000u, 0u, 59u, 100u), deviceSample));
+	ASSERT_TRUE(master->RecordMidiEvent(MidiEvent::MakeNoteOff(masterStart + 12500u, 0u, 59u), deviceSample));
+
+	io::UserConfig config;
+	config.Audio.SampleRate = 48000u;
+	actions::TriggerAction stop;
+	stop.ActionType = actions::TriggerAction::TRIGGER_REC_END;
+	stop.TargetId = master->Id();
+	stop.SampleCount = loopLength;
+	stop.MidiSample = stopSample;
+	stop.SetUserConfig(config);
+	ASSERT_TRUE(station->OnAction(stop).IsEaten);
+	station->CommitChanges();
+	ASSERT_TRUE(clock->PendingRecordingSeedOnOwner());
+
+	actions::TriggerAction start;
+	start.ActionType = actions::TriggerAction::TRIGGER_REC_START;
+	start.MidiSample = trigger;
+	start.PreDelayMs = delayMs;
+	start.MidiInputDevices = { "Keys" };
+	start.SetUserConfig(config);
+	if (trigger >= activation)
+	{
+		master->CompleteMidiIngressPump(activation);
+		ASSERT_FALSE(master->MidiTriggerCapturePending());
+		ASSERT_NO_FATAL_FAILURE(runBlock(trigger - activation, false,
+			transition == PredelayGridTransition::RateChange ? 0.5 : 1.0));
+		ASSERT_EQ(loopLength, clock->SeedSourceLength());
+		ASSERT_FALSE(clock->PendingRecordingSeedOnOwner());
+	}
+	if (transition == PredelayGridTransition::RemoveMaster)
+	{
+		station->CommitChanges(); // Drain the callback receipt before owner-side removal.
+		ASSERT_TRUE(clock->RecordingSeedAnchorAtAudioBoundary());
+		ASSERT_TRUE(station->DitchTake(master));
+		ASSERT_FALSE(clock->RecordingSeedAnchorAtAudioBoundary());
+		EXPECT_EQ(loopLength, clock->SeedSourceLength());
+		return;
+	}
+	const auto started = station->OnAction(start);
+	ASSERT_TRUE(started.IsEaten);
+	take = station->GetLoopTakes().back();
+	ASSERT_EQ(started.TargetId, take->Id());
+	station->CommitChanges();
+	if (trigger < activation)
+	{
+		ASSERT_NO_FATAL_FAILURE(runBlock(activation - trigger));
+		master->CompleteMidiIngressPump(activation);
+		ASSERT_FALSE(master->MidiTriggerCapturePending());
+	}
+	// The 512 extra source samples before acceptance are balanced by the 512
+	// fewer after it. Playback settles at unity, but device subtraction at
+	// the anchor would still save a grid origin 512 samples away.
+	if (transition == PredelayGridTransition::RateChange) ASSERT_NO_FATAL_FAILURE(runBlock(512u, false, 0.5));
+	ASSERT_NO_FATAL_FAILURE(runBlock(8192u));
+	ASSERT_EQ(loopLength, clock->SeedSourceLength());
+	ASSERT_FALSE(clock->PendingRecordingSeedOnOwner());
+	ASSERT_TRUE(history.Query(effective));
+	ASSERT_EQ(effective >= activation, history.QueryMusicalPosition(effective).has_value());
+	const auto anchor = clock->RecordingSeedAnchorAtAudioBoundary();
+	ASSERT_TRUE(anchor);
+	ASSERT_EQ(activation, anchor->DeviceSample);
+	if (transition == PredelayGridTransition::Reclock)
+	{
+		EXPECT_EQ(activation - 1024u, anchor->EpochStartDeviceSample);
+		EXPECT_EQ(0u, take->MidiQuantisationTransportStartSamps());
+		return;
+	}
+	if (transition == PredelayGridTransition::RateChange)
+		EXPECT_EQ(872u, take->MidiQuantisationTransportStartSamps());
+
+	auto settings = take->MidiQuantisation();
+	settings.GrainSamps = clock->QuantiseSamps();
+	take->SetMidiQuantisation(settings);
+	const auto interval = take->ResolvedMidiQuantisation().GridInterval();
+	ASSERT_GT(interval, 0u);
+	ASSERT_EQ(0u, loopLength % interval);
+	const auto minimumNote = (std::max)(trigger, effective) + 3000u;
+	const auto expectedRecordingOnset = static_cast<std::uint32_t>(masterStart
+		+ ((minimumNote - masterStart + interval - 1u) / interval) * interval);
+	station->ObservePhysicalMidiForRecording(MidiEvent::MakeNoteOn(expectedRecordingOnset - 100u, 0u, 60u, 100u), "Keys");
+	station->ObservePhysicalMidiForRecording(MidiEvent::MakeNoteOff(expectedRecordingOnset + 400u, 0u, 60u), "Keys");
+	ASSERT_NO_FATAL_FAILURE(runBlock(trigger + loopLength - deviceSample));
+	stop.TargetId = take->Id();
+	stop.MidiSample = trigger + loopLength;
+	ASSERT_TRUE(station->OnAction(stop).IsEaten);
+	station->CompleteMidiIngressPump(trigger + loopLength + 12000u);
+	ASSERT_FALSE(take->MidiTriggerCapturePending());
+	ASSERT_FALSE(take->IsCaptureCancelled());
+	ASSERT_EQ(loopLength, take->VisualLoopLengthSamps());
+	station->CommitChanges();
+
+	ASSERT_NO_FATAL_FAILURE(runBlock(loopLength));
+	const auto recordingPhase = (expectedRecordingOnset - masterStart) % loopLength;
+	constexpr auto lead = 2048u;
+	const auto toOnset = (loopLength + recordingPhase - clock->SampOffset()) % loopLength;
+	ASSERT_GT(toOnset, lead);
+	ASSERT_NO_FATAL_FAILURE(runBlock(toOnset - lead));
+	for (const auto repeat : { 1u, 2u })
+	{
+		SCOPED_TRACE(repeat);
+		const auto expected = deviceSample + (loopLength + recordingPhase - clock->SampOffset()) % loopLength;
+		output.events.clear();
+		ASSERT_NO_FATAL_FAILURE(runBlock(2u * lead, true));
+		const auto onset = std::find_if(output.events.begin(), output.events.end(),
+			[](const auto& captured) { return captured.event.IsNoteOn(); });
+		ASSERT_NE(output.events.end(), onset);
+		EXPECT_EQ(expected, onset->event.sampleOffset);
+		EXPECT_EQ(1, std::count_if(output.events.begin(), output.events.end(),
+			[](const auto& captured) { return captured.event.IsNoteOn(); }));
+		if (repeat == 1u) ASSERT_NO_FATAL_FAILURE(runBlock(loopLength - 2u * lead));
+	}
+}
+
+TEST(LoopTakeMidiTiming, PositivePredelayAcrossMasterAcceptanceRepeatsOnTransportGrid)
+{
+	CheckPredelayRepeatsOnAcceptedMasterGrid(512, 86.0);
+}
+
+TEST(LoopTakeMidiTiming, PositivePredelayAfterMasterAcceptanceRepeatsOnTransportGrid)
+{
+	CheckPredelayRepeatsOnAcceptedMasterGrid(8192, 86.0);
+}
+
+TEST(LoopTakeMidiTiming, ZeroPredelayAfterMasterAcceptanceRepeatsOnTransportGrid)
+{
+	CheckPredelayRepeatsOnAcceptedMasterGrid(512, 0.0);
+}
+
+TEST(LoopTakeMidiTiming, NegativePredelayAcrossMasterAcceptanceRepeatsOnTransportGrid)
+{
+	CheckPredelayRepeatsOnAcceptedMasterGrid(-512, -86.0);
+}
+
+TEST(LoopTakeMidiTiming, PositivePredelayAcrossMasterAcceptanceIntegratesRateHistory)
+{
+	CheckPredelayRepeatsOnAcceptedMasterGrid(512, 86.0, PredelayGridTransition::RateChange);
+}
+
+TEST(LoopTakeMidiTiming, PositivePredelayDoesNotUsePreReclockHistoryForFirstMasterGrid)
+{
+	CheckPredelayRepeatsOnAcceptedMasterGrid(512, 86.0, PredelayGridTransition::Reclock);
+}
+
+TEST(LoopTakeMidiTiming, FirstMasterRemovalRevokesAcceptedAnchorAfterReceiptIsDrained)
+{
+	CheckPredelayRepeatsOnAcceptedMasterGrid(512, 86.0, PredelayGridTransition::RemoveMaster);
+}
+
 static void CheckFirstMidiMasterBoundary(unsigned int configuredGrain, int stopAge,
 	unsigned int publicationDelay, unsigned int replacement)
 {
@@ -1093,6 +1420,7 @@ static void CheckFirstMidiMasterBoundary(unsigned int configuredGrain, int stopA
 	const auto priorClockPhase = clock->SampOffset();
 	station->CommitChanges();
 	station->ApplyFirstMasterRecordingAtAudioBoundary(*clock, activationBoundary);
+	EXPECT_EQ(replacement == 0u, clock->RecordingSeedAnchorAtAudioBoundary().has_value());
 	if (replacement == 3u)
 	{
 		EXPECT_EQ(0ul, clock->SeedSourceLength());

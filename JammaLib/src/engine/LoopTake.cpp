@@ -566,6 +566,7 @@ void LoopTake::ConfigureTriggerCapture(const TriggerCaptureTiming& timing) noexc
 	_triggerCaptureTiming = timing;
 	_triggerCaptureConfigured = true;
 	_captureBoundaryStarted = false;
+	_captureTransportOriginDeferred = false;
 	_audioCaptureAdmitted.store(true, std::memory_order_relaxed);
 }
 
@@ -877,7 +878,7 @@ void LoopTake::SetCaptureInputHistoryAtAudioBoundary(const audio::InputHistoryVi
 }
 
 void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
-	std::uint64_t sceneSample, std::uint64_t absoluteSample) noexcept
+	std::uint64_t sceneSample, std::uint64_t absoluteSample, const utils::Timer* localClock) noexcept
 {
 	_captureBoundarySample.store(static_cast<std::uint32_t>(deviceSample), std::memory_order_release);
     const auto publishPhase = [&]() noexcept {
@@ -899,20 +900,32 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
 	const auto elapsed = midi::MidiSampleDelta(sample, origin);
     if (firstBoundary)
     {
+        // A negative predelay can place content zero in a later block. Keep
+        // first-boundary accounting tied to the trigger while the grid waits.
+        _captureTransportOriginDeferred = _independentRecording && _triggerCaptureTiming.DelaySamps < 0
+            && _masterRateHistory
+            && !_captureRateOriginReady.load(std::memory_order_acquire);
+    }
+    const auto resolveDeferred = _captureTransportOriginDeferred
+        && _captureRateOriginReady.load(std::memory_order_acquire);
+    if (firstBoundary || resolveDeferred)
+    {
+        if (resolveDeferred) _captureTransportOriginDeferred = false;
         // A take can finalize before its first topology publication. Its baked
         // grid origin is already canonical and must survive that late boundary.
-        if (!_capturePlaybackPrepared.load(std::memory_order_acquire) || _masterRateHistory)
+        const auto playbackPrepared = _capturePlaybackPrepared.load(std::memory_order_acquire);
+        const auto ingressPending = playbackPrepared && _midiTriggerCapturePending.load(std::memory_order_acquire);
+        if (!playbackPrepared || (firstBoundary && _masterRateHistory) || (resolveDeferred && ingressPending))
         {
             auto contentOrigin = _triggerCaptureTiming.ContentTransportOrigin.value_or(
                 static_cast<std::int64_t>(absoluteSample) - elapsed - _triggerCaptureTiming.DelaySamps);
+            bool publishOrigin = true;
 			if (_masterRateHistory && _captureRateOriginReady.load(std::memory_order_acquire))
 			{
-				const auto effective = static_cast<std::int64_t>(_captureMidiPhysicalOrigin)
-					+ _triggerCaptureTiming.SeamSamps - _triggerCaptureTiming.DelaySamps;
-				if (effective < 0) { _captureCancelled.store(true, std::memory_order_release); return; }
-				if (const auto master = _masterRateHistory->QueryMusicalPosition(static_cast<std::uint64_t>(effective)))
+				const auto effective = _captureContentPhysicalOrigin;
+				if (const auto master = _masterRateHistory->QueryMusicalPosition(effective))
 				{
-					const auto description = _masterRateHistory->DescribeAt(static_cast<std::uint64_t>(effective));
+					const auto description = _masterRateHistory->DescribeAt(effective);
 					const auto scale = description && description->RemoteIntervalLengthSamps
 						? (RecordingMasterLengthSamps() ? static_cast<double>(RecordingMasterLengthSamps()) / master->MasterLength : 1.0)
 						: master->RecordingRate / RecordingPlaybackRate();
@@ -921,13 +934,15 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
 					contentOrigin = static_cast<std::int64_t>(std::llround((static_cast<double>(ninjam::PositiveModulo(
 						master->Coordinate.Whole, master->MasterLength)) + master->Coordinate.Fraction) * scale));
 				}
+				else if (resolveDeferred)
+					publishOrigin = false; // Keep the earlier provisional origin without a seeded position at this edge.
 				else if (_triggerCaptureTiming.PendingMasterDeviceOrigin)
 				{
 					const auto age = midi::MidiSampleDelta(static_cast<std::uint32_t>(deviceSample), *_triggerCaptureTiming.PendingMasterDeviceOrigin);
 					const auto pending = age >= 0 && static_cast<std::uint64_t>(age) <= deviceSample
 						? std::optional<std::uint64_t>{deviceSample - age} : std::nullopt;
 					if (!pending) { _captureCancelled.store(true, std::memory_order_release); return; }
-					const auto end = static_cast<std::uint64_t>(effective);
+					const auto end = effective;
 					auto frame = (std::min)(*pending, end);
 					const auto through = (std::max)(*pending, end);
 					double progress = 0.0;
@@ -947,16 +962,44 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
 					}
 					contentOrigin = static_cast<std::int64_t>(std::llround(end < *pending ? -progress : progress));
 				}
-				else contentOrigin = 0; // No master exists at the effective content edge.
+				else
+				{
+					contentOrigin = 0;
+					// The first master may have been accepted after this retained
+					// content edge. Express its phase and the signed history
+					// displacement in the take's recording ruler.
+					const auto anchor = localClock && (!playbackPrepared || ingressPending)
+						? localClock->RecordingSeedAnchorAtAudioBoundary() : std::nullopt;
+					if (anchor && effective >= anchor->EpochStartDeviceSample && effective < anchor->DeviceSample)
+					{
+						if (const auto accepted = _masterRateHistory->QueryMusicalPosition(anchor->DeviceSample))
+							if (const auto progress = _masterRateHistory->QueryDifference(
+								effective, anchor->DeviceSample, RecordingPlaybackRate()))
+							{
+								const auto masterPhase = ninjam::PositiveModulo(accepted->Coordinate.Whole, accepted->MasterLength)
+									+ accepted->Coordinate.Fraction;
+								contentOrigin = static_cast<std::int64_t>(std::llround(
+									masterPhase * accepted->RecordingRate / RecordingPlaybackRate() - *progress));
+							}
+					}
+				}
 			}
-            _midiCaptureTransportOrigin.store(contentOrigin, std::memory_order_release);
-            const auto interval = ResolvedMidiQuantisation().GridInterval();
-            const auto gridOrigin = contentOrigin < 0 && interval > 0u
-                ? _NormalizeLoopIndex(contentOrigin, interval) : (std::max)(std::int64_t{0}, contentOrigin);
-            CaptureMidiTransportStartAtAudioBoundary(static_cast<std::uint64_t>(gridOrigin));
+            if (publishOrigin)
+            {
+                _midiCaptureTransportOrigin.store(contentOrigin, std::memory_order_release);
+                // MIDI ingress owns the baked grid. A late deferred lookup must
+                // never overwrite the published grid after ingress has closed.
+                if (!resolveDeferred)
+                {
+                    const auto interval = ResolvedMidiQuantisation().GridInterval();
+                    const auto gridOrigin = contentOrigin < 0 && interval > 0u
+                        ? _NormalizeLoopIndex(contentOrigin, interval) : (std::max)(std::int64_t{0}, contentOrigin);
+                    CaptureMidiTransportStartAtAudioBoundary(static_cast<std::uint64_t>(gridOrigin));
+                }
+            }
         }
-        CaptureFirstRecordBlockSceneAtAudioBoundary(sceneSample);
     }
+    if (firstBoundary) CaptureFirstRecordBlockSceneAtAudioBoundary(sceneSample);
 	auto cursor = static_cast<std::int64_t>(constants::MaxLoopFadeSamps) + elapsed
 		- _triggerCaptureTiming.SourceAgeSamps + _triggerCaptureTiming.DelaySamps;
 	const auto physicalInputStart = deviceSample >= _triggerCaptureTiming.SourceAgeSamps
@@ -985,13 +1028,14 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
 		+ _triggerCaptureTiming.DelaySamps - _triggerCaptureTiming.SeamSamps;
 	if (!state->Loops.empty() && (begin < 0 || (_recordedSampCount.load(std::memory_order_relaxed) == 0 && cursor > begin)))
 		_audioCaptureAdmitted.store(false, std::memory_order_release);
-	const auto activate = _capturePlaybackPrepared.load(std::memory_order_acquire)
-        && _capturePlaybackPending.exchange(false, std::memory_order_acq_rel);
+	const auto preparation = _capturePlaybackPrepared.load(std::memory_order_acquire)
+		? _capturePlaybackPending.exchange(CapturePlaybackPreparation::None, std::memory_order_acq_rel)
+		: CapturePlaybackPreparation::None;
 	const auto sourcePosition = CaptureSourcePositionAtDeviceSample(static_cast<std::uint32_t>(deviceSample));
 	const auto contentPosition = sourcePosition ? static_cast<long long>(std::floor(*sourcePosition))
 		: static_cast<long long>(elapsed) + _triggerCaptureTiming.DelaySamps;
 	const auto midiLength = _midiVisualLoopLength.load(std::memory_order_relaxed);
-	if (activate && midiLength > 0)
+	if (preparation == CapturePlaybackPreparation::AudioAndMidi && midiLength > 0)
 	{
 		_midiSourceWhole = contentPosition;
 		_midiSourceFraction = sourcePosition ? *sourcePosition - std::floor(*sourcePosition) : 0.0;
@@ -1001,7 +1045,7 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
 		if (loop)
 		{
 			loop->SetTriggerCaptureCursor(cursor);
-			if (activate && loop->LoopLength() > 0)
+			if (preparation != CapturePlaybackPreparation::None && loop->LoopLength() > 0)
 				loop->SetBodyPlayIndex(_NormalizeLoopIndex(contentPosition
 					+ _captureOutputAdvance.load(std::memory_order_relaxed), loop->LoopLength()));
 		}
@@ -1636,7 +1680,7 @@ void LoopTake::CaptureMappedSourceAnchors(std::int64_t sourceCoordinateSamps, st
 {
 	// Configured capture publishes its final cursor at the activation boundary.
 	if (_triggerCaptureConfigured && (!_capturePlaybackPrepared.load(std::memory_order_acquire)
-		|| _capturePlaybackPending.load(std::memory_order_acquire)))
+		|| _capturePlaybackPending.load(std::memory_order_acquire) != CapturePlaybackPreparation::None))
 		return;
 
 	if (RecordingMasterLengthSamps() > 0ul)
@@ -1677,7 +1721,7 @@ void LoopTake::RestoreMappedSourceCoordinate(std::int64_t sourceCoordinateSamps,
 	if (_hasPlaybackRateBlock) return;
 	// Configured capture publishes its final cursor at the activation boundary.
 	if (_triggerCaptureConfigured && (!_capturePlaybackPrepared.load(std::memory_order_acquire)
-		|| _capturePlaybackPending.load(std::memory_order_acquire)))
+		|| _capturePlaybackPending.load(std::memory_order_acquire) != CapturePlaybackPreparation::None))
 		return;
 
 	if (RecordingMasterLengthSamps() > 0ul)
@@ -3174,7 +3218,8 @@ void LoopTake::Play(unsigned long index,
 	auto playState = continueCapture ? recordState : STATE_PLAYING;
 	_state.store(loopLength > 0 ? playState : STATE_INACTIVE, std::memory_order_release);
 	_SetPresentationMode(loopLength > 0 && continueCapture ? PresentationMode::Tail : PresentationMode::Inactive);
-    if (_triggerCaptureConfigured) _capturePlaybackPending.store(true, std::memory_order_relaxed);
+	if (_triggerCaptureConfigured)
+		_capturePlaybackPending.store(CapturePlaybackPreparation::AudioAndMidi, std::memory_order_relaxed);
     _capturePlaybackPrepared.store(true, std::memory_order_release);
 
 }
@@ -3412,6 +3457,24 @@ void LoopTake::_FinalizeMidiCapture(unsigned long loopLength, unsigned long inde
 		}
 	}
 
+	// Resolve one origin for every recording lane, including if a delayed
+	// capture boundary publishes its raw transport origin during finalisation.
+	const auto originFromAudio = _midiTransportStartFromAudio.load(std::memory_order_acquire);
+	auto gridOrigin = MidiQuantisationTransportStartSamps();
+	// The first take defines the transport grid at its baked content zero.
+	if (FirstMasterActivationPending())
+		gridOrigin = 0u;
+	else if (_triggerCaptureConfigured && originFromAudio)
+	{
+		const auto signedOrigin = _midiCaptureTransportOrigin.load(std::memory_order_acquire);
+		const auto interval = ResolvedMidiQuantisation().GridInterval();
+		gridOrigin = signedOrigin < 0 && interval > 0u
+			? _NormalizeLoopIndex(signedOrigin, interval) : (std::max)(std::int64_t{0}, signedOrigin);
+	}
+	if (std::any_of(_midiLoops.begin(), _midiLoops.end(),
+		[](const auto& loop) { return loop->State() == midi::MidiLoopState::Recording; }))
+		_midiTransportStartSamps.store(gridOrigin, std::memory_order_release);
+
 	for (std::size_t i = 0u; i < _midiLoops.size(); ++i)
 	{
 		auto& midiLoop = _midiLoops[i];
@@ -3432,21 +3495,6 @@ void LoopTake::_FinalizeMidiCapture(unsigned long loopLength, unsigned long inde
 			const auto automationGlobalSampleOrigin = _triggerCaptureConfigured && _midiRecordStartSample
                 ? *_midiRecordStartSample
                 : static_cast<std::uint32_t>(index) - static_cast<std::uint32_t>(_midiVisualPlayIndex.load(std::memory_order_relaxed));
-			// The audio callback may have replaced the provisional transport start
-			// after this loop was armed. EndRecord publishes the final grid once.
-            auto gridOrigin = MidiQuantisationTransportStartSamps();
-            // The first take defines transport zero at its baked content zero.
-            // Predelay still rotates events, but cannot offset its own grid.
-            if (FirstMasterActivationPending())
-                gridOrigin = 0u;
-            else if (_triggerCaptureConfigured && _midiTransportStartFromAudio.load(std::memory_order_acquire))
-            {
-                const auto signedOrigin = _midiCaptureTransportOrigin.load(std::memory_order_acquire);
-                const auto interval = ResolvedMidiQuantisation().GridInterval();
-                if (signedOrigin < 0 && interval > 0u)
-                    gridOrigin = _NormalizeLoopIndex(signedOrigin, interval);
-            }
-            _midiTransportStartSamps.store(gridOrigin, std::memory_order_release);
             midiLoop->SetQuantisation(ResolvedMidiQuantisation(), gridOrigin, _ForcedMidiQuantisationEnabled());
             midiLoop->EndRecord(midiLoopLength, automationGlobalSampleOrigin);
 			midiLoop->QueueModelUpdateFromEvents(midiLoopLength, true);
@@ -3484,7 +3532,7 @@ void LoopTake::CompleteMidiIngressPump(std::uint32_t deviceSample)
     _midiTriggerCapturePending.store(false, std::memory_order_release);
 }
 
-bool LoopTake::ActivateFirstMasterMidiAtAudioBoundary(unsigned long phaseSamps, std::uint32_t recordOrigin) noexcept
+bool LoopTake::ActivateFirstMasterMidiAtAudioBoundary(std::int64_t triggerPositionSamps, std::uint32_t recordOrigin) noexcept
 {
 	if (_triggerCaptureConfigured && !_capturePlaybackPrepared.load(std::memory_order_acquire)) return false;
 	auto loops = _BorrowMidiLoopSnapshot();
@@ -3498,11 +3546,18 @@ bool LoopTake::ActivateFirstMasterMidiAtAudioBoundary(unsigned long phaseSamps, 
 				recordOrigin - loop->AutomationGlobalSampleOrigin()), std::memory_order_relaxed);
 			break;
 		}
-    if (MidiTriggerCapturePending()) return false;
-    if (_triggerCaptureConfigured)
-        phaseSamps = _NormalizeLoopIndex(static_cast<long long>(phaseSamps) + _triggerCaptureTiming.DelaySamps,
-            _midiVisualLoopLength.load(std::memory_order_relaxed));
-    _midiVisualPlayIndex.store(phaseSamps, std::memory_order_relaxed);
+	if (MidiTriggerCapturePending()) return false;
+	const auto contentPosition = triggerPositionSamps + (_triggerCaptureConfigured ? _triggerCaptureTiming.DelaySamps : 0);
+	const auto midiLength = _midiVisualLoopLength.load(std::memory_order_relaxed);
+	// First-master activation and the clock use the same whole content sample.
+	_midiSourceWhole = contentPosition - _appliedSharedPlaybackOffset;
+	_midiSourceFraction = 0.0;
+	_midiSourceOriginInitialised = true;
+	_midiVisualPlayIndex.store(_NormalizeLoopIndex(contentPosition, midiLength), std::memory_order_relaxed);
+	// The same callback can still prepare the audio tail, but MIDI is ready now.
+	auto preparation = CapturePlaybackPreparation::AudioAndMidi;
+	_capturePlaybackPending.compare_exchange_strong(preparation, CapturePlaybackPreparation::AudioOnly,
+		std::memory_order_relaxed);
 	_firstMasterActivationPending.store(false, std::memory_order_release);
 	return true;
 }

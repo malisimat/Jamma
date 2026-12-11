@@ -64,6 +64,7 @@ namespace audio
     {
         _playbackRate.Jump(PlaybackRate::IsValid(rate) ? rate : 1.0);
         _playbackRateHistory.Clear();
+        if (const auto clock = _timingClock.load()) clock->BeginRecordingSeedEpoch();
         _playbackControlPending = false;
         _playbackAuthoritySuspended = false;
         _localMasterReference = {};
@@ -461,6 +462,7 @@ namespace audio
         // even at one-frame callbacks. Storage is prepared with callback admission closed.
         _rateHistoryWindow = (std::max)(static_cast<std::uint64_t>(audioStreamParams.SampleRate) * 2u, static_cast<std::uint64_t>(reserve.value_or(0u)) + inLatency + constants::MaxLoopFadeSamps) + 128u;
         _playbackRateHistory.Prepare(static_cast<std::size_t>(_rateHistoryWindow + 2u));
+        if (const auto clock = _timingClock.load()) clock->BeginRecordingSeedEpoch();
         _playbackControlPending = false;
         _playbackAuthoritySuspended = false;
 		const auto outputLatency = audioStreamParams.OutputLatency != 0u ? audioStreamParams.OutputLatency : _userConfig.Audio.LatencyOut;
@@ -1071,6 +1073,7 @@ bool AudioHost::ApplyDesiredTimingAtAudioBoundary(std::uint64_t blockStartSample
 	const auto followChanged = desired.FollowRevision != _appliedNinjamTiming.FollowRevision;
 	const auto resetAuthority = epochChanged || followChanged || noSync;
     const bool wasFollowing = _activeNinjamFollowPolicy != ninjam::NinjamLocalFollowPolicy::NoSync;
+    if (noSync && wasFollowing && timingClock) timingClock->BeginRecordingSeedEpoch();
     if (!noSync && !wasFollowing && timingClock)
         _localMasterReference = { timingClock->SeedSourceLength(), timingClock->QuantiseSamps(), timingClock->MasterBeatsPerInterval(),
             timingClock->Quantisation(), timingClock->MasterRecordingPlaybackRate() };
@@ -1463,7 +1466,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		{
 			const auto previousLength = timingClock->SeedSourceLength();
 			for (const auto& station : stations)
-				if (station && !station->IsRemote()) station->ApplyFirstMasterRecordingAtAudioBoundary(*timingClock, blockStartSample);
+				if (station && !station->IsRemote()) station->ApplyFirstMasterRecordingAtAudioBoundary(*timingClock, blockStartSample,
+					_activeNinjamFollowPolicy != ninjam::NinjamLocalFollowPolicy::NoSync);
 			const auto localLength = timingClock->SeedSourceLength();
 			if (localLength > 0ul && localLength != previousLength)
 				AdoptLocalSourceMasterAtAudioBoundary(stations, localLength);
@@ -1515,6 +1519,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
                 for (const auto& station : stations)
                     if (station && !station->IsRemote()) station->CancelRateCapturesBefore(blockStartSample);
                 _playbackRateHistory.Clear();
+                if (timingClock) timingClock->BeginRecordingSeedEpoch();
                 _playbackRateHistory.Append(blockStartSample, rateBlock);
             }
         }
@@ -1545,7 +1550,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		for (const auto& station : stations)
 			if (station && !station->IsRemote()) station->BeginCaptureAudioBoundary(blockStartSample,
 				timingClock ? timingClock->SceneSamplePos() : 0u,
-				timingClock ? timingClock->AbsoluteSamplePos() : 0u, earliestPhysicalInput, recordingGeometry);
+				timingClock ? timingClock->AbsoluteSamplePos() : 0u, earliestPhysicalInput, recordingGeometry,
+				followingRemote ? nullptr : timingClock);
 
         audio::DacRenderContext dacContext{};
 		if (nullptr != inBuf)

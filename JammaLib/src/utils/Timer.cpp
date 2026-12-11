@@ -74,10 +74,44 @@ bool Timer::RecordingSeedReadyAtAudioBoundary(std::uint64_t version) const noexc
 		&& version > _recordingSeedCancelledVersion.load(std::memory_order_acquire);
 }
 
-void Timer::ConsumeRecordingSeedAtAudioBoundary(std::uint64_t version) noexcept
+void Timer::ConsumeRecordingSeedAtAudioBoundary(std::uint64_t version,
+	std::optional<std::uint64_t> acceptedDeviceSample) noexcept
 {
 	if (version > _recordingSeedConsumedVersion.load(std::memory_order_relaxed))
+	{
+		if (acceptedDeviceSample)
+		{
+			// Scene time counts physical frames independently of transport phase.
+			const auto scene = SceneSamplePos();
+			const auto epoch = _recordingSeedEpochSceneSample.load(std::memory_order_acquire);
+			const auto age = scene >= epoch ? scene - epoch : 0u;
+			_recordingSeedAnchor = { *acceptedDeviceSample, *acceptedDeviceSample - (std::min)(age, *acceptedDeviceSample) };
+			_recordingSeedAnchorEpochSceneSample = epoch;
+			_recordingSeedAcceptedVersion.store(version, std::memory_order_relaxed);
+		}
 		_recordingSeedConsumedVersion.store(version, std::memory_order_release);
+	}
+}
+
+std::optional<Timer::AcceptedRecordingSeedAnchor> Timer::RecordingSeedAnchorAtAudioBoundary() const noexcept
+{
+	const auto version = _recordingSeedAcceptedVersion.load(std::memory_order_relaxed);
+	if (version != _recordingSeedPublishedVersion.load(std::memory_order_acquire)
+		|| version <= _recordingSeedCancelledVersion.load(std::memory_order_acquire)
+		|| _recordingSeedAnchorEpochSceneSample != _recordingSeedEpochSceneSample.load(std::memory_order_acquire))
+		return std::nullopt;
+	return _recordingSeedAnchor;
+}
+
+void Timer::_InvalidateRecordingSeedAnchor() noexcept
+{
+	_recordingSeedAcceptedVersion.store(0u, std::memory_order_relaxed);
+}
+
+void Timer::BeginRecordingSeedEpoch() noexcept
+{
+	_recordingSeedEpochSceneSample.store(SceneSamplePos(), std::memory_order_release);
+	_InvalidateRecordingSeedAnchor();
 }
 
 void Timer::Tick(unsigned int sampsIncrement, unsigned int loopCountIncrement)
@@ -130,6 +164,7 @@ void Timer::SetMasterBeatsPerInterval(unsigned int beats) noexcept
 
 void Timer::Clear()
 {
+	BeginRecordingSeedEpoch();
 	_masterBeatsExplicit.store(false, std::memory_order_relaxed);
 	_masterBeatsPerInterval.store(0u, std::memory_order_relaxed);
 	_musicalFraction = 0.0;
@@ -149,6 +184,7 @@ bool Timer::IsQuantisable() const
 void Timer::SetQuantisation(unsigned int quantiseSamps,
 	QuantisationType quantisation)
 {
+	_InvalidateRecordingSeedAnchor();
 	_masterBeatsExplicit.store(false, std::memory_order_relaxed);
 	_masterBeatsPerInterval.store(0u, std::memory_order_relaxed);
 	_musicalFraction.store(0.0, std::memory_order_relaxed);
@@ -161,6 +197,7 @@ void Timer::SetQuantisation(unsigned int quantiseSamps,
 
 void Timer::SetSeedSourceLength(unsigned long loopLengthSamps)
 {
+    _InvalidateRecordingSeedAnchor();
     const auto grain = QuantiseSamps();
     SetMasterBeatsPerInterval(grain && loopLengthSamps
         ? static_cast<unsigned int>((static_cast<std::uint64_t>(loopLengthSamps) + grain / 2u) / grain) : 0u);
@@ -317,6 +354,7 @@ bool Timer::ApplyCommand(const Command& command) noexcept
 		return true;
 
 	_audioGeneration = command.Generation;
+	BeginRecordingSeedEpoch();
 	if (command.Type == CommandType::ReplaceTiming)
 	{
         _musicalFraction.store(0.0, std::memory_order_relaxed);

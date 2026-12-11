@@ -147,7 +147,8 @@ namespace engine
 		virtual void EndMultiPlay(unsigned int numSamps) override;
 		// Fans one policy-neutral accepted correction out to every local take.
 		// Audio-thread only; called once at the top of the callback block.
-		void ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std::uint32_t blockStartSample = 0u) noexcept;
+		void ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std::uint64_t blockStartSample = 0u,
+			bool followingRemote = false) noexcept;
 		std::optional<RecordedMasterReference> FirstRecordedMasterReference() const noexcept;
         std::optional<bool> CanApplyRemotePlaybackRate(unsigned long remoteLength, unsigned long legacySourceLength) const noexcept;
 		void BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std::uint64_t deviceStart,
@@ -159,9 +160,9 @@ namespace engine
 		void ResetPlaybackRateHistoryForDevice(unsigned int sampleRate);
 		bool PlaybackRateAligned() const noexcept;
 		void SetCaptureInputHistoryAtAudioBoundary(const audio::InputHistoryView& history) noexcept;
-		void BeginCaptureAudioBoundary(std::uint32_t blockStartSample, std::uint64_t sceneSample, std::uint64_t absoluteSample,
+		void BeginCaptureAudioBoundary(std::uint64_t blockStartSample, std::uint64_t sceneSample, std::uint64_t absoluteSample,
             std::optional<std::uint32_t> earliestPhysicalSample = std::nullopt,
-			const RemoteTransportGeometry& recordingGeometry = {}) noexcept;
+			const RemoteTransportGeometry& recordingGeometry = {}, const utils::Timer* localClock = nullptr) noexcept;
 		void CompleteMidiIngressPump(std::uint32_t deviceSample, bool overflow = false);
 		// A failed bounded membership read conservatively protects the source ruler.
 		bool HasTimingContentAtAudioBoundary() const noexcept;
@@ -624,7 +625,11 @@ namespace engine
 		RemoteTransportGeometry _remoteMidiGrid;
 		std::int64_t _remoteMidiGridOriginSamps = 0;
 		unsigned long _remoteMidiSourceLength = 0ul;
-		std::weak_ptr<LoopTake> _recordedMasterTake; // Job-owned identity from accepted first-master receipt.
+		// Job-owned identity from the accepted first-master receipt.
+		std::weak_ptr<LoopTake> _recordedMasterTake;
+		std::weak_ptr<utils::Timer> _recordedMasterClock;
+		std::uint64_t _recordedMasterSeedVersion = 0u;
+		void _CancelMasterRecordingSeedOnOwner(const LoopTake* take = nullptr) noexcept;
 		std::int32_t _masterAudioReferenceOffsetSamps = 0;
 		midi::MidiQuantisationFraction _defaultMidiQuantisationFraction = midi::MidiQuantisationFraction::Quarter;
 		std::int32_t _globalPhaseOffsetSamps = 0;

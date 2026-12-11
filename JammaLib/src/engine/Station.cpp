@@ -747,7 +747,8 @@ void Station::EndMultiPlay(unsigned int numSamps)
 	}
 }
 
-void Station::ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std::uint32_t blockStartSample) noexcept
+void Station::ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std::uint64_t blockStartSample,
+	bool followingRemote) noexcept
 {
 	if (MembershipRemoving()) return;
 	auto request = _firstMasterRecording.borrow();
@@ -776,13 +777,11 @@ void Station::ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std:
 	// A timestamp may be just ahead of this boundary; preserve that signed age.
 	const auto rawOrigin = take->CaptureTiming().TriggerSample.value_or(
 		request->Timing.RecordOrigin + static_cast<std::uint32_t>(take->CaptureTiming().DelaySamps));
-	const auto elapsed = static_cast<std::int32_t>(blockStartSample - rawOrigin);
-	const auto sourcePosition = take->CaptureSourcePositionAtDeviceSample(blockStartSample);
-	auto phase = (sourcePosition ? static_cast<std::int64_t>(std::floor(*sourcePosition))
-		- take->CaptureTiming().DelaySamps : static_cast<std::int64_t>(elapsed)) % request->Timing.LengthSamps;
-	if (phase < 0) phase += request->Timing.LengthSamps;
-	if (!take->ActivateFirstMasterMidiAtAudioBoundary(static_cast<unsigned long>(phase),
-		rawOrigin)) return;
+	const auto elapsed = midi::MidiSampleDelta(static_cast<std::uint32_t>(blockStartSample), rawOrigin);
+	const auto sourcePosition = take->CaptureSourcePositionAtDeviceSample(static_cast<std::uint32_t>(blockStartSample));
+	const auto triggerPosition = sourcePosition ? static_cast<std::int64_t>(std::floor(*sourcePosition))
+		- take->CaptureTiming().DelaySamps : static_cast<std::int64_t>(elapsed);
+	if (!take->ActivateFirstMasterMidiAtAudioBoundary(triggerPosition, rawOrigin)) return;
 	const bool installMaster = clock.RecordingSeedReadyAtAudioBoundary(request->Timing.Version)
 		&& clock.SeedSourceLength() == 0ul;
 	if (installMaster)
@@ -796,7 +795,8 @@ void Station::ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std:
 	_firstMasterRecordingScene.store(clock.SceneSamplePos(), std::memory_order_relaxed);
 	_firstMasterRecordingPhase.store(take->MidiPlayIndex(), std::memory_order_relaxed);
 	_firstMasterRecordingStatus.store(installMaster ? 1u : 2u, std::memory_order_relaxed);
-	clock.ConsumeRecordingSeedAtAudioBoundary(request->Timing.Version);
+	clock.ConsumeRecordingSeedAtAudioBoundary(request->Timing.Version,
+		installMaster && !followingRemote ? std::optional{blockStartSample} : std::nullopt);
 	_firstMasterRecordingConsumed.store(request->Timing.Version, std::memory_order_release);
 }
 
@@ -891,9 +891,10 @@ void Station::BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std:
 		if (take) take->BeginPlaybackRateBlock(block, deviceStart, history, followingRemote, legacyRemoteRate);
 }
 
-void Station::BeginCaptureAudioBoundary(std::uint32_t blockStartSample,
+void Station::BeginCaptureAudioBoundary(std::uint64_t blockStartSample,
     std::uint64_t sceneSample, std::uint64_t absoluteSample,
-    std::optional<std::uint32_t> earliestPhysicalSample, const RemoteTransportGeometry& recordingGeometry) noexcept
+    std::optional<std::uint32_t> earliestPhysicalSample, const RemoteTransportGeometry& recordingGeometry,
+    const utils::Timer* localClock) noexcept
 {
     if (earliestPhysicalSample)
     {
@@ -902,12 +903,12 @@ void Station::BeginCaptureAudioBoundary(std::uint32_t blockStartSample,
     }
     if (_midiFormatEpochPending.exchange(false, std::memory_order_acq_rel))
     {
-        _midiFormatEpochSample.store(blockStartSample, std::memory_order_relaxed);
+        _midiFormatEpochSample.store(static_cast<std::uint32_t>(blockStartSample), std::memory_order_relaxed);
         _midiFormatEpochKnown.store(true, std::memory_order_release);
     }
     _captureBoundaryRevision.fetch_add(1u, std::memory_order_seq_cst);
     _captureAbsoluteBoundary.store(absoluteSample, std::memory_order_seq_cst);
-    _captureDeviceBoundary.store(blockStartSample, std::memory_order_seq_cst);
+    _captureDeviceBoundary.store(static_cast<std::uint32_t>(blockStartSample), std::memory_order_seq_cst);
     _captureBoundaryRevision.fetch_add(1u, std::memory_order_seq_cst);
     auto state = _BorrowAudioState();
     if (!state) return;
@@ -915,7 +916,7 @@ void Station::BeginCaptureAudioBoundary(std::uint32_t blockStartSample,
         if (take)
         {
             take->CaptureRecordingBaselineAtAudioBoundary(recordingGeometry, sceneSample);
-            take->BeginCaptureAudioBoundary(blockStartSample, sceneSample, absoluteSample);
+            take->BeginCaptureAudioBoundary(blockStartSample, sceneSample, absoluteSample, localClock);
         }
 }
 
@@ -1791,6 +1792,7 @@ void Station::OnTick(Time curTime,
 
 void Station::Reset()
 {
+	_CancelMasterRecordingSeedOnOwner();
 	SetRetainedMuted(false);
 	FlushLiveHeldMidiNotes();
 	for (const auto& take : GetLoopTakeSnapshot())
@@ -2521,7 +2523,12 @@ std::vector<JobAction> Station::_CommitChanges()
 		request->Timing.Version <= _firstMasterRecordingConsumed.load(std::memory_order_acquire))
 	{
 		const auto status = _firstMasterRecordingStatus.load(std::memory_order_relaxed);
-		if (status == 1u) _recordedMasterTake = request->Take;
+		if (status == 1u)
+		{
+			_recordedMasterTake = request->Take;
+			_recordedMasterClock = request->Clock;
+			_recordedMasterSeedVersion = request->Timing.Version;
+		}
 		std::cout << "[midi-master] take=" << request->Take->Id()
 			<< " status=" << (status == 1u ? "activated" : (status == 2u ? "playback-only" : "cancelled"))
 			<< " origin=" << request->Timing.RecordOrigin
@@ -3244,8 +3251,7 @@ void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason
 {
 	const bool returnedRack = _liveRacks.RemoveTake(take, reason == TakeRemoval::PerformanceDitch);
 	const bool flushLiveHeld = reason != TakeRemoval::SourceLoss && !returnedRack;
-	if (const auto request = _firstMasterRecording.load(); request && request->Take == take)
-		request->Clock->CancelRecordingSeedOnOwner(request->Timing.Version);
+	_CancelMasterRecordingSeedOnOwner(take.get());
 	if (flushLiveHeld)
 		FlushLiveHeldMidiNotes();
 	else if (reason == TakeRemoval::SourceLoss)
@@ -3568,8 +3574,7 @@ void engine::Station::BeginMembershipRemoval()
 {
 	SetMembershipRemoving(true);
 	_liveRacks._CancelRackGroupLoads();
-	if (const auto request = _firstMasterRecording.load())
-		request->Clock->CancelRecordingSeedOnOwner(request->Timing.Version);
+	_CancelMasterRecordingSeedOnOwner();
 	for (const auto& take : GetLoopTakeSnapshot()) take->CancelCapture();
 }
 
@@ -3589,6 +3594,15 @@ std::shared_ptr<LoopTake> Station::RecordedMasterTakeOnOwner() const
 		&& _firstMasterRecordingStatus.load(std::memory_order_relaxed) == 1u)
 		return request->Take;
 	return _recordedMasterTake.lock();
+}
+
+void Station::_CancelMasterRecordingSeedOnOwner(const LoopTake* take) noexcept
+{
+	if (const auto request = _firstMasterRecording.load(); request && (!take || request->Take.get() == take))
+		request->Clock->CancelRecordingSeedOnOwner(request->Timing.Version);
+	if (!take || _recordedMasterTake.lock().get() == take)
+		if (const auto clock = _recordedMasterClock.lock())
+			clock->CancelRecordingSeedOnOwner(_recordedMasterSeedVersion);
 }
 
 void Station::RestoreRackTemplates(std::optional<std::vector<io::JamFile::VstEntry>> rackTemplate,

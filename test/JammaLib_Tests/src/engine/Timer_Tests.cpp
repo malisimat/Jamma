@@ -39,6 +39,25 @@ TEST(Timer, SetQuantisationResetsSeedSourceLength) {
 	ASSERT_EQ(0ul, t.SeedSourceLength());
 }
 
+TEST(Timer, AcceptedRecordingSeedAnchorIsRevokedByRemoteTimingAuthority)
+{
+	Timer clock;
+	const auto seed = clock.ReserveRecordingSeedOnOwner({ 0u, 12000u, 48000ul, Timer::QUANTISE_POWER });
+	ASSERT_TRUE(seed);
+	clock.SetQuantisation(seed->GrainSamps, seed->Type);
+	clock.SetSeedSourceLength(seed->LengthSamps);
+	constexpr std::uint64_t deviceSample = (1ull << 32u) + 200000u;
+	clock.ConsumeRecordingSeedAtAudioBoundary(seed->Version, deviceSample);
+	ASSERT_TRUE(clock.RecordingSeedAnchorAtAudioBoundary());
+	EXPECT_EQ(deviceSample, clock.RecordingSeedAnchorAtAudioBoundary()->DeviceSample);
+	// An ordinary local publication may invalidate remote command generations
+	// without replacing the accepted first-master timing.
+	EXPECT_TRUE(clock.ApplyCommand({ Timer::CommandType::Invalidate }));
+	EXPECT_TRUE(clock.RecordingSeedAnchorAtAudioBoundary());
+	EXPECT_TRUE(clock.ApplyCommand({ Timer::CommandType::ReplaceTiming, 1u, 48000ul, 12000u, Timer::QUANTISE_POWER }));
+	EXPECT_FALSE(clock.RecordingSeedAnchorAtAudioBoundary());
+}
+
 TEST(Timer, TickAdvancesMasterLoopPhase) {
 	Timer t;
 	t.SetQuantisation(12000u, Timer::QUANTISE_MULTIPLE);

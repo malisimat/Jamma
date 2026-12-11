@@ -369,7 +369,7 @@ namespace engine
 			int midiQuantisationErrorSamps = 0, bool deferFirstMasterActivation = false, unsigned int outputAdvanceSamps = 0);
 		bool FirstMasterActivationPending() const noexcept
 			{ return _firstMasterActivationPending.load(std::memory_order_acquire); }
-		bool ActivateFirstMasterMidiAtAudioBoundary(unsigned long phaseSamps, std::uint32_t recordOrigin) noexcept;
+		bool ActivateFirstMasterMidiAtAudioBoundary(std::int64_t triggerPositionSamps, std::uint32_t recordOrigin) noexcept;
 		void QueueTimingCorrection(long long deltaSamps,
 			std::uint64_t generation,
 			TimingCorrectionReason reason) noexcept;
@@ -450,7 +450,8 @@ namespace engine
 		const TriggerCaptureTiming& CaptureTiming() const noexcept { return _triggerCaptureTiming; }
         bool HasMidiDevicePhaseObservation() const noexcept { return _hasMidiDevicePhaseObservation.load(std::memory_order_acquire); }
 		std::uint32_t CaptureBoundarySample() const noexcept { return _captureBoundarySample.load(std::memory_order_acquire); }
-		void BeginCaptureAudioBoundary(std::uint64_t deviceSample, std::uint64_t sceneSample, std::uint64_t absoluteSample) noexcept;
+		void BeginCaptureAudioBoundary(std::uint64_t deviceSample, std::uint64_t sceneSample,
+			std::uint64_t absoluteSample, const utils::Timer* localClock = nullptr) noexcept;
 		void SetCaptureInputHistoryAtAudioBoundary(const audio::InputHistoryView& history) noexcept;
 		bool AudioCaptureReady(unsigned int count, int offset = 0, const AudioState* preparedAudio = nullptr) const noexcept;
 
@@ -765,10 +766,12 @@ namespace engine
 		bool _triggerCaptureConfigured = false; // immutable after structural publication
 		std::atomic<std::uint32_t> _captureBoundarySample{ 0u };
 		std::atomic<bool> _audioCaptureAdmitted{ true };
-		std::atomic<bool> _capturePlaybackPending{ false };
+		enum class CapturePlaybackPreparation { None, AudioOnly, AudioAndMidi };
+		std::atomic<CapturePlaybackPreparation> _capturePlaybackPending{ CapturePlaybackPreparation::None };
         std::atomic<bool> _capturePlaybackPrepared{ false };
 		std::atomic<unsigned int> _captureOutputAdvance{ 0u };
 		bool _captureBoundaryStarted = false; // callback owner
+		bool _captureTransportOriginDeferred = false; // callback owner, until the signed edge enters rate history
 		std::uint32_t _captureFallbackOrigin = 0u; // callback owner
 		std::atomic<LoopTakeState> _state;
 		// INACTIVE also describes a newly constructed/restored take. Cancellation
