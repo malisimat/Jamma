@@ -16,7 +16,8 @@ namespace utils
 {
 	enum PathType
 	{
-		PATH_ROAMING
+		PATH_ROAMING,
+		PATH_MUSIC
 	};
 
 	std::wstring GetPath(PathType pathType);

@@ -35,6 +35,7 @@ This is Jamma's canonical short reference for core concepts, ownership, and term
 | CaptureHistory | The non-audio physical MIDI history, held-note/pedal and source-loss tracking owner. Station retains recording admission, timing and take creation. |
 | AutomationPlayback | The reusable prepared parameter-automation dispatch and target-resolution owner. The structural caller supplies takes/chains and publishes off the callback; audio only borrows prepared state and advances its dispatch cursors. |
 | RackState | The VST-side owner of rack slot metadata, queued jobs, saved state and staged chains. Station retains routing, prepared audio publication and UI lifetime consequences. |
+| StationLiveRacks | The structural owner of live rack preparation, capture reservations and handoffs, successor jobs, and Ditch return. Station owns take membership, MIDI routing and audio publication. |
 | Snapshot | An immutable published view used to cross an ownership/thread boundary safely. Publishing a snapshot does not transfer ownership of the underlying subsystem's decisions. |
 
 ## Ownership boundaries

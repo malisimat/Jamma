@@ -6,7 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
+#include <string>
 #include <vector>
 #include "MidiQueue.h"
 #include "MidiNote.h"
@@ -33,7 +35,6 @@ namespace midi
 		struct MidiDestination
 		{
 			std::shared_ptr<vst::IVstPlugin> Plugin;
-			std::shared_ptr<engine::Loop> AudioLoop;
 			unsigned int RenderChannels = 0u; // Immutable captured hosted width.
 			std::bitset<midi::MidiNote::TotalNoteSlots> LiveHeld;
 			// Callback-owned pedal accounting, independent of changing live routes.
@@ -107,9 +108,16 @@ namespace midi
 			bool CancelScheduledThisBlock = false;
 			std::uint64_t ObservedRelocationGeneration = 0u; // Audio callback.
 			std::atomic<bool> ReleaseConsumed{ false };
+			bool ReleaseStarted = false; // Callback only. Older snapshots can still borrow this binding.
 			std::size_t ReleaseSlot = 0u; // Audio only; preserves the per-block ingress budget.
 			bool ReleaseQueued = false; // Job producer only.
 			bool EmitSourceLossRelease = true; // Frozen before queue publication.
+			bool WaitForLiveRelease = false; // Callback-owned after construction.
+			bool ChaseRoute = false;
+			bool RetryRouteChase = false;
+			std::bitset<16> AcceptedSustain;
+			std::shared_ptr<const MidiDestination> AdmittedMonitor;
+			unsigned int MonitorChannel = 0u;
 		};
 	private:
 		struct ImmediateMidi
@@ -141,12 +149,44 @@ namespace midi
 			unsigned int RenderChannels = 0u;
 			std::uint16_t EnabledChannels = 0u;
 			std::array<MidiChannelRoute,16> ChannelRoutes{};
+			std::string GroupId;
+			std::optional<base::SelectDepth> TransientDepth;
+			const midi::MidiLoop* RecordedSource = nullptr;
+			bool MidiStreamOwner = false;
+			bool WaitForLiveRelease = false;
+			std::shared_ptr<vst::IVstPlugin> AdmittedMonitor;
+			unsigned int MonitorChannel = 0u;
+			bool RecordedOnly = false;
+			bool ActiveTemplate = false;
+			bool FeedsStationFx = false;
+			std::optional<std::uint64_t> AudioCompensationPath;
+
+			base::SelectDepth LiveDepth() const noexcept
+			{
+				if (TransientDepth) return *TransientDepth;
+				if (Loop || MidiStreamOwner) return base::DEPTH_LOOP;
+				return Take ? base::DEPTH_LOOPTAKE : base::DEPTH_STATION;
+			}
 		};
 		struct SourceGroup
 		{
 			std::shared_ptr<engine::LoopTake> Take;
 			std::vector<std::shared_ptr<MidiLoop>> Sources;
 			std::shared_ptr<const engine::LoopTake::AudioState> Audio;
+			struct SharedTemplateRoute
+			{
+				const MidiLoop* Stream;
+				std::string GroupId;
+				unsigned int Channel;
+			};
+			std::vector<SharedTemplateRoute> SharedTemplateRoutes;
+		};
+		struct PreparedPlaybackDestination
+		{
+			std::size_t Index;
+			std::uint16_t Channels = 0xffffu;
+			std::array<std::uint64_t, 16> Retirements{};
+			const engine::Loop* AudioLoop = nullptr; // Pinned by PreparedState::Racks.
 		};
 		struct PreparedState
 		{
@@ -156,13 +196,17 @@ namespace midi
 			std::vector<SourceGroup> SourceGroups;
 			std::vector<std::uint64_t> DestinationPathLatency;
 			std::vector<bool> DestinationLegacyVelocity;
+			std::vector<std::optional<std::uint64_t>> DestinationAudioCompensationPath;
 			std::vector<bool> DestinationHasMidiInput;
-			std::vector<std::vector<std::size_t>> PlaybackDestinationIndices;
+			std::vector<bool> DestinationLiveInputReady;
+			std::vector<std::vector<PreparedPlaybackDestination>> PlaybackDestinations;
 			std::array<std::vector<std::shared_ptr<MidiDestination>>, 16> LiveChannelDestinations;
+			std::array<std::optional<std::size_t>, 16> LiveRackIndices;
+			std::array<std::uint64_t, 16> LiveRouteGenerations{};
 			std::uint16_t EnabledChannels = 0u;
-			std::vector<std::uint16_t> DestinationChannels; // Shared live/recorded permissions, immutable.
+			std::vector<std::uint16_t> DestinationLiveChannels;
 			// Retirements survive skipped publications, including disable/re-enable between blocks.
-			std::vector<std::array<std::uint64_t, 16>> DestinationRetirements;
+			std::vector<std::array<std::uint64_t, 16>> DestinationLiveRetirements;
 			std::vector<std::shared_ptr<MidiDestination>> MidiDestinations;
 			std::vector<std::shared_ptr<MidiDestination>> RetiredMidiDestinations;
 			mutable std::atomic<bool> RetiredMidiQueueCancelled{ false };
@@ -175,13 +219,13 @@ namespace midi
 			unsigned int renderChannels, std::span<const PreparedRack> childRacks = {},
 			std::span<const SourceGroup> sources = {});
 		static bool LatencyPathsChanged(const PreparedState& state) noexcept; // Structural owner only.
+		static bool LiveInputAvailabilityChanged(const PreparedState& state) noexcept; // Structural owner only.
 		static bool CanConfigureCompensation(const PreparedState& state, unsigned int referenceLatencySamps) noexcept;
 		static bool ConfigureCompensation(const PreparedState& state, unsigned int referenceLatencySamps) noexcept;
 		static void BeginRetiredBlock(const PreparedState& state,
 			std::uint32_t blockStartSample, unsigned int numSamps) noexcept;
 		void ProcessBlock(const PreparedState& state,
-			std::span<const std::shared_ptr<engine::LoopTake>> takes, std::span<float* const> instrumentPtrs,
-			bool vstActive, const std::atomic<bool>& membershipRemoving,
+			std::span<float* const> instrumentPtrs, const std::atomic<bool>& membershipRemoving,
 			unsigned int numSamps,
 			std::uint32_t blockStartSample, bool discontinuity = false) noexcept;
 		static void RecoverSkippedBlocks(const PreparedState& state) noexcept { _RecoverSkippedMidiBlocks(state); }
@@ -203,15 +247,20 @@ namespace midi
 		void ClearAfterReadersStopped();
 
 	protected:
+		static bool _LiveInputReady(const vst::IVstPlugin* plugin) noexcept;
 		class MidiPlaybackSink final : public midi::IMidiOutputSink
 		{
 		public:
 			explicit MidiPlaybackSink(const PreparedState& state) noexcept : _state(state) {}
 			void OnEvent(unsigned int outputIndex, const midi::MidiEvent& event) noexcept override;
+			bool BeginRouteChase(unsigned int outputIndex) noexcept override;
+			void FinishRouteChase() noexcept override { _chasingRoute = false; }
 			bool TryOnEvent(unsigned int outputIndex, const midi::MidiEvent& event) noexcept override;
 			bool TryOnVoiceEvent(unsigned int outputIndex, const midi::MidiEvent& event, const midi::MidiVoiceEvent& voice) noexcept override;
 		private:
 			const PreparedState& _state;
+			bool _chasingRoute = false;
+			std::bitset<MaxSources> _chasedThisBlock;
 		};
 
 		static bool _TryDeliverMidi(MidiDestination& destination, const midi::MidiEvent& event, bool isRealtime, MidiPlaybackBinding* owner = nullptr, const midi::MidiVoiceEvent& voice = {}) noexcept;

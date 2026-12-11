@@ -27,7 +27,7 @@ namespace engine
 	class SessionControl : public SessionControls
 	{
 	public:
-		enum Kind { None, Audio, Midi, Save, Load, ResetSession, AudioRefresh, AudioRescan, AudioReset };
+		enum Kind { None, Audio, Midi, SavePreparing, Save, Load, ResetSession, AudioRefresh, AudioRescan, AudioReset };
 		struct AudioRestoration { bool Success; bool AdmissionRestored; };
 		Kind Current() const { return _kind; }
 		std::uint64_t Identity() const { return _identity; }
@@ -45,7 +45,7 @@ namespace engine
 			const std::vector<std::shared_ptr<Station>>& Stations;
 			std::vector<std::shared_ptr<Station>> Snapshot() const { std::scoped_lock lock(Mutex); return Stations; }
 		};
-		struct Eligibility { bool CaptureBusy, HasTakes, StructuralBusy; };
+		struct Eligibility { bool CaptureBusy, HasTakes, StructuralBusy; bool SaveRackBusy = false; };
 		struct RuntimeAvailability
 		{
 			unsigned int Inputs;
@@ -72,6 +72,10 @@ namespace engine
 			std::uint64_t SceneId = 0u, OperationId = 0u;
 			bool SessionEnabled = false, DefaultEnabled = false, PagesChanged = true;
 			bool AudioPaused = false, AudioPauseEnabled = false;
+			bool RecordingCanStop = false, RecordingEnabled = false, RecordingModeEditable = false;
+			audio::OutputRecordingMode RecordingMode = audio::OutputRecordingMode::AllDeviceChannels;
+			unsigned int RecordingAdcChannels = 0u, RecordingDacChannels = 0u;
+			std::string RecordingStatus;
 			std::string DeviceStatus, ActiveAudioStatus, FileStatus;
 			audio::AsioInventory Inventory;
 			std::unordered_map<std::string, std::vector<unsigned int>> AcceptedBufferSizes;
@@ -110,6 +114,9 @@ namespace engine
 		void CloseMidi();
 		void CloseAudio() override;
 		void ToggleAudioPause(StationAccess access, const Effects& effects);
+		void SetOutputRecording(bool start);
+		void SetOutputRecordingMode(audio::OutputRecordingMode mode);
+		void TransferOutputRecordingTo(SessionControl& successor) noexcept;
 		void SetMidiInputInventory(midi::MidiInputInventory inventory) override { _midiInputInventory = std::move(inventory); }
 		void SetHardwarePreferenceSaver(std::function<bool(const io::RigFile&)> saver) { _saveHardwarePreferences = std::move(saver); }
 		bool SaveHardwarePreferences(const io::RigFile& rig) const { return _saveHardwarePreferences && _saveHardwarePreferences(rig); }
@@ -159,8 +166,11 @@ namespace engine
 
 	private:
 		friend class SourceLossIntegrationTestAccess;
+		friend class OutputRecordingLifecycleTestAccess;
 		Effects _effects; // Bound once by Scene; synchronous callbacks never outlive it.
 		void Begin(Kind kind) { _kind = kind; }
+		bool _RecordingStartAllowed(const audio::AudioStreamParams& actual) const;
+		void _PumpOutputRecording(const audio::AudioStreamParams& actual);
 		void NextIdentity() { ++_identity; }
 		void RequestBoundary(io::IoInputSubsystem& input, std::uint64_t revision);
 		bool TryAcquireBoundary(io::IoInputSubsystem& input);

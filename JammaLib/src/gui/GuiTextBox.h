@@ -38,6 +38,7 @@ namespace gui
 
 		std::string  Text;
 		unsigned int Padding     = DefaultPadding;   // inner padding in pixels.
+		std::optional<unsigned int> HorizontalPadding;
 		std::string  CaretTexture = "blue"; // solid colour used for caret/selection.
 		std::weak_ptr<base::ActionReceiver> Receiver;
 	};
@@ -112,6 +113,7 @@ namespace gui
 		unsigned int _caret;
 		unsigned int _anchor;
 		unsigned int _padding;
+		unsigned int _horizontalPadding;
 		bool _editing;
 		std::shared_ptr<GuiLabel> _label;
 		base::GuiElement _selectionQuad;

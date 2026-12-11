@@ -1,5 +1,5 @@
 #pragma once
-#include "../vst/RackState.h"
+#include "StationLiveRacks.h"
 #include "../audio/InputHistory.h"
 
 // Performance/mixing channel and LoopTake owner; fans neutral operations downward
@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -22,6 +23,7 @@
 #include "../base/PublishedAudioSnapshot.h"
 #include "../audio/AudioMixer.h"
 #include "../audio/AudioBuffer.h"
+#include "../audio/PlaybackDelay.h"
 #include "../base/Jammable.h"
 #include "../gui/GuiRack.h"
 #include "../io/InitFile.h"
@@ -30,6 +32,8 @@
 #include "../midi/AutomationPlayback.h"
 #include "../midi/MidiChannelRoute.h"
 #include "../vst/VstChain.h"
+
+namespace audio { class StationOutputRoutes; }
 
 namespace engine
 {
@@ -143,7 +147,8 @@ namespace engine
 		virtual void EndMultiPlay(unsigned int numSamps) override;
 		// Fans one policy-neutral accepted correction out to every local take.
 		// Audio-thread only; called once at the top of the callback block.
-		void ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std::uint32_t blockStartSample = 0u) noexcept;
+		void ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std::uint64_t blockStartSample = 0u,
+			bool followingRemote = false) noexcept;
 		std::optional<RecordedMasterReference> FirstRecordedMasterReference() const noexcept;
         std::optional<bool> CanApplyRemotePlaybackRate(unsigned long remoteLength, unsigned long legacySourceLength) const noexcept;
 		void BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std::uint64_t deviceStart,
@@ -155,9 +160,9 @@ namespace engine
 		void ResetPlaybackRateHistoryForDevice(unsigned int sampleRate);
 		bool PlaybackRateAligned() const noexcept;
 		void SetCaptureInputHistoryAtAudioBoundary(const audio::InputHistoryView& history) noexcept;
-		void BeginCaptureAudioBoundary(std::uint32_t blockStartSample, std::uint64_t sceneSample, std::uint64_t absoluteSample,
+		void BeginCaptureAudioBoundary(std::uint64_t blockStartSample, std::uint64_t sceneSample, std::uint64_t absoluteSample,
             std::optional<std::uint32_t> earliestPhysicalSample = std::nullopt,
-			const RemoteTransportGeometry& recordingGeometry = {}) noexcept;
+			const RemoteTransportGeometry& recordingGeometry = {}, const utils::Timer* localClock = nullptr) noexcept;
 		void CompleteMidiIngressPump(std::uint32_t deviceSample, bool overflow = false);
 		// A failed bounded membership read conservatively protects the source ruler.
 		bool HasTimingContentAtAudioBoundary() const noexcept;
@@ -275,7 +280,7 @@ namespace engine
 		// UI owner: follow projected take centres, with a minimum gap between racks.
 		bool LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d viewport);
 		std::shared_ptr<gui::GuiRack> GetGuiRack() const { return _guiRack; }
-		std::vector<io::JamFile::VstEntry> VstEntries() const;
+		std::vector<io::JamFile::VstEntry> VstEntries(const vst::SavedStateLookup* savedState = nullptr) const;
 		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
 		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);
 		bool AcceptsLiveMidiChannel(std::uint8_t channel) const noexcept;
@@ -301,6 +306,25 @@ namespace engine
 		void RestoreSavedRack(const std::vector<io::JamFile::VstEntry>& entries,
 			std::array<midi::MidiChannelRoute, 16> routes, bool inactive);
 
+		struct LiveRackSelection
+		{
+			base::SelectDepth Depth;
+			std::string GroupId;
+			std::shared_ptr<vst::VstChain> Chain;
+			std::uint64_t RoutingGeneration;
+			bool Transient;
+		};
+		std::optional<LiveRackSelection> ResolveLiveRack(std::uint8_t effectiveChannel) const;
+		StationLiveRacks& LiveRacks() noexcept { return _liveRacks; }
+		const StationLiveRacks& LiveRacks() const noexcept { return _liveRacks; }
+		const std::map<std::string, std::string>& SharedTemplateRoutes() const noexcept { return _sharedTemplateRoutes; }
+		void RestoreRackTemplates(std::optional<std::vector<io::JamFile::VstEntry>> rackTemplate,
+			std::vector<io::JamFile::VstRackGroup> liveTakeRacks, std::vector<io::JamFile::VstRackGroup> liveLoopRacks,
+			io::JamFile::VstRackMode mode = io::JamFile::VstRackMode::SharedStation,
+			std::optional<io::JamFile::VstRackGroup> activeRack = {}, bool adoptLegacyRack = true,
+			std::map<std::string, std::string> sharedTemplateRoutes = {});
+		bool RestoreStationRackGroup(std::vector<io::JamFile::VstEntry> entries);
+
 		// VST chain management (non-RT, queued through the job thread).
 		// LoadVstPlugin queues an async load; once the load completes the plugin
 		// is inserted at the end of the station's effect chain.
@@ -312,7 +336,7 @@ namespace engine
 		// Startup-only synchronous counterpart used before Scene::InitAudio().
 		bool LoadVstPluginSynchronously(const std::wstring& path,
 			const std::vector<std::uint8_t>& initialState = {},
-			bool bypass = false, const std::string& stateId = {});
+			bool bypass = false, const std::string& stateId = {}, bool audioEnabled = true, bool midiEnabled = true);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		static constexpr std::size_t MaxRackPlugins = vst::RackState::MaxRackPlugins;
@@ -346,7 +370,15 @@ namespace engine
 		bool OwnsPlugin(const vst::IVstPlugin* plugin) const noexcept
 		{
 			const auto chain = _rackState.ActiveChain();
-			return chain && chain->ContainsPlugin(plugin);
+			if (chain && chain->ContainsPlugin(plugin)) return true;
+			const auto state = _AudioStateSnapshot();
+			if (!state) return false;
+			if (state->ActiveTemplateChain && state->ActiveTemplateChain->ContainsPlugin(plugin)) return true;
+			for (const auto& group : state->TransientGroups)
+				if (group.Chain->ContainsPlugin(plugin)) return true;
+			for (const auto& suspended : state->LatencySuspendedLiveGroups)
+				if (suspended->ContainsPlugin(plugin)) return true;
+			return false;
 		}
 
 		// Rebuild the flat parameter-automation dispatch list from the current
@@ -396,6 +428,22 @@ namespace engine
 			Audible::AudioSourceType source) override;
 		virtual void _ArrangeChildren() override;
 
+		struct RackRenderLane
+		{
+			std::shared_ptr<vst::VstChain> Chain;
+			std::string GroupId;
+			unsigned int PathLatencySamps = 0u;
+			std::vector<float> Samples;
+			std::vector<float*> Channels;
+			std::vector<std::shared_ptr<audio::PlaybackDelay>> Compensation;
+		};
+
+		struct RackOutputTail
+		{
+			audio::PlaybackDelay::Channels Compensation;
+			std::atomic<unsigned int> Remaining{0u}; // Written only by the audio renderer after publication.
+		};
+
 		struct AudioState
 		{
 			std::uint64_t Generation = 0u;
@@ -404,12 +452,19 @@ namespace engine
 			std::vector<std::shared_ptr<const LoopTake::RenderState>> TakeRenders;
 			std::vector<std::weak_ptr<LoopTake>> LoopTakes;
 			std::vector<std::shared_ptr<audio::AudioMixer>> AudioMixers;
+			std::shared_ptr<audio::StationOutputRoutes> OutputRoutes;
 			std::vector<std::shared_ptr<audio::AudioBuffer>> AudioBuffers;
 			std::vector<float> VstBlockScratch;
 			unsigned int VstRenderChannels = 0u; // Prepared padded width includes retiring processors.
 			std::vector<float*> VstBlockPtrs;
 			std::vector<float> InstrumentScratch;
 			std::vector<float*> InstrumentPtrs;
+			std::vector<RackRenderLane> StationGroups;
+			std::vector<RackRenderLane> TransientGroups;
+			std::vector<LoopTake::RackOutputDelay> CapturedRackDelays;
+			std::vector<std::shared_ptr<RackOutputTail>> RackOutputTails;
+			std::shared_ptr<vst::VstChain> ActiveTemplateChain;
+			std::vector<std::shared_ptr<vst::VstChain>> LatencySuspendedLiveGroups;
 			midi::MidiDelivery::PreparedState Midi;
 		};
 
@@ -421,7 +476,14 @@ namespace engine
 		void _ApplyMidiQuantisationPhaseOffset() noexcept;
 		void _PublishLoopTakeSnapshot();
 		std::shared_ptr<const LoopTakeSnapshot> _LoopTakeSnapshotState() const;
-		void _PublishAudioState();
+		struct StationRackPublication
+		{
+			std::shared_ptr<vst::VstChain> Chain;
+			const std::array<midi::MidiChannelRoute, 16>& Routes;
+			std::uint16_t AllowedChannels;
+		};
+		bool _PublishAudioState(const StationRackPublication* rack = nullptr, const vst::VstChain* requiredChain = nullptr,
+			const LoopTake* removedTake = nullptr);
 		std::shared_ptr<const AudioState> _AudioStateSnapshot() const;
 		base::PublishedAudioSnapshot<const AudioState>::Lease _BorrowAudioState() const noexcept;
 
@@ -434,6 +496,9 @@ namespace engine
 
 		// Copy each audio buffer into the corresponding VST scratch pointer.
 		void _PrepareVstScratch(const AudioState& state, unsigned int sampsToRead) noexcept;
+		static void _MixRackOutputTails(const AudioState& state, unsigned int sampsToRead) noexcept;
+		static void _MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
+			unsigned int sampsToRead, bool routeMidi) noexcept;
 
 		// Update host time, begin each prepared processor and dispatch MIDI once
 		// before any child audio render. The wrapping device timestamp is shared.
@@ -443,7 +508,8 @@ namespace engine
 
 		// Cancel and remove without resetting resources borrowed by callback snapshots.
 		// Job/UI owners enqueue held NoteOffs; retirement releases resources off callback.
-		void _DitchLoopTake(std::shared_ptr<LoopTake>& take, bool flushLiveHeld = true) noexcept;
+		enum class TakeRemoval { Ordinary, PerformanceDitch, SourceLoss };
+		void _DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason = TakeRemoval::Ordinary) noexcept;
 
 		bool _flipTakeBuffer;
 		bool _flipAudioBuffer;
@@ -485,6 +551,7 @@ namespace engine
 		std::atomic<unsigned long> _firstMasterRecordingPhase{ 0ul };
 		std::atomic<std::uint8_t> _firstMasterRecordingStatus{ 0u };
 		base::PublishedAudioSnapshot<const AudioState> _audioState;
+		std::shared_ptr<audio::StationOutputRoutes> _outputRoutes;
 		const AudioState* _renderAudioState = nullptr; // Scoped synchronous DAC routing only.
 		std::atomic<std::uint8_t> _promotionTopologyGate{ 0u }; // 1 callback, 2 owner.
 		base::PublishedAudioSnapshot<const AudioState>::Lease _promotionAudioLease; // Callback only.
@@ -504,8 +571,24 @@ namespace engine
 		bool _automationDispatchDirty = false; // Serialized child topology callback; UI commit consumes.
 
 		vst::RackState _rackState;
+		friend class StationLiveRacks;
+		StationLiveRacks _liveRacks{*this};
+		std::map<std::string, std::string> _sharedTemplateRoutes;
+		std::uint16_t _OccupiedRackChannels(const LoopTake* removedTake) const;
+		unsigned int _FirstRackChannelCursor() const noexcept;
+		bool _InstallStationRackGroup(const io::JamFile::VstRackGroup& group, const std::shared_ptr<vst::VstChain>& chain,
+			const vst::VstChain* required = nullptr);
+		bool _HasCaptureTake(const std::shared_ptr<LoopTake>& take) const;
+		bool _KeepCaptureForTake(const std::shared_ptr<LoopTake>& take, const std::weak_ptr<midi::MidiLoop>& sharedStream);
+		bool _CanRearmReturnedRack(const vst::VstChain& chain, std::uint64_t generation) const;
+		void _AdmitCapturedRack(const actions::TriggerAction& action, const std::shared_ptr<LoopTake>& take,
+			std::optional<std::uint32_t> triggerSample);
+		void _PruneSharedTemplateRoutes();
+		bool _HasSharedTemplateRecordings(const std::string& groupId) const;
+		vst::RackGroupLoad::Format _RackGroupFormat() const;
 		vst::RackState::Format _RackFormat() const;
 		bool _RackLatencyFeasible(const vst::VstChain& chain) const noexcept;
+		static bool _LiveRackLatencyFeasible(const vst::VstChain& chain, unsigned int legacyLatency) noexcept;
 		midi::MidiDelivery _midiDelivery;
 		std::string _midiRoutingDiagnostic; // Structural owner; rendered topology remains coherent on admission failure.
 		bool _midiBlockDiscontinuity = false; // Callback-only bounded-borrow recovery.
@@ -542,7 +625,11 @@ namespace engine
 		RemoteTransportGeometry _remoteMidiGrid;
 		std::int64_t _remoteMidiGridOriginSamps = 0;
 		unsigned long _remoteMidiSourceLength = 0ul;
-		std::weak_ptr<LoopTake> _recordedMasterTake; // Job-owned identity from accepted first-master receipt.
+		// Job-owned identity from the accepted first-master receipt.
+		std::weak_ptr<LoopTake> _recordedMasterTake;
+		std::weak_ptr<utils::Timer> _recordedMasterClock;
+		std::uint64_t _recordedMasterSeedVersion = 0u;
+		void _CancelMasterRecordingSeedOnOwner(const LoopTake* take = nullptr) noexcept;
 		std::int32_t _masterAudioReferenceOffsetSamps = 0;
 		midi::MidiQuantisationFraction _defaultMidiQuantisationFraction = midi::MidiQuantisationFraction::Quarter;
 		std::int32_t _globalPhaseOffsetSamps = 0;

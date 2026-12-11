@@ -14,7 +14,7 @@ namespace gui
 {
 	struct CableInteraction
 	{
-		enum class EndpointKind { AdcSource, MidiSource, TriggerInput, TriggerOutput, Station, RackMidiChannel, RackVstPlugin };
+		enum class EndpointKind { AdcSource, MidiSource, TriggerInput, TriggerOutput, Station, RackMidiChannel, RackVstPlugin, RackTemplate };
 		enum class RouteKind { Capture, Station, StationRack };
 		enum class End { Start, Finish };
 

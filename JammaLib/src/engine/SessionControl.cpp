@@ -121,16 +121,9 @@ void SessionControl::ConfirmMidiConnectionChange(const midi::MidiConnectionResul
 		const auto isLost = [&lostIds](const std::string& id) {
 			return std::find(lostIds.begin(), lostIds.end(), id) != lostIds.end();
 		};
-		const auto lostControl = [&](const std::vector<io::RigFile::Binding>& bindings) {
-			return std::any_of(bindings.begin(), bindings.end(), [&](const io::RigFile::Binding& binding) {
-				return binding.Source == io::RigFile::BindingSource::Midi && isLost(binding.Device);
-			});
-		};
-		const bool controlLost = lostControl(configured.ControlBindings.Activate) ||
-			lostControl(configured.ControlBindings.Ditch);
 		const bool captureLost = std::any_of(configured.CaptureInputs.Midi.begin(),
 			configured.CaptureInputs.Midi.end(), isLost);
-		runtime.Instance->ConfirmMidiAvailabilityOnJob(connectedIds, lostIds, controlLost, captureLost);
+		runtime.Instance->ConfirmMidiAvailabilityOnJob(connectedIds, lostIds, false, captureLost);
 	}
 	for (const auto& station : access.Stations)
 		if (station)
@@ -150,9 +143,14 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 			_audio->ReopenCallbackAdmission()) _sourceLossRecoveryGateClosed = false;
 		return;
 	}
-	const auto pending = [this, &accepted, membershipBusy]() {
-		return membershipBusy || std::any_of(accepted->Triggers.begin(), accepted->Triggers.end(),
-			[](const auto& runtime) { return runtime.Instance && runtime.Instance->HasPendingSourceLoss(); });
+	const auto controlBoundaryPending = [&accepted]() {
+		return std::any_of(accepted->Triggers.begin(), accepted->Triggers.end(),
+			[](const auto& runtime) { return runtime.Instance && runtime.Instance->HasPendingControlBoundary(); });
+	};
+	const auto pending = [&accepted, &controlBoundaryPending, membershipBusy]() {
+		return membershipBusy || controlBoundaryPending() ||
+			std::any_of(accepted->Triggers.begin(), accepted->Triggers.end(),
+				[](const auto& runtime) { return runtime.Instance && runtime.Instance->HasPendingSourceLoss(); });
 	};
 	const auto publicationNeedsAcknowledgement = [&access]() {
 		return std::any_of(access.Stations.begin(), access.Stations.end(),
@@ -167,8 +165,11 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 	}
 	if (!_sourceLossRecoveryGateClosed)
 	{
-		if ((!pending() && !publicationNeedsAcknowledgement()) ||
-			(heartbeat != 0u && now - _sourceRecoveryHeartbeatAt < std::chrono::milliseconds(500))) return;
+		if (!pending() && !publicationNeedsAcknowledgement()) return;
+		const bool recentCallback = heartbeat != 0u &&
+			now - _sourceRecoveryHeartbeatAt < std::chrono::milliseconds(500);
+		const auto* device = _audio->GetDevice();
+		if (recentCallback && ((device && device->IsRunning()) || !controlBoundaryPending())) return;
 		// Heartbeat is only a stalled-reader hint. Admission closure plus the
 		// active-reader acknowledgement below is the authority to borrow fields.
 		_audio->CloseCallbackAdmission();
@@ -178,11 +179,12 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 	_audio->ApplyPendingRigWhileQuiescent();
 	const auto revision = _audio->AppliedRigRevision();
 	const auto streamParams = _audio->GetStreamParams();
+	const auto forcedLiveCaptureChannel = _input->ForcedLiveCaptureChannel();
 	for (const auto& runtime : accepted->Triggers)
 		if (runtime.Instance)
 		{
 			runtime.Instance->OnTick(Timer::GetTime(), 0u, (*_config), streamParams, revision);
-			runtime.Instance->ProcessStructuralActionsOnJob((*_config), streamParams);
+			runtime.Instance->ProcessStructuralActionsOnJob((*_config), streamParams, forcedLiveCaptureChannel);
 			runtime.Instance->OnTick(Timer::GetTime(), 0u, (*_config), streamParams, revision);
 		}
 	_audio->ApplyPendingRigWhileQuiescent();
@@ -210,11 +212,12 @@ void SessionControl::PumpSerial(StationAccess access)
 {
 	std::scoped_lock midiLock(_midiLifecycleMutex);
 	if (!_midiActive.load(std::memory_order_acquire)) return;
-	_input->PumpSerial(access.Stations, _audio->GetStreamParams(), access.Mutex);
+	_input->PumpSerial(_audio->GetStreamParams(), access.Mutex);
 }
 
 bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& ninjam, const std::shared_ptr<utils::Timer>& clock, bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection, StationAccess access, const Effects& effects)
 {
+	_audio->Recording().Stop();
 	if (inventory) _deviceInventory = *inventory;
 	_devicePageDirty = true;
 	const auto previousMidi = _midiState.load(std::memory_order_acquire);
@@ -298,6 +301,7 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 
 void SessionControl::CloseAudio()
 {
+	_audio->Recording().Stop();
 	CloseMidi();
 	_audio->Close();
 }
@@ -312,6 +316,7 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 	// Stop the device on the window owner; no Scene lock is held while the
 	// backend waits for the final callback. No pause state is saved in the jam.
 	const bool running = device->IsRunning();
+	if (running) _audio->Recording().Stop();
 	if (!running)
 	{
 		std::scoped_lock midiLifecycle(_midiLifecycleMutex);
@@ -327,6 +332,107 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 	}
 	const bool success = running ? device->Pause() : device->Resume();
 	if (!success) _Notice("Audio", "Audio could not pause or resume");
+}
+
+bool SessionControl::_RecordingStartAllowed(const audio::AudioStreamParams& actual) const
+{
+	const auto* device = _audio->GetDevice();
+	const auto requiredOutputs = _presentation.RecordingMode == audio::OutputRecordingMode::StereoPerformance ? 2u : 1u;
+	return Current() == None && !HoldsWriter() && !IsReplacing() && !_audioResetPending &&
+		!_audio->IsCallbackRecoveryBlocked() && actual.NumOutputChannels >= requiredOutputs && device &&
+		device->IsRunning() && !device->ResetRequested();
+}
+
+void SessionControl::SetOutputRecordingMode(audio::OutputRecordingMode mode)
+{
+	if (_audio->Recording().Current() == OutputRecorder::State::Idle)
+		_presentation.RecordingMode = mode;
+}
+
+void SessionControl::TransferOutputRecordingTo(SessionControl& successor) noexcept
+{
+	_audio->TransferRecordingTo(*successor._audio);
+	successor._presentation.RecordingMode = _presentation.RecordingMode;
+	successor._presentation.RecordingAdcChannels = _presentation.RecordingAdcChannels;
+	successor._presentation.RecordingDacChannels = _presentation.RecordingDacChannels;
+}
+
+void SessionControl::SetOutputRecording(bool start)
+{
+	auto& recorder = _audio->Recording();
+	if (!start)
+	{
+		recorder.Stop();
+		return;
+	}
+	if (recorder.Current() != OutputRecorder::State::Idle) return;
+	const auto actual = _audio->GetStreamParams();
+	const auto mode = _presentation.RecordingMode;
+	const bool stereo = mode == audio::OutputRecordingMode::StereoPerformance;
+	if (!_RecordingStartAllowed(actual))
+	{
+		_Notice("Record Output", stereo && actual.NumOutputChannels < 2u
+			? "Stereo performance requires DAC 1/2"
+			: "Recording is unavailable while audio is stopped or changing");
+		return;
+	}
+	const auto& config = _audio->GetUserConfig().Audio;
+	const auto inputLatency = actual.InputLatency ? actual.InputLatency : config.LatencyIn;
+	const auto outputLatency = actual.OutputLatency ? actual.OutputLatency : config.LatencyOut;
+	const auto roundTrip = static_cast<std::uint64_t>(inputLatency) + outputLatency;
+	_presentation.RecordingAdcChannels = actual.NumInputChannels;
+	_presentation.RecordingDacChannels = actual.NumOutputChannels;
+	recorder.Start({actual.SampleRate, stereo ? 2u : actual.NumOutputChannels}, actual.BufSize, [] {
+		const std::filesystem::path music = GetPath(PATH_MUSIC);
+		return std::make_unique<io::FloatWaveWriter>(music.empty() ? music : music / L"Jamma" / L"Recordings");
+	}, {actual.NumInputChannels, roundTrip, mode, actual.NumOutputChannels});
+}
+
+void SessionControl::_PumpOutputRecording(const audio::AudioStreamParams& actual)
+{
+	auto& recorder = _audio->Recording();
+	const auto* device = _audio->GetDevice();
+	const auto operation = Current();
+	if (_audioResetPending || IsReplacing() || _audio->IsCallbackRecoveryBlocked() ||
+		!device || !device->IsRunning() ||
+		(operation != None && operation != Midi && operation != AudioRefresh))
+		recorder.Stop();
+	const auto previous = recorder.Current();
+	recorder.Pump();
+
+	using State = OutputRecorder::State;
+	const auto state = recorder.Current();
+	_presentation.RecordingCanStop = state == State::Starting || state == State::Recording;
+	_presentation.RecordingModeEditable = state == State::Idle;
+	_presentation.RecordingEnabled = _presentation.RecordingCanStop ||
+		(_presentation.RecordingModeEditable && _RecordingStartAllowed(actual));
+	if (_presentation.RecordingModeEditable)
+	{
+		_presentation.RecordingAdcChannels = actual.NumInputChannels;
+		_presentation.RecordingDacChannels = actual.NumOutputChannels;
+	}
+	switch (state)
+	{
+	case State::Starting: _presentation.RecordingStatus = "Starting recording"; break;
+	case State::Recording: _presentation.RecordingStatus = "Recording output"; break;
+	case State::Finishing: _presentation.RecordingStatus = "Finishing recording"; break;
+	case State::Idle:
+	{
+		const auto& result = recorder.Result();
+		_presentation.RecordingStatus = result.Error;
+		if (!result.Path.empty())
+		{
+			if (result.Error.empty()) _presentation.RecordingStatus = "Saved recording";
+			_presentation.RecordingStatus += " - " + EncodeUtf8(result.Path.wstring());
+		}
+		if (previous != State::Idle && !_presentation.RecordingStatus.empty())
+		{
+			std::cout << "[Output recording] " << _presentation.RecordingStatus << std::endl;
+			_Notice("Record Output", _presentation.RecordingStatus);
+		}
+		break;
+	}
+	}
 }
 
 bool SessionControl::_ValidateAudioDraft(std::string& error, const Effects& effects) const
@@ -360,8 +466,10 @@ void SessionControl::RequestSave(bool chooseFolder, bool asDefault, const Effect
 	const auto eligibility = effects.CheckEligibility();
 	if (eligibility.StructuralBusy) { ReportFileOutcome("Another operation is busy; retry Save"); return; }
 	if (eligibility.CaptureBusy) { ReportFileOutcome("Save unavailable during capture or pending actions; retry Save"); return; }
+	if (eligibility.SaveRackBusy) { ReportFileOutcome("Wait for VST rack changes to finish, then retry Save"); return; }
 	if (asDefault && (_defaultJamPath.empty() || !_defaultJamSaver)) { ReportFileOutcome("Startup jam path unavailable"); return; }
-	Begin(SessionControl::Save);
+	// The folder picker can pump the window before the destination is available.
+	Begin(SessionControl::SavePreparing);
 	auto folder = asDefault && _currentJamPath.empty() ? utils::GetParentDirectory(_defaultJamPath) : _sessionSaveFolder;
 	if (chooseFolder || folder.empty())
 	{
@@ -369,9 +477,13 @@ void SessionControl::RequestSave(bool chooseFolder, bool asDefault, const Effect
 			: utils::PickDirectory(L"Choose session save folder", utils::GetParentDirectory(_currentJamPath)); }
 		catch (const std::exception& error)
 		{ Begin(None); ReportFileOutcome(std::string("Save folder selection failed: ") + error.what()); return; }
+		catch (...)
+		{ Begin(None); ReportFileOutcome("Save folder selection failed"); return; }
 	}
 	if (folder.empty()) { Begin(SessionControl::None); return; }
-	_pendingSaveAsDefault = asDefault; _pendingSaveFolder = std::move(folder); Begin(SessionControl::Save);
+	_pendingSaveAsDefault = asDefault;
+	_pendingSaveFolder = std::move(folder);
+	Begin(SessionControl::Save);
 	ReportFileStatus("Waiting to capture session");
 }
 
@@ -456,10 +568,12 @@ void SessionControl::FinishSessionLoad(bool replaced, const std::string& error, 
 
 void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, bool quitting)
 {
-	if (quitting) return;
+	// VST state calls may pump native messages while Save holds the boundary.
+	if (quitting || Current() == SavePreparing || (Current() == Save && HoldsWriter())) return;
 	const bool deviceChange = _audioChangeHintRequested.exchange(false, std::memory_order_acq_rel) && !_manualAudioRefresh;
 	if (_audio->ObserveBackendReset(deviceChange))
 	{
+		_audio->Recording().Stop();
 		_audioResetPending = true;
 		_SetDeviceStatus("Audio driver requested reset; suspending unavailable device");
 		std::cout << "[ASIO] driver requested reset; suspending stream on window lifecycle owner" << std::endl;
@@ -468,7 +582,9 @@ void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, 
 	const auto now = std::chrono::steady_clock::now();
 	const auto actual = _audio->GetStreamParams();
 	_UpdateWindowPresentation(actual, eligibility.StructuralBusy);
-	if (!_ScheduleWindowOperation(now, actual, effects, eligibility.StructuralBusy)) return;
+	const bool scheduled = _ScheduleWindowOperation(now, actual, effects, eligibility.StructuralBusy);
+	_PumpOutputRecording(actual);
+	if (!scheduled) return;
 	if (Current() == Midi) { _CompleteMidiRequest(); return; }
 	if (_AdmitBoundary(access, now)) _ApplyAdmittedOperation(actual, now, access, effects);
 }
@@ -758,7 +874,9 @@ void SessionControl::_AcceptAudioDraft(const io::UserConfig::AudioSettings& sett
 void SessionControl::_CaptureSession(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects)
 {
 	ReportFileStatus("Capturing/saving session");
-	const auto result = effects.CaptureSession(_pendingSaveFolder, actual,
+	const auto folder = std::move(_pendingSaveFolder);
+	const auto asDefault = _pendingSaveAsDefault;
+	const auto result = effects.CaptureSession(folder, actual,
 		[this, &access](std::string& restoreError) { return FinishOperation(&restoreError, access); },
 		[this, &access, &effects](std::string& eligibilityError) {
 			// Export has acknowledged callback quiescence. Adopt the same pending
@@ -769,7 +887,7 @@ void SessionControl::_CaptureSession(const audio::AudioStreamParams& actual, Sta
 			if (effects.CheckEligibility().CaptureBusy) { eligibilityError = "Save unavailable during capture or pending actions"; return false; }
 			return true;
 		});
-	CompleteSessionSave(result.Success, result.Path, result.Error, _pendingSaveFolder, _pendingSaveAsDefault);
+	CompleteSessionSave(result.Success, result.Path, result.Error, folder, asDefault);
 	if (!result.AudioResumed) ReportFileOutcome("Save outcome: " + utils::EncodeUtf8(result.Path) + "; audio restoration failed: " + result.Error);
 	if (Current() != SessionControl::None) FinishOperation(nullptr, access);
 }
@@ -884,6 +1002,13 @@ SessionControl::Presentation SessionControl::TakePresentation()
 {
 	Presentation result;
 	result.AudioPaused = _presentation.AudioPaused; result.AudioPauseEnabled = _presentation.AudioPauseEnabled;
+	result.RecordingCanStop = _presentation.RecordingCanStop;
+	result.RecordingEnabled = _presentation.RecordingEnabled;
+	result.RecordingModeEditable = _presentation.RecordingModeEditable;
+	result.RecordingMode = _presentation.RecordingMode;
+	result.RecordingAdcChannels = _presentation.RecordingAdcChannels;
+	result.RecordingDacChannels = _presentation.RecordingDacChannels;
+	result.RecordingStatus = _presentation.RecordingStatus;
 	result.SceneId = _sceneIdentity; result.OperationId = Identity();
 	result.SessionEnabled = _presentation.SessionEnabled; result.DefaultEnabled = _presentation.DefaultEnabled;
 	result.DeviceStatus = _presentation.DeviceStatus; result.ActiveAudioStatus = _presentation.ActiveAudioStatus; result.FileStatus = _presentation.FileStatus;

@@ -21,6 +21,9 @@
     <ClCompile Include="src\audio\AudioFlow_Tests.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>
+    <ClCompile Include="src\audio\LiveInputMonitor_Tests.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
     <ClCompile Include="src\audio\RecordedPlaybackLatency_Tests.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>
@@ -224,6 +227,9 @@
       <Filter>src\ninjam</Filter>
     </ClCompile>
     <ClCompile Include="src\audio\NinjamMetronome_Tests.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\audio\OutputRecorder_Tests.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>
     <ClCompile Include="pch.cpp">

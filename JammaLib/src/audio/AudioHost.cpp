@@ -64,6 +64,7 @@ namespace audio
     {
         _playbackRate.Jump(PlaybackRate::IsValid(rate) ? rate : 1.0);
         _playbackRateHistory.Clear();
+        if (const auto clock = _timingClock.load()) clock->BeginRecordingSeedEpoch();
         _playbackControlPending = false;
         _playbackAuthoritySuspended = false;
         _localMasterReference = {};
@@ -449,6 +450,7 @@ namespace audio
 		_callbackOutputChannels.store(audioStreamParams.NumOutputChannels, std::memory_order_release);
 		_callbackContext->OutputChannels.store(audioStreamParams.NumOutputChannels, std::memory_order_release);
 		_ninjamMetronome.Configure(audioStreamParams.SampleRate);
+		_liveInputMonitor.Prepare(audioStreamParams.NumOutputChannels, constants::MaxBlockSize);
 		_playbackRate.Configure(audioStreamParams.SampleRate);
 
 		auto inLatency = (0u == audioStreamParams.InputLatency) ?
@@ -460,6 +462,7 @@ namespace audio
         // even at one-frame callbacks. Storage is prepared with callback admission closed.
         _rateHistoryWindow = (std::max)(static_cast<std::uint64_t>(audioStreamParams.SampleRate) * 2u, static_cast<std::uint64_t>(reserve.value_or(0u)) + inLatency + constants::MaxLoopFadeSamps) + 128u;
         _playbackRateHistory.Prepare(static_cast<std::size_t>(_rateHistoryWindow + 2u));
+        if (const auto clock = _timingClock.load()) clock->BeginRecordingSeedEpoch();
         _playbackControlPending = false;
         _playbackAuthoritySuspended = false;
 		const auto outputLatency = audioStreamParams.OutputLatency != 0u ? audioStreamParams.OutputLatency : _userConfig.Audio.LatencyOut;
@@ -510,6 +513,7 @@ namespace audio
 
 	void AudioHost::Close()
 	{
+		_outputRecorder->Stop();
 		std::scoped_lock lock(_audioMutex);
 		CloseCallbackAdmission();
 		const bool deviceStopped = !_audioDevice || _audioDevice->TryStop();
@@ -541,8 +545,16 @@ namespace audio
 
 	}
 
+	void AudioHost::TransferRecordingTo(AudioHost& successor) noexcept
+	{
+		assert(CallbackAdmissionIsQuiescent());
+		assert(!successor.GetDevice() && successor.Recording().Current() == OutputRecorder::State::Idle);
+		_outputRecorder.swap(successor._outputRecorder);
+	}
+
 	bool AudioHost::BeginQuiescence(QuiescenceState& state, std::string& error)
 	{
+		_outputRecorder->Stop();
 		std::scoped_lock lock(_audioMutex);
 		error.clear();
 		if (_backendResetObserved) { error = "Audio device reset is awaiting reconciliation"; return false; }
@@ -654,6 +666,7 @@ namespace audio
 
 	bool AudioHost::Reconfigure(const io::UserConfig::AudioSettings& settings, std::string& error)
 	{
+		_outputRecorder->Stop();
 		std::scoped_lock lock(_audioMutex);
 		error.clear();
 		if (_backendLifetimeUncertain && !_audioDevice) { error = "Backend teardown is unconfirmed; replacement remains unsafe"; return false; }
@@ -1060,6 +1073,7 @@ bool AudioHost::ApplyDesiredTimingAtAudioBoundary(std::uint64_t blockStartSample
 	const auto followChanged = desired.FollowRevision != _appliedNinjamTiming.FollowRevision;
 	const auto resetAuthority = epochChanged || followChanged || noSync;
     const bool wasFollowing = _activeNinjamFollowPolicy != ninjam::NinjamLocalFollowPolicy::NoSync;
+    if (noSync && wasFollowing && timingClock) timingClock->BeginRecordingSeedEpoch();
     if (!noSync && !wasFollowing && timingClock)
         _localMasterReference = { timingClock->SeedSourceLength(), timingClock->QuantiseSamps(), timingClock->MasterBeatsPerInterval(),
             timingClock->Quantisation(), timingClock->MasterRecordingPlaybackRate() };
@@ -1380,11 +1394,17 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			return 0;
 		}
 		CallbackLease callbackLease(*engine);
-		engine->_OnAudio((float*)inBuffer, (float*)outBuffer, numSamps, streamTime);
+		const bool monitor = engine->_OnAudio(static_cast<float*>(inBuffer), static_cast<float*>(outBuffer), numSamps, streamTime);
+		const auto outputChannels = engine->_callbackOutputChannels.load(std::memory_order_relaxed);
+		engine->_outputRecorder->Capture(static_cast<const float*>(outBuffer), numSamps,
+			static_cast<const float*>(inBuffer), outputChannels,
+			monitor ? engine->_liveInputMonitor.OutputChannel(0u) : nullptr,
+			monitor ? engine->_liveInputMonitor.OutputChannel(1u) : nullptr);
+		if (monitor) engine->_liveInputMonitor.EndBlock(static_cast<float*>(outBuffer), outputChannels);
 		return 0;
 	}
 
-	void AudioHost::_OnAudio(float* inBuf,
+	bool AudioHost::_OnAudio(float* inBuf,
 		float* outBuf,
 		unsigned int numSamps,
 		double streamTime)
@@ -1411,7 +1431,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 				_tickCallback(Timer::GetTime(), numSamps,
 					_tickUserConfig, _preparedStreamParams);
 			PublishAudioCallbackProgress(blockStartSample, numSamps);
-			return;
+			return false;
 		}
 
 		ApplyPendingRigSnapshotAtAudioBoundary();
@@ -1446,7 +1466,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		{
 			const auto previousLength = timingClock->SeedSourceLength();
 			for (const auto& station : stations)
-				if (station && !station->IsRemote()) station->ApplyFirstMasterRecordingAtAudioBoundary(*timingClock, blockStartSample);
+				if (station && !station->IsRemote()) station->ApplyFirstMasterRecordingAtAudioBoundary(*timingClock, blockStartSample,
+					_activeNinjamFollowPolicy != ninjam::NinjamLocalFollowPolicy::NoSync);
 			const auto localLength = timingClock->SeedSourceLength();
 			if (localLength > 0ul && localLength != previousLength)
 				AdoptLocalSourceMasterAtAudioBoundary(stations, localLength);
@@ -1498,6 +1519,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
                 for (const auto& station : stations)
                     if (station && !station->IsRemote()) station->CancelRateCapturesBefore(blockStartSample);
                 _playbackRateHistory.Clear();
+                if (timingClock) timingClock->BeginRecordingSeedEpoch();
                 _playbackRateHistory.Append(blockStartSample, rateBlock);
             }
         }
@@ -1528,7 +1550,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		for (const auto& station : stations)
 			if (station && !station->IsRemote()) station->BeginCaptureAudioBoundary(blockStartSample,
 				timingClock ? timingClock->SceneSamplePos() : 0u,
-				timingClock ? timingClock->AbsoluteSamplePos() : 0u, earliestPhysicalInput, recordingGeometry);
+				timingClock ? timingClock->AbsoluteSamplePos() : 0u, earliestPhysicalInput, recordingGeometry,
+				followingRemote ? nullptr : timingClock);
 
         audio::DacRenderContext dacContext{};
 		if (nullptr != inBuf)
@@ -1638,6 +1661,11 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			&& timingClock && !_mappedSourceHandledAtCommandBoundary)
 			RestoreMappedSourceAtScene(&stations, timingClock->SceneSamplePos());
 
+		const auto monitorRoutes = _audioAppliedRigSnapshot
+			? std::span<const LiveInputRoute>{_audioAppliedRigSnapshot->LiveInputRoutes} : std::span<const LiveInputRoute>{};
+		const bool monitor = _liveInputMonitor.BeginBlock(outBuf ? inBuf : nullptr,
+			audioStreamParams.NumInputChannels, numSamps, _audioRigRevision, monitorRoutes);
+		if (monitor) dacContext.Monitor = &_liveInputMonitor;
 		if (nullptr != outBuf)
 		{
 			std::fill(outBuf, outBuf + numSamps * audioStreamParams.NumOutputChannels, 0.0f);
@@ -1712,6 +1740,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		PublishRigTriggerTransitionAtAudioBoundary();
 
 		PublishAudioCallbackProgress(blockStartSample, numSamps);
+		return monitor;
 	}
 }
 

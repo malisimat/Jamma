@@ -19,7 +19,9 @@ bool RigCoordinator::_EquivalentActivation(const io::RigFile::Trigger& lhs,
 bool RigCoordinator::_EquivalentCaptureRouting(const io::RigFile::Trigger& lhs,
 	const io::RigFile::Trigger& rhs) noexcept
 {
-	return lhs.CaptureInputs == rhs.CaptureInputs;
+	return lhs.CaptureInputs.Midi == rhs.CaptureInputs.Midi && std::ranges::equal(
+		lhs.CaptureInputs.Audio, rhs.CaptureInputs.Audio, std::ranges::equal_to{},
+		&io::RigFile::AudioInput::Channel, &io::RigFile::AudioInput::Channel);
 }
 
 std::uint64_t RigCoordinator::_AllocateRevision() noexcept
@@ -100,6 +102,9 @@ RigCoordinator::SnapshotPtr RigCoordinator::_BuildSnapshot(std::uint64_t revisio
 					{ acceptedSnapshot->Triggers[acceptedIndex].Instance, instance });
 			}
 		}
+		for (const auto control : {TRIGGER_CONTROL_ACTIVATE, TRIGGER_CONTROL_DITCH})
+			for (const auto& binding : instance->ControlBindings(control))
+				snapshot->InputDispatch.ManualBindings.Add(control, binding);
 		std::shared_ptr<base::ActionReceiver> receiver;
 		if (stationIndex.has_value())
 		{
@@ -110,6 +115,26 @@ RigCoordinator::SnapshotPtr RigCoordinator::_BuildSnapshot(std::uint64_t revisio
 				instance->SetReceiver(receiver);
 			snapshot->InputDispatch.SerialTriggers.push_back(instance);
 			snapshot->InputDispatch.KeyboardTriggers.push_back(instance);
+			if (!station->IsRemote())
+			{
+				// The capture slot comes from the complete ADC list, even if an earlier slot is silent.
+				for (unsigned int bus = 0u; bus < fileTrigger.CaptureInputs.Audio.size(); ++bus)
+				{
+					const auto& input = fileTrigger.CaptureInputs.Audio[bus];
+					if (!input.Monitor || input.Channel >= availableAdcChannels) continue;
+					const audio::LiveInputRoute route{ station.get(), input.Channel, bus };
+					auto& routes = snapshot->LiveInputRoutes;
+					if (std::ranges::find(routes, route) != routes.end()) continue;
+					if (routes.size() < audio::LiveInputMonitor::MaxInputRoutes) routes.push_back(route);
+					else
+					{
+						snapshot->Graph.Triggers[triggerIndex].Sources[bus].MonitorLimited = true;
+						snapshot->Diagnostics.push_back({ io::RigFile::Severity::Warning,
+							"$.triggers[" + std::to_string(triggerIndex) + "].capture.audio[" + std::to_string(bus) + "]",
+							"Live input monitor route capacity exceeded; selection retained" });
+					}
+				}
+			}
 		}
 		if (stationIndex.has_value())
 		{
@@ -124,11 +149,11 @@ RigCoordinator::SnapshotPtr RigCoordinator::_BuildSnapshot(std::uint64_t revisio
 					snapshot->InputDispatch.MidiTriggers.push_back({ binding.Device, instance });
 				}
 		}
-		auto overdubMixer = std::make_shared<audio::AudioMixer>(
-			Trigger::GetOverdubMixerParams(fileTrigger.CaptureInputs.Audio));
+		auto channels = fileTrigger.CaptureInputs.AudioChannels();
+		auto overdubMixer = std::make_shared<audio::AudioMixer>(Trigger::GetOverdubMixerParams(channels));
 		auto overdubWriter = Trigger::CreateBounceWriter(overdubMixer);
 		snapshot->Triggers.push_back({ fileTrigger.Id, triggerIndex, instance, stationIndex, std::make_shared<const std::string>(fileTrigger.Name), receiver,
-			fileTrigger.CaptureInputs.Audio, fileTrigger.CaptureInputs.Midi,
+			std::move(channels), fileTrigger.CaptureInputs.Midi,
 			std::move(overdubMixer), std::move(overdubWriter), receiver });
 	}
 	if (acceptedSnapshot)

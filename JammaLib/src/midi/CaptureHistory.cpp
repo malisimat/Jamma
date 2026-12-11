@@ -131,38 +131,22 @@ std::optional<CaptureHistory::Replay> CaptureHistory::PrepareReplay(std::uint32_
 	return result;
 }
 
-std::vector<MidiEvent> CaptureHistory::RemoveChannels(std::uint16_t removedMask)
+std::optional<std::pair<std::uint8_t, std::string>> CaptureHistory::LatestNoteOn(
+	const std::vector<std::string>& devices, std::uint32_t through) const
 {
-	std::vector<MidiEvent> noteOffs;
+	std::scoped_lock lock(_liveHeldMidiMutex);
+	const RecentPhysicalMidi* latest = nullptr;
+	// Endpoints are drained separately. Use event time, with ingestion order
+	// breaking ties for note-ons at the same sample.
+	for (const auto& item : _recentPhysicalMidi)
 	{
-		std::scoped_lock lock(_liveHeldMidiMutex);
-		for (std::uint8_t channel = 0; channel < 16; ++channel)
-			if ((removedMask & (1u << channel)) != 0u)
-				for (std::uint8_t note = 0; note < 128; ++note)
-					_anonymousLiveHeldMidi.Clear(channel, note);
-		for (auto& [deviceName, heldSnapshot] : _liveHeldMidi)
-		{
-			const bool queueNoteOffs = deviceName.empty();
-			for (std::uint8_t ch = 0u; ch < 16u; ++ch)
-			{
-				const auto bit = static_cast<std::uint16_t>(1u << ch);
-				if ((removedMask & bit) == 0u)
-					continue;
-
-				for (std::uint8_t note = 0u; note < 128u; ++note)
-				{
-					if (!heldSnapshot.Held.test(MidiNote::NoteSlot(ch, note)))
-						continue;
-
-					if (queueNoteOffs)
-						noteOffs.push_back(MidiEvent::MakeNoteOff(0u, ch, note));
-					heldSnapshot.Clear(ch, note);
-				}
-			}
-		}
+		if (!item.Event.IsNoteOn() || MidiSampleDelta(item.Event.sampleOffset, through) > 0 ||
+			std::ranges::find(devices, item.Device) == devices.end()) continue;
+		if (!latest || MidiSampleDelta(item.Event.sampleOffset, latest->Event.sampleOffset) >= 0)
+			latest = &item;
 	}
-
-	return noteOffs;
+	if (latest) return std::pair{latest->Event.Channel(), latest->Device};
+	return std::nullopt;
 }
 
 midi::MidiNoteSnapshot CaptureHistory::ClearSources() noexcept

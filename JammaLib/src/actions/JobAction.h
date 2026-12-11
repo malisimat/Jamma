@@ -8,7 +8,7 @@
 
 namespace base { class ActionReceiver; }
 namespace midi { class MidiLoop; }
-namespace vst { class IVstPlugin; }
+namespace vst { class IVstPlugin; struct RackGroupLoad; }
 
 namespace actions
 {
@@ -30,6 +30,7 @@ namespace actions
 			if (JobActionType == JOB_LOADVST)
 				return other.VstPath == VstPath && other.VstIdentity == VstIdentity &&
 					other.VstManaged == VstManaged && other.VstDiscardOnFailure == VstDiscardOnFailure;
+			if (JobActionType == JOB_LOADVSTRACK) return VstRackLoad == other.VstRackLoad;
 			if (JobActionType == JOB_UNLOADVST)
 				return other.VstIndex == VstIndex && other.VstIdentity == VstIdentity && other.VstRequestId == VstRequestId;
 			return true;
@@ -42,7 +43,8 @@ namespace actions
 			JOB_ENDRECORDING,
 			JOB_UPDATEMIDIQUANTISATION,
 			JOB_LOADVST,
-			JOB_UNLOADVST
+			JOB_UNLOADVST,
+			JOB_LOADVSTRACK
 		};
 
 		JobType JobActionType;
@@ -63,6 +65,7 @@ namespace actions
 		// this instance directly instead of creating a fresh one.
 		// Can be Vst3Plugin (VST3) or Vst2Plugin (VST2) — determined by extension.
 		std::shared_ptr<vst::IVstPlugin> PreInitPlugin;
+		std::shared_ptr<vst::RackGroupLoad> VstRackLoad;
 
 		// Optional: VST2 state blob to restore immediately after a successful load.
 		// Populated from JamFile::VstEntry::DecodeState() on file load.

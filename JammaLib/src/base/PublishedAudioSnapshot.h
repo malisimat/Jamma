@@ -129,6 +129,11 @@ namespace base
 			return _retired.size();
 		}
 
+		bool has_value() const noexcept
+		{
+			return _published.load(std::memory_order_seq_cst) != nullptr;
+		}
+
 		Lease borrow() const noexcept
 		{
 			// This SC order closes both races: if validation accepts the old

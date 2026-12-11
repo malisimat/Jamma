@@ -3,18 +3,18 @@
 Each rack has its own channel buttons and cables controlling live and recorded MIDI reaching that rack. UI and saved channel numbers are 1-16; event channels are 0-15. Take/output indices identify playback sources, not MIDI channels.
 
 - Disabled: admit no new events to that rack on that channel. Existing recorded material stays stored.
-- Enabled with no cables: broadcast once to every MIDI-capable rack plugin.
+- Enabled with no cables: broadcast direct MIDI once to every MIDI-capable plugin in the receiving rack.
 - Enabled with cables: send only to the selected identities. Unavailable identities remain cables and are silent until recovered; they do not cause broadcast.
 
 Disabling clears the channel's cables. Re-enabling starts in broadcast mode and does not replay suppressed attacks or reconstruct held physical notes. Removing the last cable also returns to broadcast. A cancelled, invalid or stale cable gesture leaves the prior state intact.
 
 New Station, LoopTake and audio Loop owners enable all 16 channels without cables. Loading restores saved channel choices, including an empty enabled set. The supported JAM representation is `allowedmidichannels` plus `midiChannelRoutes` (16 objects containing `plugins` identity lists). Obsolete output-index/live-plugin maps and the separate explicit-empty mode are no longer supported or migrated. Recorded material on a saved disabled channel is silent at that rack until enabled. Child masks and routes are saved on their owning take or audio Loop. New owners use all channels; this feature adds no legacy migration mode.
 
-Channel selections never compound. For example, a Station accepting channels 4 and 5 still passes wired input channels 2 and 3 to a Take accepting those channels, and the Take passes every wired channel to its audio Loops. A parent filter or cable edit retires only its own destinations, without releasing child notes or pedals. Device wiring determines which Station hierarchy receives input; the rack masks do not change physical input history or recording admission.
+Each rack applies its channel selections independently. Device wiring determines which Station hierarchy receives input. Within it, live MIDI selects one eligible rack per channel. The active template has priority, then eligible deeper racks take precedence. A parent rack's disabled channel does not prevent a deeper rack from receiving that channel. Rack selection leaves physical input history and recording admission intact.
 
 At LoopTake depth, the modern MIDI expander beside the take fader opens that take's grid and VST rack. At Loop depth, select one audio Loop to use its grid and rack; multiple or no selected audio Loops leave the target unavailable. The right expander still opens audio channel faders and routing. All/None and plugin cables work on the currently named rack owner.
 
-A Take rack receives its own recorded MIDI streams. An audio Loop rack receives the streams of its containing Take; audio channel indices are not MIDI stream identities. The Station rack continues to receive all of its takes. Configuring instruments at several depths layers them. A pure MIDI Take renders its Take instruments without creating dummy audio recordings. Individual MIDI-stream racks are not part of audio Loop selection.
+Recorded MIDI selects one eligible rack per source stream and channel, preferring deeper destinations. A Take rack is eligible for its own streams, an audio Loop rack for streams of its containing Take, and a Station rack for its takes. A rack dedicated to a source has priority over a general rack at the same depth. Shared template playback follows the source's retained template route. A pure MIDI Take can render instruments without an audio recording.
 
 Rack routing is published with the enabled mask in one immutable audio snapshot. Per-destination/channel retirement counters preserve removal history across skipped publications, so disable/re-enable cannot revive a queued recorded attack. Delivery retires only obsolete ownership and retains bounded release retries to the old processor. Recorded MIDI retains destination suffix latency compensation and non-realtime flags; live MIDI stays immediate. Trigger routing and external MIDI output remain independent of rack routing.
 
@@ -26,7 +26,9 @@ Ordinary note edits preserve the articulation actually accepted by each playback
 
 Recorded destination queues carry the same transient articulation provenance through the existing source-to-device mapping. An unrelated edit retains queued short-note attacks/releases even when the source cursor has passed their end. A deleted or moved queued attack is discarded; a queued release follows the accepted articulation's revised endpoint, including circular start extensions, after the source has already accepted its old release. Delivery adjusts endpoint deltas in the already mapped clock and retains destination ownership and partial-release retries. Preparation is off callback; adoption is bounded by 4096 source articulations and 2048 output slots, and each of at most 1024 scheduled entries per destination uses a bounded binary token lookup. No snapshot pointer escapes its reader lease.
 
-Broadcast excludes destinations already supplied MIDI by an upstream plugin when such a connection exists. The current host has no plugin-to-plugin MIDI forwarding: `VstChain` processes rack audio, `IVstPlugin` exposes MIDI input only, and `Vst3Plugin` sets `processData.outputEvents` to null. Consequently all MIDI-capable rack plugins are independent direct broadcast recipients today. Audio order alone must never be used to infer MIDI supply. Adding plugin MIDI output/forwarding in future must prepare that actual connection topology and exclude its supplied destinations from direct broadcast.
+Plugins with **MIDI out** enabled can send generated events to the next available MIDI-capable plugin further down the same rack. To feed an instrument from a MIDI generator, put the generator first and cable the input channel to the generator alone. Without that cable, broadcast can also send the original input directly to the instrument. If both paths play the same pitch on the same channel, releasing one path can cut the other note short. The **Audio** and **MIDI out** controls are independent where supported by the plugin.
+
+An armed template sends live input to its first instrument. If an upstream MIDI generator is classified as an effect by the host, use an explicit cable in a Station, Take or Loop rack to feed it.
 
 ## VST rack order
 

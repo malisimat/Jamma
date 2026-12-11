@@ -13,6 +13,8 @@
 #include <functional>
 #include <chrono>
 #include "AudioDevice.h"
+#include "OutputRecorder.h"
+#include "LiveInputMonitor.h"
 #include "ChannelMixer.h"
 #include "NinjamMetronome.h"
 #include "../io/UserConfig.h"
@@ -118,6 +120,9 @@ namespace audio
 		// and AudioHost lifetime still require the existing driver lifecycle barrier.
 		void CloseCallbackAdmission() noexcept;
 		bool CallbackAdmissionIsQuiescent() const noexcept;
+		// Lifecycle failure can leave admission closed even if the device still runs.
+		bool IsCallbackRecoveryBlocked() const noexcept
+		{ return _callbackRecoveryBlocked.load(std::memory_order_acquire); }
 		bool ReopenCallbackAdmission() noexcept;
 		bool ApplyPendingRigWhileQuiescent() noexcept;
 
@@ -130,7 +135,8 @@ namespace audio
 		{
 			return *_callbackStations;
 		}
-		std::uint64_t GetAudioSampleCounter() const { return _audioSampleCounter.load(std::memory_order_relaxed); }
+		// MIDI ingress closes capture using completed callbacks, including their grid origins.
+		std::uint64_t GetAudioSampleCounter() const { return _audioSampleCounter.load(std::memory_order_acquire); }
 		const midi::MidiClockAnchor& GetMidiClockAnchor() const { return _midiClockAnchor; }
 		midi::MidiClockAnchor& GetMidiClockAnchor_Ref() { return _midiClockAnchor; }
 		const io::UserConfig& GetUserConfig() const { return _userConfig; }
@@ -142,6 +148,9 @@ namespace audio
 		}
 		
 		AudioDevice* GetDevice() const { return _audioDevice.get(); }
+		OutputRecorder& Recording() noexcept { return *_outputRecorder; }
+		// Both control owners have stopped or have yet to start their callbacks.
+		void TransferRecordingTo(AudioHost& successor) noexcept;
 		bool HasMatchingRunningStream(const io::UserConfig::AudioSettings& request);
 		bool HasOpenStream(); // Serialized control callers; includes paused streams.
 		// Window lifecycle owner: notification observation only, no hardware polling.
@@ -307,7 +316,7 @@ namespace audio
 		static int BackendAudioCallback(void* outBuffer, void* inBuffer,
 			unsigned int numSamps, double streamTime, RtAudioStreamStatus status, void* userData);
 
-		void _OnAudio(float* inBuffer,
+		bool _OnAudio(float* inBuffer,
 			float* outBuffer,
 			unsigned int numSamps,
 			double streamTime);
@@ -476,6 +485,8 @@ namespace audio
 		// Rejected callbacks cannot borrow prepared parameters while the job owner
 		// has the gate. This scalar supplies only the output silencing geometry.
 		std::atomic<unsigned int> _callbackOutputChannels{ 0u };
+		std::unique_ptr<OutputRecorder> _outputRecorder = std::make_unique<OutputRecorder>();
+		LiveInputMonitor _liveInputMonitor;
 		std::uint64_t _audioRigRevision = 0u;
 		std::shared_ptr<ninjam::NinjamController> _ninjamController;
 		// Audio-thread owned phase-map geometry. The map is rebased after every

@@ -105,6 +105,7 @@ namespace vst
 		bool IsLoaded() const noexcept override { return _isLoaded; }
 		RenderRole Role() const noexcept override { return _role; }
 		MidiInputCapabilities MidiInput() const noexcept override { return _midiInput; }
+		bool HasMidiOutput() const noexcept override { return _midiOutput.load(std::memory_order_relaxed); }
 		unsigned int HostedChannelCount() const noexcept override { return _requestedChannels > 0 ? static_cast<unsigned int>(_requestedChannels) : 0u; }
 		const std::string& Name() const noexcept override { return _name; }
 
@@ -125,7 +126,7 @@ namespace vst
 		int GetLatencySamples() const noexcept override
 		{
 #ifdef JAMMA_VST2_ENABLED
-			return (_isLoaded && _effect && _audioProcessingSupported) ? static_cast<int>(_effect->initialDelay) : 0;
+			return (_isLoaded && _effect && _audioProcessingSupported && !_midiOnly) ? static_cast<int>(_effect->initialDelay) : 0;
 #else
 			return 0;
 #endif
@@ -138,6 +139,7 @@ namespace vst
 		// Not RT-safe; call from a non-RT thread only.
 		std::vector<std::uint8_t> GetState() const override;
 		void SetState(const std::vector<std::uint8_t>& blob) override;
+		bool TrySetState(const std::vector<std::uint8_t>& blob) override;
 		void SendMidiPanicImmediately() noexcept override;
 
 		static bool SupportsHostCanDo(const char* canDo) noexcept
@@ -160,6 +162,8 @@ namespace vst
 		// Loader writes before publication; readers only inspect cached values.
 		RenderRole _role = RenderRole::Unknown;
 		MidiInputCapabilities _midiInput{};
+		std::atomic<bool> _midiOutput{false};
+		bool _midiOnly = false;
 		// PreInit/UI writer before publication; UI/job/audio readers thereafter.
 		// Immutable while published, reset only after audio retirement in Unload.
 		bool _audioProcessingSupported = true;
@@ -176,6 +180,9 @@ namespace vst
 		static VstIntPtr __cdecl HostCallback(AEffect* effect, VstInt32 opcode,
 			VstInt32 index, VstIntPtr value, void* ptr, float opt);
 		void DispatchPendingMidiEvents() noexcept;
+		void ProcessReplacing(int32_t numSamples) noexcept;
+		VstIntPtr CapturePluginMidi(const VstEvents* events) noexcept;
+		int32_t _captureMidiSamples = 0;
 
 		// Instantiate the AEffect (VSTPluginMain), run effOpen, query name and
 		// channel counts, and pre-allocate scratch buffers. MUST run on the

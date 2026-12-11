@@ -22,12 +22,6 @@ namespace io
 		std::shared_ptr<const TriggerBindingLearn::Observation> TriggerLearnObservation() const { return _midiRouter.TriggerLearnObservation(); }
 		void ObserveTriggerLearnKey(unsigned int key) { _midiRouter.ObserveTriggerLearnKey(key); }
 		bool VstCcLearnActive() const { return _midiRouter.VstCcLearnActive(); }
-	    struct PumpResult
-		{
-			bool Activated = false;
-			bool Ditched = false;
-		};
-
 		IoInputSubsystem(io::UserConfig userConfig, io::LoggingConfig loggingConfig);
 		~IoInputSubsystem();
 		midi::MidiInputInventory InventoryMidiInputs();
@@ -47,6 +41,7 @@ namespace io
 		void CloseMidi();
 		// Off-callback; use under the same Scene lifecycle serialization as Init/Close.
 		std::vector<std::string> ConnectedSerialDeviceIds() const;
+		void SetManualTriggerRouting(engine::ManualTriggerRouting& routing) noexcept { _midiRouter.SetManualTriggerRouting(routing); }
 		void PublishRigInputDispatch(std::shared_ptr<const engine::RigSnapshot> snapshot);
 		void PublishEmptyRigInputDispatch();
 		bool OpenRigTriggerInput(std::uint64_t revision) noexcept;
@@ -61,14 +56,12 @@ namespace io
 		void CloseGlobalKeyCapture();
 		bool PumpGlobalKeyCapture(actions::KeyAction& action) noexcept;
 
-		PumpResult PumpMidi(std::vector<std::shared_ptr<engine::Station>>& stations,
+		void PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			std::uint64_t audioSampleCounter,
 			const audio::AudioStreamParams& streamParams,
 			std::mutex& audioMutex);
 
-		PumpResult PumpSerial(const std::vector<std::shared_ptr<engine::Station>>& stations,
-			const audio::AudioStreamParams& streamParams,
-			std::mutex& audioMutex);
+		void PumpSerial(const audio::AudioStreamParams& streamParams, std::mutex& audioMutex);
 
 		actions::ActionResult HandleAutomationKey(const actions::KeyAction& action,
 			const std::vector<std::shared_ptr<engine::Station>>& stations,
@@ -79,6 +72,7 @@ namespace io
 		void SetForcedChannelOverride(std::uint8_t forcedChannelOverride,
 			const std::vector<std::shared_ptr<engine::Station>>& stations) noexcept;
 		std::uint8_t ForcedChannelOverride() const noexcept;
+		std::optional<std::uint8_t> ForcedLiveCaptureChannel() const noexcept;
 
 	private:
 		static LRESULT CALLBACK _LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) noexcept;

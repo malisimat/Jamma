@@ -839,6 +839,56 @@ TEST(IoSessionExporter, SavesLegacyStationsWithUnidentifiedVstSlots)
 	EXPECT_NE("station:1:vst:0", exported->Stations[0].VstChain[0].Id);
 }
 
+TEST(IoSessionExporter, PreservesUnavailableActiveTemplateAcrossReloadsWithoutArmingStoredSettings)
+{
+	io::JamFile::VstEntry active;
+	active.Id = "saved-active-slot";
+	active.GroupId = "saved-active-group";
+	active.Path = "missing-active-template.dll";
+	active.State = io::JamFile::VstEntry::EncodeState({0x8Au});
+	auto stored = active;
+	stored.Id = "stored-template-slot";
+	stored.State = io::JamFile::VstEntry::EncodeState({0x12u});
+
+	io::JamFile jam{};
+	jam.Version = io::JamFile::VERSION_V;
+	jam.Name = "unavailable template";
+	io::JamFile::Station station{};
+	station.Name = "Keys";
+	station.RackMode = io::JamFile::VstRackMode::NewRackPerLoop;
+	station.ActiveRack = io::JamFile::VstRackGroup{5u, {active}};
+	station.RackTemplate = std::vector{stored};
+	jam.Stations = {station};
+
+	for (unsigned int pass = 0u; pass < 2u; ++pass)
+	{
+		SCOPED_TRACE(pass);
+		const auto loaded = io::IoSessionLoader::Reconstruct(jam, io::RigFile{}, L"");
+		ASSERT_EQ(1u, loaded.Stations.size());
+		auto jobs = loaded.Stations.front()->LiveRacks().TakeRackGroupJobs();
+		ASSERT_EQ(1u, jobs.size());
+		ASSERT_TRUE(jobs.front().VstRackLoad);
+		jobs.front().VstRackLoad->Processors = {nullptr};
+		EXPECT_FALSE(jobs.front().VstRackLoad->PrepareOnUiThread());
+		loaded.Stations.front()->OnAction(jobs.front());
+		EXPECT_TRUE(loaded.Stations.front()->LiveRacks().TakeRackGroupJobs().empty());
+
+		const auto exported = IoSessionExporterTest::ExportManifest(loaded.Stations);
+		ASSERT_TRUE(exported);
+		ASSERT_EQ(1u, exported->Stations.size());
+		const auto& saved = exported->Stations.front();
+		ASSERT_TRUE(saved.ActiveRack);
+		EXPECT_EQ(5u, saved.ActiveRack->Channel);
+		ASSERT_EQ(1u, saved.ActiveRack->Entries.size());
+		EXPECT_EQ(active.Id, saved.ActiveRack->Entries.front().Id);
+		EXPECT_EQ(active.State, saved.ActiveRack->Entries.front().State);
+		ASSERT_TRUE(saved.RackTemplate);
+		ASSERT_EQ(1u, saved.RackTemplate->size());
+		EXPECT_EQ(stored.State, saved.RackTemplate->front().State);
+		jam = *exported;
+	}
+}
+
 TEST(IoSessionExporter, RetainedParentMuteRoundTripsBeforeRestoredTakePublicationWithoutFlatteningChildFlags)
 {
 	for (const bool populated : {false,true})

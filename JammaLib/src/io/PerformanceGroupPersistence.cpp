@@ -178,7 +178,8 @@ bool PerformanceGroupPersistence::Read(const Json::JsonPart& root, JamFile& jam)
                     const auto state = Json::GetString(entry, "state");
                     if (!ReadTarget(entry, plugin.Owner) || static_cast<unsigned int>(plugin.Owner.Kind) > 1u
                         || !id || id->empty() || id->size() > 256u || !path || path->empty() || !state
-                        || !Boolean(entry, "bypass", plugin.Bypass) || !ValidBlob(*state, bytes)
+                        || !Boolean(entry, "bypass", plugin.Bypass)
+                        || !ValidBlob(*state, bytes)
                         || !seenPlugins.insert(TargetKey(plugin.Owner) + ":" + *id).second) return false;
                     ++plugins;
                     plugin.PluginId = *id; plugin.Path = *path; plugin.State = *state;

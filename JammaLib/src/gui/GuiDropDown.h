@@ -23,7 +23,9 @@ namespace gui
 			std::vector<std::string> items,
 			unsigned int rowHeight,
 			unsigned int padding,
+			std::optional<graphics::FontOptions::FontSize> fontSize,
 			const std::string& highlightTexture);
+		void SetSize(utils::Size2d size) override;
 
 		void SetOnSelect(std::function<void(int)> onSelect);
 		void SetHighlight(int index);
@@ -47,11 +49,13 @@ namespace gui
 			int y,
 			unsigned int width,
 			unsigned int rowHeight,
-			unsigned int padding);
+			unsigned int padding,
+			std::optional<graphics::FontOptions::FontSize> fontSize);
 
 		std::vector<std::string>          _items;
 		std::vector<std::shared_ptr<GuiLabel>> _rowLabels;
 		unsigned int                      _rowHeight;
+		unsigned int                      _padding;
 		int                               _highlight;
 		base::GuiElement                  _highlightQuad;
 		std::function<void(int)>          _onSelect;
@@ -63,7 +67,7 @@ namespace gui
 		static constexpr unsigned int DefaultMinWidth = 60u;
 		static constexpr unsigned int DefaultMinHeight = GuiStyle::ControlHeight;
 		static constexpr unsigned int DefaultRowHeight = 22u;
-		static constexpr unsigned int DefaultPadding = GuiStyle::TextPadding;
+		static constexpr unsigned int DefaultPadding = GuiStyle::LeftAlignedTextPadding;
 
 		GuiDropDownParams()
 		{
@@ -87,8 +91,10 @@ namespace gui
 		unsigned int             InitIndex        = 0u;
 		unsigned int             RowHeight        = DefaultRowHeight;
 		unsigned int             Padding          = DefaultPadding;
-		std::string              ListTexture      = "rounded_but_on";
+		std::optional<graphics::FontOptions::FontSize> FontSize;
+		bool ShowIndicator = true;
 		glm::vec3                ListTintColor    = GuiStyle::Graphite();
+		float                    ListOpacity      = 0.70f;
 		std::string              HighlightTexture = "blue";
 		std::weak_ptr<base::ActionReceiver> Receiver;
 	};
@@ -133,9 +139,9 @@ namespace gui
 		int                                _selectedIndex;
 		unsigned int                       _rowHeight;
 		std::shared_ptr<GuiLabel>          _label;
+		std::shared_ptr<base::GuiElement>  _indicator;
 		std::shared_ptr<GuiDropDownList>   _list;
 		GuiPopupManager*                   _popupManager;
-		bool                               _open;
 		unsigned int                       _padding;
 		std::weak_ptr<base::ActionReceiver> _receiver;
 	};

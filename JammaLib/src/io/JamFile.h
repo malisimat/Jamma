@@ -105,6 +105,10 @@ namespace io
 			std::string State;
 			std::string Id;
 
+			bool AudioEnabled = true;
+			bool MidiEnabled = true;
+			std::string GroupId; // Empty for legacy serial rack slots.
+
 			static std::optional<VstEntry> FromJson(Json::JsonPart json);
 
 			// Encode a raw state blob to base64 for storage in State.
@@ -134,6 +138,7 @@ namespace io
 			bool Muted;
 			LoopMix Mix;
 			std::vector<VstEntry> VstChain;
+			std::string CapturedMidiStreamId;
 			// Each rack owns its channel choices independently.
 			std::vector<int> AllowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
 			std::array<midi::MidiChannelRoute, 16> MidiChannelRoutes{};
@@ -161,6 +166,13 @@ namespace io
 			std::vector<AutomationPoint> Points;
 		};
 
+		struct MidiStreamRack
+		{
+			std::vector<VstEntry> Entries;
+			std::string IngressPluginId;
+			bool Valid() const;
+		};
+
 		// Metadata in the manifest for a native .jammidi sidecar. Event and lane
 		// payloads live in NativeMidiSidecar so a corrupt asset can skip this stream
 		// without invalidating other takes.
@@ -175,6 +187,8 @@ namespace io
 			std::optional<int> MidiQuantFraction;
 			std::optional<std::int32_t> PhaseOffsetSamps;
 			std::string Id;
+			// Channel and device belong to the stream. The rack consumes only this source.
+			std::optional<MidiStreamRack> Rack;
 		};
 
 		struct LoopTake
@@ -184,6 +198,7 @@ namespace io
 			std::vector<double> BusLevels;
 			std::vector<Loop> Loops;
 			std::vector<VstEntry> VstChain;
+			std::string CapturedMidiStreamId;
 			// Each rack owns its channel choices independently.
 			std::vector<int> AllowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
 			std::array<midi::MidiChannelRoute, 16> MidiChannelRoutes{};
@@ -210,6 +225,19 @@ namespace io
 			static std::optional<LoopTake> FromJson(Json::JsonPart json);
 		};
 
+		enum class VstRackMode
+		{
+			SharedStation,
+			NewRackPerTake,
+			NewRackPerLoop
+		};
+
+		struct VstRackGroup
+		{
+			unsigned int Channel = 0u; // One-based MIDI grid channel, or zero when unassigned.
+			std::vector<VstEntry> Entries;
+		};
+
 		struct Station
 		{
 			std::string Name;
@@ -218,6 +246,13 @@ namespace io
 			std::vector<double> BusLevels;
 			std::vector<LoopTake> LoopTakes;
 			std::vector<VstEntry> VstChain;
+			VstRackMode RackMode = VstRackMode::SharedStation;
+			std::optional<std::vector<VstEntry>> RackTemplate;
+			std::optional<VstRackGroup> ActiveRack;
+			bool AdoptLegacyRack = false;
+			std::map<std::string, std::string> SharedTemplateRoutes; // MIDI stream ID to rack group ID.
+			std::vector<VstRackGroup> LiveTakeRacks;
+			std::vector<VstRackGroup> LiveLoopRacks;
 			std::int32_t StationPhaseOffsetSamps = 0;
 			bool Muted = false; // Retained station intent; absent in legacy sessions.
 			std::vector<int> AllowedMidiChannels;

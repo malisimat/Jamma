@@ -174,14 +174,35 @@ public:
 				list.push_back(std::move(binding));
 			}
 		}
-		const auto audio = Array<unsigned long>(Field(*capture, "audio", path + ".capture"), path + ".capture.audio");
+		const auto audioPath = path + ".capture.audio";
+		const auto audioField = Field(*capture, "audio", path + ".capture");
+		if (!audioField) return false;
+		const auto audio = std::get_if<Json::JsonArray>(audioField);
+		if (!audio) return Error(audioPath, "Expected array");
 		const auto midi = Array<std::string>(Field(*capture, "midi", path + ".capture"), path + ".capture.midi");
-		if (!audio || !midi) return false;
-		for (size_t i = 0u; i < audio->size(); ++i)
+		if (!midi) return false;
+		if (const auto numbers = std::get_if<std::vector<unsigned long>>(&audio->Array))
 		{
-			if ((*audio)[i] > (std::numeric_limits<unsigned int>::max)()) return Error(path + ".capture.audio[" + std::to_string(i) + "]", "Audio channel out of range");
-			trigger.CaptureInputs.Audio.push_back(static_cast<unsigned int>((*audio)[i]));
+			for (size_t i = 0u; i < numbers->size(); ++i)
+			{
+				if ((*numbers)[i] > (std::numeric_limits<unsigned int>::max)())
+					return Error(audioPath + "[" + std::to_string(i) + "]", "Audio channel out of range");
+				trigger.CaptureInputs.Audio.push_back({ static_cast<unsigned int>((*numbers)[i]) });
+			}
 		}
+		else if (const auto bindings = std::get_if<std::vector<Json::JsonPart>>(&audio->Array))
+		{
+			for (size_t i = 0u; i < bindings->size(); ++i)
+			{
+				const auto& part = (*bindings)[i];
+				const auto itemPath = audioPath + "[" + std::to_string(i) + "]";
+				AudioInput binding;
+				if (!Keys(part, itemPath, { "channel", "monitor" }) || !Scalar(part, "channel", itemPath, binding.Channel) ||
+					!Scalar(part, "monitor", itemPath, binding.Monitor)) return false;
+				trigger.CaptureInputs.Audio.push_back(binding);
+			}
+		}
+		else if (audio->Length != 0u) return Error(audioPath, "Expected audio channels or audio input bindings");
 		trigger.CaptureInputs.Midi = *midi;
 		return true;
 	}
@@ -393,15 +414,15 @@ std::optional<RigFile> RigFile::Normalize(const RigFile& rig, Diagnostics* diagn
 			}
 			bindings = std::move(retained);
 		}
-		std::vector<unsigned int> audioChannels;
+		std::vector<AudioInput> audioChannels;
 		for (size_t c = 0u; c < trigger.CaptureInputs.Audio.size(); ++c)
 		{
-			const auto channel = trigger.CaptureInputs.Audio[c];
+			const auto binding = trigger.CaptureInputs.Audio[c];
 			const auto itemPath = path + ".capture.audio[" + std::to_string(c) + "]";
-			if (!require(channel < JamFile::MaxAudioRouteChannels, itemPath, "Audio channel capacity exceeded")) return std::nullopt;
-			if (std::find(audioChannels.begin(), audioChannels.end(), channel) != audioChannels.end())
+			if (!require(binding.Channel < JamFile::MaxAudioRouteChannels, itemPath, "Audio channel capacity exceeded")) return std::nullopt;
+			if (std::ranges::find(audioChannels, binding.Channel, &AudioInput::Channel) != audioChannels.end())
 				Reader::Add(diagnostics, Severity::Warning, itemPath, "Duplicate capture channel removed");
-			else audioChannels.push_back(channel);
+			else audioChannels.push_back(binding);
 		}
 		if (!require(audioChannels.size() <= JamFile::MaxAudioRouteChannels, path + ".capture.audio", "Capture channel capacity exceeded")) return std::nullopt;
 		trigger.CaptureInputs.Audio = std::move(audioChannels);
@@ -474,8 +495,22 @@ bool RigFile::ToJsonStream(const RigFile& rig, std::stringstream& ss, Diagnostic
 	{
 		Part controls{{{"activate", bindings(trigger.ControlBindings.Activate)}, {"ditch", bindings(trigger.ControlBindings.Ditch)}}};
 		controls.KeyOrder = trigger.ControlBindings.First == Control::Activate ? std::vector<std::string>{"activate", "ditch"} : std::vector<std::string>{"ditch", "activate"};
-		std::vector<unsigned long> channels(trigger.CaptureInputs.Audio.begin(), trigger.CaptureInputs.Audio.end());
-		Part capture{{{"audio", array(std::move(channels))}, {"midi", array(trigger.CaptureInputs.Midi)}}};
+		const auto& inputs = trigger.CaptureInputs.Audio;
+		Json::JsonArray audioInputs;
+		if (std::ranges::any_of(inputs, &AudioInput::Monitor))
+		{
+			std::vector<Part> bindings;
+			for (const auto& input : inputs)
+				bindings.push_back(Part{{{"channel", integer(input.Channel)}, {"monitor", input.Monitor}}});
+			audioInputs = array(std::move(bindings));
+		}
+		else
+		{
+			std::vector<unsigned long> channels;
+			for (const auto& input : inputs) channels.push_back(input.Channel);
+			audioInputs = array(std::move(channels));
+		}
+		Part capture{{{"audio", std::move(audioInputs)}, {"midi", array(trigger.CaptureInputs.Midi)}}};
 		triggers.push_back(Part{{{"id", trigger.Id}, {"name", trigger.Name}, {"preDelayMs", trigger.PreDelayMs},
 			{"target", trigger.StationTarget ? Json::JsonValue(*trigger.StationTarget) : Json::JsonValue(std::monostate{})}, {"controls", controls}, {"capture", capture}}});
 	}
@@ -532,9 +567,10 @@ RigFileRouting::Resolution RigFileRouting::Resolve(const RigFile& rig,
 		}
 		for (size_t channel = 0u; channel < trigger.CaptureInputs.Audio.size(); ++channel)
 		{
-			const auto index = trigger.CaptureInputs.Audio[channel];
+			const auto& input = trigger.CaptureInputs.Audio[channel];
+			const auto index = input.Channel;
 			const bool available = index < availableAdcChannels;
-			resolution.Sources.push_back({SourceKind::Adc, index, {}, available});
+			resolution.Sources.push_back({SourceKind::Adc, index, {}, available, input.Monitor});
 			if (!available) warning(path + ".capture.audio[" + std::to_string(channel) + "]", "Audio input is unavailable; selection retained");
 		}
 		for (size_t device = 0u; device < trigger.CaptureInputs.Midi.size(); ++device)
@@ -622,13 +658,21 @@ std::optional<RigFile> RigFileRouting::WithStationTarget(const RigFile& rig, siz
 	return RigFile::Normalize(candidate);
 }
 
-std::optional<RigFile> RigFileRouting::WithAdcInput(const RigFile& rig, size_t triggerIndex, unsigned int channel)
+std::vector<unsigned int> RigFile::Capture::AudioChannels() const
+{
+	std::vector<unsigned int> channels;
+	channels.reserve(Audio.size());
+	for (const auto& input : Audio) channels.push_back(input.Channel);
+	return channels;
+}
+
+std::optional<RigFile> RigFileRouting::WithAdcInput(const RigFile& rig, size_t triggerIndex, unsigned int channel, bool monitor)
 {
 	if (triggerIndex >= rig.Triggers.size()) return std::nullopt;
 	auto candidate = rig;
 	auto& channels = candidate.Triggers[triggerIndex].CaptureInputs.Audio;
-	if (std::find(channels.begin(), channels.end(), channel) != channels.end()) return std::nullopt;
-	channels.push_back(channel);
+	if (std::ranges::find(channels, channel, &RigFile::AudioInput::Channel) != channels.end()) return std::nullopt;
+	channels.push_back({ channel, monitor });
 	return RigFile::Normalize(candidate);
 }
 
@@ -637,9 +681,50 @@ std::optional<RigFile> RigFileRouting::WithoutAdcInput(const RigFile& rig, size_
 	if (triggerIndex >= rig.Triggers.size()) return std::nullopt;
 	auto candidate = rig;
 	auto& channels = candidate.Triggers[triggerIndex].CaptureInputs.Audio;
-	const auto found = std::find(channels.begin(), channels.end(), channel);
+	const auto found = std::ranges::find(channels, channel, &RigFile::AudioInput::Channel);
 	if (found == channels.end()) return std::nullopt;
 	channels.erase(found);
+	return RigFile::Normalize(candidate);
+}
+
+std::optional<RigFile> RigFileRouting::WithAdcMonitor(const RigFile& rig, size_t triggerIndex, unsigned int channel, bool monitor)
+{
+	if (triggerIndex >= rig.Triggers.size()) return std::nullopt;
+	auto candidate = rig;
+	auto& channels = candidate.Triggers[triggerIndex].CaptureInputs.Audio;
+	const auto found = std::ranges::find(channels, channel, &RigFile::AudioInput::Channel);
+	if (found == channels.end() || found->Monitor == monitor) return std::nullopt;
+	found->Monitor = monitor;
+	return candidate;
+}
+
+std::optional<RigFile> RigFileRouting::WithAdcChannelMonitor(const RigFile& rig, unsigned int channel, bool monitor)
+{
+	auto candidate = rig;
+	bool changed = false;
+	for (auto& trigger : candidate.Triggers)
+	{
+		for (auto& input : trigger.CaptureInputs.Audio)
+		{
+			if (input.Channel != channel || input.Monitor == monitor) continue;
+			input.Monitor = monitor;
+			changed = true;
+		}
+	}
+	if (!changed) return std::nullopt;
+	return candidate;
+}
+
+std::optional<RigFile> RigFileRouting::WithReplacedAdcInput(const RigFile& rig, size_t triggerIndex,
+	unsigned int oldChannel, unsigned int newChannel)
+{
+	if (triggerIndex >= rig.Triggers.size()) return std::nullopt;
+	auto candidate = rig;
+	auto& channels = candidate.Triggers[triggerIndex].CaptureInputs.Audio;
+	const auto found = std::ranges::find(channels, oldChannel, &RigFile::AudioInput::Channel);
+	if (found == channels.end() || std::ranges::find(channels, newChannel, &RigFile::AudioInput::Channel) != channels.end())
+		return std::nullopt;
+	found->Channel = newChannel;
 	return RigFile::Normalize(candidate);
 }
 

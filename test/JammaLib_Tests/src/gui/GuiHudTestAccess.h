@@ -22,5 +22,16 @@ namespace gui
 		static std::chrono::steady_clock::time_point LastCableFrame(const GuiHud& hud) { return hud._lastCableFrame; }
 		static void EditedCableReveal(GuiHud& hud, std::chrono::steady_clock::time_point until)
 		{ hud._editedCableTrigger = 0u; hud._cableEditRevealUntil = until; hud._cablesDirty = true; }
+		static std::optional<utils::Position2d> CableMonitorCenter(GuiHud& hud, unsigned int channel)
+		{
+			hud._LayoutCableMonitors();
+			for (const auto& control : hud._cableMonitors._controls)
+			{
+				if (control.Channel != channel) continue;
+				const auto& bounds = control.Bounds;
+				return utils::Position2d{(bounds.Left + bounds.Right) / 2, (bounds.Bottom + bounds.Top) / 2};
+			}
+			return std::nullopt;
+		}
 	};
 }

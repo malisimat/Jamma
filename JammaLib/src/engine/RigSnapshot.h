@@ -5,7 +5,9 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <unordered_map>
 #include "Station.h"
+#include "../audio/LiveInputMonitor.h"
 #include "../io/RigFile.h"
 
 namespace engine
@@ -61,10 +63,41 @@ namespace engine
 		std::vector<std::shared_ptr<Station>> Recipients;
 	};
 
+	struct RigManualBinding
+	{
+		TriggerControl Control;
+		DualBinding Binding;
+	};
+
+	class RigManualBindings
+	{
+	public:
+		void Add(TriggerControl control, const DualBinding& binding)
+		{
+			const auto& down = binding.Down();
+			if (const auto& release = binding.Release())
+				_presses[_Key(down.TriggerSource, down.Value, down.State)].push_back(
+					{control, DualBinding(down, *release)});
+		}
+		const std::vector<RigManualBinding>* Find(TriggerSource source, unsigned int value, unsigned int state) const
+		{
+			const auto entry = _presses.find(_Key(source, value, state));
+			return entry == _presses.end() ? nullptr : &entry->second;
+		}
+
+	private:
+		static std::uint64_t _Key(TriggerSource source, unsigned int value, unsigned int state)
+		{
+			return (static_cast<std::uint64_t>(source) << 33u) | (static_cast<std::uint64_t>(value) << 1u) | state;
+		}
+		std::unordered_map<std::uint64_t, std::vector<RigManualBinding>> _presses;
+	};
+
 	struct RigInputDispatch
 	{
 		std::uint64_t Revision = 0u;
 		std::vector<MidiTriggerDispatch> MidiTriggers;
+		RigManualBindings ManualBindings;
 		std::vector<LiveMidiDispatch> LiveMidi;
 		std::vector<std::shared_ptr<Trigger>> SerialTriggers;
 		std::vector<std::shared_ptr<Trigger>> KeyboardTriggers;
@@ -89,6 +122,7 @@ namespace engine
 		std::vector<std::string> AvailableMidiDevices;
 		std::optional<std::vector<std::string>> AvailableSerialDevices;
 		RoutingGraph Graph;
+		std::vector<audio::LiveInputRoute> LiveInputRoutes;
 		std::vector<RigSnapshotTrigger> Triggers;
 		std::vector<TriggerReplacementCheck> TriggerReplacementChecks;
 		std::vector<TriggerRouteUpdate> TriggerRouteUpdates;

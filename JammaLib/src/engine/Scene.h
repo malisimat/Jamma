@@ -53,6 +53,7 @@
 #include "HierarchySelection.h"
 #include "StationRemote.h"
 #include "RigCoordinator.h"
+#include "ManualTriggerRouting.h"
 #include "StationManagement.h"
 #include "../gui/GuiStationControls.h"
 
@@ -177,13 +178,13 @@ namespace engine
 		void OnInputFocusLost();
 		bool CapturesContextualKeyboard(unsigned int key) const
 		{ return _operation.RigSaveDialogOpen() || _operation.HoldsWriter() || _workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged() || _contextualKeyboard.Suppresses(key); }
-		void Shutdown();
+		void Shutdown(Scene* successor = nullptr);
 		bool JobThreadFailed() const noexcept { return _jobThreadFailed.load(std::memory_order_acquire); }
 		std::string_view JobThreadFailureDetail() const noexcept { return JobThreadFailed() ? std::string_view(_jobThreadFailureDetail.data()) : std::string_view{}; }
 		void SetLogging(io::LoggingConfig config) noexcept;
 		bool IsUiVerbose() const noexcept { return _loggingConfig.Ui == "verbose"; }
 		// UI thread only: reconciles pending topology and popup presentation before rendering.
-		void CommitChanges();
+		void CommitChanges(bool prepareRackGroups = true);
 		bool ConsumePanelRigLoadRequest() { return std::exchange(_panelRigLoadRequested, false); }
 		bool ConsumeRigSaveRequest(); // Main/window thread only.
 		using RigSaveMode = SessionControls::RigSaveMode;
@@ -286,7 +287,7 @@ namespace engine
 		SessionControl::Effects _ControlEffects();
 		void _ApplyRuntimeAvailabilityLocked(const SessionControl::RuntimeAvailability& update);
 		std::optional<actions::ActionResult> _HandleKeyboardCommand(gui::Workspace::KeyboardCommand command, const actions::KeyAction& action,
-			bool groupsEnabled, bool contextual, bool suppressedKey);
+			const ManualTriggerRouting::PhysicalEdge& keyEdge, bool groupsEnabled, bool contextual, bool suppressedKey);
 		void _PrepareStation(const std::shared_ptr<Station>& station);
 		void _AddStation(std::shared_ptr<Station> station, bool publishAudioStations = true);
 		void _RequestStationControl(gui::GuiStationControls::Intent intent);
@@ -362,6 +363,7 @@ namespace engine
 		std::array<char, 4096> _jobThreadFailureDetail{}; // Job writes once, before release-publishing failure.
 		std::atomic_bool _isSceneReset;
 		std::unique_ptr<audio::AudioHost> _audioEngine;
+		ManualTriggerRouting _manualRouting;
 		std::unique_ptr<io::IoInputSubsystem> _inputSubsystem;
 		engine::SessionControl _operation;
 		bool _panelRigLoadRequested = false;
@@ -402,6 +404,7 @@ namespace engine
 		std::function<void()> _startupComplete; // Protected by _jobMutex; callback never reads.
 		bool _startupJobDiagnostics = false; // Initial queue admission, protected by _jobMutex.
 		mutable std::mutex _sceneMutex;
+		bool _committingUiChanges = false;
 		io::UserConfig _userConfig;
 	};
 }

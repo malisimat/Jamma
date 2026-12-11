@@ -77,8 +77,14 @@ namespace gui
 		static constexpr unsigned int RackStateNotificationIndex = ~0u;
 		static constexpr unsigned int MidiGridOpenedNotificationIndex = ~0u - 2u;
 		static constexpr unsigned int MidiChannelToggleBaseIndex = 100u;
+		static std::shared_ptr<GuiToggle> MakeMidiChannelToggle(unsigned int channel);
 		static constexpr unsigned int MidiDeselectAllIndex = 116u;
 		static constexpr unsigned int MidiSelectAllIndex = 117u;
+		static constexpr unsigned int MidiSelectionGap = 6u;
+		static constexpr unsigned int MidiSelectionFooterHeight = GuiButtonParams::DefaultHeight + MidiSelectionGap;
+		static std::shared_ptr<GuiButton> MakeMidiSelectionButton(bool selectAll);
+		static void LayoutMidiSelectionButtons(const std::array<std::shared_ptr<GuiButton>, 2>& buttons,
+			unsigned int gridWidth);
 		static constexpr unsigned int VstControlActionIndex = ~0u - 1u;
 		void Init() override;
 		enum class VstControlState { Empty, Closed, Open, Failed, Loading };
@@ -120,6 +126,7 @@ namespace gui
 		void AddRoute(unsigned int inputChan, unsigned int outputChan);
 		void ClearRoutes();
 		const std::vector<std::pair<unsigned int, unsigned int>>& Routes() const { return _router->Routes(); }
+		void SelectAllMidiChannels(bool select);
 		void SetAllowedMidiChannels(const std::vector<int>& channels, bool bypassUpdates);
 		void SetAllowedMidiChannelsCallback(std::function<void(const std::vector<int>&)> callback)
 		{ _rackParams.OnAllowedMidiChannelsChanged = std::move(callback); }

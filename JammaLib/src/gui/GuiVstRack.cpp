@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <utility>
 
 using namespace gui;
@@ -149,20 +150,24 @@ GuiVstRack::GuiVstRack(std::shared_ptr<base::GuiElement> channels,
 	_append->SetMinSize({_RowHeight, _RowHeight});
 	_recover = _MakeButton("Resume", "", [command] { return command(Command::Kind::Recover); });
 	_clearRoutes = _MakeButton("Clear MIDI", "", [command] { return command(Command::Kind::ClearInactiveRoutes); });
-	_diagnostic = _MakeButton("Rack info", "", [command] { return command(Command::Kind::Diagnostic); });
+	_diagnostic = _MakeButton("Rack info", "", [this, command] {
+		return command(_model.RetryCaptureRack ? Command::Kind::RetryCaptureRack : Command::Kind::Diagnostic);
+	});
 	_collapse = std::make_shared<Expander>();
 	_collapse->ToggleChannels = [this, life = std::weak_ptr<int>(_lifetime)] { if (!life.expired()) SetChannelsCollapsed(!_collapsed); };
 	auto labelParams = GuiLabelParams::PanelHeader("MIDI", 148, 22u);
 	labelParams.CenterHorizontally = true;
 	labelParams.UseDarkFlatBackground();
 	_midiLabel = std::make_shared<GuiLabel>(labelParams);
+	_heading = std::make_shared<GuiLabel>(labelParams);
+	_heading->SetVisible(false);
 	_channels->AddChild(_midiLabel);
 	_previous = _MakeButton("<", "", [command] { return command(Command::Kind::Diagnostic); });
 	_next = _MakeButton(">", "", [command] { return command(Command::Kind::Diagnostic); });
 	_previous->Submit = [this, life = std::weak_ptr<int>(_lifetime)](Command) { if (!life.expired() && _pageOffset >= _PageSize) _pageOffset -= _PageSize; };
 	_next->Submit = [this, life = std::weak_ptr<int>(_lifetime)](Command) { if (!life.expired() && _pageOffset + _PageSize < _model.TotalSlots) _pageOffset += _PageSize; };
 	AddChild(_channels); AddChild(_scroll); AddChild(_append); AddChild(_collapse);
-	AddChild(_recover); AddChild(_clearRoutes); AddChild(_diagnostic);
+	AddChild(_recover); AddChild(_clearRoutes); AddChild(_diagnostic); AddChild(_heading);
 	AddChild(_previous); AddChild(_next);
 	_collapse->SetVisible(!_toggles.empty()); SetChannelsCollapsed(true);
 	Layout(_width, _faderBottom, {-50, 42}, {32u, 64u});
@@ -187,8 +192,20 @@ unsigned int GuiVstRack::BottomExtension() const noexcept
 		if (control->IsVisible()) bottom = std::min(bottom, control->Position().Y);
 	return static_cast<unsigned int>(-bottom);
 }
+void GuiVstRack::SetBottomInset(unsigned int height)
+{
+	if (_bottomInset == height) return;
+	_bottomInset = height;
+	_LayoutRows();
+}
 void GuiVstRack::SetAvailableExtension(unsigned int height)
 {
+	const bool reserveControlStrip = height != (std::numeric_limits<unsigned int>::max)() &&
+		std::any_of(_model.Slots.begin(), _model.Slots.end(), [](const auto& row) {
+			const auto& slot = row.Value;
+			return !slot.Pending && slot.Plugin && slot.Plugin->IsLoaded();
+		});
+	const auto stripHeight = reserveControlStrip ? _StripHeight() : 0u;
 	unsigned int footerRows = _previous->IsVisible() ? 1u : 0u;
 	for (const auto& control : { _append, _recover, _clearRoutes, _diagnostic })
 		if (control->IsVisible()) ++footerRows;
@@ -198,13 +215,14 @@ void GuiVstRack::SetAvailableExtension(unsigned int height)
 		const auto pitch = rowHeight + 4u;
 		const auto available = std::clamp(GlobalPosition().Y + _faderBottom - 4 - GuiStyle::StatusBarHeight
 			- static_cast<int>(footerRows * pitch) - 4, static_cast<int>(pitch), 280);
-		const auto rowsHeight = _rows.empty() ? 0u : (std::min)(static_cast<unsigned int>(_rows.size()) * pitch + 4u,
-			static_cast<unsigned int>(available));
+		const auto rowsHeight = _rows.empty() ? 0u : std::min(static_cast<unsigned int>(_rows.size()) * pitch + stripHeight + 4u,
+			std::max(pitch + stripHeight, static_cast<unsigned int>(available)));
 		const auto extension = (std::max)(0, 4 + static_cast<int>(rowsHeight + footerRows * pitch) - _faderBottom);
 		if (static_cast<unsigned int>(extension) <= height) break;
 		--rowHeight;
 	}
-	if (_rowHeight == rowHeight) return;
+	if (_rowHeight == rowHeight && _reserveControlStrip == reserveControlStrip) return;
+	_reserveControlStrip = reserveControlStrip;
 	_rowHeight = rowHeight;
 	_LayoutRows();
 }
@@ -213,6 +231,19 @@ std::shared_ptr<GuiButton> GuiVstRack::SlotButton(std::size_t index) const
 	if (index >= _rows.size()) return {};
 	for (const auto& button : _rows[index].Buttons) if (button->IsVisible()) return button;
 	return {};
+}
+
+std::shared_ptr<GuiButton> GuiVstRack::SlotControl(std::size_t index, Command::Kind operation) const
+{
+	if (index >= _rows.size()) return {};
+	const auto& controls = _rows[index].StreamButtons;
+	switch (operation)
+	{
+	case Command::Kind::WriteTemplate: return controls[0];
+	case Command::Kind::ToggleAudio: return controls[1];
+	case Command::Kind::ToggleMidi: return controls[2];
+	default: return {};
+	}
 }
 
 void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
@@ -234,16 +265,19 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 	const auto sameSlot = [](const Slot& a, const Slot& b) {
 		return a.Value.Identity == b.Value.Identity && a.Value.Path == b.Value.Path
 			&& a.Value.Pending == b.Value.Pending && a.Value.Failed == b.Value.Failed
-			&& a.Value.Plugin == b.Value.Plugin && a.EditorOpen == b.EditorOpen
+			&& a.Value.Plugin == b.Value.Plugin && a.EditorOpen == b.EditorOpen && a.Prefix == b.Prefix
 			&& a.PluginName == b.PluginName && a.MidiKnown == b.MidiKnown && a.Eligible == b.Eligible;
 	};
 	const bool samePresentation = !_presentationDirty && _rowsBuilt
 		&& (_rows.empty() || _rows.front().Ordinal == _pageOffset)
 		&& _model.OwnerName == model.OwnerName && _model.OwnerId == model.OwnerId
+		&& _model.Heading == model.Heading && _model.ShowStructureControls == model.ShowStructureControls
+		&& _model.ShowMidiChannels == model.ShowMidiChannels
 		&& _model.OwnerScope == model.OwnerScope && _model.Revision == model.Revision
 		&& _model.TotalSlots == model.TotalSlots && _model.Editable == model.Editable
 		&& _model.Inactive == model.Inactive && _model.Suspended == model.Suspended
-		&& _model.Diagnostic == model.Diagnostic && _model.ChannelRoutes == model.ChannelRoutes
+		&& _model.Diagnostic == model.Diagnostic && _model.RetryCaptureRack == model.RetryCaptureRack
+		&& _model.ChannelRoutes == model.ChannelRoutes
 		&& _model.Slots.size() == model.Slots.size()
 		&& std::equal(_model.Slots.begin(), _model.Slots.end(), model.Slots.begin(), sameSlot);
 	if (samePresentation)
@@ -308,7 +342,8 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 		const auto savedName = !slot.Value.Failed || slot.Value.Pending || slot.Value.Path.empty() ? std::string{} :
 			utils::EncodeUtf8(std::filesystem::path(slot.Value.Path).stem().wstring());
 		auto label = slot.Value.Pending ? "Loading..." : slot.Value.Plugin ? slot.PluginName :
-			slot.Value.Failed ? "Retry " + (savedName.empty() ? "VST" : savedName) : "Add VST";
+			slot.Value.Failed ? (_model.ShowStructureControls ? "Retry " : "Unavailable ") + (savedName.empty() ? "VST" : savedName) : "Add VST";
+		label = slot.Prefix + label;
 		if (!_toggles.empty() && slot.Value.Plugin && !slot.MidiKnown) label = "MIDI? " + label;
 		for (auto i = 0u; i < row.Buttons.size(); ++i)
 		{
@@ -319,14 +354,19 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 		const bool linked = std::any_of(_model.ChannelRoutes.begin(), _model.ChannelRoutes.end(), [&](const auto& route) {
 			return std::find(route.PluginIds.begin(), route.PluginIds.end(), row.Id) != route.PluginIds.end();
 		});
-		row.Socket->SetVisible(!_model.Inactive && !_toggles.empty() && (row.Eligible || linked));
+		row.Socket->SetVisible(!_model.Inactive && _model.ShowMidiChannels && !_toggles.empty() && (row.Eligible || linked));
 	}
+	_heading->SetString(_model.Heading);
+	_heading->SetVisible(!_model.Heading.empty());
+	_append->SetVisible(_model.ShowStructureControls);
 	_append->SetText("");
 	_append->SetEnabled(_model.Editable && !_model.Inactive && _model.TotalSlots < 32u);
 	_recover->SetVisible(_model.Inactive); _recover->SetEnabled(_model.Editable && _model.TotalSlots <= 32u);
 	_clearRoutes->SetVisible(_model.Inactive); _clearRoutes->SetEnabled(_model.Editable);
-	_diagnostic->SetVisible(!_model.Diagnostic.empty() || !_feedback.empty());
-	_diagnostic->SetText(_model.Inactive || _model.Suspended ? "Rack paused" : "Rack info");
+	_diagnostic->SetVisible(_model.RetryCaptureRack || !_model.Diagnostic.empty() || !_feedback.empty());
+	_diagnostic->SetText(_model.RetryCaptureRack ? "Retry VST" : _model.Inactive || _model.Suspended ? "Rack paused" : "Rack info");
+	if (!_model.ShowMidiChannels && !_collapsed) SetChannelsCollapsed(true);
+	_collapse->SetVisible(_model.ShowMidiChannels && !_toggles.empty());
 	_collapse->SetEnabled(_model.Editable && !_model.Inactive);
 	for (const auto& toggle : _toggles) toggle->SetEnabled(_model.Editable && !_model.Inactive);
 	_previous->SetVisible(_model.TotalSlots > _PageSize); _next->SetVisible(_model.TotalSlots > _PageSize);
@@ -343,6 +383,10 @@ void GuiVstRack::_RebuildRows()
 		for (auto& button : row.Buttons)
 		{
 			button->ClearPointerState(); button->SetEnabled(false); button->SetVisible(false);
+			button->ReleaseResources(); _content->RemoveChild(button); button->DetachGuiOwnershipForRetirement();
+		}
+		for (auto& button : row.StreamButtons)
+		{
 			button->ReleaseResources(); _content->RemoveChild(button); button->DetachGuiOwnershipForRetirement();
 		}
 		row.Socket->ReleaseResources(); _content->RemoveChild(row.Socket); row.Socket->DetachGuiOwnershipForRetirement();
@@ -370,6 +414,18 @@ void GuiVstRack::_RebuildRows()
 			row.Buttons[i]->KeepReadableWhenDisabled = row.Missing;
 			_content->AddChild(row.Buttons[i]);
 		}
+		for (std::size_t stream = 0; stream < row.StreamButtons.size(); ++stream)
+		{
+			static constexpr std::array operations{Command::Kind::WriteTemplate, Command::Kind::ToggleAudio, Command::Kind::ToggleMidi};
+			const auto operation = operations[stream];
+			auto& button = row.StreamButtons[stream];
+			button = _MakeButton("", {}, [this, id = row.Id, operation, ordinal = row.Ordinal] {
+				Command command; command.Operation = operation; command.Identity = id; command.Ordinal = ordinal;
+				command.Revision = _model.Revision; return command;
+			}, graphics::FontOptions::FONT_COMPACT);
+			button->SetVisible(false);
+			_content->AddChild(button);
+		}
 		base::GuiElementParams socket; socket.Size = {10u, 10u}; socket.MinSize = socket.Size;
 		socket.Texture = "hud_socket_cable"; socket.TextureShader = "texture_tinted";
 		socket.TintColor = row.Missing ? glm::vec3{1.0f, 0.25f, 0.2f} : glm::vec3{0.4f, 0.85f, 1.0f};
@@ -386,7 +442,7 @@ void GuiVstRack::Layout(unsigned int width, int faderBottom,
 	SetSize({width, static_cast<unsigned int>(std::max(1, faderBottom))});
 	const Size2d channelPanelSize{148u, 148u};
 	_channels->SetSize(channelPanelSize);
-	_channels->SetPosition({expanderPosition.X - static_cast<int>(channelPanelSize.Width) - 2, faderBottom});
+	_channelPanelHome = {expanderPosition.X - static_cast<int>(channelPanelSize.Width) - 2, faderBottom};
 	for (auto channel = 0u; channel < _toggles.size(); ++channel)
 	{
 		_toggles[channel]->SetPosition({static_cast<int>((channel % 4u) * 38u), static_cast<int>((3u - channel / 4u) * 38u)});
@@ -394,6 +450,7 @@ void GuiVstRack::Layout(unsigned int width, int faderBottom,
 		_sourceSockets[channel]->SetPosition({static_cast<int>((channel % 4u) * 38u + 25u), static_cast<int>((3u - channel / 4u) * 38u + 12u)});
 	}
 	_midiLabel->SetPosition({0, 154}); _midiLabel->SetSize({148u, 22u});
+	_LayoutChannelPanel();
 	_collapse->SetPosition(expanderPosition); _collapse->SetSize(expanderSize);
 	_LayoutRows();
 }
@@ -402,13 +459,18 @@ void GuiVstRack::_LayoutRows()
 {
 	_rowsGlobalY = GlobalPosition().Y;
 	const auto rowPitch = _rowHeight + 4u;
-	const auto rowsHeight = static_cast<unsigned int>(_rows.size()) * rowPitch + 4u;
+	// Reserve room in a stack of take racks so Ctrl hover cannot move a row or cover a neighbor.
+	const auto stripHeight = _streamRow || _reserveControlStrip ? _StripHeight() : 0u;
+	const auto rowsHeight = static_cast<unsigned int>(_rows.size()) * rowPitch + stripHeight + 4u;
 	const int top = _faderBottom - 4;
 	unsigned int footerRows = _previous->IsVisible() ? 1u : 0u;
 	for (const auto& control : {_append, _recover, _clearRoutes, _diagnostic})
 		if (control->IsVisible()) ++footerRows;
-	const int available = std::clamp(GlobalPosition().Y + top - GuiStyle::StatusBarHeight - static_cast<int>(footerRows * rowPitch) - 4, static_cast<int>(rowPitch), 280);
-	const auto height = std::min(rowsHeight, static_cast<unsigned int>(available));
+	const int available = std::clamp(GlobalPosition().Y + top - GuiStyle::StatusBarHeight
+		- static_cast<int>(_bottomInset + footerRows * rowPitch) - 4, static_cast<int>(rowPitch), 280);
+	const auto height = std::min(rowsHeight, std::max(rowPitch + stripHeight, static_cast<unsigned int>(available)));
+	_heading->SetPosition({0, _faderBottom});
+	_heading->SetSize({_width, 22u});
 	const auto scrollHeight = _rows.empty() ? 0u : height;
 	_scroll->SetPosition({0, top - static_cast<int>(scrollHeight)}); _scroll->SetSize({_width, scrollHeight});
 	_scroll->SetVisible(!_rows.empty());
@@ -418,8 +480,22 @@ void GuiVstRack::_LayoutRows()
 	const auto rowWidth = static_cast<unsigned int>(std::max(1, contentRect.Right - contentRect.Left));
 	for (std::size_t i = 0u; i < _rows.size(); ++i)
 	{
-		const auto y = static_cast<int>(rowsHeight - (i + 1u) * rowPitch);
+		const auto y = static_cast<int>(rowsHeight - (i + 1u) * rowPitch - (_streamRow && i > *_streamRow ? stripHeight : 0u));
 		for (auto& button : _rows[i].Buttons) { button->SetPosition({contentRect.Left, y}); button->SetSize({rowWidth, _rowHeight}); }
+		const bool compact = _width < 180u;
+		constexpr unsigned int controlHeight = 22u;
+		constexpr unsigned int gap = 2u;
+		const auto stripBottom = y - static_cast<int>(_StripHeight());
+		auto& buttons = _rows[i].StreamButtons;
+		const auto split = compact ? rowWidth / 2u : rowWidth * 2u / 5u;
+		const auto audioRight = compact ? split : (rowWidth + split) / 2u;
+		buttons[0]->SetPosition({contentRect.Left, compact ? stripBottom + static_cast<int>(controlHeight + gap) : stripBottom});
+		buttons[0]->SetSize({std::max(1u, compact ? rowWidth : split - std::min(split, gap)), controlHeight});
+		const auto audioLeft = compact ? 0u : split;
+		buttons[1]->SetPosition({contentRect.Left + static_cast<int>(audioLeft), stripBottom});
+		buttons[1]->SetSize({std::max(1u, audioRight - audioLeft - std::min(audioRight - audioLeft, gap)), controlHeight});
+		buttons[2]->SetPosition({contentRect.Left + static_cast<int>(audioRight), stripBottom});
+		buttons[2]->SetSize({std::max(1u, rowWidth - audioRight), controlHeight});
 		_rows[i].Socket->SetPosition({contentRect.Left + 1, y + static_cast<int>((_rowHeight - 10u) / 2u)});
 	}
 	_scroll->SetSize({_width, scrollHeight}); // Refresh content metrics without resetting scroll.
@@ -438,11 +514,66 @@ void GuiVstRack::_LayoutRows()
 	_previous->SetSize({_width / 2u, _rowHeight}); _next->SetSize({_width - _width / 2u, _rowHeight});
 }
 
+unsigned int GuiVstRack::_StripHeight() const noexcept
+{
+	return _width < 180u ? 48u : 24u;
+}
+
+bool GuiVstRack::_OverSlotStrip(std::size_t index, Position2d global) const
+{
+	const auto button = SlotButton(index);
+	if (!button) return false;
+	const auto origin = button->GlobalPosition();
+	const auto size = button->GetSize();
+	return Rect2d{origin.X, origin.Y - static_cast<int>(_StripHeight()),
+		origin.X + static_cast<int>(size.Width), origin.Y + static_cast<int>(size.Height)}.Contains(global);
+}
+
 void GuiVstRack::SetViewport(Size2d viewport)
 {
-	if (_viewport == viewport && _rowsGlobalY == GlobalPosition().Y) return;
+	const bool changed = _viewport != viewport || _rowsGlobalY != GlobalPosition().Y;
 	_viewport = viewport;
+	_LayoutChannelPanel();
+	if (!changed) return;
+	if (_templateCable) CancelInteraction();
 	_LayoutRows();
+}
+
+void GuiVstRack::_LayoutChannelPanel()
+{
+	auto position = _channelPanelHome;
+	if (_templateCable)
+	{
+		const auto origin = GlobalPosition();
+		const auto size = _channels->GetSize();
+		const auto heading = _midiLabel->Position().Y + static_cast<int>(_midiLabel->GetSize().Height);
+		const auto dockX = std::max(0, static_cast<int>(_viewport.Width) - static_cast<int>(size.Width));
+		const auto dockY = std::max(GuiStyle::StatusBarHeight, static_cast<int>(_viewport.Height) - heading);
+		const auto global = origin + position;
+		position = Position2d{std::clamp(global.X, 0, dockX),
+			std::clamp(global.Y, GuiStyle::StatusBarHeight, dockY)} - origin;
+	}
+	if (_channels->Position() == position) return;
+	if (_drag) CancelInteraction();
+	_channels->SetPosition(position);
+}
+
+void GuiVstRack::SetTemplateCable(std::optional<TemplateCable> cable, std::function<void(TemplateChannel)> submit)
+{
+	if (_templateCable != cable)
+	{
+		CancelInteraction();
+		_templateCable = std::move(cable);
+		_LayoutChannelPanel();
+		for (auto index = 0u; index < _toggles.size(); ++index)
+		{
+			std::optional<glm::vec3> highlight;
+			if (_templateCable && _templateCable->Assignment.Channel == index + 1u)
+				highlight = _templateCable->UseRedChannelText ? glm::vec3{1.0f, 0.12f, 0.12f} : glm::vec3{1.0f, 0.78f, 0.38f};
+			_toggles[index]->SetTextHighlight(highlight);
+		}
+	}
+	_submitTemplateChannel = std::move(submit);
 }
 void GuiVstRack::SetFeedback(std::string message)
 {
@@ -483,7 +614,10 @@ void GuiVstRack::_RefreshChannelToggles()
 }
 void GuiVstRack::CancelInteraction()
 {
-	if (_drag || _slotMove) _consumeRelease = true;
+	if (_drag || _slotMove || _streamPress) _consumeRelease = true;
+	if (_streamPress) _streamPress->ClearPointerState();
+	_streamPress.reset();
+	UpdateStreamHover({}, false);
 	if (_slotMove) _slotMove->SourceButton->ClearPointerState();
 	_slotMove.reset();
 	if (_channelPress) _toggles[_channelPress->Channel]->ClearPointerState();
@@ -521,8 +655,18 @@ bool GuiVstRack::IsPresented() const
 void GuiVstRack::_Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 	std::vector<CableInteraction::Cable>& cables, std::vector<Link>& links) const
 {
-	if (_model.Inactive || _toggles.size() != 16u) return;
+	if ((_model.Inactive && !_templateCable) || _toggles.size() != 16u) return;
 	const auto origin = GlobalPosition();
+	const auto bounds = Rect2d{0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)}
+		.Translated({-origin.X, -origin.Y});
+	const auto clipEndpoint = [](CableInteraction::Endpoint& endpoint, const Rect2d& clip) {
+		if (const auto bounded = CableInteraction::ResolveBoundary(glm::dvec2{endpoint.Position.X, endpoint.Position.Y}, clip))
+		{
+			endpoint.Position = bounded->Position;
+			endpoint.Continuation |= bounded->Clipped;
+		}
+		else endpoint.Continuation = true;
+	};
 	for (auto channel = 0u; channel < _toggles.size(); ++channel)
 	{
 		CableInteraction::Endpoint endpoint; endpoint.Kind = CableInteraction::EndpointKind::RackMidiChannel;
@@ -532,6 +676,7 @@ void GuiVstRack::_Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 		endpoint.Position = {p.X + static_cast<int>(s.Width) - 3, p.Y + static_cast<int>(s.Height / 2u)};
 		if (_collapsed) endpoint.Position.Y += static_cast<int>(channel) - 8;
 		endpoint.Continuation = _collapsed;
+		if (_templateCable) clipEndpoint(endpoint, bounds);
 		endpoints.push_back(std::move(endpoint));
 	}
 	const auto clip = _scroll->EffectiveContentRect({0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)})
@@ -542,9 +687,7 @@ void GuiVstRack::_Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 		endpoint.PluginId = row.Id; endpoint.Available = row.Eligible && !_model.Suspended;
 		const auto p = row.Socket->GlobalPosition() - origin;
 		endpoint.Position = {p.X + 5, p.Y + 5};
-		if (const auto bounded = CableInteraction::ResolveBoundary(glm::dvec2{endpoint.Position.X, endpoint.Position.Y}, clip))
-		{ endpoint.Position = bounded->Position; endpoint.Continuation = bounded->Clipped; }
-		else endpoint.Continuation = true;
+		clipEndpoint(endpoint, clip);
 		endpoints.push_back(std::move(endpoint));
 	}
 	for (auto channel = 0u; channel < 16u; ++channel)
@@ -557,6 +700,25 @@ void GuiVstRack::_Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 			cable.Route.RouteIndex = links.size(); cable.Start = endpoints[channel]; cable.Finish = *finish;
 			cables.push_back(std::move(cable)); links.push_back({channel, id});
 		}
+	if (_templateCable)
+	{
+		const auto& assignment = _templateCable->Assignment;
+		auto& socket = endpoints.emplace_back();
+		socket.Kind = CableInteraction::EndpointKind::RackTemplate;
+		socket.PluginId = assignment.GroupId;
+		socket.Position = _templateCable->Socket - origin;
+		clipEndpoint(socket, bounds);
+		if (assignment.Channel >= 1u && assignment.Channel <= 16u)
+		{
+			const auto channel = assignment.Channel - 1u;
+			CableInteraction::Cable cable;
+			cable.Route = {assignment.Revision, 0u, CableInteraction::RouteKind::StationRack, links.size()};
+			cable.Start = endpoints[channel];
+			cable.Finish = socket;
+			cables.push_back(std::move(cable));
+			links.push_back({channel, assignment.GroupId, true});
+		}
+	}
 }
 
 void GuiVstRack::BuildInteractionGeometry(std::vector<CableInteraction::Endpoint>& endpoints,
@@ -572,7 +734,7 @@ ActionResult GuiVstRack::_Captured()
 
 bool GuiVstRack::_BeginDrag(Position2d point)
 {
-	if (!_model.Editable || _model.Inactive || _model.Suspended) return false;
+	if (!_model.Editable || ((_model.Inactive || _model.Suspended) && !_templateCable)) return false;
 	std::vector<CableInteraction::Endpoint> endpoints;
 	std::vector<CableInteraction::Cable> cables; std::vector<Link> links;
 	_Geometry(endpoints, cables, links);
@@ -587,14 +749,18 @@ bool GuiVstRack::_BeginDrag(Position2d point)
 		const bool source = moving == CableInteraction::End::Start;
 		if (source && !connection.Finish.Available) return false;
 		const auto& link = links[*cable];
-		_drag = Drag{_model.Revision, source, link, link.Channel, link.Id, point, {}};
+		if (link.Template)
+			_drag = Drag{_model.Revision, true, link, link.Channel, link.Id, point, {}, true};
+		else
+			_drag = Drag{_model.Revision, source, link, link.Channel, link.Id, point, {}};
 	}
 	else if (const auto index = CableInteraction::HitEndpoint(endpoints, point, 9.0f))
 	{
 		const auto& endpoint = endpoints[*index];
 		if (endpoint.Continuation || !endpoint.Available) return false;
 		const bool source = endpoint.Kind == CableInteraction::EndpointKind::RackMidiChannel;
-		_drag = Drag{_model.Revision, !source, {}, endpoint.MidiChannel.value_or(0u), endpoint.PluginId, point, {}};
+		_drag = Drag{_model.Revision, !source, {}, endpoint.MidiChannel.value_or(0u), endpoint.PluginId, point, {},
+			endpoint.Kind == CableInteraction::EndpointKind::RackTemplate};
 	}
 	if (!_drag) return false;
 	_UpdateDrag(point); return true;
@@ -607,7 +773,7 @@ void GuiVstRack::_UpdateDrag(Position2d point)
 	std::vector<CableInteraction::Endpoint> endpoints;
 	std::vector<CableInteraction::Cable> cables; std::vector<Link> links;
 	_Geometry(endpoints, cables, links);
-	if (!_drag->MoveSource && endpoints.size() == 16u + _rows.size())
+	if (!_drag->MoveSource && endpoints.size() >= 16u + _rows.size())
 	{
 		// Drop onto the visible slot control while keeping the cable anchored to its socket.
 		const auto origin = GlobalPosition();
@@ -625,6 +791,7 @@ void GuiVstRack::_UpdateDrag(Position2d point)
 	for (const auto& endpoint : endpoints)
 		if (!endpoint.Continuation && endpoint.Available &&
 			((endpoint.Kind == CableInteraction::EndpointKind::RackMidiChannel) == _drag->MoveSource) &&
+			(!(_drag->Original && !_drag->Template) || endpoint.Kind != CableInteraction::EndpointKind::RackTemplate) &&
 			CableInteraction::HitTest(endpoint, point, 13.0f)) { _drag->Snap = endpoint; break; }
 }
 
@@ -637,6 +804,17 @@ void GuiVstRack::_FinishDrag()
 {
 	const auto drag = std::exchange(_drag, std::nullopt);
 	if (!drag || drag->Revision != _model.Revision || !_model.Editable) return;
+	if (drag->Template || (drag->Snap && drag->Snap->Kind == CableInteraction::EndpointKind::RackTemplate))
+	{
+		if (_templateCable && _submitTemplateChannel && drag->Snap)
+		{
+			auto assignment = _templateCable->Assignment;
+			assignment.Channel = 1u + (drag->MoveSource ? drag->Snap->MidiChannel.value() : drag->Channel);
+			_submitTemplateChannel(std::move(assignment));
+		}
+		return;
+	}
+	if (_model.Inactive || _model.Suspended) return;
 	Command command; command.Operation = Command::Kind::Routes; command.Revision = drag->Revision;
 	command.ChannelRoutes = _model.ChannelRoutes;
 	if (!drag->Snap && drag->Original)
@@ -661,6 +839,86 @@ void GuiVstRack::_FinishDrag()
 	}
 	else if (!drag->Original) return;
 	if (command.ChannelRoutes != _model.ChannelRoutes && _submit) _submit(std::move(command));
+}
+
+void GuiVstRack::RefreshStreamLabels()
+{
+	if (!_streamRow) return;
+	const auto index = *_streamRow;
+	const auto& plugin = _model.Slots[index].Value.Plugin;
+	if (!plugin) return;
+	const auto& buttons = _rows[index].StreamButtons;
+	const bool compact = _width < 180u;
+	buttons[0]->SetText(compact ? "Template" : "Save template");
+	buttons[0]->SetEnabled(_model.Editable && !_model.Suspended);
+	buttons[1]->SetText(compact ? (plugin->AudioEnabled() ? "A on" : "A off") :
+		(plugin->AudioEnabled() ? "Audio on" : "Audio off"));
+	buttons[2]->SetText(compact ? (plugin->MidiEnabled() ? "M on" : "M off") :
+		(plugin->MidiEnabled() ? "MIDI on" : "MIDI off"));
+	for (auto index = 1u; index < buttons.size(); ++index)
+		buttons[index]->SetEnabled(_model.Editable && !_model.Suspended && plugin->HasMidiOutput());
+}
+
+bool GuiVstRack::UpdateStreamHover(Position2d point, bool enabled)
+{
+	const auto global = point + GlobalPosition();
+	const auto clip = _scroll->EffectiveContentRect({0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)});
+	std::optional<std::size_t> next;
+	if (_streamPress && !enabled)
+	{
+		_streamPress->ClearPointerState();
+		_streamPress.reset();
+		_consumeRelease = true;
+	}
+	if (_streamPress || (enabled && _streamRow && clip.Contains(global) && _OverSlotStrip(*_streamRow, global)))
+		next = _streamRow;
+	else if (enabled && IsPresented() && IsEnabled() && !_drag && !_slotMove && clip.Contains(global))
+	{
+		for (std::size_t i = 0u; i < _model.Slots.size(); ++i)
+		{
+			const auto& slot = _model.Slots[i].Value;
+			const auto button = SlotButton(i);
+			if (!slot.Pending && slot.Plugin && slot.Plugin->IsLoaded()
+				&& button && button->HitTest(button->GlobalToLocal(global)))
+			{
+				next = i;
+				break;
+			}
+		}
+	}
+	if (_streamRow && _streamRow != next)
+		for (auto& button : _rows[*_streamRow].StreamButtons) button->SetVisible(false);
+	if (_streamRow != next)
+	{
+		const auto autoScroll = std::exchange(_stripAutoScroll, std::nullopt);
+		if (autoScroll && _scroll->ScrollOffset() == autoScroll->second)
+			_scroll->SetScrollOffset(autoScroll->first);
+		_streamRow = next;
+		_LayoutRows();
+		if (_streamRow)
+		{
+			const auto bounds = _scroll->EffectiveContentRect({0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)});
+			const auto control = _rows[*_streamRow].StreamButtons.back();
+			const auto clipped = bounds.Bottom - control->GlobalPosition().Y;
+			if (clipped > 0 && !bounds.IsEmpty())
+			{
+				const auto previous = _scroll->ScrollOffset();
+				_scroll->SetScrollOffset(previous + clipped);
+				_stripAutoScroll = std::make_pair(previous, _scroll->ScrollOffset());
+			}
+		}
+	}
+	if (_streamRow)
+	{
+		auto& buttons = _rows[*_streamRow].StreamButtons;
+		RefreshStreamLabels();
+		for (auto& button : buttons)
+		{
+			button->SetVisible(true);
+			button->ApplyHoverState(button->IsEnabled() && button->HitTest(button->GlobalToLocal(global)));
+		}
+	}
+	return _streamRow.has_value();
 }
 
 void GuiVstRack::MovePointer(TouchMoveAction action)
@@ -710,6 +968,12 @@ void GuiVstRack::MovePointer(TouchMoveAction action)
 
 ActionResult GuiVstRack::OnAction(TouchMoveAction action)
 {
+	if (_streamPress)
+	{
+		const auto point = action.Position + GlobalPosition();
+		_streamPress->ApplyHoverState(_streamPress->HitTest(_streamPress->GlobalToLocal(point)));
+		return _Captured();
+	}
 	if (_slotMove)
 	{
 		if (action.Index != _slotMove->Index || action.Touch != _slotMove->Touch) return _Captured();
@@ -744,6 +1008,37 @@ ActionResult GuiVstRack::OnAction(TouchMoveAction action)
 ActionResult GuiVstRack::OnAction(TouchAction action)
 {
 	if (!IsVisible() || !IsEnabled()) return ActionResult::NoAction();
+	if (_streamPress)
+	{
+		if (action.State == TouchAction::TOUCH_UP && action.Index == 0)
+		{
+			const auto button = std::exchange(_streamPress, {});
+			const auto point = action.Position + GlobalPosition();
+			const auto clip = _scroll->EffectiveContentRect({0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)});
+			if ((action.Modifiers & base::Action::MODIFIER_CTRL) && clip.Contains(point))
+			{
+				auto local = action;
+				local.Position = button->GlobalToLocal(point);
+				button->OnAction(local);
+			}
+			button->ClearPointerState();
+			UpdateStreamHover(action.Position, (action.Modifiers & base::Action::MODIFIER_CTRL) != 0);
+		}
+		return _Captured();
+	}
+	if (_streamRow && (action.Modifiers & base::Action::MODIFIER_CTRL) && action.Index == 0 && action.State == TouchAction::TOUCH_DOWN)
+	{
+		const auto point = action.Position + GlobalPosition();
+		for (const auto& button : _rows[*_streamRow].StreamButtons)
+			if (button->HitTest(button->GlobalToLocal(point)))
+			{
+				if (!button->IsEnabled()) return _Captured();
+				_streamPress = button;
+				action.Position = button->GlobalToLocal(point);
+				button->OnAction(action);
+				return _Captured();
+			}
+	}
 	if (_consumeRelease && action.State == TouchAction::TOUCH_DOWN && action.Index == 0) _consumeRelease = false;
 	if (_consumeRelease)
 	{
@@ -897,7 +1192,7 @@ void GuiVstRack::_DrawCables(base::DrawContext& context)
 	_lastCableFrame = now;
 	const bool revealed = _revealHeld || _hovered || _drag || now < _cableEditRevealUntil;
 	_cableAlpha = CableInteraction::FadeAlpha(_cableAlpha, revealed, elapsed, _slowCableFade);
-	if (_cableAlpha <= 0.0f)
+	if (_cableAlpha <= 0.0f && !_templateCable)
 	{
 		_slowCableFade = false;
 		return;
@@ -915,7 +1210,8 @@ void GuiVstRack::_DrawCables(base::DrawContext& context)
 			CableInteraction::Cable preview; preview.Route.Kind = CableInteraction::RouteKind::StationRack;
 			CableInteraction::Endpoint moving; moving.Position = _drag->Snap ? _drag->Snap->Position : _drag->Pointer;
 			preview.Start = _drag->MoveSource ? moving : *fixed; preview.Finish = _drag->MoveSource ? *fixed : moving;
-			cables.push_back(std::move(preview)); links.push_back({_drag->Channel, _drag->Id});
+			const bool templateDrag = _drag->Template || (_drag->Snap && _drag->Snap->Kind == CableInteraction::EndpointKind::RackTemplate);
+			cables.push_back(std::move(preview)); links.push_back({_drag->Channel, _drag->Id, templateDrag});
 		}
 	}
 	auto& gl = dynamic_cast<graphics::GlDrawContext&>(context);
@@ -940,8 +1236,14 @@ void GuiVstRack::_DrawCables(base::DrawContext& context)
 			colors[i] = enabled && cable.Finish.Available
 				? glm::vec4{0.3f + hue * 0.6f, 0.9f - hue * 0.4f, 1.0f - hue * 0.3f, 0.85f}
 				: glm::vec4{0.55f, 0.55f, 0.55f, 0.55f};
-				if (width > 4.0f) colors[i] *= glm::vec4{0.45f, 0.45f, 0.45f, 1.0f};
-				colors[i].a *= context.Opacity() * _cableAlpha;
+				if (links[first + i].Template)
+					colors[i] = width > 4.0f ? glm::vec4{0.63f, 0.63f, 0.63f, 0.9f} : glm::vec4{0.24f, 0.24f, 0.24f, 1.0f};
+				else
+				{
+					if (width > 4.0f) colors[i] *= glm::vec4{0.45f, 0.45f, 0.45f, 1.0f};
+					colors[i].a *= _cableAlpha;
+				}
+				colors[i].a *= context.Opacity();
 			}
 			glUniform4fv(glGetUniformLocation(program, "CableControlPoints"), static_cast<GLsizei>(count * 4u), reinterpret_cast<const GLfloat*>(points.data()));
 			glUniform4fv(glGetUniformLocation(program, "CableColors"), static_cast<GLsizei>(count), reinterpret_cast<const GLfloat*>(colors.data()));
@@ -954,7 +1256,7 @@ void GuiVstRack::_DrawCables(base::DrawContext& context)
 
 bool GuiVstRack::_BeginSlotMove(const TouchAction& action)
 {
-	if (!_model.Editable || _model.Inactive) return false;
+	if (!_model.Editable || !_model.ShowStructureControls || _model.Inactive) return false;
 	const auto point = action.Position + GlobalPosition();
 	const auto clip = _scroll->EffectiveContentRect({0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)});
 	if (!clip.Contains(point)) return false;

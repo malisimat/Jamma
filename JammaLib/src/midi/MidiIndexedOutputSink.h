@@ -17,6 +17,8 @@ namespace midi
 			float velocityScale = 1.0f) noexcept;
 
 		void OnEvent(const MidiEvent& ev) noexcept override;
+		bool BeginRouteChase() noexcept override { return _outputSink.BeginRouteChase(_outputIndex); }
+		void FinishRouteChase() noexcept override { _outputSink.FinishRouteChase(); }
 		void SetPlaybackRate(const audio::PlaybackRateBlock& block, double recordingRate,
 			double sourceFraction) noexcept;
 		bool TryOnEvent(const MidiEvent& ev) noexcept override;

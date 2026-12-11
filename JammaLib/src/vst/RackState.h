@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -12,12 +13,60 @@
 #include "VstChain.h"
 #include "RackMove.h"
 #include "VstRackSlot.h"
+#include "../base/Jammable.h"
 #include "../actions/JobAction.h"
 #include "../actions/ActionResult.h"
 #include "../io/JamFile.h"
 
 namespace vst
 {
+	struct RackGroupLoadResult
+	{
+		enum class Status { Pending, Ready, Failed };
+		Status State = Status::Pending; // Access serialized by the Scene owner.
+		unsigned int Channel = 0u;
+		base::SelectDepth Depth = base::DEPTH_STATION;
+		std::weak_ptr<IVstPlugin> FirstInstrument;
+		std::weak_ptr<IVstPlugin> EditedPlugin;
+		std::uint64_t TemplateRevision = 0u;
+		std::string Diagnostic;
+	};
+
+	struct RackGroupLoad
+	{
+		struct Format
+		{
+			float SampleRate;
+			unsigned int BlockSize, Channels;
+			bool operator==(const Format&) const = default;
+		};
+
+		~RackGroupLoad();
+		bool PrepareOnUiThread();
+		Format TargetFormat{}; // Structural owner snapshots before UI preparation.
+		std::shared_ptr<VstChain> PreparedChain; // Published back through the job queue.
+		io::JamFile::VstRackGroup Configuration;
+		std::vector<std::shared_ptr<IVstPlugin>> Processors;
+		// Immutable edit source. Borrow matching processors without reinitializing them.
+		std::shared_ptr<VstChain> ReuseChain;
+		std::shared_ptr<VstChain> ReturnedChain;
+		bool CaptureInitialState = false;
+		std::vector<io::JamFile::VstEntry> InitialEntries;
+		std::vector<std::shared_ptr<IVstPlugin>> LoadedProcessors;
+		std::shared_ptr<VstChain> CaptureChain; // Immutable after dispatch.
+		bool CaptureOnly = false;
+		std::vector<io::JamFile::VstEntry> CapturedEntries;
+		bool CaptureSucceeded = false; // Read after UI completion is queued.
+		unsigned int CaptureAttempts = 0u;
+		std::shared_ptr<RackGroupLoadResult> Result;
+		unsigned int Depth = 0u;
+		bool Restoring = false;
+		bool Installed = false;
+		bool Dispatched = false;
+	private:
+		std::shared_ptr<VstChain> _PrepareChain(const std::vector<io::JamFile::VstEntry>& entries);
+	};
+
 	// Non-audio rack metadata, queued identities and chain staging. The caller
 	// publishes prepared audio topology and owns routing consequences/UI lifetime.
 	class RackState
@@ -67,8 +116,16 @@ namespace vst
 		bool RecoverRack(std::uint64_t revision, std::size_t retiredDestinations);
 		bool LoadVstPluginSynchronously(const std::wstring& path, const std::vector<std::uint8_t>& initialState,
 			bool bypass, const std::string& stateId, const Format& format, const std::string& ownerName,
-			const std::function<void()>& chainReady);
-		std::vector<io::JamFile::VstEntry> VstEntries() const;
+			const std::function<void()>& chainReady, bool audioEnabled = true, bool midiEnabled = true);
+		std::vector<io::JamFile::VstEntry> VstEntries(const SavedStateLookup* savedState = nullptr) const;
+		enum class StateCapture { UiThread, ReadersStopped, RackCopy };
+		static bool CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries,
+			StateCapture capture = StateCapture::UiThread, const SavedStateLookup* savedState = nullptr);
+		static std::optional<unsigned int> NextGroupChannel(unsigned int last, std::uint16_t occupied) noexcept;
+		using GroupPublication = std::function<bool(const std::shared_ptr<VstChain>&, const std::array<midi::MidiChannelRoute, 16>&)>;
+		bool StageGroup(const io::JamFile::VstRackGroup& group, const std::shared_ptr<VstChain>& chain,
+			std::size_t retiredDestinations, const GroupPublication& publish = {});
+		static void AssignGroupIdentities(std::vector<io::JamFile::VstEntry>& entries);
 		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
 		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);
 		actions::ActionResult OnAction(actions::JobAction action, const Format& format, const std::string& ownerName,

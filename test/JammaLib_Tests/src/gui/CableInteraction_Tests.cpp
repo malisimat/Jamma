@@ -289,7 +289,7 @@ protected:
 		routing->Rig.Triggers.clear();
 		for (unsigned int index = 0; index < 12; ++index) {
 			io::RigFile::Trigger trigger{}; trigger.Id = "trigger-" + std::to_string(index);
-			trigger.Name = trigger.Id; if (index == 11) trigger.CaptureInputs.Audio = { 19u };
+			trigger.Name = trigger.Id; if (index == 11) trigger.CaptureInputs.Audio = { {19u} };
 			routing->Rig.Triggers.push_back(trigger);
 			engine::RigSnapshotTrigger runtime{}; runtime.Id = trigger.Id; runtime.RigTriggerIndex = index;
 			runtime.Instance = std::make_shared<engine::Trigger>(engine::TriggerParams{});
@@ -386,8 +386,8 @@ protected:
 			runtime.Instance = std::make_shared<engine::Trigger>(engine::TriggerParams{});
 			next->Triggers.push_back(runtime);
 			io::RigFileRouting::TriggerResolution resolved{}; resolved.TriggerIndex = index; resolved.TriggerName = saved.Name;
-			for (const auto channel : saved.CaptureInputs.Audio)
-				resolved.Sources.push_back({ io::RigFileRouting::SourceKind::Adc, channel, {}, true });
+			for (const auto& input : saved.CaptureInputs.Audio)
+				resolved.Sources.push_back({ io::RigFileRouting::SourceKind::Adc, input.Channel, {}, true, input.Monitor });
 			next->Graph.Triggers.push_back(resolved);
 		}
 		Routing = next; Hud->SetRoutingConfig(20u, {}, *Routing);
@@ -400,6 +400,66 @@ protected:
 	std::vector<CableInteraction::Cable> Cables;
 	utils::Position2d ReplacementSocket{};
 };
+
+TEST_F(HudCableInteractionTests, AdcCardMonitorTogglesAllBindingsForItsOwnInput)
+{
+	auto rig = Routing->Rig;
+	rig.Triggers[0].CaptureInputs.Audio = {{19u, false}, {1u, true}};
+	PublishRig(rig);
+	Hud->SetCableRevealHeld(false);
+	std::vector<std::shared_ptr<gui::GuiScrollPanel>> scrolls;
+	Layout(Hud, scrolls);
+	ASSERT_FALSE(scrolls.empty());
+	EXPECT_FALSE(gui::GuiHudTestAccess::CableMonitorCenter(*Hud, 19u));
+	scrolls[0]->SetScrollOffset(scrolls[0]->MaxScrollOffset());
+	const auto card = scrolls[0]->Content()->TryGetChild(19u);
+	ASSERT_TRUE(card);
+	const auto button = gui::GuiHudTestAccess::CableMonitorCenter(*Hud, 19u);
+	ASSERT_TRUE(button);
+	const auto cardPos = card->GlobalPosition() - Hud->GlobalPosition();
+	EXPECT_GE(button->X, cardPos.X);
+	EXPECT_LT(button->X, cardPos.X + static_cast<int>(card->GetSize().Width / 2u));
+	const auto label = card->TryGetChild(0u);
+	const auto socket = card->TryGetChild(1u);
+	ASSERT_TRUE(label && socket);
+	EXPECT_LT(button->Y, cardPos.Y + label->Position().Y);
+	EXPECT_EQ(card->GetSize().Width - 8u, label->GetSize().Width);
+	EXPECT_EQ(gui::GuiStyle::ControlHeight, card->GetSize().Height);
+	EXPECT_EQ(cardPos.Y + socket->Position().Y + static_cast<int>(socket->GetSize().Height / 2u), button->Y);
+	EXPECT_TRUE(Hud->CapturesPointer(*button));
+	actions::TouchAction touch;
+	touch.Touch = actions::TouchAction::TOUCH_MOUSE;
+	touch.Index = 0;
+	touch.Position = *button;
+	touch.State = actions::TouchAction::TOUCH_DOWN;
+	EXPECT_TRUE(Hud->OnAction(touch).IsEaten);
+	EXPECT_FALSE(Hud->HasCableDrag());
+	EXPECT_TRUE(Submissions.empty());
+	touch.State = actions::TouchAction::TOUCH_UP;
+	EXPECT_TRUE(Hud->OnAction(touch).IsEaten);
+	ASSERT_EQ(1u, Submissions.size());
+	const std::vector<io::RigFile::AudioInput> expected{{19u, true}};
+	EXPECT_EQ(expected, Submissions.front().Triggers[11].CaptureInputs.Audio);
+	const std::vector<io::RigFile::AudioInput> shared{{19u, true}, {1u, true}};
+	EXPECT_EQ(shared, Submissions.front().Triggers[0].CaptureInputs.Audio);
+	EXPECT_FALSE(Routing->Rig.Triggers[11].CaptureInputs.Audio.front().Monitor);
+
+	PublishRig(Submissions.front());
+	touch.State = actions::TouchAction::TOUCH_DOWN;
+	EXPECT_TRUE(Hud->OnAction(touch).IsEaten);
+	touch.State = actions::TouchAction::TOUCH_UP;
+	EXPECT_TRUE(Hud->OnAction(touch).IsEaten);
+	ASSERT_EQ(2u, Submissions.size());
+	EXPECT_EQ(rig.Triggers[0].CaptureInputs.Audio, Submissions.back().Triggers[0].CaptureInputs.Audio);
+	EXPECT_EQ(rig.Triggers[11].CaptureInputs.Audio, Submissions.back().Triggers[11].CaptureInputs.Audio);
+
+	Hud->SetSize({2600u, 800u});
+	scrolls.clear();
+	Layout(Hud, scrolls);
+	ASSERT_FALSE(scrolls.empty());
+	ASSERT_EQ(0, scrolls[0]->MaxScrollOffset());
+	EXPECT_TRUE(gui::GuiHudTestAccess::CableMonitorCenter(*Hud, 19u));
+}
 
 TEST_F(HudCableInteractionTests, ActiveCableDragUsesMovedInputSocketsThroughCollapseAndResize)
 {
@@ -444,7 +504,7 @@ TEST_F(HudCableInteractionTests, ActiveCableDragUsesMovedInputSocketsThroughColl
 	ReplacementSocket = replacement->Position;
 	MoveToReplacement(1u); Release();
 	ASSERT_EQ(1u, Submissions.size());
-	EXPECT_EQ((std::vector<unsigned int>{18u}), Submissions.back().Triggers[11].CaptureInputs.Audio);
+	EXPECT_EQ((std::vector<unsigned int>{18u}), Submissions.back().Triggers[11].CaptureInputs.AudioChannels());
 	EXPECT_FALSE(Hud->HasCableDrag());
 }
 
@@ -542,7 +602,7 @@ TEST_F(HudCableInteractionTests, ClippedBodyReconnectPreservesOriginalTriggerAnd
 {
 	BeginBodyDrag(); ASSERT_TRUE(Hud->HasCableDrag()); MoveToReplacement(1u); Release();
 	ASSERT_EQ(1u, Submissions.size());
-	EXPECT_EQ((std::vector<unsigned int>{ 1u }), Submissions.front().Triggers[11].CaptureInputs.Audio);
+	EXPECT_EQ((std::vector<unsigned int>{ 1u }), Submissions.front().Triggers[11].CaptureInputs.AudioChannels());
 	EXPECT_EQ(Routing->Rig.Triggers[11].Id, Submissions.front().Triggers[11].Id);
 	for (size_t index = 0; index < 11; ++index) EXPECT_TRUE(Submissions.front().Triggers[index].CaptureInputs.Audio.empty());
 	Submissions.clear(); BeginBodyDrag(); ASSERT_TRUE(Hud->HasCableDrag());
@@ -625,7 +685,7 @@ TEST_F(HudCableInteractionTests, DeleteConfirmationSubmitsOnlySelectedTriggerAnd
 	ClickPopupButton("Delete"); EXPECT_FALSE(Popups.IsOpen());
 	ASSERT_EQ(1u, Submissions.size()); ASSERT_EQ(11u, Submissions.back().Triggers.size());
 	EXPECT_EQ(Routing->Rig.Triggers[1].Id, Submissions.back().Triggers.front().Id);
-	EXPECT_EQ((std::vector<unsigned int>{ 19u }), Submissions.back().Triggers.back().CaptureInputs.Audio);
+	EXPECT_EQ((std::vector<unsigned int>{ 19u }), Submissions.back().Triggers.back().CaptureInputs.AudioChannels());
 	const auto removed = Submissions.back(); PublishRig(removed); scroll = TriggerScroll();
 	EXPECT_EQ(scroll->MaxScrollOffset(), scroll->ScrollOffset());
 	EXPECT_FALSE(scroll->Content()->TryGetChild(11));
@@ -643,7 +703,7 @@ protected:
 		rig.Triggers.resize(2u);
 		rig.Triggers[0].Id = "trigger-1-id";
 		rig.Triggers[0].Name = "Trigger-1";
-		rig.Triggers[0].CaptureInputs.Audio = { 1u };
+		rig.Triggers[0].CaptureInputs.Audio = { {1u} };
 		rig.User.Midi.Devices = { { "Keys", true, "Keys" } };
 		rig.Triggers[0].CaptureInputs.Midi = { "Keys" };
 		rig.Triggers[0].StationTarget = "A";
@@ -847,7 +907,7 @@ TEST_F(CableInteractionTests, ReleaseEmptySpaceRemovesCaptureAndSnapReplacesIt)
 	drag.Snap = Adc(2u, 0, 0);
 	auto replaced = CableInteraction::ReleaseToCandidate(drag, rig);
 	ASSERT_TRUE(replaced.Candidate.has_value());
-	EXPECT_EQ((std::vector<unsigned int>{ 2u }), replaced.Candidate->Triggers[0].CaptureInputs.Audio);
+	EXPECT_EQ((std::vector<unsigned int>{ 2u }), replaced.Candidate->Triggers[0].CaptureInputs.AudioChannels());
 	EXPECT_EQ("trigger-1-id", replaced.Candidate->Triggers[0].Id);
 }
 
@@ -858,7 +918,7 @@ TEST_F(CableInteractionTests, ReleaseSourceToTriggerCreatesCaptureRoute)
 		CableInteraction::End::Finish, Adc(3u, 0, 0), {}, { 100, 0 }, Input(1u, 100, 0) };
 	auto release = CableInteraction::ReleaseToCandidate(drag, rig);
 	ASSERT_TRUE(release.Candidate.has_value());
-	EXPECT_EQ((std::vector<unsigned int>{ 3u }), release.Candidate->Triggers[1].CaptureInputs.Audio);
+	EXPECT_EQ((std::vector<unsigned int>{ 3u }), release.Candidate->Triggers[1].CaptureInputs.AudioChannels());
 }
 
 TEST_F(CableInteractionTests, ReleaseTriggerInputEndUnplugsOrMovesExistingCaptureRoute)
@@ -874,7 +934,7 @@ TEST_F(CableInteractionTests, ReleaseTriggerInputEndUnplugsOrMovesExistingCaptur
 	const auto moved = CableInteraction::ReleaseToCandidate(drag, rig);
 	ASSERT_TRUE(moved.Candidate.has_value());
 	EXPECT_TRUE(moved.Candidate->Triggers[0].CaptureInputs.Audio.empty());
-	EXPECT_EQ((std::vector<unsigned int>{ 1u }), moved.Candidate->Triggers[1].CaptureInputs.Audio);
+	EXPECT_EQ((std::vector<unsigned int>{ 1u }), moved.Candidate->Triggers[1].CaptureInputs.AudioChannels());
 	EXPECT_EQ("trigger-1-id", moved.Candidate->Triggers[0].Id);
 	EXPECT_EQ("trigger-2-id", moved.Candidate->Triggers[1].Id);
 }

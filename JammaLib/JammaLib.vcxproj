@@ -338,6 +338,7 @@
     <ClInclude Include="src\gui\GuiDropDown.h" />
     <ClInclude Include="src\gui\GuiMainPanel.h" />
     <ClInclude Include="src\gui\GuiHud.h" />
+    <ClInclude Include="src\gui\CableMonitorControls.h" />
 	<ClInclude Include="src\gui\CableInteraction.h" />
     <ClInclude Include="src\gui\GuiScrollBar.h" />
     <ClInclude Include="src\gui\GuiScrollPanel.h" />
@@ -365,6 +366,10 @@
         <ClInclude Include="src\gui\Workspace.h" />
         <ClInclude Include="src\engine\Scene.h" />
     <ClInclude Include="src\audio\AudioHost.h" />
+    <ClInclude Include="src\audio\OutputRecorder.h" />
+    <ClInclude Include="src\audio\LiveInputMonitor.h" />
+    <ClInclude Include="src\audio\StationOutputRoutes.h" />
+    <ClInclude Include="src\io\FloatWaveWriter.h" />
     <ClInclude Include="src\audio\NinjamMetronome.h" />
     <ClInclude Include="src\io\IoInputSubsystem.h" />
     <ClInclude Include="src\vst\VstEditorWindowManager.h" />
@@ -398,9 +403,11 @@
     <ClInclude Include="include\targetver.h" />
     <ClInclude Include="src\utils\StringUtils.h" />
     <ClInclude Include="src\engine\Station.h" />
+    <ClInclude Include="src\engine\StationLiveRacks.h" />
     <ClInclude Include="src\engine\StationRemote.h" />
 	<ClInclude Include="src\engine\RigSnapshot.h" />
 	<ClInclude Include="src\engine\RigCoordinator.h" />
+	<ClInclude Include="src\engine\ManualTriggerRouting.h" />
 	<ClInclude Include="src\engine\DeviceSelectionSchedule.h" />
     <ClInclude Include="src\io\JamFile.h" />
     <ClInclude Include="src\io\PerformanceGroupPersistence.h" />
@@ -519,6 +526,7 @@
     <ClCompile Include="src\gui\GuiDropDown.cpp" />
     <ClCompile Include="src\gui\GuiMainPanel.cpp" />
     <ClCompile Include="src\gui\GuiHud.cpp" />
+    <ClCompile Include="src\gui\CableMonitorControls.cpp" />
 	<ClCompile Include="src\gui\CableInteraction.cpp" />
     <ClCompile Include="src\gui\GuiScrollBar.cpp" />
     <ClCompile Include="src\gui\GuiScrollPanel.cpp" />
@@ -548,6 +556,10 @@
         <ClCompile Include="src\engine\PerformanceGroupService.cpp" />
         <ClCompile Include="src\engine\PerformanceGroupController.cpp" />
     <ClCompile Include="src\audio\AudioHost.cpp" />
+    <ClCompile Include="src\audio\OutputRecorder.cpp" />
+    <ClCompile Include="src\audio\LiveInputMonitor.cpp" />
+    <ClCompile Include="src\audio\StationOutputRoutes.cpp" />
+    <ClCompile Include="src\io\FloatWaveWriter.cpp" />
     <ClCompile Include="src\io\IoInputSubsystem.cpp" />
     <ClCompile Include="src\vst\VstEditorWindowManager.cpp" />
     <ClCompile Include="src\ninjam\NinjamNetworkService.cpp" />
@@ -558,6 +570,7 @@
     <ClCompile Include="src\ninjam\NinjamTimingDiagnosticPresenter.cpp" />
     <ClCompile Include="src\io\IoSessionExporter.cpp" />
     <ClCompile Include="src\engine\Station.cpp" />
+    <ClCompile Include="src\engine\StationLiveRacks.cpp" />
     <ClCompile Include="src\engine\Loop.cpp" />
     <ClCompile Include="src\graphics\Shader.cpp" />
     <ClCompile Include="src\graphics\Image.cpp" />
@@ -570,6 +583,7 @@
     <ClCompile Include="src\engine\StationRemote.cpp" />
 	<ClCompile Include="src\engine\RigSnapshot.cpp" />
 	<ClCompile Include="src\engine\RigCoordinator.cpp" />
+	<ClCompile Include="src\engine\ManualTriggerRouting.cpp" />
     <ClCompile Include="src\io\JamFile.cpp" />
     <ClCompile Include="src\io\PerformanceGroupPersistence.cpp" />
     <ClCompile Include="src\io\NativeMidiSidecar.cpp" />

@@ -229,32 +229,22 @@ namespace io
 		return CallNextHookEx(_globalKeyHook, nCode, wParam, lParam);
 	}
 
-	IoInputSubsystem::PumpResult IoInputSubsystem::PumpMidi(std::vector<std::shared_ptr<Station>>& stations,
+	void IoInputSubsystem::PumpMidi(const std::vector<std::shared_ptr<Station>>& stations,
 		std::uint64_t audioSampleCounter,
 		const audio::AudioStreamParams& streamParams,
 		std::mutex& audioMutex)
 	{
 		std::scoped_lock lock(audioMutex);
-		PumpResult result;
-		auto midiSummary = _midiRouter.PumpMidi(stations,
+		_midiRouter.PumpMidi(stations,
 			static_cast<std::uint32_t>(audioSampleCounter),
 			_userConfig,
 			streamParams);
-		if (midiSummary.Activated) result.Activated = true;
-		if (midiSummary.Ditched) result.Ditched = true;
-		return result;
 	}
 
-	IoInputSubsystem::PumpResult IoInputSubsystem::PumpSerial(const std::vector<std::shared_ptr<Station>>& stations,
-		const audio::AudioStreamParams& streamParams,
-		std::mutex& audioMutex)
+	void IoInputSubsystem::PumpSerial(const audio::AudioStreamParams& streamParams, std::mutex& audioMutex)
 	{
 		std::scoped_lock lock(audioMutex);
-		PumpResult result;
-		auto serialSummary = _midiRouter.PumpSerial(stations, _userConfig, streamParams);
-		if (serialSummary.Activated) result.Activated = true;
-		if (serialSummary.Ditched) result.Ditched = true;
-		return result;
+		_midiRouter.PumpSerial(_userConfig, streamParams);
 	}
 
 	actions::ActionResult IoInputSubsystem::HandleAutomationKey(const actions::KeyAction& action,
@@ -280,6 +270,11 @@ namespace io
 	std::uint8_t IoInputSubsystem::ForcedChannelOverride() const noexcept
 	{
 		return _midiRouter.ForcedChannelOverride();
+	}
+
+	std::optional<std::uint8_t> IoInputSubsystem::ForcedLiveCaptureChannel() const noexcept
+	{
+		return _midiRouter.ForcedLiveCaptureChannel();
 	}
 
 	float IoInputSubsystem::ConsumeMidiInputPeak(const std::string& deviceName) noexcept

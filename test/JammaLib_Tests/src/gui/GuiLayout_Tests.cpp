@@ -683,6 +683,23 @@ TEST(GuiHudLayout, StatusBarReservesTempoBeforeMessagesWithoutOverlappingColumns
 	}
 }
 
+TEST(GuiHudLayout, StatusMessageUsesFullWidthAboveTheBarInNarrowWindows)
+{
+	for (const auto width : {160u, 360u, 540u, 799u})
+	{
+		const auto bounds = gui::GuiStyle::StatusMessageBounds({width, 480u});
+		EXPECT_EQ(0, bounds.Left);
+		EXPECT_EQ(static_cast<int>(width), bounds.Right);
+		EXPECT_EQ(gui::GuiStyle::StatusBarHeight, bounds.Bottom);
+		EXPECT_GT(bounds.Top, bounds.Bottom);
+	}
+	const auto wide = gui::GuiStyle::StatusMessageBounds({1400u, 720u});
+	EXPECT_EQ(gui::GuiStyle::TempoColumnWidth(1400) + gui::GuiStyle::StatusColumnWidth(1400), wide.Left);
+	EXPECT_EQ(1400 - gui::GuiStyle::VersionColumnWidth(1400), wide.Right);
+	EXPECT_LE(wide.Top, gui::GuiStyle::StatusBarHeight);
+	EXPECT_TRUE(gui::GuiStyle::StatusMessageBounds({360u, 20u}).IsEmpty());
+}
+
 TEST(GuiHudLayout, AdaptiveCardWidthsUseAvailableSpaceAndRetainMinimumForScrolling)
 {
 	EXPECT_EQ(0u, gui::GuiHud::SourceCardWidth(500u, 0u));
@@ -1170,6 +1187,13 @@ TEST(Scene, SettingsReceivesNextPressAndReleaseAfterWheelScroll) {
 TEST(Scene, HudLabelAndPanelCaptureBeforeUnderlyingControlsAndKeepTheirRelease) {
 	SettingsTestScene scene(SceneParams({ "" }, {}, { 1200u, 800u }), io::UserConfig{});
 	gui::GuiHudParams params; params.Size = {1200u, 800u};
+	std::vector<actions::TouchAction::TouchState> pedalEdges;
+	params.DirectTriggerInput = [&](const auto&, bool activate, std::uint64_t revision, const actions::TouchAction& action) {
+		EXPECT_TRUE(activate);
+		EXPECT_EQ(7u, revision);
+		pedalEdges.push_back(action.State);
+		return actions::ActionResult{true};
+	};
 	const auto hud = std::make_shared<gui::GuiHud>(params);
 	scene.SetHudForInputTest(hud); // Idle test-owned routing; no audio-device heartbeat.
 	engine::RigSnapshot routing; routing.Revision = 7u;
@@ -1189,10 +1213,13 @@ TEST(Scene, HudLabelAndPanelCaptureBeforeUnderlyingControlsAndKeepTheirRelease) 
 	const auto card = stack->TryGetChild(0);
 	const auto rename = std::dynamic_pointer_cast<gui::GuiTriggerRename>(card->TryGetChild(4));
 	ASSERT_TRUE(rename);
-	const auto label = rename->TryGetChild(1);
+	const utils::Position2d manualPoint{10, gui::GuiTriggerRename::RowY + 10};
+	const utils::Position2d labelPoint{gui::GuiTriggerRename::ManualCellSize + 10, gui::GuiTriggerRename::RowY + 10};
+	EXPECT_FALSE(rename->HitLabel(manualPoint));
+	ASSERT_TRUE(rename->HitLabel(labelPoint));
 	auto underneath = std::make_shared<GuiButton>(MakeButtonParams(1200u, 800u)); scene.AddChild(underneath);
 	TouchAction touch; touch.Touch = TouchAction::TOUCH_MOUSE; touch.Index = 0u;
-	touch.Position = label->GlobalPosition() + utils::Position2d{10, 10}; touch.State = TouchAction::TOUCH_DOWN;
+	touch.Position = rename->GlobalPosition() + labelPoint; touch.State = TouchAction::TOUCH_DOWN;
 	EXPECT_EQ(hud, scene.OnAction(touch).ActiveElement.lock()); EXPECT_FALSE(rename->Active());
 	EXPECT_EQ(base::GuiElement::STATE_NORMAL, underneath->GetState());
 	touch.Position.X += 2; touch.State = TouchAction::TOUCH_UP;
@@ -1218,6 +1245,24 @@ TEST(Scene, HudLabelAndPanelCaptureBeforeUnderlyingControlsAndKeepTheirRelease) 
 	EXPECT_EQ(base::GuiElement::STATE_NORMAL, underneath->GetState()); EXPECT_FALSE(scene.HasSelection());
 	touch.State = TouchAction::TOUCH_DOWN;
 	EXPECT_EQ(underneath, scene.OnAction(touch).ActiveElement.lock());
+	touch.State = TouchAction::TOUCH_UP;
+	scene.OnAction(touch);
+
+	const auto activate = card->TryGetChild(2);
+	ASSERT_TRUE(activate);
+	touch.Position = activate->GlobalPosition() + utils::Position2d{10, 10};
+	touch.State = TouchAction::TOUCH_DOWN;
+	ASSERT_EQ(activate, scene.OnAction(touch).ActiveElement.lock());
+	actions::KeyAction ctrl;
+	ctrl.KeyChar = 17u;
+	ctrl.KeyActionType = actions::KeyAction::KEY_DOWN;
+	scene.OnAction(ctrl);
+	touch.Position = {500, 400};
+	touch.State = TouchAction::TOUCH_UP;
+	EXPECT_TRUE(scene.OnAction(touch).IsEaten);
+	EXPECT_EQ((std::vector{TouchAction::TOUCH_DOWN, TouchAction::TOUCH_UP}), pedalEdges);
+	ctrl.KeyActionType = actions::KeyAction::KEY_UP;
+	scene.OnAction(ctrl);
 }
 
 TEST(Scene, SettingsReceivesNextControlAfterGuiCaptureCancellation) {

@@ -53,6 +53,12 @@ bool JamFile::ValidSavedRouting(const std::vector<VstEntry>& entries,
 	return true;
 }
 
+bool JamFile::MidiStreamRack::Valid() const
+{
+	return ValidSavedRouting(Entries, {}) && !IngressPluginId.empty()
+		&& std::any_of(Entries.begin(), Entries.end(), [&](const auto& entry) { return entry.Id == IngressPluginId; });
+}
+
 bool JamFile::ParseMidiChannelRoutes(const Json::JsonPart& json, std::array<midi::MidiChannelRoute, 16>& routes)
 {
 	if (const auto live = json.KeyValues.find("midiChannelRoutes"); live != json.KeyValues.end())
@@ -858,7 +864,8 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 				+ "," + kvStr("rawIdBase64", utils::Base64Encode(bytes))
 				+ "," + kvBool("bypass", entry.Bypass) + "," + kvStr("state", entry.State);
 		}
-		out += "}";
+		if (!entry.GroupId.empty()) out += "," + kvStr("groupId", entry.GroupId);
+		out += "," + kvBool("audioEnabled", entry.AudioEnabled) + "," + kvBool("midiEnabled", entry.MidiEnabled) + "}";
 		return out;
 	};
 
@@ -872,6 +879,18 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 		out += "]";
 		return out;
 	};
+	auto rackGroupToJson = [&](const JamFile::VstRackGroup& group) {
+		return "{" + kvUlong("channel", group.Channel) + "," + quoted("vst") + ":" + vstChainToJson(group.Entries) + "}";
+	};
+	auto liveRacksToJson = [&](const std::vector<JamFile::VstRackGroup>& groups) {
+		std::string out = "[";
+		for (const auto& group : groups)
+		{
+			if (out.size() > 1u) out += ",";
+			out += rackGroupToJson(group);
+		}
+		return out + "]";
+	};
 	auto midiStreamsToJson = [&](const std::vector<JamFile::MidiStream>& streams) -> std::string {
 		std::string out = "[";
 		for (size_t i = 0; i < streams.size(); ++i)
@@ -884,6 +903,11 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 			if (stream.MidiQuantEnabled) out += "," + kvBool("midiQuantEnabled", *stream.MidiQuantEnabled);
 			if (stream.MidiQuantFraction) out += "," + kvInt("midiQuantFraction", *stream.MidiQuantFraction);
 			if (stream.PhaseOffsetSamps) out += "," + kvInt("phaseOffsetSamps", *stream.PhaseOffsetSamps);
+			if (stream.Rack)
+			{
+				out += "," + quoted("rack") + ":{" + kvStr("ingressPluginId", stream.Rack->IngressPluginId)
+					+ "," + quoted("vst") + ":" + vstChainToJson(stream.Rack->Entries) + "}";
+			}
 			out += "}";
 		}
 		return out + "]";
@@ -923,8 +947,11 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 				if (loop.Length == 0u || loop.Length > MaxLoopLengthSamps || loop.BodyPlayIndex >= loop.Length || !IsSafeSidecarPath(loop.Name))
 					return fail("Invalid audio loop length, position, or sidecar path");
 			for (const auto& stream : take.MidiStreams)
+			{
 				if (stream.LogicalLength == 0u || stream.Channel > 15u || !IsSafeSidecarPath(stream.SidecarPath))
 					return fail("Invalid MIDI stream length, channel, or sidecar path");
+				if (stream.Rack && !stream.Rack->Valid()) return fail("Invalid MIDI stream rack");
+			}
 		}
 	}
 	for (const auto& history : jam.TriggerHistories)
@@ -1027,6 +1054,8 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 					<< quoted("mix") << ":" << mixToJson(loop.Mix);
 				if (!loop.VstChain.empty())
 					ss << "," << quoted("vst") << ":" << vstChainToJson(loop.VstChain);
+				if (!loop.CapturedMidiStreamId.empty() && !loop.VstChain.empty())
+					ss << "," << kvStr("capturedMidiStream", loop.CapturedMidiStreamId);
 				ss << "," << kvIntArray("allowedmidichannels", loop.AllowedMidiChannels);
 				writeMidiChannelRoutes(loop.MidiChannelRoutes);
 				ss << "}";
@@ -1052,6 +1081,8 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 				ss << "," << quoted("audioRoutes") << ":" << audioRoutesToJson(take.AudioRoutes);
 			if (!take.VstChain.empty())
 				ss << "," << quoted("vst") << ":" << vstChainToJson(take.VstChain);
+			if (!take.CapturedMidiStreamId.empty() && !take.VstChain.empty())
+				ss << "," << kvStr("capturedMidiStream", take.CapturedMidiStreamId);
 			ss << "," << kvIntArray("allowedmidichannels", take.AllowedMidiChannels);
 			writeMidiChannelRoutes(take.MidiChannelRoutes);
 			ss << "}";
@@ -1064,6 +1095,32 @@ bool JamFile::ToStream(JamFile jam, std::stringstream& ss, std::string* error)
 			ss << "," << quoted("audioRoutes") << ":" << audioRoutesToJson(station.AudioRoutes);
 		if (!station.VstChain.empty())
 			ss << "," << quoted("vst") << ":" << vstChainToJson(station.VstChain);
+		if (station.RackMode == VstRackMode::NewRackPerTake)
+			ss << "," << kvStr("rackMode", "newRackPerTake");
+		else if (station.RackMode == VstRackMode::NewRackPerLoop)
+			ss << "," << kvStr("rackMode", "newRackPerLoop");
+		if (station.RackTemplate && !station.RackTemplate->empty())
+			ss << "," << quoted("rackTemplate") << ":" << vstChainToJson(*station.RackTemplate);
+		if (station.ActiveRack)
+			ss << "," << quoted("activeRack") << ":" << rackGroupToJson(*station.ActiveRack);
+		else if (!station.AdoptLegacyRack)
+			ss << "," << quoted("activeRack") << ":null";
+		if (!station.SharedTemplateRoutes.empty())
+		{
+			ss << "," << quoted("sharedTemplateRoutes") << ":[";
+			bool first = true;
+			for (const auto& [streamId, groupId] : station.SharedTemplateRoutes)
+			{
+				if (!first) ss << ",";
+				ss << "{" << kvStr("streamId", streamId) << "," << kvStr("groupId", groupId) << "}";
+				first = false;
+			}
+			ss << "]";
+		}
+		if (!station.LiveTakeRacks.empty())
+			ss << "," << quoted("liveTakeRacks") << ":" << liveRacksToJson(station.LiveTakeRacks);
+		if (!station.LiveLoopRacks.empty())
+			ss << "," << quoted("liveLoopRacks") << ":" << liveRacksToJson(station.LiveLoopRacks);
 		ss << "}";
 	}
 
@@ -1136,6 +1193,7 @@ std::optional<JamFile::VstEntry> JamFile::VstEntry::FromJson(Json::JsonPart json
 {
 	VstEntry entry;
 	entry.Id = Json::GetString(json, "id").value_or("");
+	entry.GroupId = Json::GetString(json, "groupId").value_or("");
 	if (const auto raw = Json::GetString(json, "rawIdBase64"))
 	{
 		const auto bytes = utils::Base64Decode(*raw);
@@ -1159,6 +1217,14 @@ std::optional<JamFile::VstEntry> JamFile::VstEntry::FromJson(Json::JsonPart json
 		if (json.KeyValues["bypass"].index() == 0)
 			entry.Bypass = std::get<bool>(json.KeyValues["bypass"]);
 	}
+
+	const auto readEnabled = [&](const char* key, bool& enabled) {
+		const auto value = json.KeyValues.find(key);
+		if (value != json.KeyValues.end())
+			if (const auto flag = std::get_if<bool>(&value->second)) enabled = *flag;
+	};
+	readEnabled("audioEnabled", entry.AudioEnabled);
+	readEnabled("midiEnabled", entry.MidiEnabled);
 
 	iter = json.KeyValues.find("state");
 	if (iter != json.KeyValues.end())
@@ -1402,6 +1468,7 @@ std::optional<JamFile::Loop> JamFile::Loop::FromJson(Json::JsonPart json)
 	loop.Muted = isMuted;
 	loop.Mix = mix;
 	loop.VstChain = vstChain;
+	loop.CapturedMidiStreamId = Json::GetString(json, "capturedMidiStream").value_or("");
 	if (auto channels = ParseAllowedMidiChannels(json)) loop.AllowedMidiChannels = std::move(*channels);
 	if (!ParseMidiChannelRoutes(json, loop.MidiChannelRoutes)
 		|| !JamFile::ValidSavedRouting(loop.VstChain, loop.MidiChannelRoutes, true)) return std::nullopt;
@@ -1597,6 +1664,25 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(Json::JsonPart json
 				if (phase != streamJson.KeyValues.end())
 					stream.PhaseOffsetSamps = ParseInt32Clamped(phase->second, 0);
 
+				if (const auto rackField = streamJson.KeyValues.find("rack"); rackField != streamJson.KeyValues.end())
+				{
+					const auto rack = std::get_if<Json::JsonPart>(&rackField->second);
+					if (rack)
+					{
+						MidiStreamRack saved;
+						saved.IngressPluginId = Json::GetString(*rack, "ingressPluginId").value_or("");
+						const auto vst = rack->KeyValues.find("vst");
+						const auto entries = vst == rack->KeyValues.end() ? nullptr : std::get_if<Json::JsonArray>(&vst->second);
+						const auto objects = entries ? std::get_if<std::vector<Json::JsonPart>>(&entries->Array) : nullptr;
+						if (objects && objects->size() <= MaxActiveRackPlugins)
+						{
+							for (const auto& object : *objects)
+								if (auto entry = VstEntry::FromJson(object)) saved.Entries.push_back(std::move(*entry));
+							if (saved.Entries.size() == objects->size() && saved.Valid()) stream.Rack = std::move(saved);
+						}
+					}
+					if (!stream.Rack) std::cerr << "JamFile: skipped invalid rack on MIDI stream " << stream.Id << std::endl;
+				}
 				midiStreams.push_back(std::move(stream));
 			}
 			else
@@ -1662,6 +1748,7 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(Json::JsonPart json
 	take.BusLevels = std::move(busLevels);
 	take.Loops = loops;
 	take.VstChain = vstChain;
+	take.CapturedMidiStreamId = Json::GetString(json, "capturedMidiStream").value_or("");
 	if (auto channels = ParseAllowedMidiChannels(json)) take.AllowedMidiChannels = std::move(*channels);
 	if (!ParseMidiChannelRoutes(json, take.MidiChannelRoutes)
 		|| !JamFile::ValidSavedRouting(take.VstChain, take.MidiChannelRoutes, true)) return std::nullopt;
@@ -1867,7 +1954,79 @@ std::optional<JamFile::Station> JamFile::Station::FromJson(Json::JsonPart json)
 	station.MasterLevel = masterLevel;
 	station.BusLevels = std::move(busLevels);
 	station.LoopTakes = takes;
-	station.VstChain = vstChain;
+	station.VstChain = std::move(vstChain);
+	const auto rackMode = Json::GetString(json, "rackMode");
+	if (rackMode == "newRackPerTake") station.RackMode = VstRackMode::NewRackPerTake;
+	else if (rackMode == "newRackPerLoop") station.RackMode = VstRackMode::NewRackPerLoop;
+	const auto parseRack = [](const Json::JsonPart& part, const char* key) -> std::optional<std::vector<VstEntry>> {
+		const auto found = part.KeyValues.find(key);
+		if (found == part.KeyValues.end()) return std::nullopt;
+		const auto array = std::get_if<Json::JsonArray>(&found->second);
+		if (!array) return std::nullopt;
+		const auto objects = std::get_if<std::vector<Json::JsonPart>>(&array->Array);
+		if (!objects || objects->empty() || objects->size() > MaxActiveRackPlugins) return std::nullopt;
+		std::vector<VstEntry> entries;
+		for (const auto& object : *objects)
+		{
+			auto entry = VstEntry::FromJson(object);
+			if (!entry) return std::nullopt;
+			entries.push_back(std::move(*entry));
+		}
+		if (!JamFile::ValidSavedRouting(entries, {}, true)) return std::nullopt;
+		return entries;
+	};
+	station.RackTemplate = parseRack(json, "rackTemplate");
+	const auto activeRack = json.KeyValues.find("activeRack");
+	// A saved null means the Station had no active rack. Only older JAMs
+	// without this field can adopt a live group or arm from legacy settings.
+	station.AdoptLegacyRack = activeRack == json.KeyValues.end();
+	if (!station.AdoptLegacyRack)
+	{
+		if (const auto group = std::get_if<Json::JsonPart>(&activeRack->second))
+		{
+			const auto channel = Json::GetUnsigned(*group, "channel");
+			if (channel && *channel <= 16u)
+				if (auto entries = parseRack(*group, "vst"))
+					station.ActiveRack = VstRackGroup{*channel, std::move(*entries)};
+		}
+	}
+	if (const auto found = json.KeyValues.find("sharedTemplateRoutes"); found != json.KeyValues.end())
+	{
+		const auto array = std::get_if<Json::JsonArray>(&found->second);
+		const auto routes = array ? std::get_if<std::vector<Json::JsonPart>>(&array->Array) : nullptr;
+		if (routes)
+			for (const auto& route : *routes)
+			{
+				const auto streamId = Json::GetString(route, "streamId");
+				const auto groupId = Json::GetString(route, "groupId");
+				if (!streamId || streamId->empty() || !NativeMidiSidecar::ValidatePluginIdentity(*streamId)
+					|| !groupId || groupId->empty() || !NativeMidiSidecar::ValidatePluginIdentity(*groupId)) continue;
+				station.SharedTemplateRoutes.try_emplace(*streamId, *groupId);
+			}
+	}
+	const auto parseLiveRacks = [&](const char* key, std::vector<VstRackGroup>& groups) {
+		const auto found = json.KeyValues.find(key);
+		if (found == json.KeyValues.end()) return;
+		const auto array = std::get_if<Json::JsonArray>(&found->second);
+		if (!array) return;
+		const auto objects = std::get_if<std::vector<Json::JsonPart>>(&array->Array);
+		if (!objects) return;
+		std::uint16_t usedChannels = 0u;
+		for (const auto& object : *objects)
+		{
+			const auto channel = Json::GetUnsigned(object, "channel");
+			if (!channel || *channel < 1u || *channel > 16u) continue;
+			const auto bit = static_cast<std::uint16_t>(1u << (*channel - 1u));
+			if ((usedChannels & bit) != 0u) continue;
+			if (auto entries = parseRack(object, "vst"))
+			{
+				groups.push_back({static_cast<unsigned int>(*channel), std::move(*entries)});
+				usedChannels |= bit;
+			}
+		}
+	};
+	parseLiveRacks("liveTakeRacks", station.LiveTakeRacks);
+	parseLiveRacks("liveLoopRacks", station.LiveLoopRacks);
 	station.StationPhaseOffsetSamps = stationPhaseOffsetSamps;
 	std::sort(allowedMidiChannels.begin(), allowedMidiChannels.end());
 	allowedMidiChannels.erase(std::unique(allowedMidiChannels.begin(), allowedMidiChannels.end()), allowedMidiChannels.end());

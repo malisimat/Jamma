@@ -21,6 +21,7 @@
 #include "vst/Vst2Plugin.h"
 #include "vst/IVstPlugin.h"
 #include "vst/VstChain.h"
+#include <string_view>
 
 namespace vst
 {
@@ -30,6 +31,13 @@ namespace vst
 		{
 			plugin._effect = &effect;
 			return plugin._OpenEffect(L"test-owned-effect.dll");
+		}
+		static void EmitMidi(AEffect* effect, VstMidiEvent& event)
+		{
+			VstEvents events{};
+			events.numEvents = 1;
+			events.events[0] = reinterpret_cast<VstEvent*>(&event);
+			Vst2Plugin::HostCallback(effect, audioMasterProcessEvents, 0, 0, &events, 0.0f);
 		}
 		static bool LoadPrepared(Vst2Plugin& plugin)
 		{
@@ -53,6 +61,10 @@ protected:
 		int Editors = 0;
 		int ProcessCalls = 0;
 		int MidiCalls = 0;
+		bool EmitsMidi = false;
+		float Audio = 0.0f;
+		std::array<VstMidiEvent, 16> Received{};
+		std::size_t ReceivedCount = 0;
 		Effect()
 		{
 			Api.magic = kEffectMagic;
@@ -64,18 +76,47 @@ protected:
 			Api.numOutputs = 2;
 		}
 		static VstIntPtr Dispatch(AEffect* api, VstInt32 opcode, VstInt32,
-			VstIntPtr value, void*, float)
+			VstIntPtr value, void* data, float)
 		{
 			auto& self = *static_cast<Effect*>(api->user);
 			if (opcode == effOpen) ++self.Opens;
 			if (opcode == effClose) ++self.Closes;
 			if (opcode == effMainsChanged && value) ++self.Activations;
 			if (opcode == effEditOpen) ++self.Editors;
-			if (opcode == effProcessEvents) ++self.MidiCalls;
+			if (opcode == effCanDo && self.EmitsMidi
+				&& std::string_view(static_cast<const char*>(data)) == "sendVstMidiEvent") return 1;
+			if (opcode == effProcessEvents)
+			{
+				++self.MidiCalls;
+				const auto* events = static_cast<const VstEvents*>(data);
+				const auto* entries = reinterpret_cast<VstEvent* const*>(
+					static_cast<const char*>(data) + offsetof(VstEvents, events));
+				for (VstInt32 index = 0; index < events->numEvents && self.ReceivedCount < self.Received.size(); ++index)
+					self.Received[self.ReceivedCount++] = *reinterpret_cast<const VstMidiEvent*>(entries[index]);
+			}
 			return 0;
 		}
-		static void Process(AEffect* api, float**, float**, VstInt32)
-		{ ++static_cast<Effect*>(api->user)->ProcessCalls; }
+		static void Process(AEffect* api, float**, float** outputs, VstInt32 samples)
+		{
+			auto& self = *static_cast<Effect*>(api->user);
+			++self.ProcessCalls;
+			for (VstInt32 channel = 0; channel < api->numOutputs; ++channel)
+				std::fill_n(outputs[channel], samples, self.Audio);
+			if (self.EmitsMidi)
+			{
+				VstMidiEvent event{};
+				event.type = kVstMidiType;
+				event.byteSize = sizeof(VstMidiEvent);
+				event.deltaFrames = 3;
+				event.midiData[0] = static_cast<char>(0x90);
+				event.midiData[1] = 60;
+				event.midiData[2] = 100;
+				vst::Vst2PluginTestAccess::EmitMidi(api, event);
+				event.deltaFrames = 5;
+				event.midiData[1] = 61;
+				vst::Vst2PluginTestAccess::EmitMidi(api, event);
+			}
+		}
 	};
 	static void ExpectBypassed(Effect& effect)
 	{
@@ -121,6 +162,63 @@ TEST_F(Vst2PluginCompatibility, LoadsMidiOnlyProcessorInEnforcedBypass)
 	effect.Api.numInputs = 0;
 	effect.Api.numOutputs = 0;
 	ExpectBypassed(effect);
+}
+
+TEST_F(Vst2PluginCompatibility, RoutesTimedHybridOutputAndReleasesOnlyGeneratedNotes)
+{
+	Effect generator;
+	generator.Api.flags |= effFlagsIsSynth;
+	generator.Api.numInputs = 0;
+	generator.EmitsMidi = true;
+	generator.Audio = 0.25f;
+	Effect instrument;
+	instrument.Api.flags |= effFlagsIsSynth;
+	instrument.Api.numInputs = 0;
+	instrument.Audio = 0.5f;
+	auto source = std::make_shared<vst::Vst2Plugin>();
+	auto target = std::make_shared<vst::Vst2Plugin>();
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::Open(*source, generator.Api));
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::LoadPrepared(*source));
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::Open(*target, instrument.Api));
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::LoadPrepared(*target));
+	vst::VstChain chain;
+	chain.AddPlugin(source);
+	chain.AddPlugin(target);
+
+	float left[8]{}, right[8]{}, scratchLeft[8]{}, scratchRight[8]{};
+	float* channels[] = {left, right};
+	float* scratch[] = {scratchLeft, scratchRight};
+	chain.BeginMidiBlock(128u, 8u);
+	// This direct attack is submitted first but belongs after the routed events.
+	chain.SendMidiEventToPlugin(1u, midi::MidiEvent::MakeNoteOn(135u, 0u, 61u, 100u), false);
+	chain.ProcessRack(channels, scratch, 2, 8);
+	ASSERT_EQ(instrument.ReceivedCount, 3u);
+	EXPECT_EQ(instrument.Received[0].deltaFrames, 3);
+	EXPECT_EQ(instrument.Received[1].deltaFrames, 5);
+	EXPECT_EQ(instrument.Received[2].deltaFrames, 7);
+	EXPECT_FLOAT_EQ(left[0], 0.75f);
+
+	source->SetMidiEnabled(false);
+	std::fill_n(left, 8, 0.0f);
+	std::fill_n(right, 8, 0.0f);
+	chain.BeginMidiBlock(136u, 8u);
+	chain.ProcessRack(channels, scratch, 2, 8);
+	ASSERT_EQ(instrument.ReceivedCount, 4u);
+	EXPECT_EQ(instrument.Received[3].deltaFrames, 0);
+	EXPECT_EQ(static_cast<unsigned char>(instrument.Received[3].midiData[0]), 0x80);
+	EXPECT_EQ(instrument.Received[3].midiData[1], 60);
+	EXPECT_FLOAT_EQ(left[0], 0.75f);
+	EXPECT_EQ(generator.ProcessCalls, 2);
+
+	source->SetMidiEnabled(true);
+	source->SetAudioEnabled(false);
+	std::fill_n(left, 8, 0.0f);
+	std::fill_n(right, 8, 0.0f);
+	chain.BeginMidiBlock(144u, 8u);
+	chain.ProcessRack(channels, scratch, 2, 8);
+	ASSERT_EQ(instrument.ReceivedCount, 6u);
+	EXPECT_EQ(instrument.Received[4].deltaFrames, 3);
+	EXPECT_FLOAT_EQ(left[0], 0.5f);
 }
 
 TEST_F(Vst2PluginCompatibility, BypassesUnsupportedAudioProcessor)

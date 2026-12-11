@@ -1,3 +1,4 @@
+#include "../engine/ManualTriggerRouting.h"
 #include "MidiRouter.h"
 
 #include <chrono>
@@ -369,6 +370,15 @@ std::uint8_t MidiRouter::ForcedChannelOverride() const noexcept
 	return _forcedInputChannelOverride.load(std::memory_order_acquire);
 }
 
+std::optional<std::uint8_t> MidiRouter::ForcedLiveCaptureChannel() const noexcept
+{
+	if (!_liveMidiDispatchNotification) return {};
+	const auto config = _liveMidiDispatchNotification->InputConfig.load(std::memory_order_acquire);
+	const auto channel = _LiveMidiConfigForcedChannel(config);
+	if (!_LiveMidiConfigAffectsLive(config) || channel == 0u) return {};
+	return static_cast<std::uint8_t>(channel - 1u);
+}
+
 std::uint8_t MidiRouter::RewriteIncomingChannel(std::uint8_t status, std::uint8_t forcedChannelOverride) noexcept
 {
 	if (forcedChannelOverride == 0u)
@@ -642,15 +652,14 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 				ingress.data1 = data1;
 				ingress.data2 = data2;
 				ingress.flags = 0u;
-					const auto rigRevision = notification->RigRevision.load(std::memory_order_acquire);
-					endpoint->Ingress.Push({ ingress, rigRevision, timestamp.EventMicros,
-						callbackArrivalMicros, deltaSeconds, timestamp.Source,
-						notification->RigIngressGeneration.load(std::memory_order_acquire) });
-
+				const auto rigRevision = notification->RigRevision.load(std::memory_order_acquire);
 				const auto liveEvent = DeriveStationEvent(ingress,
 					_LiveMidiConfigAffectsLive(inputConfig) ? _LiveMidiConfigForcedChannel(inputConfig) : 0u);
-					endpoint->LiveIngress.Push({ liveEvent, rigRevision,
-						_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++ });
+				endpoint->Ingress.Push({ ingress, rigRevision, timestamp.EventMicros,
+					callbackArrivalMicros, deltaSeconds, timestamp.Source,
+					notification->RigIngressGeneration.load(std::memory_order_acquire), liveEvent.Channel() });
+				endpoint->LiveIngress.Push({ liveEvent, rigRevision,
+					_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++ });
 				SetEvent(notification->WorkEvent);
 			},
 			openError, _loggingVerbose);
@@ -680,7 +689,11 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 		for (const auto& previous : *previousInputs)
 			if (previous && std::find(midiInputs->begin(), midiInputs->end(), previous) == midiInputs->end()
 				&& previous->Device)
+			{
+				if (_manualRouting) _manualRouting->RetireEndpoint(engine::TRIGGER_MIDI,
+					previous->ConfiguredName, engine::TRIGGER_INPUT_JOB, true);
 				previous->Device->Close();
+			}
 	_midiInputs.store(midiInputs, std::memory_order_release);
 	if (_retainedRigInputSnapshot)
 		_PublishRigInputDispatch(_retainedRigInputSnapshot);
@@ -778,6 +791,8 @@ void MidiRouter::SuspendMidiDispatch()
 	_triggerLearnLifecycle.fetch_add(1u, std::memory_order_acq_rel);
 	std::scoped_lock lock(_rigInputPublicationMutex);
 	_midiDispatchSuspended = true;
+	if (_manualRouting) _manualRouting->RetireEndpoint(engine::TRIGGER_MIDI,
+		std::nullopt, engine::TRIGGER_INPUT_JOB, false);
 	if (_liveMidiDispatchNotification)
 		_liveMidiDispatchNotification->RigIngressGeneration.fetch_add(1u, std::memory_order_acq_rel);
 	// Join the writer before touching held-note state. No application/audio
@@ -848,6 +863,8 @@ void MidiRouter::ResumeMidiDispatch()
 
 void MidiRouter::_CloseMidi()
 {
+	if (_manualRouting) _manualRouting->RetireEndpoint(engine::TRIGGER_MIDI,
+		std::nullopt, engine::TRIGGER_INPUT_JOB, true);
 	_triggerLearnLifecycle.fetch_add(1u, std::memory_order_acq_rel);
 	_lastMidiConnectionResult = {};
 	_lastMidiDesired.clear();
@@ -897,6 +914,16 @@ void MidiRouter::_PublishRigInputDispatch(std::shared_ptr<const engine::RigSnaps
 		{
 			MidiTriggerRoute resolved{ route.DeviceName.empty() ? "default" : route.DeviceName,
 				UnresolvedMidiDeviceSlot, route.TriggerInstance };
+			const auto definition = std::find_if(published->Snapshot->Triggers.begin(), published->Snapshot->Triggers.end(),
+				[&](const auto& candidate) { return candidate.Instance == route.TriggerInstance; });
+			if (definition != published->Snapshot->Triggers.end() &&
+				definition->RigTriggerIndex < published->Snapshot->Rig.Triggers.size())
+			{
+				const auto& devices = published->Snapshot->Rig.Triggers[definition->RigTriggerIndex].CaptureInputs.Midi;
+				const auto device = std::find(devices.begin(), devices.end(), resolved.DeviceName);
+				if (device != devices.end() && std::distance(devices.begin(), device) <= (std::numeric_limits<std::uint16_t>::max)())
+					resolved.CaptureDeviceIndex = static_cast<std::uint16_t>(std::distance(devices.begin(), device));
+			}
 			for (const auto& input : *midiInputs)
 				if (input && input->ConfiguredName == resolved.DeviceName)
 				{
@@ -994,6 +1021,7 @@ void MidiRouter::InitSerial(const io::UserConfig& cfg)
 	{
 		std::scoped_lock lock(_serialIngressMutex);
 		_serialIngress.Clear();
+		_serialDroppedEndpoints.clear();
 	}
 	_lastSerialDropCount = 0u;
 
@@ -1031,12 +1059,18 @@ void MidiRouter::InitSerial(const io::UserConfig& cfg)
 			{
 				std::scoped_lock lock(_serialIngressMutex);
 				const auto dispatch = _rigInputDispatch.load(std::memory_order_acquire);
-				_serialIngress.Push({ event, dispatch ? dispatch->Revision : 0u, ++_serialEnqueueSequence });
+				const auto time = std::chrono::duration_cast<std::chrono::microseconds>(
+					utils::Timer::GetTime().time_since_epoch()).count();
+				if (!_serialIngress.Push({event, dispatch ? dispatch->Revision : 0u, ++_serialEnqueueSequence, time}) &&
+					event.Device && std::find(_serialDroppedEndpoints.begin(), _serialDroppedEndpoints.end(),
+						*event.Device) == _serialDroppedEndpoints.end())
+					_serialDroppedEndpoints.push_back(*event.Device);
 			});
 
 		if (!opened)
 			continue;
 
+		_serialActiveEndpoints.push_back(serialDevice->DeviceName());
 		_serialDevices.push_back(std::move(serialDevice));
 		activeConnections++;
 	}
@@ -1055,6 +1089,9 @@ std::vector<std::string> MidiRouter::ConnectedSerialDeviceIds() const
 
 void MidiRouter::CloseSerial()
 {
+	if (_manualRouting) _manualRouting->RetireEndpoint(engine::TRIGGER_SERIAL,
+		std::nullopt, engine::TRIGGER_INPUT_JOB, true);
+	_serialActiveEndpoints.clear();
 	_triggerLearnLifecycle.fetch_add(1u, std::memory_order_acq_rel);
 	for (auto& serialDevice : _serialDevices)
 	{
@@ -1066,6 +1103,7 @@ void MidiRouter::CloseSerial()
 	{
 		std::scoped_lock lock(_serialIngressMutex);
 		_serialIngress.Clear();
+		_serialDroppedEndpoints.clear();
 	}
 }
 
@@ -1227,29 +1265,43 @@ void MidiRouter::_ConsumeEditorAutomation(const std::vector<std::shared_ptr<engi
 	}
 }
 
-MidiRouter::TriggerDispatchSummary MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
+void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
 	std::uint64_t globalSampleNow,
 	const io::UserConfig& userConfig,
 	const audio::AudioStreamParams& audioParams) noexcept
 {
-	TriggerDispatchSummary summary;
 	_ArmTriggerLearn();
 	bool captureOverflow = false;
 	MidiInputEndpoint::RigMidiIngressEvent queued{};
 	const auto midiInputs = _midiInputs.load(std::memory_order_acquire);
 	if (!midiInputs)
 	{
-	    for (const auto& station : stations)
-        if (station) station->CompleteMidiIngressPump(static_cast<std::uint32_t>(globalSampleNow), captureOverflow);
+		for (const auto& station : stations)
+			if (station) station->CompleteMidiIngressPump(static_cast<std::uint32_t>(globalSampleNow), captureOverflow);
 
-	_ConsumeEditorAutomation(stations, globalSampleNow, audioParams);
-		return summary;
+		_ConsumeEditorAutomation(stations, globalSampleNow, audioParams);
+		return;
 	}
 	for (const auto& input : *midiInputs)
 	{
 		if (!input)
 			continue;
 
+		const auto observeDrop = [&]()
+		{
+			const auto dropped = input->Ingress.DroppedCount();
+			if (dropped == input->LastDroppedCount) return false;
+			captureOverflow = true;
+			if (_manualRouting) _manualRouting->RetireEndpoint(engine::TRIGGER_MIDI,
+				input->ConfiguredName, engine::TRIGGER_INPUT_JOB, false);
+			std::cout << "[MIDI] Ingress queue dropped " << (dropped - input->LastDroppedCount)
+				<< " event(s) on device " << input->ConfiguredName << ", total dropped=" << dropped << std::endl;
+			input->LastDroppedCount = dropped;
+			return true;
+		};
+		// Keep capture delivery intact. Following a drop, queued control presses
+		// from the affected endpoint are quarantined while releases still drain.
+		bool lost = observeDrop();
 		while (input->Ingress.Pop(queued))
 		{
 			const auto dispatchState = _rigInputDispatch.load(std::memory_order_acquire);
@@ -1268,11 +1320,9 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpMidi(const std::vector<std::s
 				if (auto binding = io::TriggerBindingLearn::Midi(input->ConfiguredName, triggerEvent))
 					_ObserveTriggerLearn(std::move(*binding), ingress.Channel());
 
-			auto dispatch = _DispatchMidiTriggerEvent(input->DeviceSlot, triggerEvent,
-				queued.EventSteadyMicros,
-				userConfig, audioParams, dispatchState);
-			summary.Activated = summary.Activated || dispatch.Activated;
-			summary.Ditched = summary.Ditched || dispatch.Ditched;
+			lost |= observeDrop();
+			_DispatchMidiTriggerEvent(*input, triggerEvent, ingress.Channel(), queued.EffectiveStationChannel,
+				queued.EventSteadyMicros, userConfig, audioParams, dispatchState, lost);
 			// Derive trigger and station events independently from the raw ingress event.
 			const auto msgType = ingress.MessageType();
 			if (_loggingVerbose && (msgType == midi::MidiEvent::NoteOn || msgType == midi::MidiEvent::NoteOff))
@@ -1300,13 +1350,15 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpMidi(const std::vector<std::s
 			}
 			if ((msgType >= 0x80u) && (msgType <= 0xE0u))
 			{
+				auto captureEvent = ingress;
+				captureEvent.status = static_cast<std::uint8_t>(msgType | queued.EffectiveStationChannel);
 				if (input->DeviceSlot < dispatchState->LiveMidi.RecipientsByDeviceSlot.size())
 				{
 					for (const auto& recipient : dispatchState->LiveMidi.RecipientsByDeviceSlot[input->DeviceSlot])
 					{
 						if (recipient.Station)
 							recipient.Station->ObservePhysicalMidiForRecording(
-								stationEvent, input->ConfiguredName);
+								captureEvent, input->ConfiguredName);
 					}
 				}
 			}
@@ -1372,48 +1424,58 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpMidi(const std::vector<std::s
 
 		}
 
-		auto dropped = input->Ingress.DroppedCount();
-		if (dropped != input->LastDroppedCount)
-		{
-            captureOverflow = true;
-			std::cout << "[MIDI] Ingress queue dropped " << (dropped - input->LastDroppedCount)
-				<< " event(s) on device \"" << input->ConfiguredName
-				<< "\", total dropped=" << dropped << std::endl;
-			input->LastDroppedCount = dropped;
-		}
+		observeDrop();
 	}
 
     for (const auto& station : stations)
         if (station) station->CompleteMidiIngressPump(static_cast<std::uint32_t>(globalSampleNow), captureOverflow);
 
 	_ConsumeEditorAutomation(stations, globalSampleNow, audioParams);
-
-	return summary;
 }
 
-MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std::shared_ptr<engine::Station>>& stations,
-	const io::UserConfig& userConfig,
+void MidiRouter::PumpSerial(const io::UserConfig& userConfig,
 	const audio::AudioStreamParams& audioParams) noexcept
 {
-	TriggerDispatchSummary summary;
 	_ArmTriggerLearn();
 	static const std::string EmptyDevice;
 	const auto generation = _triggerLearnLifecycle.load(std::memory_order_acquire);
 	if (_serialLearnStateGeneration != generation)
 	{ _serialLearnStates.clear(); _serialLearnStateGeneration = generation; }
+	const auto connected = ConnectedSerialDeviceIds();
+	for (const auto& previous : _serialActiveEndpoints)
+		if (_manualRouting && std::find(connected.begin(), connected.end(), previous) == connected.end())
+			_manualRouting->RetireEndpoint(engine::TRIGGER_SERIAL, previous, engine::TRIGGER_INPUT_JOB, true);
+	_serialActiveEndpoints = connected;
+	std::vector<std::string> lost;
 	while (true)
 	{
 		SerialIngressEvent queued{};
+		std::uint64_t dropped;
+		bool available;
+		std::vector<std::string> droppedEndpoints;
 		{
 			std::scoped_lock lock(_serialIngressMutex);
-			if (!_serialIngress.Pop(queued))
-				break;
+			dropped = _serialIngress.DroppedCount();
+			available = _serialIngress.Pop(queued);
+			droppedEndpoints.swap(_serialDroppedEndpoints);
 		}
+		if (dropped != _lastSerialDropCount)
+		{
+			for (const auto& endpoint : droppedEndpoints)
+			{
+				if (_manualRouting) _manualRouting->RetireEndpoint(engine::TRIGGER_SERIAL,
+					endpoint, engine::TRIGGER_INPUT_JOB, false);
+				if (std::find(lost.begin(), lost.end(), endpoint) == lost.end()) lost.push_back(endpoint);
+			}
+			std::cout << "[Serial] Ingress queue dropped " << (dropped - _lastSerialDropCount)
+				<< " event(s), total dropped=" << dropped << std::endl;
+			_lastSerialDropCount = dropped;
+		}
+		if (!available) break;
 		const auto dispatch = _rigInputDispatch.load(std::memory_order_acquire);
 		if (!dispatch || !IsCurrentRigIngressRevision(queued.RigRevision, dispatch->Revision) || !dispatch->Snapshot)
 			continue;
-		if (!_rigTriggerInputGate.TryAcceptJob(dispatch->Revision))
-			continue;
+		const auto gateOpen = _rigTriggerInputGate.TryAcceptJob(dispatch->Revision);
 		const auto& ev = queued.Event;
 
 		base::Action action;
@@ -1421,7 +1483,10 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std:
 		action.SetUserConfig(userConfig);
 		action.SetAudioParams(audioParams);
 		const auto& device = ev.Device ? *ev.Device : EmptyDevice;
-		if (!device.empty())
+		if (_manualRouting && !device.empty() &&
+			std::find(connected.begin(), connected.end(), device) == connected.end())
+			continue;
+		if (gateOpen && !device.empty())
 		{
 			const auto key = std::make_pair(device, ev.ButtonIndex);
 			const auto old = _serialLearnStates.find(key);
@@ -1431,74 +1496,75 @@ MidiRouter::TriggerDispatchSummary MidiRouter::PumpSerial(const std::vector<std:
 				_ObserveTriggerLearn(io::TriggerBindingLearn::Serial(device, ev.ButtonIndex, ev.IsPressed));
 		}
 
-		for (const auto& trigger : dispatch->Snapshot->InputDispatch.SerialTriggers)
+		const auto dispatchNormal = [&](std::vector<engine::ManualTriggerRouting::NormalDestination>* recipients, bool pressOnly)
 		{
-			if (!trigger) continue;
-			auto res = trigger->QueueInputEvent(engine::TRIGGER_INPUT_JOB,
-				dispatch->Revision,
-				engine::TriggerSource::TRIGGER_SERIAL,
-				ev.ButtonIndex,
-				ev.IsPressed ? 1u : 0u,
-				action,
-				device);
-			if (!res.IsEaten)
-				continue;
-			if (res.ResultType == actions::ACTIONRESULT_ACTIVATE)
-				summary.Activated = true;
-			else if (res.ResultType == actions::ACTIONRESULT_DITCH)
-				summary.Ditched = true;
+			for (const auto& trigger : dispatch->Snapshot->InputDispatch.SerialTriggers)
+			{
+				if (!trigger) continue;
+				std::optional<engine::KeyboardTriggerReceipt> admitted;
+				trigger->QueueInputEvent(engine::TRIGGER_INPUT_JOB,
+					dispatch->Revision,
+					engine::TriggerSource::TRIGGER_SERIAL,
+					ev.ButtonIndex,
+					ev.IsPressed ? 1u : 0u,
+					action,
+					device, std::nullopt, std::nullopt, recipients ? &admitted : nullptr, nullptr, std::nullopt, pressOnly);
+				if (admitted) recipients->push_back({trigger, std::move(*admitted)});
+			}
+		};
+		if (_manualRouting)
+		{
+			_manualRouting->Route(dispatch->Revision, engine::TRIGGER_INPUT_JOB,
+				{engine::TRIGGER_SERIAL, ev.ButtonIndex, ev.IsPressed ? 1u : 0u, ev.ButtonIndex, device, queued.EventTimeUsec, {}},
+				true, gateOpen && std::find(lost.begin(), lost.end(), device) == lost.end(),
+				[&](auto* recipients) { dispatchNormal(recipients, false); },
+				[&](auto* recipients) { dispatchNormal(recipients, true); });
 		}
+		else if (gateOpen) dispatchNormal(nullptr, false);
 	}
-
-	std::uint64_t dropped = 0u;
-	{
-		std::scoped_lock lock(_serialIngressMutex);
-		dropped = _serialIngress.DroppedCount();
-	}
-	if (dropped != _lastSerialDropCount)
-	{
-		std::cout << "[Serial] Ingress queue dropped " << (dropped - _lastSerialDropCount)
-			<< " event(s), total dropped=" << dropped << std::endl;
-		_lastSerialDropCount = dropped;
-	}
-
-	return summary;
 }
 
-MidiRouter::TriggerDispatchSummary MidiRouter::_DispatchMidiTriggerEvent(std::uint8_t deviceSlot,
-	const midi::MidiEvent& event,
+void MidiRouter::_DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
+	const midi::MidiEvent& event, unsigned int physicalChannel, std::uint8_t effectiveStationChannel,
 	std::int64_t eventSteadyMicros,
 	const io::UserConfig& userConfig,
 	const audio::AudioStreamParams& audioParams,
-	const std::shared_ptr<const PublishedRigInputDispatch>& routes)
+	const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost)
 {
-	TriggerDispatchSummary summary;
+	if (!routes) return;
 	base::Action triggerAction;
 	triggerAction.SetUserConfig(userConfig);
 	triggerAction.SetAudioParams(audioParams);
 	triggerAction.SetActionTime(utils::Timer::GetTime());
 
-	if (!routes || !_rigTriggerInputGate.TryAcceptJob(routes->Revision))
-		return summary;
-
-	for (const auto& route : routes->MidiTriggers)
+	const auto gateOpen = _rigTriggerInputGate.TryAcceptJob(routes->Revision);
+	const auto dispatchNormal = [&](std::vector<engine::ManualTriggerRouting::NormalDestination>* recipients, bool pressOnly)
 	{
-		if ((route.DeviceSlot != deviceSlot) || !route.Trigger)
-			continue;
+		for (const auto& route : routes->MidiTriggers)
+		{
+			if ((route.DeviceSlot != endpoint.DeviceSlot) || !route.Trigger)
+				continue;
 
-		auto res = route.Trigger->QueueMidiInputEvent(engine::TRIGGER_INPUT_JOB,
-			routes->Revision, event, triggerAction, eventSteadyMicros, route.DeviceName);
-		if (!res.IsEaten)
-			continue;
-
-		if (res.ResultType == actions::ACTIONRESULT_ACTIVATE)
-			summary.Activated = true;
-		else if (res.ResultType == actions::ACTIONRESULT_DITCH)
-			summary.Ditched = true;
-
+			const actions::TriggerAction::MidiCaptureSource captureSource{effectiveStationChannel, route.CaptureDeviceIndex};
+			std::optional<engine::KeyboardTriggerReceipt> admitted;
+			route.Trigger->QueueMidiInputEvent(engine::TRIGGER_INPUT_JOB,
+				routes->Revision, event, triggerAction, eventSteadyMicros, route.DeviceName, captureSource,
+				recipients ? &admitted : nullptr, pressOnly);
+			if (admitted) recipients->push_back({route.Trigger, std::move(*admitted)});
+		}
+	};
+	if (_manualRouting)
+	{
+		unsigned int value, state;
+		if (engine::Trigger::TryEncodeMidiEvent(event, value, state))
+			_manualRouting->Route(routes->Revision, engine::TRIGGER_INPUT_JOB,
+				{engine::TRIGGER_MIDI, value, state, engine::Trigger::MidiValueOnChannel(value, physicalChannel),
+					endpoint.ConfiguredName, eventSteadyMicros, event.sampleOffset, effectiveStationChannel},
+				true, gateOpen && !lost,
+				[&](auto* recipients) { dispatchNormal(recipients, false); },
+				[&](auto* recipients) { dispatchNormal(recipients, true); });
 	}
-
-	return summary;
+	else if (gateOpen) dispatchNormal(nullptr, false);
 }
 
 std::uint64_t MidiRouter::_PackLiveMidiInputConfig(std::uint32_t generation,

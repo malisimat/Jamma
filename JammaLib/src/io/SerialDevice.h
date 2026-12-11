@@ -30,7 +30,7 @@ namespace io
 			TriggerEventCallback callback);
 		void Close();
 
-		bool IsOpen() const noexcept { return _handle != nullptr; }
+		bool IsOpen() const noexcept { return _running.load(std::memory_order_acquire); }
 		const std::string& DeviceName() const noexcept { return _deviceName; }
 		const std::string& PortName() const noexcept { return _portName; }
 		unsigned int BaudRate() const noexcept { return _baudRate; }

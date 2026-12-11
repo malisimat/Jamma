@@ -16,7 +16,15 @@ namespace gui
 		static constexpr int ActionX = 114;
 		static constexpr int ActionYInset = 2;
 		static constexpr int RowY = 86;
+		static constexpr unsigned int ManualCellSize = 24u;
+		static constexpr unsigned int NameWidth = ActionX - ManualCellSize - 2u;
 	private:
+		class NameStrip : public base::GuiElement
+		{
+		public:
+			explicit NameStrip(const base::GuiElementParams& params) : GuiElement(params) {}
+			void SetColor(glm::vec3 color) { _guiParams.TintColor = color; }
+		};
 		class Editor : public GuiTextBox
 		{
 		public:
@@ -36,7 +44,7 @@ namespace gui
 		private:
 			static GuiTextBoxParams _Params()
 			{
-				auto params = GuiTextBoxParams::PanelInput(96u); params.Texture.clear(); return params;
+				auto params = GuiTextBoxParams::PanelInput(NameWidth); params.Texture.clear(); return params;
 			}
 		};
 	public:
@@ -46,14 +54,20 @@ namespace gui
 			GuiLabelParams band;
 			band.UseDarkFlatBackground();
 			band.Position = {0, RowY}; band.Size = {136u, 24u};
-			AddChild(std::make_shared<base::GuiElement>(band));
+			band.GuiPassThrough = true;
+			const auto normalBand = std::make_shared<base::GuiElement>(band);
+			AddChild(normalBand);
+			band.Position = {0, 0};
+			band.TextureOpacity = 1.0f;
+			_band = std::make_shared<NameStrip>(band);
+			_band->SetVisible(false);
+			normalBand->AddChild(_band);
 			auto label = GuiLabelParams::PanelScrollRow("", 0u);
 			label.FontSize = graphics::FontOptions::FONT_SMALL;
-			// Centre over the pedals in the orange area; allow text beneath the pencil.
-			label.Position = {7, RowY + 2}; label.Size = {136u, 20u}; label.Ellipsize = true;
+			label.Position = {ManualCellSize, RowY + 2}; label.Size = {NameWidth, 20u}; label.Ellipsize = true;
 			label.CenterHorizontally = true; label.WrapWidth = -1; // Keep decorated names on one centred line.
 			_label = std::make_shared<GuiLabel>(label);
-			_editor = std::make_shared<Editor>(); _editor->SetPosition({6, RowY}); _editor->SetSize({96u, ActionSize});
+			_editor = std::make_shared<Editor>(); _editor->SetPosition({ManualCellSize, RowY + 2}); _editor->SetSize({NameWidth, ActionSize});
 			auto cancel = GuiButtonParams::PanelButton(ActionSize);
 			cancel.Texture = "rename_cancel"; cancel.OverTexture = "rename_cancel_over"; cancel.DownTexture = "rename_cancel_down";
 			cancel.TintColor = glm::vec3(1.0f);
@@ -70,6 +84,14 @@ namespace gui
 		bool Active() const { return _active; }
 		bool HitLabel(utils::Position2d point) const { return !_active && _label->IsVisible() && _label->HitTest(_label->ParentToLocal(point)); }
 		bool OwnsPointer() const { return _active || _consumeRelease; }
+		void SetManualAppearance(bool active, bool selected)
+		{
+			const glm::vec3 excluded{0.25f, 0.34f, 0.43f};
+			const glm::vec3 amber{1.0f, 0.73f, 0.28f};
+			_band->SetVisible(active);
+			_band->SetColor(selected ? amber : excluded);
+			_label->SetTextColor(selected ? glm::vec3{0.12f, 0.08f, 0.02f} : glm::vec3{1.0f});
+		}
 		void SetDisplay(const std::string& name) { _label->SetString(name); }
 		void Begin(const std::string& id, const std::string& name, std::uint64_t revision)
 		{
@@ -131,6 +153,7 @@ namespace gui
 			_pending = true; _editor->SetEnabled(false); _cancel->SetEnabled(false);
 			if (Feedback) Feedback("Applying trigger name...");
 		}
+		std::shared_ptr<NameStrip> _band;
 		std::shared_ptr<Editor> _editor;
 		std::shared_ptr<GuiLabel> _label;
 		std::shared_ptr<GuiButton> _cancel;

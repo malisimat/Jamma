@@ -40,6 +40,7 @@ namespace engine
 	class LoopTake;
 	class Station;
 	class Trigger;
+	class ManualTriggerRouting;
 	struct RigSnapshot;
 }
 
@@ -90,12 +91,6 @@ namespace midi
 			std::vector<std::vector<LiveMidiRecipient>> RecipientsByDeviceSlot;
 		};
 
-		struct TriggerDispatchSummary
-		{
-			bool Activated = false;
-			bool Ditched = false;
-		};
-
 		MidiRouter() = default;
 		~MidiRouter() { CloseMidi(); CloseSerial(); }
 
@@ -112,6 +107,7 @@ namespace midi
 		// Off callback, caller excludes Scene job/UI writers before suspension.
 		void SuspendMidiDispatch();
 		void ResumeMidiDispatch();
+		void SetManualTriggerRouting(engine::ManualTriggerRouting& routing) noexcept { _manualRouting = &routing; }
 		void PublishRigInputDispatch(std::shared_ptr<const engine::RigSnapshot> snapshot);
 		void PublishEmptyRigInputDispatch();
 		bool OpenRigTriggerInput(std::uint64_t revision) noexcept;
@@ -128,13 +124,12 @@ namespace midi
 		// through Scene lifecycle ownership. CloseSerial joins readers and clears devices.
 		std::vector<std::string> ConnectedSerialDeviceIds() const;
 
-		TriggerDispatchSummary PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
+		void PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			std::uint64_t globalSampleNow,
 			const io::UserConfig& userConfig,
 			const audio::AudioStreamParams& audioParams) noexcept;
 
-		TriggerDispatchSummary PumpSerial(const std::vector<std::shared_ptr<engine::Station>>& stations,
-			const io::UserConfig& userConfig,
+		void PumpSerial(const io::UserConfig& userConfig,
 			const audio::AudioStreamParams& audioParams) noexcept;
 
 		actions::ActionResult HandleAutomationKey(const actions::KeyAction& action,
@@ -150,6 +145,7 @@ namespace midi
 		void SetForcedChannelOverride(std::uint8_t forcedChannelOverride,
 			const std::vector<std::shared_ptr<engine::Station>>& stations) noexcept;
 		std::uint8_t ForcedChannelOverride() const noexcept;
+		std::optional<std::uint8_t> ForcedLiveCaptureChannel() const noexcept;
 		static std::uint8_t RewriteIncomingChannel(std::uint8_t status, std::uint8_t forcedChannelOverride) noexcept;
 
 		// Keep the raw ingress event available for trigger matching while deriving
@@ -215,6 +211,7 @@ namespace midi
 				double DriverDeltaSeconds = 0.0;
 				MidiTimestampSource TimestampSource = MidiTimestampSource::InitialArrival;
 				std::uint32_t RoutingGeneration = 0u;
+				std::uint8_t EffectiveStationChannel = 0u;
 			};
 			midi::MidiQueue<1024, RigMidiIngressEvent> Ingress;
 			midi::MidiQueue<1024, LiveMidiIngressEvent> LiveIngress;
@@ -244,6 +241,7 @@ namespace midi
 			std::string DeviceName;
 			std::uint8_t DeviceSlot = UnresolvedMidiDeviceSlot;
 			std::shared_ptr<engine::Trigger> Trigger;
+			std::optional<std::uint16_t> CaptureDeviceIndex;
 		};
 
 		struct PublishedRigInputDispatch
@@ -259,14 +257,15 @@ namespace midi
 			io::SerialTriggerEvent Event;
 			std::uint64_t RigRevision = 0u;
 			std::uint64_t Sequence = 0u;
+			std::int64_t EventTimeUsec = 0;
 		};
 
-		TriggerDispatchSummary _DispatchMidiTriggerEvent(std::uint8_t deviceSlot,
-			const midi::MidiEvent& event,
+		void _DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
+			const midi::MidiEvent& event, unsigned int physicalChannel, std::uint8_t effectiveStationChannel,
 			std::int64_t eventSteadyMicros,
 			const io::UserConfig& userConfig,
 			const audio::AudioStreamParams& audioParams,
-			const std::shared_ptr<const PublishedRigInputDispatch>& routes);
+			const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost);
 		std::pair<std::shared_ptr<engine::Station>, std::shared_ptr<midi::MidiLoop>> _ResolveAutomationTarget(
 			const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const std::vector<unsigned char>& hoverPath,
@@ -300,6 +299,9 @@ namespace midi
 
 		std::atomic<std::shared_ptr<const std::vector<std::shared_ptr<MidiInputEndpoint>>>> _midiInputs;
 		// Publish empty before worker teardown, then retire snapshots on the coordinator side.
+		engine::ManualTriggerRouting* _manualRouting = nullptr;
+		std::vector<std::string> _serialActiveEndpoints;
+		std::vector<std::string> _serialDroppedEndpoints;
 		std::atomic<std::shared_ptr<const PublishedRigInputDispatch>> _rigInputDispatch;
 		// UI device lifecycle and job rig publication share this off-callback lock.
 		std::mutex _rigInputPublicationMutex;

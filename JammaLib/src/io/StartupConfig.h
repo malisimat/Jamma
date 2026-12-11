@@ -77,7 +77,7 @@ namespace io
 			trigger.StationTarget = stationTarget;
 			trigger.CaptureInputs.Audio.clear();
 			for (unsigned int channel = 0u; channel < inputChannels && channel < 2u; ++channel)
-				trigger.CaptureInputs.Audio.push_back(channel);
+				trigger.CaptureInputs.Audio.push_back({ channel });
 			trigger.CaptureInputs.Midi.clear();
 			auto removeMidi = [](std::vector<RigFile::Binding>& bindings) {
 				std::erase_if(bindings, [](const RigFile::Binding& binding) {

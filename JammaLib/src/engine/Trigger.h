@@ -53,7 +53,21 @@ namespace engine
 
 	enum TriggerInputDomain : std::uint8_t { TRIGGER_INPUT_UI, TRIGGER_INPUT_JOB };
 	enum TriggerControl : std::uint8_t { TRIGGER_CONTROL_ACTIVATE, TRIGGER_CONTROL_DITCH };
-	enum TriggerEdge : std::uint8_t { TRIGGER_EDGE_DOWN, TRIGGER_EDGE_UP };
+	enum TriggerEdge : std::uint8_t { TRIGGER_EDGE_DOWN, TRIGGER_EDGE_UP, TRIGGER_EDGE_CANCEL };
+
+	// Prepared by the input owner. Audio alone writes gesture state until it
+	// publishes completion; a control fence can retire the remaining records.
+	struct ManualTriggerGesture
+	{
+		std::uint64_t Id = 0u;
+		std::uint64_t DitchEpoch = 0u;
+		std::uint64_t DitchToken = 0u;
+		std::int64_t PressTimeUsec = 0;
+		std::optional<std::int64_t> PreviousReleaseUsec;
+		std::uint64_t InputGeneration = 0u;
+		bool IsHeld = false;
+		std::atomic<bool> Finished{false};
+	};
 
 	struct TriggerInputEdge
 	{
@@ -64,6 +78,11 @@ namespace engine
 		std::int64_t EventTimeUsec = 0;
 		std::optional<std::uint32_t> MidiSample;
 		std::uint64_t InputGeneration = 0u;
+		std::optional<actions::TriggerAction::MidiCaptureSource> CaptureMidiSource;
+		std::uint64_t ManualSequence = 0u;
+		std::uint64_t ManualGeneration = 0u;
+		ManualTriggerGesture* Gesture = nullptr;
+		const std::atomic<std::uint64_t>* CommittedSequence = nullptr;
 	};
 
 	class TriggerBinding
@@ -258,11 +277,10 @@ namespace engine
 		bool _isDown;
 	};
 
-	// UI-only admission evidence; descriptors are immutable, never callback hold state.
+	// Input-owner admission evidence. The immutable descriptors identify the admitted binding.
 	struct KeyboardTriggerReceipt
 	{
 		TriggerControl Control = TRIGGER_CONTROL_ACTIVATE;
-		std::uint16_t BindingIndex = 0u; // Revalidated lookup hint, never identity.
 		TriggerBinding Down;
 		std::optional<TriggerBinding> Release;
 	};
@@ -328,7 +346,9 @@ namespace engine
 			std::optional<std::int64_t> eventTimeUsec = std::nullopt,
 			std::optional<std::uint32_t> midiSample = std::nullopt,
 			std::optional<KeyboardTriggerReceipt>* admittedDown = nullptr,
-			std::optional<KeyboardTriggerReceipt>* matchedRelease = nullptr);
+			std::optional<KeyboardTriggerReceipt>* matchedRelease = nullptr,
+			std::optional<actions::TriggerAction::MidiCaptureSource> captureMidiSource = std::nullopt,
+			bool pressOnly = false);
 		bool QueueAdmittedKeyboardRelease(const KeyboardTriggerReceipt& receipt,
 			std::uint64_t rigRevision, const base::Action& action);
 		actions::ActionResult QueueMidiInputEvent(TriggerInputDomain domain,
@@ -336,7 +356,13 @@ namespace engine
 			const midi::MidiEvent& event,
 			const base::Action& action,
 			std::int64_t eventTimeUsec,
-			const std::string& device = "");
+			const std::string& device = "",
+			std::optional<actions::TriggerAction::MidiCaptureSource> captureMidiSource = std::nullopt,
+			std::optional<KeyboardTriggerReceipt>* admittedDown = nullptr,
+			bool pressOnly = false);
+		bool QueueAdmittedControlEnd(const KeyboardTriggerReceipt& receipt, TriggerInputDomain domain,
+			std::uint64_t rigRevision, TriggerEdge kind, std::int64_t timeUsec,
+			std::optional<std::uint32_t> midiSample = {});
 		virtual void OnTick(Time curTime,
 			unsigned int samps,
 			const std::optional<io::UserConfig>& cfg,
@@ -347,6 +373,32 @@ namespace engine
 			const std::optional<audio::AudioStreamParams>& params,
 			std::uint64_t rigRevision,
 			std::optional<std::uint32_t> blockStartSample = std::nullopt);
+		const std::vector<DualBinding>& ControlBindings(TriggerControl control) const noexcept
+		{
+			return control == TRIGGER_CONTROL_ACTIVATE ? _activateBindings : _ditchBindings;
+		}
+		static bool TryEncodeMidiEvent(const midi::MidiEvent& event, unsigned int& value, unsigned int& state);
+		static unsigned int MidiValueOnChannel(unsigned int value, unsigned int channel) noexcept
+		{
+			return (value & ~(0x0fu << MidiBindingChannelShift)) | (channel << MidiBindingChannelShift);
+		}
+		bool CanQueueManualEdge(TriggerInputDomain domain) const noexcept;
+		void QueueManualEdge(TriggerInputDomain domain, TriggerInputEdge edge) noexcept;
+		void RequestControlFence(std::uint64_t generation) noexcept
+		{
+			_requestedControlFence.store(generation, std::memory_order_release);
+		}
+		bool ControlFenceAcknowledged(std::uint64_t generation) const noexcept
+		{
+			return _acknowledgedControlFence.load(std::memory_order_acquire) >= generation;
+		}
+		// A cancelled binding or a mode fence may need a boundary after audio stops.
+		void RequestControlDrain() noexcept { _controlDrainRequested.exchange(true, std::memory_order_acq_rel); }
+		bool HasPendingControlBoundary() const noexcept
+		{
+			return _controlDrainRequested.load(std::memory_order_acquire) ||
+				!ControlFenceAcknowledged(_requestedControlFence.load(std::memory_order_acquire));
+		}
 		std::uint64_t UiInputDropCount() const noexcept { return _uiInputQueue.DroppedCount(); }
 		std::uint64_t JobInputDropCount() const noexcept { return _jobInputQueue.DroppedCount(); }
 		std::uint64_t StructuralCommandDropCount() const noexcept { return _structuralCommandDropCount.load(std::memory_order_acquire); }
@@ -364,7 +416,8 @@ namespace engine
 		// Hold the Scene mutex while processing commands so they cannot race Station edits.
 		void ProcessStructuralActionsOnJob(
 			const std::optional<io::UserConfig>& cfg,
-			const std::optional<audio::AudioStreamParams>& params);
+			const std::optional<audio::AudioStreamParams>& params,
+			std::optional<std::uint8_t> forcedLiveCaptureChannel = {});
 		// Serialized structural owner only; failed discovery is not availability.
 		void ConfirmMidiAvailabilityOnJob(const std::vector<std::string>& availableNames,
 			const std::vector<std::string>& lostNames, bool activationEndpointLost = false,
@@ -430,9 +483,6 @@ namespace engine
 			unsigned int id);
 		static std::optional<std::vector<DualBinding>> CompileControlBindings(
 			const std::vector<io::RigFile::Binding>& bindings);
-		static bool TryEncodeMidiEvent(const midi::MidiEvent& event,
-			unsigned int& outValue,
-			unsigned int& outState);
 		bool IgnoreRepeats(bool isActivate,
 			DualBinding::TestResult trigResult);
 		bool Debounce(bool isActivate,
@@ -452,6 +502,14 @@ namespace engine
 		void _ProcessQueuedInputActions(std::uint64_t rigRevision,
 			const std::optional<io::UserConfig>& cfg,
 			const std::optional<audio::AudioStreamParams>& params) noexcept;
+		bool _ApplyControlFence(const std::optional<io::UserConfig>& cfg,
+			const std::optional<audio::AudioStreamParams>& params) noexcept;
+		void _ApplyManualEdge(const TriggerInputEdge& edge,
+			const std::optional<io::UserConfig>& cfg,
+			const std::optional<audio::AudioStreamParams>& params) noexcept;
+		struct RuntimeTriggerTake;
+		const RuntimeTriggerTake* _EligibleDitchTake() const noexcept;
+		void _RetireManualDitchHolds() noexcept;
 		bool _ApplyInputEdge(const TriggerInputEdge& edge,
 			const std::optional<io::UserConfig>& cfg,
 			const std::optional<audio::AudioStreamParams>& params) noexcept;
@@ -491,6 +549,7 @@ namespace engine
 			std::uint64_t HistoryToken = 0u;
 			unsigned long SampleCount = 0u;
 			std::optional<std::uint32_t> MidiSample;
+			std::optional<actions::TriggerAction::MidiCaptureSource> CaptureMidiSource;
 			double PreDelayMs = 0.0;
 			bool ApplyToTargetTake = true;
 			bool ApplyToSourceTake = true;
@@ -537,6 +596,7 @@ namespace engine
 			CaptureSession* Session = nullptr;
 			base::TriggerPunchTarget* SourceTake = nullptr;
 			base::TriggerPunchTarget* TargetTake = nullptr;
+			std::optional<std::uint32_t> StartSample;
 		};
 		struct DelayedMixerAction
 		{
@@ -605,6 +665,8 @@ namespace engine
 			std::atomic<std::int64_t> EventTimeUsec{ 0 };
 			std::atomic<std::uint32_t> MidiSample{ 0u };
 			std::atomic<bool> HasMidiSample{ false };
+			std::atomic<std::uint8_t> CaptureMidiChannel{16u};
+			std::atomic<std::uint32_t> CaptureMidiDeviceIndex{65536u};
 		};
 		static std::size_t _InputFallbackIndex(const TriggerInputEdge& edge) noexcept;
 		void _PublishInputFallback(TriggerInputDomain domain, const TriggerInputEdge& edge) noexcept;
@@ -662,10 +724,24 @@ namespace engine
 		// (relaxed) gives a coherent snapshot without locks on the RT path.
 		std::atomic<unsigned long> _recordSampCount;
 		std::optional<std::uint32_t> _currentInputMidiSample;
-		// Audio-owned admission boundary. Untimestamped controls retain this value
-		// through debounce; their unknown physical press time is not sample-exact.
+		std::optional<actions::TriggerAction::MidiCaptureSource> _currentInputMidiSource;
+		std::atomic<bool> _controlDrainRequested{false};
+		std::atomic<std::uint64_t> _requestedControlFence{0u};
+		std::atomic<std::uint64_t> _acknowledgedControlFence{0u};
+		std::uint64_t _controlGeneration = 0u;
+		std::uint64_t _manualPunchOwner = 0u;
+		std::optional<std::uint16_t> _legacyPunchBinding;
+		std::uint64_t _manualDitchEpoch = 1u;
+		std::size_t _manualActivateHolds = 0u;
+		std::size_t _manualDitchHolds = 0u;
+		bool _retiringManualPunch = false;
+		ManualTriggerGesture* _pendingManualActivate = nullptr;
+		std::optional<std::uint32_t> _pendingStartSample;
+		std::optional<std::uint32_t> _punchStartSample;
+		// Untimestamped controls use the audio boundary as their admission sample.
 		std::optional<std::uint32_t> _currentAudioBlockStartSample;
 		std::optional<std::uint32_t> _debouncedActivateMidiSample;
+		std::optional<actions::TriggerAction::MidiCaptureSource> _debouncedActivateMidiSource;
 		Time _lastActivateTime;
 		Time _lastDitchTime;
 		bool _isDitchDown;

@@ -1,4 +1,5 @@
 #include "SceneSettingsControls.h"
+#include "../audio/OutputRecorder.h"
 #include "../ninjam/NinjamTimingCoordinator.h"
 #include "../io/RigFile.h"
 #include <algorithm>
@@ -60,6 +61,7 @@ actions::ActionResult GuiMidiChannelOverride::OnAction(GuiAction action)
 
 SceneSettingsControls::SceneSettingsControls(std::uint8_t channel, double offset,
 	io::JamFile::GlobalMidiQuantState quantisation)
+	: _outputRecordingMode(audio::OutputRecordingMode::AllDeviceChannels)
 {
 	GuiRadioParams modeRadioParams;
 	modeRadioParams.Index = 100u;
@@ -215,6 +217,11 @@ SceneSettingsControls::SceneSettingsControls(std::uint8_t channel, double offset
 	_saveAsJamButton = _SessionButton("Save As...");
 	_reclockButton = _SessionButton("Reclock");
 	_audioPauseButton = _SessionButton("Pause");
+	_outputRecordingModeButton = _SessionButton("All device channels");
+	_outputRecordingChannels = _StatusLabel("No active DAC channels", GuiLabelParams::DefaultHeight);
+	_outputRecordingButton = _SessionButton("Record Output");
+	_outputRecordingButton->SetEnabled(false);
+	_outputRecordingStatus = _StatusLabel("", 66u);
     _useMasterButton=_SessionButton("Use as master");
     _masterTarget=_StatusLabel("Reclock from this loop - Shift-click", GuiLabelParams::DefaultHeight);
     _masterStatus=_StatusLabel("No chosen master",44u);
@@ -236,6 +243,10 @@ std::vector<GuiSettingEntry> SceneSettingsControls::SettingsEntries() const
         { SettingsPage::Timing, "", _serverTempoLabel, 0u },
         { SettingsPage::Timing, "Local phase offset (loops)", _transportOffsetSlider, TransportOffsetControlIndex },
 		{ SettingsPage::Timing, "", _transportOffsetLabel, 0u },
+		{ SettingsPage::Timing, "Recording mode", _outputRecordingModeButton, OutputRecordingModeControlIndex },
+		{ SettingsPage::Timing, "", _outputRecordingChannels, 0u },
+		{ SettingsPage::Timing, "", _outputRecordingButton, OutputRecordingControlIndex },
+		{ SettingsPage::Timing, "", _outputRecordingStatus, 0u },
 		{ SettingsPage::Timing, "Subdivision: local grain / remote beat", _midiSubdivisionRadio, MidiSubdivisionControlIndex },
 		{ SettingsPage::Timing, "", _tapButton, TapTempoControlIndex },
 		{ SettingsPage::Timing, "Master clock", _reclockButton, ReclockControlIndex },
@@ -267,6 +278,14 @@ std::optional<SceneSettingsControls::Change> SceneSettingsControls::Decode(const
 {
 	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON && action.Index == AudioPauseControlIndex)
 		return ToggleAudioPause{};
+	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON && action.Index == OutputRecordingControlIndex)
+		return SetOutputRecording{!_outputRecordingCanStop};
+	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON && action.Index == OutputRecordingModeControlIndex)
+	{
+		using Mode = audio::OutputRecordingMode;
+		return SetOutputRecordingMode{_outputRecordingMode == Mode::AllDeviceChannels
+			? Mode::StereoPerformance : Mode::AllDeviceChannels};
+	}
 	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON && action.Index == RequestServerTempoControlIndex)
         return RequestServerTempo{};
     if (action.ElementType == GuiAction::ACTIONELEMENT_SLIDER && action.Index == PlaybackRateControlIndex)
@@ -480,7 +499,13 @@ SceneSettingsControls::DevicePages SceneSettingsControls::BuildDevicePages(
 	for (auto entry : SettingsEntries())
 		if (entry.Page == SettingsPage::Midi) midiEntries.push_back(std::move(entry));
 	_audioChoiceNames.clear();
-	auto dropdown = GuiDropDownParams::PanelInput(300u);
+	const auto settingsDropdown = [](unsigned int width) {
+		auto params = GuiDropDownParams::PanelInput(width);
+		params.ListTintColor = glm::vec3(0.12f);
+		params.ListOpacity = 0.90f;
+		return params;
+	};
+	auto dropdown = settingsDropdown(300u);
 	dropdown.HorizSizing = base::LayoutSizing::Fill;
 	for (const auto& device : inventory.Devices)
 	{
@@ -517,7 +542,7 @@ SceneSettingsControls::DevicePages SceneSettingsControls::BuildDevicePages(
 			_audioRateDeviceName = audioDraft.Name;
 			_audioRateChoices = selected != inventory.Devices.end() && selected->Probed
 				? selected->SampleRates : std::vector<unsigned int>{};
-			auto rates = GuiDropDownParams::PanelInput(140u);
+			auto rates = settingsDropdown(140u);
 			for (const auto rate : _audioRateChoices) rates.Items.push_back(std::to_string(rate) + " Hz");
 			const auto current = std::find(_audioRateChoices.begin(), _audioRateChoices.end(), audioDraft.SampleRate);
 			if (current == _audioRateChoices.end() && audioDraft.SampleRate != 0u)
@@ -687,4 +712,29 @@ void SceneSettingsControls::RefreshAudioPause(bool paused, bool enabled)
 {
 	_audioPauseButton->SetText(paused ? "Resume" : "Pause");
 	_audioPauseButton->SetEnabled(enabled);
+}
+
+void SceneSettingsControls::RefreshOutputRecording(bool canStop, bool enabled, bool modeEditable,
+	audio::OutputRecordingMode mode, unsigned int adcChannels, unsigned int dacChannels, const std::string& status)
+{
+	_outputRecordingMode = mode;
+	const bool stereo = mode == audio::OutputRecordingMode::StereoPerformance;
+	_outputRecordingModeButton->SetText(stereo ? "Stereo performance" : "All device channels");
+	_outputRecordingModeButton->SetEnabled(modeEditable);
+	if (stereo)
+		_outputRecordingChannels->SetString(dacChannels >= 2u
+			? "DAC 1/2 + monitored inputs" : "Requires DAC 1/2");
+	else if (dacChannels)
+	{
+		auto channels = dacChannels == 1u ? "DAC 1" : "DAC 1-" + std::to_string(dacChannels);
+		if (adcChannels)
+			channels += adcChannels == 1u ? " + raw ADC 1" : " + raw ADC 1-" + std::to_string(adcChannels);
+		_outputRecordingChannels->SetString(channels);
+	}
+	else
+		_outputRecordingChannels->SetString("No active DAC channels");
+	_outputRecordingCanStop = canStop;
+	_outputRecordingButton->SetText(canStop ? "Stop Recording" : "Record Output");
+	_outputRecordingButton->SetEnabled(enabled);
+	_outputRecordingStatus->SetString(status);
 }

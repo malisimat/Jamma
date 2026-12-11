@@ -1,4 +1,6 @@
 #include "Station.h"
+#include "../audio/LiveInputMonitor.h"
+#include "../audio/StationOutputRoutes.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -85,6 +87,7 @@ Station::Station(StationParams params,
 	_backAudioMixers(),
 	_audioBuffers(),
 	_backAudioBuffers(),
+	_outputRoutes(std::make_shared<StationOutputRoutes>()),
 	_allowedMidiChannels({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
 	_allowedMidiChannelMask(0xffffu),
 	_midiSeamMergeWindowMs(params.MidiSeamMergeWindowMs),
@@ -110,6 +113,7 @@ Station::Station(StationParams params,
 Station::~Station()
 {
 	_rackState.RetireChainsOnUiThread();
+	_liveRacks.RetireChains();
 }
 
 std::optional<std::shared_ptr<Station>> Station::FromFile(StationParams stationParams,
@@ -221,6 +225,7 @@ bool Station::RestoreAudioRoutes(const std::vector<std::vector<unsigned long>>& 
 		_audioMixers[input]->SetChannels(validated[input]);
 	for (std::size_t input = 0u; input < _backAudioMixers.size(); ++input)
 		_backAudioMixers[input]->SetChannels(validated[input]);
+	_outputRoutes->Publish(_audioMixers, Name());
 	return true;
 }
 
@@ -459,9 +464,16 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 			take->WriteBlock(stationSink, trigger, indexOffset, numSamps, trigger ? nullptr : dac,
 				state->TakeRenders[index].get());
 	_PrepareVstScratch(*state, sampsToRead);
+	if (!trigger)
+	{
+		_MixRackGroups(*state, state->TransientGroups, sampsToRead, true);
+		_MixRackOutputTails(*state, sampsToRead);
+	}
+	_MixRackGroups(*state, state->StationGroups, sampsToRead, !trigger);
 	if (vstActive)
 		chain->ProcessRack(state->VstBlockPtrs.data(), state->InstrumentPtrs.data(),
-			static_cast<int>(state->VstRenderChannels), sampsToRead);
+			static_cast<int>(state->VstRenderChannels), sampsToRead, !trigger);
+
 	if (!trigger) midi::MidiDelivery::RecoverSkippedBlocks(state->Midi);
 	auto masterLevel = static_cast<float>(_masterMixer->Level());
 	auto masterPeak = 0.0f;
@@ -478,6 +490,10 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 		return;
 	}
 
+	auto* monitor = !trigger && dac ? dac->Monitor : nullptr;
+	if (monitor && !monitor->SelectStation(this)) monitor = nullptr;
+	const bool monitorMuted = monitor && RetainedMuted();
+	const auto* routes = state->OutputRoutes->ReadAtAudioBoundary();
 	for (auto i = 0u; i < channelCount; i++)
 	{
 		auto* scratch = state->VstBlockPtrs[i];
@@ -489,7 +505,10 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 				masterPeak = absSamp;
 		}
 
-		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead);
+		const auto* bus = routes ? &routes->Buses[i] : nullptr;
+		const auto outputs = bus ? std::span<const unsigned int>{bus->Playback} : std::span<const unsigned int>{};
+		const bool monitorBus = monitor && bus && monitor->SelectBus(i, routes->Revision, bus->Monitor, masterLevel, monitorMuted);
+		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, monitorBus ? monitor : nullptr);
 	}
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);
@@ -498,8 +517,11 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 
 int Station::CurrentVstLatencySamps() const noexcept
 {
-	const auto chain = _rackState.ActiveChain();
-	return chain && !_rackState.Inactive() && !_rackState.LatencySuspended() ? chain->GetLatencySamples() : 0;
+	const auto state = _AudioStateSnapshot();
+	if (!state) return 0;
+	auto latency = state->Midi.MidiChain ? state->Midi.MidiChain->GetLatencySamples() : 0;
+	for (const auto& group : state->StationGroups) latency = std::max(latency, static_cast<int>(group.PathLatencySamps));
+	return latency;
 }
 
 void Station::PollPlaybackPluginChanges() const noexcept
@@ -507,6 +529,9 @@ void Station::PollPlaybackPluginChanges() const noexcept
 	const auto state = _AudioStateSnapshot();
 	if (!state) return;
 	if (state->Midi.MidiChain) state->Midi.MidiChain->PollPendingChanges();
+	for (const auto& group : state->StationGroups) group.Chain->PollPendingChanges();
+	for (const auto& group : state->TransientGroups) group.Chain->PollPendingChanges();
+	for (const auto& chain : state->LatencySuspendedLiveGroups) chain->PollPendingChanges();
 	for (auto index=std::size_t{0u};index<state->OwnedLoopTakes.size();++index)
 		if (const auto& take=state->OwnedLoopTakes[index])
 			take->PollPlaybackPluginChanges(state->TakeRenders[index].get());
@@ -535,6 +560,19 @@ bool Station::CanConfigureRecordedPlaybackCompensation(unsigned int referenceLat
 	for (auto index=std::size_t{0u};index<state->OwnedLoopTakes.size();++index)
 		if (const auto& take=state->OwnedLoopTakes[index]; take && !take->CanConfigureRecordedPlaybackCompensation(
 			referenceLatencySamps, stationLatency, state->TakeRenders[index].get())) return false;
+	for (const auto* lanes : {&state->TransientGroups, &state->StationGroups})
+		for (const auto& group : *lanes)
+		{
+			if (group.PathLatencySamps > referenceLatencySamps) return false;
+			for (const auto& delay : group.Compensation)
+				if (!delay->CanConfigure(referenceLatencySamps - group.PathLatencySamps)) return false;
+		}
+	for (const auto& rack : state->CapturedRackDelays)
+	{
+		if (rack.PathLatencySamps > referenceLatencySamps) return false;
+		for (const auto& delay : *rack.Compensation)
+			if (!delay->CanConfigure(referenceLatencySamps - rack.PathLatencySamps)) return false;
+	}
 	return midi::MidiDelivery::CanConfigureCompensation(state->Midi, referenceLatencySamps);
 }
 
@@ -547,6 +585,13 @@ bool Station::ConfigureRecordedPlaybackCompensation(unsigned int referenceLatenc
 	for (auto index=std::size_t{0u};index<state->OwnedLoopTakes.size();++index)
 		if (const auto& take=state->OwnedLoopTakes[index]; take && !take->ConfigureRecordedPlaybackCompensation(
 			referenceLatencySamps, stationLatency, state->TakeRenders[index].get())) return false;
+	for (const auto* lanes : {&state->TransientGroups, &state->StationGroups})
+		for (const auto& group : *lanes)
+			for (const auto& delay : group.Compensation)
+				if (!delay->Configure(referenceLatencySamps - group.PathLatencySamps)) return false;
+	for (const auto& rack : state->CapturedRackDelays)
+		for (const auto& delay : *rack.Compensation)
+			if (!delay->Configure(referenceLatencySamps - rack.PathLatencySamps)) return false;
 	return ConfigureRecordedMidiCompensation(referenceLatencySamps);
 }
 
@@ -572,6 +617,45 @@ void Station::_PrepareVstScratch(const AudioState& state, unsigned int sampsToRe
 		auto sourcePtr = source->PlaybackRead(scratch, sampsToRead);
 		if (sourcePtr != scratch)
 			std::copy(sourcePtr, sourcePtr + sampsToRead, scratch);
+	}
+}
+
+void Station::_MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
+	unsigned int sampsToRead, bool routeMidi) noexcept
+{
+	for (const auto& group : groups)
+	{
+		for (auto* channel : group.Channels) std::fill_n(channel, sampsToRead, 0.0f);
+		group.Chain->ProcessRack(group.Channels.data(), state.InstrumentPtrs.data(),
+			static_cast<int>(group.Channels.size()), sampsToRead, routeMidi);
+		for (std::size_t channel = 0u; channel < group.Channels.size(); ++channel)
+		{
+			auto* samples = group.Channels[channel];
+			if (channel < group.Compensation.size()) group.Compensation[channel]->Process(samples, sampsToRead);
+			auto* output = state.VstBlockPtrs[channel];
+			for (auto sample = 0u; sample < sampsToRead; ++sample) output[sample] += samples[sample];
+		}
+	}
+}
+
+void Station::_MixRackOutputTails(const AudioState& state, unsigned int sampsToRead) noexcept
+{
+	if (state.InstrumentPtrs.empty()) return;
+	auto* scratch = state.InstrumentPtrs.front();
+	for (const auto& tail : state.RackOutputTails)
+	{
+		const auto remaining = tail->Remaining.load(std::memory_order_relaxed);
+		const auto count = std::min(remaining, sampsToRead);
+		if (!count) continue;
+		const auto width = std::min(tail->Compensation.size(), state.VstBlockPtrs.size());
+		for (auto channel = std::size_t{1u}; channel < width; ++channel)
+		{
+			std::fill_n(scratch, count, 0.0f);
+			tail->Compensation[channel]->Process(scratch, count);
+			auto* output = state.VstBlockPtrs[channel];
+			for (auto sample = 0u; sample < count; ++sample) output[sample] += scratch[sample];
+		}
+		tail->Remaining.store(remaining - count, std::memory_order_release);
 	}
 }
 
@@ -610,17 +694,27 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 		if (rack.Chain)
 		{
 			rack.Chain->UpdateHostTime(hostTime);
-			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead);
+			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead, _midiBlockDiscontinuity);
 		}
-	_midiDelivery.ProcessBlock(state.Midi, state.OwnedLoopTakes, state.InstrumentPtrs,
-		true, _membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity);
+	_midiDelivery.ProcessBlock(state.Midi, state.InstrumentPtrs,
+		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity);
 	_midiBlockDiscontinuity = false;
 
 }
 
 void Station::RebuildAutomationDispatch()
 {
-	_automationPlayback.Rebuild(GetLoopTakeSnapshot(), _rackState.ActiveChain());
+	const auto chain = _rackState.ActiveChain();
+	const auto state = _AudioStateSnapshot();
+	if (!state || !state->ActiveTemplateChain)
+	{
+		_automationPlayback.Rebuild(GetLoopTakeSnapshot(), chain);
+		return;
+	}
+	auto combined = std::make_shared<vst::VstChain>();
+	if (chain) combined->AppendSlots(*chain);
+	combined->AppendSlots(*state->ActiveTemplateChain);
+	_automationPlayback.Rebuild(GetLoopTakeSnapshot(), combined);
 }
 
 std::int32_t Station::ResolveMidiAnchorCorrectionFor(const midi::MidiLoop* loop) const noexcept
@@ -630,7 +724,11 @@ std::int32_t Station::ResolveMidiAnchorCorrectionFor(const midi::MidiLoop* loop)
 
 std::shared_ptr<midi::MidiLoop> Station::ResolveEditorAutomationLoop(const vst::IVstPlugin* plugin) const
 {
-	return plugin ? midi::AutomationPlayback::ResolveEditorLoop(plugin, GetLoopTakeSnapshot(), _rackState.ActiveChain()) : nullptr;
+	if (!plugin) return nullptr;
+	const auto state = _AudioStateSnapshot();
+	const auto active = state && state->ActiveTemplateChain && state->ActiveTemplateChain->ContainsPlugin(plugin);
+	return midi::AutomationPlayback::ResolveEditorLoop(plugin, GetLoopTakeSnapshot(),
+		active ? state->ActiveTemplateChain : _rackState.ActiveChain());
 }
 
 void Station::EndMultiPlay(unsigned int numSamps)
@@ -649,7 +747,8 @@ void Station::EndMultiPlay(unsigned int numSamps)
 	}
 }
 
-void Station::ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std::uint32_t blockStartSample) noexcept
+void Station::ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std::uint64_t blockStartSample,
+	bool followingRemote) noexcept
 {
 	if (MembershipRemoving()) return;
 	auto request = _firstMasterRecording.borrow();
@@ -678,13 +777,11 @@ void Station::ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std:
 	// A timestamp may be just ahead of this boundary; preserve that signed age.
 	const auto rawOrigin = take->CaptureTiming().TriggerSample.value_or(
 		request->Timing.RecordOrigin + static_cast<std::uint32_t>(take->CaptureTiming().DelaySamps));
-	const auto elapsed = static_cast<std::int32_t>(blockStartSample - rawOrigin);
-	const auto sourcePosition = take->CaptureSourcePositionAtDeviceSample(blockStartSample);
-	auto phase = (sourcePosition ? static_cast<std::int64_t>(std::floor(*sourcePosition))
-		- take->CaptureTiming().DelaySamps : static_cast<std::int64_t>(elapsed)) % request->Timing.LengthSamps;
-	if (phase < 0) phase += request->Timing.LengthSamps;
-	if (!take->ActivateFirstMasterMidiAtAudioBoundary(static_cast<unsigned long>(phase),
-		rawOrigin)) return;
+	const auto elapsed = midi::MidiSampleDelta(static_cast<std::uint32_t>(blockStartSample), rawOrigin);
+	const auto sourcePosition = take->CaptureSourcePositionAtDeviceSample(static_cast<std::uint32_t>(blockStartSample));
+	const auto triggerPosition = sourcePosition ? static_cast<std::int64_t>(std::floor(*sourcePosition))
+		- take->CaptureTiming().DelaySamps : static_cast<std::int64_t>(elapsed);
+	if (!take->ActivateFirstMasterMidiAtAudioBoundary(triggerPosition, rawOrigin)) return;
 	const bool installMaster = clock.RecordingSeedReadyAtAudioBoundary(request->Timing.Version)
 		&& clock.SeedSourceLength() == 0ul;
 	if (installMaster)
@@ -698,7 +795,8 @@ void Station::ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std:
 	_firstMasterRecordingScene.store(clock.SceneSamplePos(), std::memory_order_relaxed);
 	_firstMasterRecordingPhase.store(take->MidiPlayIndex(), std::memory_order_relaxed);
 	_firstMasterRecordingStatus.store(installMaster ? 1u : 2u, std::memory_order_relaxed);
-	clock.ConsumeRecordingSeedAtAudioBoundary(request->Timing.Version);
+	clock.ConsumeRecordingSeedAtAudioBoundary(request->Timing.Version,
+		installMaster && !followingRemote ? std::optional{blockStartSample} : std::nullopt);
 	_firstMasterRecordingConsumed.store(request->Timing.Version, std::memory_order_release);
 }
 
@@ -793,9 +891,10 @@ void Station::BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std:
 		if (take) take->BeginPlaybackRateBlock(block, deviceStart, history, followingRemote, legacyRemoteRate);
 }
 
-void Station::BeginCaptureAudioBoundary(std::uint32_t blockStartSample,
+void Station::BeginCaptureAudioBoundary(std::uint64_t blockStartSample,
     std::uint64_t sceneSample, std::uint64_t absoluteSample,
-    std::optional<std::uint32_t> earliestPhysicalSample, const RemoteTransportGeometry& recordingGeometry) noexcept
+    std::optional<std::uint32_t> earliestPhysicalSample, const RemoteTransportGeometry& recordingGeometry,
+    const utils::Timer* localClock) noexcept
 {
     if (earliestPhysicalSample)
     {
@@ -804,12 +903,12 @@ void Station::BeginCaptureAudioBoundary(std::uint32_t blockStartSample,
     }
     if (_midiFormatEpochPending.exchange(false, std::memory_order_acq_rel))
     {
-        _midiFormatEpochSample.store(blockStartSample, std::memory_order_relaxed);
+        _midiFormatEpochSample.store(static_cast<std::uint32_t>(blockStartSample), std::memory_order_relaxed);
         _midiFormatEpochKnown.store(true, std::memory_order_release);
     }
     _captureBoundaryRevision.fetch_add(1u, std::memory_order_seq_cst);
     _captureAbsoluteBoundary.store(absoluteSample, std::memory_order_seq_cst);
-    _captureDeviceBoundary.store(blockStartSample, std::memory_order_seq_cst);
+    _captureDeviceBoundary.store(static_cast<std::uint32_t>(blockStartSample), std::memory_order_seq_cst);
     _captureBoundaryRevision.fetch_add(1u, std::memory_order_seq_cst);
     auto state = _BorrowAudioState();
     if (!state) return;
@@ -817,7 +916,7 @@ void Station::BeginCaptureAudioBoundary(std::uint32_t blockStartSample,
         if (take)
         {
             take->CaptureRecordingBaselineAtAudioBoundary(recordingGeometry, sceneSample);
-            take->BeginCaptureAudioBoundary(blockStartSample, sceneSample, absoluteSample);
+            take->BeginCaptureAudioBoundary(blockStartSample, sceneSample, absoluteSample, localClock);
         }
 }
 
@@ -1014,6 +1113,7 @@ ActionResult Station::OnAction(GuiAction action)
 	{
 		for (auto channel = 0u; channel < _audioMixers.size(); ++channel)
 			_audioMixers[channel]->SetChannels(routes->OutputsFor(channel));
+		_outputRoutes->Publish(_audioMixers, Name());
 	}
 	else if (const auto* level = std::get_if<gui::GuiRack::LevelChange>(&intent))
 	{
@@ -1165,6 +1265,7 @@ ActionResult Station::OnAction(TriggerAction action)
         for (const auto& entry : replay.Events)
             newLoopTake->RecordMidiEvent(entry.Event, entry.Device, *timing.TriggerSample);
         if (!midiInputChannels.empty()) _captureHistory.TrackTarget(newLoopTake);
+        _AdmitCapturedRack(action, newLoopTake, timing.TriggerSample);
 		if (pendingSeed && !IsRemote())
 			newLoopTake->SetTransportMidiBaseGrid(static_cast<std::uint32_t>(pendingSeed->LengthSamps),
 				static_cast<std::uint32_t>(pendingSeed->LengthSamps / pendingSeed->GrainSamps), pendingSeed->RecordingPlaybackRate);
@@ -1387,6 +1488,7 @@ ActionResult Station::OnAction(TriggerAction action)
 			transportStartSamps);
 		newLoopTake->SetActiveBounce(sourceLoopTake, action.OverdubWriter);
         if (!midiInputChannels.empty()) _captureHistory.TrackTarget(newLoopTake);
+        _AdmitCapturedRack(action, newLoopTake, timing->TriggerSample);
 
 		res.SourceId = sourceId;
 		res.TargetId = newLoopTake->Id();
@@ -1532,7 +1634,8 @@ ActionResult Station::OnAction(TriggerAction action)
 	case TriggerAction::TRIGGER_DITCH:
 		if (loopTake.has_value())
 		{
-			_DitchLoopTake(loopTake.value(), !action.IsSourceLossCancellation);
+			_DitchLoopTake(loopTake.value(), action.IsSourceLossCancellation ?
+				TakeRemoval::SourceLoss : TakeRemoval::PerformanceDitch);
 			res.DitchResult = actions::DitchDisposition::Removed;
 		}
 		else
@@ -1689,6 +1792,7 @@ void Station::OnTick(Time curTime,
 
 void Station::Reset()
 {
+	_CancelMasterRecordingSeedOnOwner();
 	SetRetainedMuted(false);
 	FlushLiveHeldMidiNotes();
 	for (const auto& take : GetLoopTakeSnapshot())
@@ -1698,7 +1802,9 @@ void Station::Reset()
 		take->DetachGuiOwnershipForRetirement();
 	}
 	Jammable::Reset();
+	_sharedTemplateRoutes.clear();
 	_captureHistory.Reset();
+	_liveRacks._CancelRackGroupLoads(true);
 
 	if (_stationModel)
 		_stationModel->ResetStationLevel();
@@ -1786,6 +1892,7 @@ void Station::AddTake(std::shared_ptr<LoopTake> take)
 	take->SetRemoteMidiQuantisationGrid(_remoteMidiGrid, _remoteMidiGridOriginSamps, _remoteMidiSourceLength);
 	take->SetInitialLocalTransportOffsetSamps(TransportOffsetSamps());
 	_backLoopTakes.push_back(take);
+	_liveRacks._QueueRestoredMidiStreamRacks(take);
 	_ApplyMidiQuantisationPhaseOffset();
 	_ArrangeChildren();
 	_flipTakeBuffer = true;
@@ -1987,6 +2094,7 @@ bool Station::ReconfigureVstFormat(float sampleRate, unsigned int blockSize)
 	const auto chain = _rackState.ActiveChain();
 	if (chain && !chain->ReconfigureAudioFormat(sampleRate, blockSize)) return false;
 	if (_rackState.StagedChain() && _rackState.StagedChain() != chain && !_rackState.StagedChain()->ReconfigureAudioFormat(sampleRate, blockSize)) return false;
+	if (!_liveRacks.Reconfigure(sampleRate, blockSize)) return false;
 	for (const auto& take : _loopTakes)
 		if (take && !take->ReconfigureVstFormat(sampleRate, blockSize)) return false;
 	for (const auto& take : _backLoopTakes)
@@ -2049,7 +2157,9 @@ void Station::ResetVstRackAfterReadersStopped()
     for(const auto& state:_retiredAudioStates) retire(state.State);
     _retiredAudioStates.clear();
     _midiDelivery.ClearAfterReadersStopped();
-    _rackState.ResetAfterReadersStopped();
+	_liveRacks.ClearAfterReadersStopped();
+	_sharedTemplateRoutes.clear();
+	_rackState.ResetAfterReadersStopped();
     _rackState.CommitChain();
     _PublishAudioState(); RebuildAutomationDispatch(); _changesMade=true;
 }
@@ -2071,6 +2181,8 @@ void Station::ForceUnloadAllVstPlugins()
 		drainState(retired.State);
 	_retiredAudioStates.clear();
 	_midiDelivery.ClearAfterReadersStopped();
+	_liveRacks.ClearAfterReadersStopped();
+	_sharedTemplateRoutes.clear();
 	_rackState.ClearAfterReadersStopped();
 	for (auto& take : _loopTakes)
 	{
@@ -2153,6 +2265,7 @@ void Station::SetNumDacChannels(unsigned int chans)
 			i++;
 		}
 	}
+	if (&mixers == &_audioMixers) _outputRoutes->Publish(_audioMixers, Name());
 }
 
 unsigned int Station::NumBusChannels() const
@@ -2265,15 +2378,19 @@ void Station::SetRackVisibility(bool showStationRack, bool showLoopTakeRacks)
 
 bool Station::AcceptsLiveMidiChannel(std::uint8_t channel) const noexcept
 {
-	const auto mask = _allowedMidiChannelMask.load(std::memory_order_acquire);
-	if (mask == 0u)
-		return false;
+	const auto state = _BorrowAudioState();
+	return state && channel < state->Midi.LiveRackIndices.size() && state->Midi.LiveRackIndices[channel].has_value();
+}
 
-	if (channel >= 16u)
-		return false;
-
-	const auto bit = static_cast<std::uint16_t>(1u << channel);
-	return (mask & bit) != 0u;
+std::optional<Station::LiveRackSelection> Station::ResolveLiveRack(std::uint8_t channel) const
+{
+	const auto state = _AudioStateSnapshot();
+	if (!state || channel >= state->Midi.LiveRackIndices.size()) return {};
+	const auto rackIndex = state->Midi.LiveRackIndices[channel];
+	if (!rackIndex) return {};
+	const auto& rack = state->Midi.Racks[*rackIndex];
+	return LiveRackSelection{rack.LiveDepth(), rack.GroupId, rack.Chain,
+		state->Midi.LiveRouteGenerations[channel], rack.TransientDepth.has_value()};
 }
 
 void Station::SetAllowedMidiChannels(const std::vector<int>& channels)
@@ -2406,7 +2523,12 @@ std::vector<JobAction> Station::_CommitChanges()
 		request->Timing.Version <= _firstMasterRecordingConsumed.load(std::memory_order_acquire))
 	{
 		const auto status = _firstMasterRecordingStatus.load(std::memory_order_relaxed);
-		if (status == 1u) _recordedMasterTake = request->Take;
+		if (status == 1u)
+		{
+			_recordedMasterTake = request->Take;
+			_recordedMasterClock = request->Clock;
+			_recordedMasterSeedVersion = request->Timing.Version;
+		}
 		std::cout << "[midi-master] take=" << request->Take->Id()
 			<< " status=" << (status == 1u ? "activated" : (status == 2u ? "playback-only" : "cancelled"))
 			<< " origin=" << request->Timing.RecordOrigin
@@ -2462,6 +2584,7 @@ std::vector<JobAction> Station::_CommitChanges()
 		audioStateChanged = true;
 		_audioBuffers = _backAudioBuffers;
 		_audioMixers = _backAudioMixers;
+		_outputRoutes = _outputRoutes->BuildForMixerBank(_audioMixers, Name());
 
 		_guiRack->SetNumInputChannels((unsigned int)_audioBuffers.size());
 
@@ -2496,7 +2619,6 @@ std::vector<JobAction> Station::_CommitChanges()
 	}
 
 	GuiElement::_CommitChanges();
-
 	return jobs;
 }
 
@@ -2506,6 +2628,7 @@ void Station::_AfterChildrenCommit()
 	// metadata locks. Capture the completed hierarchy after all those commits return.
 	if (!_automationDispatchDirty) return;
 	_automationDispatchDirty = false;
+	_PruneSharedTemplateRoutes();
 	_PublishAudioState();
 	RebuildAutomationDispatch();
 }
@@ -2614,48 +2737,233 @@ void Station::_PublishLoopTakeSnapshot()
 	_loopTakeSnapshot.store(std::move(state), std::memory_order_release);
 }
 
-void Station::_PublishAudioState()
+bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::VstChain* requiredChain,
+	const LoopTake* removedTake)
 {
+	const auto stationChain = rack ? rack->Chain :
+		(_rackState.Inactive() || _rackState.LatencySuspended()) ? nullptr : _rackState.ActiveChain();
+	const auto& stationRoutes = rack ? rack->Routes : _rackState.ChannelRoutes();
+	const auto stationMask = rack ? rack->AllowedChannels : _allowedMidiChannelMask.load(std::memory_order_acquire);
 	auto state = std::make_shared<AudioState>();
 	state->Generation = _nextAudioStateGeneration++;
 	state->OwnedLoopTakes = _loopTakes;
-	state->LoopTakes.reserve(_loopTakes.size());
-	for (const auto& take : _loopTakes)
+	std::erase_if(state->OwnedLoopTakes, [&](const auto& take) {
+		return take.get() == removedTake || take->IsCaptureCancelled();
+	});
+	state->LoopTakes.reserve(state->OwnedLoopTakes.size());
+	for (const auto& take : state->OwnedLoopTakes)
 		state->LoopTakes.push_back(take);
 	state->AudioMixers = _audioMixers;
+	state->OutputRoutes = _outputRoutes;
 	state->AudioBuffers = _audioBuffers;
 	const auto previous = _AudioStateSnapshot();
+	if (_liveRacks.ActiveRackTemplate()) state->ActiveTemplateChain = _liveRacks.ActiveRackTemplate()->Chain;
+	if (previous)
+	{
+		state->CapturedRackDelays = previous->CapturedRackDelays;
+		for (const auto& tail : previous->RackOutputTails)
+			if (tail->Remaining.load(std::memory_order_acquire)) state->RackOutputTails.push_back(tail);
+		// The destination continues through the same delay line as the live rack.
+		// Draining it alongside fresh tail samples would sum two time coordinates.
+		_liveRacks.VisitTransferredRacks([&](const auto& installed, bool mono, std::size_t ingress) {
+			if (std::ranges::find(state->CapturedRackDelays, installed, &LoopTake::RackOutputDelay::Chain)
+				!= state->CapturedRackDelays.end()) return;
+			const auto lane = std::ranges::find(previous->TransientGroups, installed, &RackRenderLane::Chain);
+			if (lane == previous->TransientGroups.end()) return;
+			auto channels = lane->Compensation;
+			if (mono && channels.size() > 1u)
+			{
+				// A Loop is mono. Only the delay that will carry new render output
+				// moves to it. Other channels drain audio already rendered live.
+				if (state->RackOutputTails.size() < midi::MidiDelivery::MaxRacks)
+				{
+					auto remaining = 0u;
+					for (std::size_t index = 1u; index < channels.size(); ++index)
+						remaining = std::max(remaining, channels[index]->PendingDelaySamps());
+					if (remaining)
+					{
+						auto tail = std::make_shared<RackOutputTail>();
+						tail->Compensation = channels;
+						tail->Remaining.store(remaining, std::memory_order_relaxed);
+						state->RackOutputTails.push_back(std::move(tail));
+					}
+				}
+				channels.resize(1u);
+			}
+			state->CapturedRackDelays.push_back({installed,
+				std::make_shared<const audio::PlaybackDelay::Channels>(std::move(channels)), lane->PathLatencySamps, ingress});
+		});
+	}
 	std::vector<midi::MidiDelivery::PreparedRack> childRacks;
 	std::vector<midi::MidiDelivery::SourceGroup> sources;
+	const auto renderWidth = static_cast<unsigned int>(state->AudioBuffers.size());
+	auto legacyChain = stationChain;
+	if (stationChain)
+	{
+		for (std::size_t index = 0u; index < stationChain->NumPlugins(); ++index)
+		{
+			const auto& groupId = stationChain->SlotGroupId(index);
+			if (groupId.empty()) continue;
+			auto group = std::find_if(state->StationGroups.begin(), state->StationGroups.end(),
+				[&](const auto& lane) { return lane.GroupId == groupId; });
+			if (group == state->StationGroups.end())
+				group = state->StationGroups.insert(group, RackRenderLane{std::make_shared<vst::VstChain>(), groupId});
+			group->Chain->AddSlot(stationChain->GetPlugin(index), groupId);
+		}
+		if (!state->StationGroups.empty())
+		{
+			legacyChain = std::make_shared<vst::VstChain>();
+			for (std::size_t index = 0u; index < stationChain->NumPlugins(); ++index)
+				if (stationChain->SlotGroupId(index).empty()) legacyChain->AddSlot(stationChain->GetPlugin(index));
+			if (!legacyChain->NumPlugins()) legacyChain.reset();
+		}
+	}
+	std::uint16_t explicitStationRoutes = 0u;
+	for (auto channel = 0u; channel < stationRoutes.size(); ++channel)
+		if (!stationRoutes[channel].PluginIds.empty()) explicitStationRoutes |= static_cast<std::uint16_t>(1u << channel);
+	const auto legacyLatency = legacyChain ? static_cast<unsigned int>(legacyChain->GetLatencySamples()) : 0u;
+	for (auto& group : state->StationGroups)
+	{
+		for (std::size_t index = 0u; index < group.Chain->NumPlugins(); ++index)
+			group.PathLatencySamps = std::max(group.PathLatencySamps,
+				legacyLatency + static_cast<unsigned int>(group.Chain->GetLatencySamplesFrom(index)));
+		childRacks.push_back({group.Chain, nullptr, nullptr, renderWidth,
+			static_cast<std::uint16_t>(stationMask & explicitStationRoutes), stationRoutes, group.GroupId});
+		childRacks.back().FeedsStationFx = true;
+		childRacks.back().AudioCompensationPath = group.PathLatencySamps;
+	}
+	const auto appendLive = [&](const StationLiveRacks::LiveRackGroup& group, base::SelectDepth depth, bool activeTemplate) {
+		if (!group.Chain || group.Configuration.Entries.empty()
+			|| group.Configuration.Channel < 1u || group.Configuration.Channel > 16u) return true;
+		if (!_LiveRackLatencyFeasible(*group.Chain, legacyLatency))
+		{
+			if (requiredChain == group.Chain.get()) return false;
+			state->LatencySuspendedLiveGroups.push_back(group.Chain);
+			return true;
+		}
+		const auto instrument = _liveRacks._FirstTemplateInstrument(*group.Chain);
+		if (!instrument) return true;
+		const auto plugin = group.Chain->GetPlugin(*instrument);
+		const auto path = legacyLatency + static_cast<unsigned int>(group.Chain->GetLatencySamplesFrom(*instrument));
+		const auto& id = group.Configuration.Entries.front().GroupId;
+		const auto channel = group.Configuration.Channel - 1u;
+		std::array<midi::MidiChannelRoute, 16> routes{};
+		routes[channel].PluginIds.push_back(plugin->StateId());
+		childRacks.push_back({group.Chain, nullptr, nullptr, renderWidth,
+			static_cast<std::uint16_t>(1u << channel), std::move(routes), id, depth});
+		childRacks.back().ActiveTemplate = activeTemplate;
+		childRacks.back().FeedsStationFx = true;
+		childRacks.back().AudioCompensationPath = path;
+		state->TransientGroups.push_back({group.Chain, id, path});
+		return true;
+	};
+	if (_liveRacks.ActiveRackTemplate())
+	{
+		const auto rackCount = childRacks.size();
+		if (!appendLive(*_liveRacks.ActiveRackTemplate(), base::DEPTH_STATION, true)) return false;
+		const auto reserved = _liveRacks.ActiveRackTemplate()->Configuration.Channel;
+		if (reserved && childRacks.size() == rackCount)
+		{
+			// Keep the reservation explicit while the sound is unavailable.
+			auto& rack = childRacks.emplace_back();
+			rack.EnabledChannels = static_cast<std::uint16_t>(1u << (reserved - 1u));
+			rack.ActiveTemplate = true;
+		}
+	}
+	for (const auto depth : {base::DEPTH_LOOPTAKE, base::DEPTH_LOOP})
+		for (const auto& group : _liveRacks.LiveRackGroups(depth))
+			if (!appendLive(group, depth, false)) return false;
+	const auto qualifyRecordedRack = [&](midi::MidiDelivery::PreparedRack& rack) {
+		if (auto monitor = _liveRacks.TransferredMonitorFor(rack.Chain))
+		{
+			rack.WaitForLiveRelease = true;
+			rack.AdmittedMonitor = std::move(monitor->Plugin);
+			rack.MonitorChannel = monitor->Channel;
+		}
+	};
 	for (const auto& take : state->OwnedLoopTakes)
 	{
-		const auto render = take->PrepareRenderState();
+		const auto render = take->PrepareRenderState(state->CapturedRackDelays);
+		const auto assignCapturedMidiSource = [&](midi::MidiDelivery::PreparedRack& rack, const std::string& streamId) {
+			if (streamId.empty()) return;
+			rack.RecordedOnly = true;
+			const auto stream = std::find_if(render->MidiSources.begin(), render->MidiSources.end(),
+				[&](const auto& candidate) { return candidate && candidate->Id() == streamId; });
+			if (stream != render->MidiSources.end() && std::none_of(std::next(stream), render->MidiSources.end(),
+				[&](const auto& candidate) { return candidate && candidate->Id() == streamId; }))
+				rack.RecordedSource = stream->get();
+		};
 		state->TakeRenders.push_back(render);
-		sources.push_back({take, render->MidiSources, render->Audio});
+		auto& source = sources.emplace_back(midi::MidiDelivery::SourceGroup{take, render->MidiSources, render->Audio});
+		const auto& streams = take->GetMidiLoops();
+		const auto& channels = take->MidiLoopChannels();
+		for (auto index = std::size_t{0u}; index < std::min(streams.size(), channels.size()); ++index)
+			if (const auto& stream = streams[index])
+				if (const auto bound = _sharedTemplateRoutes.find(stream->Id()); bound != _sharedTemplateRoutes.end())
+					source.SharedTemplateRoutes.push_back({stream.get(), bound->second, channels[index]});
+		// A newly playing capture can cross its first seam before the job pump
+		// installs the admitted child rack. Keep that stream off the fallback
+		// route until the same publication can include its own processor.
+		_liveRacks.VisitPendingStreams(*take, [&](const auto& stream) { std::erase(source.Sources, stream); });
 		const auto width = render->Audio ? static_cast<unsigned int>(render->Audio->VstBlockPtrs.size()) : 0u;
+		const auto takeAlignment = render->OutputDelay
+			? std::optional{static_cast<std::uint64_t>(legacyLatency) + render->OutputPathLatencySamps} : std::nullopt;
 		if (render->Chain && render->Chain->NumPlugins())
+		{
 			childRacks.push_back({render->Chain, take.get(), nullptr, width,
 				take->AllowedMidiChannelMask(), take->MidiChannelRoutes()});
+			childRacks.back().AudioCompensationPath = takeAlignment;
+			assignCapturedMidiSource(childRacks.back(), take->CapturedMidiStreamId());
+			qualifyRecordedRack(childRacks.back());
+		}
+		for (const auto& lane : render->MidiStreamLanes)
+		{
+			std::array<midi::MidiChannelRoute, 16> routes{};
+			routes[lane.Channel].PluginIds.push_back(lane.IngressPluginId);
+			childRacks.push_back({lane.Chain, take.get(), nullptr, static_cast<unsigned int>(lane.Channels.size()),
+				static_cast<std::uint16_t>(1u << lane.Channel), std::move(routes)});
+			auto& rack = childRacks.back();
+			qualifyRecordedRack(rack);
+			rack.RecordedSource = lane.Stream.get();
+			rack.MidiStreamOwner = true;
+			rack.RecordedOnly = true;
+			rack.AudioCompensationPath = takeAlignment;
+			if (lane.OutputDelay)
+				if (const auto input = _liveRacks._FirstTemplateInstrument(*lane.Chain))
+					rack.AudioCompensationPath = static_cast<std::uint64_t>(legacyLatency)
+						+ (render->Chain ? render->Chain->GetLatencySamples() : 0)
+						+ lane.Chain->GetLatencySamplesFrom(*input);
+		}
 		if (render->Audio)
 			for (auto index = std::size_t{0u}; index < render->Audio->Loops.size(); ++index)
 			{
 				const auto& loop = render->Audio->Loops[index];
 				const auto& loopChain = render->LoopChains[index];
 				if (loop && loopChain && loopChain->NumPlugins())
+				{
 					childRacks.push_back({loopChain, take.get(), loop, 1u,
 						loop->AllowedMidiChannelMask(), loop->MidiChannelRoutes()});
+					childRacks.back().AudioCompensationPath = takeAlignment;
+					if (render->LoopOutputDelays[index])
+						childRacks.back().AudioCompensationPath = static_cast<std::uint64_t>(legacyLatency)
+							+ (render->Chain ? render->Chain->GetLatencySamples() : 0)
+							+ render->LoopOutputPathLatencySamps[index];
+					assignCapturedMidiSource(childRacks.back(), loop->CapturedMidiStreamId());
+					qualifyRecordedRack(childRacks.back());
+				}
 			}
 	}
+	if (requiredChain && std::none_of(childRacks.begin(), childRacks.end(), [&](const auto& prepared) {
+		return prepared.Chain.get() == requiredChain && (!prepared.RecordedOnly || prepared.RecordedSource);
+	})) return false;
+	state->Midi.Generation = state->Generation;
 	if (!_midiDelivery.Prepare(state->Midi, previous ? &previous->Midi : nullptr,
-		(_rackState.Inactive() || _rackState.LatencySuspended()) ? nullptr : _rackState.ActiveChain(),
-		state->OwnedLoopTakes, _allowedMidiChannelMask.load(std::memory_order_acquire), _rackState.ChannelRoutes(),
-		static_cast<unsigned int>(state->AudioBuffers.size()), childRacks, sources))
+		legacyChain, state->OwnedLoopTakes, stationMask, stationRoutes, renderWidth, childRacks, sources))
 		{
 		_midiRoutingDiagnostic = "Routing update is too large. Remove a plugin, take or MIDI route and try again. Previous routing remains active.";
-		return;
+		return false;
 	}
-	state->Midi.Generation = state->Generation;
-	_midiRoutingDiagnostic.clear();
+	_midiRoutingDiagnostic = state->LatencySuspendedLiveGroups.empty() ? "" : "A live rack is paused because it exceeds the playback latency budget.";
 
 	state->VstRenderChannels = static_cast<unsigned int>(state->AudioBuffers.size());
 	for (const auto& destination : state->Midi.MidiDestinations) state->VstRenderChannels = std::max(state->VstRenderChannels, destination->RenderChannels);
@@ -2668,6 +2976,39 @@ void Station::_PublishAudioState()
 	state->VstBlockPtrs.resize(state->VstRenderChannels, nullptr);
 	for (auto i = 0u; i < state->VstRenderChannels; i++)
 		state->VstBlockPtrs[i] = state->VstBlockScratch.data() + (static_cast<size_t>(i) * constants::MaxBlockSize);
+	const auto prepareLane = [&](RackRenderLane& lane) {
+		auto width = renderWidth;
+		for (std::size_t index = 0u; index < lane.Chain->NumPlugins(); ++index)
+			if (const auto plugin = lane.Chain->GetPlugin(index)) width = std::max(width, plugin->HostedChannelCount());
+		lane.Samples.resize(static_cast<std::size_t>(width) * constants::MaxBlockSize);
+		lane.Channels.resize(width);
+		for (auto channel = 0u; channel < width; ++channel)
+			lane.Channels[channel] = lane.Samples.data() + static_cast<std::size_t>(channel) * constants::MaxBlockSize;
+	};
+	for (auto* lanes : {&state->StationGroups, &state->TransientGroups})
+		for (auto& lane : *lanes)
+		{
+			prepareLane(lane);
+			if (previous)
+				for (const auto* formerLanes : {&previous->TransientGroups, &previous->StationGroups})
+				{
+					const auto prior = std::ranges::find(*formerLanes, lane.GroupId, &RackRenderLane::GroupId);
+					if (prior != formerLanes->end())
+					{
+						lane.Compensation = prior->Compensation;
+						break;
+					}
+				}
+			lane.Compensation.resize(renderWidth);
+			for (auto& delay : lane.Compensation)
+				if (!delay) delay = std::make_shared<audio::PlaybackDelay>();
+		}
+	std::erase_if(state->CapturedRackDelays, [&](auto& rackDelay) {
+		const auto rack = std::ranges::find(state->Midi.Racks, rackDelay.Chain, &midi::MidiDelivery::PreparedRack::Chain);
+		if (rack == state->Midi.Racks.end() || !rack->AudioCompensationPath) return true;
+		rackDelay.PathLatencySamps = static_cast<unsigned int>(*rack->AudioCompensationPath);
+		return false;
+	});
 	std::uint8_t expected = 0u;
 	while (!_promotionTopologyGate.compare_exchange_weak(expected, 2u,
 		std::memory_order_seq_cst))
@@ -2680,6 +3021,7 @@ void Station::_PublishAudioState()
 	_promotionTopologyGate.store(0u, std::memory_order_seq_cst);
 	if (retired)
 		_retiredAudioStates.push_back({ state->Generation, std::move(retired) });
+	return true;
 }
 
 void Station::AcknowledgeAudioBoundary() noexcept
@@ -2699,6 +3041,7 @@ bool Station::HasUnacknowledgedAudioState() const noexcept
 void Station::ReleaseRetiredAudioStates()
 {
 	_audioState.collect();
+	_outputRoutes->Collect();
 	_automationPlayback.Collect();
 	// The frame owner reclaims automation point versions even when MIDI produces
 	// no further edits. These prepared states also cover takes pending retirement.
@@ -2831,13 +3174,87 @@ void Station::_WireVuSliders()
 	}
 }
 
-void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, bool flushLiveHeld) noexcept
+bool Station::_HasCaptureTake(const std::shared_ptr<LoopTake>& take) const
 {
-	if (const auto request = _firstMasterRecording.load(); request && request->Take == take)
-		request->Clock->CancelRecordingSeedOnOwner(request->Timing.Version);
+	return take && !take->IsCaptureCancelled() && std::ranges::find(_backLoopTakes, take) != _backLoopTakes.end();
+}
+
+bool Station::_KeepCaptureForTake(const std::shared_ptr<LoopTake>& take, const std::weak_ptr<midi::MidiLoop>& sharedStream)
+{
+	if (_HasCaptureTake(take)) return true;
+	if (const auto stream = sharedStream.lock()) _sharedTemplateRoutes.erase(stream->Id());
+	return false;
+}
+
+bool Station::_CanRearmReturnedRack(const vst::VstChain& chain, std::uint64_t generation) const
+{
+	if (_audioCompletedStateGeneration.load(std::memory_order_acquire) < generation) return false;
+	const auto state = _AudioStateSnapshot();
+	return !state || std::ranges::none_of(state->Midi.RetiredMidiDestinations, [&](const auto& destination) {
+		return !destination->RetirementReleased.load(std::memory_order_acquire)
+			&& chain.ContainsPlugin(destination->Plugin.get());
+	});
+}
+
+void Station::_AdmitCapturedRack(const TriggerAction& action, const std::shared_ptr<LoopTake>& take,
+	std::optional<std::uint32_t> triggerSample)
+{
+	if (action.MidiInputDevices.empty()) return;
+
+	std::optional<LiveRackSelection> route;
+	std::optional<std::string> device;
+	unsigned int channel = 0u;
+	const bool hasDevice = action.CaptureMidiSource && action.CaptureMidiSource->DeviceIndex &&
+		*action.CaptureMidiSource->DeviceIndex < action.MidiInputDevices.size();
+	const auto latestNote = !hasDevice && triggerSample
+		? _captureHistory.LatestNoteOn(action.MidiInputDevices, *triggerSample) : std::nullopt;
+	if (action.CaptureMidiSource)
+	{
+		channel = action.CaptureMidiSource->EffectiveChannel;
+		route = ResolveLiveRack(static_cast<std::uint8_t>(channel));
+		if (hasDevice)
+			device = action.MidiInputDevices[*action.CaptureMidiSource->DeviceIndex];
+		else if (latestNote && latestNote->first == channel)
+			device = latestNote->second;
+	}
+	else if (latestNote)
+	{
+		channel = latestNote->first;
+		device = latestNote->second;
+		route = ResolveLiveRack(static_cast<std::uint8_t>(channel));
+	}
+	else
+	{
+		const auto state = _AudioStateSnapshot();
+		if (!state) return;
+		for (auto candidate = std::uint8_t{0u}; candidate < 16u; ++candidate)
+		{
+			const auto rackIndex = state->Midi.LiveRackIndices[candidate];
+			if (!rackIndex) continue;
+			const auto& rack = state->Midi.Racks[*rackIndex];
+			if (!rack.TransientDepth && rack.ChannelRoutes[candidate].PluginIds.empty()) continue;
+			if (route)
+			{
+				_liveRacks._ReportCaptureAdmissionFailure("The recording has multiple possible MIDI rack channels.");
+				return;
+			}
+			channel = candidate;
+			route = ResolveLiveRack(candidate);
+		}
+	}
+	if (!route || !route->Transient) return;
+	if (const auto stream = _liveRacks._AdmitCapturedRack(take, route->Chain, route->Depth, channel, device, !action.InputChannels.empty()))
+		_sharedTemplateRoutes.insert_or_assign(stream->Id(), _liveRacks.ActiveRackTemplate()->Configuration.Entries.front().GroupId);
+}
+
+void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason) noexcept
+{
+	const bool returnedRack = _liveRacks.RemoveTake(take, reason == TakeRemoval::PerformanceDitch);
+	const bool flushLiveHeld = reason != TakeRemoval::SourceLoss && !returnedRack;
+	_CancelMasterRecordingSeedOnOwner(take.get());
 	if (flushLiveHeld)
 		FlushLiveHeldMidiNotes();
-	else
+	else if (reason == TakeRemoval::SourceLoss)
 	{
 		// Publish cancellation before enqueueing releases. A callback already
 		// rendering this take may finish, but its delivered ownership stays on audio.
@@ -2853,7 +3270,7 @@ void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, bool flushLiveHeld
 	// A retained callback snapshot may still hold this take. Cancel only its
 	// logical capture; keep loop buffers and writers stable until job/UI retirement.
 	take->CancelCapture();
-	if (flushLiveHeld) _midiDelivery.QueueLostPlaybackMidi(take);
+	if (reason != TakeRemoval::SourceLoss) _midiDelivery.QueueLostPlaybackMidi(take);
 	take->DetachGuiOwnershipForRetirement();
 	const auto match = std::find(_backLoopTakes.begin(), _backLoopTakes.end(), take);
 	if (match != _backLoopTakes.end())
@@ -2866,6 +3283,96 @@ void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, bool flushLiveHeld
 		_loopTakeRevision.fetch_add(1u, std::memory_order_release);
 	}
 	RebuildAutomationDispatch();
+}
+
+unsigned int Station::_FirstRackChannelCursor() const noexcept
+{
+	const auto& routes = _rackState.ChannelRoutes();
+	for (auto channel = static_cast<unsigned int>(routes.size()); channel > 0u; --channel)
+		if (!routes[channel - 1u].PluginIds.empty()) return channel;
+	return 0u;
+}
+
+std::uint16_t Station::_OccupiedRackChannels(const LoopTake* removedTake) const
+{
+	std::uint16_t occupied = 0u;
+	const auto occupy = [&](unsigned int channel) {
+		if (channel >= 1u && channel <= 16u) occupied |= static_cast<std::uint16_t>(1u << (channel - 1u));
+	};
+	const auto occupyRoutes = [&](const auto& routes) {
+		for (auto index = 0u; index < routes.size(); ++index)
+			if (!routes[index].PluginIds.empty()) occupy(index + 1u);
+	};
+	occupyRoutes(_rackState.ChannelRoutes());
+	for (const auto& take : _backLoopTakes)
+	{
+		if (!take || take.get() == removedTake) continue;
+		occupyRoutes(take->MidiChannelRoutes());
+		for (const auto& loop : take->GetLoops())
+			if (loop) occupyRoutes(loop->MidiChannelRoutes());
+		for (const auto& rack : take->MidiStreamRacks()) occupy(rack.Channel + 1u);
+	}
+
+	return occupied;
+}
+
+bool Station::_InstallStationRackGroup(const io::JamFile::VstRackGroup& group,
+	const std::shared_ptr<vst::VstChain>& chain, const vst::VstChain* required)
+{
+	if (_rackState.LatencySuspended()) return false;
+	const auto channel = group.Channel;
+	auto allowed = _allowedMidiChannels;
+	if (std::ranges::find(allowed, static_cast<int>(channel)) == allowed.end())
+	{
+		allowed.push_back(static_cast<int>(channel));
+		std::ranges::sort(allowed);
+	}
+	const auto mask = static_cast<std::uint16_t>(_allowedMidiChannelMask.load(std::memory_order_acquire)
+		| (1u << (channel - 1u)));
+	const auto current = _AudioStateSnapshot();
+	const auto retired = current ? current->Midi.RetiredMidiDestinations.size() : 0u;
+	const auto publish = [&](const auto& replacement, const auto& routes) {
+		const StationRackPublication rack{replacement, routes, mask};
+		return _RackLatencyFeasible(*replacement) && _PublishAudioState(&rack, required);
+	};
+	if (!_rackState.StageGroup(group, chain, retired, publish)) return false;
+	_rackState.CommitChain();
+	_allowedMidiChannels = std::move(allowed);
+	_allowedMidiChannelMask.store(mask, std::memory_order_release);
+	return true;
+}
+
+bool Station::RestoreStationRackGroup(std::vector<io::JamFile::VstEntry> entries)
+{
+	vst::RackGroupLoad load;
+	load.Configuration.Entries = std::move(entries);
+	load.TargetFormat = _RackGroupFormat();
+	load.PrepareOnUiThread();
+	const auto& chain = load.PreparedChain;
+	if (!_rackState.StageGroup(load.Configuration, chain, 0u)) return false;
+	_rackState.CommitChain();
+	load.Installed = !!chain;
+	_PublishAudioState();
+	return load.Installed;
+}
+
+void Station::_PruneSharedTemplateRoutes()
+{
+	if (_sharedTemplateRoutes.empty()) return;
+	std::map<std::string, unsigned int> streams;
+	for (const auto& take : _backLoopTakes)
+		if (take && !take->IsCaptureCancelled())
+			for (const auto& stream : take->GetMidiLoopSnapshot())
+				if (stream && _sharedTemplateRoutes.contains(stream->Id())) ++streams[stream->Id()];
+	std::erase_if(_sharedTemplateRoutes, [&](const auto& route) {
+		const auto stream = streams.find(route.first);
+		return stream == streams.end() || stream->second != 1u;
+	});
+}
+
+bool Station::_HasSharedTemplateRecordings(const std::string& groupId) const
+{
+	return std::ranges::any_of(_sharedTemplateRoutes, [&](const auto& route) { return route.second == groupId; });
 }
 
 void Station::LoadVstPlugin(std::wstring path, std::vector<std::uint8_t> initialState)
@@ -2920,6 +3427,7 @@ bool Station::SetMidiChannelRoute(unsigned int channel, midi::MidiChannelRoute r
 
 bool Station::SetMidiChannelRoutes(std::array<midi::MidiChannelRoute, 16> routes, std::uint64_t revision)
 {
+	if (!_liveRacks.RoutesAvailable(_rackState.ChannelRoutes(), routes)) return false;
 	auto allowed = _rackState.SetMidiChannelRoutes(std::move(routes), revision, _allowedMidiChannels);
 	if (!allowed) return false;
 	if (allowed->size() != _allowedMidiChannels.size()) SetAllowedMidiChannels(*allowed);
@@ -2938,6 +3446,11 @@ std::string Station::RackDiagnostic() const
 	return _rackState.RackDiagnostic();
 }
 
+vst::RackGroupLoad::Format Station::_RackGroupFormat() const
+{
+	return {_sampleRate, _blockSize, NumBusChannels()};
+}
+
 vst::RackState::Format Station::_RackFormat() const
 {
 	std::uint64_t maxChildLatency = 0u;
@@ -2949,6 +3462,14 @@ vst::RackState::Format Station::_RackFormat() const
 bool Station::_RackLatencyFeasible(const vst::VstChain& chain) const noexcept
 {
 	return vst::RackState::LatencyFeasible(chain, _RackFormat().MaxChildLatency);
+}
+
+bool Station::_LiveRackLatencyFeasible(const vst::VstChain& chain, unsigned int legacyLatency) noexcept
+{
+	if (legacyLatency > audio::PlaybackDelay::MaxDelaySamps) return false;
+	for (std::size_t index = 0u; index < chain.NumPlugins(); ++index)
+		if (static_cast<unsigned int>(chain.GetLatencySamplesFrom(index)) > audio::PlaybackDelay::MaxDelaySamps - legacyLatency) return false;
+	return true;
 }
 
 void Station::RefreshRackLatency()
@@ -2968,7 +3489,14 @@ void Station::RefreshRackLatency()
 			changed = _rackState.UpdateLatencyFeasibility(feasible, canResume);
 		}
 	const auto state = _AudioStateSnapshot();
-	if (changed || (state && midi::MidiDelivery::LatencyPathsChanged(state->Midi))) _PublishAudioState();
+	if (state && !state->LatencySuspendedLiveGroups.empty())
+	{
+		const auto legacyLatency = state->Midi.MidiChain ? static_cast<unsigned int>(state->Midi.MidiChain->GetLatencySamples()) : 0u;
+		changed |= std::any_of(state->LatencySuspendedLiveGroups.begin(), state->LatencySuspendedLiveGroups.end(),
+			[&](const auto& chain) { return _LiveRackLatencyFeasible(*chain, legacyLatency); });
+	}
+	if (changed || (state && (midi::MidiDelivery::LatencyPathsChanged(state->Midi)
+		|| midi::MidiDelivery::LiveInputAvailabilityChanged(state->Midi)))) _PublishAudioState();
 }
 
 bool Station::RemoveInactiveRackSlot(std::size_t ordinal, std::uint64_t revision)
@@ -2995,10 +3523,10 @@ bool Station::RecoverRack(std::uint64_t revision)
 
 bool Station::LoadVstPluginSynchronously(const std::wstring& path,
 	const std::vector<std::uint8_t>& initialState,
-	bool bypass, const std::string& stateId)
+	bool bypass, const std::string& stateId, bool audioEnabled, bool midiEnabled)
 {
 	return _rackState.LoadVstPluginSynchronously(path, initialState, bypass, stateId, _RackFormat(), Name(),
-		[this] { _PublishAudioState(); });
+		[this] { _PublishAudioState(); }, audioEnabled, midiEnabled);
 }
 
 void Station::UnloadVstPlugin(size_t index)
@@ -3012,9 +3540,9 @@ std::shared_ptr<vst::IVstPlugin> Station::GetVstPlugin(size_t index) const
 	return _rackState.GetVstPlugin(index);
 }
 
-std::vector<io::JamFile::VstEntry> Station::VstEntries() const
+std::vector<io::JamFile::VstEntry> Station::VstEntries(const vst::SavedStateLookup* savedState) const
 {
-	return _rackState.VstEntries();
+	return _rackState.VstEntries(savedState);
 }
 
 bool Station::TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const
@@ -3030,6 +3558,11 @@ bool Station::TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry)
 ActionResult Station::OnAction(JobAction action)
 {
 	if (MembershipRemoving()) return ActionResult::NoAction();
+	if (action.JobActionType == JobAction::JOB_LOADVSTRACK)
+	{
+		_liveRacks._CompleteRackGroup(action.VstRackLoad);
+		return ActionResult::NoAction();
+	}
 	const auto state = _AudioStateSnapshot();
 	auto result = _rackState.OnAction(std::move(action), _RackFormat(), Name(),
 		state ? state->Midi.RetiredMidiDestinations.size() : 0u);
@@ -3040,8 +3573,8 @@ ActionResult Station::OnAction(JobAction action)
 void engine::Station::BeginMembershipRemoval()
 {
 	SetMembershipRemoving(true);
-	if (const auto request = _firstMasterRecording.load())
-		request->Clock->CancelRecordingSeedOnOwner(request->Timing.Version);
+	_liveRacks._CancelRackGroupLoads();
+	_CancelMasterRecordingSeedOnOwner();
 	for (const auto& take : GetLoopTakeSnapshot()) take->CancelCapture();
 }
 
@@ -3061,4 +3594,24 @@ std::shared_ptr<LoopTake> Station::RecordedMasterTakeOnOwner() const
 		&& _firstMasterRecordingStatus.load(std::memory_order_relaxed) == 1u)
 		return request->Take;
 	return _recordedMasterTake.lock();
+}
+
+void Station::_CancelMasterRecordingSeedOnOwner(const LoopTake* take) noexcept
+{
+	if (const auto request = _firstMasterRecording.load(); request && (!take || request->Take.get() == take))
+		request->Clock->CancelRecordingSeedOnOwner(request->Timing.Version);
+	if (!take || _recordedMasterTake.lock().get() == take)
+		if (const auto clock = _recordedMasterClock.lock())
+			clock->CancelRecordingSeedOnOwner(_recordedMasterSeedVersion);
+}
+
+void Station::RestoreRackTemplates(std::optional<std::vector<io::JamFile::VstEntry>> rackTemplate,
+	std::vector<io::JamFile::VstRackGroup> liveTakeRacks, std::vector<io::JamFile::VstRackGroup> liveLoopRacks,
+	io::JamFile::VstRackMode mode, std::optional<io::JamFile::VstRackGroup> activeRack,
+	bool adoptLegacyRack, std::map<std::string, std::string> sharedTemplateRoutes)
+{
+	_sharedTemplateRoutes = std::move(sharedTemplateRoutes);
+	_PruneSharedTemplateRoutes();
+	_liveRacks.RestoreRackTemplates(std::move(rackTemplate), std::move(liveTakeRacks), std::move(liveLoopRacks),
+		mode, std::move(activeRack), adoptLegacyRack);
 }

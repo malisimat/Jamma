@@ -16,7 +16,7 @@ LoopGridEditor::LoopGridEditor(Host host, utils::Size2d size) :
 	_size(size)
 {
 	auto feedbackParams = gui::GuiLabelParams::PanelHeader("", 330u);
-	feedbackParams.Ellipsize = true;
+	feedbackParams.UseDarkFlatBackground();
 	feedbackParams.Position = {};
 	_feedback = std::make_shared<gui::GuiLabel>(feedbackParams);
 	_feedback->Init();
@@ -97,13 +97,11 @@ float LoopGridEditor::_MidiRadius(std::uint32_t lengthSamps) noexcept
 
 void LoopGridEditor::_Layout()
 {
-	const int statusWidth = gui::GuiStyle::StatusBarWidth(static_cast<int>(_size.Width));
-	const int statusX = static_cast<int>(_size.Width) - statusWidth;
-	const int statusHeight = std::min(gui::GuiStyle::StatusBarHeight, static_cast<int>(_size.Height));
-	const int messageWidth = gui::GuiStyle::MessageColumnWidth(statusWidth);
-	_feedback->SetPosition({ statusX + gui::GuiStyle::TempoColumnWidth(statusWidth) + gui::GuiStyle::StatusColumnWidth(statusWidth), std::max(0, (statusHeight - 22) / 2) });
-	_feedback->SetSize({ static_cast<unsigned int>(messageWidth), 22u });
-	_feedback->SetVisible(statusHeight >= 22 && messageWidth > 0);
+	const auto message = gui::GuiStyle::StatusMessageBounds(_size);
+	_feedback->SetPosition({message.Left, message.Bottom});
+	_feedback->SetSize({static_cast<unsigned int>(message.Right - message.Left),
+		static_cast<unsigned int>(message.Top - message.Bottom)});
+	_feedback->SetVisible(!message.IsEmpty());
 	_modeLabel->SetVisible(false);
 
 }
@@ -113,8 +111,15 @@ void LoopGridEditor::_SetFeedback(const std::string& message)
 	if (message != _feedbackText)
 	{
 		_feedbackText = message;
-		_feedback->SetString(message);
+		_feedback->SetString(message.empty() ? _rackFeedback : message);
 	}
+}
+
+void LoopGridEditor::SetRackFeedback(std::string message)
+{
+	_rackFeedback = std::move(message);
+	if (!IsEngaged()) _feedbackText.clear();
+	if (_feedbackText.empty()) _feedback->SetString(_rackFeedback);
 }
 
 void LoopGridEditor::_ResetTarget()
@@ -481,6 +486,7 @@ bool LoopGridEditor::SelectMidiChannel(unsigned int channel)
 
 void LoopGridEditor::ResetSession()
 {
+    SetRackFeedback({});
     CancelInput();
     Close();
     if(const auto loop=_audioLoop.lock()) if(const auto model=loop->Model()) { model->SetEditorMorph(0.0f); model->SetEditorActive(false); }
@@ -1338,13 +1344,6 @@ void LoopGridEditor::UpdateUi(const glm::mat4& viewProjection)
 
 		}
 	}
-	if (State::Closed == _state)
-	{
-		std::shared_ptr<engine::LoopTake> take;
-		std::shared_ptr<engine::Loop> audioLoop;
-		std::shared_ptr<MidiLoop> midiLoop;
-		_SetFeedback(FindCandidate(take, audioLoop, midiLoop) ? "" : "Select or hover a completed loop to edit");
-	}
 }
 
 void LoopGridEditor::ApplyToModels()
@@ -1383,9 +1382,13 @@ void LoopGridEditor::ApplyToModels()
 		}
 }
 
+void LoopGridEditor::DrawFeedback(base::DrawContext& ctx)
+{
+	if (!_feedbackText.empty() || !_rackFeedback.empty()) _feedback->Draw(ctx);
+}
+
 void LoopGridEditor::Draw(base::DrawContext& ctx)
 {
-	_feedback->Draw(ctx);
 	if (IsOpen() && !_audioLoop.expired()) _modeLabel->Draw(ctx);
 
 	if (IsOpen() && !_midiLoop.expired())

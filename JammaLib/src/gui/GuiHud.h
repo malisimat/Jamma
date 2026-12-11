@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../engine/ManualTriggerRouting.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -12,6 +14,7 @@
 #include "GuiStackPanel.h"
 #include "GuiVu.h"
 #include "CableInteraction.h"
+#include "CableMonitorControls.h"
 #include "../io/RigFile.h"
 #include "../actions/TouchAction.h"
 #include "TriggerLearnController.h"
@@ -57,11 +60,16 @@ namespace gui
 		// Scene-serialized observation; unlike AcceptTriggerInput this never admits an edge.
 		std::function<std::uint64_t()> CurrentRigRevision;
 		std::function<bool(std::uint64_t)> AcceptTriggerInput;
+		std::function<std::shared_ptr<const engine::ManualTriggerRouting::View>()> ManualSelection;
+		std::function<std::string(std::uint64_t, const std::string&)> ToggleManual;
+		std::function<actions::ActionResult(const std::shared_ptr<engine::Trigger>&, bool,
+			std::uint64_t, const actions::TouchAction&)> DirectTriggerInput;
 		std::function<void(const std::shared_ptr<base::GuiElement>&, bool)> FocusEditor;
 		GuiPopupManager* PopupManager = nullptr;
 	};
 
 	class GuiButton;
+	class GuiToggle;
 	class GuiLabel;
 	class GuiPopup;
 	class GuiScrollPanel;
@@ -231,6 +239,7 @@ namespace gui
 		bool _InitCableVertexArray();
 		void _DrawCables(base::DrawContext& ctx);
 		void _DrawCableSockets(base::DrawContext& ctx);
+		void _LayoutCableMonitors();
 		void _DrawOverlayElement(base::DrawContext& ctx,
 			const std::shared_ptr<base::GuiElement>& element) const;
 		void _RebuildCableVertices();
@@ -274,6 +283,7 @@ namespace gui
 			std::shared_ptr<base::GuiElement> InputSocket;
 			std::shared_ptr<base::GuiElement> OutputSocket;
 			std::shared_ptr<GuiLabel> SourceLabel;
+			std::shared_ptr<GuiToggle> Manual;
 		};
 
 
@@ -354,6 +364,9 @@ namespace gui
 		std::function<RoutingEditAvailability()> _routingEditAvailability;
 		std::function<std::uint64_t()> _currentRigRevision;
 		std::function<bool(std::uint64_t)> _acceptTriggerInput;
+		decltype(GuiHudParams::ManualSelection) _manualSelection;
+		decltype(GuiHudParams::ToggleManual) _toggleManual;
+		decltype(GuiHudParams::DirectTriggerInput) _directTriggerInput;
 		std::optional<RoutingEditAvailability> _lastRoutingEditAvailability;
 		GuiPopupManager* _popupManager = nullptr;
 		bool _revealNewestTrigger = false;
@@ -364,6 +377,7 @@ namespace gui
 		std::optional<CableInteraction::End> _hoveredCableEnd;
 		std::shared_ptr<GuiHudSocket> _cableEndIcon;
 		std::shared_ptr<GuiHudSocket> _stationSocketIcon;
+		CableMonitorControls _cableMonitors;
 		struct CableFade
 		{
 			CableInteraction::Handle Route;

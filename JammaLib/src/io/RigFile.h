@@ -52,10 +52,18 @@ namespace io
 			bool operator==(const Controls&) const = default;
 		};
 
+		struct AudioInput
+		{
+			unsigned int Channel = 0u;
+			bool Monitor = false;
+			bool operator==(const AudioInput&) const = default;
+		};
+
 		struct Capture
 		{
-			std::vector<unsigned int> Audio;
+			std::vector<AudioInput> Audio;
 			std::vector<std::string> Midi;
+			std::vector<unsigned int> AudioChannels() const;
 			bool operator==(const Capture&) const = default;
 		};
 
@@ -116,6 +124,8 @@ namespace io
 			unsigned int AdcChannel = 0u;
 			std::string MidiDevice;
 			bool Available = false;
+			bool Monitor = false;
+			bool MonitorLimited = false;
 		};
 		struct ControlSource
 		{
@@ -152,8 +162,12 @@ namespace io
 		static std::optional<RigFile> WithoutTrigger(const RigFile& rig, size_t triggerIndex);
 		static std::optional<RigFile> WithStationTarget(const RigFile& rig, size_t triggerIndex,
 			std::optional<std::string> target);
-		static std::optional<RigFile> WithAdcInput(const RigFile& rig, size_t triggerIndex, unsigned int channel);
+		static std::optional<RigFile> WithAdcInput(const RigFile& rig, size_t triggerIndex, unsigned int channel, bool monitor = false);
 		static std::optional<RigFile> WithoutAdcInput(const RigFile& rig, size_t triggerIndex, unsigned int channel);
+		static std::optional<RigFile> WithAdcMonitor(const RigFile& rig, size_t triggerIndex, unsigned int channel, bool monitor);
+		static std::optional<RigFile> WithAdcChannelMonitor(const RigFile& rig, unsigned int channel, bool monitor);
+		static std::optional<RigFile> WithReplacedAdcInput(const RigFile& rig, size_t triggerIndex,
+			unsigned int oldChannel, unsigned int newChannel);
 		static std::optional<RigFile> WithMidiInput(const RigFile& rig, size_t triggerIndex, std::string device);
 		static std::optional<RigFile> WithoutMidiInput(const RigFile& rig, size_t triggerIndex, const std::string& device);
 	};

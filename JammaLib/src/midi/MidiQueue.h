@@ -39,6 +39,13 @@ namespace midi
 		MidiQueue(const MidiQueue&) = delete;
 		MidiQueue& operator=(const MidiQueue&) = delete;
 
+		// Only the producer may use this to preflight a subsequent push.
+		bool CanPush() const noexcept
+		{
+			const auto tail = _tail.load(std::memory_order_relaxed);
+			return ((tail + 1) & Mask) != _head.load(std::memory_order_acquire);
+		}
+
 		// Producer side. Returns true if the event was stored.
 		// Returns false if the ring is full and the newest event is dropped.
 		bool Push(const value_type& ev) noexcept

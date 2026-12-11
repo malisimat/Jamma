@@ -28,7 +28,7 @@ namespace vst
 		// Scratch is owned by the caller's
 		// callback state, so concurrent snapshot readers never share mutable buses.
 		void ProcessRack(float* const* channels, float* const* instrumentScratch,
-			int numChannels, int numSamples) noexcept;
+			int numChannels, int numSamples, bool routeMidi = true) noexcept;
 		// Preserve the mono host adapter (including its established output folding).
 		void ProcessRackMono(float* channel, float* instrumentScratch, int numSamples, bool renderInstruments = true) noexcept;
 		VstChain();
@@ -42,7 +42,18 @@ namespace vst
 		// Add a plugin to the end of the chain.  Not RT-safe.
 		void AddPlugin(std::shared_ptr<IVstPlugin> plugin);
 		// Preserve failed saved entries as silent slots so automation indices stay aligned.
-		void AddSlot(std::shared_ptr<IVstPlugin> plugin) { _plugins.push_back(std::move(plugin)); }
+		void AddSlot(std::shared_ptr<IVstPlugin> plugin, std::string groupId = {})
+		{
+			_plugins.push_back(std::move(plugin));
+			_slotGroupIds.push_back(std::move(groupId));
+		}
+		const std::string& SlotGroupId(std::size_t index) const noexcept { return _slotGroupIds[index]; }
+		void SetSlotGroupId(std::size_t index, const std::string& id) { _slotGroupIds[index] = id; }
+		void AppendSlots(const VstChain& source)
+		{
+			for (std::size_t index = 0u; index < source.NumPlugins(); ++index)
+				AddSlot(source.GetPlugin(index), source.SlotGroupId(index));
+		}
 		void ReplaceSlot(size_t index, std::shared_ptr<IVstPlugin> plugin) { if (index < _plugins.size()) _plugins[index] = std::move(plugin); }
 
 		// Remove the plugin at the given index.  Not RT-safe.
@@ -115,7 +126,7 @@ namespace vst
 		// multichannel bus. channelBufs are modified in-place.
 		void ProcessBlockMulti(float* const* channelBufs, int numChannels, int numSamps) noexcept;
 
-		void BeginMidiBlock(std::uint32_t blockStartSample, std::uint32_t numSamples) noexcept;
+		void BeginMidiBlock(std::uint32_t blockStartSample, std::uint32_t numSamples, bool discontinuity = false) noexcept;
 		void SendMidiEvent(const midi::MidiEvent& event, bool isRealtime) noexcept;
 		// Direct indexed delivery for routing snapshots; avoids GetPlugin's shared_ptr copy on the RT path.
 		void SendMidiEventToPlugin(size_t index, const midi::MidiEvent& event, bool isRealtime) noexcept;
@@ -125,6 +136,13 @@ namespace vst
 		void UpdateHostTime(const HostTimeState& state) noexcept;
 
 	private:
+		void ProcessRackImpl(float* const* channels, float* const* scratch,
+			int numChannels, int numSamples, bool mono, bool renderInstruments, bool routeMidi) noexcept;
+		void RouteGeneratedMidi(IVstPlugin& destination, std::size_t first, std::size_t end,
+			std::size_t sources, int numSamples) noexcept;
+
 		std::vector<std::shared_ptr<IVstPlugin>> _plugins;
+		std::vector<std::string> _slotGroupIds; // Structural readers only.
+		std::uint32_t _midiBlockStart = 0;
 	};
 }

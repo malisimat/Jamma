@@ -182,6 +182,7 @@ void SerialDevice::_ReadLoop()
 			_callback(event);
 		}
 	}
+	_running.store(false, std::memory_order_release);
 }
 
 std::string SerialDevice::_NormalisePortName(const std::string& portName)
