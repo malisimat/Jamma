@@ -515,6 +515,8 @@ void GuiHud::Draw(base::DrawContext& ctx)
 			glCtx.PopScissorRect();
 		}
 		_DrawCableSockets(ctx);
+		_LayoutCableMonitors();
+		_cableMonitors.Draw(ctx);
 	}
 	// The status bar keeps its incoming opacity while the surrounding controls fade.
 	if (_statusPanel) _statusPanel->Draw(ctx);
@@ -944,7 +946,6 @@ void GuiHud::SetRoutingConfig(unsigned int audioInputCount,
 	std::vector<std::string> midiInputNames,
 	const engine::RigSnapshot& routing)
 {
-	_cableMonitors.Reset();
 	if (_displayedRevision != 0u && _displayedRevision != routing.Revision)
 	{
 		_CancelCableDrag();
@@ -963,6 +964,7 @@ void GuiHud::SetRoutingConfig(unsigned int audioInputCount,
 			_midiInputNames.push_back(std::move(name));
 
 	_routingGraph = routing.Graph.Triggers;
+	_cableMonitors.SetRouting(_routingGraph);
 	_sourceEndpoints.clear();
 	for (unsigned int channel = 0u; channel < _audioInputCount; ++channel)
 		_sourceEndpoints.push_back({ io::RigFileRouting::SourceKind::Adc, channel, {}, true });
@@ -1564,7 +1566,6 @@ void GuiHud::CancelTriggerRenames()
 bool GuiHud::CapturesPointer(Position2d point) const
 {
 	if (!IsVisible() || !IsEnabled()) return false;
-	if (_cableMonitors.Contains(point)) return true;
 	for (const auto& panel : {_topStrip, _triggerRail, _statusPanel})
 		if (panel && panel->IsVisible() && Size2d::RectTest(panel->GetSize(), panel->ParentToLocal(point))) return true;
 	return false;
@@ -1723,15 +1724,23 @@ void GuiHud::_DrawCableSockets(base::DrawContext& ctx)
 		}
 		glCtx.PopScissorRect();
 	}
-	_LayoutCableMonitors(cables);
-	_cableMonitors.Draw(ctx);
 }
 
-void GuiHud::_LayoutCableMonitors(std::span<const CableInteraction::Cable> cables)
+void GuiHud::_LayoutCableMonitors()
 {
-	const std::array<const base::GuiElement*, 3u> occluders{_topStrip.get(), _triggerRail.get(), _statusPanel.get()};
-	if (_cableDrag) cables = {};
-	_cableMonitors.Layout(cables, *this, occluders, [this](const auto& cable) { return _CableVisible(cable); });
+	_cableMonitors.BeginLayout();
+	const auto clip = _SourceSocketClip(_topAudioScroll);
+	if (clip.IsEmpty()) return;
+	const auto origin = GlobalPosition();
+	const auto localClip = clip.Translated({-origin.X, -origin.Y});
+	for (size_t i = 0u; i < _sourceWidgets.size(); ++i)
+	{
+		const auto& source = _sourceEndpoints[i];
+		const auto& card = _sourceWidgets[i].Button;
+		if (source.Kind != io::RigFileRouting::SourceKind::Adc || !card->IsVisible()) continue;
+		_cableMonitors.Place(source.AdcChannel, source.Available,
+			{card->GlobalPosition().X - origin.X, _ElementCenter(_sourceWidgets[i].Socket).Y}, localClip);
+	}
 }
 
 int GuiHud::RevealScrollOffset(int currentOffset, int viewportHeight,
@@ -1928,11 +1937,14 @@ void GuiHud::_RevealTrigger(size_t triggerIndex)
 actions::ActionResult GuiHud::OnAction(actions::TouchAction action)
 {
 	if (!IsVisible() || !IsEnabled()) return actions::ActionResult::NoAction();
-	const auto monitor = _cableMonitors.Touch(action, [this] { return _RoutingEditAvailability() == RoutingEditAvailability::Ready; });
+	_LayoutCableMonitors();
+	const auto monitor = _cableMonitors.Touch(action, [this] {
+		return !_cableDrag && _RoutingEditAvailability() == RoutingEditAvailability::Ready;
+	});
 	if (monitor.Consumed)
 	{
 		if (const auto& edit = monitor.Request; edit && CurrentRigRevision() == _displayedRevision)
-			if (const auto candidate = io::RigFileRouting::WithAdcMonitor(_displayedRig, edit->TriggerIndex, edit->Channel, edit->Enabled))
+			if (const auto candidate = io::RigFileRouting::WithAdcChannelMonitor(_displayedRig, edit->Channel, edit->Enabled))
 				_SubmitCandidate(*candidate);
 		return {true, {}, {}, actions::ACTIONRESULT_DEFAULT, nullptr, shared_from_this()};
 	}
@@ -2055,8 +2067,6 @@ actions::ActionResult GuiHud::OnAction(actions::TouchMoveAction action)
 void GuiHud::_UpdateCableHover(Position2d point)
 {
 	_cableHoverPoint = point;
-	// Keep the current reveal while the pointer crosses from the wire onto its control.
-	if (_cableMonitors.Contains(point)) return;
 	std::vector<CableInteraction::Endpoint> endpoints;
 	std::vector<CableInteraction::Cable> cables;
 	BuildInteractionGeometry(endpoints, cables);

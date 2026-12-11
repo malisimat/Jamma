@@ -165,6 +165,7 @@ namespace io
 		static std::optional<RigFile> WithAdcInput(const RigFile& rig, size_t triggerIndex, unsigned int channel, bool monitor = false);
 		static std::optional<RigFile> WithoutAdcInput(const RigFile& rig, size_t triggerIndex, unsigned int channel);
 		static std::optional<RigFile> WithAdcMonitor(const RigFile& rig, size_t triggerIndex, unsigned int channel, bool monitor);
+		static std::optional<RigFile> WithAdcChannelMonitor(const RigFile& rig, unsigned int channel, bool monitor);
 		static std::optional<RigFile> WithReplacedAdcInput(const RigFile& rig, size_t triggerIndex,
 			unsigned int oldChannel, unsigned int newChannel);
 		static std::optional<RigFile> WithMidiInput(const RigFile& rig, size_t triggerIndex, std::string device);

@@ -239,7 +239,7 @@ namespace gui
 		bool _InitCableVertexArray();
 		void _DrawCables(base::DrawContext& ctx);
 		void _DrawCableSockets(base::DrawContext& ctx);
-		void _LayoutCableMonitors(std::span<const CableInteraction::Cable> cables);
+		void _LayoutCableMonitors();
 		void _DrawOverlayElement(base::DrawContext& ctx,
 			const std::shared_ptr<base::GuiElement>& element) const;
 		void _RebuildCableVertices();

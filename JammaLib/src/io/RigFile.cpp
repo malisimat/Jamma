@@ -698,6 +698,23 @@ std::optional<RigFile> RigFileRouting::WithAdcMonitor(const RigFile& rig, size_t
 	return candidate;
 }
 
+std::optional<RigFile> RigFileRouting::WithAdcChannelMonitor(const RigFile& rig, unsigned int channel, bool monitor)
+{
+	auto candidate = rig;
+	bool changed = false;
+	for (auto& trigger : candidate.Triggers)
+	{
+		for (auto& input : trigger.CaptureInputs.Audio)
+		{
+			if (input.Channel != channel || input.Monitor == monitor) continue;
+			input.Monitor = monitor;
+			changed = true;
+		}
+	}
+	if (!changed) return std::nullopt;
+	return candidate;
+}
+
 std::optional<RigFile> RigFileRouting::WithReplacedAdcInput(const RigFile& rig, size_t triggerIndex,
 	unsigned int oldChannel, unsigned int newChannel)
 {

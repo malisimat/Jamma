@@ -401,15 +401,31 @@ protected:
 	utils::Position2d ReplacementSocket{};
 };
 
-TEST_F(HudCableInteractionTests, CableMonitorSubmitsAnEditForItsOwnInput)
+TEST_F(HudCableInteractionTests, AdcCardMonitorTogglesAllBindingsForItsOwnInput)
 {
-	auto cable = Cables.front();
-	cable.Start.Position = {200, 530};
-	cable.Finish.Position = {680, 330};
-	cable.Start.Continuation = false;
-	cable.Finish.Continuation = false;
-	const auto button = gui::GuiHudTestAccess::CableMonitorCenter(*Hud, cable);
+	auto rig = Routing->Rig;
+	rig.Triggers[0].CaptureInputs.Audio = {{19u, false}, {1u, true}};
+	PublishRig(rig);
+	Hud->SetCableRevealHeld(false);
+	std::vector<std::shared_ptr<gui::GuiScrollPanel>> scrolls;
+	Layout(Hud, scrolls);
+	ASSERT_FALSE(scrolls.empty());
+	EXPECT_FALSE(gui::GuiHudTestAccess::CableMonitorCenter(*Hud, 19u));
+	scrolls[0]->SetScrollOffset(scrolls[0]->MaxScrollOffset());
+	const auto card = scrolls[0]->Content()->TryGetChild(19u);
+	ASSERT_TRUE(card);
+	const auto button = gui::GuiHudTestAccess::CableMonitorCenter(*Hud, 19u);
 	ASSERT_TRUE(button);
+	const auto cardPos = card->GlobalPosition() - Hud->GlobalPosition();
+	EXPECT_GE(button->X, cardPos.X);
+	EXPECT_LT(button->X, cardPos.X + static_cast<int>(card->GetSize().Width / 2u));
+	const auto label = card->TryGetChild(0u);
+	const auto socket = card->TryGetChild(1u);
+	ASSERT_TRUE(label && socket);
+	EXPECT_LT(button->Y, cardPos.Y + label->Position().Y);
+	EXPECT_EQ(card->GetSize().Width - 8u, label->GetSize().Width);
+	EXPECT_EQ(gui::GuiStyle::ControlHeight, card->GetSize().Height);
+	EXPECT_EQ(cardPos.Y + socket->Position().Y + static_cast<int>(socket->GetSize().Height / 2u), button->Y);
 	EXPECT_TRUE(Hud->CapturesPointer(*button));
 	actions::TouchAction touch;
 	touch.Touch = actions::TouchAction::TOUCH_MOUSE;
@@ -424,7 +440,25 @@ TEST_F(HudCableInteractionTests, CableMonitorSubmitsAnEditForItsOwnInput)
 	ASSERT_EQ(1u, Submissions.size());
 	const std::vector<io::RigFile::AudioInput> expected{{19u, true}};
 	EXPECT_EQ(expected, Submissions.front().Triggers[11].CaptureInputs.Audio);
+	const std::vector<io::RigFile::AudioInput> shared{{19u, true}, {1u, true}};
+	EXPECT_EQ(shared, Submissions.front().Triggers[0].CaptureInputs.Audio);
 	EXPECT_FALSE(Routing->Rig.Triggers[11].CaptureInputs.Audio.front().Monitor);
+
+	PublishRig(Submissions.front());
+	touch.State = actions::TouchAction::TOUCH_DOWN;
+	EXPECT_TRUE(Hud->OnAction(touch).IsEaten);
+	touch.State = actions::TouchAction::TOUCH_UP;
+	EXPECT_TRUE(Hud->OnAction(touch).IsEaten);
+	ASSERT_EQ(2u, Submissions.size());
+	EXPECT_EQ(rig.Triggers[0].CaptureInputs.Audio, Submissions.back().Triggers[0].CaptureInputs.Audio);
+	EXPECT_EQ(rig.Triggers[11].CaptureInputs.Audio, Submissions.back().Triggers[11].CaptureInputs.Audio);
+
+	Hud->SetSize({2600u, 800u});
+	scrolls.clear();
+	Layout(Hud, scrolls);
+	ASSERT_FALSE(scrolls.empty());
+	ASSERT_EQ(0, scrolls[0]->MaxScrollOffset());
+	EXPECT_TRUE(gui::GuiHudTestAccess::CableMonitorCenter(*Hud, 19u));
 }
 
 TEST_F(HudCableInteractionTests, ActiveCableDragUsesMovedInputSocketsThroughCollapseAndResize)

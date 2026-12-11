@@ -4,10 +4,10 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <span>
+#include <unordered_map>
 #include <vector>
-#include "CableInteraction.h"
 #include "../actions/TouchAction.h"
+#include "../io/RigFile.h"
 
 namespace actions { class TouchMoveAction; }
 namespace base { class DrawContext; class GuiElement; }
@@ -15,16 +15,12 @@ namespace resources { class ResourceLib; }
 
 namespace gui
 {
-	class GuiLabel;
-
-	// Draws and hit-tests the Monitor controls at the current cable geometry.
-	// A completed press supplies a requested binding edit to the parent HUD.
+	// Presents one Monitor control per ADC source card.
 	class CableMonitorControls
 	{
 	public:
 		struct Toggle
 		{
-			size_t TriggerIndex;
 			unsigned int Channel;
 			bool Enabled;
 		};
@@ -37,23 +33,20 @@ namespace gui
 		CableMonitorControls();
 		void InitResources(resources::ResourceLib& resourceLib, bool forceInit);
 		void ReleaseResources();
-		void Layout(std::span<const CableInteraction::Cable> cables, const base::GuiElement& owner,
-			std::span<const base::GuiElement* const> occluders,
-			const std::function<bool(const CableInteraction::Cable&)>& visible);
+		void SetRouting(const std::vector<io::RigFileRouting::TriggerResolution>& triggers);
+		void BeginLayout() noexcept { _controls.clear(); }
+		void Place(unsigned int channel, bool available, utils::Position2d anchor, utils::Rect2d clip);
 		void Draw(base::DrawContext& ctx);
 
-		bool Contains(utils::Position2d point) const noexcept;
 		TouchResult Touch(const actions::TouchAction& action, const std::function<bool()>& canEdit);
 		bool Move(const actions::TouchMoveAction& action) noexcept;
-		void Reset() noexcept;
 		void CancelPress() noexcept { _press.reset(); }
 
 	private:
 		friend class GuiHudTestAccess;
-		enum class State { Off, On, Limit };
+		enum class State { Unavailable, Off, On, Limit };
 		struct Control
 		{
-			size_t TriggerIndex;
 			unsigned int Channel;
 			State Status;
 			utils::Rect2d Bounds;
@@ -66,10 +59,9 @@ namespace gui
 		};
 
 		const Control* _Find(utils::Position2d point) const noexcept;
-		static std::optional<utils::Rect2d> _Bounds(const CableInteraction::Cable& cable,
-			utils::Size2d viewport, std::span<const utils::Rect2d> occupied);
-		static constexpr utils::Size2d _LabelSize{102u, 20u};
-		std::array<std::shared_ptr<GuiLabel>, 3u> _labels;
+		static constexpr int _IconSize = 16;
+		std::array<std::shared_ptr<base::GuiElement>, 4u> _icons;
+		std::unordered_map<unsigned int, State> _monitorByChannel;
 		std::vector<Control> _controls;
 		std::optional<Press> _press;
 	};
