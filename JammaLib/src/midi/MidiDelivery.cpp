@@ -871,12 +871,14 @@ void MidiDelivery::_RecoverSkippedMidiBlocks(const PreparedState& state) noexcep
 		for (const auto& routes : state.MidiPlaybackRoutes)
 			for (const auto& binding : routes)
 				if (binding && binding->Destination == destination)
+				{
+					// An unrouted bypassed plugin skips every block. Only recover
+					// the source if this destination had a voice or pedal to lose.
+					if (binding->Loop && (binding->AudibleSlotCount || binding->AudibleSustain.any()))
+						binding->Loop->RequestHeldFlush();
 					_DropRecordedAudibleOwner(*destination, *binding);
+				}
 		destination->PluginHeld.reset();
-		for (const auto& routes : state.MidiPlaybackRoutes)
-			for (const auto& binding : routes)
-				if (binding && binding->Destination == destination && binding->Loop)
-					binding->Loop->RequestHeldFlush();
 	}
 }
 

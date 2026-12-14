@@ -1544,6 +1544,41 @@ TEST(StationMidiInstrument, PartialFanoutAcceptanceRetainsTheAudibleLoopNote)
 	EXPECT_EQ(266u, accepted->ProcessedEvents[2].sampleOffset);
 }
 
+TEST(StationMidiInstrument, BypassedUnroutedEffectPreservesRecordedNoteLength)
+{
+	auto station = MakeStation("drums");
+	auto drums = AddPlugin(station, L"drums.dll");
+	drums->RenderRole = vst::RenderRole::Instrument;
+	station->SetAllowedMidiChannels({ 1 });
+	auto effect = AddPlugin(station, L"insert.dll");
+	effect->SetBypassed(true);
+	ASSERT_TRUE(station->SetMidiChannelRoute(0, {{drums->StateId()}}, station->RackRevision()));
+
+	auto take = MakeMidiTake("drum-loop");
+	take->Record({}, station->Name(), { 0u }, { "Keys" });
+	take->Play(0u, 288u, 0u);
+	const std::array events{ MidiEvent::MakeNoteOn(64u, 0u, 48u, 100u),
+		MidiEvent::MakeNoteOff(219u, 0u, 48u) };
+	take->GetMidiLoops().at(0u)->ReplaceRecordedEvents(events.data(), events.size(), 288u);
+	station->AddTake(take);
+	station->CommitChanges();
+
+	// The same attack lands at frames 0 and 32 on successive passes.
+	for (auto start = 0u; start < 576u; start += 64u)
+		RenderStationBlock(station, start, 64u);
+	ASSERT_EQ(4u, drums->ProcessedEvents.size());
+	for (auto pass = 0u; pass < 2u; ++pass)
+	{
+		const auto& on = drums->ProcessedEvents[2u * pass];
+		const auto& off = drums->ProcessedEvents[2u * pass + 1u];
+		EXPECT_TRUE(on.IsNoteOn());
+		EXPECT_EQ(64u + 288u * pass, on.sampleOffset);
+		EXPECT_EQ(100u, on.data2);
+		EXPECT_TRUE(off.IsNoteOff());
+		EXPECT_EQ(219u + 288u * pass, off.sampleOffset);
+	}
+}
+
 TEST(StationMidiInstrument, SkippedPluginBlockFlushesContinuationAndDropsStaleController)
 {
 	auto station = MakeStation("skipped-editor-block");
