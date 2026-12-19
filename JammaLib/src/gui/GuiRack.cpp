@@ -656,17 +656,15 @@ unsigned int GuiRack::NumOutputChannels() const
 
 void GuiRack::SetNumInputChannels(unsigned int channels)
 {
-	auto current = (unsigned int)_channelSliders.size();
-
-	if (current > channels)
-		_channelSliders.erase(_channelSliders.begin() + channels, _channelSliders.end());
-	else if (current < channels)
+	while (_channelSliders.size() > channels)
 	{
-		for (auto i = current; i < channels; ++i)
-		{
-			_AddChannel(i+1, _rackParams.Size);
-		}
+		const auto& slider = _channelSliders.back();
+		_channelPanel->RemoveChild(slider);
+		slider->DetachGuiOwnershipForRetirement();
+		_channelSliders.pop_back();
 	}
+	for (auto i = static_cast<unsigned int>(_channelSliders.size()); i < channels; ++i)
+		_AddChannel(i + 1u, _rackParams.Size);
 
 	_rackParams.NumInputChannels = channels;
 	_router->SetNumInputs(channels);

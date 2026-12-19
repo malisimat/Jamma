@@ -2331,6 +2331,17 @@ void LoopTake::SetNumBusChannels(unsigned int chans)
 void LoopTake::_ResetCaptureForRecording(std::optional<std::uint32_t> startSample,
 	std::uint64_t transportStartSamps, bool hasMidi)
 {
+	if (!_backLoops.empty())
+	{
+		_backLoops.clear();
+		_backAudioBuffers.clear();
+		_backAudioMixers.clear();
+		_guiRack->ClearRoutes();
+		_guiRack->SetNumInputChannels(0u);
+		// A zero-channel replacement also needs to publish the new audio state.
+		_flipLoopBuffer = true;
+	}
+
 	_midiRecordStartSample = startSample;
 	_midiCaptureCloseRequested = false;
 	_midiTriggerCapturePending.store(_triggerCaptureConfigured && hasMidi, std::memory_order_release);
@@ -2410,7 +2421,6 @@ void LoopTake::Record(std::vector<unsigned int> channels,
 	_recordingBaselinePending.store(true, std::memory_order_release);
 	_recordingPlaybackRatePending.store(true, std::memory_order_release);
 	_ResetCaptureForRecording(midiRecordStartSample, transportStartSamps, !midiChannels.empty());
-	_backLoops.clear();
 	_recordInputChannels = channels;
     _ordinaryAudioCapture = midiChannels.empty();
 	_RemoveMidiModelChildren();
@@ -2453,7 +2463,6 @@ void LoopTake::Record(std::vector<unsigned int> channels,
 		_ArrangeChildren();
 	}
 
-	//_flipLoopBuffer = true;
 	_loopsNeedUpdating = true;
 	_changesMade = true;
 	_SetPresentationMode(PresentationMode::Record);
@@ -3225,10 +3234,8 @@ void LoopTake::Ditch()
 	for (auto& loop : _loops)
 	{
 		loop->Ditch();
-
-		auto child = std::find(_children.begin(), _children.end(), loop);
-		if (child != _children.end())
-			_children.erase(child);
+		RemoveChild(loop);
+		loop->DetachGuiOwnershipForRetirement();
 	}
 
 	Zero(_lastBufSize, Audible::AUDIOSOURCE_LOOPS);
@@ -3263,7 +3270,6 @@ void LoopTake::Overdub(std::vector<unsigned int> channels,
 		? sourceTake->_recordingBaselinePacked.load(std::memory_order_acquire) : 0u, std::memory_order_release);
 	_ResetCaptureForRecording(_triggerCaptureConfigured ? _triggerCaptureTiming.TriggerSample : std::nullopt,
 		transportStartSamps, !midiChannels.empty());
-	_backLoops.clear();
 	_recordInputChannels = channels;
     _ordinaryAudioCapture = false;
 	_RemoveMidiModelChildren();

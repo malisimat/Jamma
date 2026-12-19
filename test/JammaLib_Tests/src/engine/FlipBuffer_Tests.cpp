@@ -497,19 +497,65 @@ TEST(LoopTakeFlipBuffer, DitchClearsAllLoopsAfterCommit)
 	EXPECT_EQ(1u, take->ChildCount());
 }
 
-// Ditch with multiple committed loops clears all channels.
-TEST(LoopTakeFlipBuffer, DitchClearsMultipleLoopsAfterCommit)
+TEST(LoopTakeFlipBuffer, DitchAndReusePublishesOnlyCurrentRecordingChannels)
 {
-	auto take = MakeLoopTake();
+	auto take = MakeTestLoopTake();
+	struct DetachOnExit
+	{
+		LoopTake& Take;
+		~DetachOnExit() { Take.DetachGuiOwnershipForRetirement(); }
+	} cleanup{*take};
 
-	take->AddLoop(0u, "station");
-	take->AddLoop(1u, "station");
+	take->SetNumBusChannels(2u);
+	take->Record({0u, 1u}, "station");
 	take->CommitChanges();
 	ASSERT_EQ(2u, take->NumInputChannels(Audible::AUDIOSOURCE_ADC));
+	const std::vector<std::vector<unsigned long>> stereoRoutes{{1u}, {0u}};
+	const std::vector<double> stereoLevels{0.25, 0.5};
+	ASSERT_TRUE(take->RestoreAudioRoutes(stereoRoutes));
+	ASSERT_TRUE(take->RestoreMixerLevels(1.0, stereoLevels));
+	const auto stereo = take->PrepareRenderState()->Audio;
+	ASSERT_TRUE(stereo);
+	const auto rack = take->GetGuiRack();
+	const std::weak_ptr<gui::GuiSlider> retiredSlider = rack->GetChannelSlider(1u);
+	ASSERT_FALSE(retiredSlider.expired());
+
+	// The structural owner reuses the take with callback readers stopped.
+	take->Ditch();
+	EXPECT_EQ(0u, take->NumInputChannels(Audible::AUDIOSOURCE_ADC));
+	take->Record({0u}, "station");
+	EXPECT_EQ(stereo, take->PrepareRenderState()->Audio);
+	take->CommitChanges();
+	const auto mono = take->PrepareRenderState()->Audio;
+	ASSERT_TRUE(mono);
+	EXPECT_EQ(1u, take->GetLoops().size());
+	EXPECT_EQ(take->GetLoops(), mono->Loops);
+	EXPECT_EQ(1u, mono->AudioBuffers.size());
+	EXPECT_EQ(1u, mono->OutputMixers.size());
+	EXPECT_EQ((std::vector<std::vector<unsigned long>>{{0u}}), take->SnapshotAudioRoutesForExport());
+	EXPECT_EQ((std::vector<double>{1.0}), take->BusLevelsForExport());
+	EXPECT_EQ((std::vector<std::pair<unsigned int, unsigned int>>{{0u, 0u}}), take->Routes());
+	EXPECT_TRUE(retiredSlider.expired());
 
 	take->Ditch();
+	take->Record({}, "station", {0u}, {"Keys"});
+	take->CommitChanges();
+	const auto midi = take->PrepareRenderState();
+	ASSERT_TRUE(midi->Audio);
+	EXPECT_EQ(1u, midi->MidiSources.size());
+	EXPECT_TRUE(midi->Audio->Loops.empty());
+	EXPECT_TRUE(midi->Audio->AudioBuffers.empty());
+	EXPECT_TRUE(take->SnapshotAudioRoutesForExport().empty());
+	EXPECT_TRUE(take->Routes().empty());
+	EXPECT_EQ(0u, rack->NumInputChannels());
+	EXPECT_EQ((std::vector<std::vector<unsigned long>>{{0u}, {1u}}),
+		audio::AudioMixer::SaveOutputRoutes(midi->Audio->OutputMixers));
+	EXPECT_EQ((std::vector<double>{1.0, 1.0}), take->BusLevelsForExport());
 
-	EXPECT_EQ(0u, take->NumInputChannels(Audible::AUDIOSOURCE_ADC));
+	EXPECT_EQ(2u, stereo->Loops.size());
+	EXPECT_EQ(2u, stereo->AudioBuffers.size());
+	EXPECT_EQ(stereoRoutes, audio::AudioMixer::SaveOutputRoutes(stereo->OutputMixers));
+	EXPECT_EQ(stereoLevels, audio::AudioMixer::SaveBusLevels(stereo->OutputMixers));
 }
 
 // Ditch on a take that has never had loops added is a no-op.
