@@ -310,50 +310,21 @@ utils::Position2d Station::Position() const
 
 unsigned int Station::NumInputChannels(base::Audible::AudioSourceType source) const
 {
-	auto takeChans = 0u;
-	auto maxChans = 0u;
-
 	switch (source)
 	{
 	case Audible::AUDIOSOURCE_ADC:
 	case Audible::AUDIOSOURCE_MONITOR:
 	case Audible::AUDIOSOURCE_BOUNCE:
-		for (auto& take : _loopTakes)
-		{
-			takeChans = take->NumInputChannels(source);
-			if (takeChans > maxChans)
-				maxChans = takeChans;
-		}
 	case Audible::AUDIOSOURCE_LOOPS:
 	case Audible::AUDIOSOURCE_MIXER:
 		return NumBusChannels();
 	}
-
-	return maxChans;
+	return 0u;
 }
 
 unsigned int Station::NumOutputChannels(base::Audible::AudioSourceType source) const
 {
-	auto takeChans = 0u;
-	auto maxChans = 0u;
-
-	switch (source)
-	{
-	case Audible::AUDIOSOURCE_ADC:
-	case Audible::AUDIOSOURCE_MONITOR:
-	case Audible::AUDIOSOURCE_BOUNCE:
-		for (auto& take : _loopTakes)
-		{
-			takeChans = take->NumInputChannels(source);
-			if (takeChans > maxChans)
-				maxChans = takeChans;
-		}
-	case Audible::AUDIOSOURCE_LOOPS:
-	case Audible::AUDIOSOURCE_MIXER:
-		return NumBusChannels();
-	}
-
-	return maxChans;
+	return Station::NumInputChannels(source);
 }
 
 void Station::Zero(unsigned int numSamps,

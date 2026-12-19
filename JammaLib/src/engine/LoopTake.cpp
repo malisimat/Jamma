@@ -345,9 +345,7 @@ unsigned int LoopTake::NumOutputChannels(Audible::AudioSourceType source) const
 	case Audible::AUDIOSOURCE_ADC:
 	case Audible::AUDIOSOURCE_MONITOR:
 	case Audible::AUDIOSOURCE_BOUNCE:
-		return (_HasUncommittedChanges() && _flipLoopBuffer) ?
-			(unsigned int)_backLoops.size() :
-			(unsigned int)_loops.size();
+		return LoopTake::NumInputChannels(source);
 	case Audible::AUDIOSOURCE_LOOPS:
 	case Audible::AUDIOSOURCE_MIXER:
 		return NumBusChannels();
