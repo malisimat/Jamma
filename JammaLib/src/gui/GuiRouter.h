@@ -25,48 +25,12 @@ namespace gui
 			CHANNEL_BUS
 		};
 
-		GuiRouterParams() :
-			base::GuiElementParams(0, DrawableParams{ "" },
-				MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-				SizeableParams{ 1,1 },
-				"",
-				"",
-				"",
-				{}),
-			InputType(CHANNEL_BUS),
-			OutputType(CHANNEL_BUS),
-			InputSpacing(BusWidth + BusGap),
-			InputSize(BusWidth),
-			OutputSpacing(BusWidth + BusGap),
-			OutputSize(BusWidth),
-			PinTexture(""),
-			LinkTexture(""),
-			DeviceInactiveTexture(""),
-			DeviceActiveTexture(""),
-			ChannelInactiveTexture(""),
-			ChannelActiveTexture(""),
-			HighlightTexture(""),
-			LineShader("")
+		GuiRouterParams() : GuiRouterParams(base::GuiElementParams{})
 		{
-			GuiPassThrough = false;
 		}
 
 		GuiRouterParams(base::GuiElementParams guiParams) :
-			base::GuiElementParams(guiParams),
-			InputType(CHANNEL_BUS),
-			OutputType(CHANNEL_BUS),
-			InputSpacing(BusWidth + BusGap),
-			InputSize(BusWidth),
-			OutputSpacing(BusWidth + BusGap),
-			OutputSize(BusWidth),
-			PinTexture(""),
-			LinkTexture(""),
-			DeviceInactiveTexture(""),
-			DeviceActiveTexture(""),
-			ChannelInactiveTexture(""),
-			ChannelActiveTexture(""),
-			HighlightTexture(""),
-			LineShader("")
+			base::GuiElementParams(guiParams)
 		{
 			GuiPassThrough = false;
 		}
@@ -99,12 +63,12 @@ namespace gui
 		}
 
 	public:
-		GuiRouterChannelType InputType;
-		GuiRouterChannelType OutputType;
-		unsigned int InputSpacing;
-		unsigned int InputSize;
-		unsigned int OutputSpacing;
-		unsigned int OutputSize;
+		GuiRouterChannelType InputType = CHANNEL_BUS;
+		GuiRouterChannelType OutputType = CHANNEL_BUS;
+		unsigned int InputSpacing = BusWidth + BusGap;
+		unsigned int InputSize = BusWidth;
+		unsigned int OutputSpacing = BusWidth + BusGap;
+		unsigned int OutputSize = BusWidth;
 		std::string PinTexture;
 		std::string LinkTexture;
 		std::string DeviceInactiveTexture;

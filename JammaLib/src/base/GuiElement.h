@@ -52,18 +52,7 @@ namespace base
 	{
 	public:
 		GuiElementParams() :
-			DrawableParams{ "" },
-			MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-			SizeableParams{ 1,1 },
-			Rot90(false),
-			FlipH(false),
-			FlipV(false),
-			GuiPassThrough(true),
-			Index(0u),
-			OverTexture(""),
-			DownTexture(""),
-			OutTexture(""),
-			TintColor(glm::vec3(1.0f, 0.7f, 0.2f))
+			SizeableParams{ { 1u, 1u }, { 0u, 0u } }
 		{
 		}
 
@@ -78,31 +67,26 @@ namespace base
 			DrawableParams(drawParams),
 			MoveableParams(moveParams),
 			SizeableParams(sizeParams),
-			Rot90(false),
-			FlipH(false),
-			FlipV(false),
-			GuiPassThrough(true),
 			Index(index),
 			OverTexture(overTexture),
 			DownTexture(downTexture),
-			OutTexture(outTexture),
-			TintColor(glm::vec3(1.0f, 0.7f, 0.2f))
+			OutTexture(outTexture)
 		{
 		}
 
 	public:
-		bool Rot90;
-		bool FlipH;
-		bool FlipV;
-		bool GuiPassThrough;
-		unsigned int Index;
+		bool Rot90 = false;
+		bool FlipH = false;
+		bool FlipV = false;
+		bool GuiPassThrough = true;
+		unsigned int Index = 0u;
 		std::string OverTexture;
 		std::string DownTexture;
 		std::string OutTexture;
 		std::string TextureShader = "texture";
 		float TextureOpacity = 1.0f;
 		float CornerRadius = 0.0f;
-		glm::vec3 TintColor;
+		glm::vec3 TintColor{ 1.0f, 0.7f, 0.2f };
 		LayoutSizing HorizSizing = LayoutSizing::Fixed;
 		LayoutSizing VertSizing  = LayoutSizing::Fixed;
 	};

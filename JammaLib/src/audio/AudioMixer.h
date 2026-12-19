@@ -178,18 +178,7 @@ namespace audio
 		public base::TweakableParams
 	{
 	public:
-		AudioMixerParams() :
-			base::GuiElementParams(0, DrawableParams{ "" },
-				MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-				SizeableParams{ 1,1 },
-				"",
-				"",
-				"",
-				{}),
-			base::TweakableParams(),
-			Behaviour(MixBehaviourParams())
-		{
-		}
+		AudioMixerParams() = default;
 
 		AudioMixerParams(base::GuiElementParams params,
 			base::TweakableParams tweakParams,
@@ -202,7 +191,7 @@ namespace audio
 		}
 
 	public:
-		BehaviourParams Behaviour;
+		BehaviourParams Behaviour = MixBehaviourParams{};
 	};
 	
 	struct MixerBehaviourFactory

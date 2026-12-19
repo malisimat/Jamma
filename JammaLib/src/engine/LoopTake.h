@@ -42,34 +42,18 @@ namespace engine
 		public base::JammableParams
 	{
 	public:
-		LoopTakeParams() :
-			base::JammableParams(
-				base::GuiElementParams(0, DrawableParams{ "" },
-					MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-					SizeableParams{ 1,1 },
-					"",
-					"",
-					"",
-					{})
-				),
-			Id(""),
-			FadeSamps(constants::DefaultFadeSamps),
-			Loops({})
-		{
-		}
+		LoopTakeParams() = default;
 
 		LoopTakeParams(base::JammableParams params,
 			std::vector<LoopParams> loops) :
 			base::JammableParams(params),
-			Id(""),
-			FadeSamps(constants::DefaultFadeSamps),
 			Loops(loops)
 		{
 		}
 
 	public:
 		std::string Id;
-		unsigned int FadeSamps;
+		unsigned int FadeSamps = constants::DefaultFadeSamps;
 		float SampleRate = static_cast<float>(constants::DefaultSampleRate);
 		unsigned int MidiSeamMergeWindowMs = constants::DefaultMidiSeamMergeWindowMs;
 		std::vector<LoopParams> Loops;

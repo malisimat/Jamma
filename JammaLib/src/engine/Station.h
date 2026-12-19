@@ -51,30 +51,16 @@ namespace engine
 		public base::JammableParams
 	{
 	public:
-		StationParams() :
-			base::JammableParams(
-				base::GuiElementParams(0, DrawableParams{ "" },
-					MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-					SizeableParams{ 1,1 },
-					"",
-					"",
-					"",
-					{})
-				),
-			Name(""),
-			FadeSamps(constants::DefaultFadeSamps),
-			NumBusChannels(0),
-			StationLevelFallRate(0.01f)
-		{
-		}
+		StationParams() = default;
+
 	public:
 		std::string Name;
 		std::string Id;
-		unsigned int FadeSamps;
+		unsigned int FadeSamps = constants::DefaultFadeSamps;
 		float SampleRate = static_cast<float>(constants::DefaultSampleRate);
 		unsigned int MidiSeamMergeWindowMs = constants::DefaultMidiSeamMergeWindowMs;
-		unsigned int NumBusChannels;
-		float StationLevelFallRate;
+		unsigned int NumBusChannels = 0u;
+		float StationLevelFallRate = 0.01f;
 	};
 	
 	class Station :

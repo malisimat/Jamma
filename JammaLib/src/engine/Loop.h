@@ -44,40 +44,12 @@ namespace engine
 		public base::JammableParams
 	{
 	public:
-		LoopParams() :
-			base::JammableParams(
-				GuiElementParams(0, DrawableParams{ "" },
-				MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-				SizeableParams{ 1,1 },
-				"",
-				"",
-				"",
-				{})
-			),
-			Id(""),
-			TakeId(""),
-			Wav(""),
-			PlayTexture(""),
-			RecordTexture(""),
-			OverdubTexture(""),
-			PunchTexture(""),
-			Channel(0),
-			FadeSamps(constants::DefaultFadeSamps)
-		{
-		}
+		LoopParams() = default;
 
 		LoopParams(base::JammableParams params,
 			std::string wav) :
 			base::JammableParams(params),
-			Id(""),
-			TakeId(""),
-			Wav(wav),
-			PlayTexture(""),
-			RecordTexture(""),
-			OverdubTexture(""),
-			PunchTexture(""),
-			Channel(0u),
-			FadeSamps(constants::DefaultFadeSamps)
+			Wav(wav)
 		{
 		}
 
@@ -89,8 +61,8 @@ namespace engine
 		std::string RecordTexture;
 		std::string OverdubTexture;
 		std::string PunchTexture;
-		unsigned int Channel;
-		unsigned int FadeSamps;
+		unsigned int Channel = 0u;
+		unsigned int FadeSamps = constants::DefaultFadeSamps;
 	};
 
 	class Loop :
