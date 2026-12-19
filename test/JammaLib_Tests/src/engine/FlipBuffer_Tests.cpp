@@ -283,6 +283,7 @@ TEST(LoopTakeRouting, ExplicitlyEmptySavedRoutesOverrideOneToOneDefaults)
 	auto take = MakeTestLoopTake();
 	take->AddLoop(0u, "station");
 	take->SetNumBusChannels(2u);
+	EXPECT_FALSE(take->RestoreAudioRoutes({ { 2u } }));
 	ASSERT_TRUE(take->RestoreAudioRoutes({}));
 	take->CommitChanges();
 
@@ -296,6 +297,8 @@ TEST(StationRouting, RestoreUpdatesPendingAndActiveMixersAndGui)
 	station->SetNumBusChannels(2u);
 	station->SetNumDacChannels(2u);
 	ASSERT_TRUE(station->RestoreAudioRoutes({ { 1u }, {} }));
+	EXPECT_FALSE(station->RestoreAudioRoutes({ { 3u, 3u } }));
+	EXPECT_EQ(2u, station->GetGuiRack()->NumOutputChannels());
 	station->CommitChanges();
 
 	EXPECT_EQ((std::vector<std::vector<unsigned long>>{ { 1u }, {} }), station->SnapshotAudioRoutesForExport());
@@ -310,6 +313,9 @@ TEST(StationRouting, RestoreUpdatesPendingAndActiveMixersAndGui)
 	auto activeOutput = ReadStationOutput(station, { 0.25f, 1.0f });
 	EXPECT_NEAR(1.0f, activeOutput[0], 0.01f);
 	EXPECT_NEAR(0.0f, activeOutput[1], 0.01f);
+
+	ASSERT_TRUE(station->RestoreAudioRoutes({ { 3u } }));
+	EXPECT_EQ(4u, station->GetGuiRack()->NumOutputChannels());
 }
 
 // Adding two loops on two different channels, then committing, should

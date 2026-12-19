@@ -405,6 +405,7 @@
     <ClInclude Include="include\targetver.h" />
     <ClInclude Include="src\utils\StringUtils.h" />
     <ClInclude Include="src\engine\Station.h" />
+    <ClInclude Include="src\engine\RackAudioRoutes.h" />
     <ClInclude Include="src\engine\StationLiveRacks.h" />
     <ClInclude Include="src\engine\StationRemote.h" />
 	<ClInclude Include="src\engine\RigSnapshot.h" />

@@ -1,4 +1,5 @@
 #include "LoopTake.h"
+#include "RackAudioRoutes.h"
 #include "../vst/RackState.h"
 
 #include <algorithm>
@@ -3787,34 +3788,7 @@ bool LoopTake::RestoreMixerLevels(double masterLevel, const std::vector<double>&
 
 bool LoopTake::RestoreAudioRoutes(const std::vector<std::vector<unsigned long>>& routes)
 {
-	const auto inputCount = (std::max)(_audioMixers.size(), _backAudioMixers.size());
-	if (routes.size() > inputCount)
-		return false;
-
-	std::vector<std::vector<unsigned int>> validated(inputCount);
-	for (std::size_t input = 0u; input < routes.size(); ++input)
-	{
-		for (auto output : routes[input])
-		{
-			if (output >= _guiRack->NumOutputChannels()
-				|| std::find(validated[input].begin(), validated[input].end(), output) != validated[input].end())
-				return false;
-			validated[input].push_back(static_cast<unsigned int>(output));
-		}
-	}
-
-	// Validate the complete map before changing either presentation or audio.
-	_guiRack->ClearRoutes();
-	for (std::size_t input = 0u; input < validated.size(); ++input)
-	{
-		for (auto output : validated[input])
-			_guiRack->AddRoute(static_cast<unsigned int>(input), static_cast<unsigned int>(output));
-	}
-	for (std::size_t input = 0u; input < _audioMixers.size(); ++input)
-		_audioMixers[input]->SetChannels(validated[input]);
-	for (std::size_t input = 0u; input < _backAudioMixers.size(); ++input)
-		_backAudioMixers[input]->SetChannels(validated[input]);
-	return true;
+	return RackAudioRoutes::Restore(*_guiRack, _audioMixers, _backAudioMixers, routes, _guiRack->NumOutputChannels());
 }
 
 bool LoopTake::PublishMidiEdit(const std::shared_ptr<midi::MidiLoop>& loop,

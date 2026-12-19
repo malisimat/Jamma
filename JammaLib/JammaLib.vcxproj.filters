@@ -151,6 +151,9 @@
     <ClInclude Include="src\engine\Station.h">
       <Filter>src\engine</Filter>
     </ClInclude>
+    <ClInclude Include="src\engine\RackAudioRoutes.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
     <ClInclude Include="src\engine\StationLiveRacks.h">
       <Filter>src\engine</Filter>
     </ClInclude>

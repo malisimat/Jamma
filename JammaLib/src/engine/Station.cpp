@@ -1,4 +1,5 @@
 #include "Station.h"
+#include "RackAudioRoutes.h"
 #include "../audio/LiveInputMonitor.h"
 #include "../audio/StationOutputRoutes.h"
 #include <algorithm>
@@ -141,40 +142,9 @@ bool Station::RestoreMixerLevels(double masterLevel, const std::vector<double>& 
 
 bool Station::RestoreAudioRoutes(const std::vector<std::vector<unsigned long>>& routes)
 {
-	const auto inputCount = (std::max)(_audioMixers.size(), _backAudioMixers.size());
-	if (routes.size() > inputCount)
+	if (!RackAudioRoutes::Restore(*_guiRack, _audioMixers, _backAudioMixers, routes,
+		static_cast<unsigned int>(io::JamFile::MaxAudioRouteChannels)))
 		return false;
-
-	unsigned long requiredOutputCount = 0u;
-	for (const auto& destinations : routes)
-		for (auto output : destinations)
-		{
-			if (output >= io::JamFile::MaxAudioRouteChannels)
-				return false;
-			requiredOutputCount = (std::max)(requiredOutputCount, output + 1u);
-		}
-	if (requiredOutputCount > _guiRack->NumOutputChannels())
-		_guiRack->SetNumOutputChannels(static_cast<unsigned int>(requiredOutputCount));
-
-	std::vector<std::vector<unsigned int>> validated(inputCount);
-	for (std::size_t input = 0u; input < routes.size(); ++input)
-		for (auto output : routes[input])
-		{
-			if (std::find(validated[input].begin(), validated[input].end(), output) != validated[input].end())
-				return false;
-			validated[input].push_back(static_cast<unsigned int>(output));
-		}
-
-	_guiRack->ClearRoutes();
-	for (std::size_t input = 0u; input < validated.size(); ++input)
-	{
-		for (auto output : validated[input])
-			_guiRack->AddRoute(static_cast<unsigned int>(input), static_cast<unsigned int>(output));
-	}
-	for (std::size_t input = 0u; input < _audioMixers.size(); ++input)
-		_audioMixers[input]->SetChannels(validated[input]);
-	for (std::size_t input = 0u; input < _backAudioMixers.size(); ++input)
-		_backAudioMixers[input]->SetChannels(validated[input]);
 	_outputRoutes->Publish(_audioMixers, Name());
 	return true;
 }
