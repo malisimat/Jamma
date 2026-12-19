@@ -7,6 +7,7 @@
 #include <string_view>
 #include <thread>
 #include "gtest/gtest.h"
+#include "AudioCaptureSink.h"
 #include "../vst/InertVstPlugin.h"
 #include "resources/ResourceLib.h"
 #include "utils/StringUtils.h"
@@ -188,88 +189,6 @@ static bool IsAllZero(const float* buf, unsigned int count)
 	return !HasNonZero(buf, count);
 }
 
-// Capturing single-channel AudioSink for per-sample verification.
-class AudioFlowCaptureSink :
-	public base::AudioSink
-{
-public:
-	AudioFlowCaptureSink(unsigned int bufSize) : Samples(bufSize, 0.0f) {}
-
-	virtual void OnBlockWrite(const AudioWriteRequest& request, int writeOffset) override
-	{
-		for (auto i = 0u; i < request.numSamps; i++)
-		{
-			auto bufferIndex = _writeIndex + writeOffset + i;
-			if (bufferIndex < Samples.size())
-			{
-				auto samp = request.samples[i * request.stride];
-				Samples[bufferIndex] = (request.fadeNew * samp) + (request.fadeCurrent * Samples[bufferIndex]);
-			}
-		}
-	}
-	virtual void EndWrite(unsigned int numSamps, bool updateIndex) override
-	{
-		if (updateIndex) _writeIndex += numSamps;
-	}
-
-	std::vector<float> Samples;
-};
-
-// Capturing single-channel MultiAudioSink wrapping an AudioFlowCaptureSink.
-class AudioFlowCaptureMultiSink :
-	public base::MultiAudioSink
-{
-public:
-	AudioFlowCaptureMultiSink(unsigned int bufSize)
-		: _sink(std::make_shared<AudioFlowCaptureSink>(bufSize)) {}
-
-	virtual unsigned int NumInputChannels(
-		base::Audible::AudioSourceType source) const override { return 1; }
-	std::shared_ptr<AudioFlowCaptureSink> GetSink() const { return _sink; }
-
-protected:
-	virtual const std::shared_ptr<base::AudioSink> _InputChannel(
-		unsigned int channel, base::Audible::AudioSourceType source) override
-	{
-		return (channel == 0) ? _sink : nullptr;
-	}
-
-private:
-	std::shared_ptr<AudioFlowCaptureSink> _sink;
-};
-
-class AudioFlowCaptureStereoSink :
-	public base::MultiAudioSink
-{
-public:
-	explicit AudioFlowCaptureStereoSink(unsigned int bufSize) :
-		_sinks{
-			std::make_shared<AudioFlowCaptureSink>(bufSize),
-			std::make_shared<AudioFlowCaptureSink>(bufSize)
-		}
-	{}
-
-	virtual unsigned int NumInputChannels(base::Audible::AudioSourceType) const override
-	{
-		return 2u;
-	}
-
-	std::shared_ptr<AudioFlowCaptureSink> GetSink(unsigned int index) const
-	{
-		return _sinks.at(index);
-	}
-
-protected:
-	virtual const std::shared_ptr<base::AudioSink> _InputChannel(unsigned int channel,
-		base::Audible::AudioSourceType) override
-	{
-		return channel < _sinks.size() ? _sinks[channel] : nullptr;
-	}
-
-private:
-	std::vector<std::shared_ptr<AudioFlowCaptureSink>> _sinks;
-};
-
 // ===========================================================================
 // Write-path tests
 // ===========================================================================
@@ -402,14 +321,14 @@ TEST(AudioFlow, TriggerBounceRoutesSourceLoopsToMatchingTargetChannels)
 	targetTake->EndMultiWrite(blockSize, true, Audible::AUDIOSOURCE_BOUNCE);
 	targetTake->Play(constants::MaxLoopFadeSamps, loopLength, 0u);
 
-	auto sink = std::make_shared<AudioFlowCaptureStereoSink>(blockSize);
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(2u, blockSize);
 	targetTake->WriteBlock(sink, nullptr, 0, blockSize);
 	targetTake->EndMultiPlay(blockSize);
 
 	for (unsigned int s = 0u; s < blockSize; ++s)
 	{
-		ASSERT_FLOAT_EQ(sink->GetSink(0u)->Samples[s], static_cast<float>(s + 1u) * 0.01f);
-		ASSERT_FLOAT_EQ(sink->GetSink(1u)->Samples[s], static_cast<float>(s + 1u) * 0.02f);
+		ASSERT_FLOAT_EQ(sink->Samples(0u)[s], static_cast<float>(s + 1u) * 0.01f);
+		ASSERT_FLOAT_EQ(sink->Samples(1u)[s], static_cast<float>(s + 1u) * 0.02f);
 	}
 }
 
@@ -499,8 +418,8 @@ TEST(AudioFlow, RetainedEmptyStationCapturesAudioAndAdvancesPlaybackButFirstComp
 	std::array<float,block> output{}; const auto before=loop->BodyPlayIndex(); ReadBlock(mixer,station,output.data(),1u,block);
 	EXPECT_TRUE(std::all_of(output.begin(),output.end(),[](float value){return value==0.0f;}));
 	EXPECT_EQ((before+block)%length,loop->BodyPlayIndex());
-	auto bounced=std::make_shared<AudioFlowCaptureMultiSink>(block); take->WriteBlock(bounced,std::make_shared<AudioFlowAdditiveBounceWriter>(),0,block);
-	EXPECT_TRUE(HasNonZero(bounced->GetSink()->Samples.data(),block)); // Parent gate does not alter captured/bounce source samples.
+	auto bounced=std::make_shared<test::MultiChannelCaptureSink>(block); take->WriteBlock(bounced,std::make_shared<AudioFlowAdditiveBounceWriter>(),0,block);
+	EXPECT_TRUE(HasNonZero(bounced->Samples().data(),block)); // Parent gate does not alter captured/bounce source samples.
 	for (auto frame=0u; frame<8u; ++frame)
 	{ output.fill(0.0f); ReadBlock(mixer,station,output.data(),1u,block); EXPECT_FALSE(HasNonZero(output.data(),block)); }
 	station->UnMute(); ASSERT_FALSE(take->IsMuted()); ASSERT_FALSE(loop->IsMuted()); bool audible=false;
@@ -578,9 +497,9 @@ public:
 			EXPECT_EQ(1u, secondSourceLoop->LoopChannel());
 			EXPECT_TRUE(HasNonZero(secondBefore.data(), static_cast<unsigned int>(secondBefore.size())))
 				<< "Completed source A right channel must contain authored material before trigger admission";
-			auto probe = std::make_shared<AudioFlowCaptureStereoSink>(block);
+			auto probe = std::make_shared<test::MultiChannelCaptureSink>(2u, block);
 			source->WriteBlock(probe, std::make_shared<AudioFlowAdditiveBounceWriter>(), 0, block);
-			EXPECT_TRUE(HasNonZero(probe->GetSink(1u)->Samples.data(), block))
+			EXPECT_TRUE(HasNonZero(probe->Samples(1u).data(), block))
 				<< "Source A must actually bounce its right slot before delayed mixed capture";
 		}
 		std::shared_ptr<LoopTake> target;
@@ -833,10 +752,10 @@ TEST(AudioFlow, BounceCannotBorrowTemporarySamplesFromOrdinaryAdcSourceStillCapt
 		EXPECT_EQ(0u, historyReads);
 		EXPECT_FALSE(source->AudioCaptureReady(count));
 		EXPECT_FALSE(source->GetLoops().front()->TriggerCaptureComplete());
-		auto capture = std::make_shared<AudioFlowCaptureMultiSink>(count);
+		auto capture = std::make_shared<test::MultiChannelCaptureSink>(count);
 		source->Zero(count, Audible::AUDIOSOURCE_LOOPS);
 		source->WriteBlock(capture, nullptr, 0, count, temporary ? &dac : nullptr);
-		EXPECT_EQ(temporary, HasNonZero(capture->GetSink()->Samples.data(), count));
+		EXPECT_EQ(temporary, HasNonZero(capture->Samples().data(), count));
 		EXPECT_EQ(temporary ? count : 0u, historyReads);
 		target->Play(constants::MaxLoopFadeSamps, length, 0u);
 		target->EndRecording();
@@ -1220,39 +1139,14 @@ TEST(AudioFlow, LoopPlaybackUsesSequentialLoopSlots)
 	WriteLoopSamples(loop1, recordData1);
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0u);
 
-	class CaptureStereoSink : public base::MultiAudioSink
-	{
-	public:
-		explicit CaptureStereoSink(unsigned int bufSize) :
-			_sinks{
-				std::make_shared<AudioFlowCaptureSink>(bufSize),
-				std::make_shared<AudioFlowCaptureSink>(bufSize)
-			}
-		{}
-
-		virtual unsigned int NumInputChannels(base::Audible::AudioSourceType) const override { return 2u; }
-
-		std::shared_ptr<AudioFlowCaptureSink> GetSink(unsigned int index) const { return _sinks.at(index); }
-
-	protected:
-		virtual const std::shared_ptr<base::AudioSink> _InputChannel(unsigned int channel,
-			base::Audible::AudioSourceType) override
-		{
-			return channel < _sinks.size() ? _sinks[channel] : nullptr;
-		}
-
-	private:
-		std::vector<std::shared_ptr<AudioFlowCaptureSink>> _sinks;
-	};
-
-	auto sink = std::make_shared<CaptureStereoSink>(blockSize);
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(2u, blockSize);
 	take->WriteBlock(sink, nullptr, 0, blockSize);
 	take->EndMultiPlay(blockSize);
 
 	for (unsigned int sample = 0; sample < blockSize; ++sample)
 	{
-		ASSERT_FLOAT_EQ(sink->GetSink(0u)->Samples[sample], static_cast<float>(sample + 1u) * 0.01f);
-		ASSERT_FLOAT_EQ(sink->GetSink(1u)->Samples[sample], static_cast<float>(sample + 1u) * 0.02f);
+		ASSERT_FLOAT_EQ(sink->Samples(0u)[sample], static_cast<float>(sample + 1u) * 0.01f);
+		ASSERT_FLOAT_EQ(sink->Samples(1u)[sample], static_cast<float>(sample + 1u) * 0.02f);
 	}
 }
 
@@ -1524,13 +1418,13 @@ TEST(AudioFlow, WriteToLoop_ReadBackExactValues)
 	loop.Play(constants::MaxLoopFadeSamps, loopLength, false);
 
 	// Read one block via Loop::WriteBlock into a capturing mock sink.
-	auto sink = std::make_shared<AudioFlowCaptureMultiSink>(blockSize);
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(blockSize);
 	loop.WriteBlock(sink, nullptr, 0, blockSize);
 	loop.EndMultiPlay(blockSize);
 
 	// Verify exact per-sample values. The mixer fade is 1.0 (Jump +
 	// SetTarget in Record/Reset), so samples pass through unchanged.
-	const auto& captured = sink->GetSink()->Samples;
+	const auto& captured = sink->Samples();
 	for (unsigned int s = 0; s < blockSize; s++)
 	{
 		float expected = static_cast<float>(s + 1) * 0.01f;
@@ -1585,7 +1479,7 @@ TEST(AudioFlow, WriteViaStation_PerSampleVerification)
 
 	// Read one block directly from the loop into a capturing mock sink.
 	const unsigned int readBlock = 32;
-	auto sink = std::make_shared<AudioFlowCaptureMultiSink>(readBlock);
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(readBlock);
 	loop0->WriteBlock(sink, nullptr, 0, readBlock);
 	loop0->EndMultiPlay(readBlock);
 
@@ -1593,7 +1487,7 @@ TEST(AudioFlow, WriteViaStation_PerSampleVerification)
 	// pipeline unchanged: FromAdc writes with fade(0,1), AudioBuffer
 	// reads with fade(1,1) into Loop whose buffer bank starts at 0,
 	// and all mixer fades are exactly 1.0.
-	const auto& captured = sink->GetSink()->Samples;
+	const auto& captured = sink->Samples();
 	for (unsigned int s = 0; s < readBlock; s++)
 	{
 		float expected = static_cast<float>(s + 1) * 0.01f;
@@ -1703,31 +1597,7 @@ TEST(AudioFlow, LoopTakeRouterReRoutesLoopOutputs)
 	loop0->Play(constants::MaxLoopFadeSamps, loopLength, false);
 	loop1->Play(constants::MaxLoopFadeSamps, loopLength, false);
 
-	class CaptureStereoSink : public base::MultiAudioSink
-	{
-	public:
-		explicit CaptureStereoSink(unsigned int bufSize) :
-			_sinks{
-				std::make_shared<AudioFlowCaptureSink>(bufSize),
-				std::make_shared<AudioFlowCaptureSink>(bufSize)
-			}
-		{}
-
-		virtual unsigned int NumInputChannels(base::Audible::AudioSourceType) const override { return 2; }
-
-		std::shared_ptr<AudioFlowCaptureSink> GetSink(unsigned int index) const { return _sinks.at(index); }
-
-	protected:
-		virtual const std::shared_ptr<base::AudioSink> _InputChannel(unsigned int channel, base::Audible::AudioSourceType) override
-		{
-			return channel < _sinks.size() ? _sinks[channel] : nullptr;
-		}
-
-	private:
-		std::vector<std::shared_ptr<AudioFlowCaptureSink>> _sinks;
-	};
-
-	auto sink = std::make_shared<CaptureStereoSink>(blockSize);
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(2u, blockSize);
 
 	SetRackRoutes(*take, { {0, 1}, {1, 0} });
 
@@ -1736,8 +1606,8 @@ TEST(AudioFlow, LoopTakeRouterReRoutesLoopOutputs)
 
 	for (unsigned int s = 0; s < blockSize; s++)
 	{
-		ASSERT_FLOAT_EQ(sink->GetSink(0)->Samples[s], static_cast<float>(s + 1) * 0.02f);
-		ASSERT_FLOAT_EQ(sink->GetSink(1)->Samples[s], static_cast<float>(s + 1) * 0.01f);
+		ASSERT_FLOAT_EQ(sink->Samples(0)[s], static_cast<float>(s + 1) * 0.02f);
+		ASSERT_FLOAT_EQ(sink->Samples(1)[s], static_cast<float>(s + 1) * 0.01f);
 	}
 }
 
