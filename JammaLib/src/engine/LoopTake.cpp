@@ -1,6 +1,7 @@
 #include "LoopTake.h"
 #include "RackAudioRoutes.h"
 #include "../vst/RackState.h"
+#include "../vst/VstAudioBuffers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -4000,15 +4001,8 @@ void LoopTake::_PublishAudioState()
 	if (const auto chain = _vstRack.ActiveChain())
 		for (std::size_t index=0u;index<chain->NumPlugins();++index)
 			if (const auto plugin=chain->GetPlugin(index)) renderWidth=std::max(renderWidth,plugin->HostedChannelCount());
-	state->VstBlockScratch.resize(renderWidth * constants::MaxBlockSize);
-	state->VstBlockPtrs.resize(renderWidth, nullptr);
-	state->InstrumentScratch.resize(renderWidth * constants::MaxBlockSize);
-	state->InstrumentPtrs.resize(renderWidth, nullptr);
-	for (auto i = 0u; i < renderWidth; ++i)
-	{
-		state->VstBlockPtrs[i] = state->VstBlockScratch.data() + static_cast<size_t>(i) * constants::MaxBlockSize;
-		state->InstrumentPtrs[i] = state->InstrumentScratch.data() + static_cast<size_t>(i) * constants::MaxBlockSize;
-	}
+	vst::PreparePlanarScratch(state->VstBlockScratch, state->VstBlockPtrs, renderWidth);
+	vst::PreparePlanarScratch(state->InstrumentScratch, state->InstrumentPtrs, renderWidth);
 
 	_audioState.store(state, std::memory_order_release);
 	if (_automationTopologyChanged) _automationTopologyChanged();
@@ -4761,14 +4755,8 @@ std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::s
 			for (std::size_t index = 0u; index < rack.Chain->NumPlugins(); ++index)
 				if (const auto plugin = rack.Chain->GetPlugin(index))
 					width = std::max(width, static_cast<std::size_t>(plugin->HostedChannelCount()));
-			lane.Samples.resize(width * constants::MaxBlockSize);
-			lane.InstrumentSamples.resize(width * constants::MaxBlockSize);
-			for (std::size_t channel = 0u; channel < width; ++channel)
-			{
-				const auto offset = channel * constants::MaxBlockSize;
-				lane.Channels.push_back(lane.Samples.data() + offset);
-				lane.InstrumentChannels.push_back(lane.InstrumentSamples.data() + offset);
-			}
+			vst::PreparePlanarScratch(lane.Samples, lane.Channels, width);
+			vst::PreparePlanarScratch(lane.InstrumentSamples, lane.InstrumentChannels, width);
 		}
 	return state;
 }

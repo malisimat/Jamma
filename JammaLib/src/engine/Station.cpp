@@ -1,5 +1,6 @@
 #include "Station.h"
 #include "RackAudioRoutes.h"
+#include "../vst/VstAudioBuffers.h"
 #include "../audio/LiveInputMonitor.h"
 #include "../audio/StationOutputRoutes.h"
 #include <algorithm>
@@ -2180,27 +2181,15 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	state->VstRenderChannels = static_cast<unsigned int>(state->AudioBuffers.size());
 	for (const auto& destination : state->Midi.MidiDestinations) state->VstRenderChannels = std::max(state->VstRenderChannels, destination->RenderChannels);
 	for (const auto& destination : state->Midi.RetiredMidiDestinations) state->VstRenderChannels = std::max(state->VstRenderChannels, destination->RenderChannels);
-	state->InstrumentScratch.resize(state->VstRenderChannels * constants::MaxBlockSize);
-	state->InstrumentPtrs.resize(state->VstRenderChannels, nullptr);
-	for (auto i = 0u; i < state->VstRenderChannels; ++i)
-		state->InstrumentPtrs[i] = state->InstrumentScratch.data() + (static_cast<size_t>(i) * constants::MaxBlockSize);
-	state->VstBlockScratch.resize(state->VstRenderChannels * constants::MaxBlockSize);
-	state->VstBlockPtrs.resize(state->VstRenderChannels, nullptr);
-	for (auto i = 0u; i < state->VstRenderChannels; i++)
-		state->VstBlockPtrs[i] = state->VstBlockScratch.data() + (static_cast<size_t>(i) * constants::MaxBlockSize);
-	const auto prepareLane = [&](RackRenderLane& lane) {
-		auto width = renderWidth;
-		for (std::size_t index = 0u; index < lane.Chain->NumPlugins(); ++index)
-			if (const auto plugin = lane.Chain->GetPlugin(index)) width = std::max(width, plugin->HostedChannelCount());
-		lane.Samples.resize(static_cast<std::size_t>(width) * constants::MaxBlockSize);
-		lane.Channels.resize(width);
-		for (auto channel = 0u; channel < width; ++channel)
-			lane.Channels[channel] = lane.Samples.data() + static_cast<std::size_t>(channel) * constants::MaxBlockSize;
-	};
+	vst::PreparePlanarScratch(state->InstrumentScratch, state->InstrumentPtrs, state->VstRenderChannels);
+	vst::PreparePlanarScratch(state->VstBlockScratch, state->VstBlockPtrs, state->VstRenderChannels);
 	for (auto* lanes : {&state->StationGroups, &state->TransientGroups})
 		for (auto& lane : *lanes)
 		{
-			prepareLane(lane);
+			auto width = renderWidth;
+			for (std::size_t index = 0u; index < lane.Chain->NumPlugins(); ++index)
+				if (const auto plugin = lane.Chain->GetPlugin(index)) width = std::max(width, plugin->HostedChannelCount());
+			vst::PreparePlanarScratch(lane.Samples, lane.Channels, width);
 			if (previous)
 				for (const auto* formerLanes : {&previous->TransientGroups, &previous->StationGroups})
 				{

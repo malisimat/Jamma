@@ -8,7 +8,11 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <stdexcept>
+#include <vector>
+#include "../../include/Constants.h"
 
 #ifdef JAMMA_VST3_ENABLED
 #include "vst3sdk/pluginterfaces/vst/vstspeaker.h"
@@ -94,6 +98,19 @@ namespace vst
 		}
 	}
 #endif
+
+	// Prepare scratch before publication. Resizing samples can invalidate the channel pointers.
+	inline void PreparePlanarScratch(std::vector<float>& samples, std::vector<float*>& channels,
+		std::size_t width)
+	{
+		if (width > samples.max_size() / constants::MaxBlockSize)
+			throw std::length_error("VST scratch width exceeds storage capacity");
+
+		samples.resize(width * constants::MaxBlockSize);
+		channels.resize(width);
+		for (std::size_t channel = 0u; channel < width; ++channel)
+			channels[channel] = samples.data() + channel * constants::MaxBlockSize;
+	}
 
 	inline void CopyMonoToInputBuffers(const float* monoInput,
 		int32_t numSamples,
