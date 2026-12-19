@@ -128,8 +128,8 @@ Trigger::Trigger(TriggerParams trigParams) :
 {
 	// Binding indices are part of the fixed-size audio ingress protocol. Keep
 	// every accepted binding representable by its dedicated overflow mailbox.
-	if (_activateBindings.size() > _InputFallbackBindingCapacity ||
-		_ditchBindings.size() > _InputFallbackBindingCapacity)
+	if (_activateBindings.size() > MaxBindingCount ||
+		_ditchBindings.size() > MaxBindingCount)
 		throw std::invalid_argument("Trigger binding count exceeds fixed ingress capacity");
 	_overdubMixer = std::make_shared<AudioMixer>(
 		GetOverdubMixerParams(trigParams.InputChannels));
@@ -265,12 +265,11 @@ ActionResult Trigger::QueueExternalControlAction(bool isActivate,
 {
 	const auto eventTimeUsec = std::chrono::duration_cast<std::chrono::microseconds>(
 		action.GetActionTime().time_since_epoch()).count();
-	TriggerInputEdge edge{ rigRevision, _DirectBindingIndex,
+	TriggerInputEdge edge{ rigRevision, TriggerInputQueue::DirectBindingIndex,
 		isActivate ? TRIGGER_CONTROL_ACTIVATE : TRIGGER_CONTROL_DITCH,
 		isDown ? TRIGGER_EDGE_DOWN : TRIGGER_EDGE_UP, eventTimeUsec };
 	edge.InputGeneration = _inputLossGeneration.load(std::memory_order_acquire);
-	if (!_uiInputQueue.Push(edge))
-		_PublishInputFallback(TRIGGER_INPUT_UI, edge);
+	_uiInputQueue.PushWithFallback(edge);
 
 	return {
 		true,
@@ -308,8 +307,7 @@ ActionResult Trigger::QueueInputEvent(TriggerInputDomain domain,
 			match == DualBinding::MATCH_DOWN ? TRIGGER_EDGE_DOWN : TRIGGER_EDGE_UP,
 			edgeTimeUsec, midiSample, inputGeneration, captureMidiSource };
 		auto& queue = domain == TRIGGER_INPUT_UI ? _uiInputQueue : _jobInputQueue;
-		if (!queue.Push(edge))
-			_PublishInputFallback(domain, edge);
+		queue.PushWithFallback(edge);
 		if (admittedDown || matchedRelease)
 		{
 			const auto& binding = (control == TRIGGER_CONTROL_ACTIVATE ? _activateBindings : _ditchBindings)[bindingIndex];
@@ -336,13 +334,13 @@ ActionResult Trigger::QueueInputEvent(TriggerInputDomain domain,
 			nullptr, std::weak_ptr<base::GuiElement>() };
 	};
 
-	for (std::size_t i = 0u; i < _activateBindings.size() && i < _DirectBindingIndex; ++i)
+	for (std::size_t i = 0u; i < _activateBindings.size() && i < TriggerInputQueue::DirectBindingIndex; ++i)
 	{
 		const auto match = _activateBindings[i].Match(source, value, state, device);
 		if (match == DualBinding::MATCH_DOWN || (!pressOnly && match == DualBinding::MATCH_RELEASE))
 			return enqueue(TRIGGER_CONTROL_ACTIVATE, static_cast<std::uint16_t>(i), match);
 	}
-	for (std::size_t i = 0u; i < _ditchBindings.size() && i < _DirectBindingIndex; ++i)
+	for (std::size_t i = 0u; i < _ditchBindings.size() && i < TriggerInputQueue::DirectBindingIndex; ++i)
 	{
 		const auto match = _ditchBindings[i].Match(source, value, state, device);
 		if (match == DualBinding::MATCH_DOWN || (!pressOnly && match == DualBinding::MATCH_RELEASE))
@@ -389,7 +387,7 @@ bool Trigger::QueueAdmittedControlEnd(const KeyboardTriggerReceipt& receipt, Tri
 		receipt.Control, kind, timeUsec, midiSample};
 	edge.InputGeneration = _inputLossGeneration.load(std::memory_order_acquire);
 	auto& queue = domain == TRIGGER_INPUT_UI ? _uiInputQueue : _jobInputQueue;
-	if (!queue.Push(edge)) _PublishInputFallback(domain, edge);
+	queue.PushWithFallback(edge);
 	if (kind == TRIGGER_EDGE_CANCEL) RequestControlDrain();
 	return true;
 }
@@ -429,9 +427,9 @@ void Trigger::OnTick(Time curTime,
 	}
 	else if (!_ProcessSourceLoss(cfg, params) && controlsReady && !_retiringManualPunch)
 		_ProcessQueuedInputActions(rigRevision, cfg, params);
-	if (drain && (_retiringManualPunch || !_uiInputQueue.Empty() || !_jobInputQueue.Empty() ||
-		_uiFallbackPublicationCount.load(std::memory_order_acquire) != _consumedUiFallbackPublicationCount ||
-		_jobFallbackPublicationCount.load(std::memory_order_acquire) != _consumedJobFallbackPublicationCount))
+	if (drain && (_retiringManualPunch || !_uiInputQueue.RingEmpty() || !_jobInputQueue.RingEmpty() ||
+		_uiInputQueue.HasPendingFallbacks() ||
+		_jobInputQueue.HasPendingFallbacks()))
 		RequestControlDrain();
 	if (removing)
 	{
@@ -502,7 +500,7 @@ void Trigger::OnTick(Time curTime,
 bool Trigger::CanEditRouting() const noexcept
 {
 	return _publishedCanEditRouting.load(std::memory_order_acquire) &&
-		_uiInputQueue.Empty() && _jobInputQueue.Empty();
+		_uiInputQueue.RingEmpty() && _jobInputQueue.RingEmpty();
 }
 
 std::shared_ptr<base::BounceWriter> Trigger::CreateBounceWriter(
@@ -516,16 +514,16 @@ bool Trigger::CanApplyCaptureRouting(bool receiverChanged) const noexcept
 	return _publishedCanApplyCaptureRouting.load(std::memory_order_acquire) &&
 		(!receiverChanged || !_publishedCapturePending.load(std::memory_order_acquire)) &&
 		!HasPendingSourceLoss() &&
-		_uiInputQueue.Empty() && _jobInputQueue.Empty();
+		_uiInputQueue.RingEmpty() && _jobInputQueue.RingEmpty();
 }
 
 bool Trigger::_CanEditRoutingAtAudioBoundary() const noexcept
 {
 	return _state == TRIGSTATE_DEFAULT &&
 		!_isLastActivateDownRaw && !_isLastDitchDownRaw && !_isDitchDown &&
-		_uiInputQueue.Empty() && _jobInputQueue.Empty() &&
-		_uiFallbackPublicationCount.load(std::memory_order_acquire) == _consumedUiFallbackPublicationCount &&
-		_jobFallbackPublicationCount.load(std::memory_order_acquire) == _consumedJobFallbackPublicationCount &&
+		_uiInputQueue.RingEmpty() && _jobInputQueue.RingEmpty() &&
+		!_uiInputQueue.HasPendingFallbacks() &&
+		!_jobInputQueue.HasPendingFallbacks() &&
 		_delayedActionCount == 0u &&
 		_delayedPunchActionCount == 0u &&
 		_pendingCompletion == STRUCTURAL_NONE &&
@@ -539,9 +537,9 @@ bool Trigger::_CanApplyCaptureRoutingAtAudioBoundary() const noexcept
 	return _state == TRIGSTATE_DEFAULT &&
 		!HasPendingSourceLoss() &&
 		!_isLastActivateDownRaw && !_isLastDitchDownRaw && !_isDitchDown &&
-		_uiInputQueue.Empty() && _jobInputQueue.Empty() &&
-		_uiFallbackPublicationCount.load(std::memory_order_acquire) == _consumedUiFallbackPublicationCount &&
-		_jobFallbackPublicationCount.load(std::memory_order_acquire) == _consumedJobFallbackPublicationCount &&
+		_uiInputQueue.RingEmpty() && _jobInputQueue.RingEmpty() &&
+		!_uiInputQueue.HasPendingFallbacks() &&
+		!_jobInputQueue.HasPendingFallbacks() &&
 		_delayedActionCount == 0u &&
 		_delayedPunchActionCount == 0u &&
 		_pendingCompletion == STRUCTURAL_NONE &&
@@ -577,16 +575,8 @@ bool Trigger::_ApplyControlFence(const std::optional<io::UserConfig>& cfg,
 
 	// Admission is closed until this receipt. Each lane is single-reader and
 	// bounded, and the fence also accounts for the legacy overflow mailboxes.
-	TriggerInputEdge discarded;
-	for (std::size_t i = 0; i < _InputQueueCapacity && _uiInputQueue.Pop(discarded); ++i) {}
-	for (std::size_t i = 0; i < _InputQueueCapacity && _jobInputQueue.Pop(discarded); ++i) {}
-	for (std::size_t i = 0; i < _InputFallbackCount; ++i)
-	{
-		_consumedUiFallbackSequences[i] = _uiInputFallbacks[i].Sequence.load(std::memory_order_acquire);
-		_consumedJobFallbackSequences[i] = _jobInputFallbacks[i].Sequence.load(std::memory_order_acquire);
-	}
-	_consumedUiFallbackPublicationCount = _uiFallbackPublicationCount.load(std::memory_order_acquire);
-	_consumedJobFallbackPublicationCount = _jobFallbackPublicationCount.load(std::memory_order_acquire);
+	_uiInputQueue.DiscardAtControlFence();
+	_jobInputQueue.DiscardAtControlFence();
 	for (auto& binding : _activateBindings) binding.Reset();
 	for (auto& binding : _ditchBindings) binding.Reset();
 	_isLastActivateDown = _isLastActivateDownRaw = false;
@@ -745,7 +735,7 @@ bool Trigger::_ApplyInputEdge(const TriggerInputEdge& edge,
 			_activationOutcomeCount.fetch_add(1u, std::memory_order_release);
 		return changed;
 	};
-	if (edge.BindingIndex == _DirectBindingIndex)
+	if (edge.BindingIndex == TriggerInputQueue::DirectBindingIndex)
 	{
 		if (isActivate)
 		{
@@ -817,14 +807,11 @@ void Trigger::_ProcessQueuedInputActions(std::uint64_t rigRevision,
 			return first.ManualSequence <= second.ManualSequence;
 		return first.EventTimeUsec <= second.EventTimeUsec;
 	};
-	const auto uiFallbackPublicationCount =
-		_uiFallbackPublicationCount.load(std::memory_order_acquire);
-	const auto jobFallbackPublicationCount =
-		_jobFallbackPublicationCount.load(std::memory_order_acquire);
-	if (uiFallbackPublicationCount == _consumedUiFallbackPublicationCount &&
-		jobFallbackPublicationCount == _consumedJobFallbackPublicationCount)
+	const auto uiFallbackPublication = _uiInputQueue.ObserveFallbackPublication();
+	const auto jobFallbackPublication = _jobInputQueue.ObserveFallbackPublication();
+	if (!uiFallbackPublication.Pending && !jobFallbackPublication.Pending)
 	{
-		for (std::size_t consumed = 0u; consumed < (_InputQueueCapacity * 2u); ++consumed)
+		for (std::size_t consumed = 0u; consumed < (TriggerInputQueue::Capacity * 2u); ++consumed)
 		{
 			if (_pendingCompletion != STRUCTURAL_NONE || _retiringManualPunch)
 				return;
@@ -845,10 +832,7 @@ void Trigger::_ProcessQueuedInputActions(std::uint64_t rigRevision,
 				(chooseUi ? !hasJob && _jobInputQueue.Peek(other) : !hasUi && _uiInputQueue.Peek(other)) &&
 				other.RigRevision <= rigRevision && before(other, candidate))
 				continue;
-			if (chooseUi)
-				_uiInputQueue.Pop(edge);
-			else
-				_jobInputQueue.Pop(edge);
+			(chooseUi ? _uiInputQueue : _jobInputQueue).Pop(edge);
 			if (edge.RigRevision == rigRevision)
 				_ApplyInputEdge(edge, cfg, params);
 			else if (edge.Gesture && edge.Edge != TRIGGER_EDGE_DOWN)
@@ -857,163 +841,58 @@ void Trigger::_ProcessQueuedInputActions(std::uint64_t rigRevision,
 		return;
 	}
 
-	std::array<TriggerInputEdge, _InputFallbackCount> uiFallbackEdges{};
-	std::array<TriggerInputEdge, _InputFallbackCount> jobFallbackEdges{};
-	std::array<std::uint64_t, _InputFallbackCount> uiFallbackSequences{};
-	std::array<std::uint64_t, _InputFallbackCount> jobFallbackSequences{};
-	std::array<bool, _InputFallbackCount> hasUiFallback{};
-	std::array<bool, _InputFallbackCount> hasJobFallback{};
-	for (std::size_t index = 0u; index < _InputFallbackCount; ++index)
-	{
-		hasUiFallback[index] = _uiInputFallbacks[index].ReadLatest(
-			_consumedUiFallbackSequences[index], uiFallbackEdges[index], uiFallbackSequences[index]);
-		hasJobFallback[index] = _jobInputFallbacks[index].ReadLatest(
-			_consumedJobFallbackSequences[index], jobFallbackEdges[index], jobFallbackSequences[index]);
-	}
+	TriggerInputQueue::FallbackBatch uiFallbacks, jobFallbacks;
+	TriggerInputQueue::ReadFallbacks(_uiInputQueue, uiFallbacks, _jobInputQueue, jobFallbacks);
 
-	constexpr auto maxActions = (_InputQueueCapacity * 2u) + (_InputFallbackCount * 2u);
+	constexpr auto queueHead = TriggerInputQueue::FallbackCount;
+	constexpr auto maxActions = 2u * (TriggerInputQueue::Capacity + TriggerInputQueue::FallbackCount);
 	for (std::size_t consumed = 0u; consumed < maxActions; ++consumed)
 	{
 		if (_pendingCompletion != STRUCTURAL_NONE || _retiringManualPunch)
 			break;
+		TriggerInputQueue* selectedQueue = nullptr;
+		std::size_t selectedFallback = queueHead;
+		std::int64_t selectedTime = 0;
 		TriggerInputEdge uiEdge, jobEdge;
 		const bool hasUi = _uiInputQueue.Peek(uiEdge);
 		const bool hasJob = _jobInputQueue.Peek(jobEdge);
-		int selectedDomain = -1;
-		std::size_t selectedFallback = _InputFallbackCount;
-		std::int64_t selectedTime = (std::numeric_limits<std::int64_t>::max)();
-		auto consider = [&](int domain, std::size_t fallbackIndex, bool available,
-			const TriggerInputEdge& candidate)
+		const auto consider = [&](TriggerInputQueue& queue, std::size_t index,
+			bool available, const TriggerInputEdge& candidate)
 		{
-			// Input dispatch can publish the next rig before its audio boundary.
-			// Preserve that revision's release in both queues and fallback mailboxes.
-			if (available && committed(candidate) && candidate.RigRevision <= rigRevision && (candidate.EventTimeUsec < selectedTime ||
-				(candidate.EventTimeUsec == selectedTime &&
-					(selectedDomain < 0 || domain < selectedDomain ||
-						(domain == selectedDomain && fallbackIndex < selectedFallback)))))
+			// Preserve future releases until their rig revision reaches the callback.
+			if (available && committed(candidate) && candidate.RigRevision <= rigRevision
+				&& (!selectedQueue || candidate.EventTimeUsec < selectedTime))
 			{
-				selectedDomain = domain;
-				selectedFallback = fallbackIndex;
+				selectedQueue = &queue;
+				selectedFallback = index;
 				selectedTime = candidate.EventTimeUsec;
 			}
 		};
-		// Stable equal-time priority: UI queue, UI mailboxes, job queue, job mailboxes.
-		consider(0, 0u, hasUi, uiEdge);
-		for (std::size_t index = 0u; index < _InputFallbackCount; ++index)
-			consider(1, index, hasUiFallback[index], uiFallbackEdges[index]);
-		consider(2, 0u, hasJob, jobEdge);
-		for (std::size_t index = 0u; index < _InputFallbackCount; ++index)
-			consider(3, index, hasJobFallback[index], jobFallbackEdges[index]);
-		TriggerInputEdge edge;
-		switch (selectedDomain)
+		const auto considerQueue = [&](TriggerInputQueue& queue, bool hasHead, const TriggerInputEdge& head,
+			const TriggerInputQueue::FallbackBatch& fallbacks)
 		{
-		case 0: _uiInputQueue.Pop(edge); break;
-		case 1:
-			edge = uiFallbackEdges[selectedFallback];
-			hasUiFallback[selectedFallback] = false;
-			_consumedUiFallbackSequences[selectedFallback] = uiFallbackSequences[selectedFallback];
-			break;
-		case 2: _jobInputQueue.Pop(edge); break;
-		case 3:
-			edge = jobFallbackEdges[selectedFallback];
-			hasJobFallback[selectedFallback] = false;
-			_consumedJobFallbackSequences[selectedFallback] = jobFallbackSequences[selectedFallback];
-			break;
-		default: goto input_fallbacks_consumed;
+			consider(queue, queueHead, hasHead, head);
+			for (std::size_t index = 0u; index < fallbacks.size(); ++index)
+				consider(queue, index, fallbacks[index].Sequence != 0u, fallbacks[index].Edge);
+		};
+		// Keep the first equal-time candidate: UI ring, UI fallbacks, job ring, job fallbacks.
+		considerQueue(_uiInputQueue, hasUi, uiEdge, uiFallbacks);
+		considerQueue(_jobInputQueue, hasJob, jobEdge, jobFallbacks);
+		if (!selectedQueue) break;
+
+		TriggerInputEdge edge;
+		if (selectedFallback == queueHead)
+			selectedQueue->Pop(edge);
+		else
+		{
+			auto& fallbacks = selectedQueue == &_uiInputQueue ? uiFallbacks : jobFallbacks;
+			selectedQueue->ConsumeFallback(fallbacks, selectedFallback, edge);
 		}
-		if (edge.RigRevision != rigRevision) continue;
-		_ApplyInputEdge(edge, cfg, params);
+		if (edge.RigRevision == rigRevision)
+			_ApplyInputEdge(edge, cfg, params);
 	}
-	input_fallbacks_consumed:
-	// Keep the fast path disabled until a paused merge has consumed every observed mailbox value.
-	if (_InputFallbacksConsumed(_uiInputFallbacks, _consumedUiFallbackSequences))
-		_consumedUiFallbackPublicationCount = uiFallbackPublicationCount;
-	if (_InputFallbacksConsumed(_jobInputFallbacks, _consumedJobFallbackSequences))
-		_consumedJobFallbackPublicationCount = jobFallbackPublicationCount;
-}
-
-std::size_t Trigger::_InputFallbackIndex(const TriggerInputEdge& edge) noexcept
-{
-	const auto bindingIndex = edge.BindingIndex == _DirectBindingIndex ?
-		_InputFallbackBindingCapacity : static_cast<std::size_t>(edge.BindingIndex);
-	if (bindingIndex >= _InputFallbackBindingsPerControl)
-		return _InputFallbackCount;
-	const auto controlOffset = edge.Control == TRIGGER_CONTROL_ACTIVATE ?
-		0u : _InputFallbackBindingsPerControl;
-	return controlOffset + bindingIndex;
-}
-
-void Trigger::_PublishInputFallback(TriggerInputDomain domain,
-	const TriggerInputEdge& edge) noexcept
-{
-	const auto index = _InputFallbackIndex(edge);
-	if (index >= _InputFallbackCount)
-		return;
-	auto& fallbacks = domain == TRIGGER_INPUT_UI ? _uiInputFallbacks : _jobInputFallbacks;
-	fallbacks[index].Publish(edge);
-	auto& publicationCount = domain == TRIGGER_INPUT_UI ?
-		_uiFallbackPublicationCount : _jobFallbackPublicationCount;
-	publicationCount.fetch_add(1u, std::memory_order_release);
-}
-
-bool Trigger::_InputFallbacksConsumed(
-	const std::array<InputFallback, _InputFallbackCount>& fallbacks,
-	const std::array<std::uint64_t, _InputFallbackCount>& consumedSequences) const noexcept
-{
-	for (std::size_t index = 0u; index < _InputFallbackCount; ++index)
-	{
-		if (fallbacks[index].Sequence.load(std::memory_order_acquire) != consumedSequences[index])
-			return false;
-	}
-	return true;
-}
-
-void Trigger::InputFallback::Publish(const TriggerInputEdge& edge) noexcept
-{
-	Sequence.fetch_add(1u, std::memory_order_acq_rel);
-	RigRevision.store(edge.RigRevision, std::memory_order_relaxed);
-	InputGeneration.store(edge.InputGeneration, std::memory_order_relaxed);
-	BindingIndex.store(edge.BindingIndex, std::memory_order_relaxed);
-	Control.store(static_cast<std::uint8_t>(edge.Control), std::memory_order_relaxed);
-	Edge.store(static_cast<std::uint8_t>(edge.Edge), std::memory_order_relaxed);
-	EventTimeUsec.store(edge.EventTimeUsec, std::memory_order_relaxed);
-	MidiSample.store(edge.MidiSample.value_or(0u), std::memory_order_relaxed);
-	HasMidiSample.store(edge.MidiSample.has_value(), std::memory_order_relaxed);
-	CaptureMidiChannel.store(edge.CaptureMidiSource ? edge.CaptureMidiSource->EffectiveChannel : 16u, std::memory_order_relaxed);
-	const auto device = edge.CaptureMidiSource ? edge.CaptureMidiSource->DeviceIndex : std::nullopt;
-	CaptureMidiDeviceIndex.store(device ? *device : 65536u, std::memory_order_relaxed);
-	Sequence.fetch_add(1u, std::memory_order_release);
-}
-
-bool Trigger::InputFallback::ReadLatest(std::uint64_t consumedSequence,
-	TriggerInputEdge& edge,
-	std::uint64_t& observedSequence) const noexcept
-{
-	const auto before = Sequence.load(std::memory_order_acquire);
-	if (before == 0u || before == consumedSequence || (before & 1u) != 0u)
-		return false;
-	edge.RigRevision = RigRevision.load(std::memory_order_relaxed);
-	edge.InputGeneration = InputGeneration.load(std::memory_order_relaxed);
-	edge.BindingIndex = BindingIndex.load(std::memory_order_relaxed);
-	edge.Control = static_cast<TriggerControl>(Control.load(std::memory_order_relaxed));
-	edge.Edge = static_cast<TriggerEdge>(Edge.load(std::memory_order_relaxed));
-	edge.EventTimeUsec = EventTimeUsec.load(std::memory_order_relaxed);
-	edge.MidiSample = HasMidiSample.load(std::memory_order_relaxed)
-		? std::optional<std::uint32_t>(MidiSample.load(std::memory_order_relaxed))
-		: std::nullopt;
-	const auto captureChannel = CaptureMidiChannel.load(std::memory_order_relaxed);
-	edge.CaptureMidiSource.reset();
-	if (captureChannel < 16u)
-	{
-		const auto device = CaptureMidiDeviceIndex.load(std::memory_order_relaxed);
-		edge.CaptureMidiSource = TriggerAction::MidiCaptureSource{captureChannel,
-			device < 65536u ? std::optional(static_cast<std::uint16_t>(device)) : std::nullopt};
-	}
-	const auto after = Sequence.load(std::memory_order_acquire);
-	if (before != after || (after & 1u) != 0u)
-		return false;
-	observedSequence = after;
-	return true;
+	_uiInputQueue.FinishFallbackRead(uiFallbackPublication.Count);
+	_jobInputQueue.FinishFallbackRead(jobFallbackPublication.Count);
 }
 
 void Trigger::_PublishTriggerStateSnapshot() noexcept
@@ -1030,8 +909,8 @@ void Trigger::_PublishTriggerStateSnapshot() noexcept
 
 bool Trigger::AddBinding(DualBinding activate, DualBinding ditch)
 {
-	if (_activateBindings.size() >= _InputFallbackBindingCapacity ||
-		_ditchBindings.size() >= _InputFallbackBindingCapacity)
+	if (_activateBindings.size() >= MaxBindingCount ||
+		_ditchBindings.size() >= MaxBindingCount)
 		return false;
 	_activateBindings.push_back(activate);
 	_ditchBindings.push_back(ditch);
@@ -1345,18 +1224,8 @@ void Trigger::Reset()
 	}
 	_jobTakeHistorySize = 0u;
 	_PublishJobHistory();
-	_uiInputQueue.Clear();
-	_jobInputQueue.Clear();
-	for (auto& fallback : _uiInputFallbacks)
-		fallback.Sequence.store(0u, std::memory_order_release);
-	for (auto& fallback : _jobInputFallbacks)
-		fallback.Sequence.store(0u, std::memory_order_release);
-	_uiFallbackPublicationCount.store(0u, std::memory_order_release);
-	_jobFallbackPublicationCount.store(0u, std::memory_order_release);
-	_consumedUiFallbackSequences.fill(0u);
-	_consumedJobFallbackSequences.fill(0u);
-	_consumedUiFallbackPublicationCount = 0u;
-	_consumedJobFallbackPublicationCount = 0u;
+	_uiInputQueue.ClearAfterReadersStopped();
+	_jobInputQueue.ClearAfterReadersStopped();
 }
 
 std::string Trigger::Name() const

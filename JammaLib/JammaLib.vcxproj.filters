@@ -142,6 +142,9 @@
     <ClInclude Include="src\engine\Trigger.h">
       <Filter>src\engine</Filter>
     </ClInclude>
+    <ClInclude Include="src\engine\TriggerInputQueue.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
     <ClInclude Include="src\utils\StringUtils.h">
       <Filter>src\utils</Filter>
     </ClInclude>
@@ -920,6 +923,9 @@
       <Filter>src\utils</Filter>
     </ClCompile>
     <ClCompile Include="src\engine\Trigger.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\TriggerInputQueue.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
     <ClCompile Include="src\graphics\Window.cpp">
