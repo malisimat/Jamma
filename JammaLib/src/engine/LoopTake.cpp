@@ -510,7 +510,6 @@ void LoopTake::BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std
 	_playbackRateBlock = block;
 	_playbackRateBlock.MasterLength = 0u;
 	_playbackRateBlock.MasterRecordingRate = 1.0;
-	_playbackRateHistory = &_sourceRateHistory;
 	_masterRateHistory = history;
 	_playbackDeviceStart = deviceStart;
 	_hasPlaybackRateBlock = true;
@@ -632,7 +631,7 @@ void LoopTake::ResetPlaybackRateHistoryForDevice(unsigned int sampleRate)
 	_sourceRateHistoryWindow = static_cast<std::uint64_t>(sampleRate) * 2u + constants::MaxLoopFadeSamps + 128u;
 	_sourceRateHistory.Prepare(static_cast<std::size_t>(_sourceRateHistoryWindow + 2u));
 	_sourceRateHistoryStarted = false;
-	_playbackRateHistory = nullptr;
+	_midiProgressFrame.reset();
 	_masterRateHistory = nullptr;
 	_captureRateHistory.store(nullptr, std::memory_order_release);
 	_captureRateOriginReady.store(false, std::memory_order_release);
@@ -831,14 +830,15 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
 		- _triggerCaptureTiming.SourceAgeSamps + _triggerCaptureTiming.DelaySamps;
 	const auto physicalInputStart = deviceSample >= _triggerCaptureTiming.SourceAgeSamps
 		? deviceSample - _triggerCaptureTiming.SourceAgeSamps : 0u;
-	if (_captureRateOriginReady.load(std::memory_order_acquire) && _playbackRateHistory)
+	const auto* rateHistory = _hasPlaybackRateBlock ? &_sourceRateHistory : nullptr;
+	if (_captureRateOriginReady.load(std::memory_order_acquire) && rateHistory)
 	{
 		// Independent recording keeps physical input samples unchanged. Overdub
 		// and punch still write into their inherited source ruler.
 		_captureUsesRateMapping = !_independentRecording;
 		if (_captureUsesRateMapping && deviceSample >= _triggerCaptureTiming.SourceAgeSamps)
 		{
-			const auto point = _playbackRateHistory->Query(physicalInputStart);
+			const auto point = rateHistory->Query(physicalInputStart);
 			if (!point)
 			{
 				_captureCancelled.store(true, std::memory_order_release);
@@ -849,7 +849,7 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
 		}
 	}
 	for (const auto& loop : state->Loops)
-		if (loop) loop->SetCaptureRateHistoryAtAudioBoundary(_captureUsesRateMapping ? _playbackRateHistory : nullptr,
+		if (loop) loop->SetCaptureRateHistoryAtAudioBoundary(_captureUsesRateMapping ? rateHistory : nullptr,
 			physicalInputStart, _captureRateOrigin, 1.0);
 	const auto begin = static_cast<std::int64_t>(constants::MaxLoopFadeSamps)
 		+ _triggerCaptureTiming.DelaySamps - _triggerCaptureTiming.SeamSamps;
@@ -1270,9 +1270,7 @@ void LoopTake::EndMultiPlay(unsigned int numSamps)
 		if (loop) loop->EndMultiPlay(numSamps);
 	if (_hasPlaybackRateBlock)
 	{
-		auto cursor = _playbackRateBlock.Cursor();
-		if (!_playbackRateBlock.IsConstant())
-			for (auto frame = 0u; frame < numSamps; ++frame) cursor.Next();
+		const auto cursor = _playbackRateBlock.CursorAfter(numSamps);
 		_sourceVelocity = cursor.SourceVelocity();
 		_sourcePhaseError = cursor.SourcePhaseError();
 		_sourceTransitionActive = _sourcePhaseError != 0.0
@@ -1321,8 +1319,7 @@ void LoopTake::EndMultiPlay(unsigned int numSamps)
 	const auto midiLoopLength = _midiVisualLoopLength.load(std::memory_order_relaxed);
 	if (midiLoopLength > 0ul && !_firstMasterActivationPending.load(std::memory_order_acquire))
 	{
-		const auto advance = _hasPlaybackRateBlock
-			? _playbackRateBlock.Advance(numSamps) : static_cast<double>(numSamps);
+		const auto advance = _MidiSourceProgressAtFrame(numSamps);
 		const auto complete = std::floor(_midiSourceFraction + advance);
 		_midiSourceFraction += advance - complete;
 		if (_midiSourceOriginInitialised)
@@ -2626,7 +2623,7 @@ unsigned int LoopTake::ReadPreparedMidiBlock(std::span<const std::shared_ptr<mid
 			indexedSink.SetPlaybackRate(_playbackRateBlock, 1.0, _midiSourceFraction);
 			const auto first = static_cast<std::uint32_t>(std::ceil(_midiSourceFraction));
 			const auto end = static_cast<std::uint32_t>(std::ceil(_midiSourceFraction
-				+ _playbackRateBlock.Advance(numSamples)));
+				+ _MidiSourceProgressAtFrame(numSamples)));
 			midiLoop->ReadBlock(streamStart + first, end - first, indexedSink);
 		}
 		else

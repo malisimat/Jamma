@@ -783,7 +783,6 @@ namespace engine
 		std::int64_t _midiSourceWhole = 0;
 		bool _midiSourceOriginInitialised = false;
 		bool _hasPlaybackRateBlock = false;
-		const audio::PlaybackRateHistory* _playbackRateHistory = nullptr; // Callback-only borrowed owner.
 		const audio::PlaybackRateHistory* _masterRateHistory = nullptr;
 		std::uint64_t _playbackDeviceStart = 0u;
 		audio::SourcePosition _captureRateOrigin;
