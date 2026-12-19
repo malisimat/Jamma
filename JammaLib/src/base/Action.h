@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <memory>
+#include <utility>
 #include "../utils/CommonTypes.h"
 #include "Timer.h"
 #include "../audio/AudioDevice.h"
@@ -23,26 +24,18 @@ namespace base
 		};
 
 	public:
-		Action() :
-			_actionTime(std::chrono::steady_clock::now()),
-			_userConfig(std::nullopt)
-		{};
-
-		~Action() {};
-
-	public:
 		Time GetActionTime() const { return _actionTime; }
 		void SetActionTime(Time time) { _actionTime = time; }
 
 		std::optional<io::UserConfig> GetUserConfig() const { return _userConfig; }
-		void SetUserConfig(io::UserConfig cfg) { _userConfig = cfg; }
+		void SetUserConfig(io::UserConfig cfg) { _userConfig = std::move(cfg); }
 
 		std::optional<audio::AudioStreamParams> GetAudioParams() const { return _audioStreamParams; }
-		void SetAudioParams(audio::AudioStreamParams params) { _audioStreamParams = params; }
+		void SetAudioParams(audio::AudioStreamParams params) { _audioStreamParams = std::move(params); }
 
 	protected:
-		Time _actionTime;
+		Time _actionTime = std::chrono::steady_clock::now();
 		std::optional<io::UserConfig> _userConfig;
-		std::optional< audio::AudioStreamParams> _audioStreamParams;
+		std::optional<audio::AudioStreamParams> _audioStreamParams;
 	};
 }
