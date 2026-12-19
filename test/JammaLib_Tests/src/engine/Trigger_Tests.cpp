@@ -4,6 +4,8 @@
 #include "../gui/LoopGridEditorTestAccess.h"
 
 #include "gtest/gtest.h"
+#include <initializer_list>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include "resources/ResourceLib.h"
@@ -297,6 +299,44 @@ std::unique_ptr<Trigger> MakeDefaultTrigger(std::shared_ptr<ActionReceiver> rece
 	return std::move(trigger);
 }
 
+struct TriggerKeyEdge
+{
+	unsigned int Key;
+	decltype(KeyAction::KeyActionType) State;
+	int ExpectedCalls;
+	std::optional<TriggerAction::TriggerActionType> ExpectedAction = std::nullopt;
+	std::optional<unsigned int> AdvanceMs = std::nullopt;
+	bool CheckPreviousMatch = false;
+};
+
+static void RunTriggerKeyEdges(Trigger& trigger, MockedTriggerReceiver& receiver,
+	std::initializer_list<TriggerKeyEdge> edges)
+{
+	auto action = KeyAction();
+	std::optional<Time> time;
+	std::size_t index = 0u;
+	for (const auto& edge : edges)
+	{
+		SCOPED_TRACE(testing::Message() << "Edge " << index << ", key " << edge.Key
+			<< (edge.State == KeyAction::KEY_DOWN ? " down" : " up"));
+		++index;
+		if (edge.ExpectedAction)
+			receiver.SetExpected(*edge.ExpectedAction);
+		if (edge.AdvanceMs)
+		{
+			if (!time) time = GetTime();
+			time = OffsetTime(*time, *edge.AdvanceMs);
+			action.SetActionTime(*time);
+		}
+		action.KeyChar = edge.Key;
+		action.KeyActionType = edge.State;
+		trigger.OnAction(action);
+		if (edge.ExpectedAction || edge.CheckPreviousMatch)
+			ASSERT_TRUE(receiver.GetLastMatched());
+		ASSERT_EQ(edge.ExpectedCalls, receiver.GetNumTimesCalled());
+	}
+}
+
 std::shared_ptr<Trigger> MakeSharedDefaultTrigger(unsigned int debounceMs = 0u)
 {
 	auto activateBind = engine::DualBinding();
@@ -344,23 +384,14 @@ std::shared_ptr<Trigger> MakeTriggerFromRigDefinition(const io::RigFile::Trigger
 	return trigger.has_value() ? trigger.value() : nullptr;
 }
 
-TEST(Trigger, DitchesLoop) {
+TEST(Trigger, DitchReleaseWithoutPressDoesNotDitch) {
 	auto receiver = std::make_shared<MockedTriggerReceiver>();
 	auto trigger = MakeDefaultTrigger(receiver, 0);
-	auto action = KeyAction();;
-	actions::ActionResult actionRes;
-
-	receiver->SetExpected(TriggerAction::TRIGGER_REC_START);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-
-	receiver->SetExpected(TriggerAction::TRIGGER_DITCH);
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
+	RunTriggerKeyEdges(*trigger, *receiver, {
+		{ ActivateChar, KeyAction::KEY_DOWN, 1, TriggerAction::TRIGGER_REC_START },
+		// A release without a ditch press leaves the earlier record-start match intact.
+		{ .Key = DitchChar, .State = KeyAction::KEY_UP, .ExpectedCalls = 1, .CheckPreviousMatch = true },
+	});
 }
 
 TEST(Trigger, ExternalControlActionsDriveTheExistingStateMachine) {
@@ -593,32 +624,12 @@ TEST(Trigger, ResetClearsPublishedDitchState) {
 TEST(Trigger, RecordsTwoLoops) {
 	auto receiver = std::make_shared<MockedTriggerReceiver>();
 	auto trigger = MakeDefaultTrigger(receiver, 0);
-	auto action = KeyAction();
-	actions::ActionResult actionRes;
-
-	receiver->SetExpected(TriggerAction::TRIGGER_REC_START);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	receiver->SetExpected(TriggerAction::TRIGGER_REC_END);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
+	RunTriggerKeyEdges(*trigger, *receiver, {
+		{ ActivateChar, KeyAction::KEY_DOWN, 1, TriggerAction::TRIGGER_REC_START },
+		{ ActivateChar, KeyAction::KEY_UP, 1 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 2, TriggerAction::TRIGGER_REC_END },
+		{ ActivateChar, KeyAction::KEY_UP, 2 },
+	});
 }
 
 TEST(Trigger, SerialBindingFromRigOnlyMatchesSerialSource) {
@@ -690,251 +701,73 @@ TEST(Trigger, IndependentReleaseEventKeepsItsConfiguredPressPair)
 TEST(Trigger, NoReleaseSkipsAction) {
 	auto receiver = std::make_shared<MockedTriggerReceiver>();
 	auto trigger = MakeDefaultTrigger(receiver, 0);
-	auto action = KeyAction();
-	actions::ActionResult actionRes;
-
-	receiver->SetExpected(TriggerAction::TRIGGER_REC_START);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
+	RunTriggerKeyEdges(*trigger, *receiver, {
+		{ ActivateChar, KeyAction::KEY_DOWN, 1, TriggerAction::TRIGGER_REC_START },
+		{ .Key = ActivateChar, .State = KeyAction::KEY_DOWN, .ExpectedCalls = 1, .CheckPreviousMatch = true },
+	});
 }
 
 TEST(Trigger, OverDubReleasingActivateFirst) {
 	auto receiver = std::make_shared<MockedTriggerReceiver>();
 	auto trigger = MakeDefaultTrigger(receiver, 0);
-	auto action = KeyAction();
-	actions::ActionResult actionRes;
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(0, receiver->GetNumTimesCalled());
-
-	receiver->SetExpected(TriggerAction::TRIGGER_OVERDUB_START);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	receiver->SetExpected(TriggerAction::TRIGGER_PUNCHIN_START);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
-
-	receiver->SetExpected(TriggerAction::TRIGGER_PUNCHIN_END);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(3, receiver->GetNumTimesCalled());
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(3, receiver->GetNumTimesCalled());
-
-	receiver->SetExpected(TriggerAction::TRIGGER_OVERDUB_END);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(4, receiver->GetNumTimesCalled());
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(4, receiver->GetNumTimesCalled());
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(4, receiver->GetNumTimesCalled());
+	RunTriggerKeyEdges(*trigger, *receiver, {
+		{ DitchChar, KeyAction::KEY_DOWN, 0 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 1, TriggerAction::TRIGGER_OVERDUB_START },
+		{ ActivateChar, KeyAction::KEY_UP, 1 },
+		{ DitchChar, KeyAction::KEY_UP, 1 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 2, TriggerAction::TRIGGER_PUNCHIN_START },
+		{ ActivateChar, KeyAction::KEY_UP, 3, TriggerAction::TRIGGER_PUNCHIN_END },
+		{ DitchChar, KeyAction::KEY_DOWN, 3 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 4, TriggerAction::TRIGGER_OVERDUB_END },
+		{ ActivateChar, KeyAction::KEY_UP, 4 },
+		{ DitchChar, KeyAction::KEY_UP, 4 },
+	});
 }
 
 TEST(Trigger, OverDubReleasingDitchFirst) {
 	auto receiver = std::make_shared<MockedTriggerReceiver>();
 	auto trigger = MakeDefaultTrigger(receiver, 0);
-	auto action = KeyAction();
-	actions::ActionResult actionRes;
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(0, receiver->GetNumTimesCalled());
-
-	receiver->SetExpected(TriggerAction::TRIGGER_OVERDUB_START);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	receiver->SetExpected(TriggerAction::TRIGGER_OVERDUB_END);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
+	RunTriggerKeyEdges(*trigger, *receiver, {
+		{ DitchChar, KeyAction::KEY_DOWN, 0 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 1, TriggerAction::TRIGGER_OVERDUB_START },
+		{ DitchChar, KeyAction::KEY_UP, 1 },
+		{ ActivateChar, KeyAction::KEY_UP, 1 },
+		{ DitchChar, KeyAction::KEY_DOWN, 1 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 2, TriggerAction::TRIGGER_OVERDUB_END },
+		{ DitchChar, KeyAction::KEY_UP, 2 },
+		{ ActivateChar, KeyAction::KEY_UP, 2 },
+	});
 }
 
 TEST(Trigger, OverDubNotReleasingActivateBeforeDub) {
 	auto receiver = std::make_shared<MockedTriggerReceiver>();
 	auto trigger = MakeDefaultTrigger(receiver, 0);
-	auto action = KeyAction();
-	actions::ActionResult actionRes;
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(0, receiver->GetNumTimesCalled());
-
-	receiver->SetExpected(TriggerAction::TRIGGER_OVERDUB_START);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	receiver->SetExpected(TriggerAction::TRIGGER_OVERDUB_END);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
+	RunTriggerKeyEdges(*trigger, *receiver, {
+		{ DitchChar, KeyAction::KEY_DOWN, 0 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 1, TriggerAction::TRIGGER_OVERDUB_START },
+		{ DitchChar, KeyAction::KEY_DOWN, 1 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 1 },
+		{ ActivateChar, KeyAction::KEY_UP, 1 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 2, TriggerAction::TRIGGER_OVERDUB_END },
+		{ DitchChar, KeyAction::KEY_UP, 2 },
+	});
 }
 
 
 TEST(Trigger, DebounceSimpleTest) {
 	auto receiver = std::make_shared<MockedTriggerReceiver>();
-	auto debounceMs = 100;
+	constexpr auto debounceMs = 100u;
 	auto trigger = MakeDefaultTrigger(receiver, debounceMs);
-	auto action = KeyAction();
-	actions::ActionResult actionRes;
-	auto curTime = GetTime();
-
-	receiver->SetExpected(TriggerAction::TRIGGER_REC_START);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	action.SetActionTime(curTime);
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	curTime = OffsetTime(curTime, debounceMs/2);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	action.SetActionTime(curTime);
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	curTime = OffsetTime(curTime, debounceMs/2);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	action.SetActionTime(curTime);
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	curTime = OffsetTime(curTime, debounceMs/2);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	action.SetActionTime(curTime);
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(1, receiver->GetNumTimesCalled());
-
-	curTime = OffsetTime(curTime, debounceMs*2);
-	receiver->SetExpected(TriggerAction::TRIGGER_REC_END);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	action.SetActionTime(curTime);
-	actionRes = trigger->OnAction(action);
-	ASSERT_TRUE(receiver->GetLastMatched());
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
-
-	curTime = OffsetTime(curTime, debounceMs/2);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	action.SetActionTime(curTime);
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
-
-	curTime = OffsetTime(curTime, debounceMs/2);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	action.SetActionTime(curTime);
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
-
-	curTime = OffsetTime(curTime, debounceMs/2);
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_UP;
-	action.SetActionTime(curTime);
-	actionRes = trigger->OnAction(action);
-	ASSERT_EQ(2, receiver->GetNumTimesCalled());
+	RunTriggerKeyEdges(*trigger, *receiver, {
+		{ ActivateChar, KeyAction::KEY_DOWN, 1, TriggerAction::TRIGGER_REC_START, 0u },
+		{ ActivateChar, KeyAction::KEY_UP, 1, {}, debounceMs / 2 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 1, {}, debounceMs / 2 },
+		{ ActivateChar, KeyAction::KEY_UP, 1, {}, debounceMs / 2 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 2, TriggerAction::TRIGGER_REC_END, debounceMs * 2 },
+		{ ActivateChar, KeyAction::KEY_UP, 2, {}, debounceMs / 2 },
+		{ ActivateChar, KeyAction::KEY_DOWN, 2, {}, debounceMs / 2 },
+		{ ActivateChar, KeyAction::KEY_UP, 2, {}, debounceMs / 2 },
+	});
 }
 
 TEST(Trigger, BounceWriterFollowsDelayedPunchMixerChanges) {
@@ -996,37 +829,36 @@ TEST(Trigger, BounceWriterFollowsDelayedPunchMixerChanges) {
 	EXPECT_GT(sink->LastBounceLevel, 0.9f);
 }
 
+static io::UserConfig DelayedPunchConfig()
+{
+	io::UserConfig cfg;
+	cfg.Audio = { "", 48000, 256, 1000000, 0, 2, 2, 2 };
+	cfg.Loop = { 0 };
+	cfg.Trigger = { 64, 0 };
+	return cfg;
+}
+
+static KeyAction StartOverdubChord(Trigger& trigger, const io::UserConfig& cfg)
+{
+	auto action = KeyAction();
+	action.SetUserConfig(cfg);
+	action.KeyActionType = KeyAction::KEY_DOWN;
+	action.KeyChar = DitchChar;
+	trigger.OnAction(action);
+	action.KeyChar = ActivateChar;
+	trigger.OnAction(action);
+	return action;
+}
+
 TEST(Trigger, EndOverdubPreservesDelayedPunchActions) {
 	auto sourceTake = std::make_shared<TestTriggerPunchTarget>();
 	auto targetTake = std::make_shared<TestTriggerPunchTarget>();
 	auto receiver = std::make_shared<SequenceTriggerReceiver>(sourceTake, targetTake);
 	auto trigger = MakeDefaultTrigger(receiver, 0);
 
-	io::UserConfig cfg;
-	cfg.Audio = {
-		"",
-		48000,
-		256,
-		1000000,
-		0,
-		2,
-		2,
-		2
-	};
-	cfg.Loop = { 0 };
-	cfg.Trigger = { 64, 0 };
-
-	auto action = KeyAction();
-	action.SetUserConfig(cfg);
-
+	const auto cfg = DelayedPunchConfig();
 	// Start overdub (ditch down + activate down).
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	trigger->OnAction(action);
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	trigger->OnAction(action);
+	auto action = StartOverdubChord(*trigger, cfg);
 
 	// Punch in and out: source mute/unmute happens immediately, target-state changes are delayed.
 	action.KeyChar = ActivateChar;
@@ -1083,30 +915,8 @@ TEST(Trigger, MixedAudioMidiPunchDelaysAudioTargetButNotMidiTarget) {
 	trigger->AddInputChannel(0u);
 	trigger->AddMidiInputDevice("Keys");
 
-	io::UserConfig cfg;
-	cfg.Audio = {
-		"",
-		48000,
-		256,
-		1000000,
-		0,
-		2,
-		2,
-		2
-	};
-	cfg.Loop = { 0 };
-	cfg.Trigger = { 64, 0 };
-
-	auto action = KeyAction();
-	action.SetUserConfig(cfg);
-
-	action.KeyChar = DitchChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	trigger->OnAction(action);
-
-	action.KeyChar = ActivateChar;
-	action.KeyActionType = KeyAction::KEY_DOWN;
-	trigger->OnAction(action);
+	const auto cfg = DelayedPunchConfig();
+	auto action = StartOverdubChord(*trigger, cfg);
 
 	action.KeyChar = ActivateChar;
 	action.KeyActionType = KeyAction::KEY_UP;
