@@ -82,6 +82,8 @@ namespace audio
 		double MasterRecordingRate = 1.0;
 		std::uint32_t MasterLength = 0u;
 		PlaybackRateCursor Cursor() const noexcept;
+		// Advance the cursor through the requested frames, including beyond the block edge.
+		PlaybackRateCursor CursorAfter(unsigned int frames) const noexcept;
 		double Advance(unsigned int frames, double recordingRate = 1.0) const noexcept;
 		double RateAt(unsigned int frame) const noexcept;
 		bool IsConstant() const noexcept { return InitialRate == TargetRate && !HasSourceTransition; }

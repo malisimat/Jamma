@@ -49,6 +49,14 @@ PlaybackRateCursor PlaybackRateBlock::Cursor() const noexcept
 		InitialSourceVelocity, InitialSourcePhaseError };
 }
 
+PlaybackRateCursor PlaybackRateBlock::CursorAfter(unsigned int frames) const noexcept
+{
+	auto cursor = Cursor();
+	if (!IsConstant())
+		for (unsigned int frame = 0u; frame < frames; ++frame) cursor.Next();
+	return cursor;
+}
+
 double PlaybackRateBlock::Advance(unsigned int frames, double recordingRate) const noexcept
 {
 	if (!std::isfinite(recordingRate) || recordingRate <= 0.0)
@@ -118,10 +126,7 @@ bool PlaybackRate::Commit(const PlaybackRateBlock& block) noexcept
 	if (block.Revision != _revision || block.InitialRate != _state.Current() ||
 		block.TargetRate != _target || block.Damping != _damping ||
 		block.SourceScale != 1.0 || block.HasSourceTransition) return false;
-	auto cursor = block.Cursor();
-	if (!block.IsConstant())
-		for (unsigned int frame = 0u; frame < block.Frames; ++frame) cursor.Next();
-	_state = cursor;
+	_state = block.CursorAfter(block.Frames);
 	return true;
 }
 
@@ -510,9 +515,7 @@ std::optional<PlaybackRateBlock> PlaybackRateHistory::DescribeAt(std::uint64_t d
 				block.MasterPositionWhole = static_cast<std::uint64_t>(master->Coordinate.Whole);
 				block.MasterPositionFraction = master->Coordinate.Fraction;
 			}
-			auto cursor = block.Cursor();
-			if (!block.IsConstant())
-				for (unsigned int frame = 0u; frame < offset; ++frame) cursor.Next();
+			const auto cursor = block.CursorAfter(offset);
 			block.InitialRate = cursor.Current();
 			block.InitialSourceVelocity = cursor.SourceVelocity();
 			block.InitialSourcePhaseError = cursor.SourcePhaseError();
