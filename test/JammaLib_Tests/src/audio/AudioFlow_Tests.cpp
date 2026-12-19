@@ -160,8 +160,7 @@ static void SetRackRoutes(base::ActionReceiver& receiver,
 	receiver.OnAction(action);
 }
 
-static void WriteLoopSamples(const std::shared_ptr<Loop>& loop,
-	const std::vector<float>& samples)
+static AudioWriteRequest MakeLoopWriteRequest(const std::vector<float>& samples)
 {
 	AudioWriteRequest writeReq;
 	writeReq.samples = samples.data();
@@ -170,8 +169,27 @@ static void WriteLoopSamples(const std::shared_ptr<Loop>& loop,
 	writeReq.fadeCurrent = 0.0f;
 	writeReq.fadeNew = 1.0f;
 	writeReq.source = Audible::AUDIOSOURCE_ADC;
-	loop->OnBlockWrite(writeReq, 0);
-	loop->EndWrite(static_cast<unsigned int>(samples.size()), true);
+	return writeReq;
+}
+
+static void WriteLoopSamples(Loop& loop, const std::vector<float>& samples)
+{
+	const auto writeReq = MakeLoopWriteRequest(samples);
+	loop.OnBlockWrite(writeReq, 0);
+	loop.EndWrite(writeReq.numSamps, true);
+}
+
+static void WriteLoopSamples(const std::shared_ptr<Loop>& loop, const std::vector<float>& samples)
+{
+	WriteLoopSamples(*loop, samples);
+}
+
+static std::vector<float> MakeLoopRamp(unsigned long loopLength, float step)
+{
+	std::vector<float> samples(constants::MaxLoopFadeSamps + loopLength, 0.0f);
+	for (unsigned long i = 0; i < loopLength; ++i)
+		samples[constants::MaxLoopFadeSamps + i] = static_cast<float>(i + 1u) * step;
+	return samples;
 }
 
 static bool HasNonZero(const float* buf, unsigned int count)
@@ -1017,15 +1035,7 @@ TEST(AudioFlow, SingleChannel_LoopPlaybackProducesOutput)
 	for (unsigned long i = 0; i < totalRecord; i++)
 		recordData[i] = TestSample(static_cast<unsigned int>(i));
 
-	AudioWriteRequest writeReq;
-	writeReq.samples = recordData.data();
-	writeReq.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq.stride = 1;
-	writeReq.fadeCurrent = 0.0f;
-	writeReq.fadeNew = 1.0f;
-	writeReq.source = Audible::AUDIOSOURCE_ADC;
-	loop0->OnBlockWrite(writeReq, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	WriteLoopSamples(loop0, recordData);
 
 	// Transition to playing.
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0);
@@ -1067,25 +1077,8 @@ TEST(AudioFlow, TwoChannel_LoopPlaybackProducesOutput)
 		recordData1[i] = TestSample(static_cast<unsigned int>(i), 13);
 	}
 
-	AudioWriteRequest writeReq0;
-	writeReq0.samples = recordData0.data();
-	writeReq0.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq0.stride = 1;
-	writeReq0.fadeCurrent = 0.0f;
-	writeReq0.fadeNew = 1.0f;
-	writeReq0.source = Audible::AUDIOSOURCE_ADC;
-	loop0->OnBlockWrite(writeReq0, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
-
-	AudioWriteRequest writeReq1;
-	writeReq1.samples = recordData1.data();
-	writeReq1.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq1.stride = 1;
-	writeReq1.fadeCurrent = 0.0f;
-	writeReq1.fadeNew = 1.0f;
-	writeReq1.source = Audible::AUDIOSOURCE_ADC;
-	loop1->OnBlockWrite(writeReq1, 0);
-	loop1->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	WriteLoopSamples(loop0, recordData0);
+	WriteLoopSamples(loop1, recordData1);
 
 	// Transition to playing.
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0);
@@ -1112,7 +1105,6 @@ TEST(AudioFlow, LoopPlaybackUsesSequentialLoopSlots)
 	const unsigned int numChans = 2;
 	const unsigned int blockSize = 32;
 	const unsigned long loopLength = 64ul;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	auto take = MakeTake();
 	take->SetNumBusChannels(numChans);
@@ -1127,14 +1119,8 @@ TEST(AudioFlow, LoopPlaybackUsesSequentialLoopSlots)
 	auto loop0 = loops[0];
 	auto loop1 = loops[1];
 
-	std::vector<float> recordData0(totalRecord, 0.0f);
-	std::vector<float> recordData1(totalRecord, 0.0f);
-	for (unsigned long i = constants::MaxLoopFadeSamps; i < totalRecord; ++i)
-	{
-		recordData0[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f;
-		recordData1[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.02f;
-	}
-
+	const auto recordData0 = MakeLoopRamp(loopLength, 0.01f);
+	const auto recordData1 = MakeLoopRamp(loopLength, 0.02f);
 	WriteLoopSamples(loop0, recordData0);
 	WriteLoopSamples(loop1, recordData1);
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0u);
@@ -1382,7 +1368,6 @@ TEST(AudioFlow, WriteToLoop_ReadBackExactValues)
 {
 	const unsigned int loopLength = 64;
 	const unsigned int blockSize = 32;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	// Create a loop with WireMixBehaviour routing to channel 0.
 	WireMixBehaviourParams wireBehaviour;
@@ -1397,22 +1382,8 @@ TEST(AudioFlow, WriteToLoop_ReadBackExactValues)
 	loop.Record();
 
 	// Write a known ascending sequence using block API.
-	std::vector<float> recordData(totalRecord);
-	for (unsigned long i = 0; i < totalRecord; i++)
-	{
-		recordData[i] = (i >= constants::MaxLoopFadeSamps)
-			? static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f
-			: 0.0f;
-	}
-	AudioWriteRequest writeReq;
-	writeReq.samples = recordData.data();
-	writeReq.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq.stride = 1;
-	writeReq.fadeCurrent = 0.0f;
-	writeReq.fadeNew = 1.0f;
-	writeReq.source = Audible::AUDIOSOURCE_ADC;
-	loop.OnBlockWrite(writeReq, 0);
-	loop.EndWrite(static_cast<unsigned int>(totalRecord), true);
+	const auto recordData = MakeLoopRamp(loopLength, 0.01f);
+	WriteLoopSamples(loop, recordData);
 
 	// Transition to playing: _playIndex = MaxLoopFadeSamps.
 	loop.Play(constants::MaxLoopFadeSamps, loopLength, false);
@@ -1503,7 +1474,6 @@ TEST(AudioFlow, ReadViaStation_PerSampleVerification)
 	const unsigned int numChans = 1;
 	const unsigned int loopLength = 64;
 	const unsigned int blockSize = 32;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	auto station = MakeStation(numChans);
 	auto take = MakeTake();
@@ -1517,22 +1487,8 @@ TEST(AudioFlow, ReadViaStation_PerSampleVerification)
 	// Write a known ascending sequence directly to the loop using block API.
 	// The loop region starts at MaxLoopFadeSamps; we write (k+1)*0.01f
 	// for position k within the loop region; the fade-in region is zero.
-	std::vector<float> recordData(totalRecord);
-	for (unsigned long i = 0; i < totalRecord; i++)
-	{
-		recordData[i] = (i >= constants::MaxLoopFadeSamps)
-			? static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f
-			: 0.0f;
-	}
-	AudioWriteRequest writeReq;
-	writeReq.samples = recordData.data();
-	writeReq.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq.stride = 1;
-	writeReq.fadeCurrent = 0.0f;
-	writeReq.fadeNew = 1.0f;
-	writeReq.source = Audible::AUDIOSOURCE_ADC;
-	loop0->OnBlockWrite(writeReq, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	const auto recordData = MakeLoopRamp(loopLength, 0.01f);
+	WriteLoopSamples(loop0, recordData);
 
 	// Transition take (and its loops) to playing.
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0);
@@ -1557,7 +1513,6 @@ TEST(AudioFlow, LoopTakeRouterReRoutesLoopOutputs)
 	const unsigned int numChans = 2;
 	const unsigned int blockSize = 32;
 	const unsigned long loopLength = 64;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	auto take = MakeTake();
 	take->SetNumBusChannels(numChans);
@@ -1568,32 +1523,14 @@ TEST(AudioFlow, LoopTakeRouterReRoutesLoopOutputs)
 	loop1->Record();
 	take->CommitChanges();
 
-	std::vector<float> recordData0(totalRecord, 0.0f);
-	std::vector<float> recordData1(totalRecord, 0.0f);
-	for (unsigned long i = constants::MaxLoopFadeSamps; i < totalRecord; i++)
-	{
-		recordData0[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f;
-		recordData1[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.02f;
-	}
-
-	AudioWriteRequest writeReq0;
-	writeReq0.samples = recordData0.data();
-	writeReq0.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq0.stride = 1;
-	writeReq0.fadeCurrent = 0.0f;
-	writeReq0.fadeNew = 1.0f;
-	writeReq0.source = Audible::AUDIOSOURCE_ADC;
-	AudioWriteRequest writeReq1;
-	writeReq1.samples = recordData1.data();
-	writeReq1.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq1.stride = 1;
-	writeReq1.fadeCurrent = 0.0f;
-	writeReq1.fadeNew = 1.0f;
-	writeReq1.source = Audible::AUDIOSOURCE_ADC;
+	const auto recordData0 = MakeLoopRamp(loopLength, 0.01f);
+	const auto recordData1 = MakeLoopRamp(loopLength, 0.02f);
+	const auto writeReq0 = MakeLoopWriteRequest(recordData0);
+	const auto writeReq1 = MakeLoopWriteRequest(recordData1);
 	loop0->OnBlockWrite(writeReq0, 0);
 	loop1->OnBlockWrite(writeReq1, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
-	loop1->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	loop0->EndWrite(writeReq0.numSamps, true);
+	loop1->EndWrite(writeReq1.numSamps, true);
 	loop0->Play(constants::MaxLoopFadeSamps, loopLength, false);
 	loop1->Play(constants::MaxLoopFadeSamps, loopLength, false);
 
@@ -1616,7 +1553,6 @@ TEST(AudioFlow, StationRouterReRoutesBusOutputsToDac)
 	const unsigned int numChans = 2;
 	const unsigned int blockSize = 32;
 	const unsigned long loopLength = 64;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	auto station = MakeStation(numChans);
 	auto take = MakeTake();
@@ -1628,32 +1564,14 @@ TEST(AudioFlow, StationRouterReRoutesBusOutputsToDac)
 	loop1->Record();
 	station->CommitChanges();
 
-	std::vector<float> recordData0(totalRecord, 0.0f);
-	std::vector<float> recordData1(totalRecord, 0.0f);
-	for (unsigned long i = constants::MaxLoopFadeSamps; i < totalRecord; i++)
-	{
-		recordData0[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f;
-		recordData1[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.02f;
-	}
-
-	AudioWriteRequest writeReq0;
-	writeReq0.samples = recordData0.data();
-	writeReq0.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq0.stride = 1;
-	writeReq0.fadeCurrent = 0.0f;
-	writeReq0.fadeNew = 1.0f;
-	writeReq0.source = Audible::AUDIOSOURCE_ADC;
-	AudioWriteRequest writeReq1;
-	writeReq1.samples = recordData1.data();
-	writeReq1.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq1.stride = 1;
-	writeReq1.fadeCurrent = 0.0f;
-	writeReq1.fadeNew = 1.0f;
-	writeReq1.source = Audible::AUDIOSOURCE_ADC;
+	const auto recordData0 = MakeLoopRamp(loopLength, 0.01f);
+	const auto recordData1 = MakeLoopRamp(loopLength, 0.02f);
+	const auto writeReq0 = MakeLoopWriteRequest(recordData0);
+	const auto writeReq1 = MakeLoopWriteRequest(recordData1);
 	loop0->OnBlockWrite(writeReq0, 0);
 	loop1->OnBlockWrite(writeReq1, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
-	loop1->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	loop0->EndWrite(writeReq0.numSamps, true);
+	loop1->EndWrite(writeReq1.numSamps, true);
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0);
 
 	SetRackRoutes(*station, { {0, 1}, {1, 0} });
@@ -1674,7 +1592,6 @@ TEST(AudioFlow, StationMasterRackLevelReducesOverallOutput)
 	const unsigned int numChans = 1;
 	const unsigned int blockSize = 256;
 	const unsigned long loopLength = 512;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	auto station = MakeStation(numChans);
 	auto take = MakeTake();
@@ -1684,19 +1601,8 @@ TEST(AudioFlow, StationMasterRackLevelReducesOverallOutput)
 	loop0->Record();
 	station->CommitChanges();
 
-	std::vector<float> recordData(totalRecord, 0.0f);
-	for (unsigned long i = constants::MaxLoopFadeSamps; i < totalRecord; i++)
-		recordData[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f;
-
-	AudioWriteRequest writeReq;
-	writeReq.samples = recordData.data();
-	writeReq.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq.stride = 1;
-	writeReq.fadeCurrent = 0.0f;
-	writeReq.fadeNew = 1.0f;
-	writeReq.source = Audible::AUDIOSOURCE_ADC;
-	loop0->OnBlockWrite(writeReq, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	const auto recordData = MakeLoopRamp(loopLength, 0.01f);
+	WriteLoopSamples(loop0, recordData);
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0);
 
 	auto chanMixer = MakeChannelMixer(numChans, constants::MaxBlockSize);
