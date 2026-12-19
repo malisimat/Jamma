@@ -4484,11 +4484,7 @@ bool LoopTake::ReconfigureVstFormat(float sampleRate, unsigned int blockSize)
 	if (!_vstRack.ReconfigureVstFormat(sampleRate, blockSize)) return false;
 	for (const auto& rack : _midiStreamRacks)
 		if (rack.Chain && !rack.Chain->ReconfigureAudioFormat(sampleRate, blockSize)) return false;
-	for (const auto& loop : _loops)
-		if (loop && !loop->ReconfigureVstFormat(sampleRate, blockSize)) return false;
-	for (const auto& loop : _backLoops)
-		if (loop && !loop->ReconfigureVstFormat(sampleRate, blockSize)) return false;
-	return true;
+	return _ReconfigureChildVstFormats(_loops, _backLoops, sampleRate, blockSize);
 }
 
 void LoopTake::SetSampleRate(float sampleRate, std::optional<unsigned int> midiSeamMergeWindowMs)

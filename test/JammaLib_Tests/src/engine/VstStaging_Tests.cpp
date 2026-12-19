@@ -393,6 +393,80 @@ static std::shared_ptr<engine::Station> MakeTemplateStation()
 	return std::make_shared<engine::Station>(params, engine::Station::GetMixerParams(params.Size, MergeMixBehaviourParams{}));
 }
 
+class FormatCountingPlugin final : public test::InertVstPlugin
+{
+public:
+	bool ReconfigureAudioFormat(float, unsigned int) override
+	{
+		++Calls;
+		return AcceptFormat;
+	}
+
+	unsigned int Calls = 0u;
+	bool AcceptFormat = true;
+};
+
+TEST(VstStaging, Station_ReconfigureVstFormatVisitsCommittedAndStagedLoopsOnce)
+{
+	struct RetireTestTree
+	{
+		std::array<std::shared_ptr<base::GuiElement>, 4> Owners{};
+		~RetireTestTree()
+		{
+			for (auto& owner : Owners)
+			{
+				if (owner) owner->DetachGuiOwnershipForRetirement();
+				owner.reset();
+			}
+			vst::DrainUiThreadDestroyQueue();
+		}
+	} retire;
+
+	auto station = MakeTemplateStation();
+	auto take = station->AddTake();
+	auto committed = MakeLoop();
+	auto staged = MakeLoop();
+	retire.Owners = { station, take, committed, staged };
+	auto committedPlugin = std::make_shared<FormatCountingPlugin>();
+	auto stagedPlugin = std::make_shared<FormatCountingPlugin>();
+	const auto install = [](Loop& loop, const std::shared_ptr<FormatCountingPlugin>& plugin) {
+		JobAction load;
+		load.JobActionType = JobAction::JOB_LOADVST;
+		load.VstPath = L"counting-format.vst3";
+		load.PreInitPlugin = plugin;
+		const bool accepted = loop.OnAction(load).IsEaten;
+		loop.CommitChanges();
+		return accepted && loop.GetVstPlugin(0u) == plugin;
+	};
+	ASSERT_TRUE(install(*committed, committedPlugin));
+	ASSERT_TRUE(install(*staged, stagedPlugin));
+
+	take->AddLoop(committed);
+	station->CommitChanges();
+	take->AddLoop(staged);
+	ASSERT_EQ(1u, take->GetLoops().size());
+	EXPECT_EQ(committed, take->GetLoops().front());
+	EXPECT_TRUE(station->ReconfigureVstFormat(48000.0f, 256u));
+	EXPECT_EQ(1u, committedPlugin->Calls);
+	EXPECT_EQ(1u, stagedPlugin->Calls);
+
+	committedPlugin->Calls = stagedPlugin->Calls = 0u;
+	committedPlugin->AcceptFormat = false;
+	EXPECT_FALSE(station->ReconfigureVstFormat(44100.0f, 128u));
+	EXPECT_EQ(1u, committedPlugin->Calls);
+	EXPECT_EQ(0u, stagedPlugin->Calls);
+
+	committedPlugin->Calls = 0u;
+	committedPlugin->AcceptFormat = true;
+	station->CommitChanges();
+	ASSERT_EQ(2u, take->GetLoops().size());
+	EXPECT_EQ(committed, take->GetLoops().front());
+	EXPECT_EQ(staged, take->GetLoops().back());
+	EXPECT_TRUE(station->ReconfigureVstFormat(44100.0f, 128u));
+	EXPECT_EQ(1u, committedPlugin->Calls);
+	EXPECT_EQ(1u, stagedPlugin->Calls);
+}
+
 static void CompleteTemplateLoad(const std::shared_ptr<engine::Station>& station,
 	const std::shared_ptr<vst::RackGroupLoadResult>& result,
 	std::vector<std::shared_ptr<vst::IVstPlugin>> processors, bool prepared = true)

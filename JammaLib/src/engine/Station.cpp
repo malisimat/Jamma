@@ -1363,11 +1363,7 @@ bool Station::ReconfigureVstFormat(float sampleRate, unsigned int blockSize)
 	if (chain && !chain->ReconfigureAudioFormat(sampleRate, blockSize)) return false;
 	if (_rackState.StagedChain() && _rackState.StagedChain() != chain && !_rackState.StagedChain()->ReconfigureAudioFormat(sampleRate, blockSize)) return false;
 	if (!_liveRacks.Reconfigure(sampleRate, blockSize)) return false;
-	for (const auto& take : _loopTakes)
-		if (take && !take->ReconfigureVstFormat(sampleRate, blockSize)) return false;
-	for (const auto& take : _backLoopTakes)
-		if (take && !take->ReconfigureVstFormat(sampleRate, blockSize)) return false;
-	return true;
+	return _ReconfigureChildVstFormats(_loopTakes, _backLoopTakes, sampleRate, blockSize);
 }
 
 void Station::SetSampleRate(float sampleRate, std::optional<unsigned int> midiSeamMergeWindowMs)
