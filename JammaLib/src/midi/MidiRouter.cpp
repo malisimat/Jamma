@@ -14,6 +14,7 @@
 #include "MidiTimestampMapper.h"
 #include "MidiBlockTiming.h"
 #include "MidiLoop.h"
+#include "AutomationPlayback.h"
 using namespace midi;
 
 void MidiRouter::RequestTriggerLearn(io::TriggerBindingLearn::Request request)
@@ -1140,19 +1141,20 @@ void MidiRouter::_ConsumeEditorAutomation(const std::vector<std::shared_ptr<engi
 			const auto value    = vst::_lastTouchedParam.Value.load(std::memory_order_acquire);
 
 			std::shared_ptr<engine::Station> targetStation;
-			std::shared_ptr<midi::MidiLoop> targetLoop;
+			AutomationPlayback::EditorTarget target;
 			for (const auto& station : stations)
 			{
 				if (!station || station->IsRemote())
 					continue;
-				if (auto loop = station->ResolveEditorAutomationLoop(plugin))
+				target = station->ResolveEditorAutomationTarget(plugin);
+				if (target.Loop)
 				{
-					targetLoop = loop;
 					targetStation = station;
 					break;
 				}
 			}
 
+			const auto& targetLoop = target.Loop;
 			if (!targetLoop)
 			{
 				std::cout << "[Automation] editor drag ignored: no recording loop owns plugin "
@@ -1163,8 +1165,7 @@ void MidiRouter::_ConsumeEditorAutomation(const std::vector<std::shared_ptr<engi
 				const auto loopLen = targetLoop->LoopLengthSamps();
 				if (loopLen > 0u)
 				{
-					const auto correction = targetStation
-						? targetStation->ResolveMidiAnchorCorrectionFor(targetLoop.get()) : 0;
+					const auto correction = target.Take->MidiAnchorCorrection();
 					const auto loopSample = static_cast<std::uint32_t>(
 						(nowSample - targetLoop->AutomationGlobalSampleOrigin() - static_cast<std::uint32_t>(correction)) % loopLen);
 					const auto laneOpt = targetLoop->ResolveAutomationLaneFor(plugin, paramIdx);
@@ -1219,7 +1220,6 @@ void MidiRouter::_ConsumeEditorAutomation(const std::vector<std::shared_ptr<engi
 							}
 
 							touchState->Loop           = targetLoop;
-							touchState->LaneIdx        = laneIdx;
 							touchState->LastTouchSample = nowSample;
 
 						if (targetLoop->WireEditorAutomationLane(laneIdx, plugin, paramIdx, plugin->StateId()))

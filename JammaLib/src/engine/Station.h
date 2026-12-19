@@ -379,17 +379,8 @@ namespace engine
 		// wiring changes or a recording is released.
 		void RebuildAutomationDispatch();
 
-		// Resolve the MIDI loop that should host editor-driven automation for a
-		// plugin hosted by this station (station-level or take-level chain).
-		// Returns the owner's last recorded MIDI loop, or nullptr when this
-		// station does not host the plugin or has no recorded MIDI loop yet.
-		// Non-audio (MIDI pump) thread only.
-		std::shared_ptr<midi::MidiLoop> ResolveEditorAutomationLoop(const vst::IVstPlugin* plugin) const;
-
-		// Resolve the MIDI anchor correction for any loop owned by this station.
-		// Finds the owning take and returns its _midiAnchorCorrection value.
-		// Non-audio thread only (iterates take snapshot).
-		std::int32_t ResolveMidiAnchorCorrectionFor(const midi::MidiLoop* loop) const noexcept;
+		// Non-audio MIDI pump selection of a recorded loop and its owning take.
+		midi::AutomationPlayback::EditorTarget ResolveEditorAutomationTarget(const vst::IVstPlugin* plugin) const;
 
 		// Called on the job thread to actually perform the load / unload.
 		virtual actions::ActionResult OnAction(actions::JobAction action) override;

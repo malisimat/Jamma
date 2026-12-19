@@ -1,4 +1,5 @@
 #include "AutomationPlayback.h"
+#include <atomic>
 #include <cmath>
 #include "MidiLoop.h"
 #include "MidiRouter.h"
@@ -73,7 +74,6 @@ void AutomationPlayback::Rebuild(const std::vector<std::shared_ptr<engine::LoopT
 				entry.laneIdx = static_cast<std::uint8_t>(laneIdx);
 				entry.loopLengthSamps = midiLoop->LoopLengthSamps();
 				entry.automationGlobalSampleOrigin = midiLoop->AutomationGlobalSampleOrigin();
-				entry.anchorCorrection = take->MidiAnchorCorrectionPtr();
 				entry.take = take.get();
 			}
 		}
@@ -122,8 +122,7 @@ void AutomationPlayback::ProcessBlock(std::uint32_t blockStartSample,
 		// Apply the live anchor correction from the owning LoopTake. The frozen
 		// automationGlobalSampleOrigin was baked at dispatch rebuild; the correction accumulates
 		// remote NINJAM wrap re-anchor deltas without requiring a rebuild.
-		const std::int32_t correction = entry.anchorCorrection
-			? entry.anchorCorrection->load(std::memory_order_relaxed) : 0;
+		const std::int32_t correction = entry.take ? entry.take->MidiAnchorCorrection() : 0;
 		const auto effectiveAutomationGlobalSampleOrigin = entry.automationGlobalSampleOrigin
 			+ static_cast<std::uint32_t>(correction);
 		const auto sourcePosition = entry.take && entry.take->HasPlaybackRateBlock()
@@ -172,30 +171,11 @@ std::shared_ptr<midi::MidiLoop> AutomationPlayback::LastRecordedLoop(const std::
 	return last;
 }
 
-std::int32_t AutomationPlayback::ResolveAnchorCorrection(const midi::MidiLoop* loop,
-	const std::vector<std::shared_ptr<engine::LoopTake>>& takes) noexcept
-{
-	if (!loop)
-		return 0;
-
-	for (const auto& take : takes)
-	{
-		if (!take)
-			continue;
-		for (const auto& midiLoop : take->GetMidiLoopSnapshot())
-		{
-			if (midiLoop.get() == loop)
-				return take->MidiAnchorCorrection();
-		}
-	}
-	return 0;
-}
-
-std::shared_ptr<midi::MidiLoop> AutomationPlayback::ResolveEditorLoop(const vst::IVstPlugin* plugin,
+AutomationPlayback::EditorTarget AutomationPlayback::ResolveEditorTarget(const vst::IVstPlugin* plugin,
 	const std::vector<std::shared_ptr<engine::LoopTake>>& takes, const std::shared_ptr<vst::VstChain>& ownerChain)
 {
 	if (!plugin)
-		return nullptr;
+		return {};
 
 	// Take-level ownership: record into the owning take's last recorded loop.
 	for (const auto& take : takes)
@@ -203,21 +183,21 @@ std::shared_ptr<midi::MidiLoop> AutomationPlayback::ResolveEditorLoop(const vst:
 		if (take && take->OwnsPlugin(plugin))
 		{
 			if (auto loop = LastRecordedLoop(take))
-				return loop;
+				return {std::move(loop), take};
 		}
 	}
 
 	// The parent chain records into the last recorded MIDI loop across its takes.
 	if (ownerChain && ownerChain->ContainsPlugin(plugin))
 	{
-		std::shared_ptr<midi::MidiLoop> last;
+		EditorTarget last;
 		for (const auto& take : takes)
 		{
 			if (auto loop = LastRecordedLoop(take))
-				last = loop;
+				last = {std::move(loop), take};
 		}
 		return last;
 	}
 
-	return nullptr;
+	return {};
 }

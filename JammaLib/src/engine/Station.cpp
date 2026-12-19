@@ -611,17 +611,12 @@ void Station::RebuildAutomationDispatch()
 	_automationPlayback.Rebuild(GetLoopTakeSnapshot(), combined);
 }
 
-std::int32_t Station::ResolveMidiAnchorCorrectionFor(const midi::MidiLoop* loop) const noexcept
+midi::AutomationPlayback::EditorTarget Station::ResolveEditorAutomationTarget(const vst::IVstPlugin* plugin) const
 {
-	return loop ? midi::AutomationPlayback::ResolveAnchorCorrection(loop, GetLoopTakeSnapshot()) : 0;
-}
-
-std::shared_ptr<midi::MidiLoop> Station::ResolveEditorAutomationLoop(const vst::IVstPlugin* plugin) const
-{
-	if (!plugin) return nullptr;
+	if (!plugin) return {};
 	const auto state = _AudioStateSnapshot();
 	const auto active = state && state->ActiveTemplateChain && state->ActiveTemplateChain->ContainsPlugin(plugin);
-	return midi::AutomationPlayback::ResolveEditorLoop(plugin, GetLoopTakeSnapshot(),
+	return midi::AutomationPlayback::ResolveEditorTarget(plugin, GetLoopTakeSnapshot(),
 		active ? state->ActiveTemplateChain : _rackState.ActiveChain());
 }
 

@@ -355,7 +355,6 @@ namespace midi
 			unsigned int ParamIndex = 0u;
 			std::uint32_t LastTouchSample = 0u;
 			std::weak_ptr<midi::MidiLoop> Loop;
-			std::size_t LaneIdx = 0u;
 		};
 		static constexpr std::size_t MaxEditorTouchStates = 16u;
 		std::array<EditorTouchState, MaxEditorTouchStates> _editorTouchStates{};

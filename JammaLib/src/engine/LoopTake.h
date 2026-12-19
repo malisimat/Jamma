@@ -239,8 +239,6 @@ namespace engine
 		// Accumulated signed transport correction for MIDI loop phase anchors.
 		std::int32_t MidiAnchorCorrection() const noexcept
 			{ return _midiAnchorCorrection.load(std::memory_order_relaxed); }
-		const std::atomic<std::int32_t>* MidiAnchorCorrectionPtr() const noexcept
-			{ return &_midiAnchorCorrection; }
 		double LoopIndexFrac() const noexcept;
 		// Callback-only: resolve a promoted master from the published audio loops,
 		// falling back to this take's MIDI cursor when it has no audio loop.

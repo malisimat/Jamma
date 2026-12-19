@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -20,11 +19,14 @@ namespace midi
 	class AutomationPlayback
 	{
 	public:
-		// Non-audio target resolution uses the same take/loop ownership as dispatch.
-		static std::shared_ptr<MidiLoop> ResolveEditorLoop(const vst::IVstPlugin* plugin,
+		// Pins the chosen MIDI loop and its owning take during an editor touch.
+		struct EditorTarget
+		{
+			std::shared_ptr<MidiLoop> Loop;
+			std::shared_ptr<engine::LoopTake> Take;
+		};
+		static EditorTarget ResolveEditorTarget(const vst::IVstPlugin* plugin,
 			const std::vector<std::shared_ptr<engine::LoopTake>>& takes, const std::shared_ptr<vst::VstChain>& ownerChain);
-		static std::int32_t ResolveAnchorCorrection(const MidiLoop* loop,
-			const std::vector<std::shared_ptr<engine::LoopTake>>& takes) noexcept;
 		void Rebuild(const std::vector<std::shared_ptr<engine::LoopTake>>& takes,
 			const std::shared_ptr<vst::VstChain>& stationChain);
 		void ProcessBlock(std::uint32_t blockStartSample, std::uint32_t numSamps) noexcept;
@@ -47,7 +49,6 @@ namespace midi
 			std::uint8_t                      laneIdx = 0u;              // which lane within loop to read
 			std::uint32_t                     loopLengthSamps = 0u;      // frozen at rebuild
 			std::uint32_t                     automationGlobalSampleOrigin = 0u; // frozen at rebuild; automation origin
-			const std::atomic<std::int32_t>*  anchorCorrection = nullptr; // live correction from owning LoopTake
 			const engine::LoopTake* take = nullptr; // pinned by the same prepared snapshot
 			// effective origin = automationGlobalSampleOrigin + anchorCorrection (modular uint32)
 		};
