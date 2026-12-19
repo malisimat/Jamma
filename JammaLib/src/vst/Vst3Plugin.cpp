@@ -1190,56 +1190,23 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 
 void Vst3Plugin::ProcessBlock(float* monoBuf, int32_t numSamples) noexcept
 {
-	_lastMidiBlockProcessed = false;
-	PluginCallGuard stateCall(*this, true);
-	if (!stateCall) return;
-	FlushPendingMidiPanic();
-#ifdef JAMMA_VST3_ENABLED
-	if (!_impl)
-		return;
-
-	if (!_isLoaded || !_isActivated.load(std::memory_order_acquire)
-		|| _isBypassed.load(std::memory_order_relaxed)
-		|| _editorOpening.load(std::memory_order_acquire))
-		return;
-
-	if (numSamples <= 0 || static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
-		return;
-
-	if (_midiOnly)
-	{
-		if (numSamples > 0 && static_cast<unsigned int>(numSamples) <= constants::MaxBlockSize)
-			ProcessCurrentBlock(numSamples);
-		return;
-	}
-
-	if (_impl->inputChannelPtrs.empty() || _impl->outputChannelPtrs.empty())
-		return;
-
-	CopyMonoToInputBuffers(monoBuf, numSamples, _impl->inputChannels, _impl->inputChannelPtrs.data());
-
-	ProcessCurrentBlock(numSamples);
-	if (!_lastMidiBlockProcessed) return;
-
-	FoldOutputToMono(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, monoBuf);
-#else
-	(void)monoBuf; (void)numSamples;
-#endif
+	_ProcessMonoOrStereo(monoBuf, nullptr, numSamples, false);
 }
 
 void Vst3Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t numSamples) noexcept
+{
+	_ProcessMonoOrStereo(leftBuf, rightBuf, numSamples, true);
+}
+
+void Vst3Plugin::_ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t numSamples, bool stereo) noexcept
 {
 	_lastMidiBlockProcessed = false;
 	PluginCallGuard stateCall(*this, true);
 	if (!stateCall) return;
 	FlushPendingMidiPanic();
 #ifdef JAMMA_VST3_ENABLED
-	if (!_impl)
-		return;
-
-	if (!_isLoaded || !_isActivated.load(std::memory_order_acquire)
-		|| _isBypassed.load(std::memory_order_relaxed)
-		|| _editorOpening.load(std::memory_order_acquire))
+	if (!_impl || !_isLoaded || !_isActivated.load(std::memory_order_acquire)
+		|| _isBypassed.load(std::memory_order_relaxed) || _editorOpening.load(std::memory_order_acquire))
 		return;
 
 	if (numSamples <= 0 || static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
@@ -1247,36 +1214,36 @@ void Vst3Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t num
 
 	if (_midiOnly)
 	{
-		if (numSamples > 0 && static_cast<unsigned int>(numSamples) <= constants::MaxBlockSize)
-			ProcessCurrentBlock(numSamples);
+		ProcessCurrentBlock(numSamples);
 		return;
 	}
 
 	if (_impl->inputChannelPtrs.empty() || _impl->outputChannelPtrs.empty())
 		return;
 
-	if ((_impl->inputChannels != 2) || (_impl->outputChannels != 2))
+	if (stereo && (_impl->inputChannels != 2 || _impl->outputChannels != 2))
 	{
-		// Plugin is not natively stereo.  Process once using the left channel
-		// (downmix-to-mono path) and copy the result to the right channel.
-		// Calling ProcessBlock twice would let the second pass observe state
-		// advanced by the first, causing unintended cross-channel interaction
-		// in stateful effects such as delay or reverb.
+		// Process the left input once so a stateful effect only advances one block.
 		ProcessBlock(leftBuf, numSamples);
-		std::copy(leftBuf, leftBuf + static_cast<std::ptrdiff_t>(numSamples), rightBuf);
+		std::copy(leftBuf, leftBuf + numSamples, rightBuf);
 		return;
 	}
 
-	float* inputChannels[] = { leftBuf, rightBuf };
-	CopyMultiToInputBuffers(inputChannels, 2, numSamples, _impl->inputChannelPtrs.data(), _impl->inputChannels);
+	float* buffers[] = { leftBuf, rightBuf };
+	if (stereo)
+		CopyMultiToInputBuffers(buffers, 2, numSamples, _impl->inputChannelPtrs.data(), _impl->inputChannels);
+	else
+		CopyMonoToInputBuffers(leftBuf, numSamples, _impl->inputChannels, _impl->inputChannelPtrs.data());
 
 	ProcessCurrentBlock(numSamples);
 	if (!_lastMidiBlockProcessed) return;
 
-	float* outputChannels[] = { leftBuf, rightBuf };
-	CopyOutputToMulti(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, outputChannels, 2);
+	if (stereo)
+		CopyOutputToMulti(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, buffers, 2);
+	else
+		FoldOutputToMono(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, leftBuf);
 #else
-	(void)leftBuf; (void)rightBuf; (void)numSamples;
+	(void)leftBuf; (void)rightBuf; (void)numSamples; (void)stereo;
 #endif
 }
 

@@ -255,6 +255,57 @@ TEST_F(Vst2PluginCompatibility, PreservesAudioEffectsAndZeroInputInstruments)
 	}
 }
 
+TEST_F(Vst2PluginCompatibility, MonoAndStereoFallbackProcessOnceAndWideBusPreservesOtherChannels)
+{
+	for (const auto width : {1, 2})
+	{
+		SCOPED_TRACE(width);
+		Effect effect;
+		effect.Api.numInputs = width;
+		effect.Api.numOutputs = width;
+		effect.Api.processReplacing = [](AEffect* api, float** inputs, float** outputs, VstInt32 frames)
+		{
+			auto& self = *static_cast<Effect*>(api->user);
+			++self.ProcessCalls;
+			for (VstInt32 channel = 0; channel < api->numOutputs; ++channel)
+				for (VstInt32 frame = 0; frame < frames; ++frame)
+					outputs[channel][frame] = inputs[channel][frame] + static_cast<float>(channel + 1);
+		};
+
+		vst::Vst2Plugin plugin;
+		ASSERT_TRUE(vst::Vst2PluginTestAccess::Open(plugin, effect.Api));
+		ASSERT_TRUE(vst::Vst2PluginTestAccess::LoadPrepared(plugin));
+
+		float mono[] = {3.0f};
+		plugin.ProcessBlock(mono, 1);
+		EXPECT_FLOAT_EQ(mono[0], width == 1 ? 4.0f : 4.5f);
+		EXPECT_EQ(effect.ProcessCalls, 1);
+
+		float left[] = {4.0f};
+		float right[] = {9.0f};
+		plugin.ProcessBlockStereo(left, right, 1);
+		EXPECT_FLOAT_EQ(left[0], 5.0f);
+		EXPECT_FLOAT_EQ(right[0], width == 1 ? 5.0f : 11.0f);
+		EXPECT_EQ(effect.ProcessCalls, 2);
+
+		float dry[] = {17.0f};
+		float* buffers[] = {left, right, dry};
+		plugin.ProcessBlockMulti(buffers, 1, 1);
+		EXPECT_FALSE(plugin.MidiBlockWasProcessed());
+		EXPECT_FLOAT_EQ(left[0], 5.0f);
+		EXPECT_EQ(effect.ProcessCalls, 2);
+
+		left[0] = 4.0f;
+		right[0] = 9.0f;
+		plugin.ProcessBlockMulti(buffers, 3, 1);
+		EXPECT_TRUE(plugin.MidiBlockWasProcessed());
+		EXPECT_FLOAT_EQ(left[0], 5.0f);
+		EXPECT_FLOAT_EQ(right[0], width == 1 ? 9.0f : 11.0f);
+		EXPECT_FLOAT_EQ(dry[0], 17.0f);
+		EXPECT_EQ(effect.ProcessCalls, 3);
+	}
+}
+
 static void HostEchoSetParameter(AEffect*, VstInt32, float)
 {
 	FAIL() << "audioMasterAutomate must not call setParameter on the host side";

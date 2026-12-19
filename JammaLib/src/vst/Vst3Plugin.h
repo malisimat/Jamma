@@ -174,6 +174,7 @@ namespace vst
 		MidiInputCapabilities _midiInput{};
 		bool _midiOutput = false;
 		bool _midiOnly = false;
+		void _ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t numSamples, bool stereo) noexcept;
 		void ProcessCurrentBlock(int32_t numSamples) noexcept;
 		unsigned int _hostedChannels = 0u; // Load owner writes before publication; immutable while hosted.
 		friend struct Vst3PluginTestAccess;

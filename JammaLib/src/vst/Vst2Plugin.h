@@ -158,6 +158,9 @@ namespace vst
 		}
 
 	private:
+		enum class BlockLayout { Mono, Stereo, Multi };
+		void _ProcessAudioBlock(float* const* buffers, int32_t channels, int32_t samples, BlockLayout layout) noexcept;
+
 		friend struct Vst2PluginTestAccess;
 		// Loader writes before publication; readers only inspect cached values.
 		RenderRole _role = RenderRole::Unknown;
