@@ -240,8 +240,6 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 			for (std::size_t pointIndex = 0u; pointIndex < lane.Points.size(); ++pointIndex)
 				restoredLane.Points[pointIndex] = { static_cast<float>(lane.Points[pointIndex].Fraction),
 					static_cast<float>(lane.Points[pointIndex].Value) };
-			take->_pendingAutomationBindings.push_back({ midiState.Streams.size(), laneIndex,
-				lane.TargetScope, lane.TargetPluginIndex, lane.TargetLoopIndex });
 		}
 		midiState.Streams.push_back(std::move(restored));
 	}
@@ -249,7 +247,6 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	{
 		std::cout << "Load: skipped MIDI state for take " << takeStruct.Name << std::endl;
 		midiState.Streams.clear();
-		take->ClearPendingAutomationBindings();
 	}
 
 	if (!io::JamFile::ValidSavedRouting(takeStruct.VstChain, takeStruct.MidiChannelRoutes)) return std::nullopt;

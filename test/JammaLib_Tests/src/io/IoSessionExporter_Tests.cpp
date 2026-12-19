@@ -761,6 +761,13 @@ TEST(IoSessionExporter, UnavailableRackAutomationRemainsSaveableAndIdentityBound
 	lane.TargetParameterIndex = 7u;
 	lane.Points = {{0.0, 0.25}, {0.5, 0.75}};
 	sidecar.Lanes.push_back(lane);
+	io::JamFile::AutomationLane emptyLane;
+	emptyLane.Channel = 3u;
+	emptyLane.Controller = 17u;
+	emptyLane.TargetScope = "loop";
+	emptyLane.TargetLoopIndex = 5u;
+	emptyLane.TargetPluginIndex = 9u;
+	sidecar.Lanes.push_back(emptyLane);
 	const std::array<std::string, 4> rawIds{"saved-plugin-0", std::string("bad\0id", 6), std::string(1025u, 'x'), std::string("\xc0\x80", 2)};
 	for (auto caseIndex = 0u; caseIndex < rawIds.size(); ++caseIndex)
 	{
@@ -789,7 +796,8 @@ TEST(IoSessionExporter, UnavailableRackAutomationRemainsSaveableAndIdentityBound
 			take.Name = "automation-take";
 			take.Id = "automation-take";
 			take.MidiPlayLength = 128u;
-			take.MidiStreams.push_back({"automation.jammidi", 0u, "test", 128u, 0u});
+			take.MidiStreams.push_back({"missing-first.jammidi", 0u, "test", 128u, 0u});
+			take.MidiStreams.push_back({"automation.jammidi", 2u, "test", 128u, 0u});
 			descriptor.LoopTakes.push_back(std::move(take));
 			StationParams params;
 			params.Size = {200u, 300u};
@@ -798,6 +806,12 @@ TEST(IoSessionExporter, UnavailableRackAutomationRemainsSaveableAndIdentityBound
 			ASSERT_TRUE(restored);
 			(*restored)->CommitChanges();
 			EXPECT_EQ(slots > Station::MaxRackPlugins || caseIndex != 0u, (*restored)->RackInactive());
+			const auto restoredTakes = (*restored)->GetLoopTakeSnapshot();
+			ASSERT_EQ(1u, restoredTakes.size());
+			const auto restoredStreams = restoredTakes.front()->GetMidiLoopSnapshot();
+			ASSERT_EQ(1u, restoredStreams.size());
+			const auto restoredEmptyId = restoredStreams.front()->GetLane(1u).Mapping.SavedTarget.PluginId;
+			EXPECT_TRUE(restoredEmptyId.starts_with("unavailable:"));
 			const auto destination = directory.Path / (std::to_string(caseIndex) + "-" + std::to_string(slots));
 			ASSERT_TRUE(std::filesystem::create_directory(destination));
 			Quantiser quantiser;
@@ -818,11 +832,14 @@ TEST(IoSessionExporter, UnavailableRackAutomationRemainsSaveableAndIdentityBound
 			EXPECT_EQ(slots, saved->Stations[0].VstChain.size());
 			EXPECT_EQ(rawIds[caseIndex], saved->Stations[0].VstChain[0].Id);
 			EXPECT_EQ(descriptor.MidiChannelRoutes[0].PluginIds, saved->Stations[0].MidiChannelRoutes[0].PluginIds);
-			const auto& savedStream = saved->Stations[0].LoopTakes[0].MidiStreams[0];
+			const auto& savedStreams = saved->Stations[0].LoopTakes[0].MidiStreams;
+			ASSERT_EQ(1u, savedStreams.size());
+			const auto& savedStream = savedStreams.front();
+			EXPECT_EQ(2u, savedStream.Channel);
 			std::ifstream midiFile(destination / savedStream.SidecarPath, std::ios::binary);
 			const auto exported = io::NativeMidiSidecar::FromStream(midiFile);
 			ASSERT_TRUE(exported);
-			ASSERT_EQ(1u, exported->Lanes.size());
+			ASSERT_EQ(2u, exported->Lanes.size());
 			const auto expectedIdentity = exported->Lanes[0].TargetPluginId;
 			EXPECT_TRUE(io::NativeMidiSidecar::ValidatePluginIdentity(expectedIdentity));
 			EXPECT_FALSE(expectedIdentity.empty());
@@ -834,6 +851,15 @@ TEST(IoSessionExporter, UnavailableRackAutomationRemainsSaveableAndIdentityBound
 			EXPECT_EQ(7u, exported->Lanes[0].TargetParameterIndex);
 			ASSERT_EQ(2u, exported->Lanes[0].Points.size());
 			EXPECT_DOUBLE_EQ(0.75, exported->Lanes[0].Points[1].Value);
+			const auto& empty = exported->Lanes[1];
+			EXPECT_EQ(io::JamFile::AutomationLane::MappingType::Cc, empty.Mapping);
+			EXPECT_EQ(emptyLane.Channel, empty.Channel);
+			EXPECT_EQ(emptyLane.Controller, empty.Controller);
+			EXPECT_EQ(emptyLane.TargetScope, empty.TargetScope);
+			EXPECT_EQ(emptyLane.TargetLoopIndex, empty.TargetLoopIndex);
+			EXPECT_EQ(emptyLane.TargetPluginIndex, empty.TargetPluginIndex);
+			EXPECT_EQ(restoredEmptyId, empty.TargetPluginId);
+			EXPECT_TRUE(empty.Points.empty());
 			// The old index now names a different plugin. Stable ID still prevents
 			// resolution to that survivor after another load and save.
 			auto replaced = saved->Stations[0];

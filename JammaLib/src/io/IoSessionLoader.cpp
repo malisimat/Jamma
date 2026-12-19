@@ -195,52 +195,51 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 		const auto savedTake = std::find_if(stationStruct.LoopTakes.begin(), stationStruct.LoopTakes.end(),
 			[&](const auto& saved) { return saved.Id == take->Id(); });
 
-		for (const auto& binding : take->PendingAutomationBindings())
+		for (const auto& stream : take->GetMidiLoopSnapshot())
 		{
-			auto midiLoops = take->GetMidiLoopSnapshot();
-			if (binding.MidiStreamIndex >= midiLoops.size() || binding.LaneIndex >= midi::MidiLoop::MaxAutomationLanes)
-				return std::nullopt;
-			if (!midiLoops[binding.MidiStreamIndex]) return std::nullopt;
-			auto& savedTarget = midiLoops[binding.MidiStreamIndex]->GetLane(binding.LaneIndex).Mapping.SavedTarget;
-			// Migrate old station indices through the saved chain even if the rack
-			// is inactive/missing: compaction must never redirect this lane later.
-			if (savedTarget.PluginId.empty() && binding.TargetScope == "station"
-				&& binding.TargetPluginIndex < stationStruct.VstChain.size())
-				savedTarget.PluginId = stationStruct.VstChain[binding.TargetPluginIndex].Id;
-			if (savedTarget.PluginId.empty() && savedTake != stationStruct.LoopTakes.end())
+			for (std::size_t laneIndex = 0u; laneIndex < midi::MidiLoop::MaxAutomationLanes; ++laneIndex)
 			{
-				if (binding.TargetScope == "take" && binding.TargetPluginIndex < savedTake->VstChain.size())
-					savedTarget.PluginId = savedTake->VstChain[binding.TargetPluginIndex].Id;
-				else if (binding.TargetScope == "loop" && binding.TargetLoopIndex < savedTake->Loops.size()
-					&& binding.TargetPluginIndex < savedTake->Loops[binding.TargetLoopIndex].VstChain.size())
-					savedTarget.PluginId = savedTake->Loops[binding.TargetLoopIndex].VstChain[binding.TargetPluginIndex].Id;
-			}
+				auto& mapping = stream->GetLane(laneIndex).Mapping;
+				if (!mapping.IsActive()) continue;
+				auto& savedTarget = mapping.SavedTarget;
+				// Migrate old station indices through the saved chain even if the rack
+				// is inactive/missing: compaction must never redirect this lane later.
+				if (savedTarget.PluginId.empty() && savedTarget.Scope == "station"
+					&& savedTarget.PluginIndex < stationStruct.VstChain.size())
+					savedTarget.PluginId = stationStruct.VstChain[savedTarget.PluginIndex].Id;
+				if (savedTarget.PluginId.empty() && savedTake != stationStruct.LoopTakes.end())
+				{
+					if (savedTarget.Scope == "take" && savedTarget.PluginIndex < savedTake->VstChain.size())
+						savedTarget.PluginId = savedTake->VstChain[savedTarget.PluginIndex].Id;
+					else if (savedTarget.Scope == "loop" && savedTarget.LoopIndex < savedTake->Loops.size()
+						&& savedTarget.PluginIndex < savedTake->Loops[savedTarget.LoopIndex].VstChain.size())
+						savedTarget.PluginId = savedTake->Loops[savedTarget.LoopIndex].VstChain[savedTarget.PluginIndex].Id;
+				}
 
-			// Keep raw malformed rack metadata, scope/index and curve, but migrate
-			// its legacy positional target to an explicit valid unavailable ID.
-			if (savedTarget.PluginId.empty() || !io::NativeMidiSidecar::ValidatePluginIdentity(savedTarget.PluginId))
-				savedTarget.PluginId = "unavailable:" + utils::GetGuid();
-			std::shared_ptr<vst::IVstPlugin> plugin;
-			if (binding.TargetScope == "station")
-				plugin = station->GetVstPlugin(binding.TargetPluginIndex);
-			else if (binding.TargetScope == "take")
-				plugin = take->GetVstPlugin(binding.TargetPluginIndex);
-			else if (binding.TargetScope == "loop")
-			{
-				const auto& loops = take->GetLoops();
-				if (binding.TargetLoopIndex < loops.size() && loops[binding.TargetLoopIndex])
-					plugin = loops[binding.TargetLoopIndex]->GetVstPlugin(binding.TargetPluginIndex);
-			}
+				// Keep raw malformed rack metadata, scope/index and curve, but migrate
+				// its legacy positional target to an explicit valid unavailable ID.
+				if (savedTarget.PluginId.empty() || !io::NativeMidiSidecar::ValidatePluginIdentity(savedTarget.PluginId))
+					savedTarget.PluginId = "unavailable:" + utils::GetGuid();
+				std::shared_ptr<vst::IVstPlugin> plugin;
+				if (savedTarget.Scope == "station")
+					plugin = station->GetVstPlugin(savedTarget.PluginIndex);
+				else if (savedTarget.Scope == "take")
+					plugin = take->GetVstPlugin(savedTarget.PluginIndex);
+				else if (savedTarget.Scope == "loop")
+				{
+					const auto& loops = take->GetLoops();
+					if (savedTarget.LoopIndex < loops.size() && loops[savedTarget.LoopIndex])
+						plugin = loops[savedTarget.LoopIndex]->GetVstPlugin(savedTarget.PluginIndex);
+				}
 
-			if (plugin && !savedTarget.PluginId.empty() && plugin->StateId() != savedTarget.PluginId) plugin.reset();
-			if (!plugin || !midiLoops[binding.MidiStreamIndex]->BindAutomationLaneTarget(
-				binding.LaneIndex, plugin.get(), plugin->StateId()))
-			{
-				std::cout << "[LOAD] Station '" << stationStruct.Name
-					<< "': retaining unavailable automation target." << std::endl;
+				if (plugin && !savedTarget.PluginId.empty() && plugin->StateId() != savedTarget.PluginId) plugin.reset();
+				if (!plugin || !stream->BindAutomationLaneTarget(laneIndex, plugin.get(), plugin->StateId()))
+				{
+					std::cout << "[LOAD] Station '" << stationStruct.Name
+						<< "': retaining unavailable automation target." << std::endl;
+				}
 			}
 		}
-		take->ClearPendingAutomationBindings();
 	}
 	// Publish the completed pointer bindings as one immutable dispatch list before
 	// this startup-built station is made visible to audio.
