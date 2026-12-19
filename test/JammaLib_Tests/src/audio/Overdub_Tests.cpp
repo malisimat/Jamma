@@ -363,7 +363,6 @@ static void SimulateAudioCallback(ChannelMixer& chanMixer,
 	chanMixer.ToDac(outBuf, numChans, numSamps);
 	chanMixer.Sink()->EndMultiWrite(numSamps, true, Audible::AUDIOSOURCE_LOOPS);
 
-	station->OnTick(utils::Timer::GetTime(), numSamps, cfg, streamParams);
 	deviceSample += numSamps;
 	station->BeginCaptureAudioBoundary(deviceSample, deviceSample, deviceSample);
 	DrainCommitJobs(station);

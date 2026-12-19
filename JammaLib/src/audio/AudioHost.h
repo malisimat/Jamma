@@ -67,9 +67,8 @@ namespace audio
 		// Its instance is fixed for this stream; timing geometry still changes at the boundary.
 		bool InitWithBlockAdvancement(std::shared_ptr<ninjam::NinjamController> controller,
 			std::shared_ptr<utils::Timer> clock, bool generatedRig = false, const AsioInventory* inventory = nullptr, bool exactSelection = false);
-		// Callback-only compatibility seam: caller retains clock; stations use our existing lease.
-		void AdvanceBlock(utils::Timer* clock, Time time, unsigned int numSamps,
-			const std::optional<io::UserConfig>& config, const std::optional<AudioStreamParams>& params);
+		// Callback-only compatibility seam: caller retains the clock.
+		static void AdvanceBlock(utils::Timer* clock, unsigned int numSamps);
 		const AsioOpenReport& GetAsioOpenReport() const noexcept { return _asioOpenReport; }
 		// Serialized lifecycle owner only: false means the previous stream was
 		// retained because replacement could not establish a teardown barrier.

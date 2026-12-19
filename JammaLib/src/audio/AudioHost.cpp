@@ -353,20 +353,17 @@ namespace audio
 	bool AudioHost::InitWithBlockAdvancement(std::shared_ptr<ninjam::NinjamController> controller,
 		std::shared_ptr<utils::Timer> clock, bool generatedRig, const AsioInventory* inventory, bool exactSelection)
 	{
-		auto advance = [this, clock](Time, unsigned int numSamps,
-			const std::optional<io::UserConfig>& config, const std::optional<AudioStreamParams>& params)
+		auto advance = [clock](Time, unsigned int numSamps,
+			const std::optional<io::UserConfig>&, const std::optional<AudioStreamParams>&)
 		{
-			AdvanceBlock(clock.get(), Timer::GetTime(), numSamps, config, params);
+			AdvanceBlock(clock.get(), numSamps);
 		};
 		return _Init(std::move(controller), std::move(advance), std::move(clock), generatedRig, inventory, exactSelection);
 	}
 
-	void AudioHost::AdvanceBlock(utils::Timer* clock, Time time, unsigned int numSamps,
-		const std::optional<io::UserConfig>& config, const std::optional<AudioStreamParams>& params)
+	void AudioHost::AdvanceBlock(utils::Timer* clock, unsigned int numSamps)
 	{
 		if (clock) clock->Tick(numSamps, 0u);
-		for (const auto& station : AudioStationsForCallback())
-			station->OnTick(time, numSamps, config, params);
 	}
 
 	bool AudioHost::_Init(std::shared_ptr<ninjam::NinjamController> ninjamController,

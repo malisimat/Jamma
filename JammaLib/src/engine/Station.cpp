@@ -1065,13 +1065,6 @@ void Station::_SetTakePresentation(LoopTake& take, LoopTake::PresentationMode mo
 		take.SetPresentation(mode, _nextPresentationSerial++);
 }
 
-void Station::OnTick(Time curTime,
-	unsigned int samps,
-	const std::optional<io::UserConfig>& cfg,
-	const std::optional<audio::AudioStreamParams>& params)
-{
-}
-
 void Station::Reset()
 {
 	_CancelMasterRecordingSeedOnOwner();

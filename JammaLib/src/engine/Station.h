@@ -78,7 +78,6 @@ namespace engine
 	};
 	
 	class Station :
-		public base::Tickable,
 		public base::Jammable,
 		public base::MultiAudioSink
 	{
@@ -186,10 +185,6 @@ namespace engine
 		virtual actions::ActionResult OnAction(actions::KeyAction action) override;
 		virtual actions::ActionResult OnAction(actions::GuiAction action) override;
 		virtual actions::ActionResult OnAction(actions::TriggerAction action) override;
-		virtual void OnTick(Time curTime,
-			unsigned int samps,
-			const std::optional<io::UserConfig>& cfg,
-			const std::optional<audio::AudioStreamParams>& params) override;
 		virtual void Reset() override;
 		// Job/UI presentation query; never called from the audio callback.
 		StationVisualState GetVisualState() const noexcept;

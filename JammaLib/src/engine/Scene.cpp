@@ -633,12 +633,12 @@ ActionResult Scene::OnAction(GuiAction action)
 	return ActionResult::NoAction();
 }
 
-void Scene::OnTick(Time curTime,
+void Scene::OnTick(Time,
 	unsigned int samps,
-	const std::optional<io::UserConfig>& cfg,
-	const std::optional<audio::AudioStreamParams>& params)
+	const std::optional<io::UserConfig>&,
+	const std::optional<audio::AudioStreamParams>&)
 {
-	_audioEngine->AdvanceBlock(_quantisation.Clock().get(), curTime, samps, cfg, params);
+	AudioHost::AdvanceBlock(_quantisation.Clock().get(), samps);
 }
 
 void Scene::_QueueJobs(std::vector<actions::JobAction> jobs)

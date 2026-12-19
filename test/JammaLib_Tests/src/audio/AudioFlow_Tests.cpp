@@ -1765,9 +1765,9 @@ namespace audio
             host._playbackRateHistory.Prepare(1024u);
             host._rateHistoryWindow = 512u;
             host.SetTimingClock(clock);
-            host._tickCallback = [&host, clock](Time time, unsigned int frames,
-                const std::optional<io::UserConfig>& config, const std::optional<AudioStreamParams>& params)
-            { host.AdvanceBlock(clock.get(), time, frames, config, params); };
+            host._tickCallback = [clock](Time, unsigned int frames,
+                const std::optional<io::UserConfig>&, const std::optional<AudioStreamParams>&)
+            { AudioHost::AdvanceBlock(clock.get(), frames); };
         }
 
 		static void SetTickCallback(AudioHost& host, AudioHost::TickCallback tick)
