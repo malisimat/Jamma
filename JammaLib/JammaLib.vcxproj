@@ -236,7 +236,6 @@
     <ClInclude Include="src\base\LoggingConfig.h" />
     <ClInclude Include="src\audio\FallingValue.h" />
     <ClInclude Include="src\audio\Hanning.h" />
-    <ClInclude Include="src\actions\DelayedAction.h" />
     <ClInclude Include="src\actions\GuiAction.h" />
     <ClInclude Include="src\gui\GuiButton.h" />
     <ClInclude Include="src\gui\GuiToggle.h" />
@@ -326,7 +325,6 @@
     <ClInclude Include="src\io\TextReadWriter.h" />
     <ClInclude Include="src\utils\PathUtils.h" />
     <ClInclude Include="src\utils\CommonTypes.h" />
-    <ClInclude Include="src\actions\CursorAction.h" />
     <ClInclude Include="src\actions\KeyAction.h" />
     <ClInclude Include="src\actions\TouchAction.h" />
     <ClInclude Include="src\actions\TouchMoveAction.h" />
@@ -349,7 +347,6 @@
     <ClInclude Include="src\utils\ImageUtils.h" />
     <ClInclude Include="src\gui\GuiLabel.h" />
     <ClInclude Include="src\gui\GuiPanelHeader.h" />
-    <ClInclude Include="src\utils\FunctionUtils.h" />
     <ClInclude Include="src\resources\ShaderResource.h" />
     <ClInclude Include="src\resources\Resource.h" />
     <ClInclude Include="src\resources\ResourceLib.h" />
@@ -475,7 +472,6 @@
     <ClCompile Include="src\actions\JobAction.cpp" />
     <ClCompile Include="src\audio\FallingValue.cpp" />
     <ClCompile Include="src\audio\Hanning.cpp" />
-    <ClCompile Include="src\actions\DelayedAction.cpp" />
     <ClCompile Include="src\actions\GuiAction.cpp" />
     <ClCompile Include="src\gui\GuiButton.cpp" />
     <ClCompile Include="src\gui\GuiToggle.cpp" />
@@ -543,7 +539,6 @@
     <ClCompile Include="src\gui\GuiLabel.cpp" />
     <ClCompile Include="src\gui\GuiPanel.cpp" />
     <ClCompile Include="src\gui\GuiModel.cpp" />
-    <ClCompile Include="src\actions\CursorAction.cpp" />
     <ClCompile Include="src\actions\KeyAction.cpp" />
     <ClCompile Include="src\actions\TouchAction.cpp" />
     <ClCompile Include="src\actions\TouchMoveAction.cpp" />

@@ -15,12 +15,6 @@ namespace gui
 		public base::GuiElement
 	{
 	public:
-		enum SelectionTool
-		{
-			SELECTION_PAINT,
-			SELECTION_RECT
-		};
-
 		enum SelectMode
 		{
 			SELECT_NONE,
@@ -89,9 +83,6 @@ namespace gui
 
 		void StartPaintSelection(SelectMode mode, std::vector<unsigned char> selection);
 
-		void StartRectSelection(SelectMode mode, utils::Position2d pos);
-		void UpdateRectSelection(utils::Position2d pos);
-
 		void EndSelection();
 
 	protected:
@@ -106,9 +97,7 @@ namespace gui
 		bool _isSelecting;
 		SelectMode _selectMode;
 		base::SelectDepth _selectDepth;
-		SelectionTool _selectionTool;
 		utils::Position2d _initPos;
-		utils::Position2d _currentPos;
 		std::vector<unsigned char> _currentHover;
 		std::vector<unsigned char> _paintedPath;
 		bool _currentHoverSelected;

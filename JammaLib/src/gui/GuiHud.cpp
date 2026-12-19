@@ -548,13 +548,6 @@ void GuiHud::SetTopPanelLayout(GuiTopPanelLayout layout)
 	if (layout.Viewport == GetSize()) _LayoutPanels();
 }
 
-Rect2d GuiHud::OccupiedRightRailBounds() const
-{
-	if (!_triggerRail || !_triggerRail->IsVisible()) return {};
-	const auto position = _triggerRail->GlobalPosition(); const auto size = _triggerRail->GetSize();
-	return {position.X, position.Y, position.X + static_cast<int>(size.Width), position.Y + static_cast<int>(size.Height)};
-}
-
 Rect2d GuiHud::OccupiedTopStripBounds() const
 {
 	if (!_topStrip || !_topStrip->IsVisible()) return {};
@@ -2354,16 +2347,6 @@ void GuiHud::_AppendCurve(CableInteraction::RouteKind kind, Position2d start, Po
 	_cableStrokes.push_back({ CableInteraction::CurveControls(kind, start, end),
 		glm::clamp(color * glm::vec4(0.52f, 0.52f, 0.52f, 0.95f), 0.0f, 1.0f),
 		glm::clamp(color * glm::vec4(1.08f, 1.08f, 1.08f, 1.00f), 0.0f, 1.0f) });
-}
-
-std::shared_ptr<GuiLabel> GuiHud::_MakeHeader(const std::string& text,
-	unsigned int width,
-	unsigned int horizontalInset) const
-{
-	auto params = GuiLabelParams::PanelHeader(text, width);
-	params.Ellipsize = true;
-	params.TextInsetX = static_cast<int>(horizontalInset);
-	return std::make_shared<GuiLabel>(params);
 }
 
 void GuiHud::_OpenSourceIdentity(const std::string& identity)

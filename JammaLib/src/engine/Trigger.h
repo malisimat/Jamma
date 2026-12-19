@@ -19,7 +19,6 @@
 #include "../actions/KeyAction.h"
 #include "../actions/TriggerAction.h"
 #include "../actions/ActionResult.h"
-#include "../actions/DelayedAction.h"
 #include "../audio/AudioMixer.h"
 #include "../base/BounceWriter.h"
 #include "../base/TriggerPunchTarget.h"
@@ -525,7 +524,6 @@ namespace engine
 		void Ditch(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
 		void StartOverdub(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
 		void EndOverdub(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
-		void DitchOverdub(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
 		bool StartPunchIn(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
 		bool EndPunchIn(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
 		unsigned int CalcInputAlignedDelaySamps(const std::optional<io::UserConfig>& cfg,
@@ -538,8 +536,7 @@ namespace engine
 			STRUCTURAL_END_RECORDING,
 			STRUCTURAL_DITCH,
 			STRUCTURAL_START_OVERDUB,
-			STRUCTURAL_END_OVERDUB,
-			STRUCTURAL_DITCH_OVERDUB
+			STRUCTURAL_END_OVERDUB
 		};
 		struct StructuralCommand
 		{

@@ -35,7 +35,6 @@
 #include "../actions/KeyAction.h"
 #include "../actions/TouchAction.h"
 #include "../actions/TouchMoveAction.h"
-#include "../actions/CursorAction.h"
 #include "../actions/WindowAction.h"
 #include "ImageFullscreen.h"
 

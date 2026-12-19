@@ -1491,19 +1491,6 @@ void Scene::CommitChanges(bool prepareRackGroups)
 		_workspace->InvalidateHover2d();
 }
 
-std::shared_ptr<StationRemote> Scene::FindRemoteStation(const std::vector<std::shared_ptr<Station>>& stations,
-	const std::string& userName)
-{
-	for (const auto& station : stations)
-	{
-		auto remote = std::dynamic_pointer_cast<StationRemote>(station);
-		if (remote && remote->RemoteUserName() == userName)
-			return remote;
-	}
-
-	return nullptr;
-}
-
 void Scene::InitResources(resources::ResourceLib& resourceLib, bool forceInit)
 {
 	ResourceUser::InitResources(resourceLib, forceInit);

@@ -1666,7 +1666,6 @@ ActionResult Station::OnAction(TriggerAction action)
 		case TriggerAction::TRIGGER_PUNCHIN_START: actionLabel = "punch-in"; break;
 		case TriggerAction::TRIGGER_PUNCHIN_END: actionLabel = "punch-out"; break;
 		case TriggerAction::TRIGGER_DITCH: actionLabel = "ditch"; break;
-		case TriggerAction::TRIGGER_OVERDUB_DITCH: actionLabel = "overdub-ditch"; break;
 		case TriggerAction::TRIGGER_DITCH_UNMUTE: break; // Internal restoration action; intentionally not logged.
 		default: break;
 		}

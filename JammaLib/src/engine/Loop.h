@@ -408,7 +408,6 @@ namespace engine
 			float radius);
 		virtual std::vector<actions::JobAction> _CommitChanges() override;
 
-		unsigned long _LoopIndex() const;
 		void _UpdateLoopModel();
 		void _ForceUpdateLoopModel();
 

@@ -181,8 +181,6 @@ namespace base
 		utils::Position2d GlobalPosition() const;
 		bool HitTest(utils::Position2d localPos);
 		virtual bool RouteHitTest(utils::Position2d localPos);
-		virtual std::shared_ptr<GuiElement> FindTopmostImmediateChild(utils::Position2d localPos,
-			utils::Position2d& childLocalPos);
 		virtual std::shared_ptr<GuiElement> FindTopmostDescendant(utils::Position2d localPos);
 		virtual void ApplyHoverPoint(utils::Position2d localPos);
 		virtual void ApplyHoverState(bool inside);

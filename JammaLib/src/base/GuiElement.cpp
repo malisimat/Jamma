@@ -168,25 +168,6 @@ bool GuiElement::RouteHitTest(Position2d localPos)
 	return _HitTest(localPos) || _ChildRectHitTest(localPos);
 }
 
-std::shared_ptr<GuiElement> GuiElement::FindTopmostImmediateChild(Position2d localPos,
-	Position2d& childLocalPos)
-{
-	for (auto child = _children.rbegin(); child != _children.rend(); ++child)
-	{
-		if (!*child)
-			continue;
-
-		auto local = (*child)->ParentToLocal(localPos);
-		if (!(*child)->RouteHitTest(local))
-			continue;
-
-		childLocalPos = local;
-		return *child;
-	}
-
-	return nullptr;
-}
-
 std::shared_ptr<GuiElement> GuiElement::FindTopmostDescendant(Position2d localPos)
 {
 	if (!RouteHitTest(localPos))

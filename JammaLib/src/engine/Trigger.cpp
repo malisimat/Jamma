@@ -448,8 +448,7 @@ void Trigger::OnTick(Time curTime,
 			_loopTakeHistory[*_activeHistoryIndex].Token == _pendingHistoryToken;
 		if (pendingOwnsLive && (_pendingCompletion == STRUCTURAL_END_RECORDING ||
 			_pendingCompletion == STRUCTURAL_END_OVERDUB ||
-			_pendingCompletion == STRUCTURAL_DITCH ||
-			_pendingCompletion == STRUCTURAL_DITCH_OVERDUB))
+			_pendingCompletion == STRUCTURAL_DITCH))
 			_pendingRecordSamps += samps;
 		else
 			_recordSampCount.fetch_add(samps, std::memory_order_relaxed);
@@ -1880,8 +1879,7 @@ void Trigger::ProcessStructuralActionsOnJob(
 		}
 		const bool discardedEnd = command.Completion == STRUCTURAL_END_RECORDING ||
 			command.Completion == STRUCTURAL_END_OVERDUB;
-		if ((command.ActionType == TriggerAction::TRIGGER_DITCH ||
-			command.ActionType == TriggerAction::TRIGGER_OVERDUB_DITCH || discardedEnd) &&
+		if ((command.ActionType == TriggerAction::TRIGGER_DITCH || discardedEnd) &&
 			(actionResult.DitchResult == actions::DitchDisposition::Removed ||
 			 actionResult.DitchResult == actions::DitchDisposition::AlreadyAbsent) &&
 			jobHistoryIndex)
@@ -2015,7 +2013,6 @@ void Trigger::_ApplyStructuralResult(const StructuralResult& result) noexcept
 		}
 		break;
 	case STRUCTURAL_DITCH:
-	case STRUCTURAL_DITCH_OVERDUB:
 		if (result.DitchResult == actions::DitchDisposition::Removed ||
 			result.DitchResult == actions::DitchDisposition::AlreadyAbsent)
 		{
@@ -2421,22 +2418,6 @@ void Trigger::EndOverdub(const std::optional<io::UserConfig>& cfg,
 		_QueueStructuralCommand(TriggerAction::TRIGGER_OVERDUB_END,
 			STRUCTURAL_END_OVERDUB,
 			_loopTakeHistory[*_activeHistoryIndex].Token, _recordSampCount);
-}
-
-void Trigger::DitchOverdub(const std::optional<io::UserConfig>& cfg,
-	const std::optional<audio::AudioStreamParams>& params)
-{
-	(void)cfg;
-	(void)params;
-	const auto historyIndex = _activeHistoryIndex;
-
-	if (historyIndex && *historyIndex < _loopTakeHistorySize &&
-		_QueueStructuralCommand(TriggerAction::TRIGGER_OVERDUB_DITCH,
-			STRUCTURAL_DITCH_OVERDUB,
-			_loopTakeHistory[*historyIndex].Token, _recordSampCount))
-	{
-		_SuspendSessionActions(_loopTakeHistory[*historyIndex].Token);
-	}
 }
 
 bool Trigger::StartPunchIn(const std::optional<io::UserConfig>& cfg,

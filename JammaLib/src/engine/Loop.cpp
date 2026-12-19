@@ -1925,15 +1925,6 @@ unsigned long Loop::_ModelDisplayLength(bool isRecording, unsigned long actualLo
 	return actualLoopLength;
 }
 
-unsigned long Loop::_LoopIndex() const
-{
-	auto playIndex = _playIndex.load(std::memory_order_relaxed);
-	if (constants::MaxLoopFadeSamps > playIndex)
-		return 0;
-
-	return playIndex - constants::MaxLoopFadeSamps;
-}
-
 void Loop::_UpdateLoopModel()
 {
 	if (!_visualUpdatesEnabled)

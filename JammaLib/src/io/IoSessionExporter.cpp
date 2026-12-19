@@ -17,7 +17,6 @@
 #include "../io/WavReadWriter.h"
 #include "../io/NativeMidiSidecar.h"
 #include "../midi/MidiQuantisation.h"
-#include "../utils/PathUtils.h"
 
 using namespace engine;
 
@@ -239,37 +238,6 @@ namespace io
 				saved->States.emplace(slot.Plugin.get(), std::move(state));
 			}
 		return saved;
-	}
-
-	actions::ActionResult IoSessionExporter::ExportSession(const std::vector<std::shared_ptr<Station>>& stations,
-		const std::shared_ptr<const engine::RigSnapshot>& rigSnapshot,
-		const engine::Quantiser& quantisation,
-		io::JamFile::GlobalMidiQuantState globalMidiQuantState,
-		double transportOffsetLoopFrac,
-		const io::UserConfig& userConfig,
-		const audio::AudioStreamParams& streamParams,
-		audio::AudioDevice* device,
-		std::mutex& sceneMutex,
-		const std::shared_ptr<ninjam::NinjamController>& ninjamController,
-		const engine::PerformanceGroups* groups)
-	{
-		const auto exportDir = utils::PickDirectory(L"Choose export directory");
-		if (exportDir.empty())
-			return actions::ActionResult::NoAction();
-
-		ExportSessionToDirectory(stations,
-			rigSnapshot,
-			quantisation,
-			globalMidiQuantState,
-			transportOffsetLoopFrac,
-			userConfig,
-			streamParams,
-			device,
-			sceneMutex,
-			ninjamController,
-			exportDir,
-			groups);
-		return actions::ActionResult::NoAction();
 	}
 
 	bool IoSessionExporter::ExportSessionToDirectory(const std::vector<std::shared_ptr<Station>>& stations,
