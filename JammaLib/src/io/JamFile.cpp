@@ -121,7 +121,7 @@ public:
 	static std::vector<VstEntry> VstChain(const Json::JsonPart& json)
 	{
 		std::vector<VstEntry> entries;
-		if (const auto objects = Json::Array<Json::JsonPart>(Json::Field(json, "vst")))
+		if (const auto objects = MaterialArray(Json::Field(json, "vst")))
 			for (const auto& object : *objects)
 				if (auto entry = VstEntry::FromJson(object)) entries.push_back(std::move(*entry));
 		return entries;
@@ -142,11 +142,10 @@ public:
 		return entries;
 	}
 
-	static const std::vector<Json::JsonPart>* MaterialArray(const Json::JsonPart& owner, const char* key)
+	static const std::vector<Json::JsonPart>* MaterialArray(const Json::JsonValue* field)
 	{
-		const auto field = Json::Field(owner, key);
 		if (const auto recovered = std::get_if<Json::RecoveredObjectArray>(field)) return &recovered->Objects;
-		return Json::Array<Json::JsonPart>(field);
+		return Json::ArrayOrEmpty<Json::JsonPart>(field);
 	}
 
 	static bool FormatVersion(const std::string& text, JamFile& jam);
@@ -495,7 +494,7 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 		jam.QuantiseSamps = static_cast<unsigned int>(Json::Value<unsigned long>(*json, "quantisesamps"));
 	}
 
-	if (const auto stations = Reader::MaterialArray(*json, "stations"))
+	if (const auto stations = Reader::MaterialArray(Json::Field(*json, "stations")))
 	{
 		if (stations->size() > MaxStations)
 		{
@@ -1174,7 +1173,7 @@ bool JamFile::Reader::MidiStreams(const Json::JsonPart& json, std::vector<MidiSt
 {
 	const auto field = Json::Field(json, "midiStreams");
 	if (!field) return true;
-	const auto objects = Json::ArrayOrEmpty<Json::JsonPart>(field);
+	const auto objects = MaterialArray(field);
 	if (!objects || objects->size() > MaxMidiStreamsPerTake) return false;
 	for (const auto& object : *objects)
 	{
@@ -1232,7 +1231,7 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(const Json::JsonPar
 	if (take.Name.empty() || !Reader::MixerLevels(json, take.MasterLevel, take.BusLevels)
 		|| !Reader::AudioRoutes(json, MaxLoopsPerTake, take)) return std::nullopt;
 	take.Id = Json::Value<std::string>(json, "id");
-	if (const auto loops = Reader::MaterialArray(json, "loops"))
+	if (const auto loops = Reader::MaterialArray(Json::Field(json, "loops")))
 	{
 		if (loops->size() > MaxLoopsPerTake) return std::nullopt;
 		for (const auto& object : *loops)
@@ -1314,7 +1313,7 @@ std::optional<JamFile::Station> JamFile::Station::FromJson(const Json::JsonPart&
 		station.Muted = *muted;
 	}
 	station.StationType = static_cast<unsigned int>(Json::Value<unsigned long>(json, "stationtype"));
-	if (const auto takes = Reader::MaterialArray(json, "takes"))
+	if (const auto takes = Reader::MaterialArray(Json::Field(json, "takes")))
 	{
 		if (takes->size() > MaxTakesPerStation) return std::nullopt;
 		for (const auto& object : *takes)

@@ -1347,14 +1347,22 @@ TEST(JamFile, RecoversLegacyMaterialArraysStartingWithAnObject)
 	const auto manifest = R"({
 		"name": "legacy",
 		"stations": [
-			{"name": "A", "takes": [
+			{"name": "A", "vst": [
+				{"path": "a.dll", "id": "a", "state": "AQ=="},
+				null,
+				{"path": "b.dll", "id": "b", "state": "Ag=="}
+			], "takes": [
 				{"name": "first", "loops": [
 					{"name": "left.wav", "length": 220, "channel": 0},
 					null,
 					{"name": "right.wav", "length": 220, "channel": 1}
+				], "midiStreams": [
+					{"id": "left-midi", "sidecar": "left.mid", "channel": 0, "logicalLength": 220, "automationGlobalSampleOrigin": "0"},
+					null,
+					{"id": "right-midi", "sidecar": "right.mid", "channel": 1, "logicalLength": 220, "automationGlobalSampleOrigin": "0"}
 				]},
 				null,
-				{"name": "second", "loops": [{"name": "later.wav", "length": 220}]}
+				{"name": "second", "loops": [{"name": "later.wav", "length": 220}], "midiStreams": []}
 			]},
 			null,
 			{"name": "B", "takes": []}
@@ -1365,6 +1373,14 @@ TEST(JamFile, RecoversLegacyMaterialArraysStartingWithAnObject)
 	ASSERT_EQ(2u, jam->Stations.size());
 	EXPECT_EQ("A", jam->Stations[0].Name);
 	EXPECT_EQ("B", jam->Stations[1].Name);
+	const auto& plugins = jam->Stations[0].VstChain;
+	ASSERT_EQ(2u, plugins.size());
+	EXPECT_EQ("a.dll", plugins[0].Path);
+	EXPECT_EQ("a", plugins[0].Id);
+	EXPECT_EQ("AQ==", plugins[0].State);
+	EXPECT_EQ("b.dll", plugins[1].Path);
+	EXPECT_EQ("b", plugins[1].Id);
+	EXPECT_EQ("Ag==", plugins[1].State);
 	const auto& takes = jam->Stations[0].LoopTakes;
 	ASSERT_EQ(2u, takes.size());
 	EXPECT_EQ("first", takes[0].Name);
@@ -1374,6 +1390,13 @@ TEST(JamFile, RecoversLegacyMaterialArraysStartingWithAnObject)
 	EXPECT_EQ("right.wav", takes[0].Loops[1].Name);
 	ASSERT_EQ(1u, takes[1].Loops.size());
 	EXPECT_EQ("later.wav", takes[1].Loops[0].Name);
+	const auto& streams = takes[0].MidiStreams;
+	ASSERT_EQ(2u, streams.size());
+	EXPECT_EQ("left-midi", streams[0].Id);
+	EXPECT_EQ("left.mid", streams[0].SidecarPath);
+	EXPECT_EQ("right-midi", streams[1].Id);
+	EXPECT_EQ("right.mid", streams[1].SidecarPath);
+	EXPECT_TRUE(takes[1].MidiStreams.empty());
 
 	EXPECT_FALSE(Json::FromStrictStream(std::stringstream(manifest)));
 	const auto mixedHistory = R"({"name":"legacy","triggerHistories":[{"triggerId":"t","takes":[
