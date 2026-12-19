@@ -1342,6 +1342,46 @@ TEST(JamFile, ChildMidiRoutingRoundTripsIndependentMasksAndUnavailableCables)
 	EXPECT_EQ(JamFile::CurrentFormatMinor, restored->FormatMinor);
 }
 
+TEST(JamFile, RecoversLegacyMaterialArraysStartingWithAnObject)
+{
+	const auto manifest = R"({
+		"name": "legacy",
+		"stations": [
+			{"name": "A", "takes": [
+				{"name": "first", "loops": [
+					{"name": "left.wav", "length": 220, "channel": 0},
+					null,
+					{"name": "right.wav", "length": 220, "channel": 1}
+				]},
+				null,
+				{"name": "second", "loops": [{"name": "later.wav", "length": 220}]}
+			]},
+			null,
+			{"name": "B", "takes": []}
+		]
+	})";
+	const auto jam = JamFile::FromStream(std::stringstream(manifest));
+	ASSERT_TRUE(jam);
+	ASSERT_EQ(2u, jam->Stations.size());
+	EXPECT_EQ("A", jam->Stations[0].Name);
+	EXPECT_EQ("B", jam->Stations[1].Name);
+	const auto& takes = jam->Stations[0].LoopTakes;
+	ASSERT_EQ(2u, takes.size());
+	EXPECT_EQ("first", takes[0].Name);
+	EXPECT_EQ("second", takes[1].Name);
+	ASSERT_EQ(2u, takes[0].Loops.size());
+	EXPECT_EQ("left.wav", takes[0].Loops[0].Name);
+	EXPECT_EQ("right.wav", takes[0].Loops[1].Name);
+	ASSERT_EQ(1u, takes[1].Loops.size());
+	EXPECT_EQ("later.wav", takes[1].Loops[0].Name);
+
+	EXPECT_FALSE(Json::FromStrictStream(std::stringstream(manifest)));
+	const auto mixedHistory = R"({"name":"legacy","triggerHistories":[{"triggerId":"t","takes":[
+		{"sourceType":0,"sourceTakeId":"","targetTakeId":"first"},null
+	]}]})";
+	EXPECT_FALSE(JamFile::FromStream(std::stringstream(mixedHistory)));
+}
+
 TEST(JamFile, LegacyChildVstsWithoutIdentitiesPreserveRecordedMaterial)
 {
 	const auto manifest = R"({"name":"legacy","stations":[{"name":"station","takes":[{"name":"take","vst":[{"path":"missing-take.dll"}],"loops":[{"name":"audio.wav","length":220,"vst":[{"path":"missing-loop.dll"}]}]}]}]})";

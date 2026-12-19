@@ -21,7 +21,8 @@ using namespace io;
 class Json::Reader
 {
 public:
-	Reader(std::stringstream& stream, bool legacy) : Stream(stream), Legacy(legacy) {}
+	Reader(std::stringstream& stream, bool legacy, ObjectArrayRecovery recovery = ObjectArrayRecovery::Disabled)
+		: Stream(stream), Legacy(legacy), Recovery(recovery) {}
 
 	std::optional<JsonValue> Read()
 	{
@@ -35,6 +36,7 @@ public:
 private:
 	std::stringstream& Stream;
 	const bool Legacy;
+	const ObjectArrayRecovery Recovery;
 	static constexpr unsigned int MaxDepth = 64u;
 
 	void SkipSpace()
@@ -292,7 +294,7 @@ private:
 		const auto appended = std::visit([this, &array](auto&& item) -> bool
 		{
 			using ValueType = std::decay_t<decltype(item)>;
-			if constexpr (std::is_same_v<ValueType, JsonArray>)
+			if constexpr (std::is_same_v<ValueType, JsonArray> || std::is_same_v<ValueType, RecoveredObjectArray>)
 				return false;
 			else
 			{
@@ -372,6 +374,7 @@ private:
 		if (Consume('['))
 		{
 			std::optional<JsonArray> array{JsonArray{0u, std::vector<bool>{}}};
+			bool recovered = false;
 			SkipSpace();
 			if (Consume(']')) return std::move(*array);
 			for (;;)
@@ -381,14 +384,22 @@ private:
 				if (array && !AppendArray(*array, std::move(*value)))
 				{
 					if (!Legacy) return std::nullopt;
-					// Check the remaining syntax so unknown legacy fields can be ignored safely.
-					array.reset();
+					// Keep object rows only when the array began with one. Every value
+					// still goes through the same syntax and depth checks.
+					if (Recovery == ObjectArrayRecovery::LeadingObject
+						&& std::holds_alternative<std::vector<JsonPart>>(array->Array)
+						&& !std::holds_alternative<JsonPart>(*value))
+						recovered = true;
+					else
+						array.reset();
 				}
 				SkipSpace();
 				if (Consume(']'))
 				{
-					if (array) return std::move(*array);
-					return std::monostate{};
+					if (!array) return std::monostate{};
+					if (recovered) return RecoveredObjectArray{
+						std::get<std::vector<JsonPart>>(std::move(array->Array))};
+					return std::move(*array);
 				}
 				if (!Consume(',')) return std::nullopt;
 			}
@@ -416,9 +427,9 @@ std::optional<Json::JsonValue> Json::FromStrictStream(std::stringstream ss)
 	return Reader(ss, false).Read();
 }
 
-std::optional<Json::JsonValue> Json::FromStream(std::stringstream ss)
+std::optional<Json::JsonValue> Json::FromStream(std::stringstream ss, ObjectArrayRecovery recovery)
 {
-	return Reader(ss, true).Read();
+	return Reader(ss, true, recovery).Read();
 }
 
 bool Json::ToStream(Json::JsonValue json, std::stringstream& ss)
@@ -462,7 +473,7 @@ bool Json::WriteValue(const JsonValue& json, std::stringstream& ss)
 	return std::visit([&ss](const auto& value) -> bool
 		{
 			using ValueType = std::decay_t<decltype(value)>;
-			if constexpr (std::is_same_v<ValueType, std::monostate>)
+			if constexpr (std::is_same_v<ValueType, std::monostate> || std::is_same_v<ValueType, RecoveredObjectArray>)
 			{
 				ss << "null";
 				return true;

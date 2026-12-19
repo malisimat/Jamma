@@ -24,7 +24,9 @@ namespace io
 	public:
 		struct JsonArray;
 		struct JsonPart;
-		typedef std::variant<bool, long, unsigned long, double, std::string, JsonArray, JsonPart, std::monostate> JsonValue;
+		struct RecoveredObjectArray;
+		typedef std::variant<bool, long, unsigned long, double, std::string, JsonArray, JsonPart, std::monostate,
+			RecoveredObjectArray> JsonValue;
 		typedef std::variant<bool, long, unsigned long, double, std::string, std::monostate> JsonScalar;
 		typedef std::variant<std::vector<bool>, std::vector<long>, std::vector<unsigned long>, std::vector<double>, std::vector<std::string>, std::vector<JsonPart>, std::vector<std::monostate>> JsonArrayType;
 
@@ -40,6 +42,13 @@ namespace io
 			// Strict parsing records textual order; legacy parsing leaves this empty.
 			std::vector<std::string> KeyOrder;
 		};
+
+		// A mixed array cannot satisfy the ordinary typed array readers.
+		struct RecoveredObjectArray
+		{
+			std::vector<JsonPart> Objects;
+		};
+		enum class ObjectArrayRecovery { Disabled, LeadingObject };
 
 		// Type-exact lookups borrow fields from the parsed object.
 		static const JsonValue* Field(const JsonPart& json, const std::string& key)
@@ -78,7 +87,8 @@ namespace io
 			return flags && flags->empty() ? &empty : nullptr;
 		}
 
-		static std::optional<JsonValue> FromStream(std::stringstream ss);
+		static std::optional<JsonValue> FromStream(std::stringstream ss,
+			ObjectArrayRecovery recovery = ObjectArrayRecovery::Disabled);
 		static std::optional<JsonValue> FromStrictStream(std::stringstream ss);
 		static bool ToStream(JsonValue json, std::stringstream& ss);
 
