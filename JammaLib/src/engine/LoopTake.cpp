@@ -502,8 +502,22 @@ bool LoopTake::_InitialiseCaptureRateOrigin(const audio::PlaybackRateHistory& hi
 	return true;
 }
 
-void LoopTake::_ApplyRecordingRate(audio::PlaybackRateBlock& block, double recordingRate) noexcept
+void LoopTake::_ApplySourceRate(audio::PlaybackRateBlock& block, bool followingRemote, double remoteFallback,
+	const ninjam::SyncPhaseMap* fallbackMap) const noexcept
 {
+	const auto recordingRate = RecordingPlaybackRate();
+	if (followingRemote)
+	{
+		const auto recordingLength = RecordingMasterLengthSamps();
+		auto rate = remoteFallback;
+		if (recordingLength && block.RemoteIntervalLengthSamps)
+			rate = static_cast<double>(recordingLength) / block.RemoteIntervalLengthSamps;
+		else if (fallbackMap && fallbackMap->IsActive())
+			rate = static_cast<double>(fallbackMap->SourceLengthSamps) / fallbackMap->RemoteLengthSamps;
+		block.InitialRate = block.TargetRate = rate;
+		block.SourceScale = 1.0;
+		return;
+	}
 	block.SourceScale = 1.0 / recordingRate;
 	// Equal stored rates are exactly unity, even when reciprocal multiplication
 	// would round below one. Moving trajectories retain their common recurrence.
@@ -524,15 +538,9 @@ bool LoopTake::_SeedSourceRateHistory(const audio::PlaybackRateHistory& history,
 		segment->Frames = static_cast<unsigned int>((std::min)(static_cast<std::uint64_t>(segment->Frames), end - first));
 		if (!sourceRuler)
 		{
-			_ApplyRecordingRate(*segment, RecordingPlaybackRate());
-			if (segment->RemoteIntervalLengthSamps)
-			{
-				segment->InitialRate = segment->TargetRate = RecordingMasterLengthSamps()
-					? static_cast<double>(RecordingMasterLengthSamps()) / segment->RemoteIntervalLengthSamps : 1.0;
-				segment->SourceScale = 1.0;
-			}
-			segment->HasSourceTransition = _sourceTrajectoryInitialised
-				&& (segment->RemoteIntervalLengthSamps != 0u) != _sourceFollowingRemote;
+			const bool followingRemote = segment->RemoteIntervalLengthSamps != 0u;
+			_ApplySourceRate(*segment, followingRemote, 1.0);
+			segment->HasSourceTransition = _sourceTrajectoryInitialised && followingRemote != _sourceFollowingRemote;
 			segment->InitialSourceVelocity = _sourceTrajectoryInitialised ? _sourceVelocity
 				: segment->InitialRate * segment->SourceScale;
 			segment->InitialSourcePhaseError = _sourcePhaseError;
@@ -559,13 +567,7 @@ bool LoopTake::CanBeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, 
 	auto candidate = block;
 	candidate.MasterLength = 0u;
 	candidate.MasterRecordingRate = 1.0;
-	_ApplyRecordingRate(candidate, RecordingPlaybackRate());
-	if (followingRemote)
-	{
-		candidate.InitialRate = candidate.TargetRate = RecordingMasterLengthSamps() && block.RemoteIntervalLengthSamps
-			? static_cast<double>(RecordingMasterLengthSamps()) / block.RemoteIntervalLengthSamps : legacyRemoteRate;
-		candidate.SourceScale = 1.0;
-	}
+	_ApplySourceRate(candidate, followingRemote, legacyRemoteRate);
 	candidate.HasSourceTransition = _sourceTransitionActive || _sourcePhaseError != 0.0
 		|| _pendingSourcePhaseCorrection != 0.0 || followingRemote != _sourceFollowingRemote;
 	candidate.InitialSourceVelocity = _sourceVelocity;
@@ -632,21 +634,13 @@ void LoopTake::BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std
 		}
 		_sourceRateHistoryStarted = true;
 	}
-	_playbackRateBaseline = RecordingPlaybackRate();
-	_ApplyRecordingRate(_playbackRateBlock, _playbackRateBaseline);
+	_ApplySourceRate(_playbackRateBlock, followingRemote, legacyRemoteRate, &_recordingPhaseMap);
 	if (followingRemote)
 	{
-		const auto rate = RecordingMasterLengthSamps() && block.RemoteIntervalLengthSamps
-			? static_cast<double>(RecordingMasterLengthSamps()) / block.RemoteIntervalLengthSamps
-			: _recordingPhaseMap.IsActive()
-			? static_cast<double>(_recordingPhaseMap.SourceLengthSamps) / _recordingPhaseMap.RemoteLengthSamps
-			: legacyRemoteRate;
-		_playbackRateBlock.InitialRate = _playbackRateBlock.TargetRate = rate;
-		_playbackRateBlock.SourceScale = 1.0;
+		const auto rate = _playbackRateBlock.InitialRate;
 		if (_sourceTrajectoryInitialised && rate != _previousRemoteSourceRate) _sourceTransitionActive = true;
 		_previousRemoteSourceRate = rate;
 	}
-	_playbackRateBaseline = 1.0;
 	if (_sourceTrajectoryInitialised && followingRemote != _sourceFollowingRemote) _sourceTransitionActive = true;
 	_sourceFollowingRemote = followingRemote;
 	if (!_sourceTrajectoryInitialised)
@@ -701,7 +695,7 @@ void LoopTake::BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std
 		{
 			if (firstTrajectory) loop->AdoptInheritedPlaybackOffsetAtAudioBoundary();
 			loop->SetInheritedPlaybackOffsetSamps(0);
-			loop->SetPlaybackRateBlockAtAudioBoundary(_playbackRateBlock, _playbackRateBaseline);
+			loop->SetPlaybackRateBlockAtAudioBoundary(_playbackRateBlock, 1.0);
 		}
 }
 
@@ -755,7 +749,7 @@ double LoopTake::_MidiSourceProgressAtFrame(unsigned int frame) const noexcept
 	frame = (std::min)(frame, _playbackRateBlock.Frames);
 	if (!_midiProgressFrame || *_midiProgressFrame != frame)
 	{
-		_midiProgress = _playbackRateBlock.Advance(frame, _playbackRateBaseline);
+		_midiProgress = _playbackRateBlock.Advance(frame);
 		_midiProgressFrame = frame;
 	}
 	return _midiProgress;
@@ -1402,7 +1396,7 @@ void LoopTake::EndMultiPlay(unsigned int numSamps)
 	if (midiLoopLength > 0ul && !_firstMasterActivationPending.load(std::memory_order_acquire))
 	{
 		const auto advance = _hasPlaybackRateBlock
-			? _playbackRateBlock.Advance(numSamps, _playbackRateBaseline) : static_cast<double>(numSamps);
+			? _playbackRateBlock.Advance(numSamps) : static_cast<double>(numSamps);
 		const auto complete = std::floor(_midiSourceFraction + advance);
 		_midiSourceFraction += advance - complete;
 		if (_midiSourceOriginInitialised)
@@ -2782,10 +2776,10 @@ unsigned int LoopTake::ReadPreparedMidiBlock(std::span<const std::shared_ptr<mid
 			midiLoop->FlushPlaybackHeldNotes(streamStart, indexedSink);
 		else if (_hasPlaybackRateBlock)
 		{
-			indexedSink.SetPlaybackRate(_playbackRateBlock, _playbackRateBaseline, _midiSourceFraction);
+			indexedSink.SetPlaybackRate(_playbackRateBlock, 1.0, _midiSourceFraction);
 			const auto first = static_cast<std::uint32_t>(std::ceil(_midiSourceFraction));
 			const auto end = static_cast<std::uint32_t>(std::ceil(_midiSourceFraction
-				+ _playbackRateBlock.Advance(numSamples, _playbackRateBaseline)));
+				+ _playbackRateBlock.Advance(numSamples)));
 			midiLoop->ReadBlock(streamStart + first, end - first, indexedSink);
 		}
 		else
