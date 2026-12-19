@@ -4,13 +4,11 @@
 // continuity sample counter, never an individual loop or MIDI cursor.
 
 #include <atomic>
-#include <chrono>
 #include <optional>
 #include <tuple>
 #include "MusicalTransport.h"
+#include "SteadyTime.h"
 #include "../base/PublishedAudioSnapshot.h"
-
-typedef std::chrono::time_point<std::chrono::steady_clock> Time;
 
 namespace utils
 {

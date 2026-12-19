@@ -11,13 +11,13 @@
 #include "GuiSlider.h"
 #include "../io/JamFile.h"
 #include "../engine/SessionControls.h"
-#include "../audio/AudioDevice.h"
+#include "../audio/AudioStreamParams.h"
 #include "../midi/MidiDevice.h"
 #include "GuiDropDown.h"
 #include "../midi/MidiQuantisation.h"
 
 namespace ninjam { enum class NinjamLocalTempoState : std::uint8_t; }
-namespace audio { enum class OutputRecordingMode; }
+namespace audio { struct AsioInventory; enum class OutputRecordingMode; }
 
 namespace gui
 {

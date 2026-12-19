@@ -320,6 +320,9 @@
     <ClInclude Include="src\audio\AudioDevice.h">
       <Filter>src\audio</Filter>
     </ClInclude>
+    <ClInclude Include="src\audio\AudioStreamParams.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
     <ClInclude Include="src\audio\AsioStream.h">
       <Filter>src\audio</Filter>
     </ClInclude>
@@ -813,6 +816,9 @@
       <Filter>src\utils</Filter>
     </ClInclude>
     <ClInclude Include="src\utils\Timer.h">
+      <Filter>src\utils</Filter>
+    </ClInclude>
+    <ClInclude Include="src\utils\SteadyTime.h">
       <Filter>src\utils</Filter>
     </ClInclude>
     <ClInclude Include="src\utils\VstFileDialogEvents.h">

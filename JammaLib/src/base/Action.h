@@ -4,8 +4,8 @@
 #include <memory>
 #include <utility>
 #include "../utils/CommonTypes.h"
-#include "Timer.h"
-#include "../audio/AudioDevice.h"
+#include "../utils/SteadyTime.h"
+#include "../audio/AudioStreamParams.h"
 #include "../io/UserConfig.h"
 
 namespace base

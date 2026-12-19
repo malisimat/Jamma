@@ -13,7 +13,7 @@
 #include <windows.h>
 #include "../actions/ActionResult.h"
 #include "../actions/KeyAction.h"
-#include "../audio/AudioDevice.h"
+#include "../audio/AudioStreamParams.h"
 #include "../base/LoggingConfig.h"
 #include "../io/SerialDevice.h"
 #include "../engine/RigTriggerInputGate.h"

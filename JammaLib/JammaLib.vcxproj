@@ -312,6 +312,7 @@
     <ClInclude Include="lib\rtaudio\include\soundcard.h" />
     <ClInclude Include="src\base\ResourceUser.h" />
     <ClInclude Include="src\audio\AudioDevice.h" />
+    <ClInclude Include="src\audio\AudioStreamParams.h" />
     <ClInclude Include="src\audio\AsioStream.h" />
     <ClInclude Include="src\midi\MidiDevice.h" />
     <ClInclude Include="src\io\SerialDevice.h" />
@@ -440,6 +441,7 @@
     <ClInclude Include="src\actions\WindowAction.h" />
     <ClInclude Include="src\resources\WavResource.h" />
     <ClInclude Include="src\utils\Timer.h" />
+    <ClInclude Include="src\utils\SteadyTime.h" />
     <ClInclude Include="src\midi\MidiEvent.h" />
     <ClInclude Include="src\midi\MidiQueue.h" />
     <ClInclude Include="src\base\Tickable.h" />

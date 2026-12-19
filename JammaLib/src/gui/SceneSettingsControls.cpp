@@ -1,4 +1,5 @@
 #include "SceneSettingsControls.h"
+#include "../audio/AudioDevice.h"
 #include "../audio/OutputRecorder.h"
 #include "../ninjam/NinjamTimingCoordinator.h"
 #include "../io/RigFile.h"
