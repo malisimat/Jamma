@@ -1,0 +1,33 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <_JammaResourceDir>$(MSBuildThisFileDirectory)Jamma\resources\</_JammaResourceDir>
+  </PropertyGroup>
+
+  <!-- Deploy runtime files even when the executable does not relink. -->
+  <Target Name="CopyJammaResources" AfterTargets="Build">
+    <ItemGroup>
+      <_JammaRuntimeResource Include="$(_JammaResourceDir)**\*.*"
+                             Exclude="$(_JammaResourceDir)**\source\**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_JammaRuntimeResource)"
+          DestinationFiles="@(_JammaRuntimeResource->'$(OutDir)resources\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyJammaRuntimeDlls" AfterTargets="Build"
+          Condition="'$(Platform)' == 'x64' And ('$(Configuration)' == 'Debug' Or '$(Configuration)' == 'Release')">
+    <PropertyGroup>
+      <_JammaVcpkgBin>$(VcpkgInstalledDir)$(VcpkgTriplet)\bin\</_JammaVcpkgBin>
+      <_JammaVcpkgBin Condition="'$(Configuration)' == 'Debug'">$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\bin\</_JammaVcpkgBin>
+    </PropertyGroup>
+    <ItemGroup>
+      <_JammaRuntimeDll Include="$(_JammaVcpkgBin)ogg.dll;
+                                $(_JammaVcpkgBin)vorbis.dll;
+                                $(_JammaVcpkgBin)vorbisenc.dll;
+                                $(_JammaVcpkgBin)kissfft-float.dll" />
+      <_JammaRuntimeDll Include="$(_JammaVcpkgBin)gtest.dll;$(_JammaVcpkgBin)gtest_main.dll"
+                        Condition="'$(JammaDeployGoogleTest)' == 'true'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_JammaRuntimeDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
