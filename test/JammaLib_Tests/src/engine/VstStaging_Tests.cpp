@@ -2223,6 +2223,60 @@ TEST(VstStaging, RejectedPresetStaysInactiveAndTheSameSlotCanRetryAtEveryDepth)
 	check(MakeLoop());
 }
 
+TEST(VstStaging, ChildRackReplacementUsesDefaultsAndKeepsOriginalPresetOnFailure)
+{
+	const std::vector<std::uint8_t> preset{ 9u, 4u, 2u };
+	const std::wstring originalPath = L"original-preset.vst3";
+	const std::wstring replacementPath = L"another-module.vst3";
+	const auto check = [&](const auto& owner, bool compact)
+	{
+		const auto complete = [&](const std::shared_ptr<vst::IVstPlugin>& plugin)
+		{
+			auto jobs = owner->CommitChanges();
+			ASSERT_EQ(1u, jobs.size());
+			ASSERT_EQ(JobAction::JOB_LOADVST, jobs.front().JobActionType);
+			jobs.front().PreInitPlugin = plugin;
+			ASSERT_TRUE(owner->OnAction(jobs.front()).IsEaten);
+			owner->CommitChanges();
+			EXPECT_EQ(jobs.front().VstIdentity, owner->GetVstRackSlot().Identity);
+		};
+		const auto save = [&] {
+			if constexpr (requires { owner->VstEntries(); }) return owner->VstEntries();
+			else return owner->ToJamFile("replacement-test.wav").VstChain;
+		};
+
+		const auto identity = owner->LoadVstPlugin(originalPath, preset);
+		ASSERT_FALSE(identity.empty());
+		complete(std::make_shared<RackControlsFailedPlugin>());
+		ASSERT_TRUE(owner->GetVstRackSlot().Failed);
+		const auto targetId = compact ? std::string{} : identity;
+
+		ASSERT_TRUE(owner->LoadManagedVstPlugin(replacementPath, targetId));
+		complete(std::make_shared<RackControlsFailedPlugin>());
+		const auto failed = owner->GetVstRackSlot();
+		ASSERT_TRUE(failed.Failed);
+		EXPECT_FALSE(failed.Pending);
+		EXPECT_EQ(originalPath, failed.Path);
+		EXPECT_EQ(compact, identity != failed.Identity);
+		const auto retained = save();
+		ASSERT_EQ(1u, retained.size());
+		EXPECT_EQ(preset, retained.front().DecodeState());
+
+		ASSERT_TRUE(owner->LoadManagedVstPlugin(replacementPath, targetId));
+		auto replacement = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
+		replacement->RejectState = true;
+		replacement->ReturnEmpty = true;
+		complete(replacement);
+		EXPECT_EQ(replacement, owner->GetVstPlugin(0u));
+		EXPECT_EQ(replacementPath, owner->GetVstRackSlot().Path);
+		const auto replaced = save();
+		ASSERT_EQ(1u, replaced.size());
+		EXPECT_TRUE(replaced.front().State.empty());
+	};
+	check(MakeTake(), false);
+	check(MakeLoop(), true);
+}
+
 TEST(VstStaging, ChildRackCanRetryTheExactFailedSlotAtCapacity)
 {
 	const auto check = [](const auto& owner)

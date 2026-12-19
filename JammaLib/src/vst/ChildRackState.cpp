@@ -286,20 +286,22 @@ bool ChildRackState::_Load(JobAction action, Format format, const std::string& o
 	}
 	auto saved = std::move(*initial);
 	const auto retryId = saved.Id;
-	const auto decoded = action.VstInitialState.empty() ? saved.DecodeState() : std::vector<std::uint8_t>{};
+	auto path = utils::EncodeUtf8(action.VstPath);
+	const bool samePath = saved.Path == path;
+	const bool restoreSavedState = samePath && action.VstInitialState.empty() && !saved.State.empty();
+	const auto decoded = restoreSavedState ? saved.DecodeState() : std::vector<std::uint8_t>{};
 	const auto& state = action.VstInitialState.empty() ? decoded : action.VstInitialState;
 	auto plugin = action.PreInitPlugin ? action.PreInitPlugin : vst::MakePluginForPath(action.VstPath);
 	bool loaded = plugin->Load(action.VstPath, format.SampleRate, format.BlockSize, format.Channels, format.Layout);
 	if (action.VstIdentity.empty()) action.VstIdentity = plugin->StateId();
 	plugin->SetStateId(action.VstIdentity);
 	saved.Id = action.VstIdentity;
-	saved.Path = utils::EncodeUtf8(action.VstPath);
 	if (loaded)
 	{
-		const auto failure = vst::RackState::RestoreUnpublishedState(*plugin, state, !saved.State.empty());
+		const auto failure = vst::RackState::RestoreUnpublishedState(*plugin, state, restoreSavedState);
 		loaded = failure == nullptr;
 		if (!loaded)
-			std::cerr << "[ERROR][VST][load] owner='" << ownerId << "' path='" << saved.Path
+			std::cerr << "[ERROR][VST][load] owner='" << ownerId << "' path='" << path
 				<< "' id='" << saved.Id << "' reason=" << failure << "; saved state retained" << std::endl;
 		else if (action.VstManaged)
 		{
@@ -309,8 +311,15 @@ bool ChildRackState::_Load(JobAction action, Format format, const std::string& o
 		}
 	}
 	if (!loaded) vst::QueueForUiThreadDestroy(std::move(plugin));
-	if (!action.VstInitialState.empty() && (loaded || saved.State.empty()))
-		saved.State = io::JamFile::VstEntry::EncodeState(action.VstInitialState);
+	// A failed replacement leaves the original preset paired with its module path.
+	if (loaded || saved.State.empty())
+	{
+		if (!action.VstInitialState.empty())
+			saved.State = io::JamFile::VstEntry::EncodeState(action.VstInitialState);
+		else if (!samePath)
+			saved.State.clear();
+		saved.Path = std::move(path);
+	}
 	std::unique_lock lock(_slotsMutex);
 	const bool cancelled = !action.VstRequestId.empty() && !_requests.erase(action.VstRequestId);
 	const auto retry = action.VstManaged ? std::find_if(_vstSavedEntries.begin(), _vstSavedEntries.end(),
