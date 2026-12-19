@@ -578,8 +578,6 @@ namespace engine
 		unsigned int _midiSeamMergeWindowMs;
 		float _sampleRate;
 		unsigned int _blockSize = 512u;
-		std::vector<float> _vstBlockScratch;
-		std::vector<float*> _vstBlockPtrs;
 		io::JamFile::GlobalMidiQuantState _globalMidiQuantState = io::JamFile::GlobalMidiQuantState::Off;
 		// Structural owner only, serialized with AddTake by Scene/Trigger ownership.
 		// Callback reads each take's existing atomic grid publication, never these

@@ -561,7 +561,6 @@ namespace engine
 			std::vector<std::shared_ptr<Loop>> Loops;
 			std::vector<unsigned int> RecordInputChannels;
             bool OrdinaryAudioCapture = false;
-			std::vector<std::shared_ptr<audio::AudioMixer>> AudioMixers;
 			std::vector<std::shared_ptr<audio::AudioBuffer>> AudioBuffers;
 			std::vector<std::shared_ptr<audio::AudioMixer>> OutputMixers;
 			std::vector<float> VstBlockScratch;
@@ -635,7 +634,6 @@ namespace engine
 			int midiQuantisationErrorSamps) noexcept;
 
 	protected:
-		void _ResizeVstScratch(unsigned int channelCount);
 		bool _ShiftDirectPlaybackCursors(long long deltaSamps) noexcept;
 		void _RequestMidiRelocationChase() noexcept;
 		void _ClearRelocatedRecordedPlaybackDelay(long long deltaSamps) noexcept;
@@ -655,9 +653,6 @@ namespace engine
 		void _FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t targetLoopLength);
 
 	protected:
-		static const utils::Size2d _ToggleSize;
-		static const utils::Size2d _ToggleGap;
-
 		bool _flipLoopBuffer;
 		std::atomic<bool> _loopsNeedUpdating;
 		std::atomic<std::uint64_t> _captureGeneration{ 1u };
@@ -862,8 +857,5 @@ namespace engine
 		float _sampleRate;
 		bool _MidiRoutingChanged(bool accepted = true);
 		std::vector<std::shared_ptr<audio::AudioMixer>> _generatorMixers;
-
-		std::vector<float> _vstBlockScratch;
-		std::vector<float*> _vstBlockPtrs;
 	};
 }

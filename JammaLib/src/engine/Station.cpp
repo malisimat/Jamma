@@ -61,9 +61,7 @@ Station::Station(StationParams params,
 	_allowedMidiChannelMask(midi::AllMidiChannelMask),
 	_midiSeamMergeWindowMs(params.MidiSeamMergeWindowMs),
 	_sampleRate(params.SampleRate),
-	_blockSize(512u),
-	_vstBlockScratch(),
-	_vstBlockPtrs()
+	_blockSize(512u)
 {
 	_masterMixer = std::make_shared<AudioMixer>(mixerParams);
 	_stationModel->SetParams(params.StationLevelFallRate);
@@ -1490,10 +1488,6 @@ void Station::SetNumBusChannels(unsigned int chans)
 		if (i < _guiRack->NumOutputChannels())
 			_guiRack->AddRoute(i, i);
 	}
-	_vstBlockScratch.resize(static_cast<size_t>(chans) * constants::MaxBlockSize);
-	_vstBlockPtrs.resize(chans);
-	for (unsigned int i = 0; i < chans; i++)
-		_vstBlockPtrs[i] = _vstBlockScratch.data() + (static_cast<size_t>(i) * constants::MaxBlockSize);
 
 	_flipAudioBuffer = true;
 	_changesMade = true;

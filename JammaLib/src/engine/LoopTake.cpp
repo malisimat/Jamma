@@ -54,10 +54,6 @@ using audio::AudioMixerParams;
 using audio::MergeMixBehaviourParams;
 using audio::WireMixBehaviourParams;
 using gui::GuiRackParams;
-using utils::Size2d;
-
-const Size2d LoopTake::_ToggleSize = { 64, 32 };
-const Size2d LoopTake::_ToggleGap = { 6, 6 };
 
 LoopTake::LoopTake(LoopTakeParams params,
 	AudioMixerParams mixerParams) :
@@ -95,9 +91,7 @@ LoopTake::LoopTake(LoopTakeParams params,
 	_audioBuffers(),
 	_backAudioBuffers(),
 	_midiSeamMergeWindowMs(params.MidiSeamMergeWindowMs),
-	_sampleRate(params.SampleRate),
-	_vstBlockScratch(),
-	_vstBlockPtrs()
+	_sampleRate(params.SampleRate)
 {
 	_masterMixer = std::make_shared<AudioMixer>(mixerParams);
 	_sourceRateHistoryWindow = static_cast<std::uint64_t>(params.SampleRate) * 2u + constants::MaxLoopFadeSamps + 128u;
@@ -3594,7 +3588,6 @@ void LoopTake::_CommitChanges(std::vector<JobAction>& jobs)
 		_loops = _backLoops; // TODO: Undo?
 		_audioBuffers = _backAudioBuffers;
 		_audioMixers = _backAudioMixers;
-		_ResizeVstScratch((unsigned int)_audioBuffers.size());
 
 		_guiRack->SetNumInputChannels((unsigned int)_loops.size());
 
@@ -4005,11 +3998,9 @@ void LoopTake::_PublishAudioState()
 		state->Loops.push_back(loop);
 	state->RecordInputChannels = _recordInputChannels;
     state->OrdinaryAudioCapture = _ordinaryAudioCapture && _triggerCaptureConfigured && _midiLoops.empty();
-	state->AudioMixers = _audioMixers;
 	state->AudioBuffers = _audioBuffers;
 	const auto width = state->AudioBuffers.empty() ? std::max(2u, NumBusChannels())
 		: static_cast<unsigned int>(state->AudioBuffers.size());
-	state->OutputMixers = state->AudioMixers;
 	if (state->AudioBuffers.empty())
 	{
 		while (_generatorMixers.size() < width)
@@ -4023,6 +4014,7 @@ void LoopTake::_PublishAudioState()
 		}
 		state->OutputMixers.assign(_generatorMixers.begin(), _generatorMixers.begin() + width);
 	}
+	else state->OutputMixers = _audioMixers;
 	auto renderWidth = width;
 	if (const auto chain = _vstRack.ActiveChain())
 		for (std::size_t index=0u;index<chain->NumPlugins();++index)
@@ -4472,14 +4464,6 @@ void LoopTake::_WireVuSliders()
 			// Channel controls change Loop gain in OnAction, before the take bus.
 			slider->SetMixer(i < _loops.size() && _loops[i] ? _loops[i]->Mixer() : nullptr);
 	}
-}
-
-void LoopTake::_ResizeVstScratch(unsigned int channelCount)
-{
-	_vstBlockScratch.resize(static_cast<size_t>(channelCount) * constants::MaxBlockSize);
-	_vstBlockPtrs.resize(channelCount);
-	for (unsigned int i = 0; i < channelCount; i++)
-		_vstBlockPtrs[i] = _vstBlockScratch.data() + (static_cast<size_t>(i) * constants::MaxBlockSize);
 }
 
 vst::ChildRackState::Format LoopTake::_VstRackFormat() const
