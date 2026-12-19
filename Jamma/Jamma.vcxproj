@@ -197,6 +197,10 @@
     <ClInclude Include="src\RigDefaultSave.h" />
     <ClInclude Include="include\Main.h" />
     <ClInclude Include="Resource.h" />
+    <ClInclude Include="src\ConsoleCapture.h" />
+    <ClInclude Include="src\CrtCapture.h" />
+    <ClInclude Include="src\JobFailureNotice.h" />
+    <ClInclude Include="src\StartupLog.h" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="resources\**\*.*" Exclude="resources\**\source\**\*.*">

@@ -160,6 +160,8 @@
     <ClInclude Include="src\audio\AudioCaptureSink.h" />
     <ClInclude Include="src\vst\InertVstPlugin.h" />
     <ClInclude Include="src\gui\GuiHudTestAccess.h" />
+    <ClInclude Include="src\gui\LoopGridEditorTestAccess.h" />
+    <ClInclude Include="src\gui\WorkspaceTestAccess.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\audio\Spectral_Tests.cpp" />

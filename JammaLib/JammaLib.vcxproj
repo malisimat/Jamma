@@ -242,7 +242,6 @@
     <ClInclude Include="src\gui\GuiRouter.h" />
     <ClInclude Include="src\graphics\ImageFullscreen.h" />
     <ClInclude Include="src\graphics\LoopModel.h" />
-    <ClInclude Include="src\engine\MidiRouter.h" />
     <ClInclude Include="src\engine\Quantiser.h" />
     <ClInclude Include="src\engine\QuantisationTiming.h" />
     <ClInclude Include="src\ninjam\NinjamTimingTracker.h" />
@@ -415,8 +414,6 @@
 
     <ClInclude Include="src\io\NativeMidiSidecar.h" />
     <ClInclude Include="src\vst\Vst.h" />
-    <ClInclude Include="src\vst\VstDebug.h" />
-    <ClInclude Include="src\vst\VstDiagnostics.h" />
     <ClInclude Include="src\vst\IVstPlugin.h" />
     <ClInclude Include="src\vst\Vst3Plugin.h" />
     <ClInclude Include="src\vst\Vst3ProcessBuffers.h" />
@@ -452,7 +449,29 @@
     <ClInclude Include="src\midi\MidiQuantisation.h" />
     <ClInclude Include="src\midi\MidiTimestampMapper.h" />
     <ClInclude Include="src\graphics\MidiModel.h" />
-    <ClInclude Include="src\base\Tickable.h" />
+    <ClInclude Include="src\base\BounceWriter.h" />
+    <ClInclude Include="src\base\TriggerPunchTarget.h" />
+    <ClInclude Include="src\engine\RigTriggerInputGate.h" />
+    <ClInclude Include="src\engine\TriggerCaptureTiming.h" />
+    <ClInclude Include="src\graphics\GlDeleteQueue.h" />
+    <ClInclude Include="src\graphics\LoopGridProjection.h" />
+    <ClInclude Include="src\graphics\Skybox.h" />
+    <ClInclude Include="src\io\StartupConfig.h" />
+    <ClInclude Include="src\midi\LoopGridGeometry.h" />
+    <ClInclude Include="src\midi\MidiBlockTiming.h" />
+    <ClInclude Include="src\midi\MidiChannelRoute.h" />
+    <ClInclude Include="src\midi\MidiClockAnchor.h" />
+    <ClInclude Include="src\midi\MidiEditOperations.h" />
+    <ClInclude Include="src\midi\MidiGridGesture.h" />
+    <ClInclude Include="src\midi\MidiGridTargets.h" />
+    <ClInclude Include="src\midi\MidiIndexedOutputSink.h" />
+    <ClInclude Include="src\midi\MidiLoopEditUndo.h" />
+    <ClInclude Include="src\midi\MidiRouter.h" />
+    <ClInclude Include="src\ninjam\NinjamLoopAlignment.h" />
+    <ClInclude Include="src\resources\CubemapResource.h" />
+    <ClInclude Include="src\utils\VstFileDialogEvents.h" />
+    <ClInclude Include="src\vst\RackMove.h" />
+    <ClInclude Include="src\vst\VstAudioBuffers.h" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="lib\glew\glew.h" />
