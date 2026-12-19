@@ -33,7 +33,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
-#include <deque>
 #include <iostream>
 #include <iomanip>
 #include <memory>
@@ -1056,16 +1055,13 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	bool consoleCreationAttempted = false;
 	bool pendingConsoleToggle = false;
 	bool explicitConsoleAction = false;
-	std::deque<std::string> pendingConsoleOutput;
-	std::size_t pendingCaptureLoss = 0;
-	const auto retainExitConsole = [&] {
-		if (consoleWindow.Created()) JobFailureNotice::Drain(*consoleLines, pendingConsoleOutput, [&](const std::string& line) {
-			consoleWindow.Append(std::span<const std::string>(&line, 1));
-		});
+	const console::ConsoleWindow::ExecuteCommand executeConsoleCommand = [&](const std::string& text) {
+		if (HandleSlashCommand(text, scene.value().get())) return "Command handled";
+		return scene.value()->SendNinjamChat(text) ? "Chat sent" : "Chat not sent";
 	};
 	while (active)
 	{
-		if (scene.value()->JobThreadFailed()) { retainExitConsole(); break; } // UI owns orderly stop and join below.
+		if (scene.value()->JobThreadFailed()) { consoleWindow.RetainOutputForExit(*consoleLines); break; } // UI owns orderly stop and join below.
 		// Dispatch one message before checking the budget so queued work always progresses.
 		constexpr auto messagePumpBudget = std::chrono::milliseconds(2);
 		const auto messagePumpStart = std::chrono::steady_clock::now();
@@ -1102,9 +1098,6 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 
 		if (!active)
 			break;
-		// Only admit another command after its ordered output has reached the view.
-		// At most two ring snapshots, one echo/result and a loss notice are pending;
-		// results cannot be lost when a command generates more output than the ring.
 		drainBackendDiagnostics();
 		if (!startupCaptureFinished)
 		{
@@ -1119,63 +1112,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				startupCaptureFinished = true;
 			}
 		}
-		std::size_t drainedThisFrame = 0;
-		auto captureConsoleLines = [&] {
-			pendingCaptureLoss += consoleLines->ConsumeDropped();
-			if (pendingCaptureLoss)
-			{
-				pendingConsoleOutput.push_back("[CONSOLE] Lost " + std::to_string(pendingCaptureLoss) + " log entries (capture overflow)");
-				pendingCaptureLoss = 0;
-			}
-			for (unsigned captured = 0; captured < console::LineRing::Capacity; ++captured)
-			{
-				auto line = consoleLines->Take();
-				if (!line) break;
-				pendingConsoleOutput.push_back(std::move(*line));
-			}
-		};
-		auto drainConsoleLines = [&] {
-			std::vector<std::string> batch;
-			batch.reserve(console::ConsoleWindow::MaxAppendEntries);
-			while (!pendingConsoleOutput.empty() && drainedThisFrame < console::ConsoleWindow::MaxAppendEntries)
-			{
-				batch.push_back(std::move(pendingConsoleOutput.front()));
-				pendingConsoleOutput.pop_front();
-				++drainedThisFrame;
-			}
-			consoleWindow.Append(batch);
-		};
-		if (consoleWindow.Created())
-		{
-			if (pendingConsoleOutput.empty())
-			{
-				captureConsoleLines();
-				// A command uses the current Scene and its result remains behind all
-				// accepted synchronous log output. One command per frame also bounds work.
-				if (auto submission = consoleCommands.Take())
-				{
-					pendingConsoleOutput.push_back("[CONSOLE] > " + submission->Text);
-					std::string result = "Command handled";
-					try
-					{
-						if (!HandleSlashCommand(submission->Text, scene.value().get()))
-							result = scene.value()->SendNinjamChat(submission->Text) ? "Chat sent" : "Chat not sent";
-					}
-					catch (const std::exception& error) { result = std::string("Command failed: ") + error.what(); }
-					catch (...) { result = "Command failed"; }
-					captureConsoleLines();
-					if (result.size() > console::CommandMailbox::MaxTextBytes)
-					{
-						auto end = console::CommandMailbox::MaxTextBytes;
-						// Keep the last accepted UTF-8 character complete when bounding errors.
-						while (end && (static_cast<unsigned char>(result[end]) & 0xc0) == 0x80) --end;
-						result.resize(end);
-					}
-					pendingConsoleOutput.push_back("[CONSOLE] " + result);
-				}
-			}
-			drainConsoleLines();
-		}
+		consoleWindow.PumpFrame(*consoleLines, executeConsoleCommand);
 		consoleWindow.UpdateStatus(scene.value()->NinjamConnected());
 
 		actions::KeyAction globalKeyAction;
@@ -1295,7 +1232,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	// releases their plugins, while this main thread's COM STA is still valid.
 	consoleCommands.Close();
 	scene.value()->Shutdown();
-	retainExitConsole();
+	consoleWindow.RetainOutputForExit(*consoleLines);
 	consoleWindow.Destroy();
 
 	const bool jobThreadFailed = scene.value()->JobThreadFailed();
