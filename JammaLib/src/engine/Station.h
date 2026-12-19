@@ -330,7 +330,7 @@ namespace engine
 		bool SetMidiChannelRoutes(std::array<midi::MidiChannelRoute, 16> routes, std::uint64_t revision);
 		void RefreshRackLatency(); // Existing non-RT latency pump, serialized by Scene.
 		bool LoadManagedVstSlot(std::wstring path, const std::string& retryIdentity = {}, bool discardOnFailure = false);
-		std::optional<std::wstring> TakeFailedInteractiveVstLoad(const std::string& identity);
+		bool TakeFailedInteractiveVstLoad(const std::string& identity);
 		bool SetMidiChannelRoute(unsigned int channel, midi::MidiChannelRoute route, std::uint64_t revision);
 		const std::array<midi::MidiChannelRoute, 16>& MidiChannelRoutes() const noexcept { return _rackState.ChannelRoutes(); }
 		std::uint64_t RackRevision() const noexcept { return _rackState.Revision(); }

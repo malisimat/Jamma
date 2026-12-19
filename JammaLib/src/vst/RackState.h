@@ -90,7 +90,7 @@ namespace vst
 		VstRackSlot GetVstRackSlot() const;
 		std::vector<VstRackSlot> GetVstRackSlots(std::size_t offset = 0u, std::size_t count = MaxRackPlugins) const;
 		bool LoadManagedVstSlot(std::wstring path, const std::string& retryIdentity, bool discardOnFailure, std::size_t retiredDestinations);
-		std::optional<std::wstring> TakeFailedInteractiveVstLoad(const std::string& identity);
+		bool TakeFailedInteractiveVstLoad(const std::string& identity);
 		bool UnloadManagedVstPlugin(const std::string& identity);
 		void UnloadVstPlugin(std::size_t index);
 		std::shared_ptr<IVstPlugin> GetVstPlugin(std::size_t index) const;
@@ -171,7 +171,7 @@ namespace vst
 		std::array<midi::MidiChannelRoute, 16> _midiChannelRoutes{};
 		std::atomic<std::uint64_t> _rackRevision{1u}; // UI/job metadata publication; audio never reads.
 		std::vector<std::string> _pendingRackIds; // _slotsMutex; completion clears by identity.
-		std::vector<std::pair<std::string, std::wstring>> _failedInteractiveVstLoads; // Bounded UI notices, _slotsMutex.
+		std::vector<std::string> _failedInteractiveVstLoads; // Bounded UI notices, _slotsMutex.
 		bool _rackInactive = false; // Reconstruction/structural owner; raw saved entries remain exportable.
 		bool _rackLatencySuspended = false; // Structural owner; callback sees prepared empty delivery.
 		std::string _rackDiagnostic; // Structural owner/UI under existing Scene lock.

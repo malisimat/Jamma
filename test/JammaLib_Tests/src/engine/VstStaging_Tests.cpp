@@ -1721,9 +1721,9 @@ TEST_F(VstRackControlsTest, FailedInteractiveAppendsRestoreEmptyRackAndLeaveOnly
 	EXPECT_TRUE(Station->GetVstRackSlots().empty());
 	EXPECT_TRUE(Station->VstEntries().empty());
 	EXPECT_TRUE(Station->RackDiagnostic().empty());
-	EXPECT_EQ(Station->TakeFailedInteractiveVstLoad(firstId), first);
-	EXPECT_EQ(Station->TakeFailedInteractiveVstLoad(secondId), second);
-	EXPECT_FALSE(Station->TakeFailedInteractiveVstLoad(firstId).has_value());
+	EXPECT_TRUE(Station->TakeFailedInteractiveVstLoad(firstId));
+	EXPECT_FALSE(Station->TakeFailedInteractiveVstLoad(firstId));
+	EXPECT_TRUE(Station->TakeFailedInteractiveVstLoad(secondId));
 }
 
 TEST_F(VstRackControlsTest, FailedSlotsShowRetryAtEachHierarchyLevel)
@@ -1754,33 +1754,46 @@ TEST_F(VstRackControlsTest, FailedSlotsShowRetryAtEachHierarchyLevel)
 
 TEST_F(VstRackControlsTest, FailedLoadReportsErrorAndRemainsReplaceable)
 {
- Pick = [] { return std::wstring{L"failed-rack.vst3"}; };
+ const std::wstring originalPath = L"saved-rack.vst3";
+ const std::wstring replacementPath = L"replacement-rack.vst3";
+ const std::vector<std::uint8_t> preset{1u, 2u, 3u};
+ const auto failPendingLoad = [&] {
+  const auto jobs = Take->CommitChanges();
+  const auto job = std::find_if(jobs.begin(), jobs.end(), [](const auto& item) {
+   return item.JobActionType == JobAction::JOB_LOADVST;
+  });
+  ASSERT_NE(job, jobs.end());
+  auto failed = *job;
+  failed.PreInitPlugin = std::make_shared<RackControlsFailedPlugin>();
+  ASSERT_TRUE(Take->OnAction(failed).IsEaten);
+  Take->CommitChanges();
+ };
+ ASSERT_FALSE(Take->LoadVstPlugin(originalPath, preset).empty());
+ ASSERT_NO_FATAL_FAILURE(failPendingLoad());
+ ASSERT_TRUE(Take->GetVstRackSlot().Failed);
+
+ Pick = [&] { return replacementPath; };
  Update();
  Click(Take->GetGuiRack());
  Controls->Pump();
- auto jobs = Take->CommitChanges();
- const auto job = std::find_if(jobs.begin(), jobs.end(), [](const auto& item) {
-  return item.JobActionType == JobAction::JOB_LOADVST;
- });
- ASSERT_NE(job, jobs.end());
- auto failed = *job;
- failed.PreInitPlugin = std::make_shared<RackControlsFailedPlugin>();
- Take->OnAction(failed);
- Take->CommitChanges();
+ EXPECT_EQ(Picks, 1u);
+ EXPECT_EQ(Commits, 1u);
+ ASSERT_TRUE(Take->GetVstRackSlot().Pending);
+ ASSERT_NO_FATAL_FAILURE(failPendingLoad());
  Controls->Pump();
  ASSERT_EQ(Errors.size(), 1u);
- EXPECT_NE(Errors.front().find(L"failed-rack.vst3"), std::wstring::npos);
- EXPECT_TRUE(Take->GetVstRackSlot().Failed);
- EXPECT_FALSE(Take->GetVstRackSlot().Pending);
- EXPECT_FALSE(Take->GetVstRackSlot().Identity.empty());
+ EXPECT_NE(Errors.front().find(replacementPath), std::wstring::npos);
+ EXPECT_EQ(Errors.front().find(originalPath), std::wstring::npos);
+ const auto failed = Take->GetVstRackSlot();
+ EXPECT_TRUE(failed.Failed);
+ EXPECT_FALSE(failed.Pending);
+ EXPECT_FALSE(failed.Identity.empty());
+ EXPECT_EQ(failed.Path, originalPath);
+ const auto saved = Take->VstEntries();
+ ASSERT_EQ(saved.size(), 1u);
+ EXPECT_EQ(saved.front().DecodeState(), preset);
  Update();
  EXPECT_TRUE(Take->GetGuiRack()->GetVstControl()->IsEnabled());
- Pick = [] { return std::wstring{L"replacement-rack.vst3"}; };
- Click(Take->GetGuiRack());
- Controls->Pump();
- EXPECT_EQ(Picks, 2u);
- EXPECT_EQ(Commits, 2u);
- EXPECT_TRUE(Take->GetVstRackSlot().Pending);
 }
 
 TEST_F(VstRackControlsTest, SuccessfulInteractiveLoadAttemptsToOpenEditor)

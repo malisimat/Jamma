@@ -359,14 +359,15 @@ void VstRackControls::Pump()
 	std::vector<std::pair<Target, std::shared_ptr<vst::IVstPlugin>>> readyEditors;
 	{
 		std::scoped_lock lock(_host.Mutex);
-		std::erase_if(_loads, [&](const Target& target) {
+		std::erase_if(_loads, [&](const PendingLoad& load) {
+			const auto& target = load.Owner;
 			if (!_AvailableLocked(target)) return true;
 			const auto completed = _SlotLocked(target);
 			if (completed.Pending) return false;
-			const auto rolledBack = !target.Take && !target.Loop && !target.PluginId.empty()
-				? target.Station->TakeFailedInteractiveVstLoad(target.PluginId) : std::nullopt;
+			const bool rolledBack = !target.Take && !target.Loop && !target.PluginId.empty()
+				&& target.Station->TakeFailedInteractiveVstLoad(target.PluginId);
 			if (rolledBack || completed.Failed)
-				failure = L"Could not load VST:\n" + (rolledBack ? *rolledBack : completed.Path) +
+				failure = L"Could not load VST:\n" + load.Path +
 					L"\n\nCheck that the file is an installed 64-bit VST2 or VST3 plugin compatible with this item's channels." +
 					(rolledBack ? L"\nThe rack has been restored." : L"\nClick the red VST button to choose a replacement.");
 			else if (completed.Plugin) readyEditors.emplace_back(target, completed.Plugin);
@@ -444,7 +445,7 @@ void VstRackControls::Pump()
 		if (!stillOwned) _host.Editors.CloseVstEditorForPlugin(slot.Plugin);
 		return;
 	}
-	const auto path = _host.PickPlugin ? _host.PickPlugin() : utils::PickFile(
+	auto path = _host.PickPlugin ? _host.PickPlugin() : utils::PickFile(
 		slot.Failed ? L"Replace failed VST plugin" : L"Choose VST plugin");
 	if (path.empty()) return;
 	bool changed = false;
@@ -459,7 +460,7 @@ void VstRackControls::Pump()
 	}
 	if (changed)
 	{
-		_loads.push_back(intent.Owner);
+		_loads.push_back({intent.Owner, std::move(path)});
 		_host.Commit();
 	}
 }
@@ -1348,7 +1349,7 @@ void VstRackControls::_PumpStation(const Intent& intent)
 		else if (!opened) report("The plugin editor could not be opened; click Rack info for details.");
 		return;
 	}
-	const auto path = _host.PickPlugin ? _host.PickPlugin() : utils::PickFile(slot.Failed ? L"Retry saved VST slot" : L"Append VST plugin");
+	auto path = _host.PickPlugin ? _host.PickPlugin() : utils::PickFile(slot.Failed ? L"Retry saved VST slot" : L"Append VST plugin");
 	if (path.empty()) return;
 	bool changed = false; std::string failure;
 	{
@@ -1365,7 +1366,7 @@ void VstRackControls::_PumpStation(const Intent& intent)
 				const auto slots = station->GetVstRackSlots();
 				if (!slots.empty()) target.PluginId = slots.back().Identity;
 			}
-			_loads.push_back(std::move(target));
+			_loads.push_back({std::move(target), std::move(path)});
 		}
 	}
 	if (changed) _host.Commit(); else report(failure.empty() ? "Rack is full or still retiring a removed plugin; retry shortly." : failure);
@@ -1557,7 +1558,7 @@ void VstRackControls::_PumpChild(const Intent& intent)
 		else if (!opened) _ShowError(L"The plugin editor could not be opened.");
 		return;
 	}
-	const auto path = _host.PickPlugin ? _host.PickPlugin() : utils::PickFile(L"Choose VST plugin");
+	auto path = _host.PickPlugin ? _host.PickPlugin() : utils::PickFile(L"Choose VST plugin");
 	if (path.empty()) return;
 	bool changed = false;
 	Target loadOwner = owner;
@@ -1573,5 +1574,5 @@ void VstRackControls::_PumpChild(const Intent& intent)
 		}
 		else changed = _LoadLocked(owner, path);
 	}
-	if (changed) { _loads.push_back(std::move(loadOwner)); _host.Commit(); }
+	if (changed) { _loads.push_back({std::move(loadOwner), std::move(path)}); _host.Commit(); }
 }

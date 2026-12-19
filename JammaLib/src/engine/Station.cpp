@@ -2659,7 +2659,7 @@ bool Station::LoadManagedVstSlot(std::wstring path, const std::string& retryIden
 	return accepted;
 }
 
-std::optional<std::wstring> Station::TakeFailedInteractiveVstLoad(const std::string& identity)
+bool Station::TakeFailedInteractiveVstLoad(const std::string& identity)
 {
 	return _rackState.TakeFailedInteractiveVstLoad(identity);
 }

@@ -300,15 +300,13 @@ std::vector<vst::VstRackSlot> RackState::GetVstRackSlots(std::size_t offset, std
 	return result;
 }
 
-std::optional<std::wstring> RackState::TakeFailedInteractiveVstLoad(const std::string& identity)
+bool RackState::TakeFailedInteractiveVstLoad(const std::string& identity)
 {
 	std::lock_guard<std::mutex> lock(_slotsMutex);
-	const auto found = std::find_if(_failedInteractiveVstLoads.begin(), _failedInteractiveVstLoads.end(),
-		[&](const auto& item) { return item.first == identity; });
-	if (found == _failedInteractiveVstLoads.end()) return std::nullopt;
-	auto path = std::move(found->second);
+	const auto found = std::find(_failedInteractiveVstLoads.begin(), _failedInteractiveVstLoads.end(), identity);
+	if (found == _failedInteractiveVstLoads.end()) return false;
 	_failedInteractiveVstLoads.erase(found);
-	return path;
+	return true;
 }
 
 void RackState::UnloadVstPlugin(size_t index)
@@ -694,7 +692,7 @@ actions::ActionResult RackState::OnAction(actions::JobAction action, const Forma
 					_vstSavedEntries.erase(_vstSavedEntries.begin() + static_cast<std::ptrdiff_t>(index));
 					_pendingDeletedVstRouteIds.push_back(action.VstIdentity);
 					if (_failedInteractiveVstLoads.size() == 32u) _failedInteractiveVstLoads.erase(_failedInteractiveVstLoads.begin());
-					_failedInteractiveVstLoads.emplace_back(action.VstIdentity, action.VstPath);
+					_failedInteractiveVstLoads.push_back(action.VstIdentity);
 				}
 			}
 			else
