@@ -9,8 +9,63 @@
 #include <shobjidl_core.h>
 #include <wrl/client.h>
 #include <memory>
+#include <span>
 #include "PathUtils.h"
 #include "VstFileDialogEvents.h"
+
+namespace utils
+{
+	using Microsoft::WRL::ComPtr;
+
+	class FilePicker final
+	{
+	public:
+		FilePicker(const std::wstring& title, DWORD requiredOptions,
+			std::span<const COMDLG_FILTERSPEC> filters = {}) noexcept
+		{
+			// If the caller already uses another apartment model, keep that apartment.
+			if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+				IID_PPV_ARGS(&_dialog))))
+				return;
+
+			DWORD options = 0;
+			_dialog->GetOptions(&options);
+			_dialog->SetOptions(options | requiredOptions);
+			_dialog->SetTitle(title.c_str());
+			if (!filters.empty())
+			{
+				_dialog->SetFileTypes(static_cast<UINT>(filters.size()), filters.data());
+				_dialog->SetFileTypeIndex(1);
+			}
+		}
+
+		FilePicker(const FilePicker&) = delete;
+		FilePicker& operator=(const FilePicker&) = delete;
+
+		~FilePicker()
+		{
+			_dialog.Reset();
+			if (_initialized) CoUninitialize();
+		}
+
+		IFileOpenDialog* Get() const noexcept { return _dialog.Get(); }
+
+		std::wstring SelectedPath() const
+		{
+			ComPtr<IShellItem> item;
+			if (FAILED(_dialog->GetResult(&item)) || !item) return {};
+
+			PWSTR path = nullptr;
+			const auto status = item->GetDisplayName(SIGDN_FILESYSPATH, &path);
+			const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(path, CoTaskMemFree);
+			return SUCCEEDED(status) && owned ? std::wstring(owned.get()) : std::wstring{};
+		}
+
+	private:
+		const bool _initialized = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+		ComPtr<IFileOpenDialog> _dialog;
+	};
+}
 
 std::wstring utils::GetPath(PathType pathType)
 {
@@ -39,91 +94,24 @@ bool utils::IsUsableDialogDirectory(const std::wstring& directory)
 
 std::wstring utils::PickDirectory(const std::wstring& title, const std::wstring& initialDirectory)
 {
-	using Microsoft::WRL::ComPtr;
+	FilePicker picker(title, FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+	const auto dialog = picker.Get();
+	if (!dialog) return {};
 
-	std::wstring result;
-
-	struct ComInitGuard
-	{
-		bool DidInit = false;
-		ComInitGuard()
-		{
-			auto hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-			DidInit = SUCCEEDED(hr);
-		}
-		~ComInitGuard()
-		{
-			if (DidInit)
-				CoUninitialize();
-		}
-	} comInitGuard;
-
-	ComPtr<IFileOpenDialog> dialog;
-	if (FAILED(CoCreateInstance(CLSID_FileOpenDialog,
-		nullptr,
-		CLSCTX_INPROC_SERVER,
-		IID_PPV_ARGS(&dialog))))
-		return result;
-
-	DWORD options = 0;
-	dialog->GetOptions(&options);
-	dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-	dialog->SetTitle(title.c_str());
 	if (IsUsableDialogDirectory(initialDirectory))
 	{
-		// The folder can disappear after validation. Shell failures must not
-		// prevent Show from opening at the dialog's normal fallback location.
+		// A folder can disappear after validation. A shell failure leaves the default location in place.
 		ComPtr<IShellItem> folder;
 		if (SUCCEEDED(SHCreateItemFromParsingName(initialDirectory.c_str(), nullptr, IID_PPV_ARGS(&folder))))
 			dialog->SetFolder(folder.Get());
 	}
 
-	if (SUCCEEDED(dialog->Show(nullptr)))
-	{
-		ComPtr<IShellItem> item;
-		if (SUCCEEDED(dialog->GetResult(&item)))
-		{
-			PWSTR path = nullptr;
-			if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
-			{
-				result = path;
-				CoTaskMemFree(path);
-			}
-		}
-	}
-
-	return result;
+	return SUCCEEDED(dialog->Show(nullptr)) ? picker.SelectedPath() : std::wstring{};
 }
 
 std::wstring utils::PickFile(const std::wstring& title)
 {
-	using Microsoft::WRL::ComPtr;
-
-	std::wstring result;
-
-	struct ComInitGuard
-	{
-		bool DidInit = false;
-		ComInitGuard()
-		{
-			auto hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-			DidInit = SUCCEEDED(hr);
-		}
-		~ComInitGuard()
-		{
-			if (DidInit)
-				CoUninitialize();
-		}
-	} comInitGuard;
-
-	ComPtr<IFileOpenDialog> dialog;
-	if (FAILED(CoCreateInstance(CLSID_FileOpenDialog,
-		nullptr,
-		CLSCTX_INPROC_SERVER,
-		IID_PPV_ARGS(&dialog))))
-		return result;
-
-	COMDLG_FILTERSPEC filters[] =
+	const COMDLG_FILTERSPEC filters[] =
 	{
 		{ L"VST plugins (*.vst3;*.dll)", L"*.vst3;*.dll" },
 		{ L"VST3 plugins (*.vst3)", L"*.vst3" },
@@ -131,12 +119,9 @@ std::wstring utils::PickFile(const std::wstring& title)
 		{ L"All files (*.*)", L"*.*" }
 	};
 
-	DWORD options = 0;
-	dialog->GetOptions(&options);
-	dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
-	dialog->SetTitle(title.c_str());
-	dialog->SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
-	dialog->SetFileTypeIndex(1);
+	FilePicker picker(title, FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST, filters);
+	const auto dialog = picker.Get();
+	if (!dialog) return {};
 
 	auto events = Microsoft::WRL::Make<VstFileDialogEvents>();
 	DWORD cookie = 0;
@@ -144,79 +129,30 @@ std::wstring utils::PickFile(const std::wstring& title)
 	if (!advised)
 		std::cerr << "[WARNING][VST picker] bundle selection unavailable; direct files remain selectable" << std::endl;
 	ComPtr<IFileDialogCustomize> customize;
-	if (advised && SUCCEEDED(dialog.As(&customize)))
+	if (advised && SUCCEEDED(dialog->QueryInterface(IID_PPV_ARGS(&customize))))
 		customize->AddText(100, L"Open a plugin file, or double-click a .vst3 folder to select its bundle.");
+
 	const auto shown = dialog->Show(nullptr);
 	if (advised) dialog->Unadvise(cookie);
-	if (SUCCEEDED(shown))
-	{
-		// Close(S_OK) from a folder event has no GetResult; the event owns that path.
-		if (advised && !events->SelectedBundle().empty()) return events->SelectedBundle();
-		ComPtr<IShellItem> item;
-		if (SUCCEEDED(dialog->GetResult(&item)))
-		{
-			PWSTR path = nullptr;
-			if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
-			{
-				result = path;
-				CoTaskMemFree(path);
-			}
-		}
-	}
+	if (FAILED(shown)) return {};
 
-	return result;
+	// Close(S_OK) from a folder event has no GetResult; the event owns that path.
+	if (advised && !events->SelectedBundle().empty()) return events->SelectedBundle();
+	return picker.SelectedPath();
 }
 
 std::wstring utils::PickJamFile(const std::wstring& title)
 {
-	using Microsoft::WRL::ComPtr;
-
-	struct ComInitGuard
-	{
-		bool DidInit = false;
-		ComInitGuard()
-		{
-			auto hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-			DidInit = SUCCEEDED(hr);
-		}
-		~ComInitGuard()
-		{
-			if (DidInit)
-				CoUninitialize();
-		}
-	} comInitGuard;
-
-	ComPtr<IFileOpenDialog> dialog;
-	if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
-		IID_PPV_ARGS(&dialog))))
-		return {};
-
-	COMDLG_FILTERSPEC filters[] =
+	const COMDLG_FILTERSPEC filters[] =
 	{
 		{ L"Jamma sessions (*.jam)", L"*.jam" },
 		{ L"All files (*.*)", L"*.*" }
 	};
 
-	DWORD options = 0;
-	dialog->GetOptions(&options);
-	dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
-	dialog->SetTitle(title.c_str());
-	dialog->SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
-	dialog->SetFileTypeIndex(1);
+	FilePicker picker(title, FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST, filters);
+	const auto dialog = picker.Get();
+	if (!dialog) return {};
+
 	dialog->SetDefaultExtension(L"jam");
-
-	if (FAILED(dialog->Show(nullptr)))
-		return {};
-
-	ComPtr<IShellItem> item;
-	if (FAILED(dialog->GetResult(&item)))
-		return {};
-
-	PWSTR path = nullptr;
-	if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
-		return {};
-
-	std::wstring result(path);
-	CoTaskMemFree(path);
-	return result;
+	return SUCCEEDED(dialog->Show(nullptr)) ? picker.SelectedPath() : std::wstring{};
 }
