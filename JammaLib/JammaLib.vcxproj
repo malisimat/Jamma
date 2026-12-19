@@ -421,6 +421,8 @@
     <ClInclude Include="src\vst\VstDiagnostics.h" />
     <ClInclude Include="src\vst\IVstPlugin.h" />
     <ClInclude Include="src\vst\Vst3Plugin.h" />
+    <ClInclude Include="src\vst\Vst3ProcessBuffers.h" />
+    <ClInclude Include="src\vst\Vst3SdkObjects.h" />
     <ClInclude Include="src\vst\Vst2Plugin.h" />
     <ClInclude Include="src\vst\Vst3StateBlob.h" />
     <ClInclude Include="src\vst\Vst3MidiMapping.h" />
@@ -596,6 +598,7 @@
     <ClCompile Include="src\io\NativeMidiSidecar.cpp" />
     <ClCompile Include="src\vst\Vst.cpp" />
     <ClCompile Include="src\vst\Vst3Plugin.cpp" />
+    <ClCompile Include="src\vst\Vst3SdkObjects.cpp" />
     <ClCompile Include="src\vst\Vst2Plugin.cpp" />
     <ClCompile Include="src\vst\Vst3StateBlob.cpp" />
     <ClCompile Include="src\vst\Vst3MidiMapping.cpp" />

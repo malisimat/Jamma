@@ -104,6 +104,12 @@
     <ClInclude Include="src\vst\ReservedMidiEvents.h">
       <Filter>src\vst</Filter>
     </ClInclude>
+    <ClInclude Include="src\vst\Vst3ProcessBuffers.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\Vst3SdkObjects.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
     <ClInclude Include="src\vst\RackState.h">
       <Filter>src\vst</Filter>
     </ClInclude>
@@ -734,6 +740,9 @@
       <Filter>src\vst</Filter>
     </ClCompile>
     <ClCompile Include="src\vst\Vst3Plugin.cpp">
+      <Filter>src\vst</Filter>
+    </ClCompile>
+    <ClCompile Include="src\vst\Vst3SdkObjects.cpp">
       <Filter>src\vst</Filter>
     </ClCompile>
     <ClCompile Include="src\vst\Vst2Plugin.cpp">
