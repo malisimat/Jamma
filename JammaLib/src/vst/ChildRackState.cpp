@@ -69,7 +69,7 @@ std::string ChildRackState::_QueueLoadLocked(std::wstring path, std::vector<std:
 	job.VstManaged = !retrySlot.empty();
 	job.VstRequestId = utils::GetGuid();
 	if (job.VstRequestId.empty()) return {};
-	_requests.emplace(job.VstRequestId, Request{ job.JobActionType, retrySlot });
+	_requests.emplace(job.VstRequestId, Request{ job.JobActionType, job.VstIdentity, retrySlot });
 	_pendingVstLoads.push_back(std::move(job));
 	++_rackRevision;
 	return _pendingVstLoads.back().VstIdentity;
@@ -110,7 +110,7 @@ void ChildRackState::UnloadVstPlugin(std::size_t index)
 	if (job.VstRequestId.empty()) return;
 	job.VstIndex = index;
 	if (index < _vstSavedEntries.size()) job.VstIdentity = _vstSavedEntries[index].Id;
-	_requests.emplace(job.VstRequestId, Request{ job.JobActionType, {} });
+	_requests.emplace(job.VstRequestId, Request{ job.JobActionType, job.VstIdentity, {} });
 	_pendingVstUnloads.push_back(std::move(job));
 	++_rackRevision;
 }
@@ -265,8 +265,7 @@ std::optional<io::JamFile::VstEntry> ChildRackState::_BeginLoad(const JobAction&
 
 	std::lock_guard lock(_slotsMutex);
 	const auto request = _requests.find(action.VstRequestId);
-	if (request == _requests.end() || request->second.Type != JobAction::JOB_LOADVST || request->second.Started
-		|| action.VstManaged != !request->second.RetrySlot.empty()) return std::nullopt;
+	if (request == _requests.end() || !request->second.Matches(action)) return std::nullopt;
 
 	request->second.Started = true;
 	if (!action.VstManaged) return io::JamFile::VstEntry{};
@@ -350,7 +349,7 @@ bool ChildRackState::_Unload(const JobAction& action)
 	if (!action.VstRequestId.empty())
 	{
 		const auto request = _requests.find(action.VstRequestId);
-		if (request == _requests.end() || request->second.Type != JobAction::JOB_UNLOADVST) return false;
+		if (request == _requests.end() || !request->second.Matches(action)) return false;
 		_requests.erase(request);
 	}
 	const auto chain = _StagedOrActiveChain();

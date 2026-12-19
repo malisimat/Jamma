@@ -86,7 +86,11 @@ protected:
 			return job.JobActionType == actions::JobAction::JOB_LOADVST;
 		});
 		ASSERT_NE(load, jobs.end());
-		owner->OnAction(*load);
+		ASSERT_FALSE(load->VstRequestId.empty());
+		auto wrongRetry = *load;
+		wrongRetry.VstIdentity = "wrong-retry-slot";
+		EXPECT_FALSE(owner->OnAction(wrongRetry).IsEaten);
+		EXPECT_TRUE(owner->OnAction(*load).IsEaten);
 		EXPECT_TRUE(owner->GetVstRackSlot().Pending);
 		// Completion waits for UI publication.
 		owner->CommitChanges();
@@ -94,6 +98,7 @@ protected:
 		EXPECT_FALSE(replacement.Pending);
 		EXPECT_TRUE(replacement.Failed);
 		EXPECT_NE(replacement.Identity, "old-slot");
+		EXPECT_EQ(replacement.Identity, load->VstIdentity);
 		actions::JobAction stale;
 		stale.JobActionType = actions::JobAction::JOB_UNLOADVST;
 		stale.VstIndex = 0u;
@@ -101,13 +106,21 @@ protected:
 		owner->OnAction(stale);
 		owner->CommitChanges();
 		EXPECT_EQ(owner->GetVstRackSlot().Identity, replacement.Identity);
+		ASSERT_FALSE(owner->LoadVstPluginSynchronously(SavedPlugin(L"other.dll", "other-slot")));
 		ASSERT_TRUE(owner->UnloadManagedVstPlugin(replacement.Identity));
 		jobs = owner->CommitChanges();
-		for (auto& job : jobs)
-			if (job.JobActionType == actions::JobAction::JOB_UNLOADVST)
-				owner->OnAction(job);
+		const auto unload = std::find_if(jobs.begin(), jobs.end(), [](const auto& job) {
+			return job.JobActionType == actions::JobAction::JOB_UNLOADVST;
+		});
+		ASSERT_NE(unload, jobs.end());
+		ASSERT_FALSE(unload->VstRequestId.empty());
+		auto wrongUnload = *unload;
+		wrongUnload.VstIdentity = "other-slot";
+		EXPECT_FALSE(owner->OnAction(wrongUnload).IsEaten);
+		EXPECT_EQ(2u, owner->GetVstRackSlots().size());
+		EXPECT_TRUE(owner->OnAction(*unload).IsEaten);
 		owner->CommitChanges();
-		EXPECT_TRUE(owner->GetVstRackSlot().Identity.empty());
+		EXPECT_EQ("other-slot", owner->GetVstRackSlot().Identity);
 		EXPECT_FALSE(owner->GetVstRackSlot().Pending);
 	}
 };

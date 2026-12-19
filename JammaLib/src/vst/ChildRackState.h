@@ -100,8 +100,15 @@ namespace vst
 		struct Request
 		{
 			actions::JobAction::JobType Type;
-			std::string RetrySlot;
+			std::string Identity;
+			std::string RetrySlot; // The old slot ID can differ from the queued replacement ID.
 			bool Started = false;
+
+			bool Matches(const actions::JobAction& action) const noexcept
+			{
+				return !Started && Type == action.JobActionType && Identity == action.VstIdentity
+					&& action.VstManaged == !RetrySlot.empty();
+			}
 		};
 		std::unordered_map<std::string, Request> _requests;
 		std::atomic<std::uint64_t> _rackRevision{ 1u };
