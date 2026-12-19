@@ -162,6 +162,9 @@
     <ClInclude Include="src\engine\QuantisationInteractionController.h">
       <Filter>src\engine</Filter>
     </ClInclude>
+    <ClInclude Include="src\graphics\QuantisationOverlayModel.h">
+      <Filter>src\graphics</Filter>
+    </ClInclude>
     <ClInclude Include="src\graphics\QuantisationModel.h">
       <Filter>src\graphics</Filter>
     </ClInclude>
@@ -1095,6 +1098,9 @@
     </ClCompile>
     <ClCompile Include="src\engine\QuantisationInteractionController.cpp">
       <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\graphics\QuantisationOverlayModel.cpp">
+      <Filter>src\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\graphics\QuantisationModel.cpp">
       <Filter>src\graphics</Filter>
