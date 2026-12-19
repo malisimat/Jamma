@@ -47,7 +47,6 @@ using base::DrawableParams;
 using engine::Trigger;
 using resources::ResourceLib;
 using actions::ActionResult;
-using actions::TriggerAction;
 using actions::GuiAction;
 using actions::JobAction;
 using audio::AudioMixer;

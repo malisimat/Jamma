@@ -8,9 +8,13 @@
 #include "../actions/TouchMoveAction.h"
 #include "../actions/KeyAction.h"
 #include "../actions/GuiAction.h"
-#include "../actions/TriggerAction.h"
-#include "../actions/JobAction.h"
 #include "../actions/ActionResult.h"
+
+namespace actions
+{
+	class TriggerAction;
+	class JobAction;
+}
 
 namespace base
 {
@@ -24,8 +28,8 @@ namespace base
 		virtual actions::ActionResult OnAction(actions::TouchMoveAction action)	{ return actions::ActionResult::NoAction(); };
 		virtual actions::ActionResult OnAction(actions::KeyAction action)		{ return actions::ActionResult::NoAction(); };
 		virtual actions::ActionResult OnAction(actions::GuiAction action)		{ return actions::ActionResult::NoAction(); };
-		virtual actions::ActionResult OnAction(actions::TriggerAction action)	{ return actions::ActionResult::NoAction(); };
-		virtual actions::ActionResult OnAction(actions::JobAction action)		{ return actions::ActionResult::NoAction(); };
+		virtual actions::ActionResult OnAction(actions::TriggerAction action);
+		virtual actions::ActionResult OnAction(actions::JobAction action);
 
 		std::shared_ptr<ActionReceiver> shared_from_this()
 		{

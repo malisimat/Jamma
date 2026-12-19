@@ -564,6 +564,7 @@
     <ClCompile Include="src\gui\GuiLabel.cpp" />
     <ClCompile Include="src\gui\GuiPanel.cpp" />
     <ClCompile Include="src\gui\GuiModel.cpp" />
+    <ClCompile Include="src\base\ActionReceiver.cpp" />
     <ClCompile Include="src\base\GuiElement.cpp" />
     <ClCompile Include="src\io\SerialDevice.cpp" />
     <ClCompile Include="src\io\TextReadWriter.cpp" />

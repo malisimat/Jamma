@@ -1273,6 +1273,9 @@
     <ClCompile Include="src\gui\GuiPerformanceGroupRow.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
+    <ClCompile Include="src\base\ActionReceiver.cpp">
+      <Filter>src\base</Filter>
+    </ClCompile>
     <ClCompile Include="src\base\GuiElement.cpp">
       <Filter>src\base</Filter>
     </ClCompile>
