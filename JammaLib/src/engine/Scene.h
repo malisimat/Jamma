@@ -393,7 +393,6 @@ namespace engine
 		std::uint64_t _lastAudioCallbackHeartbeat = 0u;
 		std::chrono::steady_clock::time_point _lastAudioCallbackHeartbeatAt{};
 		std::unique_ptr<gui::Workspace> _workspace;
-		engine::QuantiserController _quantisationInteraction;
 		// Recording publication has separate structural ownership from camera presentation.
 		std::shared_ptr<CameraRecordingPublisher> _cameraRecordings = std::make_shared<CameraRecordingPublisher>();
 		std::thread _jobRunner;

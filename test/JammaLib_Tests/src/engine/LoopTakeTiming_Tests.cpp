@@ -18,6 +18,7 @@
 #include "engine/Loop.h"
 #include "engine/Station.h"
 #include "engine/Quantiser.h"
+#include "gui/QuantiserController.h"
 #include "io/UserConfig.h"
 #include "engine/LoopTake.h"
 #include "io/JamFile.h"
@@ -1645,12 +1646,12 @@ TEST(AudioLoopShift, HandleChangesAudioOnlyAndDoubleClickResetsAcceptedOffset)
 	engine::Quantiser quantiser;
 	quantiser.SetClock(std::make_shared<Timer>());
 	ASSERT_TRUE(quantiser.TrySetMasterFromHover(loop,base::DEPTH_LOOP,stations,1000u,io::UserConfig{},false));
-	engine::QuantiserController controller(overlay, quantiser, stations);
-	engine::QuantisationInteractionContext context;
+	gui::QuantiserController controller(overlay, quantiser, stations);
+	gui::QuantisationInteractionContext context;
 	context.SelectDepth = base::DEPTH_LOOP;
 	context.CursorPos = {200,200}; context.ViewportSize = {800,600}; context.SampleRate = 1000u;
 	context.SelectedAudioLoops = {loop}; context.LoopDepthHasAudioTarget = true;
-	const engine::QuantiserController::ChildResolver resolve = [loop](const auto&) { return loop; };
+	const gui::QuantiserController::ChildResolver resolve = [loop](const auto&) { return loop; };
 	const auto now = Timer::GetTime();
 	controller.OnCtrlModifierChanged(true, now, context, resolve);
 	ASSERT_TRUE(overlay.ButtonCenter(0)); EXPECT_FALSE(overlay.ButtonCenter(1));

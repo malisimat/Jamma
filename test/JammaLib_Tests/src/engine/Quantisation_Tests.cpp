@@ -9,6 +9,7 @@
 #include "ninjam/NinjamConnection.h"
 #include "ninjam/NinjamTiming.h"
 #include "engine/Quantiser.h"
+#include "gui/QuantiserController.h"
 #include "engine/Station.h"
 #include "engine/LoopTake.h"
 #include "engine/Loop.h"
@@ -1063,11 +1064,11 @@ TEST(QuantisationController, RapidModifierTransitionsKeepCurrentOpacity)
 	}
 	engine::Quantiser quantiser;
 	std::vector<std::shared_ptr<engine::Station>> stations;
-	engine::QuantiserController controller(overlay, quantiser, stations);
-	engine::QuantisationInteractionContext context;
+	gui::QuantiserController controller(overlay, quantiser, stations);
+	gui::QuantisationInteractionContext context;
 	context.CursorPos = { 200, 200 };
 	context.ViewportSize = { 800, 600 };
-	const engine::QuantiserController::ChildResolver resolve = [](const auto&) { return std::shared_ptr<base::GuiElement>{}; };
+	const gui::QuantiserController::ChildResolver resolve = [](const auto&) { return std::shared_ptr<base::GuiElement>{}; };
 	const auto start = utils::Timer::GetTime();
 	controller.OnCtrlModifierChanged(true, start, context, resolve);
 	controller.Tick(start + std::chrono::milliseconds(60));
@@ -1094,14 +1095,14 @@ TEST(QuantisationController, TakeDivisionClickTogglesAndDragEnablesOnPublishedGr
 	graphics::CtrlHandleOverlay overlay;
 	engine::Quantiser quantiser;
 	std::vector<std::shared_ptr<engine::Station>> stations = { station };
-	engine::QuantiserController controller(overlay, quantiser, stations);
+	gui::QuantiserController controller(overlay, quantiser, stations);
 	quantiser.SetMidiGrain(1600u, "test", stations);
 
-	engine::QuantisationInteractionContext context;
+	gui::QuantisationInteractionContext context;
 	context.SelectDepth = base::DEPTH_LOOPTAKE;
 	context.CursorPos = { 200, 200 };
 	context.ViewportSize = { 800, 600 };
-	const engine::QuantiserController::ChildResolver resolve = [](const auto&) { return std::shared_ptr<base::GuiElement>{}; };
+	const gui::QuantiserController::ChildResolver resolve = [](const auto&) { return std::shared_ptr<base::GuiElement>{}; };
 	controller.OnCtrlModifierChanged(true, utils::Timer::GetTime(), context, resolve);
 	const auto button = overlay.ButtonCenter(1);
 	ASSERT_TRUE(button);
@@ -1150,12 +1151,12 @@ TEST(QuantisationController, CapturedSelectionSurvivesChangesAndCancelPreservesC
 	graphics::CtrlHandleOverlay overlay;
 	engine::Quantiser quantiser;
 	std::vector<std::shared_ptr<engine::Station>> stations = { station };
-	engine::QuantiserController controller(overlay, quantiser, stations);
-	engine::QuantisationInteractionContext context;
+	gui::QuantiserController controller(overlay, quantiser, stations);
+	gui::QuantisationInteractionContext context;
 	context.SelectDepth = base::DEPTH_LOOPTAKE;
 	context.CursorPos = { 200, 200 };
 	context.ViewportSize = { 800, 600 };
-	const engine::QuantiserController::ChildResolver resolve = [second](const auto&) { return second; };
+	const gui::QuantiserController::ChildResolver resolve = [second](const auto&) { return second; };
 	const auto start = utils::Timer::GetTime();
 	controller.OnCtrlModifierChanged(true, start, context, resolve);
 	first->DeSelect();
@@ -1207,12 +1208,12 @@ TEST(QuantisationController, TakeShiftDelegatesToMixedLoopsAndKeepsCapturedScope
 	graphics::CtrlHandleOverlay overlay;
 	engine::Quantiser quantiser;
 	std::vector<std::shared_ptr<engine::Station>> stations = {station};
-	engine::QuantiserController controller(overlay, quantiser, stations);
-	engine::QuantisationInteractionContext context;
+	gui::QuantiserController controller(overlay, quantiser, stations);
+	gui::QuantisationInteractionContext context;
 	context.SelectDepth = base::DEPTH_LOOPTAKE;
 	context.CursorPos = {200, 200};
 	context.ViewportSize = {800, 600};
-	const engine::QuantiserController::ChildResolver resolve = [other](const auto&) { return other; };
+	const gui::QuantiserController::ChildResolver resolve = [other](const auto&) { return other; };
 	controller.OnCtrlModifierChanged(true, utils::Timer::GetTime(), context, resolve);
 	EXPECT_EQ("Take (1)", overlay.ScopeLabel());
 	take->DeSelect();
@@ -1291,14 +1292,14 @@ TEST(QuantisationController, LoopDragChangesCapturedMidiStreamAndDeletionRelease
 	graphics::CtrlHandleOverlay overlay;
 	engine::Quantiser quantiser;
 	std::vector<std::shared_ptr<engine::Station>> stations = { station };
-	engine::QuantiserController controller(overlay, quantiser, stations);
-	engine::QuantisationInteractionContext context;
+	gui::QuantiserController controller(overlay, quantiser, stations);
+	gui::QuantisationInteractionContext context;
 	context.SelectDepth = base::DEPTH_LOOP;
 	context.SelectedMidiLoops = { first };
 	context.HoveredMidiLoop = sibling;
 	context.CursorPos = { 200, 200 };
 	context.ViewportSize = { 800, 600 };
-	const engine::QuantiserController::ChildResolver resolve = [](const auto&) { return std::shared_ptr<base::GuiElement>{}; };
+	const gui::QuantiserController::ChildResolver resolve = [](const auto&) { return std::shared_ptr<base::GuiElement>{}; };
 	controller.OnCtrlModifierChanged(true, utils::Timer::GetTime(), context, resolve);
 	actions::TouchAction press;
 	press.State = actions::TouchAction::TOUCH_DOWN;

@@ -271,6 +271,7 @@
     <ClInclude Include="include\Constants.h" />
     <ClInclude Include="src\gui\PointerInteraction.h" />
     <ClInclude Include="src\gui\MuteMarquee.h" />
+    <ClInclude Include="src\gui\QuantiserController.h" />
     <ClInclude Include="src\gui\SceneSelector.h" />
     <ClInclude Include="src\gui\GuiRadio.h" />
     <ClInclude Include="src\gui\GuiPerformanceGroupRow.h" />
@@ -490,6 +491,7 @@
     <ClCompile Include="src\graphics\Camera.cpp" />
     <ClCompile Include="src\gui\PointerInteraction.cpp" />
     <ClCompile Include="src\gui\MuteMarquee.cpp" />
+    <ClCompile Include="src\gui\QuantiserController.cpp" />
     <ClCompile Include="src\gui\SceneSelector.cpp" />
     <ClCompile Include="src\gui\GuiRadio.cpp" />
     <ClCompile Include="src\gui\GuiPerformanceGroupRow.cpp" />

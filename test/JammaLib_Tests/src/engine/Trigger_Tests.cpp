@@ -528,7 +528,7 @@ public:
 
 	bool EditorOwnsPointerForTest() const { return _workspace->Editor().OwnsPointer(); }
 	bool SpaceHeldForTest() const { return _workspace->SpaceHeld(); }
-	bool CtrlOverlayActiveForTest() const { return _quantisationInteraction.EditModeActive(); }
+	bool CtrlOverlayActiveForTest() const { return gui::WorkspaceTestAccess::QuantisationEditModeActive(*_workspace); }
 	float GridAlphaForTest() const { return _quantisation.OverlayAlpha(Timer::GetTime()); }
 	void ClearGridForTest() { _quantisation.ClearOverlay(); }
 	void FocusTextForTest()

@@ -45,8 +45,7 @@ Scene::Scene(SceneParams params,
 	_quantisation(),
 	_loggingConfig{},
 	_stations(),
-	_workspace(std::make_unique<gui::Workspace>(params.Size, _sceneIdentity)),
-	_quantisationInteraction(_workspace->CtrlOverlay(), _quantisation, _stations),
+	_workspace(std::make_unique<gui::Workspace>(params.Size, _sceneIdentity, _quantisation, _stations)),
 	_userConfig(user),
 	_audioEngine(std::make_unique<audio::AudioHost>(user)),
 	_inputSubsystem(std::make_unique<io::IoInputSubsystem>(user, io::LoggingConfig{})),
@@ -136,7 +135,6 @@ Scene::Scene(SceneParams params,
 		[this](std::string title, std::string message, std::string accept) {
 			return _workspace->Notices().Confirm(std::move(title),std::move(message),std::move(accept)); },
 		[this](const std::wstring& error) { ReportRuntimeNotice("VST",utils::EncodeUtf8(error)); }});
-	_workspace->BindQuantisation(_quantisation, _quantisationInteraction);
 	_workspace->Initialize(std::move(hudParams), _inputSubsystem->ForcedChannelOverride(),
 		_transportOffsetLoopFrac, _globalMidiQuantState,
 		[this](const auto& subtree) { _workspace->OnSettingsHidden(subtree); },
@@ -1956,7 +1954,7 @@ bool Scene::_StationManagementAvailableLocked() const
 	return _operation.Current() == SessionControl::None && !_operation.HoldsWriter() && !_stationManagement.Busy() && _rigCoordinator.EditsEnabled() && !_operation.RigSaveDialogOpen() && !_operation.RigSaveInProgress() &&
 		std::none_of(_stations.begin(), _stations.end(), [](const auto& station) { return station->IsPresentationMoving(); }) &&
 		!_workspace->PopupOpen() && !_workspace->Editor().IsEngaged() && !_workspace->IsEditingText() &&
-		!_quantisationInteraction.OwnsPointer() && !_workspace->CameraDragging() && !_workspace->Touching() &&
+		!_workspace->QuantisationOwnsPointer() && !_workspace->CameraDragging() && !_workspace->Touching() &&
 		!_workspace->HasPointerCapture() && (!_workspace->Hud() || !_workspace->Hud()->HasCableDrag());
 }
 
@@ -2182,7 +2180,6 @@ void Scene::Draw(DrawContext& ctx)
 	if (_stationManagement.Busy()) _workspace->SetFeedback("Applying station change...");
 	gui::Workspace::OverlayPresentation presentation;
 	presentation.RigSaveEnabled = _rigCoordinator.EditsEnabled() && !_stationManagement.Busy() && !_operation.RigSaveInProgress() && !_operation.RigSaveDialogOpen();
-	presentation.QuantisationFeedback = _workspace->QuantisationFeedback();
 	presentation.ForcedChannel = _inputSubsystem->ForcedChannelOverride();
 	presentation.Stream = _audioEngine->GetStreamParams();
 	for (auto channel = 0u; channel < presentation.Stream.NumInputChannels; ++channel)
@@ -2197,7 +2194,7 @@ void Scene::Draw(DrawContext& ctx)
 		hud->SetClockStatus(clock ? clock->SeedSourceLength() : 0ul,
 			_quantisation.DefaultMidiQuantisationFraction());
 	}
-	_workspace->DrawOverlayLocked(ctx, _stations, _quantisationInteraction, presentation);
+	_workspace->DrawOverlayLocked(ctx, _stations, presentation);
 }
 
 void Scene::DrawBackground(DrawContext& ctx)
@@ -2210,8 +2207,7 @@ void Scene::Draw3d(DrawContext& ctx, unsigned int numInstances, base::DrawPass p
 {
 	std::scoped_lock lock(_sceneMutex);
 	if (pass == PASS_SCENE) _quantisation.ApplyOverlayAlpha(_quantisation.OverlayAlpha(Timer::GetTime()), _stations);
-	_workspace->DrawWorldLocked(ctx, pass, _stations, _quantisationInteraction,
-		_performanceGroups.Groups(), { .HasSelection = _HasSelection(),
+	_workspace->DrawWorldLocked(ctx, pass, _stations, _performanceGroups.Groups(), { .HasSelection = _HasSelection(),
 			.BackgroundPreview = _workspace->BackgroundPreviewActive({ _sceneMutex, _stations }, _WorkspaceInputPresentation()),
 			.BackgroundSelectionPreview = _workspace->BackgroundSelectionPreviewActive({ _sceneMutex, _stations }, _WorkspaceInputPresentation()),
 			.EditControlsSuppressed = _workspace->EditControlsSuppressed() });
