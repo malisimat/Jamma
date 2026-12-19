@@ -2,6 +2,7 @@
 #include "../gui/WorkspaceTestAccess.h"
 #include "../gui/LoopGridEditorTestAccess.h"
 #include "gtest/gtest.h"
+#include "SceneTestFixture.h"
 #include "../vst/InertVstPlugin.h"
 #include "../../TestPaths.h"
 #include <algorithm>
@@ -684,6 +685,39 @@ protected:
 		}
 		return result;
 	}
+
+    static void CancelBackgroundPress(engine::Scene& scene, const actions::TouchAction& press,
+        int cancellation, int chordButton)
+    {
+        switch (cancellation)
+        {
+        case 0:
+            scene.OnAction(test::MakeSceneTouchMove({}, 0u));
+            break;
+        case 1:
+            scene.OnInputFocusLost();
+            break;
+        case 2:
+        {
+            actions::KeyAction escape;
+            escape.KeyChar = 27u;
+            escape.KeyActionType = actions::KeyAction::KEY_DOWN;
+            scene.OnAction(escape);
+            break;
+        }
+        case 3:
+            scene.Reset();
+            break;
+        case 4:
+        {
+            auto chord = press;
+            chord.Index = chordButton;
+            chord.MouseButtonsDown = 3u;
+            scene.OnAction(chord);
+            break;
+        }
+        }
+    }
 };
 
 TEST_F(SceneRoutingIntegrationTest, StartedAudioSelectionShowsResolvedDeviceAndNegotiatedGeometry)
@@ -1936,12 +1970,9 @@ TEST_F(SceneRoutingIntegrationTest, InWindowItemMiddlePaintUsesSelectionThreshol
         const auto audioPath = pickPath(audioLoop);
         const auto midiPath = pickPath(midiModel);
         scene->SetHover3d(audioPath, base::Action::MODIFIER_NONE);
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene); // Valid client point; the picker reports this actual loop.
-        click.Index = 1;
-        click.MouseButtonsDown = 2u;
-        click.State = actions::TouchAction::TOUCH_DOWN;
+        // Valid client point; the picker reports this actual loop.
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 2u);
         ASSERT_TRUE(scene->OnAction(click).IsEaten);
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::ItemMutePressed(*scene));
         EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::ItemMutePainting(*scene));
@@ -1951,10 +1982,7 @@ TEST_F(SceneRoutingIntegrationTest, InWindowItemMiddlePaintUsesSelectionThreshol
         EXPECT_EQ(initiallyMuted, midiTake->IsMuted());
         EXPECT_TRUE(audioTake->IsPicking3d());
         EXPECT_FALSE(midiTake->IsPicking3d());
-        actions::TouchMoveAction move;
-        move.Touch = actions::TouchAction::TOUCH_MOUSE;
-        move.Position = click.Position;
-        move.MouseButtonsDown = 2u;
+        auto move = test::MakeSceneTouchMove(click.Position, 2u);
         scene->OnAction(move);
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::ItemMutePressed(*scene));
         move.Position.X += 5;
@@ -2029,12 +2057,8 @@ TEST_F(SceneRoutingIntegrationTest, RawStationPickBelowSelectionDepthDoesNotBeco
     std::vector<unsigned char> stationPath;
     for (const auto index : station->GlobalId()) stationPath.push_back(static_cast<unsigned char>(index + 1u));
     scene->SetHover3d(stationPath, base::Action::MODIFIER_NONE);
-    actions::TouchAction click;
-    click.Touch = actions::TouchAction::TOUCH_MOUSE;
-    click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-    click.Index = 1;
-    click.MouseButtonsDown = 2u;
-    click.State = actions::TouchAction::TOUCH_DOWN;
+    auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+        engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 2u);
     scene->OnAction(click);
     EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
     EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundPreviewActive(*scene));
@@ -2109,21 +2133,15 @@ TEST_F(SceneRoutingIntegrationTest, WindowFreshPressPickWinsOverStaleBackgroundA
         for (const auto index : take->GetLoops().front()->GlobalId())
             window.PressPath.push_back(static_cast<unsigned char>(index + 1u));
         scene->SetHover3d({}, base::Action::MODIFIER_NONE); // Previous rendered hover was background.
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-        click.Index = 1;
-        click.State = actions::TouchAction::TOUCH_DOWN;
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 0u);
         EXPECT_TRUE(window.OnAction(click).IsEaten);
         EXPECT_EQ(1u, window.PickCount);
         EXPECT_EQ(click.Position, window.PickPosition);
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::ItemMutePressed(*scene));
         EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
         EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundPreviewActive(*scene));
-        actions::TouchMoveAction move;
-        move.Touch = actions::TouchAction::TOUCH_MOUSE;
-        move.Position = click.Position + utils::Position2d{5, 0};
-        move.MouseButtonsDown = 2u;
+        auto move = test::MakeSceneTouchMove(click.Position + utils::Position2d{5, 0}, 2u);
         window.OnAction(move);
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::ItemMutePainting(*scene));
         EXPECT_EQ(initiallyMuted,take->IsMuted());
@@ -2172,21 +2190,15 @@ TEST_F(SceneRoutingIntegrationTest, InWindowBackgroundGesturesPreviewAndApplyOnl
             loop->SetGroupMutedAudio(!mute);
             scene->SetHover3d({}, base::Action::MODIFIER_NONE);
             const auto pose = engine::SourceLossIntegrationTestAccess::CameraPose(*scene);
-            actions::TouchAction click;
-            click.Touch = actions::TouchAction::TOUCH_MOUSE;
-            click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene); // Empty space inside the pass-through HUD.
-            click.Index = 1;
+            // Empty space inside the pass-through HUD.
+            auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+                engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 2u);
             click.Modifiers = mute ? base::Action::MODIFIER_ALT : base::Action::MODIFIER_NONE;
-            click.MouseButtonsDown = 2u;
-            click.State = actions::TouchAction::TOUCH_DOWN;
             ASSERT_TRUE(scene->OnAction(click).IsEaten);
             ASSERT_TRUE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
             EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::BackgroundPreviewActive(*scene));
             EXPECT_EQ(!mute, take->IsMuted());
-            actions::TouchMoveAction move;
-            move.Touch = actions::TouchAction::TOUCH_MOUSE;
-            move.Position = click.Position;
-            move.MouseButtonsDown = click.MouseButtonsDown;
+            auto move = test::MakeSceneTouchMove(click.Position, click.MouseButtonsDown);
             scene->OnAction(move); // A duplicate position is not movement.
             EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::BackgroundPreviewActive(*scene));
             if (movement == 1 || movement == 2)
@@ -2393,13 +2405,9 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllUsesCurrentDepthAndPreser
         rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
         const auto grid = rack->VstRack(); ASSERT_TRUE(grid); grid->SetChannelsCollapsed(false);
         scene->SetHover3d({}, base::Action::MODIFIER_NONE);
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-        click.Index = 0;
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 0, 1u);
         click.Modifiers = base::Action::MODIFIER_ALT;
-        click.MouseButtonsDown = 1u;
-        click.State = actions::TouchAction::TOUCH_DOWN;
         ASSERT_TRUE(scene->OnAction(click).IsEaten);
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::SelectionPreviewActive(*scene));
         EXPECT_FALSE(audioTake->IsSelected());
@@ -2444,18 +2452,11 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllMovementKeepsPreviewButDo
     {
         scene->SetHover3d({}, base::Action::MODIFIER_NONE);
         const auto pose = engine::SourceLossIntegrationTestAccess::CameraPose(*scene);
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-        click.Index = 0;
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 0, 1u);
         click.Modifiers = base::Action::MODIFIER_ALT;
-        click.MouseButtonsDown = 1u;
-        click.State = actions::TouchAction::TOUCH_DOWN;
         scene->OnAction(click);
-        actions::TouchMoveAction move;
-        move.Touch = actions::TouchAction::TOUCH_MOUSE;
-        move.Position = click.Position + utils::Position2d{1, 0};
-        move.MouseButtonsDown = 1u;
+        auto move = test::MakeSceneTouchMove(click.Position + utils::Position2d{1, 0}, 1u);
         scene->OnAction(move);
         if (returnToOrigin) { move.Position = click.Position; scene->OnAction(move); }
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::SelectionPreviewActive(*scene));
@@ -2475,44 +2476,19 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllCancelsOnLossEscapeResetA
 {
     for (int cancellation = 0; cancellation < 5; ++cancellation)
     {
+        SCOPED_TRACE(cancellation);
         auto scene = FreshScene({ Station("Local") }, {});
         ASSERT_TRUE(scene);
         scene->SetSize({ 800, 600 });
         auto take = scene->SnapshotStations().front()->AddTake();
         scene->CommitChanges();
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-        click.Index = 0;
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 0, 1u);
         click.Modifiers = base::Action::MODIFIER_ALT;
-        click.MouseButtonsDown = 1u;
-        click.State = actions::TouchAction::TOUCH_DOWN;
         scene->SetHover3d({}, base::Action::MODIFIER_NONE);
         scene->OnAction(click);
         ASSERT_TRUE(engine::SourceLossIntegrationTestAccess::SelectionPreviewActive(*scene));
-        if (cancellation == 0)
-        {
-            actions::TouchMoveAction lost;
-            lost.Touch = actions::TouchAction::TOUCH_MOUSE;
-            lost.MouseButtonsDown = 0u;
-            scene->OnAction(lost);
-        }
-        else if (cancellation == 1) scene->OnInputFocusLost();
-        else if (cancellation == 2)
-        {
-            actions::KeyAction escape;
-            escape.KeyChar = 27u;
-            escape.KeyActionType = actions::KeyAction::KEY_DOWN;
-            scene->OnAction(escape);
-        }
-        else if (cancellation == 3) scene->Reset();
-        else
-        {
-            auto chord = click;
-            chord.Index = 1;
-            chord.MouseButtonsDown = 3u;
-            scene->OnAction(chord);
-        }
+        CancelBackgroundPress(*scene, click, cancellation, 1);
         EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::SelectionPreviewActive(*scene));
         click.State = actions::TouchAction::TOUCH_UP;
         click.MouseButtonsDown = 0u;
@@ -2539,12 +2515,9 @@ TEST_F(SceneRoutingIntegrationTest, AltLeftItemSelectsOnlyItsPressedTarget)
     engine::SourceLossIntegrationTestAccess::SelectTakeDepth(*scene);
     for (const auto index : take->GetLoops().front()->GlobalId())
         window.PressPath.push_back(static_cast<unsigned char>(index + 1u));
-    actions::TouchAction click;
-    click.Touch = actions::TouchAction::TOUCH_MOUSE;
-    click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-    click.Index = 0;
+    auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+        engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 0, 0u);
     click.Modifiers = base::Action::MODIFIER_ALT;
-    click.State = actions::TouchAction::TOUCH_DOWN;
     window.OnAction(click);
     EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
     click.State = actions::TouchAction::TOUCH_UP;
@@ -2563,39 +2536,14 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundUnmuteCancelsOnCaptureLossFocusLos
     scene->CommitChanges();
     for (int cancellation = 0; cancellation < 5; ++cancellation)
     {
+        SCOPED_TRACE(cancellation);
         take->SetGroupMutedAudio(true);
         scene->SetHover3d({}, base::Action::MODIFIER_NONE);
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-        click.Index = 1;
-        click.MouseButtonsDown = 2u;
-        click.State = actions::TouchAction::TOUCH_DOWN;
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 2u);
         scene->OnAction(click);
         ASSERT_TRUE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
-        if (cancellation == 0)
-        {
-            actions::TouchMoveAction lost;
-            lost.Touch = actions::TouchAction::TOUCH_MOUSE;
-            lost.MouseButtonsDown = 0u;
-            scene->OnAction(lost);
-        }
-        else if (cancellation == 1) scene->OnInputFocusLost();
-        else if (cancellation == 2)
-        {
-            actions::KeyAction escape;
-            escape.KeyChar = 27u;
-            escape.KeyActionType = actions::KeyAction::KEY_DOWN;
-            scene->OnAction(escape);
-        }
-        else if (cancellation == 3) scene->Reset();
-        else
-        {
-            auto chord = click;
-            chord.Index = 0;
-            chord.MouseButtonsDown = 3u;
-            scene->OnAction(chord);
-        }
+        CancelBackgroundPress(*scene, click, cancellation, 0);
         click.State = actions::TouchAction::TOUCH_UP;
         click.MouseButtonsDown = 0u;
         scene->OnAction(click);
@@ -2619,12 +2567,8 @@ TEST_F(SceneRoutingIntegrationTest, MiddlePressOnItemAndHudDoesNotAcquireGlobalU
     std::vector<unsigned char> itemPath;
     for (auto index : take->GlobalId()) itemPath.push_back(static_cast<unsigned char>(index + 1u));
     scene->SetHover3d(itemPath, base::Action::MODIFIER_NONE);
-    actions::TouchAction click;
-    click.Touch = actions::TouchAction::TOUCH_MOUSE;
-    click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-    click.Index = 1;
-    click.MouseButtonsDown = 2u;
-    click.State = actions::TouchAction::TOUCH_DOWN;
+    auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+        engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 2u);
     scene->OnAction(click);
     EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
     click.State = actions::TouchAction::TOUCH_UP;
