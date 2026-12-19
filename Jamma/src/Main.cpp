@@ -646,6 +646,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		std::cout << failure << std::endl;
 	}
 
+	std::string generatedStationTarget = rigGenerated && !jamGenerated ? jam.Stations.front().Name : "Station1";
 	if (rigGenerated)
 	{
 		std::vector<std::string> midiNames;
@@ -664,24 +665,13 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			rig.User.Audio.NumChannelsOut = preferred->OutputChannels;
 		}
 		rig = io::StartupConfig::GeneratedRig(rig, preferred ? preferred->InputChannels : 0u,
-			midiNames, jamGenerated ? "Station1" : jam.Stations.front().Name);
+			midiNames, generatedStationTarget);
 	}
 
-	std::function<bool(const io::RigFile&)> publishInitialRig;
 	const auto generatedDirectory = utils::GetParentDirectory(initPath);
 	// A temporary Jam may need a rig tailored to its Stations. Leave the saved default rig alone.
 	const auto generatedRigPath = rigGenerated && !startupJam ?
 		NewGeneratedPath(generatedDirectory, L"default", L".rig") : std::nullopt;
-	const auto generatedRigPublished = std::make_shared<std::atomic<bool>>(false);
-	if (generatedRigPath)
-	{
-		const auto path = *generatedRigPath;
-		publishInitialRig = [path, generatedRigPublished](const io::RigFile& candidate) {
-			const bool saved = !generatedRigPublished->load(std::memory_order_acquire) && SaveGeneratedRig(path, candidate);
-			if (saved) generatedRigPublished->store(true, std::memory_order_release);
-			return saved;
-		};
-	}
 
 	// UI publishes the selected saved default to lifecycle callers, including
 	// the MIDI job owner. Readers retain an immutable target through disk work.
@@ -720,9 +710,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		return std::nullopt;
 	};
 
-	const JamFile jamForPublication = jam;
 	auto scene = createScene(std::move(jam));
-	bool jamSceneFallback = false;
 
 	if (!scene.has_value())
 	{
@@ -734,7 +722,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		}
 		std::cout << "[BOOT] Could not restore JAM; starting with an empty session." << std::endl;
 		jamGenerated = true;
-		jamSceneFallback = true;
+		generatedStationTarget = "Station1";
 		scene = createScene(RecoveryJam(rig, !rigGenerated));
 	}
 	if (!scene.has_value())
@@ -872,22 +860,25 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 					"' status=" + MidiStatusText(attempt.Status) + "; selected file retained");
 	}
 
+	bool generatedRigPublished = false;
 	if (rigGenerated && asioReport.StartedParams)
 	{
+		const auto publishGeneratedRig = [&](const io::RigFile& candidate) {
+			if (generatedRigPath && !generatedRigPublished)
+				generatedRigPublished = SaveGeneratedRig(*generatedRigPath, candidate);
+		};
 		const auto& actual = *asioReport.StartedParams;
 		const auto connection = scene.value()->Controls().GetMidiConnectionResult();
 		const auto acceptedBeforeFinalisation = scene.value()->AcceptedRigSnapshot();
 		const auto& openedRig = acceptedBeforeFinalisation ? acceptedBeforeFinalisation->Rig : rig;
 		auto finalRig = io::StartupConfig::WithOpenedInputs(openedRig, actual.NumInputChannels,
-			connection.ConnectedRegistryIds, jamGenerated ? "Station1" : jamForPublication.Stations.front().Name);
+			connection.ConnectedRegistryIds, generatedStationTarget);
 
 		std::stringstream initialStream, finalStream;
 		RigFile::ToJsonStream(openedRig, initialStream);
 		RigFile::ToJsonStream(finalRig, finalStream);
 		if (initialStream.str() == finalStream.str())
-		{
-			if (publishInitialRig) publishInitialRig(finalRig);
-		}
+			publishGeneratedRig(finalRig);
 		else
 		{
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
@@ -916,9 +907,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		std::stringstream acceptedStream;
 		if (accepted) RigFile::ToJsonStream(accepted->Rig, acceptedStream);
 		// First-run publication is explicit and independent of runtime transition acceptance.
-		if (accepted && acceptedStream.str() == finalStream.str() && publishInitialRig) publishInitialRig(accepted->Rig);
-		if (generatedRigPath && generatedRigPublished->load(std::memory_order_acquire) &&
-			acceptedStream.str() == finalStream.str())
+		if (accepted && acceptedStream.str() == finalStream.str()) publishGeneratedRig(accepted->Rig);
+		if (generatedRigPath && generatedRigPublished && acceptedStream.str() == finalStream.str())
 		{
 			defaults->Rig = *generatedRigPath;
 			defaults->RigOrigin = std::string(io::StartupConfig::GeneratedOrigin);
@@ -946,7 +936,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	if (jamGenerated)
 	{
 		const auto jamPath = NewGeneratedPath(generatedDirectory, L"default", L".jam");
-		const auto candidate = jamSceneFallback ? RecoveryJam(rig, !rigGenerated) : jamForPublication;
+		// Only a selected rig contributes station names to the built-in recovery JAM.
+		const auto candidate = RecoveryJam(rig, !rigGenerated);
 		if (jamPath && SaveGeneratedJam(*jamPath, candidate))
 		{
 			generatedJamPublished = true;
@@ -963,7 +954,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		}
 	}
 	bool rigReadyForDefaults = !rigGenerated ||
-		(generatedRigPath && defaults->Rig == *generatedRigPath && generatedRigPublished->load(std::memory_order_acquire));
+		(generatedRigPath && defaults->Rig == *generatedRigPath && generatedRigPublished);
 	const bool jamReadyForDefaults = !jamGenerated || generatedJamPublished;
 	if (!rigReadyForDefaults)
 		startupLog.Write("[BOOT] defaults publication deferred: no validated rig file");
