@@ -527,9 +527,6 @@ namespace engine
 		std::weak_ptr<CameraRecordingPublisher> _cameraRecordingPublisher;
 		std::shared_ptr<gui::GuiRack> _guiRack;
 		std::shared_ptr<audio::AudioMixer> _masterMixer;
-		std::shared_ptr<gui::GuiToggle> _mixerToggle;
-		std::shared_ptr<gui::GuiToggle> _routerToggle;
-		std::shared_ptr<gui::GuiRouter> _router;
 		std::vector<std::shared_ptr<LoopTake>> _loopTakes;
 		std::vector<std::shared_ptr<LoopTake>> _backLoopTakes;
 		std::atomic<std::shared_ptr<const LoopTakeSnapshot>> _loopTakeSnapshot;

@@ -662,7 +662,7 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 					_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++ });
 				SetEvent(notification->WorkEvent);
 			},
-			openError, _loggingVerbose);
+			openError);
 
 		if (!opened)
 		{

@@ -21,7 +21,6 @@ using namespace midi;
 using resources::ResourceLib;
 using utils::Size2d;
 using gui::GuiRackParams;
-using gui::GuiToggleParams;
 
 unsigned int Station::_ResolveSampleRate(std::optional<io::UserConfig> cfg,
 	std::optional<audio::AudioStreamParams> params)
@@ -77,9 +76,6 @@ Station::Station(StationParams params,
 	_stationModel(std::make_shared<graphics::StationModel>()),
 	_guiRack(nullptr),
 	_masterMixer(nullptr),
-	_mixerToggle(nullptr),
-	_routerToggle(nullptr),
-	_router(nullptr),
 	_loopTakes(),
 	_backLoopTakes(),
 	_loopTakeSnapshot(nullptr),
@@ -1091,12 +1087,6 @@ ActionResult Station::OnAction(GuiAction action)
 	if (action.ElementType == GuiAction::ACTIONELEMENT_MIDIQUANTISATION)
 	{
 		if (_receiver) _receiver->OnAction(action);
-	}
-	else if (action.ElementType == GuiAction::ACTIONELEMENT_TOGGLE)
-	{
-		// Legacy direct toggle input; GuiRack handles its own toggles internally.
-		if (const auto* toggle = std::get_if<GuiAction::GuiInt>(&action.Data); toggle && _router && action.Index == 2)
-			_router->SetVisible(toggle->Value == static_cast<int>(GuiToggleParams::TOGGLE_ON));
 	}
 
 	const auto intent = gui::GuiRack::DecodeControlAction(action);

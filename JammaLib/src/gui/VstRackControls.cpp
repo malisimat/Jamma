@@ -2,7 +2,6 @@
 #include "CableInteraction.h"
 #include "GuiDropDown.h"
 #include "Constants.h"
-#include "../midi/MidiModel.h"
 #include "../utils/PathUtils.h"
 #include "../utils/StringUtils.h"
 #include <algorithm>
