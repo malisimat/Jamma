@@ -201,6 +201,9 @@
     <ClInclude Include="src\base\DrawContext.h">
       <Filter>src\base</Filter>
     </ClInclude>
+    <ClInclude Include="src\graphics\CableRenderer.h">
+      <Filter>src\graphics</Filter>
+    </ClInclude>
     <ClInclude Include="src\graphics\GlDrawContext.h">
       <Filter>src\graphics</Filter>
     </ClInclude>
@@ -770,6 +773,9 @@
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\graphics\Image.cpp">
+      <Filter>src\graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="src\graphics\CableRenderer.cpp">
       <Filter>src\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\graphics\GlDrawContext.cpp">

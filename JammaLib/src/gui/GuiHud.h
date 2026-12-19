@@ -3,7 +3,6 @@
 #include "../engine/ManualTriggerRouting.h"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -23,7 +22,6 @@
 namespace resources
 {
 	class ResourceLib;
-	class ShaderResource;
 }
 
 namespace engine
@@ -235,8 +233,6 @@ namespace gui
 		void _LayoutSourceIdentity();
 		utils::Rect2d _ContentClip(const std::shared_ptr<GuiScrollPanel>& scroll) const;
 		utils::Rect2d _SourceSocketClip(const std::shared_ptr<GuiScrollPanel>& scroll) const;
-		bool _InitCableShader(resources::ResourceLib& resourceLib);
-		bool _InitCableVertexArray();
 		void _DrawCables(base::DrawContext& ctx);
 		void _DrawCableSockets(base::DrawContext& ctx);
 		void _LayoutCableMonitors();
@@ -253,12 +249,8 @@ namespace gui
 		actions::ActionResult _BeginCableDrag(utils::Position2d point);
 		void _CancelCableDrag();
 		utils::Position2d _ElementCenter(const std::shared_ptr<base::GuiElement>& element) const;
-		void _AppendCurve(const utils::Position2d& start,
-			const utils::Position2d& end,
-			const glm::vec4& color);
-		void _AppendStationCurve(const utils::Position2d& start,
-			const utils::Position2d& end,
-			const glm::vec4& color);
+		void _AppendCurve(CableInteraction::RouteKind kind, utils::Position2d start,
+			utils::Position2d end, glm::vec4 color);
 
 		std::shared_ptr<GuiLabel> _MakeHeader(const std::string& text,
 			unsigned int width,
@@ -388,18 +380,12 @@ namespace gui
 		std::chrono::steady_clock::time_point _lastCableFrame = std::chrono::steady_clock::now();
 		std::chrono::steady_clock::time_point _cableEditRevealUntil{};
 		std::optional<size_t> _editedCableTrigger;
-		std::vector<glm::vec4> _cableControlPoints;
-		std::vector<glm::vec4> _cableColors;
-		std::vector<glm::vec4> _cableRenderColors;
-		std::weak_ptr<resources::ShaderResource> _cableShader;
-		unsigned int _cableVertexArray = 0;
-		unsigned int _cableVertexBuffer = 0;
+		std::vector<graphics::CableRenderer::Stroke> _cableStrokes;
+		graphics::CableRenderer _cableRenderer;
 		bool _cablesDirty = true;
 		bool _loopEditorMode = false;
 		std::optional<utils::Position2d> _cableHoverPoint;
 		std::vector<StationAnchor> _stationAnchors;
-		static constexpr int _CableSegments = CableInteraction::CurveVertexCount;
-		static constexpr size_t _CableBatchSize = 16u;
 		static constexpr float _SocketHitRadius = 14.0f;
 		static constexpr float _CableHitRadius = 9.0f;
 		static constexpr float _SnapRadius = 28.0f;

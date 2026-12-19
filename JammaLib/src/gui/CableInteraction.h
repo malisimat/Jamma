@@ -1,7 +1,7 @@
 #pragma once
 
 #include <cstdint>
-#include <array>
+#include "../graphics/CableRenderer.h"
 #include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
 #include <optional>
@@ -68,8 +68,8 @@ namespace gui
 		};
 
 		static std::vector<int> Spread(int first, int last, size_t count);
-		static constexpr int CurveVertexCount = 24;
-		using Curve = std::array<glm::vec2, 4>;
+		static constexpr int CurveVertexCount = graphics::CableRenderer::CurveVertexCount;
+		using Curve = graphics::CableRenderer::Curve;
 		static Curve CurveControls(RouteKind kind, utils::Position2d start, utils::Position2d finish);
 		static glm::vec2 EvaluateCurve(const Curve& curve, float t);
 		struct BoundaryPoint

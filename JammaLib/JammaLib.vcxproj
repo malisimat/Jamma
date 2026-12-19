@@ -352,6 +352,7 @@
     <ClInclude Include="src\resources\ResourceLib.h" />
     <ClInclude Include="src\graphics\Font.h" />
     <ClInclude Include="src\utils\GlUtils.h" />
+    <ClInclude Include="src\graphics\CableRenderer.h" />
     <ClInclude Include="src\graphics\GlDrawContext.h" />
     <ClInclude Include="src\base\DrawContext.h" />
     <ClInclude Include="lib\opengl\gl\eglew.h" />
@@ -550,6 +551,7 @@
     <ClCompile Include="src\resources\ResourceLib.cpp" />
     <ClCompile Include="src\graphics\Font.cpp" />
     <ClCompile Include="src\utils\GlUtils.cpp" />
+    <ClCompile Include="src\graphics\CableRenderer.cpp" />
     <ClCompile Include="src\graphics\GlDrawContext.cpp" />
         <ClCompile Include="src\gui\Workspace.cpp" />
         <ClCompile Include="src\engine\Scene.cpp" />

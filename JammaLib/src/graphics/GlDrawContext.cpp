@@ -344,16 +344,17 @@ GlDrawContext::ScissorRect GlDrawContext::_IntersectScissorRect(const ScissorRec
 	};
 }
 
+glm::mat4 GlDrawContext::ModelViewProjection() const noexcept
+{
+	auto collapsed = glm::mat4(1.0f);
+	for (const auto& matrix : _mvp)
+		collapsed *= matrix;
+	return collapsed;
+}
+
 Position2d GlDrawContext::ProjectScreen(utils::Position3d pos)
 {
-	auto p = glm::vec3(pos.X, pos.Y, pos.Z);
-	auto collapsed = glm::mat4(1.0);
-	for (auto m : _mvp)
-	{
-		collapsed *= m;
-	}
-
-	auto screenPosHom = collapsed * glm::vec4{ pos.X, pos.Y, pos.Z, 1.0 };
+	auto screenPosHom = ModelViewProjection() * glm::vec4{ pos.X, pos.Y, pos.Z, 1.0 };
 	auto screenPosNorm = glm::vec3{ screenPosHom.x / screenPosHom.w,
 		screenPosHom.y / screenPosHom.w,
 		screenPosHom.z / screenPosHom.w };

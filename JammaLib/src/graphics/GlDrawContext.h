@@ -72,6 +72,7 @@ namespace graphics
 		void PushMvp(const glm::mat4 mat) noexcept;
 		void PopMvp() noexcept;
 		void ClearMvp() noexcept;
+		glm::mat4 ModelViewProjection() const noexcept;
 		void PushScissorRect(utils::Position2d pos, utils::Size2d size) override;
 		void PopScissorRect() override;
 		utils::Position2d ProjectScreen(utils::Position3d pos);

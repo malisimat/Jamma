@@ -1,7 +1,6 @@
 #include "GuiHud.h"
 #include "GuiPanelHeader.h"
 
-#include <array>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -17,10 +16,8 @@
 #include "../engine/Trigger.h"
 #include "../engine/Station.h"
 #include "../engine/RigSnapshot.h"
-#include "../graphics/GlDeleteQueue.h"
 #include "../graphics/GlDrawContext.h"
 #include "../resources/ResourceLib.h"
-#include "../resources/ShaderResource.h"
 
 using namespace base;
 using namespace gui;
@@ -394,9 +391,7 @@ GuiHud::GuiHud(GuiHudParams params) :
 	_guiParams.DownTexture = "";
 	_guiParams.GuiPassThrough = true;
 	SetPosition({ 0, 0 });
-	_cableControlPoints.reserve((12u + 8u) * 4u);
-	_cableColors.reserve(12u + 8u);
-	_cableRenderColors.reserve(12u + 8u);
+	_cableStrokes.reserve(12u + 8u);
 	_deletePopup = std::make_shared<GuiPopup>(GuiPopupParams::PanelDefault());
 	GuiPopupButtonConfig deleteConfig;
 	deleteConfig.Actions = { { "Cancel", 2u }, { "Delete", 1u } };
@@ -588,9 +583,7 @@ void GuiHud::InitResources(ResourceLib& resourceLib, bool forceInit)
 
 void GuiHud::_InitResources(ResourceLib& resourceLib, bool forceInit)
 {
-	auto valid = _InitCableShader(resourceLib);
-	if (valid)
-		valid = _InitCableVertexArray();
+	_cableRenderer.InitResources(resourceLib);
 	for (auto& vu : _inputVus)
 		vu->InitResources(resourceLib, forceInit);
 	if (_deletePopup)
@@ -609,11 +602,7 @@ void GuiHud::_ReleaseResources()
 	CancelTriggerLearn();
 	CancelTriggerRenames();
 	GuiPanel::_ReleaseResources();
-	graphics::GlDeleteQueue::DeleteBuffers(1, &_cableVertexBuffer);
-	_cableVertexBuffer = 0;
-
-	graphics::GlDeleteQueue::DeleteVertexArrays(1, &_cableVertexArray);
-	_cableVertexArray = 0;
+	_cableRenderer.ReleaseResources();
 
 	for (auto& vu : _inputVus)
 		vu->ReleaseResources();
@@ -1245,40 +1234,6 @@ void GuiHud::_LayoutPanels()
 	}
 	_cablesDirty = true;
 }
-bool GuiHud::_InitCableShader(ResourceLib& resourceLib)
-{
-	auto shaderOpt = resourceLib.GetResource("cable");
-	if (!shaderOpt.has_value())
-		return false;
-
-	auto resource = shaderOpt.value().lock();
-	if (!resource || (SHADER != resource->GetType()))
-		return false;
-
-	_cableShader = std::dynamic_pointer_cast<ShaderResource>(resource);
-	return true;
-}
-
-bool GuiHud::_InitCableVertexArray()
-{
-	if (_cableVertexArray != 0)
-		return true;
-
-	glGenVertexArrays(1, &_cableVertexArray);
-	glBindVertexArray(_cableVertexArray);
-
-	glGenBuffers(1, &_cableVertexBuffer);
-	glBindBuffer(GL_ARRAY_BUFFER, _cableVertexBuffer);
-	glBufferData(GL_ARRAY_BUFFER, sizeof(float) * 2u, nullptr, GL_DYNAMIC_DRAW);
-	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
-	glEnableVertexAttribArray(0);
-
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
-	glBindVertexArray(0);
-
-	GlUtils::CheckError("GuiHud::_InitCableVertexArray()");
-	return true;
-}
 
 void GuiHud::_DrawOverlayElement(base::DrawContext& ctx,
 	const std::shared_ptr<base::GuiElement>& element) const
@@ -1310,57 +1265,8 @@ void GuiHud::_DrawCables(base::DrawContext& ctx)
 	if (_cablesDirty || fading) _RebuildCableVertices();
 	else _lastCableFrame = std::chrono::steady_clock::now();
 
-	auto shader = _cableShader.lock();
-	if (!shader || (_cableVertexArray == 0) || (_cableVertexBuffer == 0))
-		return;
-
-	if (_cableColors.empty())
-		return;
-
-	_cableRenderColors = _cableColors;
-
-	auto& glCtx = dynamic_cast<GlDrawContext&>(ctx);
-	const auto program = shader->GetId();
-	glUseProgram(program);
-	shader->SetUniforms(glCtx);
-	const auto pointsUniform = glGetUniformLocation(program, "CableControlPoints");
-	const auto countUniform = glGetUniformLocation(program, "CableCount");
-	glUniform1i(glGetUniformLocation(program, "SegmentCount"), _CableSegments);
-	glBindVertexArray(_cableVertexArray);
-
-	const auto colorUniform = glGetUniformLocation(program, "CableColors");
-	const auto drawPass = [&](float width, float brightness, float alphaMultiplier)
-	{
-		for (std::size_t i = 0u; i < _cableColors.size(); ++i)
-		{
-			const auto& color = _cableColors[i];
-			_cableRenderColors[i] = glm::vec4(
-				std::clamp(color.r * brightness, 0.0f, 1.0f),
-				std::clamp(color.g * brightness, 0.0f, 1.0f),
-				std::clamp(color.b * brightness, 0.0f, 1.0f),
-				std::clamp(color.a * alphaMultiplier, 0.0f, 1.0f));
-		}
-
-		glLineWidth(width);
-		// cable.vert has 64 control points: four per curve. Retaining clipped
-		// connections must not overflow that uniform array in populated scenes.
-		for (size_t first = 0; first < _cableRenderColors.size(); first += _CableBatchSize)
-		{
-			const auto count = static_cast<GLsizei>(std::min(_CableBatchSize, _cableRenderColors.size() - first));
-			glUniform4fv(pointsUniform, count * 4,
-				reinterpret_cast<const GLfloat*>(_cableControlPoints.data() + first * 4));
-			glUniform4fv(colorUniform, count,
-				reinterpret_cast<const GLfloat*>(_cableRenderColors.data() + first));
-			glUniform1i(countUniform, count);
-			glDrawArraysInstanced(GL_LINE_STRIP, 0, _CableSegments, count);
-		}
-	};
-
-	drawPass(6.5f, 0.52f, 0.95f);
-	drawPass(3.2f, 1.08f, 1.00f);
-
-	glBindVertexArray(0);
-	glUseProgram(0);
+	if (!_cableStrokes.empty() && _cableRenderer.IsReady())
+		_cableRenderer.Draw(dynamic_cast<GlDrawContext&>(ctx), _cableStrokes);
 }
 
 void GuiHud::SetStationAnchors(std::vector<StationAnchor> anchors)
@@ -2451,8 +2357,7 @@ void GuiHud::_RebuildCableVertices()
 	const auto now = std::chrono::steady_clock::now();
 	const auto elapsed = std::chrono::duration<float>(now - _lastCableFrame).count();
 	_lastCableFrame = now;
-	_cableControlPoints.clear();
-	_cableColors.clear();
+	_cableStrokes.clear();
 	const glm::vec4 inputToTriggerColor(0.86f, 0.24f, 0.26f, 0.90f);
 	const glm::vec4 triggerToStationColor(0.92f, 0.79f, 0.20f, 0.88f);
 	std::vector<CableInteraction::Endpoint> endpoints;
@@ -2503,21 +2408,18 @@ void GuiHud::_RebuildCableVertices()
 		if (cable.Route.Kind == CableInteraction::RouteKind::Capture)
 		{
 			const auto color = cable.Start.Available ? inputToTriggerColor : glm::vec4(0.55f, 0.55f, 0.55f, 0.78f);
-			_AppendCurve(cable.Start.Position, cable.Finish.Position,
+			_AppendCurve(cable.Route.Kind, cable.Start.Position, cable.Finish.Position,
 				faded(selected ? glm::vec4(glm::min(glm::vec3(color) * 1.35f, glm::vec3(1.0f)), 1.0f) : color));
 			continue;
 		}
-		_AppendStationCurve(cable.Start.Position, cable.Finish.Position,
+		_AppendCurve(cable.Route.Kind, cable.Start.Position, cable.Finish.Position,
 			faded(selected ? glm::vec4(glm::min(glm::vec3(triggerToStationColor) * 1.3f, glm::vec3(1.0f)), 1.0f)
 			: triggerToStationColor));
 	}
 	if (_cableDrag.has_value() && previewRenderable)
 	{
 		const auto preview = CableInteraction::Preview(_cableDrag.value());
-		if (_cableDrag->Route.Kind == CableInteraction::RouteKind::Station)
-			_AppendStationCurve(preview.first, preview.second, glm::vec4(0.35f, 0.82f, 1.0f, 0.95f));
-		else
-			_AppendCurve(preview.first, preview.second, glm::vec4(0.35f, 0.82f, 1.0f, 0.95f));
+		_AppendCurve(_cableDrag->Route.Kind, preview.first, preview.second, { 0.35f, 0.82f, 1.0f, 0.95f });
 	}
 
 	_cablesDirty = retryBoundaryFade;
@@ -2534,25 +2436,13 @@ utils::Position2d GuiHud::_ElementCenter(const std::shared_ptr<base::GuiElement>
 	};
 }
 
-
-
-void GuiHud::_AppendCurve(const utils::Position2d& start,
-	const utils::Position2d& end,
-	const glm::vec4& color)
+void GuiHud::_AppendCurve(CableInteraction::RouteKind kind, Position2d start, Position2d end, glm::vec4 color)
 {
-	for (const auto& point : CableInteraction::CurveControls(CableInteraction::RouteKind::Capture, start, end))
-		_cableControlPoints.emplace_back(point.x, point.y, 0.0f, 0.0f);
-	_cableColors.push_back(color);
+	_cableStrokes.push_back({ CableInteraction::CurveControls(kind, start, end),
+		glm::clamp(color * glm::vec4(0.52f, 0.52f, 0.52f, 0.95f), 0.0f, 1.0f),
+		glm::clamp(color * glm::vec4(1.08f, 1.08f, 1.08f, 1.00f), 0.0f, 1.0f) });
 }
 
-void GuiHud::_AppendStationCurve(const utils::Position2d& start,
-	const utils::Position2d& end,
-	const glm::vec4& color)
-{
-	for (const auto& point : CableInteraction::CurveControls(CableInteraction::RouteKind::Station, start, end))
-		_cableControlPoints.emplace_back(point.x, point.y, 0.0f, 0.0f);
-	_cableColors.push_back(color);
-}
 std::shared_ptr<GuiLabel> GuiHud::_MakeHeader(const std::string& text,
 	unsigned int width,
 	unsigned int horizontalInset) const
