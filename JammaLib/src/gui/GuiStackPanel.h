@@ -82,8 +82,7 @@ namespace gui
 		                            bool forceInit) override;
 
 	private:
-		void _ComputeVertical();
-		void _ComputeHorizontal();
+		void _ComputeLinear();
 		void _ComputeHorizontalWrapped();
 
 		StackDirection _direction;

@@ -134,192 +134,89 @@ void GuiStackPanel::ComputeLayout()
 
     if (_direction == StackDirection::Horizontal && _wrapContent)
         _ComputeHorizontalWrapped();
-    else if (_direction == StackDirection::Horizontal)
-        _ComputeHorizontal();
     else
-        _ComputeVertical();
+        _ComputeLinear();
 }
 
-// ---------------------------------------------------------------------------
-// Vertical stacking
-// ---------------------------------------------------------------------------
-
-void GuiStackPanel::_ComputeVertical()
+void GuiStackPanel::_ComputeLinear()
 {
-    const unsigned int panelW = GetSize().Width;
-    const unsigned int panelH = GetSize().Height;
-    const unsigned int padH   = _padding.Width;
-    const unsigned int padV   = _padding.Height;
+    const bool horizontal = _direction == StackDirection::Horizontal;
+    const auto mainExtent = [horizontal](Size2d size) { return horizontal ? size.Width : size.Height; };
+    const auto crossExtent = [horizontal](Size2d size) { return horizontal ? size.Height : size.Width; };
+    const auto mainSizing = [horizontal](const GuiElement& child) {
+        return horizontal ? child.GetHorizSizing() : child.GetVertSizing();
+    };
+    const auto crossSizing = [horizontal](const GuiElement& child) {
+        return horizontal ? child.GetVertSizing() : child.GetHorizSizing();
+    };
+    const auto innerExtent = [](unsigned int extent, unsigned int padding) {
+        return extent > 2u * padding ? extent - 2u * padding : 0u;
+    };
 
-    // Available height after padding.
-    unsigned int available = (panelH > 2u * padV) ? panelH - 2u * padV : 0u;
+    const auto size = GetSize();
+    const auto mainPadding = mainExtent(_padding);
+    const auto crossPadding = crossExtent(_padding);
+    const auto mainSpace = innerExtent(mainExtent(size), mainPadding);
+    const auto crossSpace = innerExtent(crossExtent(size), crossPadding);
+    const auto gaps = _spacing * (static_cast<unsigned int>(_children.size()) - 1u);
+    const auto available = mainSpace > gaps ? mainSpace - gaps : 0u;
 
-    // Account for spacing between children.
-    const unsigned int n = static_cast<unsigned int>(_children.size());
-    unsigned int totalSpacing = (n > 1u) ? _spacing * (n - 1u) : 0u;
-    if (available > totalSpacing)
-        available -= totalSpacing;
-    else
-        available = 0u;
-
-    // First pass: sum fixed+auto children heights; count Fill children.
-    unsigned int fixedH    = 0u;
+    unsigned int fixed = 0u;
     unsigned int fillCount = 0u;
-
     for (const auto& child : _children)
     {
-        if (child->GetVertSizing() == LayoutSizing::Fill)
-        {
+        const auto sizing = mainSizing(*child);
+        if (sizing == LayoutSizing::Fill)
             ++fillCount;
-        }
         else
-        {
-            unsigned int h = (child->GetVertSizing() == LayoutSizing::Auto)
-                ? child->ContentSize().Height
-                : child->GetSize().Height;
-            fixedH += h;
-        }
+            fixed += mainExtent(sizing == LayoutSizing::Auto ? child->ContentSize() : child->GetSize());
     }
 
-    // Distribute remaining height to Fill children.
-    unsigned int fillH   = 0u;
+    unsigned int fillSize = 0u;
     unsigned int fillExtra = 0u;
-    if (fillCount > 0u && available > fixedH)
+    if (fillCount > 0u && available > fixed)
     {
-        unsigned int remaining = available - fixedH;
-        fillH     = remaining / fillCount;
+        const auto remaining = available - fixed;
+        fillSize = remaining / fillCount;
         fillExtra = remaining % fillCount;
     }
 
-    // Second pass: assign positions and sizes from the top edge downward.
-    int y = static_cast<int>(panelH) - static_cast<int>(padV);
-    unsigned int fillSeen = 0u;
+    auto position = static_cast<int>(mainPadding);
+    if (!horizontal)
+        position = static_cast<int>(size.Height) - position;
 
     for (const auto& child : _children)
     {
-        // Width: fill panel width or use element's own width.
-        unsigned int childW;
-        if (child->GetHorizSizing() == LayoutSizing::Fill)
+        const auto crossMode = crossSizing(*child);
+        auto crossSize = crossSpace;
+        if (crossMode == LayoutSizing::Auto)
+            crossSize = (std::min)(crossExtent(child->ContentSize()), crossSpace);
+        else if (crossMode != LayoutSizing::Fill)
+            crossSize = crossExtent(child->GetSize());
+
+        const auto mainMode = mainSizing(*child);
+        unsigned int mainSize;
+        if (mainMode == LayoutSizing::Fill)
         {
-            childW = (panelW > 2u * padH) ? panelW - 2u * padH : 0u;
+            mainSize = fillSize + (fillExtra > 0u ? 1u : 0u);
+            if (fillExtra > 0u) --fillExtra;
         }
-        else if (child->GetHorizSizing() == LayoutSizing::Auto)
+        else
+            mainSize = mainExtent(mainMode == LayoutSizing::Auto ? child->ContentSize() : child->GetSize());
+
+        if (horizontal)
         {
-            childW = std::min(child->ContentSize().Width,
-                              (panelW > 2u * padH) ? panelW - 2u * padH : 0u);
+            child->SetPosition({position, static_cast<int>(crossPadding)});
+            child->SetSize({mainSize, crossSize});
+            position += static_cast<int>(mainSize) + static_cast<int>(_spacing);
         }
         else
         {
-            childW = child->GetSize().Width;
+            child->SetSize({crossSize, mainSize});
+            position -= static_cast<int>(mainSize);
+            child->SetPosition({static_cast<int>(crossPadding), position});
+            position -= static_cast<int>(_spacing);
         }
-
-        // Height: fixed, auto, or fill.
-        unsigned int childH;
-        if (child->GetVertSizing() == LayoutSizing::Fill)
-        {
-            childH = fillH + (fillSeen < fillExtra ? 1u : 0u);
-            ++fillSeen;
-        }
-        else if (child->GetVertSizing() == LayoutSizing::Auto)
-        {
-            childH = child->ContentSize().Height;
-        }
-        else
-        {
-            childH = child->GetSize().Height;
-        }
-
-        child->SetSize({ childW, childH });
-        y -= static_cast<int>(childH);
-        child->SetPosition({ static_cast<int>(padH), y });
-        y -= static_cast<int>(_spacing);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Horizontal stacking (non-wrapping)
-// ---------------------------------------------------------------------------
-
-void GuiStackPanel::_ComputeHorizontal()
-{
-    const unsigned int panelW = GetSize().Width;
-    const unsigned int panelH = GetSize().Height;
-    const unsigned int padH   = _padding.Width;
-    const unsigned int padV   = _padding.Height;
-
-    unsigned int available = (panelW > 2u * padH) ? panelW - 2u * padH : 0u;
-    const unsigned int n   = static_cast<unsigned int>(_children.size());
-    unsigned int totalSpacing = (n > 1u) ? _spacing * (n - 1u) : 0u;
-    if (available > totalSpacing)
-        available -= totalSpacing;
-    else
-        available = 0u;
-
-    unsigned int fixedW    = 0u;
-    unsigned int fillCount = 0u;
-
-    for (const auto& child : _children)
-    {
-        if (child->GetHorizSizing() == LayoutSizing::Fill)
-        {
-            ++fillCount;
-        }
-        else
-        {
-            unsigned int w = (child->GetHorizSizing() == LayoutSizing::Auto)
-                ? child->ContentSize().Width
-                : child->GetSize().Width;
-            fixedW += w;
-        }
-    }
-
-    unsigned int fillW     = 0u;
-    unsigned int fillExtra = 0u;
-    if (fillCount > 0u && available > fixedW)
-    {
-        unsigned int remaining = available - fixedW;
-        fillW     = remaining / fillCount;
-        fillExtra = remaining % fillCount;
-    }
-
-    int x = static_cast<int>(padH);
-    unsigned int fillSeen = 0u;
-
-    for (const auto& child : _children)
-    {
-        unsigned int childH;
-        if (child->GetVertSizing() == LayoutSizing::Fill)
-        {
-            childH = (panelH > 2u * padV) ? panelH - 2u * padV : 0u;
-        }
-        else if (child->GetVertSizing() == LayoutSizing::Auto)
-        {
-            childH = std::min(child->ContentSize().Height,
-                              (panelH > 2u * padV) ? panelH - 2u * padV : 0u);
-        }
-        else
-        {
-            childH = child->GetSize().Height;
-        }
-
-        unsigned int childW;
-        if (child->GetHorizSizing() == LayoutSizing::Fill)
-        {
-            childW = fillW + (fillSeen < fillExtra ? 1u : 0u);
-            ++fillSeen;
-        }
-        else if (child->GetHorizSizing() == LayoutSizing::Auto)
-        {
-            childW = child->ContentSize().Width;
-        }
-        else
-        {
-            childW = child->GetSize().Width;
-        }
-
-        child->SetPosition({ x, static_cast<int>(padV) });
-        child->SetSize({ childW, childH });
-        x += static_cast<int>(childW) + static_cast<int>(_spacing);
     }
 }
 
