@@ -119,7 +119,6 @@ namespace graphics
 		};
 
 		bool _LoadGlyphs(FontOptions::FontSize size);
-		bool _CreateAtlasTexture(const std::vector<unsigned char>& bitmap, int atlasWidth, int atlasHeight);
 		GlyphMetrics _GetGlyph(unsigned int codepoint) const;
 		float _MeasureCodepoint(unsigned int codepoint, unsigned int prevCodepoint) const;
 		

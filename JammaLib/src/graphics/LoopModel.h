@@ -7,7 +7,6 @@
 #include <tuple>
 #include <memory>
 #include "../../include/Constants.h"
-#include "../utils/ArrayUtils.h"
 #include "../utils/VecUtils.h"
 #include "../audio/BufferBank.h"
 #include "../spectral/SpectralPlaybackSnapshot.h"
@@ -21,19 +20,14 @@ namespace engine
 	{
 	public:
 		LoopModelParams() :
-			gui::GuiModelParams(),
-			LedHeight(10.0)
+			gui::GuiModelParams()
 		{
 		}
 
 		LoopModelParams(gui::GuiModelParams params) :
-			gui::GuiModelParams(params),
-			LedHeight(10.0)
+			gui::GuiModelParams(params)
 		{
 		}
-
-	public:
-		double LedHeight;
 	};
 
 	class LoopModel :
@@ -101,9 +95,6 @@ namespace engine
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
 		virtual void _ReleaseResources() override;
 
-		static unsigned int TotalNumLeds(unsigned int vuHeight, unsigned int ledHeight);
-		static unsigned int CurrentNumLeds(unsigned int vuHeight, unsigned int ledHeight, double value);
-
 		std::weak_ptr<resources::ShaderResource> GetShader() override;
 		void UploadWaveformTexture();
 
@@ -133,7 +124,6 @@ namespace engine
 		static std::tuple<std::vector<float>, std::vector<float>> BuildFixedGeometry(unsigned int numSegments, float radius);
 
 	protected:
-		static const utils::Size2d _LedGap;
 		static const float _MinHeight;
 		static const float _RadialThicknessFrac;
 		static const float _HeightScale;

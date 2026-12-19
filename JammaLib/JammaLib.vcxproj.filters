@@ -536,9 +536,6 @@
     <ClInclude Include="src\io\WavReadWriter.h">
       <Filter>src\io</Filter>
     </ClInclude>
-    <ClInclude Include="src\utils\ArrayUtils.h">
-      <Filter>src\utils</Filter>
-    </ClInclude>
     <ClInclude Include="src\base\Audible.h">
       <Filter>src\base</Filter>
     </ClInclude>
