@@ -140,7 +140,7 @@ TEST_F(HudCableGeometryTests, BothScrolledEndsAndStationBoundaryRetainOriginalRo
 	Layout(hud, scrolls);
 	std::vector<CableInteraction::Endpoint> endpoints;
 	std::vector<CableInteraction::Cable> cables;
-	hud->BuildInteractionGeometry(endpoints, cables);
+	gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
 	ASSERT_EQ(2u, cables.size());
 	const auto capture = std::find_if(cables.begin(), cables.end(), [](const auto& cable) { return cable.Route.Kind == CableInteraction::RouteKind::Capture; });
 	ASSERT_NE(cables.end(), capture);
@@ -154,22 +154,26 @@ TEST_F(HudCableGeometryTests, BothScrolledEndsAndStationBoundaryRetainOriginalRo
 	for (const auto& endpoint : endpoints) EXPECT_FALSE(endpoint.Continuation);
 	for (const auto& scroll : scrolls) scroll->SetScrollOffset(scroll->MaxScrollOffset());
 	hud->SetStationAnchors({ { 0u, "A", glm::dvec2{ 400, 400 }, glm::vec4{ 1.0f } } });
-	hud->BuildInteractionGeometry(endpoints, cables);
+	gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
 	ASSERT_EQ(2u, cables.size());
 	EXPECT_FALSE(cables.back().Start.Continuation);
 	EXPECT_FALSE(cables.back().Finish.Continuation);
 	EXPECT_EQ(42u, cables.back().Route.Revision);
 	EXPECT_EQ(11u, cables.back().Route.TriggerIndex);
 	hud->SetStationAnchors({ { 0u, "A", std::nullopt, glm::vec4{ 1.0f } } });
-	hud->BuildInteractionGeometry(endpoints, cables);
+	gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
 	ASSERT_EQ(1u, cables.size());
 	EXPECT_EQ(CableInteraction::RouteKind::Capture, cables.front().Route.Kind);
-	EXPECT_EQ(2u, gui::GuiHud::BuildCableRoutes(snapshot.Graph).size());
 	hud->SetSize({ 0u, 0u });
-	hud->BuildInteractionGeometry(endpoints, cables);
+	gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
 	EXPECT_TRUE(cables.empty());
 	EXPECT_TRUE(endpoints.empty());
-	EXPECT_EQ(2u, gui::GuiHud::BuildCableRoutes(snapshot.Graph).size());
+	hud->SetSize({ 1200u, 800u });
+	gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
+	ASSERT_EQ(1u, cables.size());
+	EXPECT_EQ(CableInteraction::RouteKind::Capture, cables.front().Route.Kind);
+	EXPECT_EQ(11u, cables.front().Route.TriggerIndex);
+	EXPECT_EQ(42u, cables.front().Route.Revision);
 }
 
 TEST_F(HudCableGeometryTests, SettledCableCacheStillFadesAfterRevealAndIdle)
@@ -188,6 +192,7 @@ TEST_F(HudCableGeometryTests, SettledCableCacheStillFadesAfterRevealAndIdle)
 	Layout(hud, scrolls);
 	gui::GuiHudTestAccess::CableFrame(*hud);
 	EXPECT_TRUE(gui::GuiHudTestAccess::CableStrokes(*hud).empty());
+	const auto geometry = gui::GuiHudTestAccess::CableGeometryGeneration(*hud);
 	gui::GuiHudTestAccess::MarkCableCache(*hud);
 	hud->SetStationAnchors({{0u, "A", glm::dvec2{400, 400}, glm::vec4{1.0f}}});
 	gui::GuiHudTestAccess::CableFrame(*hud);
@@ -225,6 +230,7 @@ TEST_F(HudCableGeometryTests, SettledCableCacheStillFadesAfterRevealAndIdle)
 	gui::GuiHudTestAccess::CableFrame(*hud);
 	ASSERT_FALSE(gui::GuiHudTestAccess::CableStrokes(*hud).empty());
 	EXPECT_LT(gui::GuiHudTestAccess::CableStrokes(*hud).front().Inner.a, full);
+	EXPECT_EQ(geometry, gui::GuiHudTestAccess::CableGeometryGeneration(*hud));
 }
 
 TEST_F(HudCableGeometryTests, PopulatedRoutesAndUnavailableInputsSurviveClippingWithBoundedFans)
@@ -250,7 +256,7 @@ TEST_F(HudCableGeometryTests, PopulatedRoutesAndUnavailableInputsSurviveClipping
 	Layout(hud, scrolls);
 	std::vector<CableInteraction::Endpoint> endpoints;
 	std::vector<CableInteraction::Cable> cables;
-	hud->BuildInteractionGeometry(endpoints, cables);
+	gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
 	ASSERT_EQ(41u, cables.size());
 	int firstY = 1000;
 	int lastY = 0;
@@ -305,7 +311,7 @@ protected:
 		Hud = std::make_shared<gui::GuiHud>(params); Hud->SetRoutingConfig(20u, {}, *Routing);
 		Hud->SetCableRevealHeld(true); Hud->Init();
 		std::vector<std::shared_ptr<gui::GuiScrollPanel>> scrolls; Layout(Hud, scrolls);
-		Hud->BuildInteractionGeometry(Endpoints, Cables); ASSERT_EQ(1u, Cables.size());
+		gui::GuiHudTestAccess::ReadCableGeometry(*Hud, Endpoints, Cables); ASSERT_EQ(1u, Cables.size());
 		ASSERT_TRUE(Cables.front().Start.Continuation); ASSERT_TRUE(Cables.front().Finish.Continuation);
 		const auto target = std::find_if(Endpoints.begin(), Endpoints.end(), [](const auto& endpoint) {
 			return endpoint.Source && endpoint.Source->AdcChannel == 1u;
@@ -470,7 +476,7 @@ TEST_F(HudCableInteractionTests, ActiveCableDragUsesMovedInputSocketsThroughColl
 	ASSERT_EQ(2u, scrolls.size());
 	const auto sourceCard = scrolls[0]->Content()->TryGetChild(19u); ASSERT_TRUE(sourceCard);
 	scrolls[0]->SetScrollOffset(scrolls[0]->MaxScrollOffset());
-	Hud->BuildInteractionGeometry(Endpoints, Cables); ASSERT_EQ(1u, Cables.size());
+	gui::GuiHudTestAccess::ReadCableGeometry(*Hud, Endpoints, Cables); ASSERT_EQ(1u, Cables.size());
 	const auto oldSource = Cables.front().Start.Position;
 	BeginBodyDrag(); ASSERT_TRUE(Hud->HasCableDrag());
 	selection->SetViewportSize({640u, 800u});
@@ -480,7 +486,7 @@ TEST_F(HudCableInteractionTests, ActiveCableDragUsesMovedInputSocketsThroughColl
 	{
 		selection->AdvanceAnimation(0.01f); Hud->SetTopPanelLayout(selection->TopPanelLayout());
 		scrolls[0]->SetScrollOffset(scrolls[0]->MaxScrollOffset());
-		Hud->BuildInteractionGeometry(Endpoints, Cables);
+		gui::GuiHudTestAccess::ReadCableGeometry(*Hud, Endpoints, Cables);
 		EXPECT_TRUE(Hud->HasCableDrag());
 		EXPECT_EQ(sourceCard, scrolls[0]->Content()->TryGetChild(19u));
 		ASSERT_EQ(1u, Cables.size());
@@ -544,7 +550,7 @@ TEST_F(HudCableInteractionTests, PedalPressWinsOverSocketRadiusWhileSocketCentre
 		const auto pedal = card->TryGetChild(2);
 		ASSERT_TRUE(pedal);
 		Hud->SetLoopEditorMode(editorMode);
-		Hud->BuildInteractionGeometry(Endpoints, Cables);
+		gui::GuiHudTestAccess::ReadCableGeometry(*Hud, Endpoints, Cables);
 		const auto output = std::find_if(Endpoints.begin(), Endpoints.end(), [triggerIndex](const auto& endpoint) {
 			return endpoint.Kind == CableInteraction::EndpointKind::TriggerOutput && endpoint.TriggerIndex == triggerIndex;
 		});
@@ -749,8 +755,8 @@ TEST_F(CableInteractionTests, EndpointHitTestingUsesLargerCircularTargetAndNeare
 TEST_F(CableInteractionTests, CableBodyHitAndClosestEndUseScreenSpace)
 {
 	CableInteraction::Cable cable{ {}, Adc(0u, 0, 0), Input(0u, 100, 0) };
-	EXPECT_EQ(0u, CableInteraction::HitCable({ cable }, { 31, 19 }, 2.0f).value());
-	EXPECT_FALSE(CableInteraction::HitCable({ cable }, { 50, 0 }, 5.0f).has_value());
+	EXPECT_EQ(0u, CableInteraction::HitCable(std::span(&cable, 1u), { 31, 19 }, 2.0f).value());
+	EXPECT_FALSE(CableInteraction::HitCable(std::span(&cable, 1u), { 50, 0 }, 5.0f).has_value());
 	EXPECT_EQ(CableInteraction::End::Start, CableInteraction::ClosestEnd(cable, { 20, 0 }));
 	EXPECT_EQ(CableInteraction::End::Finish, CableInteraction::ClosestEnd(cable, { 80, 0 }));
 }
@@ -760,9 +766,9 @@ TEST_F(CableInteractionTests, ContinuationMarkersAreDecorativeAndCannotSnap)
 	auto source = Adc(2u, 10, 10);
 	source.Continuation = true;
 	EXPECT_FALSE(CableInteraction::HitTest(source, { 10, 10 }, 14.0f));
-	EXPECT_FALSE(CableInteraction::HitEndpoint({ source }, { 10, 10 }, 14.0f));
+	EXPECT_FALSE(CableInteraction::HitEndpoint(std::span(&source, 1u), { 10, 10 }, 14.0f));
 	const CableInteraction::Cable cable{ {}, source, Input(0u, 100, 100) };
-	EXPECT_FALSE(CableInteraction::HitCableEnd({ cable }, { 10, 10 }, 14.0f));
+	EXPECT_FALSE(CableInteraction::HitCableEnd(std::span(&cable, 1u), { 10, 10 }, 14.0f));
 	CableInteraction::Drag drag{ { 4u, 0u, CableInteraction::RouteKind::Capture },
 		CableInteraction::End::Start, Input(0u, 100, 100), {}, { 10, 10 }, {} };
 	EXPECT_FALSE(CableInteraction::Compatible(drag, source, Rig()));
@@ -787,8 +793,8 @@ TEST_F(CableInteractionTests, CurveControlsPreserveCaptureAndStationTangents)
 	CableInteraction::Cable cable{ { 0, 0, CableInteraction::RouteKind::Station },
 		{ CableInteraction::EndpointKind::TriggerOutput, { 100, 0 } },
 		{ CableInteraction::EndpointKind::Station, { 0, 100 } } };
-	EXPECT_TRUE(CableInteraction::HitCable({ cable }, { 31, 31 }, 2.0f));
-	EXPECT_FALSE(CableInteraction::HitCable({ cable }, { 50, 50 }, 5.0f));
+	EXPECT_TRUE(CableInteraction::HitCable(std::span(&cable, 1u), { 31, 31 }, 2.0f));
+	EXPECT_FALSE(CableInteraction::HitCable(std::span(&cable, 1u), { 50, 50 }, 5.0f));
 }
 
 TEST_F(CableInteractionTests, SocketHitAndSnapRadiusCannotEscapeContentClip)
@@ -797,9 +803,9 @@ TEST_F(CableInteractionTests, SocketHitAndSnapRadiusCannotEscapeContentClip)
 	source.HitBounds = utils::Rect2d{ 2, 8, 100, 100 };
 	EXPECT_FALSE(CableInteraction::HitTest(source, { 10, 7 }, 14.0f));
 	EXPECT_TRUE(CableInteraction::HitTest(source, { 10, 8 }, 14.0f));
-	EXPECT_FALSE(CableInteraction::HitEndpoint({ source }, { 10, 7 }, 14.0f));
+	EXPECT_FALSE(CableInteraction::HitEndpoint(std::span(&source, 1u), { 10, 7 }, 14.0f));
 	const CableInteraction::Cable cable{ {}, source, Input(0u, 100, 100) };
-	EXPECT_FALSE(CableInteraction::HitCableEnd({ cable }, { 10, 7 }, 14.0f));
+	EXPECT_FALSE(CableInteraction::HitCableEnd(std::span(&cable, 1u), { 10, 7 }, 14.0f));
 	CableInteraction::Drag drag{ { 4u, 0u, CableInteraction::RouteKind::Capture, 0u },
 		CableInteraction::End::Start, Input(0u, 100, 100), {}, { 10, 7 }, {} };
 	EXPECT_FALSE(CableInteraction::NearestViable(drag, { source }, Rig(), 14.0f));
@@ -1153,7 +1159,9 @@ TEST_F(HudCableInteractionTests, OverdubOutputIdentityUsesClippedSocketAndSurviv
 		return value.Kind == CableInteraction::EndpointKind::TriggerOutput && value.TriggerIndex == 0u;
 	});
 	ASSERT_NE(Endpoints.end(), endpoint);
+	const auto beforeOutputHit = gui::GuiHudTestAccess::CableGeometryGeneration(*Hud);
 	const auto hit = Hud->OverdubOutputAt(endpoint->Position); ASSERT_TRUE(hit);
+	EXPECT_EQ(beforeOutputHit, gui::GuiHudTestAccess::CableGeometryGeneration(*Hud));
 	EXPECT_EQ(Routing->Triggers[0].Instance, hit->Trigger.lock()); EXPECT_EQ(42u, hit->Revision);
 	EXPECT_TRUE(Hud->IsCurrentOverdubOutput(*hit));
 	base::Action action;
@@ -1163,8 +1171,18 @@ TEST_F(HudCableInteractionTests, OverdubOutputIdentityUsesClippedSocketAndSurviv
 	ASSERT_TRUE(endpoint->HitBounds);
 	EXPECT_FALSE(Hud->OverdubOutputAt({endpoint->Position.X, endpoint->HitBounds->Bottom - 1}));
 	TriggerScroll()->SetScrollOffset(TriggerScroll()->MaxScrollOffset());
+	const auto movedHit = Hud->OverdubOutputAt(endpoint->Position);
+	EXPECT_TRUE(!movedHit || movedHit->TriggerId != hit->TriggerId);
+	EXPECT_EQ(beforeOutputHit, gui::GuiHudTestAccess::CableGeometryGeneration(*Hud));
+	actions::TouchMoveAction hover;
+	hover.Position = endpoint->Position;
+	Hud->OnAction(hover);
+	EXPECT_EQ(beforeOutputHit + 1u, gui::GuiHudTestAccess::CableGeometryGeneration(*Hud));
+	Hud->OnAction(hover);
+	gui::GuiHudTestAccess::CableFrame(*Hud);
+	EXPECT_EQ(beforeOutputHit + 1u, gui::GuiHudTestAccess::CableGeometryGeneration(*Hud));
 	std::vector<CableInteraction::Endpoint> visible; std::vector<CableInteraction::Cable> cables;
-	Hud->BuildInteractionGeometry(visible, cables);
+	gui::GuiHudTestAccess::ReadCableGeometry(*Hud, visible, cables);
 	EXPECT_TRUE(std::none_of(visible.begin(), visible.end(), [](const auto& value) {
 		return value.Kind == CableInteraction::EndpointKind::TriggerOutput && value.TriggerIndex == 0u;
 	}));
@@ -1183,7 +1201,7 @@ TEST_F(HudCableInteractionTests, OverdubOutputRejectsStaleAcceptedRevisionWithou
 	auto hud = std::make_shared<gui::GuiHud>(params); hud->SetRoutingConfig(20u, {}, *Routing); hud->Init();
 	std::vector<std::shared_ptr<gui::GuiScrollPanel>> scrolls; Layout(hud, scrolls);
 	std::vector<CableInteraction::Endpoint> endpoints; std::vector<CableInteraction::Cable> cables;
-	hud->BuildInteractionGeometry(endpoints, cables);
+	gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
 	const auto endpoint = std::find_if(endpoints.begin(), endpoints.end(), [](const auto& value) {
 		return value.Kind == CableInteraction::EndpointKind::TriggerOutput;
 	}); ASSERT_NE(endpoints.end(), endpoint);

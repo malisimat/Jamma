@@ -3,9 +3,11 @@
 #include "../engine/ManualTriggerRouting.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,7 +28,6 @@ namespace resources
 
 namespace engine
 {
-	struct RoutingGraph;
 	struct RigSnapshot;
 	class Trigger;
 }
@@ -87,15 +88,6 @@ namespace gui
 			glm::vec4 color;
 		};
 
-		struct CableRoute
-		{
-			enum class Kind { Capture, Station };
-			Kind RouteKind = Kind::Capture;
-			size_t TriggerIndex = 0u;
-			std::optional<io::RigFileRouting::Source> Source;
-			std::optional<size_t> StationIndex;
-		};
-
 	public:
 		virtual void Draw(base::DrawContext& ctx) override;
 		void InitResources(resources::ResourceLib& resources, bool force) override;
@@ -152,14 +144,9 @@ namespace gui
 		std::uint64_t CurrentRigRevision() const { return _currentRigRevision ? _currentRigRevision() : _displayedRevision; }
 		bool HasCableDrag() const noexcept { return _cableDrag.has_value(); }
 		bool IsApplying() const { return _RoutingEditAvailability() == RoutingEditAvailability::Applying; }
-		static std::vector<CableRoute> BuildCableRoutes(const engine::RoutingGraph& graph);
 		static int RevealScrollOffset(int currentOffset, int viewportHeight,
 			int contentHeight, int itemTop, int itemBottom);
 		static unsigned int SourceCardWidth(unsigned int viewportWidth, unsigned int count);
-		// UI-owned geometry snapshot: visible real snap sockets and presented
-		// curves with original route identity, including decorative continuations.
-		void BuildInteractionGeometry(std::vector<CableInteraction::Endpoint>& endpoints,
-			std::vector<CableInteraction::Cable>& cables) const;
 
 	protected:
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
@@ -167,11 +154,35 @@ namespace gui
 
 	private:
 		friend class GuiHudTestAccess;
-		std::vector<std::optional<CableInteraction::Endpoint>> _BuildStationEndpoints(
-			std::vector<CableInteraction::Endpoint>& endpoints) const;
-		static void _FanSourceCableEnds(const std::vector<CableInteraction::Endpoint>& sources,
-			std::vector<CableInteraction::Cable>& cables);
-		static void _PresentCableEnds(std::vector<CableInteraction::Cable>& cables);
+		struct CableLayout
+		{
+			utils::Position2d Origin;
+			std::array<int, 3> ScrollOffsets{};
+			bool operator==(const CableLayout&) const = default;
+		};
+		struct CablePresentation
+		{
+			std::vector<CableInteraction::Endpoint> Sources;
+			std::vector<CableInteraction::Endpoint> Endpoints;
+			std::vector<CableInteraction::Cable> Cables;
+			std::size_t StationEndpointStart = 0u;
+			std::size_t Generation = 0u;
+		};
+		struct SourceFanPin
+		{
+			std::size_t SourceIndex;
+			std::size_t FanSocketIndex;
+			int Offset = 0;
+		};
+		void _MapCableRoutes();
+		const CablePresentation& _PresentedCables() const;
+		void _BuildCablePresentation(CablePresentation& presentation) const;
+		void _BuildStationEndpoints(CablePresentation& presentation,
+			std::vector<std::optional<CableInteraction::Endpoint>>& stationEnds) const;
+		CableInteraction::Endpoint _TriggerSocket(std::size_t index, CableInteraction::EndpointKind kind,
+			utils::Rect2d clip) const;
+		std::optional<std::size_t> _OverdubOutputIndexAt(utils::Position2d point, bool blocked) const;
+		void _InvalidateCableGeometry() noexcept;
 		static constexpr int _OuterMargin = 8;
 		static constexpr int _TopPosY = 8;
 		static constexpr unsigned int _TopStripHeight = 68u;
@@ -238,14 +249,14 @@ namespace gui
 		void _LayoutCableMonitors();
 		void _DrawOverlayElement(base::DrawContext& ctx,
 			const std::shared_ptr<base::GuiElement>& element) const;
-		void _RebuildCableVertices();
+		void _RebuildCableVertices(const std::vector<CableInteraction::Cable>& cables);
 		bool _CableVisible(const CableInteraction::Cable& cable) const;
-		void _FilterCableHits(std::vector<CableInteraction::Endpoint>& endpoints,
-			std::vector<CableInteraction::Cable>& cables, utils::Position2d point) const;
-		void _UpdateCableHover(utils::Position2d point);
+		bool _CableHitsBlocked(utils::Position2d point) const;
+		bool _CanPickCable(const CableInteraction::Cable& cable, utils::Position2d point) const;
+		void _UpdateCableHover(utils::Position2d point, bool blocked);
+		std::span<const CableInteraction::Endpoint> _PickableCableSockets(const CablePresentation& presentation) const;
 		void _UpdateSocketHighlights();
 		std::optional<size_t> _SourceControlAt(utils::Position2d point) const;
-		bool _SourceVisible(size_t index) const;
 		actions::ActionResult _BeginCableDrag(utils::Position2d point);
 		void _CancelCableDrag();
 		utils::Position2d _ElementCenter(const std::shared_ptr<base::GuiElement>& element) const;
@@ -320,8 +331,6 @@ namespace gui
 		std::vector<SourceWidgets> _sourceWidgets;
 		std::vector<TriggerWidgets> _triggerWidgets;
 		std::vector<std::unique_ptr<GuiVu>> _inputVus;
-		int _lastAudioScrollOffset = 0;
-		int _lastMidiScrollOffset = 0;
 		unsigned int _audioInputCount = 0u;
 		std::vector<std::string> _midiInputNames;
 		std::vector<std::string> _triggerNames;
@@ -362,7 +371,6 @@ namespace gui
 		std::optional<RoutingEditAvailability> _lastRoutingEditAvailability;
 		GuiPopupManager* _popupManager = nullptr;
 		bool _revealNewestTrigger = false;
-		int _lastTriggerScrollOffset = 0;
 		bool _cableRevealHeld = false;
 		std::optional<CableInteraction::Endpoint> _hoveredCableEndpoint;
 		std::optional<CableInteraction::Handle> _hoveredCableRoute;
@@ -383,6 +391,12 @@ namespace gui
 		std::vector<graphics::CableRenderer::Stroke> _cableStrokes;
 		graphics::CableRenderer _cableRenderer;
 		bool _cablesDirty = true;
+		std::size_t _drawnCableGeneration = 0u;
+		// Geometry is window-owned. Const picking may fill the current presentation.
+		mutable std::optional<CableLayout> _presentedCableLayout;
+		mutable CablePresentation _cablePresentation;
+		std::vector<std::vector<SourceFanPin>> _capturePins;
+		std::map<std::size_t, std::vector<std::size_t>> _stationTriggerIndices;
 		bool _loopEditorMode = false;
 		std::optional<utils::Position2d> _cableHoverPoint;
 		std::vector<StationAnchor> _stationAnchors;

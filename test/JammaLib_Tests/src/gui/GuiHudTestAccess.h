@@ -17,6 +17,14 @@ namespace gui
 		}
 		static void SetCableElapsed(GuiHud& hud, std::chrono::milliseconds elapsed)
 		{ hud._lastCableFrame = std::chrono::steady_clock::now() - elapsed; }
+		static void ReadCableGeometry(const GuiHud& hud,
+			std::vector<CableInteraction::Endpoint>& endpoints, std::vector<CableInteraction::Cable>& cables)
+		{
+			const auto& presentation = hud._PresentedCables();
+			endpoints = presentation.Endpoints;
+			cables = presentation.Cables;
+		}
+		static std::size_t CableGeometryGeneration(const GuiHud& hud) { return hud._cablePresentation.Generation; }
 		static const auto& CableStrokes(const GuiHud& hud) { return hud._cableStrokes; }
 		static void MarkCableCache(GuiHud& hud)
 		{ hud._cableStrokes.push_back({ {}, {}, {9.0f, 0.0f, 0.0f, 0.0f} }); }

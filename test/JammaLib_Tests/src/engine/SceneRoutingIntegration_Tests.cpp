@@ -1579,7 +1579,7 @@ TEST_F(SceneRoutingIntegrationTest, DeletedStationOrphanReconnectsThroughLockedS
      submission.reset();
      std::vector<gui::CableInteraction::Endpoint> endpoints;
      std::vector<gui::CableInteraction::Cable> cables;
-     hud->BuildInteractionGeometry(endpoints, cables);
+     gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
      const auto source = std::find_if(endpoints.begin(), endpoints.end(), [](const auto& e) { return e.Kind == gui::CableInteraction::EndpointKind::TriggerOutput; });
      const auto target = std::find_if(endpoints.begin(), endpoints.end(), [](const auto& e) { return e.Kind == gui::CableInteraction::EndpointKind::Station && e.StationIndex == 1u; });
      ASSERT_NE(endpoints.end(), source); ASSERT_NE(endpoints.end(), target);
@@ -3629,7 +3629,7 @@ static std::vector<unsigned char> SourceChoicePickPath(const std::shared_ptr<eng
 static std::optional<utils::Position2d> SourceChoiceOutputPoint(const std::shared_ptr<gui::GuiHud>& hud)
 {
 	std::vector<gui::CableInteraction::Endpoint> endpoints; std::vector<gui::CableInteraction::Cable> cables;
-	hud->BuildInteractionGeometry(endpoints, cables);
+	gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
 	for (const auto& endpoint : endpoints)
 		if (endpoint.Kind == gui::CableInteraction::EndpointKind::TriggerOutput && endpoint.TriggerIndex == 0u)
 			return endpoint.Position + hud->GlobalPosition();
