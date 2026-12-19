@@ -192,14 +192,6 @@ namespace engine
 		// change local grain counts or the full accepted remote BPM/BPI.
 		std::optional<TempoStatus> CurrentTempoStatus(unsigned int sampleRate) const;
 
-		static void LogNinjamTempoEvent(const char* event,
-			unsigned long masterLoopLengthSamps,
-			unsigned int grainSamps,
-			unsigned int bpi,
-			float bpm,
-			unsigned int sampleRate);
-		static void LogNinjamManualTempoCommands(float bpm, unsigned int bpi);
-
 		static unsigned int MinSeedSamps(unsigned int sampleRate,
 			const QuantisationPolicy& policy);
 		static std::int32_t ResolvePhaseOffsetDrag(std::int32_t startOffsetSamps,
@@ -229,8 +221,6 @@ namespace engine
 
 		static unsigned int _ClampToUInt(unsigned long value);
 		static unsigned int _RoundedToUInt(double value);
-		static unsigned long _SnapSeedToMasterDivisor(unsigned long requestedSeedSamps,
-			unsigned long masterLoopSamps);
 		static std::optional<QuantisationTiming> _TimingFromSeed(unsigned int seedSamps,
 			unsigned long masterLoopSamps,
 			unsigned int sampleRate);
@@ -462,14 +452,13 @@ namespace engine
 			const QuantisationInteractionContext& context,
 			const ChildResolver& childResolver);
 		actions::ActionResult _UpdateFractionDrag(actions::TouchMoveAction action);
-		actions::ActionResult _EndFractionDrag(actions::TouchAction action);
+		actions::ActionResult _EndFractionDrag();
 
 		void _ForEachTake(const std::function<void(const std::shared_ptr<engine::Station>& station,
 			const std::shared_ptr<engine::LoopTake>& take)>& visit) const;
 		std::shared_ptr<engine::Station> _StationForTake(const std::shared_ptr<engine::LoopTake>& take) const;
 		std::shared_ptr<engine::LoopTake> _TakeForLoop(const std::shared_ptr<engine::Loop>& loop) const;
 		std::shared_ptr<engine::LoopTake> _TakeFromElement(const std::shared_ptr<base::GuiElement>& element) const;
-		std::shared_ptr<engine::LoopTake> _FirstTakeForStation(const std::shared_ptr<engine::Station>& station) const;
 		std::vector<std::shared_ptr<engine::LoopTake>> _ResolveFractionDragTargets(const QuantisationInteractionContext& context,
 			const ChildResolver& childResolver) const;
 		MidiPhaseDragTarget _ResolveMidiPhaseDragTarget(
@@ -506,7 +495,6 @@ namespace engine
 		MidiPhaseDragTarget _midiPhaseDragTarget;
 		bool _isFractionDragging = false;
 		int _fractionDragStartY = 0;
-		std::shared_ptr<engine::LoopTake> _fractionDragTake;
 		std::vector<std::shared_ptr<engine::LoopTake>> _fractionDragTargets;
 		midi::MidiQuantisationFraction _fractionDragStartFraction;
 		bool _fractionDragMoved = false;

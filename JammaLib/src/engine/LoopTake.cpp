@@ -17,11 +17,6 @@
 #include "../ninjam/NinjamLoopAlignment.h"
 #include "../ninjam/NinjamTiming.h"
 
-bool engine::LoopTake::_HasMidiQuantisationGestureModifiers(base::Action::Modifiers modifiers) noexcept
-{
-	return (base::Action::MODIFIER_CTRL & modifiers);
-}
-
 unsigned long engine::LoopTake::_NormalizeLoopIndex(long long index, unsigned long loopLength) noexcept
 {
 	if (0ul == loopLength)
@@ -878,7 +873,7 @@ void LoopTake::SetCaptureInputHistoryAtAudioBoundary(const audio::InputHistoryVi
 }
 
 void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
-	std::uint64_t sceneSample, std::uint64_t absoluteSample, const utils::Timer* localClock) noexcept
+	std::uint64_t /*sceneSample*/, std::uint64_t absoluteSample, const utils::Timer* localClock) noexcept
 {
 	_captureBoundarySample.store(static_cast<std::uint32_t>(deviceSample), std::memory_order_release);
     const auto publishPhase = [&]() noexcept {
@@ -999,7 +994,6 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
             }
         }
     }
-    if (firstBoundary) CaptureFirstRecordBlockSceneAtAudioBoundary(sceneSample);
 	auto cursor = static_cast<std::int64_t>(constants::MaxLoopFadeSamps) + elapsed
 		- _triggerCaptureTiming.SourceAgeSamps + _triggerCaptureTiming.DelaySamps;
 	const auto physicalInputStart = deviceSample >= _triggerCaptureTiming.SourceAgeSamps
@@ -1935,72 +1929,6 @@ void LoopTake::SetSelectDepth(base::SelectDepth depth)
 		_guiRack->SetVisible(depth == base::SelectDepth::DEPTH_LOOPTAKE || depth == base::SelectDepth::DEPTH_LOOP);
 }
 
-ActionResult LoopTake::OnAction(actions::TouchAction action)
-{
-	if (!_isEnabled || !_isVisible)
-		return ActionResult::NoAction();
-
-	if (_IsGestureActive(GestureKind::MidiQuantisation))
-	{
-		if (actions::TouchAction::TOUCH_UP == action.State)
-		{
-			const auto quantisation = MidiQuantisation();
-			if (!_GestureState().Moved)
-				_ApplyMidiQuantisationGesture(midi::MidiQuantisationGesture::Toggle, quantisation.Fraction, "click-toggle");
-
-			_EndGesture();
-			return { true, "", "", actions::ACTIONRESULT_DEFAULT, nullptr, std::weak_ptr<base::GuiElement>() };
-		}
-
-		return { true, "", "", actions::ACTIONRESULT_DEFAULT, nullptr, std::weak_ptr<base::GuiElement>() };
-	}
-
-	return Jammable::OnAction(action);
-}
-
-ActionResult LoopTake::BeginMidiQuantisationGesture(actions::TouchAction action)
-{
-	if (!_isEnabled || !_isVisible)
-		return ActionResult::NoAction();
-
-	if ((actions::TouchAction::TOUCH_DOWN != action.State)
-		|| (0 != action.Index)
-		|| !_HasMidiQuantisationGestureModifiers(action.Modifiers))
-		return ActionResult::NoAction();
-
-	action = GlobalToLocal(action);
-
-	const auto quantisation = MidiQuantisation();
-	_BeginGesture(GestureKind::MidiQuantisation,
-		action.Position,
-		midi::MidiQuantisation::FractionIndex(quantisation.Fraction));
-
-	ActionResult res;
-	res.IsEaten = true;
-	res.ResultType = actions::ACTIONRESULT_ACTIVEELEMENT;
-	res.ActiveElement = GuiElement::shared_from_this();
-	return res;
-}
-
-ActionResult LoopTake::OnAction(actions::TouchMoveAction action)
-{
-	if (!_isEnabled || !_isVisible)
-		return ActionResult::NoAction();
-
-	if (!_IsGestureActive(GestureKind::MidiQuantisation))
-		return Jammable::OnAction(action);
-
-	_MarkGestureMoved();
-
-	action = GlobalToLocal(action);
-	const auto delta = action.Position - _GestureState().StartPosition;
-	const auto startFraction = midi::MidiQuantisation::ClampFractionIndex(_GestureState().StartValue);
-	const auto fraction = midi::MidiQuantisation::ResolveDragFraction(startFraction, delta.Y);
-
-	_ApplyMidiQuantisationGesture(midi::MidiQuantisationGesture::DragFraction, fraction, "drag-fraction");
-	return { true, "", "", actions::ACTIONRESULT_DEFAULT, nullptr, std::weak_ptr<base::GuiElement>() };
-}
-
 ActionResult LoopTake::OnAction(GuiAction action)
 {
 	auto res = GuiElement::OnAction(action);
@@ -2759,7 +2687,6 @@ void LoopTake::Record(std::vector<unsigned int> channels,
         else if (interval > 0u) transportStartSamps = _NormalizeLoopIndex(origin, interval);
     }
 	_midiTransportStartSamps.store(transportStartSamps, std::memory_order_release);
-	_firstRecordBlockSceneSamps.store(0u, std::memory_order_relaxed);
 	_midiTransportStartFromAudio.store(false, std::memory_order_release);
 	_recordedSampCount = 0;
 
@@ -3802,7 +3729,6 @@ void LoopTake::Overdub(std::vector<unsigned int> channels,
         else if (interval > 0u) transportStartSamps = _NormalizeLoopIndex(origin, interval);
     }
 	_midiTransportStartSamps.store(transportStartSamps, std::memory_order_release);
-	_firstRecordBlockSceneSamps.store(0u, std::memory_order_relaxed);
 	_midiTransportStartFromAudio.store(false, std::memory_order_release);
 	_recordedSampCount = 0;
 
@@ -5009,17 +4935,6 @@ std::uint64_t LoopTake::MidiQuantisationTransportStartSamps() const noexcept
 	return _midiTransportStartSamps.load(std::memory_order_acquire);
 }
 
-void LoopTake::CaptureFirstRecordBlockSceneAtAudioBoundary(std::uint64_t sceneSamps) noexcept
-{
-	if (_recordedSampCount.load(std::memory_order_relaxed) == 0ul)
-		_firstRecordBlockSceneSamps.store(sceneSamps, std::memory_order_release);
-}
-
-std::uint64_t LoopTake::FirstRecordBlockSceneSamps() const noexcept
-{
-	return _firstRecordBlockSceneSamps.load(std::memory_order_acquire);
-}
-
 bool LoopTake::IsCompletedRecording() const noexcept
 {
     return _state.load(std::memory_order_acquire) == STATE_PLAYING && VisualLoopLengthSamps() > 0ul;
@@ -5063,52 +4978,6 @@ void LoopTake::SetRemoteMidiQuantisationGrid(const RemoteTransportGeometry& geom
 	_remoteMidiOriginSamps.store(originSamps, std::memory_order_relaxed);
 	_remoteMidiGridSequence.store(writing + 1u, std::memory_order_release);
 	_midiQuantisationUpdatePending = true;
-}
-
-midi::MidiQuantisationGrainCandidates LoopTake::_MidiQuantisationGrainCandidates() const noexcept
-{
-	midi::MidiQuantisationGrainCandidates candidates;
-	candidates.ResolvedTakeGrainSamps = ResolvedMidiQuantisation().GrainSamps;
-	candidates.PublishedSceneGrainSamps = MidiQuantisation().GrainSamps;
-
-	std::uint32_t representativeLoopLength = 0u;
-
-	for (const auto& midiLoop : _midiLoops)
-	{
-		if (!midiLoop)
-			continue;
-
-		const auto loopLength = midiLoop->LoopLengthSamps();
-		if (loopLength > 0u)
-		{
-			representativeLoopLength = loopLength;
-			break;
-		}
-	}
-
-	for (const auto& loop : _loops)
-	{
-		if (!loop)
-			continue;
-
-		const auto loopLength = static_cast<std::uint32_t>(loop->LoopLength());
-		if (loopLength > 0u)
-		{
-			if (0u == representativeLoopLength)
-				representativeLoopLength = loopLength;
-			break;
-		}
-	}
-
-	if ((representativeLoopLength > 0u)
-		&& (candidates.ResolvedTakeGrainSamps > 0u)
-		&& (representativeLoopLength == candidates.ResolvedTakeGrainSamps))
-	{
-		candidates.SingleGrainLoopSamps = representativeLoopLength;
-	}
-
-	candidates.RecordedSamps = static_cast<std::uint32_t>(_recordedSampCount.load(std::memory_order_relaxed));
-	return candidates;
 }
 
 midi::MidiNoteSnapshot LoopTake::_SnapshotSourceMidiAtSample(std::size_t loopIndex,
@@ -5594,26 +5463,6 @@ void LoopTake::_FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t tar
     else
         midiLoop->ReplaceRecordedEvents(_midiOverdubSession.MergeScratch.data(), mergedCount, targetLoopLength);
 	midiLoop->QueueModelUpdateFromEvents(targetLoopLength, true);
-}
-
-void LoopTake::_ApplyMidiQuantisationGesture(midi::MidiQuantisationGesture gesture,
-	midi::MidiQuantisationFraction fraction,
-	const char* source) noexcept
-{
-	const auto previous = MidiQuantisation();
-	auto resolvedGrain = ResolvedMidiQuantisation().GrainSamps;
-	if (0u == resolvedGrain)
-		resolvedGrain = midi::MidiQuantisation::ResolveGestureGrain(_MidiQuantisationGrainCandidates());
-
-	const auto updated = midi::MidiQuantisation::ApplyGesture(previous,
-		gesture,
-		fraction,
-		resolvedGrain);
-
-	if (_loggingConfig.Ui == "verbose" && previous.Fraction != updated.Fraction)
-		_LogMidiQuantisationFractionChange(previous.Fraction, updated.Fraction, source);
-
-	SetMidiQuantisationFromUserEdit(updated);
 }
 
 void LoopTake::_LogMidiQuantisationFractionChange(midi::MidiQuantisationFraction previous,

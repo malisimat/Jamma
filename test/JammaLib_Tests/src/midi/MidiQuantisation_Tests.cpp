@@ -9,8 +9,6 @@ using midi::MidiEvent;
 using midi::MidiQuantisationFraction;
 using midi::MidiQuantisation;
 using midi::MidiQuantisationSettings;
-using midi::MidiQuantisationGesture;
-using midi::MidiQuantisationGrainCandidates;
 using midi::MidiQuantisationFractionCount;
 
 static constexpr std::uint32_t MidiQuantisationDivisor(MidiQuantisationFraction fraction) noexcept
@@ -37,19 +35,6 @@ static MidiQuantisationFraction ResolveMidiQuantisationDragFraction(MidiQuantisa
 	int deltaY) noexcept
 {
 	return MidiQuantisation::ResolveDragFraction(startFraction, deltaY);
-}
-
-static MidiQuantisationSettings ApplyMidiQuantisationGesture(const MidiQuantisationSettings& current,
-	MidiQuantisationGesture gesture,
-	MidiQuantisationFraction fraction,
-	std::uint32_t resolvedGrainSamps) noexcept
-{
-	return MidiQuantisation::ApplyGesture(current, gesture, fraction, resolvedGrainSamps);
-}
-
-static std::uint32_t ResolveMidiQuantisationGestureGrain(const MidiQuantisationGrainCandidates& candidates) noexcept
-{
-	return MidiQuantisation::ResolveGestureGrain(candidates);
 }
 
 static MidiQuantisationSettings ApplyMidiQuantisationGuiPayload(const MidiQuantisationSettings& current,
@@ -174,55 +159,6 @@ TEST(MidiQuantisation, DragFractionResolutionRoundsAndClamps) {
 		ResolveMidiQuantisationDragFraction(MidiQuantisationFraction::Quarter, 200));
 	EXPECT_EQ(MidiQuantisationFraction::ThirtySecond,
 		ResolveMidiQuantisationDragFraction(MidiQuantisationFraction::ThirtySecond, -200));
-}
-
-TEST(MidiQuantisation, ApplyGestureTogglesOrDragsWithResolvedGrain) {
-	MidiQuantisationSettings settings;
-	settings.Enabled = false;
-	settings.Fraction = MidiQuantisationFraction::Eighth;
-	settings.GrainSamps = 0u;
-
-	auto toggled = ApplyMidiQuantisationGesture(settings,
-		MidiQuantisationGesture::Toggle,
-		settings.Fraction,
-		1600u);
-	EXPECT_TRUE(toggled.Enabled);
-	EXPECT_EQ(MidiQuantisationFraction::Eighth, toggled.Fraction);
-	EXPECT_EQ(1600u, toggled.GrainSamps);
-
-	auto dragged = ApplyMidiQuantisationGesture(toggled,
-		MidiQuantisationGesture::DragFraction,
-		MidiQuantisationFraction::Quarter,
-		3200u);
-	EXPECT_TRUE(dragged.Enabled);
-	EXPECT_EQ(MidiQuantisationFraction::Quarter, dragged.Fraction);
-	EXPECT_EQ(1600u, dragged.GrainSamps);
-
-	auto disabled = ApplyMidiQuantisationGesture(dragged,
-		MidiQuantisationGesture::Toggle,
-		dragged.Fraction,
-		3200u);
-	EXPECT_FALSE(disabled.Enabled);
-	EXPECT_EQ(MidiQuantisationFraction::Quarter, disabled.Fraction);
-	EXPECT_EQ(1600u, disabled.GrainSamps);
-}
-
-TEST(MidiQuantisation, GestureGrainFallsBackByCurrentLoopPriority) {
-	MidiQuantisationGrainCandidates candidates;
-	candidates.ResolvedTakeGrainSamps = 960u;
-	candidates.PublishedSceneGrainSamps = 1920u;
-	candidates.SingleGrainLoopSamps = 3840u;
-	candidates.RecordedSamps = 7680u;
-	EXPECT_EQ(960u, ResolveMidiQuantisationGestureGrain(candidates));
-
-	candidates.ResolvedTakeGrainSamps = 0u;
-	EXPECT_EQ(1920u, ResolveMidiQuantisationGestureGrain(candidates));
-
-	candidates.PublishedSceneGrainSamps = 0u;
-	EXPECT_EQ(3840u, ResolveMidiQuantisationGestureGrain(candidates));
-
-	candidates.SingleGrainLoopSamps = 0u;
-	EXPECT_EQ(7680u, ResolveMidiQuantisationGestureGrain(candidates));
 }
 
 TEST(MidiQuantisation, GuiPayloadPreservesCurrentGrainWhenAbsentOrZero) {

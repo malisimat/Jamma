@@ -160,9 +160,7 @@ namespace engine
 			bool updateIndex,
 			Audible::AudioSourceType source) override;
 		virtual void SetSelectDepth(base::SelectDepth depth) override;
-		actions::ActionResult BeginMidiQuantisationGesture(actions::TouchAction action);
-		virtual actions::ActionResult OnAction(actions::TouchAction action) override;
-		virtual actions::ActionResult OnAction(actions::TouchMoveAction action) override;
+		using Jammable::OnAction;
 		virtual actions::ActionResult OnAction(actions::GuiAction action) override;
 		virtual actions::ActionResult OnAction(actions::JobAction action) override;
 		virtual bool Select() override;
@@ -573,8 +571,6 @@ namespace engine
 		// the same transport origin as the recorded sample counter.
 		void CaptureMidiTransportStartAtAudioBoundary(std::uint64_t startSamps) noexcept;
 		std::uint64_t MidiQuantisationTransportStartSamps() const noexcept;
-		void CaptureFirstRecordBlockSceneAtAudioBoundary(std::uint64_t sceneSamps) noexcept;
-		std::uint64_t FirstRecordBlockSceneSamps() const noexcept;
 		bool SetMidiLoopQuantisationOverride(const std::shared_ptr<midi::MidiLoop>& loop, const midi::MidiLoop::QuantisationOverride& value);
 		void SetMidiBaseGrid(std::uint32_t interval, std::uint32_t divisions) noexcept;
 		void SetTransportMidiBaseGrid(std::uint32_t interval, std::uint32_t divisions, double masterRecordingRate) noexcept;
@@ -677,7 +673,6 @@ namespace engine
 
 	private:
 		void _ApplyAudioPhaseOffset() noexcept;
-		static bool _HasMidiQuantisationGestureModifiers(base::Action::Modifiers modifiers) noexcept;
 		static unsigned long _NormalizeLoopIndex(long long index, unsigned long loopLength) noexcept;
 		static std::uint32_t _NormalizeMidiLoopOffset(std::uint32_t offset,
 			std::uint32_t loopLength) noexcept;
@@ -712,10 +707,6 @@ namespace engine
 		void _CloseMidiPunchWindow(std::uint32_t punchSample, bool synthNoteOffs) noexcept;
 		bool _AppendMidiOverdubLiveEvent(std::size_t loopIndex, const midi::MidiEvent& ev) noexcept;
 		void _FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t targetLoopLength);
-		void _ApplyMidiQuantisationGesture(midi::MidiQuantisationGesture gesture,
-			midi::MidiQuantisationFraction fraction,
-			const char* source) noexcept;
-		midi::MidiQuantisationGrainCandidates _MidiQuantisationGrainCandidates() const noexcept;
 		midi::MidiNoteSnapshot _SnapshotSourceMidiAtSample(std::size_t loopIndex, std::uint32_t targetSample) const noexcept;
 		midi::MidiNoteSnapshot _SnapshotLiveMidiState(std::size_t loopIndex) const noexcept;
 		void _SnapshotPunchBoundaryMidi(std::uint32_t punchSample,
@@ -915,7 +906,6 @@ namespace engine
 		std::int32_t _appliedSharedPlaybackOffset = 0;
 		std::atomic_bool _sharedPlaybackTrajectoryActive{ false };
 		std::atomic<std::uint64_t> _midiTransportStartSamps{ 0u };
-		std::atomic<std::uint64_t> _firstRecordBlockSceneSamps{ 0u };
 		// Audio callback publishes the captured start; the record-end job reads it.
 		std::atomic_bool _midiTransportStartFromAudio{ false };
 		// Seqlock-style publication avoids torn remote-grid reads without placing a

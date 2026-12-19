@@ -52,44 +52,6 @@ std::int32_t Quantiser::_ClampPhaseOffset(std::int64_t offsetSamps) noexcept
 	return static_cast<std::int32_t>(offsetSamps);
 }
 
-unsigned long Quantiser::_SnapSeedToMasterDivisor(unsigned long requestedSeedSamps,
-	unsigned long masterLoopSamps)
-{
-	if (masterLoopSamps == 0ul)
-		return requestedSeedSamps;
-
-	if (requestedSeedSamps == 0ul)
-		requestedSeedSamps = masterLoopSamps;
-
-	unsigned long bestSeed = 0ul;
-	unsigned long bestDistance = std::numeric_limits<unsigned long>::max();
-
-	for (unsigned long d = 1ul; d * d <= masterLoopSamps; ++d)
-	{
-		if ((masterLoopSamps % d) != 0ul)
-			continue;
-
-		const unsigned long candidates[2] = { masterLoopSamps / d, d };
-		for (auto seed : candidates)
-		{
-			const auto distance = seed > requestedSeedSamps ?
-				seed - requestedSeedSamps :
-				requestedSeedSamps - seed;
-
-			if (distance < bestDistance)
-			{
-				bestDistance = distance;
-				bestSeed = seed;
-			}
-		}
-	}
-
-	if (bestSeed == 0ul)
-		bestSeed = requestedSeedSamps;
-
-	return bestSeed;
-}
-
 std::optional<QuantisationTiming> Quantiser::_TimingFromSeed(unsigned int seedSamps,
 	unsigned long masterLoopSamps,
 	unsigned int sampleRate)
@@ -1051,31 +1013,6 @@ std::optional<Quantiser::TempoStatus> Quantiser::CurrentTempoStatus(unsigned int
 	return std::nullopt;
 }
 
-void Quantiser::LogNinjamTempoEvent(const char* event,
-	unsigned long masterLoopLengthSamps,
-	unsigned int grainSamps,
-	unsigned int bpi,
-	float bpm,
-	unsigned int sampleRate)
-{
-	std::cout << "[NINJAM] " << event
-		<< ": master=" << masterLoopLengthSamps
-		<< " grain=" << grainSamps
-		<< " bpi=" << bpi
-		<< " bpm=" << bpm
-		<< " sr=" << sampleRate
-		<< std::endl;
-}
-
-void Quantiser::LogNinjamManualTempoCommands(float bpm, unsigned int bpi)
-{
-	std::cout << "[NINJAM] Manual server tempo commands: /bpm " << static_cast<int>(bpm + 0.5f)
-		<< " /bpi " << bpi
-		<< " | !vote bpm " << static_cast<int>(bpm + 0.5f)
-		<< " | !vote bpi " << bpi
-		<< std::endl;
-}
-
 QuantisationPolicy Quantiser::Policy(const io::UserConfig& cfg)
 {
 	QuantisationPolicy policy;
@@ -1325,7 +1262,7 @@ std::optional<ActionResult> QuantiserController::TryHandleTouchAction(TouchActio
 	if (_isFractionDragging)
 	{
 		if (TouchAction::TouchState::TOUCH_UP == action.State)
-			return _EndFractionDrag(action);
+			return _EndFractionDrag();
 
 		ActionResult res;
 		res.IsEaten = true;
@@ -1707,7 +1644,6 @@ ActionResult QuantiserController::_BeginFractionDrag(TouchAction action,
 
 	_fractionDragStartY = action.Position.Y;
 	_fractionDragMoved = false;
-	_fractionDragTake.reset();
 	if (!_fractionMidiTargets.empty())
 	{
 		const auto& loop = _fractionMidiTargets.front();
@@ -1717,7 +1653,6 @@ ActionResult QuantiserController::_BeginFractionDrag(TouchAction action,
 	}
 	else
 		_fractionDragStartFraction = _fractionDragTargets.front()->MidiQuantisation().Fraction;
-
 
 	const auto now = utils::Timer::IsZero(action.GetActionTime()) ? utils::Timer::GetTime() : action.GetActionTime();
 	_transitionStartAlpha = _CtrlHandleAlpha(now);
@@ -1739,12 +1674,6 @@ ActionResult QuantiserController::_UpdateFractionDrag(TouchMoveAction action)
 		return ActionResult::NoAction();
 
 	_fractionDragMoved = true;
-
-	if (_fractionDragTake)
-	{
-		auto res = _fractionDragTake->OnAction(action);
-		return res;
-	}
 
 	if (_fractionDragTargets.empty() && _fractionMidiTargets.empty())
 		return ActionResult::NoAction();
@@ -1780,9 +1709,8 @@ ActionResult QuantiserController::_UpdateFractionDrag(TouchMoveAction action)
 	return res;
 }
 
-ActionResult QuantiserController::_EndFractionDrag(TouchAction action)
+ActionResult QuantiserController::_EndFractionDrag()
 {
-	auto take = _fractionDragTake;
 	auto targets = _fractionDragTargets;
 	auto midiTargets = _fractionMidiTargets;
 	_fractionMidiTargets.clear();
@@ -1792,15 +1720,11 @@ ActionResult QuantiserController::_EndFractionDrag(TouchAction action)
 	_ctrlHandleReleasedAt = now;
 	_isFractionDragging = false;
 	_fractionDragStartY = 0;
-	_fractionDragTake.reset();
 	_fractionDragTargets.clear();
 	_fractionDragMoved = false;
 	_overlay.SetActiveButton(-1);
 	_quantisation.SetGestureOverlayHeld(false);
 	if (_feedbackSink) _feedbackSink("");
-
-	if (take)
-		return take->OnAction(action);
 
 	if (targets.empty() && midiTargets.empty())
 		return ActionResult::NoAction();
@@ -1892,20 +1816,6 @@ std::shared_ptr<LoopTake> QuantiserController::_TakeFromElement(const std::share
 		return take;
 
 	return _TakeForLoop(std::dynamic_pointer_cast<Loop>(element));
-}
-
-std::shared_ptr<LoopTake> QuantiserController::_FirstTakeForStation(const std::shared_ptr<Station>& station) const
-{
-	if (!station)
-		return nullptr;
-
-	for (const auto& take : station->GetLoopTakes())
-	{
-		if (take)
-			return take;
-	}
-
-	return nullptr;
 }
 
 std::vector<std::shared_ptr<LoopTake>> QuantiserController::_ResolveFractionDragTargets(const QuantisationInteractionContext& context,
@@ -2082,7 +1992,6 @@ void engine::QuantiserController::CancelInteraction(bool resetModifier)
 	_ctrlHandleReleasedAt = now;
 	_isMidiPhaseDragging = false;
 	_isFractionDragging = false;
-	_fractionDragTake.reset();
 	_fractionDragTargets.clear();
 	_fractionMidiTargets.clear();
 	_midiPhaseDragTarget = MidiPhaseDragTarget{};

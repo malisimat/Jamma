@@ -1815,16 +1815,6 @@ std::shared_ptr<GuiElement> Scene::_ChildFromPathLocked(const std::vector<unsign
 	return HierarchySelection::Resolve(HierarchySelection::LockedStations(_stations), path);
 }
 
-QuantisationPolicy Scene::_QuantisationPolicy() const
-{
-	QuantisationPolicy policy;
-	policy.SeedGrainMinMs = _userConfig.Loop.SeedGrainMinMs;
-	policy.SeedGrainTargetMaxMs = _userConfig.Loop.SeedGrainTargetMaxMs;
-	policy.SeedBpmMin = _userConfig.Loop.SeedBpmMin;
-	policy.SeedUsesPowers = _userConfig.Loop.SeedUsesPowers;
-	return policy;
-}
-
 unsigned int Scene::_CurrentSampleRate() const
 {
 	const auto streamRate = _audioEngine->GetStreamParams().SampleRate;
@@ -1848,13 +1838,6 @@ std::uint64_t Scene::_EstimatedAudioSampleAt(Time actionTime) const
 		anchor.Sample,
 		anchor.SteadyMicros,
 		actionMicros);
-}
-
-void Scene::_ApplyQuantisationTiming(const QuantisationTiming& timing, const char* source)
-{
-	_quantisation.SetSeedUsesPowers(_userConfig.Loop.SeedUsesPowers);
-	_quantisation.ApplyTiming(timing, source);
-	_quantisation.SetMidiGrain(timing.SeedSamps, source, _stations);
 }
 
 bool Scene::_HandleTapTempo(Time actionTime)
