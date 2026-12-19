@@ -120,9 +120,7 @@ namespace gui
 		std::vector<std::shared_ptr<engine::LoopTake>> _SelectedLoopTakes(base::SelectDepth depth) const;
 		std::vector<std::shared_ptr<engine::LoopTake>> _AllLocalLoopTakes() const;
 		std::vector<std::shared_ptr<engine::LoopTake>> _LoopTakesForStations(const std::vector<std::shared_ptr<engine::Station>>& stations) const;
-		bool _IsPhaseGlobalTarget(const QuantisationInteractionContext& context,
-			const ChildResolver& childResolver) const;
-		bool _IsDivisionGlobalTarget(const QuantisationInteractionContext& context,
+		bool _IsGlobalTarget(const QuantisationInteractionContext& context,
 			const ChildResolver& childResolver) const;
 
 		actions::ActionResult _BeginMidiPhaseDrag(actions::TouchAction action,

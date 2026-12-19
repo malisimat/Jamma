@@ -52,7 +52,7 @@ void QuantiserController::OnCtrlModifierChanged(bool held,
 		_CaptureContext(context, childResolver);
 		_capturedPhaseTarget = _ResolveMidiPhaseDragTarget(context, childResolver);
 		_capturedFractionTargets = _ResolveFractionDragTargets(context, childResolver);
-		_capturedDivisionGlobal = _capturedMidiTargets.empty() && _IsDivisionGlobalTarget(context, childResolver);
+		_capturedDivisionGlobal = _capturedMidiTargets.empty() && _IsGlobalTarget(context, childResolver);
 	}
 	_ctrlHandleHeld = held;
 	RefreshOverlay(context, childResolver);
@@ -240,14 +240,11 @@ void QuantiserController::_ApplyOverlayScopes(const QuantisationInteractionConte
 	}
 	if (count > 0) scope += " (" + std::to_string(count) + ")";
 	_overlay.SetScopeLabel(scope);
-	_overlay.SetButtonScope(0,
-		(_ctrlOverlayContext ? _capturedPhaseTarget.Kind == MidiPhaseDragTargetKind::Global : _IsPhaseGlobalTarget(context, childResolver))
-			? graphics::CtrlHandleOverlay::ButtonScope::Global
-			: graphics::CtrlHandleOverlay::ButtonScope::Local);
-	_overlay.SetButtonScope(1,
-		(_ctrlOverlayContext ? _capturedDivisionGlobal : _IsDivisionGlobalTarget(context, childResolver))
-			? graphics::CtrlHandleOverlay::ButtonScope::Global
-			: graphics::CtrlHandleOverlay::ButtonScope::Local);
+	const bool phaseGlobal = _ctrlOverlayContext ? target.Kind == MidiPhaseDragTargetKind::Global : _IsGlobalTarget(context, childResolver);
+	const bool divisionGlobal = _ctrlOverlayContext ? _capturedDivisionGlobal : phaseGlobal;
+	using ButtonScope = graphics::CtrlHandleOverlay::ButtonScope;
+	_overlay.SetButtonScope(0, phaseGlobal ? ButtonScope::Global : ButtonScope::Local);
+	_overlay.SetButtonScope(1, divisionGlobal ? ButtonScope::Global : ButtonScope::Local);
 }
 
 std::shared_ptr<Station> QuantiserController::_StationFromElement(const std::shared_ptr<GuiElement>& element) const
@@ -346,29 +343,7 @@ std::vector<std::shared_ptr<LoopTake>> QuantiserController::_LoopTakesForStation
 	return targets;
 }
 
-bool QuantiserController::_IsPhaseGlobalTarget(const QuantisationInteractionContext& context,
-	const ChildResolver& childResolver) const
-{
-	const auto depth = _SelectDepth(context);
-	if (depth == base::SelectDepth::DEPTH_STATION)
-	{
-		if (!_SelectedStations().empty())
-			return false;
-		auto hoveredStation = _StationFromElement(_HoverElement(context, childResolver));
-		return !hoveredStation || hoveredStation->IsRemote();
-	}
-
-	if ((depth == base::SelectDepth::DEPTH_LOOPTAKE) || (depth == base::SelectDepth::DEPTH_LOOP))
-	{
-		if (!_SelectedLoopTakes(depth).empty())
-			return false;
-		return _TakeFromElement(_HoverElement(context, childResolver)) == nullptr;
-	}
-
-	return true;
-}
-
-bool QuantiserController::_IsDivisionGlobalTarget(const QuantisationInteractionContext& context,
+bool QuantiserController::_IsGlobalTarget(const QuantisationInteractionContext& context,
 	const ChildResolver& childResolver) const
 {
 	const auto depth = _SelectDepth(context);
