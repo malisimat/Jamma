@@ -245,7 +245,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 			if (!io::JamFile::ValidSavedRouting(loopStruct.VstChain, loopStruct.MidiChannelRoutes)) return std::nullopt;
 			for (const auto& vstEntry : loopStruct.VstChain)
 			{
-				if (!loop.value()->LoadVstPluginSynchronously(utils::DecodeUtf8(vstEntry.Path), vstEntry.DecodeState(), vstEntry.Bypass, vstEntry.Id, vstEntry.AudioEnabled, vstEntry.MidiEnabled))
+				if (!loop.value()->LoadVstPluginSynchronously(vstEntry))
 				{
 					std::cout << "Load: failed VST for audio loop " << loopStruct.Name << "; preserved recoverable slot." << std::endl;
 				}
@@ -345,7 +345,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	if (!io::JamFile::ValidSavedRouting(takeStruct.VstChain, takeStruct.MidiChannelRoutes)) return std::nullopt;
 	for (const auto& vstEntry : takeStruct.VstChain)
 	{
-		if (!take->LoadVstPluginSynchronously(utils::DecodeUtf8(vstEntry.Path), vstEntry.DecodeState(), vstEntry.Bypass, vstEntry.Id, vstEntry.AudioEnabled, vstEntry.MidiEnabled))
+		if (!take->LoadVstPluginSynchronously(vstEntry))
 		{
 			std::cout << "Load: failed VST for take " << takeStruct.Name << "; preserved recoverable slot." << std::endl;
 		}
@@ -1999,14 +1999,44 @@ ActionResult LoopTake::OnAction(JobAction action)
 	{
 	case JobAction::JOB_LOADVST:
 	{
+		io::JamFile::VstEntry saved;
+		if (action.VstManaged)
+		{
+			std::lock_guard<std::mutex> lock(_vstPathsMutex);
+			const auto chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : _vstChain.load(std::memory_order_acquire);
+			auto retry = std::find_if(_vstSavedEntries.begin(), _vstSavedEntries.end(), [&](const auto& entry) { return entry.Id == action.VstIdentity; });
+			// Legacy single-slot requests choose a replacement identity; row requests retain their exact ID.
+			if (retry == _vstSavedEntries.end() && !_vstSavedEntries.empty() && (!chain || !chain->GetPlugin(0u))) retry = _vstSavedEntries.begin();
+			if (retry != _vstSavedEntries.end()) saved = *retry;
+		}
+		const auto retryId = saved.Id;
+		const auto decoded = action.VstInitialState.empty() ? saved.DecodeState() : std::vector<std::uint8_t>{};
+		const auto& state = action.VstInitialState.empty() ? decoded : action.VstInitialState;
 		auto plugin = action.PreInitPlugin ? action.PreInitPlugin : vst::MakePluginForPath(action.VstPath);
 		auto hostChannels = NumInputChannels(Audible::AUDIOSOURCE_LOOPS);
 		if (hostChannels == 0u) hostChannels = std::max(2u, NumBusChannels());
-		const bool loaded = plugin->Load(action.VstPath, _sampleRate, _lastBufSize, hostChannels, vst::HostedLayoutMode::Exact);
+		bool loaded = plugin->Load(action.VstPath, _sampleRate, _lastBufSize, hostChannels, vst::HostedLayoutMode::Exact);
 		if (action.VstIdentity.empty()) action.VstIdentity = plugin->StateId();
 		plugin->SetStateId(action.VstIdentity);
-		if (loaded && !action.VstInitialState.empty()) plugin->SetState(action.VstInitialState);
-		if (!loaded) { vst::QueueForUiThreadDestroy(std::move(plugin)); plugin.reset(); }
+		saved.Id = action.VstIdentity;
+		saved.Path = utils::EncodeUtf8(action.VstPath);
+		if (loaded)
+		{
+			const auto failure = vst::RackState::RestoreUnpublishedState(*plugin, state, !saved.State.empty());
+			loaded = failure == nullptr;
+			if (!loaded)
+				std::cerr << "[ERROR][VST][load] owner='" << Id() << "' path='" << saved.Path
+					<< "' id='" << saved.Id << "' reason=" << failure << "; saved state retained" << std::endl;
+			else if (action.VstManaged)
+			{
+				plugin->SetBypassed(saved.Bypass);
+				plugin->SetAudioEnabled(saved.AudioEnabled);
+				plugin->SetMidiEnabled(saved.MidiEnabled);
+			}
+		}
+		if (!loaded) vst::QueueForUiThreadDestroy(std::move(plugin));
+		if (!action.VstInitialState.empty() && (loaded || saved.State.empty()))
+			saved.State = io::JamFile::VstEntry::EncodeState(action.VstInitialState);
 		{
 			std::lock_guard<std::mutex> lock(_vstPathsMutex);
 			// Multiple serialized jobs can complete before the UI publishes. Compose
@@ -2014,22 +2044,9 @@ ActionResult LoopTake::OnAction(JobAction action)
 			const auto chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : _vstChain.load(std::memory_order_acquire);
 			auto replacement = std::make_shared<vst::VstChain>();
 			if (chain) for (size_t i = 0u; i < chain->NumPlugins(); ++i) replacement->AddSlot(chain->GetPlugin(i));
-			io::JamFile::VstEntry saved;
-			saved.Id = action.VstIdentity;
-			saved.Path = utils::EncodeUtf8(action.VstPath);
-			saved.State = io::JamFile::VstEntry::EncodeState(action.VstInitialState);
-			auto retry = std::find_if(_vstSavedEntries.begin(), _vstSavedEntries.end(), [&](const auto& entry) { return entry.Id == action.VstIdentity; });
-			// Legacy single-slot requests choose a replacement identity; row requests retain their exact ID.
-			if (action.VstManaged && retry == _vstSavedEntries.end() && !_vstSavedEntries.empty() && !replacement->GetPlugin(0u)) retry = _vstSavedEntries.begin();
+			const auto retry = std::find_if(_vstSavedEntries.begin(), _vstSavedEntries.end(), [&](const auto& entry) { return entry.Id == retryId; });
 			if (action.VstManaged && retry != _vstSavedEntries.end())
 			{
-				saved.AudioEnabled = retry->AudioEnabled;
-				saved.MidiEnabled = retry->MidiEnabled;
-				if (plugin)
-				{
-					plugin->SetAudioEnabled(saved.AudioEnabled);
-					plugin->SetMidiEnabled(saved.MidiEnabled);
-				}
 				const auto index = static_cast<std::size_t>(retry - _vstSavedEntries.begin());
 				replacement->ReplaceSlot(index, std::move(plugin));
 				_vstPluginPaths[index] = action.VstPath;
@@ -5653,26 +5670,34 @@ bool LoopTake::UnloadManagedVstPlugin(const std::string& identity)
 	return true;
 }
 
-bool LoopTake::LoadVstPluginSynchronously(const std::wstring& path,
-	const std::vector<std::uint8_t>& initialState,
-	bool bypass, const std::string& stateId, bool audioEnabled, bool midiEnabled)
+bool LoopTake::LoadVstPluginSynchronously(io::JamFile::VstEntry saved)
 {
 	// This is only valid while startup owns the take and before it is published
 	// to an audio snapshot.
+	const auto path = utils::DecodeUtf8(saved.Path);
 	auto plugin = vst::MakePluginForPath(path);
 	auto hostChannels = NumInputChannels(Audible::AUDIOSOURCE_LOOPS);
 	if (hostChannels == 0u)
 		hostChannels = std::max(2u, NumBusChannels());
-	const bool loaded = plugin->PreInit(path)
+	bool loaded = plugin->PreInit(path)
 		&& plugin->Load(path, _sampleRate, _lastBufSize, hostChannels, vst::HostedLayoutMode::Exact);
 
-	plugin->SetStateId(stateId);
-	if (loaded && !initialState.empty())
-		plugin->SetState(initialState);
-	plugin->SetBypassed(bypass);
-	plugin->SetAudioEnabled(audioEnabled);
-	plugin->SetMidiEnabled(midiEnabled);
-	const auto identity = plugin->StateId();
+	plugin->SetStateId(saved.Id);
+	if (loaded)
+	{
+		const auto failure = vst::RackState::RestoreUnpublishedState(*plugin, saved.DecodeState(), !saved.State.empty());
+		loaded = failure == nullptr;
+		if (!loaded)
+			std::cerr << "[ERROR][VST][restore] owner='" << Id() << "' path='" << saved.Path
+				<< "' id='" << plugin->StateId() << "' reason=" << failure << "; saved state retained" << std::endl;
+		else
+		{
+			plugin->SetBypassed(saved.Bypass);
+			plugin->SetAudioEnabled(saved.AudioEnabled);
+			plugin->SetMidiEnabled(saved.MidiEnabled);
+		}
+	}
+	saved.Id = plugin->StateId();
 	if (!loaded) { vst::QueueForUiThreadDestroy(std::move(plugin)); plugin.reset(); }
 
 	auto chain = _vstChain.load(std::memory_order_acquire);
@@ -5686,13 +5711,6 @@ bool LoopTake::LoadVstPluginSynchronously(const std::wstring& path,
 	_vstChain.store(std::move(replacement), std::memory_order_release);
 	// Startup still exclusively owns this take.
 	_vstPluginPaths.push_back(path);
-	io::JamFile::VstEntry saved;
-	saved.Path = utils::EncodeUtf8(path);
-	saved.Id = identity;
-	saved.Bypass = bypass;
-	saved.AudioEnabled = audioEnabled;
-	saved.MidiEnabled = midiEnabled;
-	saved.State = io::JamFile::VstEntry::EncodeState(initialState);
 	_vstSavedEntries.push_back(std::move(saved));
 	++_rackRevision;
 	return loaded;

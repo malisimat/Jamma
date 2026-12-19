@@ -2205,6 +2205,57 @@ public:
     void SetState(const std::vector<std::uint8_t>&) override { throw std::runtime_error("test-owned state failure"); }
 };
 
+TEST(VstStaging, RejectedPresetStaysInactiveAndTheSameSlotCanRetryAtEveryDepth)
+{
+	const std::vector<std::uint8_t> preset{ 9u, 4u, 2u };
+	const std::wstring path = L"test-preset.vst3";
+	const auto check = [&]<typename Owner>(const std::shared_ptr<Owner>& owner)
+	{
+		const auto complete = [&](const std::shared_ptr<vst::IVstPlugin>& processor)
+		{
+			auto jobs = owner->CommitChanges();
+			const auto job = std::find_if(jobs.begin(), jobs.end(), [](const auto& action) {
+				return action.JobActionType == JobAction::JOB_LOADVST;
+			});
+			ASSERT_NE(jobs.end(), job);
+			job->PreInitPlugin = processor;
+			EXPECT_TRUE(owner->OnAction(*job).IsEaten);
+			owner->CommitChanges();
+		};
+		const auto save = [&] {
+			if constexpr (requires { owner->VstEntries(); }) return owner->VstEntries();
+			else return owner->ToJamFile("preset-test.wav").VstChain;
+		};
+
+		owner->LoadVstPlugin(path, preset);
+		auto rejecting = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
+		rejecting->RejectState = true;
+		complete(rejecting);
+		const auto failed = owner->GetVstRackSlot();
+		ASSERT_TRUE(failed.Failed);
+		EXPECT_FALSE(failed.Pending);
+		EXPECT_FALSE(failed.Plugin);
+		const auto retained = save();
+		ASSERT_EQ(1u, retained.size());
+		EXPECT_EQ(failed.Identity, retained.front().Id);
+		EXPECT_EQ(preset, retained.front().DecodeState());
+
+		if constexpr (requires { owner->LoadManagedVstSlot(path, failed.Identity); })
+			ASSERT_TRUE(owner->LoadManagedVstSlot(path, failed.Identity));
+		else
+			ASSERT_TRUE(owner->LoadManagedVstPlugin(path, failed.Identity));
+		auto accepting = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
+		complete(accepting);
+		EXPECT_EQ(preset, accepting->Restored);
+		EXPECT_EQ(1u, accepting->StateRestores);
+		EXPECT_EQ(failed.Identity, owner->GetVstRackSlot().Identity);
+		EXPECT_EQ(accepting, owner->GetVstPlugin(0u));
+	};
+	check(MakeTemplateStation());
+	check(MakeTake());
+	check(MakeLoop());
+}
+
 TEST(VstStaging, ThrowingManagedStateFinishesOnlyOwnedRequestAndLeavesRecoverableNonpendingSlot)
 {
     vst::RackState rack; ASSERT_TRUE(rack.LoadVstPlugin(L"throw-state.vst3",{1u},0u));

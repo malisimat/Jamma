@@ -114,9 +114,12 @@ namespace vst
 		bool RemoveInactiveRackSlot(std::size_t ordinal, std::uint64_t revision);
 		bool ClearInactiveRackRoutes(std::uint64_t revision);
 		bool RecoverRack(std::uint64_t revision, std::size_t retiredDestinations);
-		bool LoadVstPluginSynchronously(const std::wstring& path, const std::vector<std::uint8_t>& initialState,
-			bool bypass, const std::string& stateId, const Format& format, const std::string& ownerName,
-			const std::function<void()>& chainReady, bool audioEnabled = true, bool midiEnabled = true);
+		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, const Format& format,
+			const std::string& ownerName, const std::function<void()>& chainReady);
+		// A nonempty serialized state can fail to decode. Only unpublished processors
+		// use this path. nullptr means there was no failure.
+		static const char* RestoreUnpublishedState(IVstPlugin& plugin,
+			const std::vector<std::uint8_t>& state, bool stateExpected);
 		std::vector<io::JamFile::VstEntry> VstEntries(const SavedStateLookup* savedState = nullptr) const;
 		enum class StateCapture { UiThread, ReadersStopped, RackCopy };
 		static bool CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries,

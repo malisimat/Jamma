@@ -3511,12 +3511,10 @@ bool Station::RecoverRack(std::uint64_t revision)
 	return accepted;
 }
 
-bool Station::LoadVstPluginSynchronously(const std::wstring& path,
-	const std::vector<std::uint8_t>& initialState,
-	bool bypass, const std::string& stateId, bool audioEnabled, bool midiEnabled)
+bool Station::LoadVstPluginSynchronously(io::JamFile::VstEntry saved)
 {
-	return _rackState.LoadVstPluginSynchronously(path, initialState, bypass, stateId, _RackFormat(), Name(),
-		[this] { _PublishAudioState(); }, audioEnabled, midiEnabled);
+	return _rackState.LoadVstPluginSynchronously(std::move(saved), _RackFormat(), Name(),
+		[this] { _PublishAudioState(); });
 }
 
 void Station::UnloadVstPlugin(size_t index)

@@ -450,9 +450,7 @@ namespace engine
 			std::vector<std::uint8_t> initialState = {});
 		// Startup-only: synchronously construct and publish one plugin before this
 		// loop can enter an audio snapshot.
-		bool LoadVstPluginSynchronously(const std::wstring& path,
-			const std::vector<std::uint8_t>& initialState = {},
-			bool bypass = false, const std::string& stateId = {}, bool audioEnabled = true, bool midiEnabled = true);
+		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		bool LoadManagedVstPlugin(std::wstring path, const std::string& identity = {});

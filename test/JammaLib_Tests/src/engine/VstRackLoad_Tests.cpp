@@ -26,6 +26,16 @@ protected:
 		std::filesystem::remove(Directory, error);
 	}
 	std::wstring MissingPath(const wchar_t* name) const { return (Directory / name).wstring(); }
+	io::JamFile::VstEntry SavedPlugin(const wchar_t* name, const char* identity,
+		const std::vector<std::uint8_t>& state = {}, bool bypass = false) const
+	{
+		io::JamFile::VstEntry entry;
+		entry.Path = utils::EncodeUtf8(MissingPath(name));
+		entry.Id = identity;
+		entry.State = io::JamFile::VstEntry::EncodeState(state);
+		entry.Bypass = bypass;
+		return entry;
+	}
 	static std::shared_ptr<engine::Station> Station()
 	{
 		engine::StationParams params;
@@ -53,8 +63,8 @@ protected:
 	template<class Owner> void CheckFailedRestore(const std::shared_ptr<Owner>& owner)
 	{
 		const std::vector<std::uint8_t> state{1u, 4u, 9u};
-		EXPECT_FALSE(owner->LoadVstPluginSynchronously(MissingPath(L"first.dll"), state, true, "failed-first"));
-		EXPECT_FALSE(owner->LoadVstPluginSynchronously(MissingPath(L"second.dll"), {}, false, "failed-second"));
+		EXPECT_FALSE(owner->LoadVstPluginSynchronously(SavedPlugin(L"first.dll", "failed-first", state, true)));
+		EXPECT_FALSE(owner->LoadVstPluginSynchronously(SavedPlugin(L"second.dll", "failed-second")));
 		const auto slot = owner->GetVstRackSlot();
 		EXPECT_FALSE(slot.Pending);
 		EXPECT_TRUE(slot.Failed);
@@ -66,7 +76,7 @@ protected:
 	}
 	template<class Owner> void CheckRetryAndStaleUnload(const std::shared_ptr<Owner>& owner)
 	{
-		ASSERT_FALSE(owner->LoadVstPluginSynchronously(MissingPath(L"old.dll"), {}, false, "old-slot"));
+		ASSERT_FALSE(owner->LoadVstPluginSynchronously(SavedPlugin(L"old.dll", "old-slot")));
 		ASSERT_TRUE(owner->LoadManagedVstPlugin(MissingPath(L"retry.dll")));
 		EXPECT_TRUE(owner->GetVstRackSlot().Pending);
 		EXPECT_FALSE(owner->LoadManagedVstPlugin(L"duplicate.dll"));
@@ -134,7 +144,7 @@ TEST_F(VstRackLoadTest, StationRetryPreservesIdentityStateBypassAndPendingRemova
 {
 	auto station = Station();
 	const std::vector<std::uint8_t> state{1, 4, 9};
-	ASSERT_FALSE(station->LoadVstPluginSynchronously(MissingPath(L"old.dll"), state, true, "stable-slot"));
+	ASSERT_FALSE(station->LoadVstPluginSynchronously(SavedPlugin(L"old.dll", "stable-slot", state, true)));
 	ASSERT_TRUE(station->LoadManagedVstSlot(MissingPath(L"retry.dll"), "stable-slot"));
 	EXPECT_FALSE(station->LoadManagedVstSlot(MissingPath(L"duplicate.dll"), "stable-slot"));
 	for (const auto& job : station->CommitChanges()) station->OnAction(job);
@@ -185,12 +195,15 @@ TEST_F(VstRackLoadTest, MissingTakePluginPreservesTheTakeDuringSessionRestore)
 	io::JamFile::VstEntry plugin;
 	plugin.Path = utils::EncodeUtf8(MissingPath(L"absent.dll"));
 	plugin.Id = "recoverable-take-slot";
+	plugin.State = "opaque unrecognized preset encoding";
 	saved.VstChain.push_back(plugin);
 	auto restored = engine::LoopTake::FromFile(params, saved, L"");
 	ASSERT_TRUE(restored.has_value());
 	EXPECT_TRUE(restored.value()->GetVstRackSlot().Failed);
 	EXPECT_EQ(restored.value()->GetVstRackSlot().Identity, plugin.Id);
-	EXPECT_EQ(restored.value()->VstEntries().size(), 1u);
+	const auto entries = restored.value()->VstEntries();
+	ASSERT_EQ(entries.size(), 1u);
+	EXPECT_EQ(entries.front().State, plugin.State);
 }
 
 TEST_F(VstRackLoadTest, GroupCaptureKeepsFailedSlotsWithTheirSavedState)
@@ -208,7 +221,7 @@ TEST_F(VstRackLoadTest, GroupCaptureKeepsFailedSlotsWithTheirSavedState)
 TEST_F(VstRackLoadTest, RepeatedUnloadRequestsCompleteWithoutQueueDeduplication)
 {
 	auto station = Station();
-	ASSERT_FALSE(station->LoadVstPluginSynchronously(MissingPath(L"old.dll"), {}, false, "remove-once"));
+	ASSERT_FALSE(station->LoadVstPluginSynchronously(SavedPlugin(L"old.dll", "remove-once")));
 	station->UnloadVstPlugin(0u);
 	station->UnloadVstPlugin(0u);
 	const auto jobs = station->CommitChanges();
