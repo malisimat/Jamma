@@ -578,7 +578,7 @@ namespace engine
 		virtual void _InitReceivers() override;
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
 		void _ReleaseResources() override;
-		virtual std::vector<actions::JobAction> _CommitChanges() override;
+		void _CommitChanges(std::vector<actions::JobAction>& jobs) override;
 		virtual const std::shared_ptr<base::AudioSink> _InputChannel(unsigned int channel,
 			base::AudioSource::AudioSourceType source) override;
 		virtual void _ArrangeChildren() override;

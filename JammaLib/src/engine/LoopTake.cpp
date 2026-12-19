@@ -3538,7 +3538,7 @@ void LoopTake::_InitResources(ResourceLib& resourceLib, bool forceInit)
 	_ArrangeChildren();
 }
 
-std::vector<JobAction> LoopTake::_CommitChanges()
+void LoopTake::_CommitChanges(std::vector<JobAction>& jobs)
 {
 	if (_triggerCaptureConfigured && !_audioCaptureAdmitted.load(std::memory_order_acquire)
 		&& !_captureCancelled.load(std::memory_order_acquire))
@@ -3605,46 +3605,28 @@ std::vector<JobAction> LoopTake::_CommitChanges()
 
 	if (_vstRack.CommitChain()) _PublishAudioState();
 
-	std::vector<JobAction> jobs;
-
-	if (_loopsNeedUpdating.exchange(false, std::memory_order_acq_rel))
+	const auto appendJob = [this, &jobs](JobAction::JobType type) -> JobAction&
 	{
-
-		JobAction job;
-		job.JobActionType = JobAction::JOB_UPDATELOOPS;
-		job.CaptureGeneration = _captureGeneration.load(std::memory_order_acquire);
+		auto& job = jobs.emplace_back();
+		job.JobActionType = type;
 		job.SourceId = Id();
 		job.Receiver = ActionReceiver::shared_from_this();
-		jobs.push_back(job);
+		return job;
+	};
+	if (_loopsNeedUpdating.exchange(false, std::memory_order_acq_rel))
+	{
+		const auto generation = _captureGeneration.load(std::memory_order_acquire);
+		appendJob(JobAction::JOB_UPDATELOOPS).CaptureGeneration = generation;
 	}
 
 	const auto completionGeneration = _pendingCompletionGeneration.exchange(0u, std::memory_order_acq_rel);
 	if (completionGeneration != 0u)
-	{
-
-		JobAction job;
-		job.JobActionType = JobAction::JOB_ENDRECORDING;
-		job.CaptureGeneration = completionGeneration;
-		job.SourceId = Id();
-		job.Receiver = ActionReceiver::shared_from_this();
-		jobs.push_back(job);
-	}
+		appendJob(JobAction::JOB_ENDRECORDING).CaptureGeneration = completionGeneration;
 
 	if (_midiQuantisationUpdatePending.exchange(false, std::memory_order_acq_rel))
-	{
-		JobAction job;
-		job.JobActionType = JobAction::JOB_UPDATEMIDIQUANTISATION;
-		job.SourceId = Id();
-		job.Receiver = ActionReceiver::shared_from_this();
-		job.MidiLoops = _midiLoops;
-		jobs.push_back(job);
-	}
+		appendJob(JobAction::JOB_UPDATEMIDIQUANTISATION).MidiLoops = _midiLoops;
 
 	_vstRack.AppendPendingJobs(jobs, Id(), *this);
-
-	GuiElement::_CommitChanges();
-
-	return jobs;
 }
 
 const std::shared_ptr<AudioSink> LoopTake::_InputChannel(unsigned int channel,

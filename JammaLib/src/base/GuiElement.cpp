@@ -242,25 +242,23 @@ void GuiElement::FinalizeEdits()
 
 std::vector<JobAction> GuiElement::CommitChanges()
 {
-	std::vector<JobAction> jobList = {};
+	std::vector<JobAction> jobs;
+	_CommitSubtree(jobs);
+	return jobs;
+}
+
+void GuiElement::_CommitSubtree(std::vector<JobAction>& jobs)
+{
 	if (_changesMade.exchange(false, std::memory_order_acq_rel))
 	{
 		_committingChanges.store(true, std::memory_order_release);
-		auto jobs = _CommitChanges();
+		_CommitChanges(jobs);
 		_committingChanges.store(false, std::memory_order_release);
-		if (!jobs.empty())
-			jobList.insert(jobList.end(), jobs.begin(), jobs.end());
 	}
 
 	for (auto& child : _children)
-	{
-		auto jobs = child->CommitChanges();
-		if (!jobs.empty())
-			jobList.insert(jobList.end(), jobs.begin(), jobs.end());
-	}
-
+		child->_CommitSubtree(jobs);
 	_AfterChildrenCommit();
-	return jobList;
 }
 
 graphics::Image& GuiElement::_ResolveStateTexture(GuiElementState state, graphics::Image& normal,
@@ -623,11 +621,6 @@ void GuiElement::_ReleaseResources()
 	_overTexture.ReleaseResources();
 	_downTexture.ReleaseResources();
 	_outTexture.ReleaseResources();
-}
-
-std::vector<JobAction> GuiElement::_CommitChanges()
-{
-	return {};
 }
 
 bool GuiElement::_ChildRectHitTest(Position2d localPos) const

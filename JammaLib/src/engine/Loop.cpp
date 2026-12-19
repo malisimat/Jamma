@@ -2013,7 +2013,7 @@ std::shared_ptr<vst::IVstPlugin> Loop::GetVstPlugin(std::size_t index) const
 	return _vstRack.GetVstPlugin(index);
 }
 
-std::vector<JobAction> Loop::_CommitChanges()
+void Loop::_CommitChanges(std::vector<JobAction>& jobs)
 {
 	// Plugin latency/controller notifications must be pumped with closed editors.
 	if (const auto chain = _vstRack.ActiveChain())
@@ -2035,12 +2035,7 @@ std::vector<JobAction> Loop::_CommitChanges()
 
 	if (_vstRack.CommitChain() && _automationTopologyChanged) _automationTopologyChanged();
 
-	std::vector<JobAction> jobs;
 	_vstRack.AppendPendingJobs(jobs, Id(), *this);
-
-	GuiElement::_CommitChanges();
-
-	return jobs;
 }
 
 ActionResult Loop::OnAction(JobAction action)

@@ -1775,7 +1775,7 @@ void Station::_ReleaseResources()
 	GuiElement::_ReleaseResources();
 }
 
-std::vector<JobAction> Station::_CommitChanges()
+void Station::_CommitChanges(std::vector<JobAction>& jobs)
 {
 	if (const auto request = _firstMasterRecording.load(); request &&
 		request->Timing.Version <= _firstMasterRecordingConsumed.load(std::memory_order_acquire))
@@ -1857,9 +1857,6 @@ std::vector<JobAction> Station::_CommitChanges()
 	if (_rackState.CommitChain()) audioStateChanged = true;
 	if (audioStateChanged) _automationDispatchDirty = true;
 
-	// Detect pending VST load/unload requests and queue a job for them.
-	std::vector<JobAction> jobs;
-
 	// Drain pending unload indices — emit one JOB_UNLOADVST per entry so
 	// rapid back-to-back UnloadVstPlugin() calls are not silently dropped.
 	auto [pendingUnloads, pendingLoads] = _rackState.TakePendingJobs();
@@ -1875,9 +1872,6 @@ std::vector<JobAction> Station::_CommitChanges()
 		job.Receiver = ActionReceiver::shared_from_this();
 		jobs.push_back(std::move(job));
 	}
-
-	GuiElement::_CommitChanges();
-	return jobs;
 }
 
 void Station::_AfterChildrenCommit()

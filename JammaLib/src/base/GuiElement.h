@@ -216,7 +216,7 @@ namespace base
 			graphics::Image& over, graphics::Image& down, graphics::Image& out);
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
 		virtual void _ReleaseResources() override;
-		virtual std::vector<actions::JobAction> _CommitChanges();
+		virtual void _CommitChanges(std::vector<actions::JobAction>&) {}
 		// Owners that publish child render state finish after every child commit.
 		virtual void _AfterChildrenCommit() {}
 		virtual bool _HitTest(utils::Position2d localPos);
@@ -245,5 +245,8 @@ namespace base
 		graphics::Image _outTexture;
 		std::shared_ptr<GuiElement> _parent;
 		std::vector<std::shared_ptr<GuiElement>> _children;
+
+	private:
+		void _CommitSubtree(std::vector<actions::JobAction>& jobs);
 	};
 }

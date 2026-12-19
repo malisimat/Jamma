@@ -406,7 +406,7 @@ namespace engine
 			unsigned long displayLength,
 			unsigned long offset,
 			float radius);
-		virtual std::vector<actions::JobAction> _CommitChanges() override;
+		void _CommitChanges(std::vector<actions::JobAction>& jobs) override;
 
 		void _UpdateLoopModel();
 		void _ForceUpdateLoopModel();

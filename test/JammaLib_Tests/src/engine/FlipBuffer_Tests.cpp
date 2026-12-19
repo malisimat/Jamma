@@ -605,7 +605,7 @@ public:
 	unsigned Commits = 0u;
 	bool SawCommitContext = false;
 protected:
-	std::vector<actions::JobAction> _CommitChanges() override
+	void _CommitChanges(std::vector<actions::JobAction>&) override
 	{
 		++Commits;
 		SawCommitContext = _HasUncommittedChanges();
@@ -615,7 +615,6 @@ protected:
 			std::thread producer([this] { MarkDirty(); });
 			producer.join();
 		}
-		return {};
 	}
 };
 
