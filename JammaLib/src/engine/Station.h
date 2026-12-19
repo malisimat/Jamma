@@ -410,11 +410,6 @@ namespace engine
 		
 		static unsigned int _ResolveSampleRate(std::optional<io::UserConfig> cfg,
 			std::optional<audio::AudioStreamParams> params);
-		void _TrySeedClockFromFirstLoop(const std::shared_ptr<utils::Timer>& clock,
-			unsigned long loopLengthSamps,
-			std::optional<io::UserConfig> cfg,
-			std::optional<audio::AudioStreamParams> params,
-			const std::string& takeId);
 
 		virtual void _InitReceivers() override;
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
@@ -629,5 +624,8 @@ namespace engine
 		midi::MidiQuantisationFraction _defaultMidiQuantisationFraction = midi::MidiQuantisationFraction::Quarter;
 		std::int32_t _globalPhaseOffsetSamps = 0;
 		std::int32_t _stationPhaseOffsetSamps = 0;
+
+	private:
+		class TriggerOperation;
 	};
 }

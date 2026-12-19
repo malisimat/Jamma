@@ -601,6 +601,7 @@
     <ClCompile Include="src\ninjam\NinjamTimingDiagnosticPresenter.cpp" />
     <ClCompile Include="src\io\IoSessionExporter.cpp" />
     <ClCompile Include="src\engine\Station.cpp" />
+    <ClCompile Include="src\engine\StationTriggerActions.cpp" />
     <ClCompile Include="src\engine\StationLiveRacks.cpp" />
     <ClCompile Include="src\engine\Loop.cpp" />
     <ClCompile Include="src\graphics\Shader.cpp" />

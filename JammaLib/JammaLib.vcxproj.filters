@@ -904,6 +904,9 @@
     <ClCompile Include="src\engine\Station.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
+    <ClCompile Include="src\engine\StationTriggerActions.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
     <ClCompile Include="src\engine\StationLiveRacks.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
