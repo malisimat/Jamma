@@ -83,13 +83,6 @@ namespace engine
 	public:
 		struct AudioState;
 		struct RenderState;
-		enum LoopTakeSource
-		{
-			SOURCE_ADC,
-			SOURCE_STATION,
-			SOURCE_LOOPTAKE
-		};
-
 		enum LoopTakeState
 		{
 			STATE_INACTIVE,
@@ -184,7 +177,6 @@ namespace engine
 
 		std::string Id() const;
 		std::string SourceId() const;
-		LoopTakeSource TakeSourceType() const;
 		const std::vector<std::shared_ptr<Loop>>& GetLoops() const { return _loops; }
 		// Owner/job-side restore lookup includes material awaiting ordinary publication.
         std::shared_ptr<Loop> FindStagedAudioLoopById(const std::string& id) const;
@@ -562,7 +554,6 @@ namespace engine
 		midi::MidiQuantisationSettings SnapshotMidiLoopQuantisation(const std::shared_ptr<midi::MidiLoop>& loop) const;
 		void SetGlobalMidiQuantState(io::JamFile::GlobalMidiQuantState state) noexcept;
 		void SetMidiQuantisationInheritedPhaseOffset(std::int32_t offsetSamps) noexcept;
-		void SetMidiQuantisationTransportStartSamps(std::uint64_t startSamps) noexcept;
 		// Called at the first captured audio block so MIDI's local sample zero has
 		// the same transport origin as the recorded sample counter.
 		void CaptureMidiTransportStartAtAudioBoundary(std::uint64_t startSamps) noexcept;
@@ -670,17 +661,8 @@ namespace engine
 	private:
 		void _ApplyAudioPhaseOffset() noexcept;
 		static unsigned long _NormalizeLoopIndex(long long index, unsigned long loopLength) noexcept;
-		static std::uint32_t _NormalizeMidiLoopOffset(std::uint32_t offset,
-			std::uint32_t loopLength) noexcept;
 		static unsigned long _InitialMidiPlayIndex(unsigned long loopLength,
 			int midiQuantisationErrorSamps) noexcept;
-		static bool _AppendMidiEvent(const midi::MidiEvent& event,
-			midi::MidiEvent* outEvents,
-			std::size_t outCapacity,
-			std::size_t& outCount) noexcept;
-		static std::size_t _BuildRebasedMidiOverdubSourceEvents(const midi::MidiOverdubLoopState& state,
-			midi::MidiEvent* outEvents,
-			std::size_t outCapacity) noexcept;
 
 	protected:
 		void _ResizeVstScratch(unsigned int channelCount);
@@ -692,29 +674,15 @@ namespace engine
 		void _LogMidiQuantisationFractionChange(midi::MidiQuantisationFraction previous,
 			midi::MidiQuantisationFraction updated,
 			const char* source) const;
-		void _ResetMidiOverdubSession() noexcept;
+		void _ResetCaptureForRecording(std::optional<std::uint32_t> startSample,
+			std::uint64_t transportStartSamps, bool hasMidi);
+		void _CreateMidiCaptureLoops(const std::vector<unsigned int>& midiChannels,
+			std::vector<std::string>& midiDevices);
 		void _InitMidiOverdubSession(std::shared_ptr<LoopTake> sourceTake);
-		std::size_t _BuildMidiOverdubMergedEvents(std::size_t loopIndex,
-			std::uint32_t targetLoopLength,
-			bool includeOpenPunchWindow) noexcept;
+		std::span<const midi::MidiEvent> _MergeMidiOverdub(std::size_t loopIndex,
+			std::uint32_t targetLoopLength, bool includeOpenPunchWindow) noexcept;
 		void _RefreshMidiOverdubPreview(std::uint32_t displayLength) noexcept;
-		void _OpenMidiPunchWindow(std::uint32_t punchSample) noexcept;
-		void _CloseMidiPunchWindow(std::uint32_t punchSample, bool synthNoteOffs) noexcept;
-		bool _AppendMidiOverdubLiveEvent(std::size_t loopIndex, const midi::MidiEvent& ev) noexcept;
 		void _FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t targetLoopLength);
-		midi::MidiNoteSnapshot _SnapshotSourceMidiAtSample(std::size_t loopIndex, std::uint32_t targetSample) const noexcept;
-		midi::MidiNoteSnapshot _SnapshotLiveMidiState(std::size_t loopIndex) const noexcept;
-		void _SnapshotPunchBoundaryMidi(std::uint32_t punchSample,
-			midi::MidiNoteSnapshot& sourceSnapshot,
-			midi::MidiNoteSnapshot& liveSnapshot) const noexcept;
-		std::vector<midi::MidiEvent> _BuildMidiLiveTransitionEvents(std::uint32_t punchSample,
-			bool isPunchInTransition) const;
-		std::size_t _PruneSharedPunchStartTransitions(std::size_t loopIndex,
-			const std::array<midi::MidiPunchWindow, 128u>& windows,
-			std::size_t windowCount,
-			std::uint32_t targetLoopLength,
-			midi::MidiEvent* events,
-			std::size_t eventCount) const noexcept;
 
 	protected:
 		static const utils::Size2d _Gap;
@@ -771,7 +739,6 @@ namespace engine
 		std::string _sourceId;
 		unsigned int _lastBufSize;
 		unsigned int _fadeSamps;
-		LoopTakeSource _sourceType;
 		std::atomic<unsigned long> _recordedSampCount;
 		std::atomic<unsigned int> _endRecordSampCount;
 		std::atomic<unsigned int> _endRecordSamps;
