@@ -55,28 +55,6 @@ namespace utils
 	}
 }
 
-LPCWSTR utils::CharsToUnicodeString(const char* str)
-{
-	size_t size = strlen(str) + 1;
-	wchar_t* wideStr = new wchar_t[size];
-
-	size_t outSize;
-	mbstowcs_s(&outSize, wideStr, size, str, size - 1);
-
-	return wideStr;
-}
-
-std::wstring utils::CharsToWideString(const char* str)
-{
-	size_t size = strlen(str) + 1;
-	wchar_t* wideStr = new wchar_t[size];
-
-	size_t outSize;
-	mbstowcs_s(&outSize, wideStr, size, str, size - 1);
-
-	return std::wstring(wideStr);
-}
-
 std::string utils::EncodeUtf8(const std::wstring& wStr)
 {
 	if (wStr.empty())

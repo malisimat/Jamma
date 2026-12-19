@@ -755,8 +755,28 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	ResourceLib resourceLib;
 	Window window(*(scene.value()), resourceLib);
 
-	if (window.Create(hInstance, nCmdShow, IDI_JAMMA, IDI_JAMMA_SMALL) != 0)
-		PostQuitMessage(1);
+	const auto releaseSceneAndWindow = [&] {
+		window.Release();
+		vst::DrainUiThreadDestroyQueue();
+
+		// Join Scene and directory workers before restoring global stream buffers.
+		ninjam::NinjamSession::ShutdownPublicServerDirectory();
+		scene.reset();
+		vst::DrainUiThreadDestroyQueue();
+
+		if (uiComInitialized) CoUninitialize();
+		drainBackendDiagnostics();
+		crtCapture.Stop();
+		capture.Stop();
+	};
+	if (const auto result = window.Create(hInstance, nCmdShow, IDI_JAMMA, IDI_JAMMA_SMALL); result != 0)
+	{
+		startupLog.Write("[BOOT] Renderer startup failed. Exiting before starting audio or publishing defaults.");
+		consoleCommands.Close();
+		scene.value()->Shutdown();
+		releaseSceneAndWindow();
+		return result;
+	}
 
 	scene.value()->InitGlobalKeyCapture();
 
@@ -1058,10 +1078,6 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			}
 			if (msg.message == WM_QUIT)
 			{
-				consoleCommands.Close();
-				consoleWindow.Destroy();
-				scene.value()->Shutdown();
-				vst::DrainUiThreadDestroyQueue();
 				active = false;
 				break;
 			}
@@ -1301,23 +1317,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			std::cerr << "[BOOT] Failed to save defaults atomically: " << EncodeUtf8(initPath) << std::endl;
 	}
 
-	window.Release();
-
-	// Final drain for any plugins queued after the last render iteration.
-	vst::DrainUiThreadDestroyQueue();
-
-	// Join Scene and directory workers before restoring global stream buffers.
-	ninjam::NinjamSession::ShutdownPublicServerDirectory();
-	scene.reset();
-
-	// Drain once more for any failed-load plugins queued late during Scene teardown.
-	vst::DrainUiThreadDestroyQueue();
-
-	if (uiComInitialized)
-		CoUninitialize();
-	drainBackendDiagnostics();
-	crtCapture.Stop();
-	capture.Stop();
+	releaseSceneAndWindow();
 
 	return jobThreadFailed ? 1 : (int)msg.wParam;
 	}
