@@ -12,389 +12,160 @@
 
 using namespace io;
 
-std::optional<UserConfig> UserConfig::FromJson(Json::JsonPart json)
+namespace io
 {
-	UserConfig cfg;
-
-	auto gotAudio = false;
-	auto iter = json.KeyValues.find("audio");
-	if (iter != json.KeyValues.end())
+	class UserConfigReader
 	{
-		if (json.KeyValues["audio"].index() == 6)
+	public:
+		template<typename Settings>
+		static std::vector<Settings> Devices(const std::vector<Json::JsonPart>& entries)
 		{
-			auto audioJson = std::get<Json::JsonPart>(json.KeyValues["audio"]);
-			auto audioOpt = AudioSettings::FromJson(audioJson);
-
-			if (audioOpt.has_value())
-			{
-				cfg.Audio = audioOpt.value();
-				gotAudio = true;
-			}
+			std::vector<Settings> devices;
+			devices.reserve(entries.size());
+			for (const auto& entry : entries)
+				if (auto device = Settings::FromJson(entry))
+				{
+					if (device->Name.empty()) device->Name = "default";
+					devices.push_back(std::move(*device));
+				}
+			return devices;
 		}
-	}
-
-	if (!gotAudio)
-		return std::nullopt;
-
-	iter = json.KeyValues.find("loop");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["loop"].index() == 6)
-		{
-			auto loopJson = std::get<Json::JsonPart>(json.KeyValues["loop"]);
-			auto loopOpt = LoopSettings::FromJson(loopJson);
-
-			if (loopOpt.has_value())
-				cfg.Loop = loopOpt.value();
-		}
-	}
-
-	iter = json.KeyValues.find("trigger");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["trigger"].index() == 6)
-		{
-			auto trigJson = std::get<Json::JsonPart>(json.KeyValues["trigger"]);
-			auto trigOpt = TriggerSettings::FromJson(trigJson);
-
-			if (trigOpt.has_value())
-				cfg.Trigger = trigOpt.value();
-			else return std::nullopt;
-		}
-	}
-
-	iter = json.KeyValues.find("midi");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["midi"].index() == 6)
-		{
-			auto midiJson = std::get<Json::JsonPart>(json.KeyValues["midi"]);
-			auto midiOpt = MidiConfig::FromJson(midiJson);
-
-			if (midiOpt.has_value())
-				cfg.Midi = midiOpt.value();
-			else
-				return std::nullopt;
-		}
-		else
-			return std::nullopt;
-	}
-
-	iter = json.KeyValues.find("serial");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["serial"].index() == 6)
-		{
-			auto serialJson = std::get<Json::JsonPart>(json.KeyValues["serial"]);
-			auto serialOpt = SerialConfig::FromJson(serialJson);
-
-			if (serialOpt.has_value())
-				cfg.Serial = serialOpt.value();
-		}
-	}
-
-	return cfg;
+	};
 }
 
-std::optional<UserConfig::AudioSettings> UserConfig::AudioSettings::FromJson(Json::JsonPart json)
+std::optional<UserConfig> UserConfig::FromJson(const Json::JsonPart& json)
 {
-	std::string name;
-	unsigned int sampleRate = constants::DefaultSampleRate;
-	unsigned int bufSize = constants::DefaultBufferSizeSamps;
-	unsigned int inLatency = 512;
-	unsigned int outLatency = 512;
-	unsigned int numBuffers = 4;
-	unsigned int numChannelsIn = 2;
-	unsigned int numChannelsOut = 2;
+	const auto audio = Json::Get<Json::JsonPart>(json, "audio");
+	if (!audio) return std::nullopt;
+	auto parsedAudio = AudioSettings::FromJson(*audio);
+	if (!parsedAudio) return std::nullopt;
 
-	auto iter = json.KeyValues.find("name");
-	if (iter != json.KeyValues.end())
+	UserConfig config;
+	config.Audio = std::move(*parsedAudio);
+
+	if (const auto loop = Json::Get<Json::JsonPart>(json, "loop"))
+		if (auto settings = LoopSettings::FromJson(*loop)) config.Loop = *settings;
+
+	if (const auto trigger = Json::Get<Json::JsonPart>(json, "trigger"))
 	{
-		if (json.KeyValues["name"].index() == 4)
-			name = std::get<std::string>(json.KeyValues["name"]);
+		const auto settings = TriggerSettings::FromJson(*trigger);
+		if (!settings) return std::nullopt;
+		config.Trigger = *settings;
 	}
 
-	iter = json.KeyValues.find("samplerate");
-	if (iter != json.KeyValues.end())
+	if (const auto field = Json::Field(json, "midi"))
 	{
-		if (json.KeyValues["samplerate"].index() == 2)
-			sampleRate = std::get<unsigned long>(json.KeyValues["samplerate"]);
+		const auto midi = std::get_if<Json::JsonPart>(field);
+		if (!midi) return std::nullopt;
+		auto settings = MidiConfig::FromJson(*midi);
+		if (!settings) return std::nullopt;
+		config.Midi = std::move(*settings);
 	}
 
-	iter = json.KeyValues.find("bufsize");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["bufsize"].index() == 2)
-			bufSize = std::get<unsigned long>(json.KeyValues["bufsize"]);
-	}
+	if (const auto serial = Json::Get<Json::JsonPart>(json, "serial"))
+		if (auto settings = SerialConfig::FromJson(*serial)) config.Serial = std::move(*settings);
 
-	iter = json.KeyValues.find("numbuffers");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["numbuffers"].index() == 2)
-			numBuffers = std::get<unsigned long>(json.KeyValues["numbuffers"]);
-	}
-
-	iter = json.KeyValues.find("inlatency");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["inlatency"].index() == 2)
-			inLatency = std::get<unsigned long>(json.KeyValues["inlatency"]);
-	}
-
-	iter = json.KeyValues.find("outlatency");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["outlatency"].index() == 2)
-			outLatency = std::get<unsigned long>(json.KeyValues["outlatency"]);
-	}
-
-	iter = json.KeyValues.find("numchannelsin");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["numchannelsin"].index() == 2)
-			numChannelsIn = std::get<unsigned long>(json.KeyValues["numchannelsin"]);
-	}
-
-	iter = json.KeyValues.find("numchannelsout");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["numchannelsout"].index() == 2)
-			numChannelsOut = std::get<unsigned long>(json.KeyValues["numchannelsout"]);
-	}
-
-	AudioSettings audio;
-	audio.Name = name;
-	audio.SampleRate = sampleRate;
-	audio.BufSize = bufSize;
-	audio.LatencyIn = inLatency;
-	audio.LatencyOut = outLatency;
-	audio.NumBuffers = numBuffers;
-	audio.NumChannelsIn = numChannelsIn;
-	audio.NumChannelsOut = numChannelsOut;
-	return audio;
+	return config;
 }
 
-std::optional<UserConfig::LoopSettings> UserConfig::LoopSettings::FromJson(Json::JsonPart json)
+std::optional<UserConfig::AudioSettings> UserConfig::AudioSettings::FromJson(const Json::JsonPart& json)
 {
-	unsigned int fadeSamps = constants::DefaultFadeSamps;
-	unsigned int seedGrainMinMs = constants::DefaultSeedGrainMinMs;
-	unsigned int seedGrainTargetMaxMs = constants::DefaultSeedGrainTargetMaxMs;
-	unsigned int seedBpmMin = constants::DefaultSeedBpmMin;
-	auto seedUsesPowers = true;
+	// Parsed audio preserves the legacy defaults for a configured device.
+	return AudioSettings{
+		.Name = Json::Value<std::string>(json, "name"),
+		.SampleRate = Json::GetUnsigned(json, "samplerate").value_or(constants::DefaultSampleRate),
+		.BufSize = Json::GetUnsigned(json, "bufsize").value_or(constants::DefaultBufferSizeSamps),
+		.LatencyIn = Json::GetUnsigned(json, "inlatency").value_or(512u),
+		.LatencyOut = Json::GetUnsigned(json, "outlatency").value_or(512u),
+		.NumBuffers = Json::GetUnsigned(json, "numbuffers").value_or(4u),
+		.NumChannelsIn = Json::GetUnsigned(json, "numchannelsin").value_or(2u),
+		.NumChannelsOut = Json::GetUnsigned(json, "numchannelsout").value_or(2u)
+	};
+}
 
-	auto iter = json.KeyValues.find("fadeSamps");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["fadeSamps"].index() == 2)
-			fadeSamps = std::get<unsigned long>(json.KeyValues["fadeSamps"]);
-	}
-
-	iter = json.KeyValues.find("seedGrainMinMs");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["seedGrainMinMs"].index() == 2)
-			seedGrainMinMs = std::get<unsigned long>(json.KeyValues["seedGrainMinMs"]);
-	}
-
-	iter = json.KeyValues.find("seedGrainTargetMaxMs");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["seedGrainTargetMaxMs"].index() == 2)
-			seedGrainTargetMaxMs = std::get<unsigned long>(json.KeyValues["seedGrainTargetMaxMs"]);
-	}
-
-	iter = json.KeyValues.find("seedBpmMin");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["seedBpmMin"].index() == 2)
-			seedBpmMin = std::get<unsigned long>(json.KeyValues["seedBpmMin"]);
-	}
-
-	iter = json.KeyValues.find("seedQuantisation");
-	if ((iter != json.KeyValues.end()) && (json.KeyValues["seedQuantisation"].index() == 4))
-		seedUsesPowers = std::get<std::string>(json.KeyValues["seedQuantisation"]) != "multiple";
-
+std::optional<UserConfig::LoopSettings> UserConfig::LoopSettings::FromJson(const Json::JsonPart& json)
+{
 	LoopSettings loop;
-	loop.FadeSamps = fadeSamps;
-	auto seamWindow = json.KeyValues.find("midiSeamMergeWindowMs");
-	if (seamWindow != json.KeyValues.end())
+	loop.FadeSamps = Json::GetUnsigned(json, "fadeSamps").value_or(loop.FadeSamps);
+	loop.SeedGrainMinMs = Json::GetUnsigned(json, "seedGrainMinMs").value_or(loop.SeedGrainMinMs);
+	loop.SeedGrainTargetMaxMs = Json::GetUnsigned(json, "seedGrainTargetMaxMs").value_or(loop.SeedGrainTargetMaxMs);
+	loop.SeedBpmMin = Json::GetUnsigned(json, "seedBpmMin").value_or(loop.SeedBpmMin);
+	if (const auto quantisation = Json::Get<std::string>(json, "seedQuantisation"))
+		loop.SeedUsesPowers = *quantisation != "multiple";
+
+	if (const auto field = Json::Field(json, "midiSeamMergeWindowMs"))
 	{
-		if (seamWindow->second.index() != 2 || std::get<unsigned long>(seamWindow->second) > (std::numeric_limits<unsigned int>::max)())
-			return std::nullopt;
-		loop.MidiSeamMergeWindowMs = std::get<unsigned long>(seamWindow->second);
+		const auto window = std::get_if<unsigned long>(field);
+		if (!window || *window > (std::numeric_limits<unsigned int>::max)()) return std::nullopt;
+		loop.MidiSeamMergeWindowMs = static_cast<unsigned int>(*window);
 	}
-	loop.SeedGrainMinMs = seedGrainMinMs;
-	loop.SeedGrainTargetMaxMs = seedGrainTargetMaxMs;
-	loop.SeedBpmMin = seedBpmMin;
-	loop.SeedUsesPowers = seedUsesPowers;
 	return loop;
 }
 
-std::optional<UserConfig::TriggerSettings> UserConfig::TriggerSettings::FromJson(Json::JsonPart json)
+std::optional<UserConfig::TriggerSettings> UserConfig::TriggerSettings::FromJson(const Json::JsonPart& json)
 {
-	unsigned int debounceMs = constants::DefaultDebounceMs;
-
-	auto iter = json.KeyValues.find("preDelaySamps");
-	if (iter != json.KeyValues.end())
+	if (const auto field = Json::Field(json, "preDelaySamps"))
 	{
-		const auto legacy = std::get_if<unsigned long>(&iter->second);
+		const auto legacy = std::get_if<unsigned long>(field);
 		if (!legacy || *legacy != 0ul) return std::nullopt;
 	}
-
-	iter = json.KeyValues.find("debounceMs");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["debounceMs"].index() == 2)
-			debounceMs = std::get<unsigned long>(json.KeyValues["debounceMs"]);
-	}
-
-	TriggerSettings trig;
-	trig.DebounceMs = debounceMs;
-	return trig;
+	TriggerSettings trigger;
+	trigger.DebounceMs = Json::GetUnsigned(json, "debounceMs").value_or(trigger.DebounceMs);
+	return trigger;
 }
 
-std::optional<UserConfig::MidiSettings> UserConfig::MidiSettings::FromJson(Json::JsonPart json)
+std::optional<UserConfig::MidiSettings> UserConfig::MidiSettings::FromJson(const Json::JsonPart& json)
 {
-	std::string name = "default";
-	bool enabled = true;
-
-	auto iter = json.KeyValues.find("name");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["name"].index() == 4)
-			name = std::get<std::string>(json.KeyValues["name"]);
-	}
-
-	iter = json.KeyValues.find("enabled");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["enabled"].index() == 0)
-			enabled = std::get<bool>(json.KeyValues["enabled"]);
-	}
-
 	MidiSettings midi;
-	midi.Name = name;
-	midi.Enabled = enabled;
+	if (const auto name = Json::Get<std::string>(json, "name")) midi.Name = *name;
+	midi.Enabled = Json::Value(json, "enabled", midi.Enabled);
 	return midi;
 }
 
-std::optional<UserConfig::MidiConfig> UserConfig::MidiConfig::FromJson(Json::JsonPart json)
+std::optional<UserConfig::MidiConfig> UserConfig::MidiConfig::FromJson(const Json::JsonPart& json)
 {
-	auto iter = json.KeyValues.find("devices");
-	if ((iter == json.KeyValues.end()) || (iter->second.index() != 5))
-		return std::nullopt;
-
-	auto devicesArray = std::get<Json::JsonArray>(iter->second);
-	// The JSON parser represents an empty scalar array as one empty token with
-	// its default variant. A machine without MIDI inputs is still valid.
-	const bool emptyDevices = devicesArray.Length == 0u ||
-		(devicesArray.Length == 1u && devicesArray.Array.index() == 0 &&
-			std::get<std::vector<bool>>(devicesArray.Array).empty());
-	if (!emptyDevices && devicesArray.Array.index() != 5)
-		return std::nullopt;
+	const auto field = Json::Field(json, "devices");
+	const auto array = std::get_if<Json::JsonArray>(field);
+	if (!array) return std::nullopt;
 
 	MidiConfig midi;
-	iter = json.KeyValues.find("channelOverrideTriggers");
-	if (iter != json.KeyValues.end() && iter->second.index() == 0)
-		midi.ChannelOverrideTriggers = std::get<bool>(iter->second);
+	midi.ChannelOverrideTriggers = Json::Value(json, "channelOverrideTriggers", midi.ChannelOverrideTriggers);
+	midi.ChannelOverrideLive = Json::Value(json, "channelOverrideLive", midi.ChannelOverrideLive);
+	if (array->Length == 0u) return midi;
 
-	iter = json.KeyValues.find("channelOverrideLive");
-	if (iter != json.KeyValues.end() && iter->second.index() == 0)
-		midi.ChannelOverrideLive = std::get<bool>(iter->second);
+	// The legacy reader represents [] as one token with no bool elements.
+	const auto entries = array->Length == 1u ? Json::ArrayOrEmpty<Json::JsonPart>(field) : Json::Array<Json::JsonPart>(field);
+	if (!entries) return std::nullopt;
 
-	if (emptyDevices)
-		return midi;
-	auto devices = std::get<std::vector<Json::JsonPart>>(devicesArray.Array);
-	for (const auto& deviceJson : devices)
-	{
-		auto device = MidiSettings::FromJson(deviceJson);
-		if (!device.has_value())
-			continue;
-
-		if (device->Name.empty())
-			device->Name = "default";
-
-		// Repeated names request distinct physical ports with the same display name.
-		midi.Devices.push_back(std::move(*device));
-	}
-
+	// Repeated names request distinct physical ports with the same display name.
+	midi.Devices = UserConfigReader::Devices<MidiSettings>(*entries);
 	return midi;
 }
 
-std::optional<UserConfig::SerialSettings> UserConfig::SerialSettings::FromJson(Json::JsonPart json)
+std::optional<UserConfig::SerialSettings> UserConfig::SerialSettings::FromJson(const Json::JsonPart& json)
 {
-	std::string name = "default";
-	std::string port = "COM3";
-	unsigned int baudRate = 115200u;
-	bool enabled = false;
-
-	auto iter = json.KeyValues.find("name");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["name"].index() == 4)
-			name = std::get<std::string>(json.KeyValues["name"]);
-	}
-
-	iter = json.KeyValues.find("port");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["port"].index() == 4)
-			port = std::get<std::string>(json.KeyValues["port"]);
-	}
-
-	iter = json.KeyValues.find("baudrate");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["baudrate"].index() == 2)
-			baudRate = std::get<unsigned long>(json.KeyValues["baudrate"]);
-	}
-
-	iter = json.KeyValues.find("enabled");
-	if (iter != json.KeyValues.end())
-	{
-		if (json.KeyValues["enabled"].index() == 0)
-			enabled = std::get<bool>(json.KeyValues["enabled"]);
-	}
-
 	SerialSettings serial;
-	serial.Name = name.empty() ? "default" : name;
-	serial.Port = port;
-	serial.BaudRate = baudRate;
-	serial.Enabled = enabled;
+	if (const auto name = Json::Get<std::string>(json, "name"); name && !name->empty()) serial.Name = *name;
+	if (const auto port = Json::Get<std::string>(json, "port")) serial.Port = *port;
+	serial.BaudRate = Json::GetUnsigned(json, "baudrate").value_or(serial.BaudRate);
+	serial.Enabled = Json::Value(json, "enabled", serial.Enabled);
 	return serial;
 }
 
-std::optional<UserConfig::SerialConfig> UserConfig::SerialConfig::FromJson(Json::JsonPart json)
+std::optional<UserConfig::SerialConfig> UserConfig::SerialConfig::FromJson(const Json::JsonPart& json)
 {
 	SerialConfig serial;
-
-	auto iter = json.KeyValues.find("devices");
-	if ((iter != json.KeyValues.end()) && (json.KeyValues["devices"].index() == 5))
+	const auto field = Json::Field(json, "devices");
+	if (std::get_if<Json::JsonArray>(field))
 	{
-		auto devicesArray = std::get<Json::JsonArray>(json.KeyValues["devices"]);
-		if (devicesArray.Array.index() == 5)
-		{
-			auto devices = std::get<std::vector<Json::JsonPart>>(devicesArray.Array);
-			for (const auto& deviceJson : devices)
-			{
-				auto device = SerialSettings::FromJson(deviceJson);
-				if (device.has_value())
-					serial.Devices.push_back(device.value());
-			}
-		}
-
-		return serial;
+		if (const auto entries = Json::Array<Json::JsonPart>(field))
+			serial.Devices = UserConfigReader::Devices<SerialSettings>(*entries);
 	}
-
-	auto singleDevice = SerialSettings::FromJson(json);
-	if (singleDevice.has_value())
-		serial.Devices.push_back(singleDevice.value());
+	else if (auto single = SerialSettings::FromJson(json))
+		serial.Devices.push_back(std::move(*single));
 
 	return serial;
 }
-
-
 
 // Checked conversion: milliseconds remain canonical until capture begins.
 std::optional<std::int32_t> UserConfig::TriggerPreDelaySamples(double milliseconds, unsigned int sampleRate) noexcept

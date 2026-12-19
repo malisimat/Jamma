@@ -23,7 +23,7 @@ namespace io
 {
 	struct UserConfig
 	{
-		static std::optional<UserConfig> FromJson(Json::JsonPart json);
+		static std::optional<UserConfig> FromJson(const Json::JsonPart& json);
 		bool operator==(const UserConfig&) const = default;
 
 		struct SeedLoopTiming
@@ -45,7 +45,7 @@ namespace io
 			unsigned int NumChannelsIn = 0u; // The number of input channels used in current scene
 			unsigned int NumChannelsOut = 0u; // The number of output channels used in current scene
 
-			static std::optional<AudioSettings> FromJson(Json::JsonPart json);
+			static std::optional<AudioSettings> FromJson(const Json::JsonPart& json);
 			bool operator==(const AudioSettings&) const = default;
 		};
 
@@ -58,7 +58,7 @@ namespace io
 			unsigned int SeedBpmMin = constants::DefaultSeedBpmMin; // Choose beats-per-grain so BPM is at least this value
 			bool SeedUsesPowers = true; // true => 1x,2x,4x... ; false => 1x,2x,3x...
 
-			static std::optional<LoopSettings> FromJson(Json::JsonPart json);
+			static std::optional<LoopSettings> FromJson(const Json::JsonPart& json);
 			bool operator==(const LoopSettings&) const = default;
 		};
 
@@ -67,7 +67,7 @@ namespace io
 			unsigned int PreDelaySamps = constants::DefaultPreDelaySamps; // Deprecated source member: only zero is supported; never used for timing
 			unsigned int DebounceMs = constants::DefaultDebounceMs; // Input bounce threshold, in milliseconds
 
-			static std::optional<TriggerSettings> FromJson(Json::JsonPart json);
+			static std::optional<TriggerSettings> FromJson(const Json::JsonPart& json);
 			bool operator==(const TriggerSettings&) const = default;
 		};
 
@@ -77,7 +77,7 @@ namespace io
 			bool Enabled = true;
 			std::string Id; // Stable registry reference used by controls/capture and recorded streams
 
-			static std::optional<MidiSettings> FromJson(Json::JsonPart json);
+			static std::optional<MidiSettings> FromJson(const Json::JsonPart& json);
 			bool operator==(const MidiSettings&) const = default;
 		};
 
@@ -87,7 +87,7 @@ namespace io
 			bool ChannelOverrideTriggers = false;
 			bool ChannelOverrideLive = true;
 
-			static std::optional<MidiConfig> FromJson(Json::JsonPart json);
+			static std::optional<MidiConfig> FromJson(const Json::JsonPart& json);
 			bool operator==(const MidiConfig&) const = default;
 		};
 
@@ -98,7 +98,7 @@ namespace io
 			unsigned int BaudRate = 115200u;
 			bool Enabled = false;
 
-			static std::optional<SerialSettings> FromJson(Json::JsonPart json);
+			static std::optional<SerialSettings> FromJson(const Json::JsonPart& json);
 			bool operator==(const SerialSettings&) const = default;
 		};
 
@@ -106,7 +106,7 @@ namespace io
 		{
 			std::vector<SerialSettings> Devices;
 
-			static std::optional<SerialConfig> FromJson(Json::JsonPart json);
+			static std::optional<SerialConfig> FromJson(const Json::JsonPart& json);
 			bool operator==(const SerialConfig&) const = default;
 		};
 

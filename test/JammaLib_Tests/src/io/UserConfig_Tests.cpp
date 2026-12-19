@@ -248,6 +248,38 @@ TEST(UserConfig, ParsesFile) {
 	ASSERT_FALSE(cfg.value().Serial.Devices[1].Enabled);
 }
 
+TEST(UserConfig, RequiredSectionsAndLegacyDeviceShapesKeepTheirParsingRules)
+{
+	const auto parse = [](const char* text) -> std::optional<UserConfig> {
+		const auto json = Json::FromStream(std::stringstream(text));
+		if (const auto object = json ? std::get_if<Json::JsonPart>(&*json) : nullptr)
+			return UserConfig::FromJson(*object);
+		return std::nullopt;
+	};
+	EXPECT_FALSE(parse(R"({})"));
+	EXPECT_FALSE(parse(R"({"audio":true})"));
+	EXPECT_FALSE(parse(R"({"audio":{},"midi":true})"));
+	EXPECT_FALSE(parse(R"({"audio":{},"midi":{"devices":[true]}})"));
+	EXPECT_FALSE(parse(R"({"audio":{},"trigger":{"preDelaySamps":1}})"));
+
+	const auto defaults = parse(R"({"audio":{"bufsize":12.5,"numchannelsin":-1},"loop":{"midiSeamMergeWindowMs":false})"
+		R"(,"trigger":true,"midi":{"devices":[]},"serial":{"devices":[true]}})");
+	ASSERT_TRUE(defaults);
+	EXPECT_EQ(constants::DefaultBufferSizeSamps, defaults->Audio.BufSize);
+	EXPECT_EQ(2u, defaults->Audio.NumChannelsIn);
+	EXPECT_EQ(512u, defaults->Audio.LatencyIn);
+	EXPECT_EQ(constants::DefaultMidiSeamMergeWindowMs, defaults->Loop.MidiSeamMergeWindowMs);
+	EXPECT_EQ(constants::DefaultDebounceMs, defaults->Trigger.DebounceMs);
+	EXPECT_TRUE(defaults->Midi.Devices.empty());
+	EXPECT_TRUE(defaults->Serial.Devices.empty());
+
+	const auto legacySerial = parse(R"({"audio":{},"serial":{"devices":false,"name":"","port":"COM7"}})");
+	ASSERT_TRUE(legacySerial);
+	ASSERT_EQ(1u, legacySerial->Serial.Devices.size());
+	EXPECT_EQ("default", legacySerial->Serial.Devices.front().Name);
+	EXPECT_EQ("COM7", legacySerial->Serial.Devices.front().Port);
+}
+
 TEST(UserConfig, DeducesDefaultLoopTimingFromLongLoop) {
 	UserConfig cfg;
 

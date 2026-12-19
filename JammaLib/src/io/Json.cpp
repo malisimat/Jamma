@@ -533,11 +533,7 @@ bool Json::WriteValue(const JsonValue& json, std::stringstream& ss)
 
 std::optional<std::string> Json::GetString(const JsonPart& json, const std::string& key)
 {
-	auto iter = json.KeyValues.find(key);
-	if (iter == json.KeyValues.end())
-		return std::nullopt;
-
-	if (const auto value = std::get_if<std::string>(&iter->second))
+	if (const auto value = Get<std::string>(json, key))
 		return *value;
 
 	return std::nullopt;
@@ -545,11 +541,7 @@ std::optional<std::string> Json::GetString(const JsonPart& json, const std::stri
 
 std::optional<unsigned int> Json::GetUnsigned(const JsonPart& json, const std::string& key)
 {
-	auto iter = json.KeyValues.find(key);
-	if (iter == json.KeyValues.end())
-		return std::nullopt;
-
-	if (const auto value = std::get_if<unsigned long>(&iter->second))
+	if (const auto value = Get<unsigned long>(json, key))
 		return static_cast<unsigned int>(*value);
 
 	return std::nullopt;

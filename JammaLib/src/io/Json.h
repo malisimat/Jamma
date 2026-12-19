@@ -11,6 +11,8 @@
 #include <stack>
 #include <map>
 #include <optional>
+#include <string>
+#include <utility>
 #include <variant>
 #include <iostream>
 #include <sstream>
@@ -38,6 +40,43 @@ namespace io
 			// Strict parsing records textual order; legacy parsing leaves this empty.
 			std::vector<std::string> KeyOrder;
 		};
+
+		// Type-exact lookups borrow fields from the parsed object.
+		static const JsonValue* Field(const JsonPart& json, const std::string& key)
+		{
+			const auto found = json.KeyValues.find(key);
+			return found == json.KeyValues.end() ? nullptr : &found->second;
+		}
+
+		template<typename T>
+		static const T* Get(const JsonPart& json, const std::string& key)
+		{
+			return std::get_if<T>(Field(json, key));
+		}
+
+		template<typename T>
+		static T Value(const JsonPart& json, const std::string& key, T fallback = {})
+		{
+			const auto value = Get<T>(json, key);
+			return value ? *value : std::move(fallback);
+		}
+
+		template<typename T>
+		static const std::vector<T>* Array(const JsonValue* field)
+		{
+			const auto array = std::get_if<JsonArray>(field);
+			return array ? std::get_if<std::vector<T>>(&array->Array) : nullptr;
+		}
+
+		template<typename T>
+		static const std::vector<T>* ArrayOrEmpty(const JsonValue* field)
+		{
+			if (const auto values = Array<T>(field)) return values;
+			// Some JSON input paths store [] as an empty bool vector.
+			static const std::vector<T> empty;
+			const auto flags = Array<bool>(field);
+			return flags && flags->empty() ? &empty : nullptr;
+		}
 
 		static std::optional<JsonValue> FromStream(std::stringstream ss);
 		static std::optional<JsonValue> FromStrictStream(std::stringstream ss);

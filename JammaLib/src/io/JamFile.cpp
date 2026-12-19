@@ -29,42 +29,6 @@ const std::string JamFile::DefaultJson = "{\"name\":\"default\",\"ninjam\":{\"ho
 class JamFile::Reader
 {
 public:
-	static const Json::JsonValue* Field(const Json::JsonPart& json, const char* key)
-	{
-		const auto found = json.KeyValues.find(key);
-		return found == json.KeyValues.end() ? nullptr : &found->second;
-	}
-
-	template<typename T>
-	static const T* Get(const Json::JsonPart& json, const char* key)
-	{
-		return std::get_if<T>(Field(json, key));
-	}
-
-	template<typename T>
-	static T Value(const Json::JsonPart& json, const char* key, T fallback = {})
-	{
-		const auto value = Get<T>(json, key);
-		return value ? *value : std::move(fallback);
-	}
-
-	template<typename T>
-	static const std::vector<T>* Array(const Json::JsonValue* field)
-	{
-		const auto array = std::get_if<Json::JsonArray>(field);
-		return array ? std::get_if<std::vector<T>>(&array->Array) : nullptr;
-	}
-
-	template<typename T>
-	static const std::vector<T>* ArrayOrEmpty(const Json::JsonValue* field)
-	{
-		if (const auto values = Array<T>(field)) return values;
-		// The legacy JSON reader represents [] with an empty bool vector.
-		static const std::vector<T> empty;
-		const auto flags = Array<bool>(field);
-		return flags && flags->empty() ? &empty : nullptr;
-	}
-
 	static std::optional<double> Number(const Json::JsonValue* value)
 	{
 		if (const auto integer = std::get_if<long>(value)) return static_cast<double>(*integer);
@@ -86,13 +50,13 @@ public:
 
 	static std::int32_t Offset(const Json::JsonPart& json, const char* key)
 	{
-		const auto value = Field(json, key);
+		const auto value = Json::Field(json, key);
 		return value ? ParseInt32Clamped(*value, 0) : 0;
 	}
 
 	static double PlaybackRate(const Json::JsonPart& json, const char* key)
 	{
-		const auto field = Field(json, key);
+		const auto field = Json::Field(json, key);
 		if (!field) return 1.0;
 		const auto value = Number(field);
 		if (value && *value >= 0.5 && *value <= 2.0) return *value;
@@ -103,17 +67,17 @@ public:
 	template<typename Owner>
 	static bool AudioRoutes(const Json::JsonPart& json, std::size_t inputLimit, Owner& owner)
 	{
-		const auto field = Field(json, "audioRoutes");
+		const auto field = Json::Field(json, "audioRoutes");
 		owner.HasAudioRoutes = field != nullptr;
 		if (!field) return true;
 
-		const auto rows = ArrayOrEmpty<Json::JsonPart>(field);
+		const auto rows = Json::ArrayOrEmpty<Json::JsonPart>(field);
 		if (!rows || rows->size() > inputLimit) return false;
 		std::vector<bool> seenInputs(inputLimit);
 		for (const auto& row : *rows)
 		{
-			const auto input = Get<unsigned long>(row, "input");
-			const auto outputs = ArrayOrEmpty<unsigned long>(Field(row, "outputs"));
+			const auto input = Json::Get<unsigned long>(row, "input");
+			const auto outputs = Json::ArrayOrEmpty<unsigned long>(Json::Field(row, "outputs"));
 			if (!input || *input >= inputLimit || seenInputs[*input] || !outputs
 				|| outputs->size() > MaxAudioRouteChannels) return false;
 			seenInputs[*input] = true;
@@ -131,23 +95,23 @@ public:
 
 	static bool MixerLevels(const Json::JsonPart& json, double& master, std::vector<double>& buses)
 	{
-		if (const auto level = Field(json, "masterLevel"))
+		if (const auto level = Json::Field(json, "masterLevel"))
 		{
 			const auto number = Number(level);
 			if (!number || !std::isfinite(*number)) return false;
 			master = *number;
 		}
-		const auto field = Field(json, "busLevels");
+		const auto field = Json::Field(json, "busLevels");
 		if (!field) return true;
-		if (const auto decimals = ArrayOrEmpty<double>(field))
+		if (const auto decimals = Json::ArrayOrEmpty<double>(field))
 		{
 			if (std::any_of(decimals->begin(), decimals->end(), [](double value) { return !std::isfinite(value); }))
 				return false;
 			buses = *decimals;
 		}
-		else if (const auto integers = Array<long>(field))
+		else if (const auto integers = Json::Array<long>(field))
 			buses.assign(integers->begin(), integers->end());
-		else if (const auto integers = Array<unsigned long>(field))
+		else if (const auto integers = Json::Array<unsigned long>(field))
 			buses.assign(integers->begin(), integers->end());
 		else
 			return false;
@@ -157,7 +121,7 @@ public:
 	static std::vector<VstEntry> VstChain(const Json::JsonPart& json)
 	{
 		std::vector<VstEntry> entries;
-		if (const auto objects = Array<Json::JsonPart>(Field(json, "vst")))
+		if (const auto objects = Json::Array<Json::JsonPart>(Json::Field(json, "vst")))
 			for (const auto& object : *objects)
 				if (auto entry = VstEntry::FromJson(object)) entries.push_back(std::move(*entry));
 		return entries;
@@ -165,7 +129,7 @@ public:
 
 	static std::optional<std::vector<VstEntry>> Rack(const Json::JsonPart& json, const char* key)
 	{
-		const auto objects = Array<Json::JsonPart>(Field(json, key));
+		const auto objects = Json::Array<Json::JsonPart>(Json::Field(json, key));
 		if (!objects || objects->empty() || objects->size() > MaxActiveRackPlugins) return std::nullopt;
 		std::vector<VstEntry> entries;
 		entries.reserve(objects->size());
@@ -228,16 +192,16 @@ bool JamFile::MidiStreamRack::Valid() const
 
 bool JamFile::ParseMidiChannelRoutes(const Json::JsonPart& json, std::array<midi::MidiChannelRoute, 16>& routes)
 {
-	const auto field = Reader::Field(json, "midiChannelRoutes");
+	const auto field = Json::Field(json, "midiChannelRoutes");
 	if (!field) return true;
-	const auto channels = Reader::Array<Json::JsonPart>(field);
+	const auto channels = Json::Array<Json::JsonPart>(field);
 	if (!channels || channels->size() != routes.size()) return false;
 	std::size_t totalBytes = 0u;
 	for (std::size_t channel = 0; channel < channels->size(); ++channel)
 	{
 		const auto& object = (*channels)[channel];
 		auto& ids = routes[channel].PluginIds;
-		const auto entries = Reader::ArrayOrEmpty<std::string>(Reader::Field(object, "plugins"));
+		const auto entries = Json::ArrayOrEmpty<std::string>(Json::Field(object, "plugins"));
 		if (!entries || entries->size() > MaxMidiRouteRecoveryIdsPerChannel) return false;
 		for (const auto& id : *entries)
 		{
@@ -245,9 +209,9 @@ bool JamFile::ParseMidiChannelRoutes(const Json::JsonPart& json, std::array<midi
 			totalBytes += id.size();
 		}
 		ids = *entries;
-		if (const auto raw = Reader::Field(object, "rawPluginIdsBase64"))
+		if (const auto raw = Json::Field(object, "rawPluginIdsBase64"))
 		{
-			const auto encoded = Reader::Array<std::string>(raw);
+			const auto encoded = Json::Array<std::string>(raw);
 			if (!encoded || !ids.empty() || encoded->size() > MaxMidiRouteRecoveryIdsPerChannel) return false;
 			ids.reserve(encoded->size());
 			for (const auto& item : *encoded)
@@ -358,14 +322,14 @@ bool JamFile::Reader::FormatVersion(const std::string& text, JamFile& jam)
 
 bool JamFile::Reader::TriggerHistories(const Json::JsonPart& json, JamFile& jam)
 {
-	const auto field = Field(json, "triggerHistories");
+	const auto field = Json::Field(json, "triggerHistories");
 	if (!field) return true;
-	const auto histories = ArrayOrEmpty<Json::JsonPart>(field);
+	const auto histories = Json::ArrayOrEmpty<Json::JsonPart>(field);
 	if (!histories) return false;
 	for (const auto& object : *histories)
 	{
-		const auto id = Get<std::string>(object, "triggerId");
-		const auto entries = ArrayOrEmpty<Json::JsonPart>(Field(object, "takes"));
+		const auto id = Json::Get<std::string>(object, "triggerId");
+		const auto entries = Json::ArrayOrEmpty<Json::JsonPart>(Json::Field(object, "takes"));
 		if (!id || id->empty() || !entries || entries->size() > MaxTriggerHistoryPerTrigger) return false;
 		if (std::any_of(jam.TriggerHistories.begin(), jam.TriggerHistories.end(), [&](const auto& existing)
 			{ return existing.TriggerId == *id; })) return false;
@@ -375,8 +339,8 @@ bool JamFile::Reader::TriggerHistories(const Json::JsonPart& json, JamFile& jam)
 		for (const auto& entry : *entries)
 		{
 			const auto sourceType = Json::GetUnsigned(entry, "sourceType");
-			const auto sourceId = Get<std::string>(entry, "sourceTakeId");
-			const auto targetId = Get<std::string>(entry, "targetTakeId");
+			const auto sourceId = Json::Get<std::string>(entry, "sourceTakeId");
+			const auto targetId = Json::Get<std::string>(entry, "targetTakeId");
 			if (!sourceType || *sourceType > 2u || !sourceId || !targetId || targetId->empty()) return false;
 			history.Takes.push_back({*sourceType, *sourceId, *targetId});
 		}
@@ -387,7 +351,7 @@ bool JamFile::Reader::TriggerHistories(const Json::JsonPart& json, JamFile& jam)
 
 bool JamFile::Reader::Transport(const Json::JsonPart& json, JamFile& jam)
 {
-	if (const auto field = Field(json, "initialized"))
+	if (const auto field = Json::Field(json, "initialized"))
 	{
 		const auto initialized = std::get_if<bool>(field);
 		if (!initialized)
@@ -399,9 +363,9 @@ bool JamFile::Reader::Transport(const Json::JsonPart& json, JamFile& jam)
 	}
 	if (jam.TransportInitialised)
 	{
-		const auto masterLength = Get<unsigned long>(json, "masterLengthSamps");
-		const auto quantise = Get<unsigned long>(json, "quantiseSamps");
-		const auto absolute = Get<std::string>(json, "absoluteSamplePos");
+		const auto masterLength = Json::Get<unsigned long>(json, "masterLengthSamps");
+		const auto quantise = Json::Get<unsigned long>(json, "quantiseSamps");
+		const auto absolute = Json::Get<std::string>(json, "absoluteSamplePos");
 		if (!masterLength || *masterLength == 0u || *masterLength > MaxLoopLengthSamps || !quantise || *quantise == 0u || !absolute)
 		{
 			std::cout << "JamFile: invalid essential transport field" << std::endl;
@@ -416,37 +380,37 @@ bool JamFile::Reader::Transport(const Json::JsonPart& json, JamFile& jam)
 		jam.MasterLengthSamps = *masterLength;
 		jam.QuantiseSamps = static_cast<unsigned int>(*quantise);
 		jam.AbsoluteSamplePos = *position;
-		jam.Quantisation = Quantisation(Value<std::string>(json, "quantisation"));
+		jam.Quantisation = Quantisation(Json::Value<std::string>(json, "quantisation"));
 	}
 	jam.PlaybackRate = PlaybackRate(json, "playbackRate");
 	jam.MasterRecordingPlaybackRate = PlaybackRate(json, "masterRecordingPlaybackRate");
 	if (const auto bpi = Json::GetUnsigned(json, "masterBeatsPerInterval"); bpi && *bpi > 0u && *bpi <= 8192u)
 		jam.MasterBeatsPerInterval = *bpi;
-	if (const auto state = Get<std::string>(json, "globalMidiQuantState"))
+	if (const auto state = Json::Get<std::string>(json, "globalMidiQuantState"))
 		jam.GlobalMidiQuantStateValue = *state == "all" ? GlobalMidiQuantState::All
 			: *state == "mixed" ? GlobalMidiQuantState::Mixed : GlobalMidiQuantState::Off;
 	const auto identity = [](const Json::JsonPart& object, const char* key)
 	{
-		const auto value = Get<std::string>(object, key);
+		const auto value = Json::Get<std::string>(object, key);
 		return value && value->size() <= 1024u ? *value : std::string{};
 	};
 	jam.MasterAudioLoopId = identity(json, "masterAudioLoopId");
-	if (const auto chosen = Field(json, "chosenMaster"))
+	if (const auto chosen = Json::Field(json, "chosenMaster"))
 	{
 		jam.ChosenMaster.emplace(); // Present but invalid stays distinct from legacy absence.
 		if (const auto fields = std::get_if<Json::JsonPart>(chosen))
 		{
 			jam.ChosenMaster->StationId = identity(*fields, "stationId");
 			jam.ChosenMaster->TakeId = identity(*fields, "takeId");
-			if (Field(*fields, "audioLoopId")) jam.ChosenMaster->AudioLoopId = identity(*fields, "audioLoopId");
+			if (Json::Field(*fields, "audioLoopId")) jam.ChosenMaster->AudioLoopId = identity(*fields, "audioLoopId");
 		}
 	}
-	if (const auto fraction = Get<unsigned long>(json, "defaultMidiQuantFraction");
+	if (const auto fraction = Json::Get<unsigned long>(json, "defaultMidiQuantFraction");
 		fraction && *fraction < midi::MidiQuantisationFractionCount)
 		jam.DefaultMidiQuantFraction = static_cast<midi::MidiQuantisationFraction>(*fraction);
-	if (Field(json, "globalPhaseOffsetSamps"))
+	if (Json::Field(json, "globalPhaseOffsetSamps"))
 		jam.GlobalPhaseOffsetSamps = Offset(json, "globalPhaseOffsetSamps");
-	jam.TransportOffsetLoopFrac = Value<double>(json, "transportOffsetLoopFrac");
+	jam.TransportOffsetLoopFrac = Json::Value<double>(json, "transportOffsetLoopFrac");
 	if (!std::isfinite(jam.TransportOffsetLoopFrac) || jam.TransportOffsetLoopFrac < -1.0 || jam.TransportOffsetLoopFrac > 1.0)
 	{
 		std::cout << "JamFile: invalid transport offset" << std::endl;
@@ -457,7 +421,7 @@ bool JamFile::Reader::Transport(const Json::JsonPart& json, JamFile& jam)
 
 void JamFile::Reader::LegacyFields(const Json::JsonPart& json, JamFile& jam)
 {
-	if (const auto field = Field(json, "globalmidiquantstate"))
+	if (const auto field = Json::Field(json, "globalmidiquantstate"))
 	{
 		if (const auto text = std::get_if<std::string>(field))
 		{
@@ -472,14 +436,14 @@ void JamFile::Reader::LegacyFields(const Json::JsonPart& json, JamFile& jam)
 			jam.GlobalMidiQuantStateValue = *number == static_cast<int>(GlobalMidiQuantState::Off) ? GlobalMidiQuantState::Off
 				: *number == static_cast<int>(GlobalMidiQuantState::All) ? GlobalMidiQuantState::All : GlobalMidiQuantState::Mixed;
 	}
-	if (Field(json, "globalphaseoffsetsamps"))
+	if (Json::Field(json, "globalphaseoffsetsamps"))
 		jam.GlobalPhaseOffsetSamps = Offset(json, "globalphaseoffsetsamps");
-	if (const auto field = Field(json, "transportoffsetloopfrac"))
+	if (const auto field = Json::Field(json, "transportoffsetloopfrac"))
 	{
 		const auto value = Number(field).value_or(0.0);
 		jam.TransportOffsetLoopFrac = std::isfinite(value) ? std::clamp(value, -1.0, 1.0) : 0.0;
 	}
-	jam.Quantisation = Quantisation(Value<std::string>(json, "quantisation"));
+	jam.Quantisation = Quantisation(Json::Value<std::string>(json, "quantisation"));
 }
 
 std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
@@ -496,7 +460,7 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 		std::cout << "JamFile: root is not an object" << std::endl;
 		return std::nullopt;
 	}
-	const auto name = Reader::Get<std::string>(*json, "name");
+	const auto name = Json::Get<std::string>(*json, "name");
 	if (!name) return std::nullopt;
 
 	JamFile jam{};
@@ -505,7 +469,7 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 	jam.FormatMajor = jam.FormatMinor = jam.FormatPatch = 0u;
 	jam.QuantiseSamps = 0u;
 
-	const auto version = Reader::Field(*json, "formatVersion");
+	const auto version = Json::Field(*json, "formatVersion");
 	if (version)
 	{
 		const auto text = std::get_if<std::string>(version);
@@ -518,13 +482,13 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 	}
 	else
 	{
-		if (const auto ninjam = Reader::Get<Json::JsonPart>(*json, "ninjam"))
+		if (const auto ninjam = Json::Get<Json::JsonPart>(*json, "ninjam"))
 			jam.Ninjam = NinjamConfig::FromJson(*ninjam);
-		jam.TimerTicks = Reader::Value<unsigned long>(*json, "timerticks");
-		jam.QuantiseSamps = static_cast<unsigned int>(Reader::Value<unsigned long>(*json, "quantisesamps"));
+		jam.TimerTicks = Json::Value<unsigned long>(*json, "timerticks");
+		jam.QuantiseSamps = static_cast<unsigned int>(Json::Value<unsigned long>(*json, "quantisesamps"));
 	}
 
-	if (const auto stations = Reader::Array<Json::JsonPart>(Reader::Field(*json, "stations")))
+	if (const auto stations = Json::Array<Json::JsonPart>(Json::Field(*json, "stations")))
 	{
 		if (stations->size() > MaxStations)
 		{
@@ -540,7 +504,7 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 	if (!PerformanceGroupPersistence::Read(*json, jam) || !Reader::TriggerHistories(*json, jam))
 		return std::nullopt;
 
-	if (const auto field = Reader::Field(*json, "transport"))
+	if (const auto field = Json::Field(*json, "transport"))
 	{
 		const auto transport = std::get_if<Json::JsonPart>(field);
 		if (!transport)
@@ -1076,12 +1040,12 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 std::optional<JamFile::NinjamConfig> JamFile::NinjamConfig::FromJson(const Json::JsonPart& json)
 {
 	NinjamConfig config;
-	config.Host = Reader::Value<std::string>(json, "host");
-	config.User = Reader::Value<std::string>(json, "user");
-	config.Pass = Reader::Value<std::string>(json, "pass");
-	config.WorkDir = Reader::Value<std::string>(json, "workdir");
-	config.Bpm = Reader::Number(Reader::Field(json, "bpm"));
-	if (const auto bpi = Reader::Get<unsigned long>(json, "bpi")) config.Bpi = *bpi;
+	config.Host = Json::Value<std::string>(json, "host");
+	config.User = Json::Value<std::string>(json, "user");
+	config.Pass = Json::Value<std::string>(json, "pass");
+	config.WorkDir = Json::Value<std::string>(json, "workdir");
+	config.Bpm = Reader::Number(Json::Field(json, "bpm"));
+	if (const auto bpi = Json::Get<unsigned long>(json, "bpi")) config.Bpi = *bpi;
 	if (config.Host.empty() && config.User.empty() && config.Pass.empty() && config.WorkDir.empty())
 		return std::nullopt;
 	return config;
@@ -1089,22 +1053,22 @@ std::optional<JamFile::NinjamConfig> JamFile::NinjamConfig::FromJson(const Json:
 
 std::optional<JamFile::VstEntry> JamFile::VstEntry::FromJson(const Json::JsonPart& json)
 {
-	const auto path = Reader::Get<std::string>(json, "path");
+	const auto path = Json::Get<std::string>(json, "path");
 	if (!path || path->empty()) return std::nullopt;
 	VstEntry entry;
 	entry.Path = *path;
-	entry.Id = Reader::Value<std::string>(json, "id");
-	entry.GroupId = Reader::Value<std::string>(json, "groupId");
-	if (const auto raw = Reader::Get<std::string>(json, "rawIdBase64"))
+	entry.Id = Json::Value<std::string>(json, "id");
+	entry.GroupId = Json::Value<std::string>(json, "groupId");
+	if (const auto raw = Json::Get<std::string>(json, "rawIdBase64"))
 	{
 		const auto bytes = utils::Base64Decode(*raw);
 		if (bytes.empty() || utils::Base64Encode(bytes) != *raw) return std::nullopt;
 		entry.Id.assign(bytes.begin(), bytes.end());
 	}
-	entry.Bypass = Reader::Value<bool>(json, "bypass");
-	entry.AudioEnabled = Reader::Value<bool>(json, "audioEnabled", true);
-	entry.MidiEnabled = Reader::Value<bool>(json, "midiEnabled", true);
-	entry.State = Reader::Value<std::string>(json, "state");
+	entry.Bypass = Json::Value<bool>(json, "bypass");
+	entry.AudioEnabled = Json::Value<bool>(json, "audioEnabled", true);
+	entry.MidiEnabled = Json::Value<bool>(json, "midiEnabled", true);
+	entry.State = Json::Value<std::string>(json, "state");
 	return entry;
 }
 
@@ -1120,20 +1084,20 @@ std::vector<std::uint8_t> JamFile::VstEntry::DecodeState() const
 
 std::optional<JamFile::LoopMix> JamFile::LoopMix::FromJson(const Json::JsonPart& json)
 {
-	const auto type = Reader::Get<std::string>(json, "type");
-	const auto channels = Reader::Field(json, "chans");
+	const auto type = Json::Get<std::string>(json, "type");
+	const auto channels = Json::Field(json, "chans");
 	if (!type || !channels) return std::nullopt;
 
 	LoopMix mix{};
 	if (*type == "wire")
 	{
 		mix.Mix = MIX_WIRE;
-		if (const auto values = Reader::Array<unsigned long>(channels)) mix.Params = *values;
+		if (const auto values = Json::Array<unsigned long>(channels)) mix.Params = *values;
 	}
 	else if (*type == "pan")
 	{
 		mix.Mix = MIX_PAN;
-		if (const auto values = Reader::Array<double>(channels)) mix.Params = *values;
+		if (const auto values = Json::Array<double>(channels)) mix.Params = *values;
 	}
 	else
 		return std::nullopt;
@@ -1142,23 +1106,23 @@ std::optional<JamFile::LoopMix> JamFile::LoopMix::FromJson(const Json::JsonPart&
 
 std::optional<JamFile::Loop> JamFile::Loop::FromJson(const Json::JsonPart& json)
 {
-	const auto name = Reader::Get<std::string>(json, "name");
-	const auto length = Reader::Get<unsigned long>(json, "length");
+	const auto name = Json::Get<std::string>(json, "name");
+	const auto length = Json::Get<unsigned long>(json, "length");
 	if (!length || *length == 0u || *length > MaxLoopLengthSamps || !name || !IsSafeSidecarPath(*name))
 		return std::nullopt;
 
 	Loop loop{};
 	loop.Name = *name;
 	loop.Length = *length;
-	if (const auto field = Reader::Field(json, "sidecar"))
+	if (const auto field = Json::Field(json, "sidecar"))
 	{
 		const auto path = std::get_if<std::string>(field);
 		if (!path || !IsSafeSidecarPath(*path)) return std::nullopt;
 		loop.Name = *path;
 	}
-	loop.Index = Reader::Value<unsigned long>(json, "index");
-	loop.MasterLoopCount = Reader::Value<unsigned long>(json, "masterloopcount");
-	if (const auto field = Reader::Field(json, "bodyPlayIndex"))
+	loop.Index = Json::Value<unsigned long>(json, "index");
+	loop.MasterLoopCount = Json::Value<unsigned long>(json, "masterloopcount");
+	if (const auto field = Json::Field(json, "bodyPlayIndex"))
 	{
 		const auto index = std::get_if<unsigned long>(field);
 		if (!index || *index >= loop.Length) return std::nullopt;
@@ -1167,32 +1131,32 @@ std::optional<JamFile::Loop> JamFile::Loop::FromJson(const Json::JsonPart& json)
 	else if (loop.Index < loop.Length)
 		loop.BodyPlayIndex = loop.Index;
 
-	loop.Level = Reader::Value<double>(json, "level", 1.0);
-	loop.Speed = Reader::Value<double>(json, "speed", 1.0);
+	loop.Level = Json::Value<double>(json, "level", 1.0);
+	loop.Speed = Json::Value<double>(json, "speed", 1.0);
 	if (!std::isfinite(loop.Level) || !std::isfinite(loop.Speed) || loop.Speed <= 0.0)
 		return std::nullopt;
 
-	if (const auto field = Reader::Field(json, "id"))
+	if (const auto field = Json::Field(json, "id"))
 	{
 		const auto id = std::get_if<std::string>(field);
 		if (!id || id->size() > 1024u) return std::nullopt;
 		loop.Id = *id;
 	}
-	if (const auto field = Reader::Field(json, "channel"))
+	if (const auto field = Json::Field(json, "channel"))
 	{
 		const auto channel = std::get_if<unsigned long>(field);
 		if (!channel || *channel >= MaxLoopsPerTake) return std::nullopt;
 		loop.Channel = static_cast<unsigned int>(*channel);
 	}
 
-	loop.MuteGroups = static_cast<unsigned int>(Reader::Value<unsigned long>(json, "mutegroups"));
-	loop.SelectGroups = static_cast<unsigned int>(Reader::Value<unsigned long>(json, "selectgroups"));
-	loop.Muted = Reader::Value<bool>(json, "muted");
+	loop.MuteGroups = static_cast<unsigned int>(Json::Value<unsigned long>(json, "mutegroups"));
+	loop.SelectGroups = static_cast<unsigned int>(Json::Value<unsigned long>(json, "selectgroups"));
+	loop.Muted = Json::Value<bool>(json, "muted");
 	loop.PlaybackOffsetSamps = Reader::Offset(json, "playbackOffsetSamps");
-	if (const auto mix = Reader::Get<Json::JsonPart>(json, "mix"))
+	if (const auto mix = Json::Get<Json::JsonPart>(json, "mix"))
 		if (auto parsed = LoopMix::FromJson(*mix)) loop.Mix = std::move(*parsed);
 	loop.VstChain = Reader::VstChain(json);
-	loop.CapturedMidiStreamId = Reader::Value<std::string>(json, "capturedMidiStream");
+	loop.CapturedMidiStreamId = Json::Value<std::string>(json, "capturedMidiStream");
 	if (auto channels = ParseAllowedMidiChannels(json)) loop.AllowedMidiChannels = std::move(*channels);
 	if (!ParseMidiChannelRoutes(json, loop.MidiChannelRoutes)
 		|| !ValidSavedRouting(loop.VstChain, loop.MidiChannelRoutes, true)) return std::nullopt;
@@ -1201,14 +1165,14 @@ std::optional<JamFile::Loop> JamFile::Loop::FromJson(const Json::JsonPart& json)
 
 bool JamFile::Reader::MidiStreams(const Json::JsonPart& json, std::vector<MidiStream>& streams)
 {
-	const auto field = Field(json, "midiStreams");
+	const auto field = Json::Field(json, "midiStreams");
 	if (!field) return true;
-	const auto objects = ArrayOrEmpty<Json::JsonPart>(field);
+	const auto objects = Json::ArrayOrEmpty<Json::JsonPart>(field);
 	if (!objects || objects->size() > MaxMidiStreamsPerTake) return false;
 	for (const auto& object : *objects)
 	{
-		const auto sidecar = Get<std::string>(object, "sidecar");
-		const auto origin = Get<std::string>(object, "automationGlobalSampleOrigin");
+		const auto sidecar = Json::Get<std::string>(object, "sidecar");
+		const auto origin = Json::Get<std::string>(object, "automationGlobalSampleOrigin");
 		const auto channel = Json::GetUnsigned(object, "channel");
 		const auto length = Json::GetUnsigned(object, "logicalLength");
 		if (!sidecar || !origin || !channel || !length || !IsSafeSidecarPath(*sidecar)
@@ -1225,24 +1189,24 @@ bool JamFile::Reader::MidiStreams(const Json::JsonPart& json, std::vector<MidiSt
 		}
 
 		MidiStream stream;
-		stream.Id = Value<std::string>(object, "id");
+		stream.Id = Json::Value<std::string>(object, "id");
 		stream.SidecarPath = *sidecar;
-		stream.Device = Value<std::string>(object, "device");
+		stream.Device = Json::Value<std::string>(object, "device");
 		stream.Channel = *channel;
 		stream.LogicalLength = *length;
 		stream.AutomationGlobalSampleOrigin = *position;
-		if (const auto enabled = Get<bool>(object, "midiQuantEnabled")) stream.MidiQuantEnabled = *enabled;
+		if (const auto enabled = Json::Get<bool>(object, "midiQuantEnabled")) stream.MidiQuantEnabled = *enabled;
 		if (const auto fraction = Json::GetUnsigned(object, "midiQuantFraction"); fraction && *fraction < midi::MidiQuantisationFractionCount)
 			stream.MidiQuantFraction = static_cast<int>(*fraction);
-		if (Field(object, "phaseOffsetSamps")) stream.PhaseOffsetSamps = Offset(object, "phaseOffsetSamps");
+		if (Json::Field(object, "phaseOffsetSamps")) stream.PhaseOffsetSamps = Offset(object, "phaseOffsetSamps");
 
-		if (const auto rackField = Field(object, "rack"))
+		if (const auto rackField = Json::Field(object, "rack"))
 		{
 			if (const auto rack = std::get_if<Json::JsonPart>(rackField))
 			{
 				if (auto entries = Rack(*rack, "vst"))
 				{
-					MidiStreamRack saved{std::move(*entries), Value<std::string>(*rack, "ingressPluginId")};
+					MidiStreamRack saved{std::move(*entries), Json::Value<std::string>(*rack, "ingressPluginId")};
 					if (saved.Valid()) stream.Rack = std::move(saved);
 				}
 			}
@@ -1257,11 +1221,11 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(const Json::JsonPar
 {
 	// A named empty take still owns routes, levels, quantisation and plugins.
 	LoopTake take;
-	take.Name = Reader::Value<std::string>(json, "name");
+	take.Name = Json::Value<std::string>(json, "name");
 	if (take.Name.empty() || !Reader::MixerLevels(json, take.MasterLevel, take.BusLevels)
 		|| !Reader::AudioRoutes(json, MaxLoopsPerTake, take)) return std::nullopt;
-	take.Id = Reader::Value<std::string>(json, "id");
-	if (const auto loops = Reader::Array<Json::JsonPart>(Reader::Field(json, "loops")))
+	take.Id = Json::Value<std::string>(json, "id");
+	if (const auto loops = Json::Array<Json::JsonPart>(Json::Field(json, "loops")))
 	{
 		if (loops->size() > MaxLoopsPerTake) return std::nullopt;
 		for (const auto& object : *loops)
@@ -1269,29 +1233,29 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(const Json::JsonPar
 	}
 
 	take.VstChain = Reader::VstChain(json);
-	take.CapturedMidiStreamId = Reader::Value<std::string>(json, "capturedMidiStream");
+	take.CapturedMidiStreamId = Json::Value<std::string>(json, "capturedMidiStream");
 	if (auto channels = ParseAllowedMidiChannels(json)) take.AllowedMidiChannels = std::move(*channels);
 	if (!ParseMidiChannelRoutes(json, take.MidiChannelRoutes)
 		|| !ValidSavedRouting(take.VstChain, take.MidiChannelRoutes, true)) return std::nullopt;
 
-	if (const auto field = Reader::Field(json, "midiquantenabled"))
+	if (const auto field = Json::Field(json, "midiquantenabled"))
 	{
 		if (const auto flag = std::get_if<bool>(field)) take.MidiQuantEnabled = *flag;
 		else take.MidiQuantEnabled = Reader::Number(field).value_or(0.0) != 0.0;
 	}
-	if (const auto fraction = Reader::LegacyInt(Reader::Field(json, "midiquantfraction")))
+	if (const auto fraction = Reader::LegacyInt(Json::Field(json, "midiquantfraction")))
 		take.MidiQuantFraction = midi::MidiQuantisation::FractionIndex(midi::MidiQuantisation::ClampFractionIndex(*fraction));
 	take.TakePhaseOffsetSamps = Reader::Offset(json, "takephaseoffsetsamps");
-	take.MidiPlayIndex = Reader::Value<unsigned long>(json, "midiPlayIndex");
-	take.MidiPlayLength = Reader::Value<unsigned long>(json, "midiPlayLength");
-	if (const auto field = Reader::Field(json, "midiQuantTransportStart"))
+	take.MidiPlayIndex = Json::Value<unsigned long>(json, "midiPlayIndex");
+	take.MidiPlayLength = Json::Value<unsigned long>(json, "midiPlayLength");
+	if (const auto field = Json::Field(json, "midiQuantTransportStart"))
 	{
 		const auto text = std::get_if<std::string>(field);
 		const auto position = text ? ParseStrictUint64(*text) : std::nullopt;
 		if (!position) return std::nullopt;
 		take.MidiQuantTransportStart = *position;
 	}
-	if (const auto field = Reader::Field(json, "midiSourcePosition"))
+	if (const auto field = Json::Field(json, "midiSourcePosition"))
 	{
 		const auto text = std::get_if<std::string>(field);
 		if (!text) return std::nullopt;
@@ -1303,7 +1267,7 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(const Json::JsonPar
 	}
 	if (!Reader::MidiStreams(json, take.MidiStreams)) return std::nullopt;
 
-	const auto baseIntervalText = Reader::Get<std::string>(json, "midiBaseIntervalSamps");
+	const auto baseIntervalText = Json::Get<std::string>(json, "midiBaseIntervalSamps");
 	const auto baseDivisions = Json::GetUnsigned(json, "midiBaseDivisions");
 	const auto baseInterval = baseIntervalText ? ParseStrictUint64(*baseIntervalText) : std::nullopt;
 	// Old manifests omit this pair and inherit the ordinary grain grid. Invalid
@@ -1332,18 +1296,18 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(const Json::JsonPar
 std::optional<JamFile::Station> JamFile::Station::FromJson(const Json::JsonPart& json)
 {
 	Station station;
-	station.Name = Reader::Value<std::string>(json, "name");
+	station.Name = Json::Value<std::string>(json, "name");
 	if (station.Name.empty() || !Reader::MixerLevels(json, station.MasterLevel, station.BusLevels)
 		|| !Reader::AudioRoutes(json, MaxAudioRouteChannels, station)) return std::nullopt;
-	station.Id = Reader::Value<std::string>(json, "id");
-	if (const auto field = Reader::Field(json, "muted"))
+	station.Id = Json::Value<std::string>(json, "id");
+	if (const auto field = Json::Field(json, "muted"))
 	{
 		const auto muted = std::get_if<bool>(field);
 		if (!muted) return std::nullopt;
 		station.Muted = *muted;
 	}
-	station.StationType = static_cast<unsigned int>(Reader::Value<unsigned long>(json, "stationtype"));
-	if (const auto takes = Reader::Array<Json::JsonPart>(Reader::Field(json, "takes")))
+	station.StationType = static_cast<unsigned int>(Json::Value<unsigned long>(json, "stationtype"));
+	if (const auto takes = Json::Array<Json::JsonPart>(Json::Field(json, "takes")))
 	{
 		if (takes->size() > MaxTakesPerStation) return std::nullopt;
 		for (const auto& object : *takes)
@@ -1354,7 +1318,7 @@ std::optional<JamFile::Station> JamFile::Station::FromJson(const Json::JsonPart&
 	station.VstChain = Reader::VstChain(json);
 	if (!ParseMidiChannelRoutes(json, station.MidiChannelRoutes)) return std::nullopt;
 
-	const auto rackMode = Reader::Get<std::string>(json, "rackMode");
+	const auto rackMode = Json::Get<std::string>(json, "rackMode");
 	if (rackMode && *rackMode == "newRackPerTake") station.RackMode = VstRackMode::NewRackPerTake;
 	else if (rackMode && *rackMode == "newRackPerLoop") station.RackMode = VstRackMode::NewRackPerLoop;
 	const auto parseRack = [](const Json::JsonPart& part, const char* key) -> std::optional<std::vector<VstEntry>>
@@ -1364,7 +1328,7 @@ std::optional<JamFile::Station> JamFile::Station::FromJson(const Json::JsonPart&
 		return entries;
 	};
 	station.RackTemplate = parseRack(json, "rackTemplate");
-	const auto activeRack = Reader::Field(json, "activeRack");
+	const auto activeRack = Json::Field(json, "activeRack");
 	// A saved null means the Station had no active rack. Only older JAMs
 	// without this field can adopt a live group or arm from legacy settings.
 	station.AdoptLegacyRack = activeRack == nullptr;
@@ -1376,12 +1340,12 @@ std::optional<JamFile::Station> JamFile::Station::FromJson(const Json::JsonPart&
 				station.ActiveRack = VstRackGroup{*channel, std::move(*entries)};
 	}
 
-	if (const auto routes = Reader::Array<Json::JsonPart>(Reader::Field(json, "sharedTemplateRoutes")))
+	if (const auto routes = Json::Array<Json::JsonPart>(Json::Field(json, "sharedTemplateRoutes")))
 	{
 		for (const auto& route : *routes)
 		{
-			const auto streamId = Reader::Get<std::string>(route, "streamId");
-			const auto groupId = Reader::Get<std::string>(route, "groupId");
+			const auto streamId = Json::Get<std::string>(route, "streamId");
+			const auto groupId = Json::Get<std::string>(route, "groupId");
 			if (!streamId || streamId->empty() || !NativeMidiSidecar::ValidatePluginIdentity(*streamId)
 				|| !groupId || groupId->empty() || !NativeMidiSidecar::ValidatePluginIdentity(*groupId)) continue;
 			station.SharedTemplateRoutes.try_emplace(*streamId, *groupId);
@@ -1389,7 +1353,7 @@ std::optional<JamFile::Station> JamFile::Station::FromJson(const Json::JsonPart&
 	}
 	const auto parseLiveRacks = [&](const char* key, std::vector<VstRackGroup>& groups)
 	{
-		const auto objects = Reader::Array<Json::JsonPart>(Reader::Field(json, key));
+		const auto objects = Json::Array<Json::JsonPart>(Json::Field(json, key));
 		if (!objects) return;
 		std::uint16_t usedChannels = 0u;
 		for (const auto& object : *objects)
