@@ -691,24 +691,25 @@ TEST(MidiLoopAutomation, PublishedOverwriteIsCoherentDuringAudioAndRenderReads)
 	bool coherent = true;
 	unsigned int overlapReads = 0u;
 	std::uint16_t cursor = 0u;
-	std::array<std::pair<float, float>, 2u> points{};
+	const auto& lane = loop.GetLane(0u);
 	for (unsigned int read = 0u; read < 256u; ++read)
 	{
 		readerReady.store(read + 1u, std::memory_order_release);
 		do
 		{
-			const auto currentCount = loop.SnapshotAutomationLanePoints(0u, points.data(), points.size());
-			coherent &= currentCount == 1u && points[0].first == 0.0f
-				&& (points[0].second == 0.2f || points[0].second == 0.8f);
-			const auto currentValue = loop.GetAutomationValueAtCursor(0u, 0.5, cursor);
+			const auto points = lane.PublishedPoints.load();
+			coherent &= points && points->PointCount == 1u && points->Points[0].first == 0.0f
+				&& (points->Points[0].second == 0.2f || points->Points[0].second == 0.8f);
+			const auto currentValue = lane.ValueAtCursor(0.5, cursor);
 			coherent &= !currentValue || *currentValue == 0.2f || *currentValue == 0.8f;
 			++overlapReads;
 			std::this_thread::yield();
 		} while (publishedEdit.load(std::memory_order_acquire) < read + 1u);
 		const auto expected = (read & 1u) ? 0.8f : 0.2f;
-		const auto count = loop.SnapshotAutomationLanePoints(0u, points.data(), points.size());
-		coherent &= count == 1u && points[0].first == 0.0f && points[0].second == expected;
-		const auto value = loop.GetAutomationValueAtCursor(0u, 0.5, cursor);
+		const auto points = lane.PublishedPoints.load();
+		coherent &= points && points->PointCount == 1u && points->Points[0].first == 0.0f
+			&& points->Points[0].second == expected;
+		const auto value = lane.ValueAtCursor(0.5, cursor);
 		coherent &= value && *value == expected;
 		readCount.store(read + 1u, std::memory_order_release);
 	}
@@ -717,9 +718,31 @@ TEST(MidiLoopAutomation, PublishedOverwriteIsCoherentDuringAudioAndRenderReads)
 	EXPECT_GE(readCount.load(), 256u);
 	EXPECT_GE(overlapReads, 256u);
 	EXPECT_TRUE(coherent);
-	const auto finalValue = loop.GetAutomationValueAtCursor(0u, 0.5, cursor);
+	const auto finalValue = lane.ValueAtCursor(0.5, cursor);
 	ASSERT_TRUE(finalValue);
 	EXPECT_FLOAT_EQ(0.8f, *finalValue);
+}
+
+TEST(MidiLoopAutomation, ExhaustedBorrowDiffersFromAnEmptyLane)
+{
+	midi::AutomationLane lane;
+	std::uint16_t cursor = 4u;
+	lane.Edit(0.25f, 0.8f, 1000.0f, 1000u);
+
+	std::array<decltype(lane.PublishedPoints.borrow()), 8u> leases;
+	for (auto& lease : leases)
+	{
+		lease = lane.PublishedPoints.borrow();
+		ASSERT_TRUE(lease);
+	}
+	EXPECT_FALSE(lane.ValueAtCursor(0.5, cursor));
+	EXPECT_EQ(4u, cursor);
+
+	ASSERT_TRUE(lane.ClearPoints());
+	const auto value = lane.ValueAtCursor(0.5, cursor);
+	ASSERT_TRUE(value);
+	EXPECT_FLOAT_EQ(0.0f, *value);
+	EXPECT_EQ(4u, cursor);
 }
 
 TEST(MidiLoopAutomation, RetiredPointsStayAliveUntilAudioBorrowEnds)
@@ -727,10 +750,11 @@ TEST(MidiLoopAutomation, RetiredPointsStayAliveUntilAudioBorrowEnds)
 	MidiLoop loop(1000.0f);
 	loop.ReplaceRecordedEvents(nullptr, 0u, 1000u);
 	loop.SetAutomationValueAtFrac(0u, 0.25, 0.2f);
-	auto borrowed = loop.GetLane(0u).PublishedPoints.borrow();
+	const auto& lane = loop.GetLane(0u);
+	auto borrowed = lane.PublishedPoints.borrow();
 	ASSERT_TRUE(borrowed);
 	ASSERT_EQ(1u, borrowed->PointCount);
-	auto owned = loop.GetLane(0u).PublishedPoints.load();
+	auto owned = lane.PublishedPoints.load();
 	std::weak_ptr<const midi::AutomationLane::PointSet> oldPoints = owned;
 	owned.reset();
 	loop.OverwriteAutomationWindow(0u, 0u, 1000u, 0.8f);
@@ -741,7 +765,7 @@ TEST(MidiLoopAutomation, RetiredPointsStayAliveUntilAudioBorrowEnds)
 	loop.CollectAutomationPointSnapshots();
 	EXPECT_TRUE(oldPoints.expired());
 	std::uint16_t cursor = 0u;
-	const auto finalValue = loop.GetAutomationValueAtCursor(0u, 0.5, cursor);
+	const auto finalValue = lane.ValueAtCursor(0.5, cursor);
 	ASSERT_TRUE(finalValue);
 	EXPECT_FLOAT_EQ(0.8f, *finalValue);
 }

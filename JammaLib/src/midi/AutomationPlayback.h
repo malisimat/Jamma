@@ -13,6 +13,7 @@ namespace vst { class IVstPlugin; class VstChain; }
 namespace midi
 {
 	class MidiLoop;
+	struct AutomationLane;
 
 	// Prepared automation and callback cursors. The serialized structural owner
 	// resolves targets and collects publications; audio only borrows and processes.
@@ -45,8 +46,7 @@ namespace midi
 		{
 			vst::IVstPlugin* plugin = nullptr;          // pinned by AutomationDispatchSnapshot
 			unsigned int     paramIdx = 0u;
-			midi::MidiLoop*                   loop = nullptr;            // pinned by AutomationDispatchSnapshot
-			std::uint8_t                      laneIdx = 0u;              // which lane within loop to read
+			const AutomationLane* lane = nullptr; // pinned by Loops in the dispatch snapshot
 			std::uint32_t                     loopLengthSamps = 0u;      // frozen at rebuild
 			std::uint32_t                     automationGlobalSampleOrigin = 0u; // frozen at rebuild; automation origin
 			const engine::LoopTake* take = nullptr; // pinned by the same prepared snapshot

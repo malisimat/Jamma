@@ -2168,14 +2168,17 @@ bool LoopTake::HasCameraContent() const
 	if (hasAudio(_loops) || hasAudio(_backLoops)) return true;
 	// EventCount can read the MIDI-writer buffer before first publication.
 	std::scoped_lock midiLock(_midiCaptureMutex);
-	std::pair<float, float> point;
 	for (const auto& loop : _midiLoops)
 	{
 		if (!loop) continue;
 		if (loop->EventCount() > 0u) return true;
-		for (size_t lane = 0u; lane < midi::MidiLoop::MaxAutomationLanes; ++lane)
-			if (loop->IsAutomationLaneActive(lane) &&
-				loop->SnapshotAutomationLanePoints(lane, &point, 1u) > 0u) return true;
+		for (std::size_t laneIdx = 0u; laneIdx < midi::MidiLoop::MaxAutomationLanes; ++laneIdx)
+		{
+			const auto& lane = loop->GetLane(laneIdx);
+			if (!lane.Mapping.IsActive()) continue;
+			const auto points = lane.PublishedPoints.load();
+			if (points && points->PointCount > 0u) return true;
+		}
 	}
 	return false;
 }

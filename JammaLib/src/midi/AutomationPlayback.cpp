@@ -70,8 +70,7 @@ void AutomationPlayback::Rebuild(const std::vector<std::shared_ptr<engine::LoopT
 				auto& entry = snapshot->Entries[count];
 				entry.plugin = plugin.get();
 				entry.paramIdx = lane.Mapping.TargetParameterIndex;
-				entry.loop = midiLoop.get();
-				entry.laneIdx = static_cast<std::uint8_t>(laneIdx);
+				entry.lane = &lane;
 				entry.loopLengthSamps = midiLoop->LoopLengthSamps();
 				entry.automationGlobalSampleOrigin = midiLoop->AutomationGlobalSampleOrigin();
 				entry.take = take.get();
@@ -108,7 +107,7 @@ void AutomationPlayback::ProcessBlock(std::uint32_t blockStartSample,
 	for (std::size_t i = 0u; i < count; ++i)
 	{
 		const auto& entry = snapshot->Entries[i];
-		if (!entry.plugin || !entry.loop || (entry.take && entry.take->IsCaptureCancelled()))
+		if (!entry.plugin || !entry.lane || (entry.take && entry.take->IsCaptureCancelled()))
 			continue;
 
 		// Editor-driven recording leaves a short per-parameter cool-down so a just
@@ -136,7 +135,7 @@ void AutomationPlayback::ProcessBlock(std::uint32_t blockStartSample,
 			: 0.0;
 
 		auto& state = _automationPlaybackState[i];
-		const auto val = entry.loop->GetAutomationValueAtCursor(entry.laneIdx, frac, state.cursorIdx);
+		const auto val = entry.lane->ValueAtCursor(frac, state.cursorIdx);
 		if (!val) continue;
 
 		const auto generation = entry.plugin->AutomationGeneration();

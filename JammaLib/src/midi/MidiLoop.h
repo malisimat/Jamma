@@ -148,10 +148,32 @@ namespace midi
 		{
 			std::array<std::pair<float, float>, MaxPoints> Points{}; // (frac, value)
 			std::size_t PointCount = 0u;
+
+			void Insert(float frac, float value, float sampleRate, std::uint32_t loopLengthSamps) noexcept;
+
+		private:
+			static float MsToLoopFrac(float ms, float sampleRate, std::uint32_t loopLengthSamps) noexcept;
+			static bool FracIsAheadWithin(float candidateFrac, float startFrac, float windowFrac) noexcept;
 		};
 		// MIDI/UI writers publish immutable point sets. Audio borrows without
 		// shared ownership; render/export use the off-callback owning load.
 		base::PublishedAudioSnapshot<const PointSet> PublishedPoints;
+
+		struct OverwriteWindow
+		{
+			float EndFrac;
+			bool Wraps;
+			bool FullLoop;
+		};
+
+		// Serialized non-audio writer. A failed edit or clear keeps the last publication.
+		void Edit(float frac, float value, float sampleRate, std::uint32_t loopLengthSamps,
+			std::optional<OverwriteWindow> window = std::nullopt) noexcept;
+		bool ClearPoints() noexcept;
+
+		// Advances the cursor within a single borrowed point set. Empty lanes
+		// yield zero. A failed bounded borrow leaves the cursor and parameter alone.
+		std::optional<float> ValueAtCursor(double frac, std::uint16_t& cursorIdx) const noexcept;
 	};
 
 	// In-memory MIDI loop. Records sample-offset-stamped events relative to the
@@ -174,12 +196,10 @@ namespace midi
 		static constexpr std::size_t MaxAutomationLanes = 8u;
 		struct AutomationLaneExport
 		{
-			// Deliberately contains no TargetPlugin pointer.  The owning Station
-			// resolves that runtime identity after its VST chain has loaded.
 			std::uint32_t MatchKey = AutomationMapping::kInactive;
 			unsigned int TargetParameterIndex = 0u;
-		// Transient identity at the export boundary. The sidecar receives an
-		// explicit owner scope and plugin index, never this raw pointer.
+			// Export uses this runtime identity to resolve the saved owner scope
+			// and plugin index. Restore resolves from SavedTarget after racks load.
 			const vst::IVstPlugin* TargetPlugin = nullptr;
 			AutomationTargetIdentity SavedTarget;
 			std::array<std::pair<float, float>, AutomationLane::MaxPoints> Points{};
@@ -402,10 +422,8 @@ namespace midi
 		const AutomationLane& GetLane(std::size_t idx) const noexcept { return _lanes[idx]; }
 
 		// Write a control point for lane laneIdx at fractional loop position frac
-		// (0..1). If a point already exists at (approximately) frac the value is
-		// updated in place; otherwise the point is inserted in frac order. This
-		// non-audio MIDI-pump writer allocates an immutable copy; the callback only
-		// borrows it. Points beyond capacity are dropped (drop-newest).
+		// (0..1). Merge a nearby point or insert in order, evicting a point if
+		// full. This non-audio writer publishes one immutable copy.
 		void SetAutomationValueAtFrac(std::size_t laneIdx, double frac, float value) noexcept;
 
 		// Replace automation in the sample-domain half-open window
@@ -417,21 +435,8 @@ namespace midi
 			std::uint32_t durationSamples,
 			float value) noexcept;
 
-		// Cursor-advancing read on lane laneIdx: advances cursorIdx forward to the
-		// correct bracket for frac, returns the piecewise-linearly interpolated
-		// value. Resets the cursor on loop wrap (detected when frac steps backward).
-		// Amortised O(1) per block. Empty lanes yield zero; a failed bounded
-		// borrow yields no value so the caller can keep its previous parameter.
-		std::optional<float> GetAutomationValueAtCursor(std::size_t laneIdx, double frac,
-			std::uint16_t& cursorIdx) const noexcept;
-
 		// Clear a lane's mapping and control points (non-audio thread; delete key).
 		void ClearAutomationLane(std::size_t laneIdx) noexcept;
-
-		// Clear only a lane's recorded points while preserving mapping metadata.
-		// Used by editor-driven overwrite mode to replace an existing curve from the
-		// first drag event in a new automation-record gesture.
-		void ClearAutomationLanePoints(std::size_t laneIdx) noexcept;
 
 		// Resolve which lane should host editor-driven automation for the given
 		// (plugin, parameter) pair. Resolution rule: first an active lane already
@@ -450,14 +455,6 @@ namespace midi
 			vst::IVstPlugin* plugin,
 			unsigned int paramIdx, const std::string& identity = {});
 
-		// Render-thread read of an immutable lane view. Copies up to maxPoints
-		// (frac, value) pairs into out and returns the count actually copied.
-		std::uint16_t SnapshotAutomationLanePoints(std::size_t laneIdx,
-			std::pair<float, float>* out, std::size_t maxPoints) const noexcept;
-
-		// Whether a lane currently has a mapping wired. Used by the renderer to gate
-		// and highlight active automation bands.
-		bool IsAutomationLaneActive(std::size_t laneIdx) const noexcept;
 		// Off-callback owner pump: reclaim retired point sets after audio borrows end,
 		// including when no further automation edit is published.
 		void CollectAutomationPointSnapshots();
@@ -550,29 +547,7 @@ namespace midi
 		const PlaybackSnapshot* AcquirePlaybackSnapshot() const noexcept;
 		void ReleasePlaybackSnapshot() const noexcept;
 
-		// --- Automation point helpers ---
 		static constexpr std::uint32_t MidiModelUpdateIntervalSamps = constants::DefaultSampleRate / 30u;
-		static constexpr float AutomationMergeWindowMs = 10.0f;
-		static constexpr float AutomationFutureProtectWindowMs = 800.0f;
-
-		// Convert a duration in milliseconds to a fractional position within the
-		// loop, clamped to [0, 1]. Returns 0 when loop length or sample rate is not resolved.
-		static float MsToLoopFrac(float ms, float sampleRate, std::uint32_t loopLengthSamps) noexcept;
-
-		// True when candidateFrac falls inside the half-open circular window
-		// [startFrac, startFrac + windowFrac) (with loop wraparound).
-		static bool FracIsAheadWithin(float candidateFrac, float startFrac, float windowFrac) noexcept;
-
-		static float ClampAutomationFrac(double frac) noexcept;
-		static void InsertOrUpdateAutomationPoint(
-			std::array<std::pair<float, float>, AutomationLane::MaxPoints>& points,
-			std::size_t& count,
-			float sampleRate,
-			std::uint32_t loopLengthSamps,
-			float frac,
-			float value) noexcept;
-		static float SampleToAutomationFrac(std::uint32_t sample, std::uint32_t loopLengthSamps) noexcept;
-		static bool FracWithinOverwriteWindow(float frac, float startFrac, float endFrac, bool wraps) noexcept;
 
 		std::array<MidiEvent, DefaultCapacity> _events{};
 		std::array<MidiEvent, DefaultCapacity> _completionScratch{};
