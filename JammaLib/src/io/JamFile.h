@@ -42,7 +42,7 @@ namespace io
 		};
 
 		static std::optional<JamFile> FromStream(std::stringstream ss);
-		static bool ToStream(JamFile jam, std::stringstream& ss, std::string* error = nullptr);
+		static bool ToStream(const JamFile& jam, std::stringstream& ss, std::string* error = nullptr);
 		static const std::string DefaultJson;
 		static constexpr unsigned int CurrentFormatMajor = 0u;
 		static constexpr unsigned int CurrentFormatMinor = 3u;
@@ -75,7 +75,7 @@ namespace io
 			std::optional<double> Bpm;
 			std::optional<unsigned long> Bpi;
 
-			static std::optional<NinjamConfig> FromJson(Json::JsonPart json);
+			static std::optional<NinjamConfig> FromJson(const Json::JsonPart& json);
 		};
 
 		struct LoopMix
@@ -89,7 +89,7 @@ namespace io
 			MixType Mix;
 			std::variant<std::vector<unsigned long>,std::vector<double>> Params;
 
-			static std::optional<LoopMix> FromJson(Json::JsonPart json);
+			static std::optional<LoopMix> FromJson(const Json::JsonPart& json);
 		};
 
 		// Describes a single VST entry in a VstChain.
@@ -109,7 +109,7 @@ namespace io
 			bool MidiEnabled = true;
 			std::string GroupId; // Empty for legacy serial rack slots.
 
-			static std::optional<VstEntry> FromJson(Json::JsonPart json);
+			static std::optional<VstEntry> FromJson(const Json::JsonPart& json);
 
 			// Encode a raw state blob to base64 for storage in State.
 			static std::string EncodeState(const std::vector<std::uint8_t>& blob);
@@ -143,7 +143,7 @@ namespace io
 			std::vector<int> AllowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
 			std::array<midi::MidiChannelRoute, 16> MidiChannelRoutes{};
 
-			static std::optional<Loop> FromJson(Json::JsonPart json);
+			static std::optional<Loop> FromJson(const Json::JsonPart& json);
 		};
 
 		struct AutomationPoint
@@ -222,7 +222,7 @@ namespace io
 			bool HasAudioRoutes = false;
 			std::string Id;
 
-			static std::optional<LoopTake> FromJson(Json::JsonPart json);
+			static std::optional<LoopTake> FromJson(const Json::JsonPart& json);
 		};
 
 		enum class VstRackMode
@@ -261,7 +261,7 @@ namespace io
 			std::vector<std::vector<unsigned long>> AudioRoutes;
 			bool HasAudioRoutes = false;
 			std::string Id;
-			static std::optional<Station> FromJson(Json::JsonPart json);
+			static std::optional<Station> FromJson(const Json::JsonPart& json);
 		};
 
 		struct TriggerHistoryEntry
@@ -313,7 +313,6 @@ namespace io
 	private:
 		static std::optional<std::vector<int>> ParseAllowedMidiChannels(const Json::JsonPart& json);
 		static bool ParseMidiChannelRoutes(const Json::JsonPart& json, std::array<midi::MidiChannelRoute, 16>& routes);
-		static double ParsePlaybackRate(const Json::JsonPart& json, const char* key);
-		static std::optional<double> ParseFiniteNumber(const Json::JsonValue& value) noexcept;
+		class Reader;
 	};
 }

@@ -434,6 +434,63 @@ TEST(JamFile, DistinguishesMissingAndExplicitlyEmptyAudioRoutes)
 	EXPECT_NE(std::string::npos, serialized.str().find("\"audioRoutes\":[]"));
 }
 
+TEST(JamFile, ValidatesAudioRoutesAtBothOwnerLevels)
+{
+	const auto parse = [](const std::string& field)
+	{
+		return Json::FromStream(std::stringstream(R"({"name":"routed")" + field + "}"));
+	};
+	for (const auto& value : {R"(true)", R"([1])", R"([{"input":0,"outputs":true}])",
+		R"([{"input":0,"outputs":[]},{"input":0,"outputs":[]}])", R"([{"input":0,"outputs":[1,1]}])",
+		R"([{"input":0,"outputs":[-1]}])"})
+	{
+		SCOPED_TRACE(value);
+		const auto json = parse(std::string(R"(,"audioRoutes":)") + value);
+		ASSERT_TRUE(json);
+		const auto& owner = std::get<Json::JsonPart>(*json);
+		EXPECT_FALSE(JamFile::Station::FromJson(owner));
+		EXPECT_FALSE(JamFile::LoopTake::FromJson(owner));
+	}
+
+	const auto check = [&]<typename Owner>(std::size_t limit)
+	{
+		const auto missing = parse("");
+		const auto empty = parse(R"(,"audioRoutes":[])");
+		ASSERT_TRUE(missing);
+		ASSERT_TRUE(empty);
+		const auto absent = Owner::FromJson(std::get<Json::JsonPart>(*missing));
+		const auto disconnected = Owner::FromJson(std::get<Json::JsonPart>(*empty));
+		ASSERT_TRUE(absent);
+		ASSERT_TRUE(disconnected);
+		EXPECT_FALSE(absent->HasAudioRoutes);
+		EXPECT_TRUE(disconnected->HasAudioRoutes);
+		EXPECT_TRUE(disconnected->AudioRoutes.empty());
+
+		const auto row = [&](std::size_t input, std::size_t output)
+		{
+			return parse(R"(,"audioRoutes":[{"input":)" + std::to_string(input)
+				+ R"(,"outputs":[)" + std::to_string(output) + "]}]");
+		};
+		const auto maxInput = limit - 1u;
+		const auto maxOutput = JamFile::MaxAudioRouteChannels - 1u;
+		const auto valid = row(maxInput, maxOutput);
+		const auto invalidInput = row(limit, maxOutput);
+		const auto invalidOutput = row(maxInput, JamFile::MaxAudioRouteChannels);
+		ASSERT_TRUE(valid);
+		ASSERT_TRUE(invalidInput);
+		ASSERT_TRUE(invalidOutput);
+		const auto routed = Owner::FromJson(std::get<Json::JsonPart>(*valid));
+		ASSERT_TRUE(routed);
+		ASSERT_EQ(limit, routed->AudioRoutes.size());
+		EXPECT_TRUE(routed->HasAudioRoutes);
+		EXPECT_EQ((std::vector<unsigned long>{static_cast<unsigned long>(maxOutput)}), routed->AudioRoutes.back());
+		EXPECT_FALSE(Owner::FromJson(std::get<Json::JsonPart>(*invalidInput)));
+		EXPECT_FALSE(Owner::FromJson(std::get<Json::JsonPart>(*invalidOutput)));
+	};
+	check.operator()<JamFile::Station>(JamFile::MaxAudioRouteChannels);
+	check.operator()<JamFile::LoopTake>(JamFile::MaxLoopsPerTake);
+}
+
 TEST(JamFile, SignedTransportOffsetClampsEndpointsAndDefaultsMissingToZero) {
 	for (const auto [serialized, expected] : {
 		std::pair{ "-2", -1.0 },
