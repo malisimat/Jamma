@@ -323,24 +323,17 @@ ActionResult GuiRack::OnAction(GuiAction action)
 
 				// Pre-notify receiver before state change so it can collapse
 				// other takes appropriately based on the new state.
-				if (_receiver)
+				const bool opensRouter = computedState == GuiRackParams::RACK_ROUTER &&
+					_rackState != GuiRackParams::RACK_ROUTER;
+				const bool opensChannels = computedState == GuiRackParams::RACK_CHANNELS &&
+					_rackState == GuiRackParams::RACK_MASTER;
+				if (_receiver && (opensRouter || opensChannels))
 				{
-					if (computedState == GuiRackParams::RACK_ROUTER && _rackState != GuiRackParams::RACK_ROUTER)
-					{
-						GuiAction preNotify;
-						preNotify.ElementType = GuiAction::ACTIONELEMENT_RACK;
-						preNotify.Index = RackStateNotificationIndex;
-						preNotify.Data = GuiAction::GuiInt{(int)GuiRackParams::RACK_ROUTER};
-						_receiver->OnAction(preNotify);
-					}
-					else if (computedState == GuiRackParams::RACK_CHANNELS && _rackState == GuiRackParams::RACK_MASTER)
-					{
-						GuiAction preNotify;
-						preNotify.ElementType = GuiAction::ACTIONELEMENT_RACK;
-						preNotify.Index = RackStateNotificationIndex;
-						preNotify.Data = GuiAction::GuiInt{(int)GuiRackParams::RACK_CHANNELS};
-						_receiver->OnAction(preNotify);
-					}
+					GuiAction preNotify;
+					preNotify.ElementType = GuiAction::ACTIONELEMENT_RACK;
+					preNotify.Index = RackStateNotificationIndex;
+					preNotify.Data = GuiAction::GuiInt{static_cast<int>(computedState)};
+					_receiver->OnAction(preNotify);
 				}
 
 				_rackState = computedState;
@@ -488,15 +481,6 @@ void GuiRack::_OnRackChange(unsigned int index, bool bypassUpdates)
 	}
 
 	SetMasterControlsVisible(_masterControlsVisible);
-
-	//if (_receiver && !bypassUpdates)
-	//{
-	//	GuiAction action;
-	//	action.ElementType = GuiAction::ACTIONELEMENT_RACK;
-	//	action.Index = _index;
-	//	action.Data = GuiAction::GuiInt(_rackState);
-	//	_receiver->OnAction(action);
-	//}
 }
 
 utils::Size2d GuiRack::_CalcSliderSize(utils::Size2d size)

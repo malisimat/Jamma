@@ -113,7 +113,6 @@ Window::Window(Scene& scene,
 
 	_config.Size = { scene.GetSize().Width, scene.GetSize().Height };
 	_config.Position = { scene.Position().X, scene.Position().Y};
-	//_config.Position = { CW_USEDEFAULT, 0};
 	_config.State = WINDOWED;
 	_restoreConfig = _config;
 }
@@ -553,10 +552,6 @@ void Window::Render()
 	}
 
 	_scene->ApplyDeferredHoverUpdates();
-
-	// Save the picker render to bmp:
-	// std::vector<unsigned char> data = _pickContext->GetTexture();
-	// stbi_write_bmp("picker.bmp", _config.Size.Width, _config.Size.Height, 4, data.data());
 
 	// An empty selection has no halo; avoid both full-screen blur passes.
 	const bool hasSelection = _scene->HasSelection();
@@ -1141,7 +1136,6 @@ ATOM Window::Register(HINSTANCE hInstance, unsigned int largeIconResourceId, uns
 
 void Window::InitStyle(WNDCLASSEX& wcex) noexcept
 {
-	//wcex.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
 	wcex.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
 }
 
@@ -1520,7 +1514,6 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		int winHeight = (int)window->GetSize().Height;
 		int x = GET_X_LPARAM(lParam);
 		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
 
 		TouchMoveAction touchAction;
 		if (message == PointerRefreshMessage)
@@ -1539,33 +1532,6 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		touchAction.Modifiers = window->Modifiers();
 
 		window->OnAction(touchAction);
-
-		/*MOUSEOVERSTATE mouseoverstate = MOUSEOVER_NORMAL;
-
-		mouseoverstate = overComponent->MouseOverState();
-
-		if (ButtonsDown > 0)
-		{
-		// Started mouse capture
-		switch (mouseoverstate)
-		{
-		case MOUSEOVER_HAND:
-		SetCursor(HandCursor);
-		break;
-		case MOUSEOVER_OPENHAND:
-		SetCursor(OpenHandCursor);
-		break;
-		case MOUSEOVER_CLOSEDHAND:
-		SetCursor(ClosedHandCursor);
-		break;
-		case MOUSEOVER_CARET:
-		SetCursor(CaretCursor);
-		break;
-		default:
-		SetCursor(ArrowCursor);
-		break;
-		}
-		}*/
 
 		if (!window->IsTrackingMouse())
 		{
@@ -1841,7 +1807,6 @@ bool Window::BeginRelativePointer(int button, utils::Position2d anchor)
 	_pendingRelativeDelta = {};
 	_relativeButton = button;
 	// Keep the visible cursor free while raw input supplies gesture deltas.
-	// SetCursorPos(_relativeAnchorScreen.x, _relativeAnchorScreen.y);
 	return true;
 }
 
