@@ -2,8 +2,10 @@
 
 #include <string>
 #include <iostream>
+#include <map>
 #include <optional>
-#include "../graphics/Shader.h"
+#include <vector>
+#include "../graphics/GlDrawContext.h"
 #include "Resource.h"
 
 namespace resources

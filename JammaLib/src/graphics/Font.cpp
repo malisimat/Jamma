@@ -2,6 +2,7 @@
 #include "Font.h"
 #include "GlDeleteQueue.h"
 #include "../resources/ResourcePaths.h"
+#include "../utils/GlUtils.h"
 #include "../utils/StringUtils.h"
 #include <iterator>
 #include <limits>

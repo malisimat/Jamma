@@ -263,9 +263,6 @@
     <ClInclude Include="src\utils\ImageUtils.h">
       <Filter>src\utils</Filter>
     </ClInclude>
-    <ClInclude Include="src\graphics\Shader.h">
-      <Filter>src\graphics</Filter>
-    </ClInclude>
     <ClInclude Include="src\engine\PerformanceGroups.h">
       <Filter>src\engine</Filter>
     </ClInclude>
@@ -975,9 +972,6 @@
     </ClCompile>
     <ClCompile Include="src\utils\ImageUtils.cpp">
       <Filter>src\utils</Filter>
-    </ClCompile>
-    <ClCompile Include="src\graphics\Shader.cpp">
-      <Filter>src\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\engine\PerformanceGroupService.cpp">
       <Filter>src\engine</Filter>

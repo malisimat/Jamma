@@ -1,4 +1,7 @@
 #include "ShaderResource.h"
+#include <fstream>
+#include <sstream>
+#include "../utils/GlUtils.h"
 #include "../utils/StringUtils.h"
 #include "../graphics/GlDeleteQueue.h"
 #include "glm/gtc/type_ptr.hpp"
