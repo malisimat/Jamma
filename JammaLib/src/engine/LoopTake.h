@@ -328,7 +328,6 @@ namespace engine
 			return _midiRecordStartSample;
 		}
         bool AdmitTriggerCaptureLength(unsigned long length) const noexcept;
-        void SetTriggerCaptureStop(std::uint32_t stop) noexcept { _triggerCaptureStop = stop; }
         void CompleteMidiIngressPump(std::uint32_t deviceSample);
         bool MidiTriggerCapturePending() const noexcept { return _midiTriggerCapturePending.load(std::memory_order_acquire); }
 		void Play(unsigned long index,
@@ -808,7 +807,6 @@ namespace engine
         // observes only the pending scalar; cancellation uses existing take lifetime.
         std::atomic<bool> _midiTriggerCapturePending{ false };
         bool _midiCaptureCloseRequested = false;
-        std::uint32_t _triggerCaptureStop = 0u;
         unsigned long _midiCaptureFinalLength = 0ul;
         unsigned long _midiCaptureFinalIndex = 0ul;
         LoopTakeState _midiCaptureFinalState = STATE_RECORDING;

@@ -409,7 +409,6 @@ ActionResult Station::TriggerOperation::FinishCapture()
 	if (!AdmitCaptureLength(length)) return ActionResult::NoAction();
 	if (_target)
 	{
-		_target->SetTriggerCaptureStop(_action.MidiSample.value_or(CaptureDeviceSample()));
 		const auto midiBefore = overdub ? 0ul : _target->MidiPlayIndex();
 		const auto midiError = midiInitialPhase ? static_cast<int>(*midiInitialPhase) : errorSamps;
 		_target->Play(playPos, length, endTail, midiError, static_cast<bool>(firstSeed), outputLatency);

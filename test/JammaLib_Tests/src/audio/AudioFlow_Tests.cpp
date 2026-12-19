@@ -605,7 +605,6 @@ public:
 			if (start == punchEnd + age) result.DelayedPunchClosed = !target->IsPunchInActive();
 			if (!productionTrigger && start == trigger + length)
 			{
-				target->SetTriggerCaptureStop(start);
 				target->Play(constants::MaxLoopFadeSamps, length, 0u, 0, false, outputLatency);
 			}
 			std::array<float, block * 2u> input{};
@@ -752,7 +751,6 @@ TEST(AudioFlow, BounceCannotBorrowTemporarySamplesFromOrdinaryAdcSourceStillCapt
 			source->EndMultiWrite(128u, true, Audible::AUDIOSOURCE_ADC);
 		}
 		source->BeginCaptureAudioBoundary(trigger + length, trigger + length, trigger + length);
-		source->SetTriggerCaptureStop(trigger + length);
 		source->Play(constants::MaxLoopFadeSamps, length, 0u);
 		source->BeginCaptureAudioBoundary(trigger + length, trigger + length, trigger + length);
 		source->GetLoops().front()->SetBodyPlayIndex(length - 32u);
