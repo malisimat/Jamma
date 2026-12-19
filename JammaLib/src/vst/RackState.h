@@ -121,6 +121,14 @@ namespace vst
 		static const char* RestoreUnpublishedState(IVstPlugin& plugin,
 			const std::vector<std::uint8_t>& state, bool stateExpected);
 		std::vector<io::JamFile::VstEntry> VstEntries(const SavedStateLookup* savedState = nullptr) const;
+		// The caller snapshots the entries and chain together, then releases its
+		// metadata lock before invoking plugin state APIs.
+		static std::vector<io::JamFile::VstEntry> SaveEntries(const VstChain* chain,
+			std::vector<io::JamFile::VstEntry> entries, const SavedStateLookup* savedState);
+		static bool CaptureGroupEntries(const VstChain* chain, const std::vector<std::wstring>& paths,
+			std::vector<io::JamFile::VstEntry> entries, std::vector<io::JamFile::VstEntry>& output,
+			bool preserveSlotGroups);
+		static bool RestoreGroupEntry(const VstChain* chain, const io::JamFile::VstEntry& entry);
 		enum class StateCapture { UiThread, ReadersStopped, RackCopy };
 		static bool CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries,
 			StateCapture capture = StateCapture::UiThread, const SavedStateLookup* savedState = nullptr);

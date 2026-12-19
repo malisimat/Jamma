@@ -5750,99 +5750,34 @@ std::shared_ptr<vst::IVstPlugin> LoopTake::GetVstPlugin(size_t index) const
 
 std::vector<io::JamFile::VstEntry> LoopTake::VstEntries(const vst::SavedStateLookup* savedState) const
 {
+	std::shared_ptr<vst::VstChain> chain;
 	std::vector<io::JamFile::VstEntry> entries;
-
-	auto chain = _vstChain.load(std::memory_order_acquire);
-	std::vector<std::wstring> paths;
-	std::vector<io::JamFile::VstEntry> savedEntries;
 	{
-		std::lock_guard<std::mutex> lock(_vstPathsMutex);
-		paths = _vstPluginPaths;
-		savedEntries = _vstSavedEntries;
+		std::lock_guard lock(_vstPathsMutex);
+		entries = _vstSavedEntries;
 		chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : _vstChain.load(std::memory_order_acquire);
 	}
-	// Plugin state calls may pump native messages and reenter this owner.
-	entries.reserve(paths.size());
-
-	for (size_t i = 0; i < paths.size(); ++i)
-	{
-		io::JamFile::VstEntry entry = savedEntries[i];
-
-		if (chain && i < chain->NumPlugins())
-		{
-			auto plugin = chain->GetPlugin(i);
-			if (plugin)
-			{
-				entry.Id = plugin->StateId();
-				entry.Bypass = plugin->IsBypassed();
-				entry.AudioEnabled = plugin->AudioEnabled();
-				entry.MidiEnabled = plugin->MidiEnabled();
-				auto blob = savedState ? (*savedState)(*plugin) : plugin->GetState();
-				if (!blob.empty())
-					entry.State = io::JamFile::VstEntry::EncodeState(blob);
-			}
-		}
-
-		entries.push_back(std::move(entry));
-	}
-
-	return entries;
+	return vst::RackState::SaveEntries(chain.get(), std::move(entries), savedState);
 }
 
 bool LoopTake::TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const
 {
-	auto chain = _vstChain.load(std::memory_order_acquire);
+	std::shared_ptr<vst::VstChain> chain;
 	std::vector<std::wstring> paths;
-	std::vector<io::JamFile::VstEntry> savedEntries;
+	std::vector<io::JamFile::VstEntry> entries;
 	{
-		std::lock_guard<std::mutex> lock(_vstPathsMutex);
+		std::lock_guard lock(_vstPathsMutex);
 		paths = _vstPluginPaths;
-		savedEntries = _vstSavedEntries;
+		entries = _vstSavedEntries;
 		chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : _vstChain.load(std::memory_order_acquire);
 	}
-	// Plugin state calls may pump native messages and reenter this owner.
-	std::vector<io::JamFile::VstEntry> entries;
-	if (chain)
-	{
-		if (chain->NumPlugins() != paths.size()) return false;
-		entries.reserve(chain->NumPlugins());
-		for (size_t i = 0; i < chain->NumPlugins(); ++i)
-		{
-			auto plugin = chain->GetPlugin(i);
-			if (!plugin) { entries.push_back(savedEntries[i]); continue; }
-			std::vector<std::uint8_t> blob;
-			if (!plugin->TryCaptureLiveState(blob)) return false;
-			io::JamFile::VstEntry entry;
-			entry.Id = plugin->StateId();
-			entry.Path = utils::EncodeUtf8(paths[i]);
-			entry.Bypass = plugin->IsBypassed();
-			entry.AudioEnabled = plugin->AudioEnabled();
-			entry.MidiEnabled = plugin->MidiEnabled();
-			entry.State = io::JamFile::VstEntry::EncodeState(blob);
-			entries.push_back(std::move(entry));
-		}
-	}
-	output = std::move(entries);
-	return true;
+	return vst::RackState::CaptureGroupEntries(chain.get(), paths, std::move(entries), output, /*preserveSlotGroups=*/false);
 }
 
 bool LoopTake::TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry)
 {
-	auto chain = _vstChain.load(std::memory_order_acquire);
-	if (!chain || entry.Id.empty()) return true;
-	for (size_t i = 0; i < chain->NumPlugins(); ++i)
-	{
-		auto plugin = chain->GetPlugin(i);
-		if (!plugin || plugin->StateId() != entry.Id) continue;
-		const auto blob = entry.DecodeState();
-		if (!entry.State.empty() && blob.empty()) return true;
-		if (!plugin->TryRestoreLiveState(blob)) return false;
-		plugin->SetBypassed(entry.Bypass);
-		plugin->SetAudioEnabled(entry.AudioEnabled);
-		plugin->SetMidiEnabled(entry.MidiEnabled);
-		return true;
-	}
-	return true; // Deleted plugins never match a replacement's position.
+	const auto chain = _vstChain.load(std::memory_order_acquire);
+	return vst::RackState::RestoreGroupEntry(chain.get(), entry);
 }
 
 LoopTake::Presentation LoopTake::GetPresentation() const noexcept

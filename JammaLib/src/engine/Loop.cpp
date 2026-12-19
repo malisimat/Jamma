@@ -1164,39 +1164,14 @@ io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename, const vst::Sav
 		loop.Mix.Params = std::vector<double>{ 0.5, 0.5 };
 	}
 
-	auto chain = _vstChain.load(std::memory_order_acquire);
-	std::vector<std::wstring> paths;
-	std::vector<io::JamFile::VstEntry> savedEntries;
+	std::shared_ptr<vst::VstChain> chain;
+	std::vector<io::JamFile::VstEntry> entries;
 	{
-		std::lock_guard<std::mutex> lock(_vstPathsMutex);
-		paths = _vstPluginPaths;
-		savedEntries = _vstSavedEntries;
+		std::lock_guard lock(_vstPathsMutex);
+		entries = _vstSavedEntries;
 		chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : _vstChain.load(std::memory_order_acquire);
 	}
-	// Plugin state calls may pump native messages and reenter this owner.
-	{
-		for (size_t i = 0; i < paths.size(); ++i)
-		{
-			io::JamFile::VstEntry entry = savedEntries[i];
-
-			if (chain && i < chain->NumPlugins())
-			{
-				auto plugin = chain->GetPlugin(i);
-				if (plugin)
-				{
-					entry.Id = plugin->StateId();
-					entry.Bypass = plugin->IsBypassed();
-					entry.AudioEnabled = plugin->AudioEnabled();
-					entry.MidiEnabled = plugin->MidiEnabled();
-					auto blob = savedState ? (*savedState)(*plugin) : plugin->GetState();
-					if (!blob.empty())
-						entry.State = io::JamFile::VstEntry::EncodeState(blob);
-				}
-			}
-
-			loop.VstChain.push_back(std::move(entry));
-		}
-	}
+	loop.VstChain = vst::RackState::SaveEntries(chain.get(), std::move(entries), savedState);
 
 	return loop;
 }

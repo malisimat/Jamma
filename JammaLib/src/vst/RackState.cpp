@@ -347,92 +347,87 @@ std::size_t RackState::RackSlotCount() const
 
 std::string RackState::RackDiagnostic() const { return _rackDiagnostic; }
 
-std::vector<io::JamFile::VstEntry> RackState::VstEntries(const SavedStateLookup* savedState) const
+std::vector<io::JamFile::VstEntry> RackState::SaveEntries(const VstChain* chain,
+	std::vector<io::JamFile::VstEntry> entries, const SavedStateLookup* savedState)
 {
-	std::vector<io::JamFile::VstEntry> entries;
-
-	auto chain = _vstChain.load(std::memory_order_acquire);
-	std::vector<std::wstring> paths;
-	std::vector<io::JamFile::VstEntry> savedEntries;
+	if (!chain) return entries;
+	const auto count = std::min(entries.size(), chain->NumPlugins());
+	for (std::size_t index = 0u; index < count; ++index)
 	{
-		std::lock_guard<std::mutex> lock(_vstPathsMutex);
-		paths = _vstPluginPaths;
-		savedEntries = _vstSavedEntries;
-		chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : _vstChain.load(std::memory_order_acquire);
+		const auto plugin = chain->GetPlugin(index);
+		if (!plugin) continue;
+		auto& entry = entries[index];
+		entry.Id = plugin->StateId();
+		entry.Bypass = plugin->IsBypassed();
+		entry.AudioEnabled = plugin->AudioEnabled();
+		entry.MidiEnabled = plugin->MidiEnabled();
+		const auto blob = savedState ? (*savedState)(*plugin) : plugin->GetState();
+		if (!blob.empty()) entry.State = io::JamFile::VstEntry::EncodeState(blob);
 	}
-	// Plugin state calls may pump native messages and reenter this owner.
-	entries.reserve(paths.size());
-
-	for (size_t i = 0; i < paths.size(); ++i)
-	{
-		io::JamFile::VstEntry entry = savedEntries[i];
-
-		if (chain && i < chain->NumPlugins())
-		{
-			auto plugin = chain->GetPlugin(i);
-			if (plugin)
-			{
-				entry.Id = plugin->StateId();
-				entry.Bypass = plugin->IsBypassed();
-				entry.AudioEnabled = plugin->AudioEnabled();
-				entry.MidiEnabled = plugin->MidiEnabled();
-				auto blob = savedState ? (*savedState)(*plugin) : plugin->GetState();
-				if (!blob.empty())
-					entry.State = io::JamFile::VstEntry::EncodeState(blob);
-			}
-		}
-
-		entries.push_back(std::move(entry));
-	}
-
 	return entries;
 }
 
-
-bool RackState::TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const
+std::vector<io::JamFile::VstEntry> RackState::VstEntries(const SavedStateLookup* savedState) const
 {
-	auto chain = _vstChain.load(std::memory_order_acquire);
-	std::vector<std::wstring> paths;
-	std::vector<io::JamFile::VstEntry> savedEntries;
+	std::shared_ptr<VstChain> chain;
+	std::vector<io::JamFile::VstEntry> entries;
 	{
-		std::lock_guard<std::mutex> lock(_vstPathsMutex);
-		paths = _vstPluginPaths;
-		savedEntries = _vstSavedEntries;
+		std::lock_guard lock(_vstPathsMutex);
+		entries = _vstSavedEntries;
 		chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : _vstChain.load(std::memory_order_acquire);
 	}
-	// Plugin state calls may pump native messages and reenter this owner.
-	std::vector<io::JamFile::VstEntry> entries;
-	if (chain)
+	return SaveEntries(chain.get(), std::move(entries), savedState);
+}
+
+bool RackState::CaptureGroupEntries(const VstChain* chain, const std::vector<std::wstring>& paths,
+	std::vector<io::JamFile::VstEntry> entries, std::vector<io::JamFile::VstEntry>& output,
+	bool preserveSlotGroups)
+{
+	if (!chain)
 	{
-		if (chain->NumPlugins() != paths.size()) return false;
-		entries.reserve(chain->NumPlugins());
-		for (size_t i = 0; i < chain->NumPlugins(); ++i)
-		{
-			auto plugin = chain->GetPlugin(i);
-			if (!plugin) { entries.push_back(savedEntries[i]); continue; }
-			std::vector<std::uint8_t> blob;
-			if (!plugin->TryCaptureLiveState(blob)) return false;
-			auto entry = savedEntries[i];
-			entry.Id = plugin->StateId();
-			entry.Path = utils::EncodeUtf8(paths[i]);
-			entry.Bypass = plugin->IsBypassed();
-			entry.AudioEnabled = plugin->AudioEnabled();
-			entry.MidiEnabled = plugin->MidiEnabled();
-			entry.State = io::JamFile::VstEntry::EncodeState(blob);
-			entries.push_back(std::move(entry));
-		}
+		output.clear();
+		return true;
+	}
+	if (chain->NumPlugins() != paths.size() || paths.size() != entries.size()) return false;
+	for (std::size_t index = 0u; index < entries.size(); ++index)
+	{
+		const auto plugin = chain->GetPlugin(index);
+		if (!plugin) continue;
+		std::vector<std::uint8_t> blob;
+		if (!plugin->TryCaptureLiveState(blob)) return false;
+		auto& entry = entries[index];
+		entry.Id = plugin->StateId();
+		entry.Path = utils::EncodeUtf8(paths[index]);
+		entry.Bypass = plugin->IsBypassed();
+		entry.AudioEnabled = plugin->AudioEnabled();
+		entry.MidiEnabled = plugin->MidiEnabled();
+		entry.State = io::JamFile::VstEntry::EncodeState(blob);
+		if (!preserveSlotGroups) entry.GroupId.clear();
 	}
 	output = std::move(entries);
 	return true;
 }
 
-bool RackState::TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry)
+bool RackState::TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const
 {
-	auto chain = _vstChain.load(std::memory_order_acquire);
-	if (!chain || entry.Id.empty()) return true;
-	for (size_t i = 0; i < chain->NumPlugins(); ++i)
+	std::shared_ptr<VstChain> chain;
+	std::vector<std::wstring> paths;
+	std::vector<io::JamFile::VstEntry> entries;
 	{
-		auto plugin = chain->GetPlugin(i);
+		std::lock_guard lock(_vstPathsMutex);
+		paths = _vstPluginPaths;
+		entries = _vstSavedEntries;
+		chain = _flipVstChain.load(std::memory_order_acquire) ? _backVstChain : _vstChain.load(std::memory_order_acquire);
+	}
+	return CaptureGroupEntries(chain.get(), paths, std::move(entries), output, /*preserveSlotGroups=*/true);
+}
+
+bool RackState::RestoreGroupEntry(const VstChain* chain, const io::JamFile::VstEntry& entry)
+{
+	if (!chain || entry.Id.empty()) return true;
+	for (std::size_t index = 0u; index < chain->NumPlugins(); ++index)
+	{
+		const auto plugin = chain->GetPlugin(index);
 		if (!plugin || plugin->StateId() != entry.Id) continue;
 		const auto blob = entry.DecodeState();
 		if (!entry.State.empty() && blob.empty()) return true;
@@ -443,6 +438,12 @@ bool RackState::TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry)
 		return true;
 	}
 	return true; // Deleted plugins never match a replacement's position.
+}
+
+bool RackState::TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry)
+{
+	const auto chain = _vstChain.load(std::memory_order_acquire);
+	return RestoreGroupEntry(chain.get(), entry);
 }
 
 bool RackState::LoadManagedVstSlot(std::wstring path, const std::string& retryIdentity, bool discardOnFailure, std::size_t retiredDestinations)
