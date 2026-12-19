@@ -801,7 +801,7 @@ namespace engine
 		std::atomic_bool _captureRateOriginReady{ false };
 		std::atomic<std::uint64_t> _captureRateDeviceAnchor{ 0u };
 		std::atomic<const audio::PlaybackRateHistory*> _captureRateHistory{ nullptr };
-		audio::PlaybackRateHistory _sourceRateHistory{ 1u };
+		audio::PlaybackRateHistory _sourceRateHistory{ 1u, audio::PlaybackRateHistory::Ruler::SourceOnly };
 		std::uint64_t _sourceRateHistoryWindow = 0u;
 		bool _sourceRateHistoryStarted = false;
 		std::shared_ptr<LoopTake> _captureRateParent; // Set before publication; callback borrows without ownership changes.

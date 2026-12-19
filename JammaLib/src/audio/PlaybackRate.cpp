@@ -199,12 +199,21 @@ bool SourceVelocityTransition::IsSettled(double idealIncrement) const noexcept
 	return _velocity == idealIncrement && _phase.IsSettled();
 }
 
-PlaybackRateHistory::PlaybackRateHistory(std::size_t capacity) : _segments(capacity) {}
+PlaybackRateHistory::PlaybackRateHistory(std::size_t capacity, Ruler ruler)
+	: _ruler(ruler), _segments(capacity),
+	_musicalSegments(ruler == Ruler::SourceAndMaster ? capacity : 0u)
+{
+}
 
 void PlaybackRateHistory::Prepare(std::size_t capacity)
 {
-	std::vector<Segment> prepared(capacity);
-	_segments.swap(prepared);
+	if (capacity != Capacity())
+	{
+		std::vector<Segment> prepared(capacity);
+		std::vector<MusicalSegment> musical(_ruler == Ruler::SourceAndMaster ? capacity : 0u);
+		_segments.swap(prepared);
+		_musicalSegments.swap(musical);
+	}
 	Clear();
 }
 
@@ -212,8 +221,8 @@ PlaybackRateHistory::SegmentValue PlaybackRateHistory::Segment::Read() const noe
 {
 	return { Start.load(), { InitialRate.load(), TargetRate.load(), Damping.load(),
 		Frames.load(), Revision.load(), SourceScale.load(), HasSourceTransition.load(),
-		SourceVelocity.load(), SourcePhaseError.load(), RemoteInterval.load(), RemoteBpi.load(),
-		MasterWhole.load(), MasterFraction.load(), MasterRecordingRate.load(), MasterLength.load() }, { Whole.load(), Fraction.load() } };
+		SourceVelocity.load(), SourcePhaseError.load(), RemoteInterval.load(), RemoteBpi.load() },
+		{ Whole.load(), Fraction.load() } };
 }
 
 void PlaybackRateHistory::Segment::Write(const SegmentValue& value) noexcept
@@ -230,12 +239,35 @@ void PlaybackRateHistory::Segment::Write(const SegmentValue& value) noexcept
 	SourcePhaseError.store(value.Block.InitialSourcePhaseError);
 	RemoteInterval.store(value.Block.RemoteIntervalLengthSamps);
 	RemoteBpi.store(value.Block.RemoteBpi);
-	MasterWhole.store(value.Block.MasterPositionWhole);
-	MasterFraction.store(value.Block.MasterPositionFraction);
-	MasterRecordingRate.store(value.Block.MasterRecordingRate);
-	MasterLength.store(value.Block.MasterLength);
 	Whole.store(value.Origin.Whole);
 	Fraction.store(value.Origin.Fraction);
+}
+
+PlaybackRateHistory::SegmentValue PlaybackRateHistory::ReadSegment(std::size_t index) const noexcept
+{
+	auto value = _segments[index].Read();
+	if (_ruler == Ruler::SourceAndMaster)
+	{
+		const auto& musical = _musicalSegments[index];
+		value.Block.MasterPositionWhole = musical.Whole.load();
+		value.Block.MasterPositionFraction = musical.Fraction.load();
+		value.Block.MasterRecordingRate = musical.RecordingRate.load();
+		value.Block.MasterLength = musical.Length.load();
+	}
+	return value;
+}
+
+void PlaybackRateHistory::WriteSegment(std::size_t index, const SegmentValue& value) noexcept
+{
+	_segments[index].Write(value);
+	if (_ruler == Ruler::SourceAndMaster)
+	{
+		auto& musical = _musicalSegments[index];
+		musical.Whole.store(value.Block.MasterPositionWhole);
+		musical.Fraction.store(value.Block.MasterPositionFraction);
+		musical.RecordingRate.store(value.Block.MasterRecordingRate);
+		musical.Length.store(value.Block.MasterLength);
+	}
 }
 
 void PlaybackRateHistory::Clear() noexcept
@@ -244,8 +276,12 @@ void PlaybackRateHistory::Clear() noexcept
 	_first = _count = 0u;
 	_retainFrom = 0u;
 	_writerCursor = PlaybackRateCursor(1.0, 1.0, 1.0);
-	_writerMusicalCursor = PlaybackRateCursor(1.0, 1.0, 1.0);
-	_writerProgress = _writerMusicalProgress = 0.0;
+	_writerProgress = 0.0;
+	if (_ruler == Ruler::SourceAndMaster)
+	{
+		_writerMusicalCursor = PlaybackRateCursor(1.0, 1.0, 1.0);
+		_writerMusicalProgress = 0.0;
+	}
 	_publishedFirst.store(0u);
 	_publishedCount.store(0u);
 	_sequence.fetch_add(1u);
@@ -271,18 +307,24 @@ void PlaybackRateHistory::UpdateWriterEndpoint(const SegmentValue& segment,
 	unsigned int appendedFrames, bool continuing) noexcept
 {
 	const auto& block = segment.Block;
+	if (!continuing)
+	{
+		_writerCursor = block.Cursor();
+		_writerProgress = 0.0;
+	}
+	if (block.IsConstant()) _writerProgress = block.Advance(block.Frames);
+	else for (unsigned int frame = 0u; frame < appendedFrames; ++frame)
+		_writerProgress += _writerCursor.Next();
+	if (_ruler == Ruler::SourceOnly) return;
+
 	auto musical = block;
 	musical.SourceScale = 1.0;
 	musical.HasSourceTransition = false;
 	if (!continuing)
 	{
-		_writerCursor = block.Cursor();
 		_writerMusicalCursor = musical.Cursor();
-		_writerProgress = _writerMusicalProgress = 0.0;
+		_writerMusicalProgress = 0.0;
 	}
-	if (block.IsConstant()) _writerProgress = block.Advance(block.Frames);
-	else for (unsigned int frame = 0u; frame < appendedFrames; ++frame)
-		_writerProgress += _writerCursor.Next();
 	if (block.RemoteIntervalLengthSamps) _writerMusicalProgress = static_cast<double>(block.Frames);
 	else if (block.MasterLength && std::isfinite(block.MasterRecordingRate) && block.MasterRecordingRate > 0.0)
 	{
@@ -298,7 +340,8 @@ bool PlaybackRateHistory::CanContinue(const SegmentValue& previous, const Playba
 	if (old.TargetRate != next.TargetRate || old.Revision != next.Revision || old.Damping != next.Damping
 		|| old.SourceScale != next.SourceScale || old.HasSourceTransition != next.HasSourceTransition
 		|| old.RemoteIntervalLengthSamps != next.RemoteIntervalLengthSamps || old.RemoteBpi != next.RemoteBpi
-		|| old.MasterLength != next.MasterLength || old.MasterRecordingRate != next.MasterRecordingRate
+		|| (_ruler == Ruler::SourceAndMaster
+			&& (old.MasterLength != next.MasterLength || old.MasterRecordingRate != next.MasterRecordingRate))
 		|| next.Frames > (std::numeric_limits<unsigned int>::max)() - old.Frames) return false;
 	// Retain the existing bounded query replay and admission policy.
 	if (!(old.IsConstant() && next.IsConstant()) && old.Frames + next.Frames > 4096u) return false;
@@ -319,7 +362,7 @@ bool PlaybackRateHistory::CanAppend(std::uint64_t deviceStart, const PlaybackRat
 {
 	if (_segments.empty() || !block.Frames) return false;
 	if (!_count) return true;
-	const auto last = _segments[(_first + _count - 1u) % _segments.size()].Read();
+	const auto last = ReadSegment((_first + _count - 1u) % _segments.size());
 	if (last.Start + last.Block.Frames != deviceStart) return false;
 	if (_count < _segments.size() || (allowContinuation && CanContinue(last, block))) return true;
 	const auto oldest = _segments[_first].Read();
@@ -340,14 +383,14 @@ bool PlaybackRateHistory::Append(std::uint64_t deviceStart, const PlaybackRateBl
 	if (_count != 0u)
 	{
 		const auto lastIndex = (_first + _count - 1u) % _segments.size();
-		auto last = _segments[lastIndex].Read();
+		auto last = ReadSegment(lastIndex);
 		if (last.Start + last.Block.Frames != deviceStart) return false;
 		if (CanContinue(last, block))
 		{
 			last.Block.Frames += block.Frames;
 			UpdateWriterEndpoint(last, block.Frames, true);
 			_sequence.fetch_add(1u);
-			_segments[lastIndex].Write(last);
+			_segments[lastIndex].Frames.store(last.Block.Frames);
 			_sequence.fetch_add(1u);
 			return true;
 		}
@@ -366,7 +409,7 @@ bool PlaybackRateHistory::Append(std::uint64_t deviceStart, const PlaybackRateBl
 		_first = (_first + 1u) % _segments.size();
 		--_count;
 	}
-	_segments[(_first + _count) % _segments.size()].Write({ deviceStart, block, origin });
+	WriteSegment((_first + _count) % _segments.size(), { deviceStart, block, origin });
 	++_count;
 	_publishedFirst.store(_first);
 	_publishedCount.store(_count);
@@ -385,7 +428,7 @@ std::optional<PlaybackRateHistory::SegmentValue> PlaybackRateHistory::Find(
 		else upper = middle;
 	}
 	if (!lower) return std::nullopt;
-	const auto segment = _segments[(first + lower - 1u) % _segments.size()].Read();
+	const auto segment = ReadSegment((first + lower - 1u) % _segments.size());
 	const auto delta = deviceFrame - segment.Start;
 	if (delta > segment.Block.Frames || (!terminalEdge && delta == segment.Block.Frames)) return std::nullopt;
 	return segment;
@@ -437,6 +480,7 @@ std::optional<double> PlaybackRateHistory::QueryDifference(std::uint64_t start, 
 
 std::optional<PlaybackMusicalHistoryPoint> PlaybackRateHistory::QueryMusicalPosition(std::uint64_t deviceFrame) const noexcept
 {
+	if (_ruler == Ruler::SourceOnly) return std::nullopt;
 	for (unsigned int attempt = 0u; attempt < 4u; ++attempt)
 	{
 		const auto before = _sequence.load();
