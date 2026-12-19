@@ -88,7 +88,7 @@ namespace engine
 		static unsigned int InteractionSampleRate(Scene& scene)
 		{
 			std::scoped_lock lock(scene._sceneMutex);
-			return scene._workspace->InteractionContextLocked({ scene._sceneMutex, scene._stations }, scene._WorkspaceInputPresentation()).SampleRate;
+			return scene._workspace->InteractionContextLocked(scene._WorkspaceInputPresentation().SampleRate).SampleRate;
 		}
 		static std::shared_ptr<base::GuiElement> SelectionHandle(Scene& scene) { return scene._workspace->SelectionPanel()->TryGetChild(1u); }
         static std::shared_ptr<gui::GuiMainPanel> SettingsPanel(Scene& scene) { return scene._workspace->MainPanel(); }
@@ -280,7 +280,13 @@ namespace engine
             std::scoped_lock lock(scene._sceneMutex);
             scene._stations.push_back(station);
         }
-        static bool SelectionPreviewActive(const Scene& scene) { return scene._workspace->BackgroundSelectionPreviewActive({ scene._sceneMutex, scene._stations }, scene._WorkspaceInputPresentation()); }
+        static auto BackgroundPreview(const Scene& scene)
+        {
+            return gui::WorkspaceTestAccess::BackgroundPreview(*scene._workspace,
+                scene._quantisationInputResetRequested.load(std::memory_order_acquire));
+        }
+        static bool SelectionPreviewActive(const Scene& scene)
+        { return BackgroundPreview(scene) == gui::SceneSelector::BackgroundCommand::SelectAll; }
         static void SelectTakeDepth(Scene& scene) { scene._workspace->UpdateSelectDepth(Scene::VIEW_LOOPTAKE, { scene._sceneMutex, scene._stations }, scene._WorkspaceInputPresentation()); }
         static void RefreshRackVisibility(Scene& scene)
         {
@@ -290,7 +296,7 @@ namespace engine
         }
         static bool ItemMutePressed(const Scene& scene) { return scene._workspace->IsSelectionMutePressed(); }
         static bool ItemMutePainting(const Scene& scene) { return scene._workspace->IsPaintingMute(); }
-        static bool BackgroundPreviewActive(const Scene& scene) { return scene._workspace->BackgroundPreviewActive({ scene._sceneMutex, scene._stations }, scene._WorkspaceInputPresentation()); }
+        static bool BackgroundPreviewActive(const Scene& scene) { return BackgroundPreview(scene).has_value(); }
         static graphics::Camera::Pose CameraPose(const Scene& scene) { return gui::WorkspaceTestAccess::Camera(*scene._workspace).CurrentPose(); }
         static bool BackgroundOwned(const Scene& scene) { return scene._workspace->OwnsBackgroundClick(); }
         static bool CameraBackgroundActive(const Scene& scene) { return gui::WorkspaceTestAccess::Camera(*scene._workspace).IsBackgroundDragging(); }

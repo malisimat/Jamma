@@ -44,7 +44,7 @@ namespace gui
 		};
 		struct WorldPresentation
 		{
-			bool HasSelection, BackgroundPreview, BackgroundSelectionPreview, EditControlsSuppressed;
+			bool HasSelection, QuantisationResetRequested;
 		};
 		struct AnimationPresentation
 		{
@@ -96,7 +96,7 @@ namespace gui
 		struct InputPresentation
 		{
 			const io::UserConfig& Config;
-			audio::AudioStreamParams Stream;
+			unsigned int SampleRate;
 			bool Quitting, WriterHeld, RigSaveDialogOpen, QuantisationResetRequested;
             std::function<bool()> MasterChangeAllowedLocked;
             bool Verbose;
@@ -113,7 +113,7 @@ namespace gui
 		midi::LoopGridEditor& Editor() noexcept { return *_editor; }
 		const midi::LoopGridEditor& Editor() const noexcept { return *_editor; }
 		actions::ActionUndoHistory& Undo() noexcept { return _undoHistory; }
-		QuantisationInteractionContext InteractionContextLocked(StationAccess access, const InputPresentation& presentation) const;
+		QuantisationInteractionContext InteractionContextLocked(unsigned int sampleRate) const;
 		enum class KeyboardCommand { TapTempo, ObserveTriggerLearnKey, ApplyKey };
 		using KeyboardHandler = std::function<std::optional<actions::ActionResult>(KeyboardCommand, const actions::KeyAction&, bool)>;
 		actions::ActionResult OnKeyboard(actions::KeyAction action, StationAccess access, const InputPresentation& presentation,
@@ -191,10 +191,6 @@ namespace gui
         void UseMaster(StationAccess access,const InputPresentation& presentation);
 		void OnSettingsHidden(const std::shared_ptr<base::GuiElement>& subtree);
 
-		bool BackgroundPreviewActive(StationAccess access, const InputPresentation& presentation) const;
-
-		bool BackgroundSelectionPreviewActive(StationAccess access, const InputPresentation& presentation) const;
-
 		void UpdateSelection(actions::ActionResultType res, StationAccess access, const InputPresentation& presentation);
 
 		void EndBackgroundDrag();
@@ -234,15 +230,16 @@ namespace gui
         MasterCandidate _MasterCandidateLocked(const std::vector<std::shared_ptr<engine::Station>>& stations) const;
 		bool _TrySetMasterFromHover(bool confirm, StationAccess access, const InputPresentation& presentation);
 
-		actions::ActionResult _UpdateBackgroundDrag(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
+		actions::ActionResult _UpdateBackgroundDrag(actions::TouchMoveAction action);
 
-		actions::ActionResult _BeginBackgroundDrag(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
+		actions::ActionResult _BeginBackgroundDrag(actions::TouchAction action);
 
-		void _ResolveHoverPath2d(std::vector<std::weak_ptr<base::GuiElement>>& outPath, StationAccess access, const InputPresentation& presentation);
+		void _ResolveHoverPath2d(std::vector<std::weak_ptr<base::GuiElement>>& outPath, StationAccess access);
 
-		void _SelectAllLocalLocked(StationAccess access, const InputPresentation& presentation);
+		std::optional<SceneSelector::BackgroundCommand> _VisibleBackgroundCommand(bool suppressed) const;
+		void _SelectAllLocalLocked(StationAccess access);
 
-		std::optional<actions::ActionResult> _RouteSettingsTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
+		std::optional<actions::ActionResult> _RouteSettingsTouch(actions::TouchAction action);
 
 		actions::ActionResult _OnPointerMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
 
@@ -251,7 +248,7 @@ namespace gui
 		static std::shared_ptr<base::GuiElement> _ChildFromPathLocked(const std::vector<unsigned char>& path, StationAccess access);
 		static std::shared_ptr<base::GuiElement> _ChildFromPath(const std::vector<unsigned char>& path, StationAccess access);
 		bool _HasSelection(StationAccess access) const;
-		QuantisationInteractionContext _InteractionContext(StationAccess access, const InputPresentation& presentation) const;
+		QuantisationInteractionContext _InteractionContext(StationAccess access, unsigned int sampleRate) const;
 		static bool _HasSelectionLocked(StationAccess access);
 
 		actions::ActionUndoHistory _undoHistory;

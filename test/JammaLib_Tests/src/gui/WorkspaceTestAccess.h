@@ -15,6 +15,8 @@ namespace gui
         static auto MarqueeTargets(const Workspace& owner, const std::vector<std::shared_ptr<engine::Station>>& stations,
             utils::Rect2d rectangle, base::SelectDepth depth)
         { return MuteMarquee::TargetsLocked(owner._MarqueeContext(stations), rectangle, depth); }
+		static auto BackgroundPreview(const Workspace& owner, bool quantisationResetRequested)
+		{ return owner._VisibleBackgroundCommand(owner.EditControlsSuppressed() || quantisationResetRequested); }
 		static bool QuantisationEditModeActive(const Workspace& owner) { return owner._interaction.EditModeActive(); }
 		static bool HasCapture(const Workspace& owner) { return owner._pointer.HasCapture(); }
 		static void SetProjection(Workspace& owner, glm::mat4 projection) { owner._viewProj = projection; }

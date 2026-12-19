@@ -161,6 +161,9 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 void Workspace::DrawWorldLocked(DrawContext& ctx, DrawPass pass, const std::vector<std::shared_ptr<Station>>& stations,
 	const PerformanceGroups& groups, WorldPresentation presentation)
 {
+	// Quantisation ticking can change suppression partway through this draw.
+	const bool editControlsSuppressed = EditControlsSuppressed();
+	const auto backgroundCommand = _VisibleBackgroundCommand(editControlsSuppressed || presentation.QuantisationResetRequested);
 
 	if (_muteMarquee.HandlesInput() &&
 		(_popupManager.IsOpen() || _editor->IsEngaged() || !_muteController || !_muteController->MuteMarqueeActive()))
@@ -188,16 +191,16 @@ void Workspace::DrawWorldLocked(DrawContext& ctx, DrawPass pass, const std::vect
 			PASS_SCENE == pass && _editor->IsEngaged() ? _editor->ProbeEyeLocal() : glm::vec3{} });
 	_editor->ApplyToModels();
 	if (_selectionPanel && (!_selectionPanel->IsVisible() || !_selectionPanel->IsEnabled()
-		|| _popupManager.IsOpen() || _editor->IsEngaged() || presentation.EditControlsSuppressed))
+		|| _popupManager.IsOpen() || _editor->IsEngaged() || editControlsSuppressed))
 		_selectionPanel->ClearPerformanceGroupPointerState();
 	const bool sourcePreview = PASS_SCENE == pass && _overdubSourceDrag && !_overdubSourceDrag->Clear;
 	auto marqueePreview = PASS_SCENE == pass ? _muteMarquee.PreviewLocked(stations, *_selector) : std::nullopt;
 	const auto hoveredGroup = PASS_SCENE == pass && _selectionPanel && !_popupManager.IsOpen()
-		&& !_editor->IsEngaged() && !presentation.EditControlsSuppressed
+		&& !_editor->IsEngaged() && !editControlsSuppressed
 		? _selectionPanel->HoveredPerformanceGroup() : std::nullopt;
 	const auto mutePreview = hoveredGroup && !hoveredGroup->first ? groups.Mute.Get(hoveredGroup->second) : nullptr;
 	const auto selectionPreview = hoveredGroup && hoveredGroup->first ? groups.Selection.Get(hoveredGroup->second) : nullptr;
-	const bool backgroundPreview = PASS_SCENE == pass && presentation.BackgroundPreview && !marqueePreview;
+	const bool backgroundPreview = PASS_SCENE == pass && backgroundCommand.has_value() && !marqueePreview;
 	std::vector<GroupTargetId> livePreviewTargets;
 	if (mutePreview || selectionPreview)
 		for (const auto& station : stations)
@@ -240,7 +243,8 @@ void Workspace::DrawWorldLocked(DrawContext& ctx, DrawPass pass, const std::vect
 	if (marqueePreview) previewMembers = std::move(*marqueePreview);
 	if (sourcePreview) previewMembers = _OverdubSourcePreviewMembersLocked(stations);
 
-	const bool selectionTint = backgroundPreview ? presentation.BackgroundSelectionPreview : selectionPreview != nullptr;
+	const bool selectionTint = backgroundPreview
+		? backgroundCommand == SceneSelector::BackgroundCommand::SelectAll : selectionPreview != nullptr;
 	glCtx.SetGroupPreview(sourcePreview || marqueePreview.has_value() || backgroundPreview || mutePreview || selectionPreview,
 		selectionTint ? glm::vec3(1.0f, 0.875f, 0.208f) : glm::vec3(0.259f, 0.588f, 1.0f), std::move(previewMembers), sourcePreview || !backgroundPreview);
 	for (auto& station : stations)
@@ -784,7 +788,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 	{
 		// File controls remain reachable; their owner performs operation admission.
 		if (!_popupManager.IsOpen() && !presentation.RigSaveDialogOpen)
-			if (auto result = _RouteSettingsTouch(action, access, presentation)) return *result;
+			if (auto result = _RouteSettingsTouch(action)) return *result;
 		return ActionResult::NoAction();
 	}
 	ActionResult res;
@@ -814,7 +818,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 		{
 			{
 				std::scoped_lock lock(access.Mutex);
-				if (*command == SceneSelector::BackgroundCommand::SelectAll) _SelectAllLocalLocked(access, presentation);
+				if (*command == SceneSelector::BackgroundCommand::SelectAll) _SelectAllLocalLocked(access);
 				else
 				{
 					_inputCommands.MuteAll = *command == SceneSelector::BackgroundCommand::MuteAll;
@@ -861,7 +865,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 	// Existing captures and drafts keep their gesture. Fresh panel/HUD hits
 	// precede projected station overlays, which may lie behind these controls.
 	if (!EditControlsSuppressed() && !_interaction.OwnsPointer())
-		if (auto settingsResult = _RouteSettingsTouch(action, access, presentation)) return *settingsResult;
+		if (auto settingsResult = _RouteSettingsTouch(action)) return *settingsResult;
 	if (_pointer.IsCapturedBy(PointerInteraction::Owner::Hud))
 	{
 		std::scoped_lock lock(access.Mutex);
@@ -893,7 +897,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 		if (auto rack = _UpdateVstCtrlHoverLocked(access.Stations, true))
 		{
 			_interaction.OnCtrlModifierChanged(false, action.GetActionTime(),
-				InteractionContextLocked(access, presentation), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
+				InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 			_stationControls.CancelBinPress();
 			auto result = rack->OnAction(rack->GlobalToLocal(action));
 			if (pointerPress)
@@ -1047,7 +1051,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 	{
 		// Resolve actual targets: the pass-through HUD spans the viewport but
 		// must not claim its empty space as a control.
-		_ResolveHoverPath2d(_pointer.HoverScratch(), access, presentation); // Includes station racks and controls.
+		_ResolveHoverPath2d(_pointer.HoverScratch(), access); // Includes station racks and controls.
 		// Chords retain camera/selection meaning; only a single-button empty hit starts a click.
 		if (_pointer.HoverScratch().empty() && _selector->CurrentHover().empty() && _hoverPath3d.empty() && _selector->BeginBackgroundClick(action))
 		{
@@ -1062,7 +1066,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 		}
 	}
 
-	return _BeginBackgroundDrag(action, access, presentation);
+	return _BeginBackgroundDrag(action);
 }
 
 actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
@@ -1117,7 +1121,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 		const bool rackHovered = _UpdateVstCtrlHoverLocked(access.Stations, enabled) != nullptr;
 		if (rackHovered || (enabled && !_interaction.EditModeActive()))
 			_interaction.OnCtrlModifierChanged(!rackHovered, action.GetActionTime(),
-				InteractionContextLocked(access, presentation), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
+				InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 		if (rackHovered)
 		{
 			_stationControls.CancelBinPress();
@@ -1174,7 +1178,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 	}
 
 	if (_camera.IsBackgroundDragging() && (0u != action.MouseButtonsDown))
-		return _UpdateBackgroundDrag(action, access, presentation);
+		return _UpdateBackgroundDrag(action);
 
 	if (auto active = _pointer.Captured())
 	{
@@ -1187,7 +1191,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 	}
 
 	if (_isSceneTouching)
-		return _UpdateBackgroundDrag(action, access, presentation);
+		return _UpdateBackgroundDrag(action);
 	{
 		auto selectionMove = _selector->OnAction(_selector->ParentToLocal(action));
 		if (selectionMove.IsEaten)
@@ -1211,7 +1215,7 @@ void Workspace::OnSettingsHidden(const std::shared_ptr<base::GuiElement>& subtre
 	_pointer.OnSubtreeHidden(subtree, _focusManager);
 }
 
-std::optional<actions::ActionResult> Workspace::_RouteSettingsTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
+std::optional<actions::ActionResult> Workspace::_RouteSettingsTouch(actions::TouchAction action)
 {
 	const std::array<std::shared_ptr<GuiElement>, 2> panels{ _selectionPanel, _mainPanel };
 	return _pointer.RoutePanels(action, panels, _focusManager,
@@ -1219,19 +1223,14 @@ std::optional<actions::ActionResult> Workspace::_RouteSettingsTouch(actions::Tou
 			|| _editor->IsOrbitDragging() || _interaction.OwnsPointer());
 }
 
-bool Workspace::BackgroundPreviewActive(StationAccess access, const InputPresentation& presentation) const
+std::optional<SceneSelector::BackgroundCommand> Workspace::_VisibleBackgroundCommand(bool suppressed) const
 {
-	return _selector->BackgroundPreview().has_value() && !_popupManager.IsOpen()
-		&& !EditControlsSuppressed() && !_editor->IsEngaged()
-		&& !presentation.QuantisationResetRequested;
+	const auto command = _selector->BackgroundPreview();
+	return command && !suppressed && !_popupManager.IsOpen() && !_editor->IsEngaged()
+		? command : std::nullopt;
 }
 
-bool Workspace::BackgroundSelectionPreviewActive(StationAccess access, const InputPresentation& presentation) const
-{
-	return BackgroundPreviewActive(access, presentation) && _selector->BackgroundPreview() == SceneSelector::BackgroundCommand::SelectAll;
-}
-
-void Workspace::_SelectAllLocalLocked(StationAccess access, const InputPresentation& presentation)
+void Workspace::_SelectAllLocalLocked(StationAccess access)
 {
 	CollapseRacksLocked(access.Stations);
 	_editor->SelectionCommittedLocked({}); // Prune before aggregate selection can reselect old identities.
@@ -1249,7 +1248,7 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 	}
 	// Resolve GUI ownership before taking the scene lock: station snapshots also lock it.
 	std::vector<std::weak_ptr<base::GuiElement>> guiPath;
-	_ResolveHoverPath2d(guiPath, access, presentation);
+	_ResolveHoverPath2d(guiPath, access);
 	std::unique_lock lock(access.Mutex);
 	bool isSelected = false;
 	auto tweakState = base::Tweakable::TweakState::TWEAKSTATE_NONE;
@@ -1331,8 +1330,8 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 		modifiers,
 		isSelected,
 		tweakState);
-	_interaction.RefreshOverlay(InteractionContextLocked(access, presentation),
-		[this, &access, &presentation](const std::vector<unsigned char>& path) { return _ChildFromPathLocked(path, access); });
+	_interaction.RefreshOverlay(InteractionContextLocked(presentation.SampleRate),
+		[this, &access](const std::vector<unsigned char>& path) { return _ChildFromPathLocked(path, access); });
 
 	lock.unlock();
 	UpdateSelection(ACTIONRESULT_DEFAULT, access, presentation);
@@ -1367,7 +1366,7 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 		return;
 
 	_pointer.HoverScratch().clear();
-	_ResolveHoverPath2d(_pointer.HoverScratch(), access, presentation);
+	_ResolveHoverPath2d(_pointer.HoverScratch(), access);
 	auto& nextPath = _pointer.HoverScratch();
 	ApplyHoverPath2d(nextPath);
 
@@ -1437,7 +1436,7 @@ void Workspace::InvalidateHover2d()
 	_pointer.InvalidateHover();
 }
 
-void Workspace::_ResolveHoverPath2d(std::vector<std::weak_ptr<base::GuiElement>>& outPath, StationAccess access, const InputPresentation& presentation)
+void Workspace::_ResolveHoverPath2d(std::vector<std::weak_ptr<base::GuiElement>>& outPath, StationAccess access)
 {
 	if (EditControlsSuppressed() && !_editor->IsEngaged()) { outPath.clear(); return; }
 	if (PointerInteraction::ResolveHoverPath(_guiChildren, true, _cursorPos, outPath)) return;
@@ -1495,11 +1494,11 @@ void Workspace::UpdateSelection(actions::ActionResultType res, StationAccess acc
 			Action::MODIFIER_NONE, hovered->IsSelected(), tweakState);
 	}
 
-	_interaction.RefreshOverlay(InteractionContextLocked(access, presentation),
-		[this, &access, &presentation](const std::vector<unsigned char>& path) { return _ChildFromPathLocked(path, access); });
+	_interaction.RefreshOverlay(InteractionContextLocked(presentation.SampleRate),
+		[this, &access](const std::vector<unsigned char>& path) { return _ChildFromPathLocked(path, access); });
 }
 
-actions::ActionResult Workspace::_BeginBackgroundDrag(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
+actions::ActionResult Workspace::_BeginBackgroundDrag(actions::TouchAction action)
 {
 	// A background click only deselects. Activity begins when it actually pans.
 	_cameraPointerPreservesIdle = true;
@@ -1508,7 +1507,7 @@ actions::ActionResult Workspace::_BeginBackgroundDrag(actions::TouchAction actio
 	return res;
 }
 
-actions::ActionResult Workspace::_UpdateBackgroundDrag(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
+actions::ActionResult Workspace::_UpdateBackgroundDrag(actions::TouchMoveAction action)
 {
 	auto res = _camera.UpdateBackgroundDrag(action);
 	if (_camera.BackgroundDragWasDragged()) _cameraPointerPreservesIdle = false;
@@ -1529,7 +1528,7 @@ bool Workspace::_TrySetMasterFromHover(bool confirm, StationAccess access, const
     const auto target=_ChildFromPathLocked(_selector->CurrentHover(),access);
     if (!target) return false;
     const bool allowed=!presentation.MasterChangeAllowedLocked || presentation.MasterChangeAllowedLocked();
-    _quantiser.SetMasterFromTarget(target,_selector->CurrentSelectDepth(),access.Stations,presentation.Stream.SampleRate,presentation.Config,confirm,
+    _quantiser.SetMasterFromTarget(target,_selector->CurrentSelectDepth(),access.Stations,presentation.SampleRate,presentation.Config,confirm,
         std::chrono::steady_clock::now(),allowed);
     return true;
 }
@@ -1588,7 +1587,7 @@ void Workspace::UseMaster(StationAccess access,const InputPresentation& presenta
         !_popupManager.IsOpen() && !_editor->IsEngaged();
     const auto candidate=_MasterCandidateLocked(access.Stations);
     if(!candidate.Target) { _quantiser.SetMasterFailure("Choose a completed local take or loop"); return; }
-    _quantiser.SetMasterFromTarget(candidate.Target,candidate.Depth,access.Stations,presentation.Stream.SampleRate,presentation.Config,true,
+    _quantiser.SetMasterFromTarget(candidate.Target,candidate.Depth,access.Stations,presentation.SampleRate,presentation.Config,true,
         std::chrono::steady_clock::now(),allowed);
 }
 
@@ -1606,14 +1605,14 @@ bool Workspace::EditControlsSuppressed() const
 std::optional<actions::ActionResult> Workspace::_RouteQuantisationTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
 {
 	std::scoped_lock lock(access.Mutex);
-	return _interaction.TryHandleTouchAction(action, presentation.Stream.SampleRate,
-		_ctrlHeld, InteractionContextLocked(access, presentation), [this, &access, &presentation](const auto& path) { return _ChildFromPathLocked(path, access); });
+	return _interaction.TryHandleTouchAction(action, presentation.SampleRate,
+		_ctrlHeld, InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 }
 
 std::optional<actions::ActionResult> Workspace::_RouteQuantisationMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
 {
 	std::scoped_lock lock(access.Mutex);
-	return _interaction.TryHandleTouchMove(action, presentation.Stream.SampleRate);
+	return _interaction.TryHandleTouchMove(action, presentation.SampleRate);
 }
 
 std::shared_ptr<GuiElement> Workspace::_ChildFromPathLocked(const std::vector<unsigned char>& path, StationAccess access)
@@ -1653,10 +1652,10 @@ void Workspace::InitializeEditor(std::mutex& mutex, const std::vector<std::share
 }
 
 
-QuantisationInteractionContext Workspace::InteractionContextLocked(StationAccess access, const InputPresentation& presentation) const
+QuantisationInteractionContext Workspace::InteractionContextLocked(unsigned int sampleRate) const
 {
 	return _interaction.InteractionContextLocked(_cursorPos, _size, _selector->CurrentSelectDepth(),
-		_selector->CurrentHover(), _hoverPath3d, presentation.Stream.SampleRate);
+		_selector->CurrentHover(), _hoverPath3d, sampleRate);
 }
 
 actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess access, const InputPresentation& presentation,
@@ -1695,7 +1694,7 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 				!_interaction.OwnsPointer() && !_pointer.Captured() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
 			_UpdateVstCtrlHoverLocked(access.Stations, rackCtrl);
 			_interaction.OnCtrlModifierChanged(_ctrlHeld && !contextualText && !_vstCtrlHover && !hudCapture, action.GetActionTime(),
-				InteractionContextLocked(access, presentation), [this, &access, &presentation](const auto& path) { return _ChildFromPathLocked(path, access); });
+				InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 		}
 		if (_ctrlHeld && !wasCtrlHeld && !contextualText && !(*_editor).IsEngaged() && !_vstCtrlHover && !hudCapture)
 		{
@@ -1909,7 +1908,7 @@ void Workspace::ReleaseQuantisationInputLocked(StationAccess access, const Input
 	_quantiser.SetOverlayHeld(false);
 	_interaction.CancelInteraction(true);
 	_interaction.OnCtrlModifierChanged(false, Timer::GetTime(),
-		InteractionContextLocked(access, presentation), [this, &access, &presentation](const auto& path) { return _ChildFromPathLocked(path, access); });
+		InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 }
 
 void Workspace::OnLoopGridEditorOpened(StationAccess access, const InputPresentation& presentation)
@@ -1926,7 +1925,7 @@ void Workspace::OnLoopGridEditorOpened(StationAccess access, const InputPresenta
 	_pointer.ClearConsumedRelease();
 	EndBackgroundDrag();
 	_interaction.OnCtrlModifierChanged(false, Timer::GetTime(),
-		_InteractionContext(access, presentation), [this, &access, &presentation](const std::vector<unsigned char>& path) { return _ChildFromPath(path, access); });
+		_InteractionContext(access, presentation.SampleRate), [this, &access](const std::vector<unsigned char>& path) { return _ChildFromPath(path, access); });
 }
 
 void Workspace::ApplyCameraSelectDepthChange(graphics::Camera::SelectDepthChange change, StationAccess access, const InputPresentation& presentation)
@@ -1981,10 +1980,10 @@ void Workspace::SetRelativePointerHost(std::function<bool(int, utils::Position2d
 	_logicalPixelScale = std::move(logicalPixelScale);
 }
 
-QuantisationInteractionContext Workspace::_InteractionContext(StationAccess access, const InputPresentation& presentation) const
+QuantisationInteractionContext Workspace::_InteractionContext(StationAccess access, unsigned int sampleRate) const
 {
 	std::scoped_lock lock(access.Mutex);
-	return InteractionContextLocked(access, presentation);
+	return InteractionContextLocked(sampleRate);
 }
 
 void Workspace::AttachStationLabel(const std::shared_ptr<Station>& station,

@@ -2193,10 +2193,9 @@ void Scene::Draw3d(DrawContext& ctx, unsigned int numInstances, base::DrawPass p
 {
 	std::scoped_lock lock(_sceneMutex);
 	if (pass == PASS_SCENE) _quantisation.ApplyOverlayAlpha(_quantisation.OverlayAlpha(Timer::GetTime()), _stations);
-	_workspace->DrawWorldLocked(ctx, pass, _stations, _performanceGroups.Groups(), { .HasSelection = _HasSelection(),
-			.BackgroundPreview = _workspace->BackgroundPreviewActive({ _sceneMutex, _stations }, _WorkspaceInputPresentation()),
-			.BackgroundSelectionPreview = _workspace->BackgroundSelectionPreviewActive({ _sceneMutex, _stations }, _WorkspaceInputPresentation()),
-			.EditControlsSuppressed = _workspace->EditControlsSuppressed() });
+	_workspace->DrawWorldLocked(ctx, pass, _stations, _performanceGroups.Groups(), {
+		.HasSelection = _HasSelection(),
+		.QuantisationResetRequested = _quantisationInputResetRequested.load(std::memory_order_acquire) });
 }
 
 void Scene::_InitResources(ResourceLib& resourceLib, bool forceInit)
@@ -2223,9 +2222,7 @@ void Scene::AddChild(std::shared_ptr<base::GuiElement> child)
 
 gui::Workspace::InputPresentation Scene::_WorkspaceInputPresentation() const
 {
-	auto stream = _audioEngine->GetStreamParams();
-	stream.SampleRate = _CurrentSampleRate();
-	return { .Config = _userConfig, .Stream = std::move(stream),
+	return { .Config = _userConfig, .SampleRate = _CurrentSampleRate(),
 		.Quitting = _isSceneQuitting.load(std::memory_order_acquire), .WriterHeld = _operation.HoldsWriter(),
 		.RigSaveDialogOpen = _operation.RigSaveDialogOpen(),
 		.QuantisationResetRequested = _quantisationInputResetRequested.load(std::memory_order_acquire),
