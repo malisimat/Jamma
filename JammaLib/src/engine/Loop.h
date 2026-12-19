@@ -593,7 +593,7 @@ namespace engine
 			double Position = 0.0;
 			float Sample = 0.0f;
 		};
-		std::array<CaptureInterpolation, 3> _captureInterpolation{};
+		CaptureInterpolation _monitorCaptureInterpolation{};
 		audio::InputHistoryView _captureInputHistory;
 		unsigned int _captureInputChannel = 0;
 		static constexpr unsigned int CaptureInterpolationSamples = 2u;

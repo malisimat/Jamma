@@ -4,24 +4,6 @@
 #include <cmath>
 #include <new>
 
-namespace engine
-{
-	// JamFile gained bodyPlayIndex after legacy files had already written Index.
-	// Keep this compatibility shim here so Loop construction remains valid while
-	// both formats are accepted; no schema policy leaks into the audio path.
-	struct LoopFileBodyPlayIndex
-	{
-		template <typename LoopFile>
-		static unsigned long Value(const LoopFile& loop) noexcept
-		{
-			if constexpr (requires { loop.BodyPlayIndex; })
-				return loop.BodyPlayIndex;
-			return loop.Index;
-		}
-	};
-}
-
-
 void engine::Loop::SetPlaybackRateBlockAtAudioBoundary(const audio::PlaybackRateBlock& block,
     double recordingRate) noexcept
 {
@@ -234,6 +216,8 @@ void engine::Loop::_WriteRateMappedCapture(const base::AudioWriteRequest& reques
         _QueueMappedCapture(request, writeOffset, request.source == AUDIOSOURCE_BOUNCE);
         return;
     }
+    if (request.source != AUDIOSOURCE_MONITOR) return;
+
     const auto physicalSigned = static_cast<std::int64_t>(_capturePhysicalInputStart) + writeOffset;
     if (physicalSigned < 0 || !std::isfinite(_captureRecordingRate) || _captureRecordingRate <= 0.0)
     {
@@ -248,13 +232,8 @@ void engine::Loop::_WriteRateMappedCapture(const base::AudioWriteRequest& reques
         return;
     }
     auto position = origin->Coordinate.Difference(_captureSourceOrigin) / _captureRecordingRate + constants::MaxLoopFadeSamps;
-    const auto slot = request.source == AUDIOSOURCE_ADC ? 0u : request.source == AUDIOSOURCE_MONITOR ? 1u : 2u;
-    auto& previous = _captureInterpolation[slot];
-    auto& bank = request.source == AUDIOSOURCE_MONITOR ? _monitorBufferBank : _bufferBank;
+    auto& previous = _monitorCaptureInterpolation;
     const auto captureEnd = _triggerCaptureEnd.load(std::memory_order_acquire);
-    auto publishedThrough = slot == 0u ? _triggerAdcThrough.load(std::memory_order_relaxed)
-        : _triggerBounceThrough.load(std::memory_order_relaxed);
-    if (request.source != AUDIOSOURCE_MONITOR) _InvalidateAudioSource();
     unsigned int frame = 0u;
     while (frame < request.numSamps)
     {
@@ -281,26 +260,20 @@ void engine::Loop::_WriteRateMappedCapture(const base::AudioWriteRequest& reques
             for (auto index = first; index <= last; ++index)
             {
                 if (index < _triggerCaptureBegin || index < 0 || index >= captureEnd) continue;
-                if (index >= bank.Capacity())
+                if (index >= _monitorBufferBank.Capacity())
                 {
                     _triggerCaptureCoverageValid.store(false, std::memory_order_release);
                     return;
                 }
                 const auto fraction = previous.Valid && position != previous.Position
                     ? (index - previous.Position) / (position - previous.Position) : 1.0;
-                auto value = static_cast<float>(previous.Valid
+                const auto value = static_cast<float>(previous.Valid
                     ? previous.Sample + (sample - previous.Sample) * fraction : sample);
-                if (slot == 2u && _captureSource)
-                    value += _captureSource->_ReadSourceBodySample(_captureSourceBodyOrigin
-                        + static_cast<double>(index) - constants::MaxLoopFadeSamps, frame);
-                auto& destination = bank[static_cast<unsigned long>(index)];
+                auto& destination = _monitorBufferBank[static_cast<unsigned long>(index)];
                 destination = request.fadeNew * value + request.fadeCurrent * destination;
-                if (index == publishedThrough) ++publishedThrough;
-                else if (index > publishedThrough && slot != 1u)
-                    _triggerCaptureCoverageValid.store(false, std::memory_order_release);
             }
             previous = {true, physical, position, sample};
-            if (slot == 1u) _lastPeak = (std::max)(_lastPeak, std::abs(sample));
+            _lastPeak = (std::max)(_lastPeak, std::abs(sample));
             const auto increment = cursor.Next() / _captureRecordingRate;
             if (!(increment > 0.0) || increment > MaximumSourceRate)
             {
@@ -310,12 +283,6 @@ void engine::Loop::_WriteRateMappedCapture(const base::AudioWriteRequest& reques
             position += increment;
         }
     }
-    if (slot == 0u)
-    {
-        _triggerAdcThrough.store(publishedThrough, std::memory_order_release);
-        _triggerAdcBlockThrough = publishedThrough;
-    }
-    else if (slot == 2u) _triggerBounceThrough.store(publishedThrough, std::memory_order_release);
 }
 
 void engine::Loop::_DrainVstChain(std::shared_ptr<vst::VstChain> chain)
@@ -436,7 +403,7 @@ std::optional<std::shared_ptr<Loop>> Loop::FromFile(LoopParams loopParams, io::J
 		|| loopStruct.Length > loop->LoopLength())
 		return std::nullopt;
 
-	const auto bodyPlayIndex = LoopFileBodyPlayIndex::Value(loopStruct);
+	const auto bodyPlayIndex = loopStruct.BodyPlayIndex;
 	if (bodyPlayIndex >= loopStruct.Length)
 		return std::nullopt;
 
@@ -636,6 +603,15 @@ void Loop::OnBlockWrite(const base::AudioWriteRequest& request, int writeOffset)
 		}
 
 		_lastPeak = peak;
+		// Preserve the preceding monitor sample when capture switches to rate mapping.
+		if (_triggerCapture && request.numSamps)
+		{
+			const auto last = request.numSamps - 1u;
+			const auto physical = static_cast<std::int64_t>(_capturePhysicalInputStart) + writeOffset + last;
+			if (physical >= 0)
+				_monitorCaptureInterpolation = {true, static_cast<std::uint64_t>(physical),
+					static_cast<double>(writeIndex + writeOffset + last), request.samples[last * request.stride]};
+		}
 	}
 	else
 	{
@@ -662,16 +638,6 @@ void Loop::OnBlockWrite(const base::AudioWriteRequest& request, int writeOffset)
 				_triggerAdcBlockThrough = end;
 		}
 	}
-    if (_triggerCapture && request.numSamps)
-    {
-        const auto slot = request.source == AUDIOSOURCE_ADC ? 0u : request.source == AUDIOSOURCE_MONITOR ? 1u : 2u;
-        const auto last = request.numSamps - 1u;
-        const auto physical = static_cast<std::int64_t>(_capturePhysicalInputStart) + writeOffset + last;
-        if (physical >= 0)
-            _captureInterpolation[slot] = {true, static_cast<std::uint64_t>(physical),
-                static_cast<double>(writeIndex + writeOffset + last), request.samples[last * request.stride]};
-    }
-
 }
 
 void Loop::EndWrite(unsigned int numSamps,
@@ -1267,18 +1233,19 @@ bool Loop::Load(const io::WavReadWriter& readWriter)
 {
 	// Startup/exclusive operation: no audio reader may use this Loop during Load.
 	_InvalidateAudioSource();
-	auto loadOpt = readWriter.Read(utils::DecodeUtf8(_loopParams.Wav), constants::MaxLoopBufferSize);
+	constexpr auto maxLoopBodySamps = constants::MaxLoopBufferSize - constants::MaxLoopFadeSamps;
+	const auto loadOpt = readWriter.Read(utils::DecodeUtf8(_loopParams.Wav), maxLoopBodySamps);
 
 	if (!loadOpt.has_value())
 		return false;
 
-	auto [buffer, sampleRate, bitDepth] = loadOpt.value();
+	const auto& buffer = std::get<0>(*loadOpt);
 
 	_loopLength.store(0, std::memory_order_relaxed);
 	_bufferBank.Init();
 
 	const auto length = static_cast<unsigned long>(buffer.size());
-	if (length == 0ul || length > constants::MaxLoopBufferSize - constants::MaxLoopFadeSamps)
+	if (length == 0ul || length > maxLoopBodySamps)
 		return false;
 
 	// WAV sidecars contain the fade-free logical body (ExportSamples deliberately
@@ -1386,7 +1353,7 @@ void Loop::Reset()
 	for (auto& queue : _captureQueues) queue.First = queue.Count = 0u;
 	_captureResidualStart.reset();
 	_captureResidualEnd = 0;
-	_captureInterpolation = {};
+	_monitorCaptureInterpolation = {};
 	_writeIndex.store(0ul, std::memory_order_relaxed);
 	_playIndex.store(0ul, std::memory_order_relaxed);
 	_loopLength.store(0ul, std::memory_order_relaxed);
@@ -1751,7 +1718,7 @@ bool Loop::CanRefreshVisualModel() const noexcept
 
 void Loop::ConfigureTriggerCapture(std::int64_t begin, bool requireAdc, bool requireBounce, bool requirePunchAdc) noexcept
 {
-	_captureInterpolation = {};
+	_monitorCaptureInterpolation = {};
 	for (auto& queue : _captureQueues) queue.First = queue.Count = 0u;
 	_captureResidualStart.reset();
 	_captureResidualEnd = 0;
