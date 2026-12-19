@@ -1408,111 +1408,27 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		window->_UpdatePointerCursor();
 		return TRUE;
 	case WM_LBUTTONDOWN:
-	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
-
-		TouchAction touchAction;
-		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_DOWN;
-		touchAction.Index = 0;
-		touchAction.Position = { x, winHeight - y };
-		touchAction.Modifiers = window->Modifiers();
-
-		window->OnAction(touchAction);
-
-		return 0;
-	}
 	case WM_LBUTTONUP:
-	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
-
-		TouchAction touchAction;
-		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_UP;
-		touchAction.Index = 0;
-		touchAction.Position = { x, winHeight - y };
-		touchAction.Modifiers = window->Modifiers();
-
-		window->OnAction(touchAction);
-
-		return 0;
-	}
+	case WM_MBUTTONDOWN:
+	case WM_MBUTTONUP:
 	case WM_RBUTTONDOWN:
-	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
-
-		TouchAction touchAction;
-		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_DOWN;
-		touchAction.Index = 2;
-		touchAction.Position = { x, winHeight - y };
-		touchAction.Modifiers = window->Modifiers();
-
-		window->OnAction(touchAction);
-
-		return 0;
-	}
 	case WM_RBUTTONUP:
 	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
+		const bool down = message == WM_LBUTTONDOWN || message == WM_MBUTTONDOWN || message == WM_RBUTTONDOWN;
+		int button = 0;
+		if (message == WM_MBUTTONDOWN || message == WM_MBUTTONUP)
+			button = 1;
+		else if (message == WM_RBUTTONDOWN || message == WM_RBUTTONUP)
+			button = 2;
 
+		const auto winHeight = static_cast<int>(window->GetSize().Height);
 		TouchAction touchAction;
 		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_UP;
-		touchAction.Index = 2;
-		touchAction.Position = { x, winHeight - y };
+		touchAction.State = down ? TouchAction::TOUCH_DOWN : TouchAction::TOUCH_UP;
+		touchAction.Index = button;
+		touchAction.Position = { GET_X_LPARAM(lParam), winHeight - GET_Y_LPARAM(lParam) };
 		touchAction.Modifiers = window->Modifiers();
-
 		window->OnAction(touchAction);
-
-		return 0;
-	}
-	case WM_MBUTTONDOWN:
-	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
-
-		TouchAction touchAction;
-		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_DOWN;
-		touchAction.Index = 1;
-		touchAction.Position = { x, winHeight - y };
-		touchAction.Modifiers = window->Modifiers();
-
-		window->OnAction(touchAction);
-
-		return 0;
-	}
-	case WM_MBUTTONUP:
-	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
-
-		TouchAction touchAction;
-		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_UP;
-		touchAction.Index = 1;
-		touchAction.Position = { x, winHeight - y };
-		touchAction.Modifiers = window->Modifiers();
-
-		window->OnAction(touchAction);
-
 		return 0;
 	}
 	case WM_MOUSELEAVE:
@@ -1597,109 +1513,37 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		return 0;
 	}
 	case WM_KEYDOWN:
-	{
-		bool repeatkey = false;
-
-		if (lParam & (0x01 << 30))
-			repeatkey = true;
-
-		if (repeatkey)
-		{
-			const auto scan = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-			const auto key = scan == 0x29u ? 192u : static_cast<unsigned int>(wParam);
-			if (!window->_scene->PreservesCameraIdleForKey(key) && !window->_scene->IsCameraTriggerKey(key))
-			{
-				window->_scene->OnHumanActivity();
-				if (key < window->_heldKeys.size()) window->_heldKeys.set(key);
-			}
-			else if (!window->_scene->PreservesCameraIdleForKey(key)) window->_scene->OnCameraTriggerActivity();
-		}
-		if (!repeatkey)
-		{
-			if (window->_scene->IsUiVerbose()) std::cout << "KeyDown " << wParam << "\n";
-			unsigned int keyCode = static_cast<unsigned int>(wParam);
-			const unsigned int scanCode = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-			// Normalise the physical key left of '1' (US backtick/tilde) across layouts.
-			if (0x29u == scanCode)
-				keyCode = 192u;
-
-			KeyAction keyAction;
-			keyAction.KeyChar = keyCode;
-			keyAction.KeyActionType = KeyAction::KEY_DOWN;
-			keyAction.Modifiers = window->Modifiers();
-
-			window->OnAction(keyAction);
-		}
-
-		return 0;
-	}
 	case WM_KEYUP:
-	{
-		if (window->_scene->IsUiVerbose()) std::cout << "KeyUp " << wParam << "\n";
-		unsigned int keyCode = static_cast<unsigned int>(wParam);
-		const unsigned int scanCode = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-		if (0x29u == scanCode)
-			keyCode = 192u;
-
-		KeyAction keyAction;
-		keyAction.KeyChar = keyCode;
-		keyAction.KeyActionType = KeyAction::KEY_UP;
-		keyAction.Modifiers = window->Modifiers();
-
-		window->OnAction(keyAction);
-
-		return 0;
-	}
 	case WM_SYSKEYDOWN:
-	{
-		bool repeatkey = false;
-
-		if (lParam & (0x01 << 30))
-			repeatkey = true;
-
-		if (repeatkey)
-		{
-			const auto scan = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-			const auto key = scan == 0x29u ? 192u : static_cast<unsigned int>(wParam);
-			if (!window->_scene->PreservesCameraIdleForKey(key) && !window->_scene->IsCameraTriggerKey(key))
-			{
-				window->_scene->OnHumanActivity();
-				if (key < window->_heldKeys.size()) window->_heldKeys.set(key);
-			}
-			else if (!window->_scene->PreservesCameraIdleForKey(key)) window->_scene->OnCameraTriggerActivity();
-		}
-		if (!repeatkey)
-		{
-			if (window->_scene->IsUiVerbose()) std::cout << "SysKeyDown " << wParam << "\n";
-			unsigned int keyCode = static_cast<unsigned int>(wParam);
-			const unsigned int scanCode = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-			if (0x29u == scanCode)
-				keyCode = 192u;
-
-			KeyAction keyAction;
-			keyAction.KeyChar = keyCode;
-			keyAction.IsSystem = true;
-			keyAction.KeyActionType = KeyAction::KEY_DOWN;
-			keyAction.Modifiers = window->Modifiers();
-
-			window->OnAction(keyAction);
-		}
-		return 0;
-	}
 	case WM_SYSKEYUP:
 	{
-		if (window->_scene->IsUiVerbose()) std::cout << "SysKeyUp " << wParam << "\n";
-		unsigned int keyCode = static_cast<unsigned int>(wParam);
-		const unsigned int scanCode = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-		if (0x29u == scanCode)
-			keyCode = 192u;
+		const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+		const bool system = message == WM_SYSKEYDOWN || message == WM_SYSKEYUP;
+		const auto scanCode = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
+		// Normalise the physical key left of '1' (US backtick/tilde) across layouts.
+		const auto keyCode = scanCode == 0x29u ? 192u : static_cast<unsigned int>(wParam);
+		if (down && (lParam & (1u << 30u)))
+		{
+			if (!window->_scene->PreservesCameraIdleForKey(keyCode) && !window->_scene->IsCameraTriggerKey(keyCode))
+			{
+				window->_scene->OnHumanActivity();
+				if (keyCode < window->_heldKeys.size()) window->_heldKeys.set(keyCode);
+			}
+			else if (!window->_scene->PreservesCameraIdleForKey(keyCode)) window->_scene->OnCameraTriggerActivity();
+			return 0;
+		}
+		if (window->_scene->IsUiVerbose())
+		{
+			const auto* label = system ? (down ? "SysKeyDown " : "SysKeyUp ")
+				: (down ? "KeyDown " : "KeyUp ");
+			std::cout << label << wParam << "\n";
+		}
 
 		KeyAction keyAction;
 		keyAction.KeyChar = keyCode;
-		keyAction.IsSystem = true;
-		keyAction.KeyActionType = KeyAction::KEY_UP;
+		keyAction.IsSystem = system;
+		keyAction.KeyActionType = down ? KeyAction::KEY_DOWN : KeyAction::KEY_UP;
 		keyAction.Modifiers = window->Modifiers();
-
 		window->OnAction(keyAction);
 		return 0;
 	}
