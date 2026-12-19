@@ -181,6 +181,7 @@ namespace vst
 		static RenderRole InferRoleFromAudioBuses(RenderRole reportedRole, int audioInputBuses, int audioOutputChannels) noexcept;
 		static std::wstring ResolveModulePath(const std::wstring& path, std::error_code& error);
 		bool LoadModule(const std::wstring& path, const char* stage);
+		void ReleaseModule();
 		std::wstring _requestedModulePath, _resolvedModulePath; // Non-RT lifecycle owner only.
 		friend void QueueForUiThreadDestroy(std::shared_ptr<IVstPlugin> plugin);
 		friend std::size_t DrainUiThreadDestroyQueue() noexcept;

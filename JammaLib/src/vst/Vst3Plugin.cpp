@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -55,6 +56,8 @@ public:
 	// Pre-init state: populated by PreInit() on the main thread.
 	Steinberg::IPtr<Steinberg::IPluginFactory> factory;
 	bool moduleInitialized = false; // true if InitDll() was called
+	static IPtr<IPluginFactory> GetModuleFactory(const Vst3Plugin& plugin, const char* stage);
+	static std::optional<FUID> FindEffectClass(const IPtr<IPluginFactory>& factory, std::string& name, RenderRole& role);
 
 	Steinberg::IPtr<Steinberg::Vst::HostApplication> hostApplication;
 	Steinberg::IPtr<Steinberg::Vst::IComponent> component;
@@ -386,14 +389,106 @@ bool Vst3Plugin::LoadModule(const std::wstring& path, const char* stage)
 		return false;
 	}
 	_moduleHandle = LoadLibraryW(_resolvedModulePath.c_str());
-	if (_moduleHandle) return true;
-	const auto windowsError = GetLastError();
-	std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(path)
-		<< "' resolved='" << utils::EncodeUtf8(_resolvedModulePath)
-		<< "' stage=" << stage << "/LoadLibraryW windows-error=" << windowsError
-		<< " message=" << std::system_category().message(windowsError) << "; plugin skipped" << std::endl;
-	return false;
+	if (!_moduleHandle)
+	{
+		const auto windowsError = GetLastError();
+		std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(path)
+			<< "' resolved='" << utils::EncodeUtf8(_resolvedModulePath)
+			<< "' stage=" << stage << "/LoadLibraryW windows-error=" << windowsError
+			<< " message=" << std::system_category().message(windowsError) << "; plugin skipped" << std::endl;
+		return false;
+	}
+
+#ifdef JAMMA_VST3_ENABLED
+	// Pair this optional module initialization with ExitDll() in ReleaseModule().
+	using InitModuleFunc = bool (PLUGIN_API*)();
+	if (const auto initDll = reinterpret_cast<InitModuleFunc>(GetProcAddress(_moduleHandle, "InitDll")))
+	{
+		initDll();
+		_impl->moduleInitialized = true;
+	}
+#endif
+	return true;
 }
+
+#ifdef JAMMA_VST3_ENABLED
+IPtr<IPluginFactory> Vst3Plugin::Impl::GetModuleFactory(const Vst3Plugin& plugin, const char* stage)
+{
+	using GetFactoryProc = IPluginFactory* (PLUGIN_API*)();
+	const auto getFactory = reinterpret_cast<GetFactoryProc>(GetProcAddress(plugin._moduleHandle, "GetPluginFactory"));
+	if (!getFactory)
+	{
+		const auto windowsError = GetLastError();
+		std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(plugin._requestedModulePath)
+			<< "' resolved='" << utils::EncodeUtf8(plugin._resolvedModulePath)
+			<< "' stage=" << stage << "/GetPluginFactory windows-error=" << windowsError << "; export missing, plugin skipped" << std::endl;
+		return {};
+	}
+
+	auto* rawFactory = getFactory();
+	if (!rawFactory)
+	{
+		std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(plugin._requestedModulePath)
+			<< "' resolved='" << utils::EncodeUtf8(plugin._resolvedModulePath)
+			<< "' stage=" << stage << "/GetPluginFactory; returned null" << std::endl;
+		return {};
+	}
+	return IPtr<IPluginFactory>(rawFactory, false);
+}
+
+std::optional<FUID> Vst3Plugin::Impl::FindEffectClass(const IPtr<IPluginFactory>& factory, std::string& name, RenderRole& role)
+{
+	PFactoryInfo factoryInfo;
+	factory->getFactoryInfo(&factoryInfo);
+	name = factoryInfo.vendor;
+
+	const auto numClasses = factory->countClasses();
+	for (int32 i = 0; i < numClasses; ++i)
+	{
+		PClassInfo classInfo;
+		factory->getClassInfo(i, &classInfo);
+		if (std::string(classInfo.category) != kVstAudioEffectClass)
+			continue;
+
+		const auto componentCid = FUID::fromTUID(classInfo.cid);
+		name = classInfo.name;
+		IPluginFactory2* rawFactory2 = nullptr;
+		if (factory->queryInterface(IPluginFactory2::iid, (void**)&rawFactory2) == kResultOk && rawFactory2)
+		{
+			IPtr<IPluginFactory2> factory2(rawFactory2, false);
+			PClassInfo2 details{};
+			if (factory2->getClassInfo2(i, &details) == kResultOk)
+			{
+				const std::string categories(details.subCategories);
+				const bool instrument = categories.find("Instrument") != std::string::npos;
+				const bool effect = categories.find("Fx") != std::string::npos;
+				role = instrument == effect ? RenderRole::Unknown : instrument ? RenderRole::Instrument : RenderRole::Effect;
+			}
+		}
+		return componentCid;
+	}
+	return std::nullopt;
+}
+
+void Vst3Plugin::ReleaseModule()
+{
+	// The caller releases the other plugin interfaces before the factory and DLL.
+	if (_impl)
+		_impl->factory = nullptr;
+	if (!_moduleHandle)
+		return;
+
+	if (_impl && _impl->moduleInitialized)
+	{
+		using ExitModuleFunc = bool (PLUGIN_API*)();
+		if (const auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll")))
+			exitDll();
+		_impl->moduleInitialized = false;
+	}
+	FreeLibrary(_moduleHandle);
+	_moduleHandle = nullptr;
+}
+#endif
 
 bool Vst3Plugin::PreInit(const std::wstring& path)
 {
@@ -413,126 +508,34 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 
 	if (!LoadModule(path, "PreInit")) return false;
 
-	// Call InitDll() if exported (VST3 spec says hosts SHOULD call it).
-	// This is paired with ExitDll() in Unload().
-	using InitModuleFunc = bool (PLUGIN_API*)();
-	auto initDll = reinterpret_cast<InitModuleFunc>(GetProcAddress(_moduleHandle, "InitDll"));
-	if (initDll)
-	{
-		initDll();
-		_impl->moduleInitialized = true;
+	if (_impl->moduleInitialized)
 		std::cout << "[Vst3Plugin] PreInit: InitDll() called" << std::endl;
-	}
 
 	// Call GetPluginFactory() on the UI thread so thread-affine GUI state binds
 	// there before attached() runs on the same thread.
-	using GetFactoryProc = IPluginFactory* (PLUGIN_API*)();
-	auto getFactory = reinterpret_cast<GetFactoryProc>(GetProcAddress(_moduleHandle, "GetPluginFactory"));
-	if (!getFactory)
+	_impl->factory = Impl::GetModuleFactory(*this, "PreInit");
+	if (!_impl->factory)
 	{
-		const auto windowsError = GetLastError();
-		std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(_requestedModulePath)
-			<< "' resolved='" << utils::EncodeUtf8(_resolvedModulePath)
-			<< "' stage=PreInit/GetPluginFactory windows-error=" << windowsError << "; export missing, plugin skipped" << std::endl;
-		if (_impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll) exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
+		ReleaseModule();
 		return false;
 	}
 
-	IPluginFactory* rawFactory = getFactory();
-	if (!rawFactory)
-	{
-		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: GetPluginFactory() returned null" << std::endl;
-		if (_impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll) exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
-		return false;
-	}
-
-	_impl->factory = IPtr<IPluginFactory>(rawFactory, false);
-
-	// Find the first kVstAudioEffectClass component CID.
-	PFactoryInfo factoryInfo;
-	_impl->factory->getFactoryInfo(&factoryInfo);
-	_name = factoryInfo.vendor;
-
-	int32 numClasses = _impl->factory->countClasses();
-	FUID componentCid;
-	bool found = false;
-
-	for (int32 i = 0; i < numClasses; i++)
-	{
-		PClassInfo classInfo;
-		_impl->factory->getClassInfo(i, &classInfo);
-
-		if (std::string(classInfo.category) == kVstAudioEffectClass)
-		{
-			componentCid = FUID::fromTUID(classInfo.cid);
-			_name = classInfo.name;
-			IPluginFactory2* rawFactory2 = nullptr;
-			if (_impl->factory->queryInterface(IPluginFactory2::iid, (void**)&rawFactory2) == kResultOk && rawFactory2)
-			{
-				IPtr<IPluginFactory2> factory2(rawFactory2, false);
-				PClassInfo2 details{};
-				if (factory2->getClassInfo2(i, &details) == kResultOk)
-				{
-					const std::string categories(details.subCategories);
-					_role = categories.find("Instrument") != std::string::npos && categories.find("Fx") != std::string::npos ? RenderRole::Unknown
-					: categories.find("Instrument") != std::string::npos ? RenderRole::Instrument
-						: categories.find("Fx") != std::string::npos ? RenderRole::Effect : RenderRole::Unknown;
-				}
-			}
-			found = true;
-			break;
-		}
-	}
-
-	if (!found)
+	const auto componentCid = Impl::FindEffectClass(_impl->factory, _name, _role);
+	if (!componentCid)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: no audio effect class found in plugin" << std::endl;
-		_impl->factory = nullptr;
-		if (_impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll) exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
+		ReleaseModule();
 		return false;
 	}
 
 	// Create and initialize on the UI thread so later editor attach work does
 	// not depend on a job-thread message pump.
 	IComponent* rawComponent = nullptr;
-	if (_impl->factory->createInstance(componentCid, IComponent::iid, (void**)&rawComponent) != kResultOk
+	if (_impl->factory->createInstance(*componentCid, IComponent::iid, (void**)&rawComponent) != kResultOk
 		|| !rawComponent)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: createInstance(IComponent) failed" << std::endl;
-		_impl->factory = nullptr;
-		if (_impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll) exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
+		ReleaseModule();
 		return false;
 	}
 	_impl->component = IPtr<IComponent>(rawComponent, false);
@@ -541,16 +544,7 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: IComponent::initialize() failed" << std::endl;
 		_impl->component = nullptr;
-		_impl->factory = nullptr;
-		if (_impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll) exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
+		ReleaseModule();
 		return false;
 	}
 	_impl->componentInitialized = true;
@@ -594,15 +588,6 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	if (!_moduleHandle)
 	{
 		if (!LoadModule(path, "Load")) return false;
-
-		// Call InitDll() if exported and we didn't already do so in PreInit().
-		using InitModuleFunc = bool (PLUGIN_API*)();
-		auto initDll = reinterpret_cast<InitModuleFunc>(GetProcAddress(_moduleHandle, "InitDll"));
-		if (initDll)
-		{
-			initDll();
-			_impl->moduleInitialized = true;
-		}
 	}
 	else
 	{
@@ -613,28 +598,13 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	IPtr<IPluginFactory> factory = _impl->factory;
 	if (!factory)
 	{
-		typedef IPluginFactory* (PLUGIN_API* GetFactoryProc)();
-		auto getFactory = reinterpret_cast<GetFactoryProc>(
-			GetProcAddress(_moduleHandle, "GetPluginFactory"));
-		if (!getFactory)
+		factory = Impl::GetModuleFactory(*this, "Load");
+		if (!factory)
 		{
-			const auto windowsError = GetLastError();
-			std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(_requestedModulePath)
-				<< "' resolved='" << utils::EncodeUtf8(_resolvedModulePath)
-				<< "' stage=Load/GetPluginFactory windows-error=" << windowsError << "; export missing, plugin skipped" << std::endl;
 			Unload();
 			return false;
 		}
 
-		IPluginFactory* rawFactory = getFactory();
-		if (!rawFactory)
-		{
-			std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] GetPluginFactory() returned null" << std::endl;
-			Unload();
-			return false;
-		}
-
-		factory = IPtr<IPluginFactory>(rawFactory, false);
 		_impl->factory = factory; // cache for later
 	}
 	else
@@ -654,42 +624,8 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	//    the component and name)
 	if (!_impl->component)
 	{
-		PFactoryInfo factoryInfo;
-		factory->getFactoryInfo(&factoryInfo);
-		_name = factoryInfo.vendor;
-
-		int32 numClasses = factory->countClasses();
-		FUID componentCid;
-		bool found = false;
-
-		for (int32 i = 0; i < numClasses; i++)
-		{
-			PClassInfo classInfo;
-			factory->getClassInfo(i, &classInfo);
-
-			if (std::string(classInfo.category) == kVstAudioEffectClass)
-			{
-				componentCid = FUID::fromTUID(classInfo.cid);
-				_name = classInfo.name;
-			IPluginFactory2* rawFactory2 = nullptr;
-			if (factory->queryInterface(IPluginFactory2::iid, (void**)&rawFactory2) == kResultOk && rawFactory2)
-			{
-				IPtr<IPluginFactory2> factory2(rawFactory2, false);
-				PClassInfo2 details{};
-				if (factory2->getClassInfo2(i, &details) == kResultOk)
-				{
-					const std::string categories(details.subCategories);
-					_role = categories.find("Instrument") != std::string::npos && categories.find("Fx") != std::string::npos ? RenderRole::Unknown
-					: categories.find("Instrument") != std::string::npos ? RenderRole::Instrument
-						: categories.find("Fx") != std::string::npos ? RenderRole::Effect : RenderRole::Unknown;
-				}
-			}
-				found = true;
-				break;
-			}
-		}
-
-		if (!found)
+		const auto componentCid = Impl::FindEffectClass(factory, _name, _role);
+		if (!componentCid)
 		{
 			std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] No audio effect class found in plugin" << std::endl;
 			return cleanupFailedLoad();
@@ -703,7 +639,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 		// case where a caller invokes Load() directly from the UI thread.
 		VstGlContextScope componentGlScope;
 		IComponent* rawComponent = nullptr;
-		if (factory->createInstance(componentCid, IComponent::iid, (void**)&rawComponent) != kResultOk
+		if (factory->createInstance(*componentCid, IComponent::iid, (void**)&rawComponent) != kResultOk
 			|| !rawComponent)
 		{
 			std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] createInstance(IComponent) failed" << std::endl;
@@ -1063,28 +999,8 @@ void Vst3Plugin::Unload()
 	std::lock_guard<std::mutex> pollLock(_controllerPollMutex);
 
 	if (_impl)
-	{
 		ResetLoadedObjects(true);
-
-		// Release factory before FreeLibrary: factory COM vtable lives inside
-		// the DLL; releasing after FreeLibrary would call into unloaded code.
-		_impl->factory = nullptr;
-	}
-
-	if (_moduleHandle)
-	{
-		// Pair the InitDll() call made in PreInit() or Load() with ExitDll().
-		if (_impl && _impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll)
-				exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
-	}
+	ReleaseModule();
 #endif
 
 	_isLoaded = false;
