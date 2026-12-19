@@ -1,6 +1,6 @@
 #pragma once
 #include "base/DrawContext.h"
-#include "gui/GuiHud.h"
+#include "gui/GuiHudTriggerCard.h"
 namespace gui
 {
 	class GuiHudTestAccess
@@ -9,7 +9,7 @@ namespace gui
 		static void SetSubmitRigEdit(GuiHud& hud, std::function<bool(const io::RigFile&)> submit)
 		{ hud._submitRigEdit = std::move(submit); }
 		static std::shared_ptr<GuiButton> TriggerClose(GuiHud& hud, std::size_t index)
-		{ return hud._triggerWidgets.at(index).Close; }
+		{ return hud._triggerCards.at(index)->_close; }
 		static void CableFrame(GuiHud& hud)
 		{
 			base::DrawContext context({1200u, 800u}, base::DrawContext::SCREEN);

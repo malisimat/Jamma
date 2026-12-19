@@ -68,12 +68,11 @@ namespace gui
 	};
 
 	class GuiButton;
-	class GuiToggle;
+	class GuiHudTestAccess;
 	class GuiLabel;
 	class GuiPopup;
 	class GuiScrollPanel;
 	class GuiHudSocket;
-	class GuiTriggerRename;
 
 	class GuiHud : public GuiPanel
 	{
@@ -200,16 +199,11 @@ namespace gui
 		static constexpr unsigned int _RightRailPaddingH = 0u;
 		static constexpr unsigned int _RightRailPaddingV = 12u;
 		static constexpr unsigned int _RightRailSpacing = 10u;
-		static constexpr unsigned int _TriggerButtonWidth = 136u;
-		static constexpr unsigned int _TriggerButtonHeight = 132u;
 		static constexpr unsigned int _TriggerFooterHeight = 56u;
 		static constexpr unsigned int _TriggerControlSize = 34u;
-		static constexpr unsigned int _TriggerCloseSize = 24u;
 		static constexpr unsigned int _SocketSize = 24u;
 		static constexpr int _SourceSocketY = -static_cast<int>(_SocketSize / 2u);
 		static constexpr unsigned int _CableEndSize = 10u;
-		static constexpr int _TriggerOutputPinBottomOffset = 12;
-		static constexpr int _TriggerInputPinTopOffset = _TriggerOutputPinBottomOffset;
 		static constexpr int _TriggerInputFanHalfHeight = 7;
 		static constexpr unsigned int _AudioInputPeakHoldSamps = 3000u;
 		static constexpr double _MidiInputFallRate = 0.003;
@@ -247,7 +241,7 @@ namespace gui
 		void _DrawCableSockets(base::DrawContext& ctx);
 		void _LayoutCableMonitors();
 		void _DrawOverlayElement(base::DrawContext& ctx,
-			const std::shared_ptr<base::GuiElement>& element) const;
+			base::GuiElement& element) const;
 		void _RebuildCableVertices(const std::vector<CableInteraction::Cable>& cables);
 		bool _CableVisible(const CableInteraction::Cable& cable) const;
 		bool _CableHitsBlocked(utils::Position2d point) const;
@@ -258,33 +252,19 @@ namespace gui
 		std::optional<size_t> _SourceControlAt(utils::Position2d point) const;
 		actions::ActionResult _BeginCableDrag(utils::Position2d point);
 		void _CancelCableDrag();
-		utils::Position2d _ElementCenter(const std::shared_ptr<base::GuiElement>& element) const;
+		utils::Position2d _ElementCenter(const base::GuiElement& element) const;
 		void _AppendCurve(CableInteraction::RouteKind kind, utils::Position2d start,
 			utils::Position2d end, glm::vec4 color);
 
 		std::shared_ptr<GuiButton> _MakeSourceButton(const std::string& text,
 			const glm::vec3& tint,
 			unsigned int width);
-		std::shared_ptr<GuiButton> _MakeTriggerButton(const std::string& text,
-			std::weak_ptr<engine::Trigger> trigger, std::string id);
 		struct SourceWidgets
 		{
 			std::shared_ptr<GuiButton> Button;
-			std::shared_ptr<base::GuiElement> Socket;
+			std::shared_ptr<GuiHudSocket> Socket;
 		};
-
-		struct TriggerWidgets
-		{
-			std::shared_ptr<GuiButton> Card;
-			std::shared_ptr<GuiButton> Close;
-			std::shared_ptr<GuiButton> Edit;
-			std::shared_ptr<GuiTriggerRename> Rename;
-			std::shared_ptr<base::GuiElement> InputSocket;
-			std::shared_ptr<base::GuiElement> OutputSocket;
-			std::shared_ptr<GuiLabel> SourceLabel;
-			std::shared_ptr<GuiToggle> Manual;
-		};
-
+		class TriggerCard;
 
 		struct RoutingPresentation
 		{
@@ -325,7 +305,7 @@ namespace gui
 		std::string _sourceIdentity;
 		std::shared_ptr<base::ActionReceiver> _deletePopupReceiver;
 		std::vector<SourceWidgets> _sourceWidgets;
-		std::vector<TriggerWidgets> _triggerWidgets;
+		std::vector<std::shared_ptr<TriggerCard>> _triggerCards;
 		std::vector<std::unique_ptr<GuiVu>> _inputVus;
 		unsigned int _audioInputCount = 0u;
 		std::vector<std::string> _midiInputNames;

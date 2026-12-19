@@ -338,6 +338,8 @@
     <ClInclude Include="src\gui\GuiDropDown.h" />
     <ClInclude Include="src\gui\GuiMainPanel.h" />
     <ClInclude Include="src\gui\GuiHud.h" />
+    <ClInclude Include="src\gui\GuiHudControls.h" />
+    <ClInclude Include="src\gui\GuiHudTriggerCard.h" />
     <ClInclude Include="src\gui\CableMonitorControls.h" />
 	<ClInclude Include="src\gui\CableInteraction.h" />
     <ClInclude Include="src\gui\GuiScrollBar.h" />
@@ -551,6 +553,7 @@
     <ClCompile Include="src\gui\GuiDropDown.cpp" />
     <ClCompile Include="src\gui\GuiMainPanel.cpp" />
     <ClCompile Include="src\gui\GuiHud.cpp" />
+    <ClCompile Include="src\gui\GuiHudTriggerCard.cpp" />
     <ClCompile Include="src\gui\CableMonitorControls.cpp" />
 	<ClCompile Include="src\gui\CableInteraction.cpp" />
     <ClCompile Include="src\gui\GuiScrollBar.cpp" />
