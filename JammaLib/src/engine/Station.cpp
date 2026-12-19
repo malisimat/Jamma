@@ -453,7 +453,10 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 	// Begin and fan out MIDI before any descendant processor renders this block.
 	// Bounce renders keep the established audio-only source-capture coordinates.
 	if (!trigger)
+	{
 		_DeliverMidiBlock(*state, sampsToRead, blockStartSample);
+		_audioRenderedStateGeneration = state->Generation;
+	}
 	auto stationSink = std::dynamic_pointer_cast<MultiAudioSink>(ptr);
 	for (auto index = std::size_t{0u}; index < state->OwnedLoopTakes.size(); ++index)
 		if (const auto& take = state->OwnedLoopTakes[index])
@@ -3012,6 +3015,13 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	if (retired)
 		_retiredAudioStates.push_back({ state->Generation, std::move(retired) });
 	return true;
+}
+
+void Station::AcknowledgeRenderedAudioBoundary() noexcept
+{
+	// A failed borrow can leave an old receipt after quiescent acknowledgement.
+	if (_audioRenderedStateGeneration > _audioCompletedStateGeneration.load(std::memory_order_relaxed))
+		_audioCompletedStateGeneration.store(_audioRenderedStateGeneration, std::memory_order_release);
 }
 
 void Station::AcknowledgeAudioBoundary() noexcept

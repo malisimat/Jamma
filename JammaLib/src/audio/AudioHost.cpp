@@ -1662,57 +1662,28 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		const bool monitor = _liveInputMonitor.BeginBlock(outBuf ? inBuf : nullptr,
 			audioStreamParams.NumInputChannels, numSamps, _audioRigRevision, monitorRoutes);
 		if (monitor) dacContext.Monitor = &_liveInputMonitor;
-		if (nullptr != outBuf)
-		{
+		if (outBuf)
 			std::fill(outBuf, outBuf + numSamps * audioStreamParams.NumOutputChannels, 0.0f);
+		for (const auto& station : stations)
+		{
+			if (outBuf) station->Zero(numSamps, Audible::AUDIOSOURCE_LOOPS);
+			ingestRemoteStation(station);
+			station->WriteBlock(_channelMixer->Sink(), nullptr, 0, numSamps,
+				static_cast<std::uint32_t>(blockStartSample), outBuf ? &dacContext : nullptr);
+			station->EndMultiPlay(numSamps);
+		}
 
-			for (auto& station : stations)
-			{
-				station->Zero(numSamps, Audible::AUDIOSOURCE_LOOPS);
-				ingestRemoteStation(station);
-				station->WriteBlock(_channelMixer->Sink(), nullptr, 0, numSamps,
-					static_cast<std::uint32_t>(blockStartSample), &dacContext);
-				station->EndMultiPlay(numSamps);
-			}
-
-			_channelMixer->ToDac(outBuf, audioStreamParams.NumOutputChannels, numSamps);
-
-			if (_ninjamController)
-			{
-				const auto remoteTiming = _ninjamController->ProcessExportBlock(outBuf,
-					audioStreamParams.NumOutputChannels,
-					inBuf,
-					audioStreamParams.NumInputChannels,
-					numSamps,
-					audioStreamParams.SampleRate,
-					blockStartSample);
-				publishNinjamTiming(remoteTiming);
-			}
+		if (outBuf) _channelMixer->ToDac(outBuf, audioStreamParams.NumOutputChannels, numSamps);
+		if (_ninjamController)
+		{
+			const auto remoteTiming = _ninjamController->ProcessExportBlock(outBuf,
+				audioStreamParams.NumOutputChannels, inBuf, audioStreamParams.NumInputChannels, numSamps,
+				audioStreamParams.SampleRate, blockStartSample);
+			publishNinjamTiming(remoteTiming);
+		}
+		if (outBuf)
 			MixMetronome(outBuf, audioStreamParams.NumOutputChannels, numSamps,
 				audioStreamParams.SampleRate, liveTiming, timingClock, rateBlock);
-		}
-		else
-		{
-			for (auto& station : stations)
-			{
-				ingestRemoteStation(station);
-				station->WriteBlock(_channelMixer->Sink(), nullptr, 0, numSamps,
-					static_cast<std::uint32_t>(blockStartSample));
-				station->EndMultiPlay(numSamps);
-			}
-
-			if (_ninjamController)
-			{
-				const auto remoteTiming = _ninjamController->ProcessExportBlock(nullptr,
-					audioStreamParams.NumOutputChannels,
-					inBuf,
-					audioStreamParams.NumInputChannels,
-					numSamps,
-					audioStreamParams.SampleRate,
-					blockStartSample);
-				publishNinjamTiming(remoteTiming);
-			}
-		}
 
 		_channelMixer->Sink()->EndMultiWrite(numSamps, true, Audible::AUDIOSOURCE_LOOPS);
 
@@ -1731,7 +1702,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			_tickCallback(Timer::GetTime(), numSamps, _tickUserConfig, _preparedStreamParams);
 		}
 		for (const auto& station : stations)
-			if (station) station->AcknowledgeAudioBoundary();
+			if (station) station->AcknowledgeRenderedAudioBoundary();
 		// Decide after Trigger::OnTick so this transition uses the completed boundary's state.
 		PublishRigTriggerTransitionAtAudioBoundary();
 

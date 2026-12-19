@@ -270,9 +270,10 @@ namespace engine
 		void OnBounce(unsigned int numSamps,
 			const io::UserConfig& config,
 			const std::optional<audio::AudioStreamParams>& params = std::nullopt);
-		// Let the UI/job thread reclaim old snapshots after callback work, keeping LoopTake destruction off audio.
+		// Callback only. Allows reclamation for the generation used by normal playback.
+		void AcknowledgeRenderedAudioBoundary() noexcept;
+		// With callback admission closed and readers stopped, acknowledge the latest publication.
 		void AcknowledgeAudioBoundary() noexcept;
-		// Job owner only; lets a gate-proven stopped reader acknowledge publication.
 		bool HasUnacknowledgedAudioState() const noexcept;
 		void ReleaseRetiredAudioStates();
 		std::size_t RetiredAudioStateCount() const noexcept { return _retiredAudioStates.size(); }
@@ -558,6 +559,7 @@ namespace engine
 		// Structural owner publishes before the graph; ingress uses this only when
 		// its bounded snapshot borrow fails, deferring input past older callbacks.
 		std::atomic<std::uint64_t> _liveMidiAdmissionGeneration{0u};
+		std::uint64_t _audioRenderedStateGeneration = 0u; // Callback-owned receipt from WriteBlock.
 		std::atomic<std::uint64_t> _audioCompletedStateGeneration{ 0u };
 		std::atomic<double> _transportOffsetLoopFrac{ 0.0 };
 		midi::AutomationPlayback _automationPlayback;

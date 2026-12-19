@@ -1900,6 +1900,11 @@ namespace audio
             { host.AdvanceBlock(clock.get(), time, frames, config, params); };
         }
 
+		static void SetTickCallback(AudioHost& host, AudioHost::TickCallback tick)
+		{
+			host._tickCallback = std::move(tick);
+		}
+
         static void LimitRateHistory(AudioHost& host, std::size_t segments)
         { host._playbackRateHistory.Prepare(segments); }
 
@@ -2744,6 +2749,49 @@ TEST(AudioHostOutputRecording, CapturesRawInputsWithLiveVstiAndLoopWithoutChangi
 	wav.seekg(-sampleBytes, std::ios::end);
 	ASSERT_TRUE(wav.read(reinterpret_cast<char*>(captured.data()), sampleBytes));
 	EXPECT_EQ(captured, expected);
+}
+
+TEST(AudioCallbackStationState, PublicationAfterRenderAwaitsTheNextCallback)
+{
+	constexpr auto blockFrames = 128u;
+	const audio::AudioStreamParams params{ "test", 48000u, 2u, blockFrames, 0u, 0u, 0u, 1u };
+	audio::AudioHost host(io::UserConfig{});
+	auto station = MakeStation(1u);
+	auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{ station });
+	audio::AudioHostRealtimeTestAccess::Prepare(host, stations, params);
+	std::array<float, blockFrames> output{};
+	const auto render = [&] {
+		return audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, blockFrames);
+	};
+	ASSERT_EQ(render(), 0);
+	ASSERT_FALSE(station->HasUnacknowledgedAudioState());
+
+	auto plugin = std::make_shared<CallbackMidiFixedPlugin>();
+	actions::JobAction job;
+	job.JobActionType = actions::JobAction::JOB_LOADVST;
+	job.VstPath = L"fixed-late-publication.dll";
+	job.PreInitPlugin = plugin;
+	ASSERT_TRUE(station->StageVstJob(job));
+	ASSERT_TRUE(station->OnAction(job).IsEaten);
+	ASSERT_FALSE(station->HasUnacknowledgedAudioState());
+
+	bool didPublish = false;
+	bool pendingAtPublication = false;
+	audio::AudioHostRealtimeTestAccess::SetTickCallback(host, [&](auto, auto, const auto&, const auto&) {
+		if (didPublish) return;
+		didPublish = true;
+		// Model the owner publishing while the callback is paused after rendering.
+		station->CommitChanges();
+		pendingAtPublication = station->HasUnacknowledgedAudioState();
+	});
+	ASSERT_EQ(render(), 0);
+	ASSERT_TRUE(pendingAtPublication);
+	EXPECT_EQ(plugin->ProcessCalls, 0u);
+	EXPECT_TRUE(station->HasUnacknowledgedAudioState());
+
+	ASSERT_EQ(render(), 0);
+	EXPECT_GT(plugin->ProcessCalls, 0u);
+	EXPECT_FALSE(station->HasUnacknowledgedAudioState());
 }
 
 TEST(AudioCallbackRealtime, OrdinaryMidiDeliveryQueueReconciliationAndDrainDoNotUseHeap)
