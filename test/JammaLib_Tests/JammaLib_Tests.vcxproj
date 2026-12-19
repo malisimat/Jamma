@@ -154,6 +154,7 @@
   <ItemGroup>
     <ClInclude Include="pch.h" />
     <ClInclude Include="src\midi\MidiTestSinks.h" />
+    <ClInclude Include="src\engine\StationMidiInstrumentTestSupport.h" />
     <ClInclude Include="src\engine\EngineTestBuilders.h" />
     <ClInclude Include="src\engine\SceneTestFixture.h" />
     <ClInclude Include="src\engine\TriggerTestReceivers.h" />
@@ -190,6 +191,8 @@
     <ClCompile Include="src\engine\StationRemote_Tests.cpp" />
     <ClCompile Include="src\engine\StationRack_Tests.cpp" />
     <ClCompile Include="src\engine\StationMidiInstrument_Tests.cpp" />
+    <ClCompile Include="src\engine\StationMidiChildRacks_Tests.cpp" />
+    <ClCompile Include="src\engine\StationMidiPlayback_Tests.cpp" />
     <ClCompile Include="src\engine\StationVisualState_Tests.cpp" />
     <ClCompile Include="src\engine\Trigger_Tests.cpp" />
     <ClCompile Include="src\graphics\CameraView_Tests.cpp" />

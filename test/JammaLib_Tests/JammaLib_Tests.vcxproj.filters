@@ -79,6 +79,12 @@
     <ClCompile Include="src\engine\StationMidiInstrument_Tests.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
+    <ClCompile Include="src\engine\StationMidiChildRacks_Tests.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\StationMidiPlayback_Tests.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
     <ClCompile Include="src\engine\Trigger_Tests.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
@@ -303,6 +309,9 @@
     <ClInclude Include="pch.h" />
     <ClInclude Include="src\midi\MidiTestSinks.h">
       <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\StationMidiInstrumentTestSupport.h">
+      <Filter>src\engine</Filter>
     </ClInclude>
     <ClInclude Include="src\engine\EngineTestBuilders.h">
       <Filter>src\engine</Filter>
