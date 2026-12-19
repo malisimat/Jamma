@@ -216,5 +216,9 @@ namespace gui
 		std::vector<std::shared_ptr<GuiRouterChannel>> _outputs;
 		std::vector<std::pair<unsigned int, unsigned int>> _routes;
 		std::weak_ptr<resources::ShaderResource> _lineShader;
+
+	private:
+		void _SetNumChannels(unsigned int num, bool isInput);
+		void _RemoveChannelRoutes(unsigned int channel, bool isInput);
 	};
 }

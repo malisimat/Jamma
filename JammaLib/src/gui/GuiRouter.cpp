@@ -213,125 +213,54 @@ unsigned int GuiRouter::NumOutputs() const
 
 void GuiRouter::SetNumInputs(unsigned int num)
 {
-	if (_inputs.size() == num)
-		return;
-
-	if (_inputs.size() > num)
-	{
-		auto numToRemove = ((unsigned int)_inputs.size()) - num;
-		for (auto i = 0u; i < numToRemove; i++)
-		{
-			auto lastInput = _inputs.back();
-			auto lastInputChan = lastInput->Channel();
-			_children.erase(std::remove(_children.begin(), _children.end(), lastInput), _children.end());
-
-			// Remove any routes that included this input
-			_routes.erase(std::remove_if(_routes.begin(), _routes.end(),
-				[lastInputChan](const std::pair<unsigned int, unsigned int>& p) {
-					return p.first == lastInputChan;
-				}), _routes.end());
-
-			_inputs.pop_back();
-		}
-	}
-	else
-	{
-		auto numInputs = ((unsigned int)_inputs.size());
-		for (auto i = numInputs; i < num; i++)
-		{
-			auto input = std::make_shared<GuiRouterChannel>(
-				_GetChannelParams(
-					i,
-					true,
-					_routerParams.InputType));
-
-			_inputs.push_back(input);
-			// Initialize parent links for channels added after construction too.
-			AddChild(input);
-		}
-	}
+	_SetNumChannels(num, true);
 }
 
 void GuiRouter::SetNumOutputs(unsigned int num)
 {
-	if (_outputs.size() == num)
-		return;
+	_SetNumChannels(num, false);
+}
 
-	if (_outputs.size() > num)
+void GuiRouter::_SetNumChannels(unsigned int num, bool isInput)
+{
+	auto& channels = isInput ? _inputs : _outputs;
+	while (channels.size() > num)
 	{
-		auto numToRemove = ((unsigned int)_outputs.size()) - num;
-		for (auto i = 0u; i < numToRemove; i++)
-		{
-			auto lastOutput = _outputs.back();
-			auto lastOutputChan = lastOutput->Channel();
-			_children.erase(std::remove(_children.begin(), _children.end(), lastOutput), _children.end());
-
-			// Remove any routes that included this input
-			_routes.erase(std::remove_if(_routes.begin(), _routes.end(),
-				[lastOutputChan](const std::pair<unsigned int, unsigned int>& p) {
-					return p.second == lastOutputChan;
-				}), _routes.end());
-
-			_outputs.pop_back();
-		}
+		const auto channel = channels.back();
+		std::erase(_children, channel);
+		_RemoveChannelRoutes(channel->Channel(), isInput);
+		channels.pop_back();
 	}
-	else
+
+	const auto type = isInput ? _routerParams.InputType : _routerParams.OutputType;
+	for (auto i = static_cast<unsigned int>(channels.size()); i < num; ++i)
 	{
-		auto numOutputs = ((unsigned int)_outputs.size());
-		for (auto i = numOutputs; i < num; i++)
-		{
-			auto output = std::make_shared<GuiRouterChannel>(
-				_GetChannelParams(
-					i,
-					false,
-					_routerParams.OutputType));
-
-			_outputs.push_back(output);
-			AddChild(output);
-		}
+		auto channel = std::make_shared<GuiRouterChannel>(_GetChannelParams(i, isInput, type));
+		channels.push_back(channel);
+		AddChild(channel);
 	}
+}
+
+void GuiRouter::_RemoveChannelRoutes(unsigned int channel, bool isInput)
+{
+	std::erase_if(_routes, [channel, isInput](const auto& route) {
+		return (isInput ? route.first : route.second) == channel;
+	});
 }
 
 bool GuiRouter::AddRoute(unsigned int inputChan, unsigned int outputChan)
 {
-	bool foundRoute = false;
+	const auto route = std::make_pair(inputChan, outputChan);
+	if (std::find(_routes.begin(), _routes.end(), route) != _routes.end())
+		return false;
 
-	for (auto& route : _routes)
-	{
-		if (route.first == inputChan && route.second == outputChan)
-		{
-			foundRoute = true;
-			break;
-		}
-	}
-
-	if (!foundRoute)
-	{
-		_routes.push_back(std::make_pair(inputChan, outputChan));
-		return true;
-	}
-
-	return false;
+	_routes.push_back(route);
+	return true;
 }
 
 bool GuiRouter::RemoveRoute(unsigned int inputChan, unsigned int outputChan)
 {
-	bool foundRoute = false;
-
-	for (auto it = _routes.begin(); it != _routes.end();)
-	{
-		if (it->first == inputChan && it->second == outputChan)
-		{
-			it = _routes.erase(it);
-			foundRoute = true;
-		}
-		else
-		{
-			++it;
-		}
-	}
-
-	return foundRoute;
+	return std::erase(_routes, std::make_pair(inputChan, outputChan)) != 0;
 }
 
 void GuiRouter::ClearRoutes()
@@ -422,9 +351,7 @@ ActionResult GuiRouter::OnAction(TouchAction action)
 				else
 				{
 					// Clearing a socket removes every cable attached to that endpoint.
-					std::erase_if(_routes, [&](const auto& route) {
-						return (_isDraggingInput ? route.first : route.second) == _initDragChannel;
-					});
+					_RemoveChannelRoutes(_initDragChannel, _isDraggingInput);
 				}
 
 				auto receiver = _routerParams.Receiver.lock();
