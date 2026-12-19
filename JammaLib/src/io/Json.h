@@ -43,48 +43,11 @@ namespace io
 		static std::optional<JsonValue> FromStrictStream(std::stringstream ss);
 		static bool ToStream(JsonValue json, std::stringstream& ss);
 
-		static bool IsAllDigits(std::string str, bool includePeriod);
-		static bool IsTrue(std::string str);
 		static std::optional<std::string> GetString(const JsonPart& json, const std::string& key);
 		static std::optional<unsigned int> GetUnsigned(const JsonPart& json, const std::string& key);
-		static std::string NormaliseStringArrayValue(std::string value);
 
 	protected:
-		class StrictReader;
-		enum JsonScalarType
-		{
-			JSON_UNKNOWN,
-			JSON_BOOL,
-			JSON_LONG,
-			JSON_ULONG,
-			JSON_DOUBLE,
-			JSON_STRING,
-			JSON_STRUCT
-		};
-
-		struct KeyResult
-		{
-			std::stringstream Stream;
-			std::optional<std::string> Key;
-		};
-
-		struct ValueResult
-		{
-			std::stringstream Stream;
-			std::optional<JsonValue> Value;
-
-		};
-
-		struct PartResult
-		{
-			std::stringstream Stream;
-			std::optional<JsonPart> Part;
-		};
-
-		static KeyResult ParseKey(std::stringstream ss);
-		static ValueResult ParseValue(std::stringstream ss);
-		static PartResult ParseJsonPart(std::stringstream ss);
-		static JsonArray ParseJsonArray(std::vector<std::string> values);
+		class Reader;
 		static bool WriteValue(const JsonValue& json, std::stringstream& ss);
 		static bool WriteString(const std::string& value, std::stringstream& ss);
 	};
