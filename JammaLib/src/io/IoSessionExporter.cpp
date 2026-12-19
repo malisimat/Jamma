@@ -2,8 +2,6 @@
 #include "IoSessionExporter.h"
 #include <unordered_map>
 #include <algorithm>
-#include <cmath>
-#include <climits>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -281,24 +279,8 @@ namespace io
             }
             bool WriteWav(const std::wstring& path, const std::vector<float>& samples, unsigned int sampleRate)
             {
-                if (!sampleRate || sampleRate > static_cast<unsigned int>(LONG_MAX / 2) ||
-                    samples.empty() || samples.size() > static_cast<std::size_t>((LONG_MAX - 44) / 2)) return false;
-                SoundHeader header = { { 'R','I','F','F' }, 0, { 'W','A','V','E' },
-                    { 'f','m','t',' ' }, 16, 1, 1, 0, 0, 2, 16, { 'd','a','t','a' }, 0 };
-                header.dlength = static_cast<long>(samples.size() * 2);
-                header.flength = header.dlength + 36;
-                header.srate = static_cast<long>(sampleRate);
-                header.bytes_per_sec = header.srate * 2;
-                static_assert(sizeof(SoundHeader) == 44);
-                std::string bytes(reinterpret_cast<const char*>(&header), sizeof(header));
-                bytes.reserve(sizeof(header) + samples.size() * 2);
-                for (const auto value : samples)
-                {
-                    const auto pcm = static_cast<int>(std::clamp(std::isfinite(value) ? value : 0.0f, -1.0f, 1.0f) * 32767.0f);
-                    bytes.push_back(static_cast<char>(pcm & 0xff));
-                    bytes.push_back(static_cast<char>((pcm >> 8) & 0xff));
-                }
-                return Write(path, bytes);
+                const auto bytes = WavReadWriter::EncodePcm16(samples, sampleRate);
+                return bytes && Write(path, *bytes);
             }
         };
         AttemptFiles files;
@@ -591,8 +573,6 @@ namespace io
 
 						LoopSnapshot snap;
 						snap.FinalPath = exportDir + L"\\" + utils::DecodeUtf8(wavFilename);
-						// WavReadWriter validates the filename extension, so keep .wav on
-						// the staged path while still making it distinct from the final asset.
 						snap.TemporaryPath = snap.FinalPath + L".tmp.wav";
 						snap.Samples = std::move(samples);
 						loops.push_back(std::move(snap));
