@@ -18,6 +18,7 @@
 #include "io/IoSessionLoader.h"
 #include "io/JamFile.h"
 #include "io/NativeMidiSidecar.h"
+#include "vst/RackMove.h"
 
 using base::AudioWriteRequest;
 using base::Audible;
@@ -651,6 +652,114 @@ TEST(IoSessionExporter, PreservesSparseGroupRowsAndRuntimeIdentity)
     ASSERT_TRUE(jam->MuteGroups[7]);
     EXPECT_TRUE(jam->MuteGroups[7]->Targets.empty());
     EXPECT_EQ(jam->MuteActiveGroup, 7u);
+}
+
+class ExportStateProbe final : public vst::IVstPlugin
+{
+public:
+	bool PreInit(const std::wstring&) override { return true; }
+	bool Load(const std::wstring&, float, unsigned int, unsigned int, vst::HostedLayoutMode) override { return true; }
+	void Unload() override {}
+	void ProcessBlock(float*, int32_t) noexcept override {}
+	void ProcessBlockStereo(float*, float*, int32_t) noexcept override {}
+	void ProcessBlockMulti(float* const*, int32_t, int32_t) noexcept override {}
+	void SetParameter(unsigned int, float) noexcept override {}
+	float GetParameter(unsigned int) const noexcept override { return 0.0f; }
+	void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override {}
+	void SendMidiEvent(const MidiEvent&, bool) noexcept override {}
+	bool OpenEditor(HWND) override { return false; }
+	void CloseEditor() override {}
+	utils::Size2d GetEditorSize() const noexcept override { return {}; }
+	bool IsLoaded() const noexcept override { return true; }
+	const std::string& Name() const noexcept override { return StateId(); }
+	void SetBypassed(bool) noexcept override {}
+	bool IsBypassed() const noexcept override { return false; }
+	std::vector<std::uint8_t> GetState() const override { ++Reads; return {1u, 2u, 3u}; }
+
+	mutable unsigned int Reads = 0u;
+};
+
+TEST(IoSessionExporter, AutomationUsesCompactedLoopsAndStagedSlotsWithOneStateRead)
+{
+	auto station = IoSessionExporterTest::MakeStation("automation");
+	auto take = IoSessionExporterTest::MakeTake("take");
+	ASSERT_TRUE(take->AddLoop(0u, "empty"));
+	auto audioLoop = IoSessionExporterTest::MakeAudioLoop(128u, 1u, 0u);
+	take->AddLoop(audioLoop);
+	LoopTake::MidiExportState midiState;
+	midiState.LoopLengthSamps = 128u;
+	midiState.Streams.emplace_back().Loop.LoopLengthSamps = 128u;
+	for (auto parameter = 0u; parameter < 2u; ++parameter)
+	{
+		auto& lane = midiState.Streams.front().Loop.AutomationLanes[parameter];
+		lane.MatchKey = midi::AutomationMapping::MakeEditorMatchKey();
+		lane.TargetParameterIndex = parameter;
+		lane.Points[0] = {0.0f, 0.25f};
+		lane.PointCount = 1u;
+	}
+	ASSERT_TRUE(take->RestoreMidiFromExport(midiState));
+	take->CommitChanges();
+	station->AddTake(take);
+	station->CommitChanges();
+
+	auto first = std::make_shared<ExportStateProbe>();
+	auto second = std::make_shared<ExportStateProbe>();
+	first->SetStateId("first");
+	second->SetStateId("second");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(first);
+	chain->AddSlot(second);
+	ASSERT_TRUE(audioLoop->InstallCapturedRack({{{"first-test.dll", false, {}, "first"},
+		{"second-test.dll", false, {}, "second"}}, "first"}, 0u, "captured", chain, [] { return true; }));
+	const auto& stream = take->GetMidiLoops().front();
+	ASSERT_TRUE(stream->BindAutomationLaneTarget(0u, first.get(), {}));
+	ASSERT_TRUE(stream->BindAutomationLaneTarget(1u, first.get(), {}));
+	const vst::RackMove move{vst::RackMove::Scope::Loop, audioLoop->Id(), "first", 0u, 1u, audioLoop->RackRevision()};
+	ASSERT_TRUE(audioLoop->MoveVstSlot(move));
+	ASSERT_EQ(first, audioLoop->GetVstPlugin(0u)); // The move is still staged.
+	ASSERT_EQ(2u, take->GetLoops().size());
+
+	struct DirectoryCleanup
+	{
+		std::filesystem::path Path;
+		~DirectoryCleanup() { std::error_code error; std::filesystem::remove_all(Path, error); }
+	} directory{IoSessionExporterTest::MakeDirectory()};
+	Quantiser quantiser;
+	quantiser.SetClock(std::make_shared<utils::Timer>());
+	quantiser.ApplyTiming({32u, 128ul, 4u, 120.0f, 4u}, "automation persistence fixture");
+	std::mutex mutex;
+	ASSERT_TRUE(io::IoSessionExporter::ExportSessionToDirectory({station}, {}, quantiser,
+		io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, {}, nullptr, mutex, nullptr, directory.Path.wstring()));
+	EXPECT_EQ(1u, first->Reads);
+	EXPECT_EQ(1u, second->Reads);
+
+	std::ifstream manifest(directory.Path / "session.jam");
+	std::stringstream contents;
+	contents << manifest.rdbuf();
+	const auto jam = io::JamFile::FromStream(std::move(contents));
+	ASSERT_TRUE(jam);
+	ASSERT_EQ(1u, jam->Stations.size());
+	ASSERT_EQ(1u, jam->Stations.front().LoopTakes.size());
+	const auto& saved = jam->Stations.front().LoopTakes.front();
+	ASSERT_EQ(1u, saved.Loops.size());
+	EXPECT_EQ(audioLoop->Id(), saved.Loops.front().Id);
+	EXPECT_EQ(1u, saved.AudioRoutes.size());
+	EXPECT_EQ(1u, saved.BusLevels.size());
+	ASSERT_EQ(2u, saved.Loops.front().VstChain.size());
+	EXPECT_EQ("first", saved.Loops.front().VstChain[1].Id);
+	EXPECT_EQ((std::vector<std::uint8_t>{1u, 2u, 3u}), saved.Loops.front().VstChain[1].DecodeState());
+	ASSERT_EQ(1u, saved.MidiStreams.size());
+	std::ifstream midiFile(directory.Path / saved.MidiStreams.front().SidecarPath, std::ios::binary);
+	const auto sidecar = io::NativeMidiSidecar::FromStream(midiFile);
+	ASSERT_TRUE(sidecar);
+	ASSERT_EQ(2u, sidecar->Lanes.size());
+	for (const auto& lane : sidecar->Lanes)
+	{
+		EXPECT_EQ("loop", lane.TargetScope);
+		EXPECT_EQ("first", lane.TargetPluginId);
+		EXPECT_EQ(0u, lane.TargetLoopIndex);
+		EXPECT_EQ(1u, lane.TargetPluginIndex);
+	}
 }
 
 TEST(IoSessionExporter, UnavailableRackAutomationRemainsSaveableAndIdentityBound)
