@@ -384,7 +384,6 @@ namespace audio
 			_lastInitReplacedStream = true;
 			while ((_callbackAdmission.load(std::memory_order_acquire) & 1u) != 0u)
 				std::this_thread::yield();
-			_callbackStations = &_emptyStations;
 			_lastAudioStations.reset();
 			_lastAudioTimingClock.reset();
 			_audioAppliedRigSnapshot.reset();
@@ -529,7 +528,6 @@ namespace audio
 			{
 				_pendingRigSnapshot.store(nullptr);
 				_audioAppliedRigSnapshot.reset();
-				_callbackStations = &_emptyStations;
 			_lastAudioStations.reset();
 				_lastAudioTimingClock.reset();
 				_retainedRigSnapshots.clear();
@@ -1318,12 +1316,18 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		ApplyPendingRigSnapshotAtAudioBoundary();
 		auto stations = _audioStations.borrow();
 		if (stations.ReadSucceeded()) _lastAudioStations = std::move(stations);
-		_callbackStations = _lastAudioStations ? static_cast<const std::vector<std::shared_ptr<Station>>*>(_lastAudioStations.get()) : &_emptyStations;
-		if (_audioAppliedRigSnapshot && _audioAppliedRigSnapshot->TopologyRevision != 0u &&
-			(!_lastAudioStations || _lastAudioStations->TopologyRevision < _audioAppliedRigSnapshot->TopologyRevision))
-			_callbackStations = _audioAppliedRigSnapshot->Stations.get();
 		ApplyPendingGroupMuteAtAudioBoundary();
 		return true;
+	}
+
+	const std::vector<std::shared_ptr<Station>>* AudioHost::_SelectStationsForCallback() const noexcept
+	{
+		const auto* inventory = _lastAudioStations.get();
+		const std::vector<std::shared_ptr<Station>>* stations = inventory;
+		if (_audioAppliedRigSnapshot && _audioAppliedRigSnapshot->TopologyRevision != 0u &&
+			(!inventory || inventory->TopologyRevision < _audioAppliedRigSnapshot->TopologyRevision))
+			stations = _audioAppliedRigSnapshot->Stations.get();
+		return stations;
 	}
 
 	void AudioHost::ApplyPendingGroupMuteAtAudioBoundary() noexcept
@@ -1433,11 +1437,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 
 		ApplyPendingRigSnapshotAtAudioBoundary();
 		const auto& audioStreamParams = *_preparedStreamParams;
-		const std::vector<std::shared_ptr<Station>>* stationsSnapshotValue = _lastAudioStations.get();
-		if (_audioAppliedRigSnapshot && _audioAppliedRigSnapshot->TopologyRevision != 0u &&
-			(!_lastAudioStations || _lastAudioStations->TopologyRevision < _audioAppliedRigSnapshot->TopologyRevision))
-			stationsSnapshotValue = _audioAppliedRigSnapshot->Stations.get();
-		_callbackStations = stationsSnapshotValue ? stationsSnapshotValue : &_emptyStations;
+		const auto* stationsSnapshotValue = _SelectStationsForCallback();
 		ApplyPendingGroupMuteAtAudioBoundary();
 		const auto& stations = stationsSnapshotValue ? *stationsSnapshotValue : _emptyStations;
 		auto* timingClock = _lastAudioTimingClock.get();

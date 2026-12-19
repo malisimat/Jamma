@@ -129,10 +129,11 @@ namespace audio
 			GetStationsSnapshot() const { return _audioStations.load(); }
 		base::PublishedAudioSnapshot<const StationInventory>::Lease
 			BorrowStationsSnapshot() const noexcept { return _audioStations.borrow(); }
-		// Audio callback only: references the last successfully borrowed station list.
+		// Audio owner or quiescent caller. The retained leases pin the chosen view.
 		const std::vector<std::shared_ptr<engine::Station>>& AudioStationsForCallback() const noexcept
 		{
-			return *_callbackStations;
+			const auto* stations = _SelectStationsForCallback();
+			return stations ? *stations : _emptyStations;
 		}
 		// MIDI ingress closes capture using completed callbacks, including their grid origins.
 		std::uint64_t GetAudioSampleCounter() const { return _audioSampleCounter.load(std::memory_order_acquire); }
@@ -292,6 +293,7 @@ namespace audio
 			unsigned int sampleRate,
 			const std::vector<std::shared_ptr<engine::Station>>* stations,
 			utils::Timer* timingClock) noexcept;
+		const std::vector<std::shared_ptr<engine::Station>>* _SelectStationsForCallback() const noexcept;
 		void ApplyPendingRigSnapshotAtAudioBoundary() noexcept;
 		void ApplyPendingGroupMuteAtAudioBoundary() noexcept;
 		void ApplyBorrowedGroupMuteAtAudioBoundary(const engine::GroupMuteApplication* application) noexcept;
@@ -449,7 +451,6 @@ namespace audio
 		static constexpr unsigned int _AdcPeakChannels = 32u;
 		std::array<std::atomic<float>, _AdcPeakChannels> _adcPeaks{};
 
-		const std::vector<std::shared_ptr<engine::Station>>* _callbackStations = &_emptyStations; // Audio owner; pinned by a retained lease.
 		base::PublishedAudioSnapshot<const StationInventory> _audioStations;
 		// Serialized job writes; audio borrows transiently and publishes receipt.
 		// Reclaim application references off callback. Stop reader before teardown.
