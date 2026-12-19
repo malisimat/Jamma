@@ -124,11 +124,8 @@ namespace vst
 		void CloseEditor() override;
 
 		// Runs pending non-RT housekeeping requested by the plugin via
-		// IComponentHandler::restartComponent() — currently just the MIDI
-		// controller-mapping table rebuild (kMidiCCAssignmentChanged).
-		// Called from the editor's idle timer; safe to call at any time
-		// (a no-op when nothing is pending). Must be called from the
-		// main/UI thread only.
+		// IComponentHandler::restartComponent(), including latency refreshes.
+		// Non-audio polling drains deferred controller and latency notifications.
 		void PollPendingChanges() const noexcept override { PollPendingControllerChanges(); }
 		void IdleEditor() noexcept override;
 
@@ -164,9 +161,8 @@ namespace vst
 		bool TrySetState(const std::vector<std::uint8_t>& blob) override;
 		void SendMidiPanicImmediately() noexcept override;
 
-		// Runs the same pending-rebuild housekeeping as IdleEditor() (only
-		// the MIDI controller-mapping table today). Safe to call from any
-		// non-RT thread; bounded exclusive entry defers while any SDK/audio
+		// Runs the same pending housekeeping as IdleEditor(). Safe to call from
+		// a non-RT thread. Bounded exclusive entry defers while any SDK/audio
 		// call or state operation is active. Pending work survives deferral.
 		void PollPendingControllerChanges() const noexcept;
 

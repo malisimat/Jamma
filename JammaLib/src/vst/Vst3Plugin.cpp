@@ -1774,6 +1774,7 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 	_impl->outputChannelPtrs.clear();
 	_impl->inputScratchStorage.clear();
 	_impl->outputScratchStorage.clear();
+	_latencyRefreshRequested.store(false, std::memory_order_relaxed);
 #else
 	(void)terminateComponent;
 #endif
@@ -2368,7 +2369,8 @@ void Vst3Plugin::PollPendingControllerChanges() const noexcept
 	{
 		PluginCallGuard probe(*this);
 		if (!probe || !_impl) return;
-		if (!_impl->midiMapRebuildRequested.load(std::memory_order_acquire)
+		if (!_latencyRefreshRequested.load(std::memory_order_acquire)
+			&& !_impl->midiMapRebuildRequested.load(std::memory_order_acquire)
 			&& !_impl->paramTitlesRebuildRequested.load(std::memory_order_acquire)
 			&& !_impl->paramValuesRefreshRequested.load(std::memory_order_acquire)) return;
 	}
