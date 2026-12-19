@@ -3900,6 +3900,29 @@ TEST_F(SceneRoutingIntegrationTest, MiddleMarqueeRectanglesRestoreOnShrinkAndCon
     EXPECT_FALSE(station->RetainedMuted()); EXPECT_FALSE(take->IsMuted());
     move.Position={400,800}; scene->OnAction(move); scene->AdvanceUiAnimations(); ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
     ASSERT_TRUE(station->RetainedMuted());
+
+    actions::KeyAction escape;
+    escape.KeyChar = VK_ESCAPE;
+    escape.KeyActionType = actions::KeyAction::KEY_DOWN;
+    EXPECT_TRUE(scene->OnAction(escape).IsEaten);
+    EXPECT_FALSE(Access::BackgroundOwned(*scene));
+    ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+    EXPECT_FALSE(station->RetainedMuted());
+    EXPECT_FALSE(take->IsMuted());
+
+    auto release = press;
+    release.State = actions::TouchAction::TOUCH_UP;
+    release.MouseButtonsDown = 0u;
+    release.Position = move.Position;
+    EXPECT_TRUE(scene->OnAction(release).IsEaten); // No frame or movement between Esc and release.
+    ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+    EXPECT_FALSE(station->RetainedMuted());
+    EXPECT_FALSE(take->IsMuted());
+
+    scene->OnAction(press);
+    ASSERT_TRUE(Access::BackgroundOwned(*scene));
+    scene->OnAction(move); scene->AdvanceUiAnimations(); ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+    ASSERT_TRUE(station->RetainedMuted());
     Access::MoveCameraAway(*scene); scene->AdvanceUiAnimations();
     ASSERT_TRUE(Access::ApplyMuteBoundary(*scene)); EXPECT_FALSE(station->RetainedMuted());
     scene->OnInputFocusLost();

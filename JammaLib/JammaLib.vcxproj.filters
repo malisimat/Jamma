@@ -636,6 +636,9 @@
     <ClInclude Include="src\gui\PointerInteraction.h">
       <Filter>src\gui</Filter>
     </ClInclude>
+    <ClInclude Include="src\gui\MuteMarquee.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
     <ClInclude Include="src\gui\SceneSelector.h">
       <Filter>src\gui</Filter>
     </ClInclude>
@@ -1109,6 +1112,9 @@
       <Filter>src\utils</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\PointerInteraction.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\MuteMarquee.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\SceneSelector.cpp">

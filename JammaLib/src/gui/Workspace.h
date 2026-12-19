@@ -2,6 +2,7 @@
 
 #include <map>
 #include "SceneSelector.h"
+#include "MuteMarquee.h"
 #include "../io/IoInputSubsystem.h"
 #include "../engine/HierarchySelection.h"
 #include "../engine/SessionControl.h"
@@ -150,7 +151,7 @@ namespace gui
 		bool OverdubSourceDragActive() const noexcept { return _overdubSourceDrag.has_value(); }
 		bool HasPointerCapture() const noexcept { return _pointer.HasCapture(); }
 		void CommitFocus() { _focusManager.ClearFocus(); }
-		void CancelBackgroundClick() { _selector->ClearBackgroundClick(); }
+		void CancelBackgroundClick(StationAccess access);
 		base::SelectDepth PresentationMode() const { return _viewMode; }
 		base::SelectDepth SelectionDepth() const { return _selector->CurrentSelectDepth(); }
 		std::vector<unsigned char> CurrentHover() const { return _selector->CurrentHover(); }
@@ -176,7 +177,7 @@ namespace gui
 		void SynchronizeTempoPrompt(const std::optional<ninjam::NinjamTempoProposal>& prompt) { _tempoPrompt.Synchronize(prompt, _popupManager, _size); }
 		glm::mat4 ViewProjection() const noexcept { return _viewProj; }
 		bool RequestFocus(const std::shared_ptr<base::GuiElement>& editor) { return _focusManager.RequestFocus(editor); }
-		void OpenPopup(std::shared_ptr<base::GuiElement> popup) { _muteMarqueeCancelRequested = _muteMarqueeActive; _CancelOverdubSourceDrag(); if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({}); if (_editor) _editor->CancelInput(); _popupManager.Open(std::move(popup)); }
+		void OpenPopup(std::shared_ptr<base::GuiElement> popup) { _muteMarquee.RequestCancel(); _CancelOverdubSourceDrag(); if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({}); if (_editor) _editor->CancelInput(); _popupManager.Open(std::move(popup)); }
 		void ClosePopups() { _popupManager.CloseAll(); }
 		void CloseTopPopup() { _popupManager.Close(); }
 		bool IsSelectionMutePressed() const { return _selector->IsMutePressed(); }
@@ -288,17 +289,8 @@ namespace gui
 		void _CancelOverdubSourceDrag();
 		bool _OverdubSourceDragCurrentLocked(const std::vector<std::shared_ptr<engine::Station>>& stations) const;
 		std::optional<actions::ActionResult> _RouteOverdubSourceTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
-		bool _muteMarqueeActive = false, _muteMarqueeRelease = false, _muteMarqueeCancelRequested = false;
-		std::uint64_t _muteMarqueeRigRevision = 0u;
-		std::vector<const base::GuiElement*> _muteMarqueeMembership;
-		std::vector<engine::GroupTargetId> _muteMarqueeHits;
-		std::array<std::shared_ptr<GuiPanel>, 4u> _muteMarqueeOutline;
-		std::vector<const base::GuiElement*> _MuteMarqueeMembershipLocked(const std::vector<std::shared_ptr<engine::Station>>& stations) const;
-		void _CancelMuteMarqueeLocked(const std::vector<std::shared_ptr<engine::Station>>& stations);
-        std::vector<engine::GroupTargetId> _MuteMarqueeTargetsLocked(const std::vector<std::shared_ptr<engine::Station>>& stations,
-            utils::Rect2d rectangle, base::SelectDepth depth) const;
-		void _UpdateMuteMarqueeLocked(const std::vector<std::shared_ptr<engine::Station>>& stations);
-		std::optional<actions::ActionResult> _RouteMuteMarqueeTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
+		MuteMarquee _muteMarquee;
+		MuteMarquee::Context _MarqueeContext(const MuteMarquee::Stations& stations) const;
 		engine::PerformanceGroupController* _muteController = nullptr; // Scene lifetime; only borrowed under its mutex.
 		engine::PerformanceGroupController::Publish _publishMute;
 		base::Tweakable::TweakState _DesiredTweakStateLocked(const std::vector<unsigned char>& path, const std::vector<std::shared_ptr<engine::Station>>& stations) const;

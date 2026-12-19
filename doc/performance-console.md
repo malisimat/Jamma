@@ -120,7 +120,13 @@ it as master when available.
 
 On empty background, left-click clears selection, Alt-left-click selects all
 local items at current depth, middle-click unmutes all and Alt-middle-click
-mutes all. The last three commit on release without moving; Esc cancels them.
+mutes all. The last three commit on release without moving. Esc cancels them.
+Middle-drag from empty background draws a mute marquee. At station depth it
+includes stations. At take or loop depth it includes whole takes. Shrink the
+rectangle to restore items it no longer covers, then release to keep the
+remaining mutes. Esc or loss of pointer capture cancels and restores the
+previous mute state.
+
 Left-drag pans the camera; right-drag pans with inertia and coast. Wheel zooms
 around the pointer, or changes field of view in station-interior view. Primary
 touch taps/drags use the corresponding pointer controls supplied by Windows;
@@ -211,6 +217,12 @@ there is no universal record key. Trigger cards provide Activate/Ditch controls.
 Activate starts/ends recording. Hold Ditch then Activate to start/end overdub.
 During overdub, hold Activate to punch in and release to punch out. Ditch
 press/release discards the relevant take/recording state.
+
+Shift-left-drag the trigger's output socket onto a completed take in that
+trigger's station. Release on the take to use it as the source for the next
+overdub. Esc cancels the drag. Shift-right-click the same output socket to
+clear the choice and return to the latest eligible take. Keep Ctrl and Alt
+released when starting either gesture.
 
 ### Loop editors
 

@@ -1143,7 +1143,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
         for(const auto& station:SnapshotStations()) if(station && !station->IsRemote()) _windowSubsystem->CloseVstEditorsForStation(station);
     _workspace->ResetRackControls();
     _workspace->ResetSessionEditor();
-	_workspace->CancelBackgroundClick();
+	_workspace->CancelBackgroundClick({ _sceneMutex, _stations });
 	// Slider cancellation can notify Scene; finish it before taking the scene lock.
 	_workspace->Settings().Offset()->ClearPointerState();
 	std::vector<std::shared_ptr<LoopTake>> discarded;
@@ -1257,7 +1257,7 @@ void Scene::Shutdown(Scene* successor)
 	// Finish any admitted job tick before borrowing lifecycle state. No scene,
 	// MIDI or application gate mutex is held while acquiring this owner boundary.
 	std::unique_lock lifecycle(_operation.LifecycleMutex());
-	_workspace->CancelBackgroundClick();
+	_workspace->CancelBackgroundClick({ _sceneMutex, _stations });
 	{
 		// Recovery borrows callback-owned fields under this same lock. Finish
 		// that borrow before teardown, and prevent a later job reopening admission.
@@ -2322,7 +2322,7 @@ ActionResult Scene::OnAction(KeyAction action)
 	if (manualRelease && !contextual) return {true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
 	if (_workspace->OwnsBackgroundClick() && action.KeyActionType == KeyAction::KEY_DOWN && action.KeyChar == 27u)
 	{
-		_workspace->CancelBackgroundClick();
+		_workspace->CancelBackgroundClick({ _sceneMutex, _stations });
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
 	// A consumed physical press keeps its release even when focus changes.
