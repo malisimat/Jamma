@@ -431,7 +431,8 @@ void NinjamConnection::SetAudioFormat(unsigned int sampleRate,
 	_inLatencySamps = inLatencySamps;
 	_outLatencySamps = outLatencySamps;
 	_ResizeScratchBuffers(_blockSize, _InputScratchChannelCapacity());
-	_ResizeExportDelayLines();
+	if constexpr (ExportLatencyCompensationEnabled)
+		_ResizeExportDelayLines();
 
 	_RefreshLanePacking();
 
@@ -721,12 +722,16 @@ NinjamRemoteTiming NinjamConnection::ProcessExportBlock(const float* interleaved
 		for (auto chan = 0u; chan < laneChannelCount; chan++)
 			std::fill(_inScratch[chan].begin(), _inScratch[chan].begin() + numFrames, 0.0f);
 
-		if (dacForPacking && (numDacChannels >= 2u))
+		const auto packPairs = [&](const float* interleaved, unsigned int channels,
+			unsigned int configuredPairs, unsigned int firstLane)
 		{
-			const auto dacPairs = std::min(static_cast<unsigned int>(packing.DacPairs), numDacChannels / 2u);
-			for (auto pair = 0u; pair < dacPairs; pair++)
+			if (!interleaved)
+				return;
+
+			const auto pairs = std::min(configuredPairs, channels / 2u);
+			for (auto pair = 0u; pair < pairs; ++pair)
 			{
-				auto lane = packing.Modulo ? (pair % laneCount) : pair;
+				const auto lane = packing.Modulo ? pair % laneCount : firstLane + pair;
 				if (lane >= laneCount)
 					continue;
 
@@ -735,37 +740,16 @@ NinjamRemoteTiming NinjamConnection::ProcessExportBlock(const float* interleaved
 				const auto dstLeft = lane * 2u;
 				const auto dstRight = dstLeft + 1u;
 
-				for (auto samp = 0u; samp < numFrames; samp++)
+				for (auto samp = 0u; samp < numFrames; ++samp)
 				{
-					auto srcBase = samp * numDacChannels;
-					_inScratch[dstLeft][samp] += dacForPacking[srcBase + srcLeft];
-					_inScratch[dstRight][samp] += dacForPacking[srcBase + srcRight];
+					const auto srcBase = samp * channels;
+					_inScratch[dstLeft][samp] += interleaved[srcBase + srcLeft];
+					_inScratch[dstRight][samp] += interleaved[srcBase + srcRight];
 				}
 			}
-		}
-
-		if (adcForPacking && (numAdcChannels >= 2u))
-		{
-			const auto adcPairs = std::min(static_cast<unsigned int>(packing.AdcPairs), numAdcChannels / 2u);
-			for (auto pair = 0u; pair < adcPairs; pair++)
-			{
-				auto lane = packing.Modulo ? (pair % laneCount) : (static_cast<unsigned int>(packing.DacPairs) + pair);
-				if (lane >= laneCount)
-					continue;
-
-				const auto srcLeft = pair * 2u;
-				const auto srcRight = srcLeft + 1u;
-				const auto dstLeft = lane * 2u;
-				const auto dstRight = dstLeft + 1u;
-
-				for (auto samp = 0u; samp < numFrames; samp++)
-				{
-					auto srcBase = samp * numAdcChannels;
-					_inScratch[dstLeft][samp] += adcForPacking[srcBase + srcLeft];
-					_inScratch[dstRight][samp] += adcForPacking[srcBase + srcRight];
-				}
-			}
-		}
+		};
+		packPairs(dacForPacking, numDacChannels, packing.DacPairs, 0u);
+		packPairs(adcForPacking, numAdcChannels, packing.AdcPairs, packing.DacPairs);
 
 		for (auto chan = 0u; chan < laneChannelCount; chan++)
 			_inPtrs[chan] = _inScratch[chan].data();
