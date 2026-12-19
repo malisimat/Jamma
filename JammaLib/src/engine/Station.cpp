@@ -7,6 +7,7 @@
 #include <memory>
 #include <thread>
 #include "../midi/MidiBlockTiming.h"
+#include "../midi/MidiChannelList.h"
 #include "../midi/MidiRouter.h"
 #include "../io/NativeMidiSidecar.h"
 #include "../io/IoSessionLoader.h"
@@ -55,8 +56,8 @@ Station::Station(StationParams params,
 	_audioBuffers(),
 	_backAudioBuffers(),
 	_outputRoutes(std::make_shared<StationOutputRoutes>()),
-	_allowedMidiChannels({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
-	_allowedMidiChannelMask(0xffffu),
+	_allowedMidiChannels(midi::AllMidiChannels),
+	_allowedMidiChannelMask(midi::AllMidiChannelMask),
 	_midiSeamMergeWindowMs(params.MidiSeamMergeWindowMs),
 	_sampleRate(params.SampleRate),
 	_blockSize(512u),
@@ -1735,29 +1736,12 @@ std::optional<Station::LiveRackSelection> Station::ResolveLiveRack(std::uint8_t 
 
 void Station::SetAllowedMidiChannels(const std::vector<int>& channels)
 {
-	std::vector<int> filtered;
-	filtered.reserve(channels.size());
-
 	const auto oldMask = _allowedMidiChannelMask.load(std::memory_order_acquire);
-	std::uint16_t mask = 0u;
-	for (auto channel : channels)
-	{
-		if (channel < 1 || channel > 16)
-			continue;
+	midi::MidiChannelList filtered(channels);
+	const auto removedMask = static_cast<std::uint16_t>(oldMask & ~filtered.Mask);
 
-		const auto zeroBased = static_cast<std::uint8_t>(channel - 1);
-		const auto bit = static_cast<std::uint16_t>(1u << zeroBased);
-		if ((mask & bit) != 0u)
-			continue;
-
-		mask = static_cast<std::uint16_t>(mask | bit);
-		filtered.push_back(channel);
-	}
-
-	const auto removedMask = static_cast<std::uint16_t>(oldMask & ~mask);
-
-	_allowedMidiChannels = std::move(filtered);
-	_allowedMidiChannelMask.store(mask, std::memory_order_release);
+	_allowedMidiChannels = std::move(filtered.Channels);
+	_allowedMidiChannelMask.store(filtered.Mask, std::memory_order_release);
 	_rackState.ClearChannelRoutes(removedMask);
 	// Publish the enable mask and cables together, even for a mask-only edit.
 	_PublishAudioState();

@@ -19,6 +19,7 @@
 #include "Json.h"
 #include "Timer.h"
 #include "../midi/MidiQuantisation.h"
+#include "../midi/MidiChannelList.h"
 #include "../midi/MidiChannelRoute.h"
 #include "../audio/AudioMixer.h"
 #include "../engine/PerformanceGroups.h"
@@ -140,7 +141,7 @@ namespace io
 			std::vector<VstEntry> VstChain;
 			std::string CapturedMidiStreamId;
 			// Each rack owns its channel choices independently.
-			std::vector<int> AllowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+			std::vector<int> AllowedMidiChannels = midi::AllMidiChannels;
 			std::array<midi::MidiChannelRoute, 16> MidiChannelRoutes{};
 
 			static std::optional<Loop> FromJson(const Json::JsonPart& json);
@@ -200,7 +201,7 @@ namespace io
 			std::vector<VstEntry> VstChain;
 			std::string CapturedMidiStreamId;
 			// Each rack owns its channel choices independently.
-			std::vector<int> AllowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
+			std::vector<int> AllowedMidiChannels = midi::AllMidiChannels;
 			std::array<midi::MidiChannelRoute, 16> MidiChannelRoutes{};
 			bool MidiQuantEnabled = false;
 			int MidiQuantFraction = static_cast<int>(midi::MidiQuantisationFraction::Quarter);

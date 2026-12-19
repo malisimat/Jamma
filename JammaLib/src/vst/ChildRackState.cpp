@@ -163,20 +163,12 @@ void ChildRackState::AppendPendingJobs(std::vector<JobAction>& jobs, const std::
 
 void ChildRackState::SetAllowedMidiChannels(const std::vector<int>& channels)
 {
-	std::vector<int> filtered;
-	std::uint16_t mask = 0u;
-	for (auto channel : channels)
-		if (channel >= 1 && channel <= 16 && !(mask & (1u << (channel - 1))))
-		{
-			mask |= static_cast<std::uint16_t>(1u << (channel - 1));
-			filtered.push_back(channel);
-		}
-
-	const auto removed = static_cast<std::uint16_t>(_midiRouting.Mask & ~mask);
+	midi::MidiChannelList filtered(channels);
+	const auto removed = static_cast<std::uint16_t>(_midiRouting.Mask & ~filtered.Mask);
 	for (auto channel = 0u; channel < _midiRouting.Routes.size(); ++channel)
 		if (removed & (1u << channel)) _midiRouting.Routes[channel] = {};
-	_midiRouting.Channels = std::move(filtered);
-	_midiRouting.Mask = mask;
+	_midiRouting.Channels = std::move(filtered.Channels);
+	_midiRouting.Mask = filtered.Mask;
 	++_rackRevision;
 }
 

@@ -462,6 +462,7 @@
     <ClInclude Include="src\io\StartupConfig.h" />
     <ClInclude Include="src\midi\LoopGridGeometry.h" />
     <ClInclude Include="src\midi\MidiBlockTiming.h" />
+    <ClInclude Include="src\midi\MidiChannelList.h" />
     <ClInclude Include="src\midi\MidiChannelRoute.h" />
     <ClInclude Include="src\midi\MidiClockAnchor.h" />
     <ClInclude Include="src\midi\MidiEditOperations.h" />

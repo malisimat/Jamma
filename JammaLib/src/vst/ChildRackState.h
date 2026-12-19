@@ -12,6 +12,7 @@
 #include <vector>
 #include "../actions/JobAction.h"
 #include "../base/PublishedAudioSnapshot.h"
+#include "../midi/MidiChannelList.h"
 #include "RackMove.h"
 #include "VstRackSlot.h"
 
@@ -87,8 +88,8 @@ namespace vst
 		std::vector<io::JamFile::VstEntry> _vstSavedEntries;
 		struct MidiRouting
 		{
-			std::vector<int> Channels{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
-			std::uint16_t Mask = 0xffffu;
+			std::vector<int> Channels = midi::AllMidiChannels;
+			std::uint16_t Mask = midi::AllMidiChannelMask;
 			MidiRoutes Routes{};
 			std::string CapturedStream;
 		};

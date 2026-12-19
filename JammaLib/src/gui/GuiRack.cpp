@@ -1,5 +1,6 @@
 #include "GuiToggle.h"
 #include "GuiRack.h"
+#include "../midi/MidiChannelList.h"
 #include "GuiVstRack.h"
 #include <algorithm>
 #include <cmath>
@@ -705,36 +706,22 @@ void GuiRack::ClearRoutes()
 
 void GuiRack::SelectAllMidiChannels(bool select)
 {
-	std::vector<int> channels;
-	if (select)
-		for (int channel = 1; channel <= 16; ++channel) channels.push_back(channel);
-	SetAllowedMidiChannels(channels, false);
+	SetAllowedMidiChannels(select ? midi::AllMidiChannels : std::initializer_list<int>{}, false);
 }
 
 void GuiRack::SetAllowedMidiChannels(const std::vector<int>& channels, bool bypassUpdates)
 {
-	std::vector<int> filtered;
-	filtered.reserve(channels.size());
-	for (auto channel : channels)
-	{
-		if (channel < 1 || channel > 16)
-			continue;
-
-		if (std::find(filtered.begin(), filtered.end(), channel) == filtered.end())
-			filtered.push_back(channel);
-	}
-
-	std::sort(filtered.begin(), filtered.end());
-	_rackParams.AllowedMidiChannels = filtered;
+	midi::MidiChannelList filtered(channels);
+	std::sort(filtered.Channels.begin(), filtered.Channels.end());
+	_rackParams.AllowedMidiChannels = std::move(filtered.Channels);
 
 	for (auto channel = 0u; channel < _midiChannelToggles.size(); ++channel)
 	{
-		const auto channelNumber = static_cast<int>(channel + 1u);
-		const auto on = std::find(filtered.begin(), filtered.end(), channelNumber) != filtered.end();
+		const auto on = (filtered.Mask & (1u << channel)) != 0u;
 		_midiChannelToggles[channel]->SetToggleState(on ? GuiToggleParams::TOGGLE_ON : GuiToggleParams::TOGGLE_OFF,
 			true);
 	}
-	if (_vstRack) _vstRack->SetAllowedMidiChannels(filtered);
+	if (_vstRack) _vstRack->SetAllowedMidiChannels(_rackParams.AllowedMidiChannels);
 
 	if (!bypassUpdates && _rackParams.OnAllowedMidiChannelsChanged)
 		_rackParams.OnAllowedMidiChannelsChanged(_rackParams.AllowedMidiChannels);
