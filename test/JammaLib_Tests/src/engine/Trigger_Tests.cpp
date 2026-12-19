@@ -291,11 +291,11 @@ private:
 	std::vector<TriggerAction> _actions;
 };
 
-class TestLoopTake :
+class TriggerTestTake :
 	public LoopTake
 {
 public:
-	TestLoopTake(LoopTakeParams params,
+	TriggerTestTake(LoopTakeParams params,
 		audio::AudioMixerParams mixerParams) :
 		LoopTake(params, mixerParams)
 	{
@@ -618,14 +618,14 @@ std::shared_ptr<Station> MakeTestStation(const std::string& name = "station")
 	return std::make_shared<Station>(params, mixerParams);
 }
 
-std::shared_ptr<TestLoopTake> MakeTestLoopTake(const std::string& id = "take-0")
+std::shared_ptr<TriggerTestTake> MakeTestLoopTake(const std::string& id = "take-0")
 {
 	LoopTakeParams params;
 	params.Id = id;
 	params.Size = { 100, 100 };
 	MergeMixBehaviourParams merge;
 	auto mixerParams = LoopTake::GetMixerParams(params.Size, merge);
-	return std::make_shared<TestLoopTake>(params, mixerParams);
+	return std::make_shared<TriggerTestTake>(params, mixerParams);
 }
 
 std::unique_ptr<Trigger> MakeDefaultTrigger(std::shared_ptr<ActionReceiver> receiver,

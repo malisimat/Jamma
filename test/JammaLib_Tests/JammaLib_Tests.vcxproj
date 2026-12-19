@@ -153,6 +153,8 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
+    <ClInclude Include="src\audio\AudioCaptureSink.h" />
+    <ClInclude Include="src\vst\InertVstPlugin.h" />
     <ClInclude Include="src\gui\GuiHudTestAccess.h" />
   </ItemGroup>
   <ItemGroup>

@@ -241,6 +241,12 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
+    <ClInclude Include="src\audio\AudioCaptureSink.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\InertVstPlugin.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
     <ClInclude Include="src\gui\GuiHudTestAccess.h" />
   </ItemGroup>
   <ItemGroup>

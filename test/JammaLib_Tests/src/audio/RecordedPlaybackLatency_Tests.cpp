@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "../vst/InertVstPlugin.h"
 
 #include <algorithm>
 #include <array>
@@ -157,14 +158,13 @@ TEST(RecordedPlaybackLatency, RoutineDisciplineCorrectionPreservesQueuedImpulse)
 	EXPECT_TRUE(std::any_of(heard.begin(), heard.end(), [](float sample) { return sample > 0.0f; }));
 }
 
-class RecordedLatencyImpulsePlugin final : public vst::IVstPlugin
+class RecordedLatencyImpulsePlugin final : public test::InertVstPlugin
 {
 public:
 	RecordedLatencyImpulsePlugin(vst::RenderRole role = vst::RenderRole::Effect,
 		unsigned int delay = LatencySamps, bool acceptsMidi = true)
 		: ReportedLatencySamps(static_cast<int>(delay)), _role(role), _delay(delay), _acceptsMidi(acceptsMidi) {}
 
-	bool PreInit(const std::wstring&) override { return true; }
 	bool Load(const std::wstring&, float, unsigned int, unsigned int,
 		vst::HostedLayoutMode = vst::HostedLayoutMode::Exact) override
 	{
@@ -228,11 +228,6 @@ public:
 		return true;
 	}
 	bool MidiBlockWasProcessed() const noexcept override { return _processed; }
-	void SetParameter(unsigned int, float) noexcept override {}
-	float GetParameter(unsigned int) const noexcept override { return 0.0f; }
-	bool OpenEditor(HWND) override { return false; }
-	void CloseEditor() override {}
-	utils::Size2d GetEditorSize() const noexcept override { return { 0u, 0u }; }
 	bool IsLoaded() const noexcept override { return _loaded; }
 	const std::string& Name() const noexcept override { return _name; }
 	vst::RenderRole Role() const noexcept override { return _role; }

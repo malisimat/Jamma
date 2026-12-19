@@ -1,5 +1,6 @@
 
 #include "gtest/gtest.h"
+#include "../vst/InertVstPlugin.h"
 #include <thread>
 #include <atomic>
 #include <array>
@@ -323,30 +324,13 @@ TEST(VstStaging, LoopTake_SetupBuffers_UpdatesOwnBufSize)
 }
 
 
-class StateGatePlugin : public vst::IVstPlugin
+class StateGatePlugin : public test::InertVstPlugin
 {
 public:
  mutable bool ProbeRejected = false;
  bool ReturnEmpty = false;
  std::vector<std::uint8_t> Restored;
- bool PreInit(const std::wstring&) override { return true; }
- bool Load(const std::wstring&, float, unsigned, unsigned, vst::HostedLayoutMode) override { return true; }
- void Unload() override {}
- void ProcessBlock(float*, int32_t) noexcept override {}
- void ProcessBlockStereo(float*, float*, int32_t) noexcept override {}
- void ProcessBlockMulti(float* const*, int32_t, int32_t) noexcept override {}
- void SetParameter(unsigned, float) noexcept override {}
- float GetParameter(unsigned) const noexcept override { return 0; }
- void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override {}
- void SendMidiEvent(const midi::MidiEvent&, bool) noexcept override {}
- bool OpenEditor(HWND) override { return false; }
- void CloseEditor() override {}
- utils::Size2d GetEditorSize() const noexcept override { return {0,0}; }
- bool IsLoaded() const noexcept override { return true; }
- const std::string& Name() const noexcept override { return StateId(); }
  vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
- void SetBypassed(bool) noexcept override {}
- bool IsBypassed() const noexcept override { return false; }
  bool Probe() const { PluginCallGuard call(*this); return static_cast<bool>(call); }
  bool HousekeepingProbe() const { ExclusivePluginCallGuard call(*this); return static_cast<bool>(call); }
  bool HousekeepingDuringCallback() const

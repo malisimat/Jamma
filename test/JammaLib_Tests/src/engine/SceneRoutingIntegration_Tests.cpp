@@ -2,6 +2,7 @@
 #include "../gui/WorkspaceTestAccess.h"
 #include "../gui/LoopGridEditorTestAccess.h"
 #include "gtest/gtest.h"
+#include "../vst/InertVstPlugin.h"
 #include "../../TestPaths.h"
 #include <algorithm>
 #include <bitset>
@@ -3169,31 +3170,17 @@ TEST_F(SceneRoutingIntegrationTest, EmptyJamSaveDestinationFallbackCancellationF
     exclusion.unlock(); scene->Shutdown();
 }
 
-class ResetPreservationPlugin final : public vst::IVstPlugin
+class ResetPreservationPlugin final : public test::InertVstPlugin
 {
 public:
     float Parameter = 0.73f;
     vst::RenderRole RenderRole = vst::RenderRole::Effect;
     unsigned int Unloads = 0u;
-    bool PreInit(const std::wstring&) override { return true; }
-    bool Load(const std::wstring&, float, unsigned int, unsigned int, vst::HostedLayoutMode) override { return true; }
     void Unload() override { ++Unloads; }
-    void ProcessBlock(float*, int32_t) noexcept override {}
-    void ProcessBlockStereo(float*, float*, int32_t) noexcept override {}
-    void ProcessBlockMulti(float* const*, int32_t, int32_t) noexcept override {}
     void SetParameter(unsigned int, float value) noexcept override { Parameter = value; }
     float GetParameter(unsigned int) const noexcept override { return Parameter; }
-    void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override {}
-    void SendMidiEvent(const midi::MidiEvent&, bool) noexcept override {}
-    bool OpenEditor(HWND) override { return false; }
-    void CloseEditor() override {}
-    utils::Size2d GetEditorSize() const noexcept override { return {}; }
-    bool IsLoaded() const noexcept override { return true; }
-    const std::string& Name() const noexcept override { return StateId(); }
     vst::RenderRole Role() const noexcept override { return RenderRole; }
     vst::MidiInputCapabilities MidiInput() const noexcept override { return {true, true, true}; }
-    void SetBypassed(bool) noexcept override {}
-    bool IsBypassed() const noexcept override { return false; }
     std::vector<std::uint8_t> GetState() const override { return {7u, 3u}; }
     void SetState(const std::vector<std::uint8_t>&) override {}
 };

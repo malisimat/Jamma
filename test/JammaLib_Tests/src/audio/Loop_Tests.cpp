@@ -1,5 +1,6 @@
 
 #include "gtest/gtest.h"
+#include "AudioCaptureSink.h"
 #include <array>
 #include <limits>
 #include "resources/ResourceLib.h"
@@ -12,111 +13,9 @@ using engine::LoopParams;
 using audio::WireMixBehaviourParams;
 using audio::AudioMixerParams;
 using base::AudioSource;
-using base::AudioSink;
-using base::MultiAudioSink;
 using base::AudioSourceParams;
 using base::AudioWriteRequest;
-
-class LoopMockedSink :
-public AudioSink
-{
-public:
-LoopMockedSink(unsigned int bufSize) :
-Samples({})
-{
-Samples = std::vector<float>(bufSize);
-
-for (auto i = 0u; i < bufSize; i++)
-{
-Samples[i] = 0.0f;
-}
-}
-
-public:
-virtual void OnBlockWrite(const AudioWriteRequest& request, int writeOffset) override
-{
-for (auto i = 0u; i < request.numSamps; i++)
-{
-auto destIndex = _writeIndex + writeOffset + i;
-if (destIndex < Samples.size())
-{
-auto samp = request.samples[i * request.stride];
-Samples[destIndex] = (request.fadeNew * samp) + (request.fadeCurrent * Samples[destIndex]);
-}
-}
-}
-virtual void EndWrite(unsigned int numSamps, bool updateIndex)
-{
-if (updateIndex)
-_writeIndex += numSamps;
-}
-
-bool IsFilled() { return _writeIndex >= Samples.size(); }
-
-std::vector<float> Samples;
-};
-
-// Test mock that mimics MultiAudioSink interface without problematic virtual inheritance
-// Safe to allocate and use with shared_ptr without crashes
-class MockMultiSink : public MultiAudioSink
-{
-public:
-    MockMultiSink(unsigned int bufSize)
-        : _sink(std::make_shared<LoopMockedSink>(bufSize))
-    {
-    }
-
-    void Zero(unsigned int numSamps, base::Audible::AudioSourceType source)
-    {
-        if (_sink)
-            _sink->Zero(numSamps);
-    }
-
-    void EndMultiWrite(unsigned int numSamps, bool updateIndex, base::Audible::AudioSourceType source)
-    {
-        if (_sink)
-            _sink->EndWrite(numSamps, updateIndex);
-    }
-
-    unsigned int NumInputChannels(base::Audible::AudioSourceType source) const override
-    {
-        return 1;
-    }
-
-    bool IsFilled() const { return _sink->IsFilled(); }
-    const std::vector<float>& GetSamples() const { return _sink->Samples; }
-    std::shared_ptr<LoopMockedSink> GetSink() { return _sink; }
-
-protected:
-    virtual const std::shared_ptr<AudioSink> _InputChannel(unsigned int channel,
-        base::Audible::AudioSourceType source) override
-    {
-        if (channel == 0)
-            return _sink;
-
-        return std::shared_ptr<AudioSink>();
-    }
-
-private:
-    std::shared_ptr<LoopMockedSink> _sink;
-};
-
-// Simple test mock for tests that don't use WriteBlock (only ReadBlock)
-// Used in Playback_NoOutputInRecordingState where no MultiAudioSink interface needed
-class SimpleMockedSink
-{
-public:
-    SimpleMockedSink(unsigned int bufSize)
-    {
-        _sink = std::make_shared<LoopMockedSink>(bufSize);
-    }
-
-    bool IsFilled() const { return _sink->IsFilled(); }
-    const std::vector<float>& GetSamples() const { return _sink->Samples; }
-
-private:
-    std::shared_ptr<LoopMockedSink> _sink;
-};
+using test::MultiChannelCaptureSink;
 
 // Exposes Loop's protected play index for boundary regression tests.
 class LoopProbe : public Loop
@@ -217,7 +116,7 @@ loop.Play(constants::MaxLoopFadeSamps, loopLength, continueRecording);
 
 // Play one block through `loop` into `sink` and advance indices.
 static void PlayOneBlock(Loop& loop,
-    std::shared_ptr<MockMultiSink> sink,
+    std::shared_ptr<MultiChannelCaptureSink> sink,
     unsigned int blockSize)
 {
     sink->Zero(blockSize, base::Audible::AUDIOSOURCE_ADC);
@@ -240,7 +139,7 @@ TEST(Loop, PlayWrapsAround) {
     auto bufSize = 100;
     auto blockSize = 11;
 
-    auto sink = std::make_shared<MockMultiSink>(bufSize);
+    auto sink = std::make_shared<MultiChannelCaptureSink>(bufSize);
 
     WireMixBehaviourParams mixBehaviour;
     mixBehaviour.Channels = { 0 };
@@ -475,7 +374,7 @@ TEST(Loop, Overdub_IgnoresAdcUntilPunchIn)
 const auto loopLength = 50ul;
 const auto blockSize = 11u;
 
-auto sink = std::make_shared<MockMultiSink>(blockSize);
+auto sink = std::make_shared<MultiChannelCaptureSink>(blockSize);
 
 auto loop = MakeLoop();
 loop.Overdub();
@@ -485,7 +384,7 @@ ASSERT_EQ(Loop::STATE_OVERDUBBINGRECORDING, loop.PlayState());
 
 PlayOneBlock(loop, sink, blockSize);
 
-ASSERT_FALSE(HasNonZeroSample(sink->GetSamples()));
+ASSERT_FALSE(HasNonZeroSample(sink->Samples()));
 }
 
 TEST(Loop, PunchedIn_MixesBounceWithAdc)
@@ -496,7 +395,7 @@ const auto adcValue = 0.25f;
 const auto bounceValue = 0.5f;
 const auto totalRecordSamps = constants::MaxLoopFadeSamps + loopLength;
 
-auto sink = std::make_shared<MockMultiSink>(blockSize);
+auto sink = std::make_shared<MultiChannelCaptureSink>(blockSize);
 
 auto loop = MakeLoop();
 loop.Overdub();
@@ -529,9 +428,9 @@ ASSERT_EQ(Loop::STATE_OVERDUBBINGRECORDING, loop.PlayState());
 
 PlayOneBlock(loop, sink, blockSize);
 
-EXPECT_NEAR(adcValue + bounceValue, sink->GetSamples().at(0), 1e-6f);
-ASSERT_NE(adcValue, sink->GetSamples().at(0));
-ASSERT_NE(bounceValue, sink->GetSamples().at(0));
+EXPECT_NEAR(adcValue + bounceValue, sink->Samples().at(0), 1e-6f);
+ASSERT_NE(adcValue, sink->Samples().at(0));
+ASSERT_NE(bounceValue, sink->Samples().at(0));
 }
 
 TEST(Loop, PunchedIn_BounceAfterPunchOutRestoresBounce)
@@ -541,7 +440,7 @@ const auto loopLength = 50ul;
 const auto blockSize = 11u;
 const auto bounceValue = 0.5f;
 
-auto sink = std::make_shared<MockMultiSink>(blockSize);
+auto sink = std::make_shared<MultiChannelCaptureSink>(blockSize);
 
 auto loop = MakeLoop();
 loop.Overdub();
@@ -554,7 +453,7 @@ ASSERT_EQ(Loop::STATE_OVERDUBBINGRECORDING, loop.PlayState());
 
 PlayOneBlock(loop, sink, blockSize);
 
-ASSERT_FLOAT_EQ(bounceValue, sink->GetSamples().at(0));
+ASSERT_FLOAT_EQ(bounceValue, sink->Samples().at(0));
 }
 
 // -- Playback-behaviour tests -----------------------------------------------
@@ -562,8 +461,7 @@ ASSERT_FLOAT_EQ(bounceValue, sink->GetSamples().at(0));
 TEST(Loop, Playback_NoOutputInRecordingState)
 {
     const auto blockSize = 11u;
-    // Use SimpleMockedSink to avoid MSVC virtual inheritance + enable_shared_from_this crash
-    SimpleMockedSink sink(blockSize);
+    test::AudioCaptureSink sink(blockSize);
 
     auto loop = MakeLoop();
     loop.Record();
@@ -575,7 +473,7 @@ TEST(Loop, Playback_NoOutputInRecordingState)
     // Should return 0 since we're in RECORDING state (not a playing state)
     ASSERT_EQ(0u, sampsRead);
     // Sink should remain empty since no audio was written
-    ASSERT_FALSE(HasNonZeroSample(sink.GetSamples()));
+    ASSERT_FALSE(HasNonZeroSample(sink.Samples()));
 }
 
 TEST(Loop, Playback_ProducesOutputInPlayingState)
@@ -583,7 +481,7 @@ TEST(Loop, Playback_ProducesOutputInPlayingState)
     const auto loopLength = 50ul;
     const auto blockSize = 11u;
 
-    auto sink = std::make_shared<MockMultiSink>(blockSize);
+    auto sink = std::make_shared<MultiChannelCaptureSink>(blockSize);
 
     auto loop = MakeLoop();
     RecordAndPlay(loop, loopLength, false, 1.0f);
@@ -591,7 +489,7 @@ TEST(Loop, Playback_ProducesOutputInPlayingState)
 
     PlayOneBlock(loop, sink, blockSize);
 
-    ASSERT_TRUE(HasNonZeroSample(sink->GetSamples()));
+    ASSERT_TRUE(HasNonZeroSample(sink->Samples()));
 }
 
 TEST(Loop, Playback_ProducesOutputInPlayingRecordingState)
@@ -599,7 +497,7 @@ TEST(Loop, Playback_ProducesOutputInPlayingRecordingState)
     const auto loopLength = 50ul;
     const auto blockSize = 11u;
 
-    auto sink = std::make_shared<MockMultiSink>(blockSize);
+    auto sink = std::make_shared<MultiChannelCaptureSink>(blockSize);
 
     auto loop = MakeLoop();
     RecordAndPlay(loop, loopLength, true, 1.0f);  // PLAYINGRECORDING
@@ -607,7 +505,7 @@ TEST(Loop, Playback_ProducesOutputInPlayingRecordingState)
 
     PlayOneBlock(loop, sink, blockSize);
 
-    ASSERT_TRUE(HasNonZeroSample(sink->GetSamples()));
+    ASSERT_TRUE(HasNonZeroSample(sink->Samples()));
 }
 
 TEST(Loop, Playback_ProducesOutputInOverdubbingRecordingState)
@@ -615,7 +513,7 @@ TEST(Loop, Playback_ProducesOutputInOverdubbingRecordingState)
     const auto loopLength = 50ul;
     const auto blockSize = 11u;
 
-    auto sink = std::make_shared<MockMultiSink>(blockSize);
+    auto sink = std::make_shared<MultiChannelCaptureSink>(blockSize);
 
     auto loop = MakeLoop();
     loop.Overdub();
@@ -625,7 +523,7 @@ TEST(Loop, Playback_ProducesOutputInOverdubbingRecordingState)
 
     PlayOneBlock(loop, sink, blockSize);
 
-	ASSERT_TRUE(HasNonZeroSample(sink->GetSamples()));
+	ASSERT_TRUE(HasNonZeroSample(sink->Samples()));
 }
 
 TEST(Loop, Playback_ProducesOutputInPunchedInState)
@@ -633,7 +531,7 @@ TEST(Loop, Playback_ProducesOutputInPunchedInState)
 	const auto loopLength = 50ul;
 	const auto blockSize = 11u;
 
-	auto sink = std::make_shared<MockMultiSink>(blockSize);
+	auto sink = std::make_shared<MultiChannelCaptureSink>(blockSize);
 
 	auto loop = MakeLoop();
 	loop.Overdub();
@@ -645,7 +543,7 @@ TEST(Loop, Playback_ProducesOutputInPunchedInState)
 
 	PlayOneBlock(loop, sink, blockSize);
 
-	ASSERT_TRUE(HasNonZeroSample(sink->GetSamples()));
+	ASSERT_TRUE(HasNonZeroSample(sink->Samples()));
 }
 
 TEST(Loop, PunchOutAfterPlayKeepsPlaybackWhileStoppingAdcCapture)
@@ -653,7 +551,7 @@ TEST(Loop, PunchOutAfterPlayKeepsPlaybackWhileStoppingAdcCapture)
 	const auto loopLength = 50ul;
 	const auto blockSize = 11u;
 
-	auto sink = std::make_shared<MockMultiSink>(blockSize);
+	auto sink = std::make_shared<MultiChannelCaptureSink>(blockSize);
 
 	auto loop = MakeLoop();
 	loop.Overdub();
@@ -668,7 +566,7 @@ TEST(Loop, PunchOutAfterPlayKeepsPlaybackWhileStoppingAdcCapture)
 	ASSERT_EQ(Loop::STATE_OVERDUBBINGRECORDING, loop.PlayState());
 
 	PlayOneBlock(loop, sink, blockSize);
-	ASSERT_TRUE(HasNonZeroSample(sink->GetSamples()));
+	ASSERT_TRUE(HasNonZeroSample(sink->Samples()));
 
 	auto before = loop.ExportSamples();
 	float adcBuf[8] = { 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f, 0.25f };
@@ -791,12 +689,12 @@ TEST(Loop, WrapXfade_ConstantInputNoGainBump) {
     auto startIndex = constants::MaxLoopFadeSamps + loopLength - fadeSamps;
     loop.Play(startIndex, loopLength, false);
 
-    auto sink = std::make_shared<MockMultiSink>(blockSize);
+    auto sink = std::make_shared<MultiChannelCaptureSink>(blockSize);
     loop.WriteBlock(sink, std::shared_ptr<base::BounceWriter>(), 0, blockSize);
     loop.EndMultiPlay(blockSize);
     sink->EndMultiWrite(blockSize, true, base::Audible::AUDIOSOURCE_ADC);
 
-    const auto& samples = sink->GetSink()->Samples;
+    const auto& samples = sink->Samples();
     for (unsigned int s = 0; s < blockSize; s++)
     {
         EXPECT_NEAR(samples[s], inputVal, 1e-5f)
@@ -839,13 +737,13 @@ TEST(Loop, TwoLoopsWithSameContentProduceSameSamples)
     seedLoop(loopL);
     seedLoop(loopR);
 
-    auto sinkL = std::make_shared<MockMultiSink>(blockSize);
-    auto sinkR = std::make_shared<MockMultiSink>(blockSize);
+    auto sinkL = std::make_shared<MultiChannelCaptureSink>(blockSize);
+    auto sinkR = std::make_shared<MultiChannelCaptureSink>(blockSize);
     PlayOneBlock(loopL, sinkL, blockSize);
     PlayOneBlock(loopR, sinkR, blockSize);
 
-    const auto& samplesL = sinkL->GetSamples();
-    const auto& samplesR = sinkR->GetSamples();
+    const auto& samplesL = sinkL->Samples();
+    const auto& samplesR = sinkR->Samples();
     for (auto s = 0u; s < blockSize; s++)
         EXPECT_FLOAT_EQ(samplesL[s], samplesR[s]) << "sample " << s;
 }

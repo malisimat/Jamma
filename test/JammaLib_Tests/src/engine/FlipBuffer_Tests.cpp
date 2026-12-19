@@ -33,11 +33,11 @@ static std::shared_ptr<LoopTake> MakeLoopTake(const std::string& id = "take-0")
 	return std::make_shared<LoopTake>(params, mixerParams);
 }
 
-class TestLoopTake :
+class FlipBufferTestTake :
 	public LoopTake
 {
 public:
-	TestLoopTake(LoopTakeParams params, audio::AudioMixerParams mixerParams) :
+	FlipBufferTestTake(LoopTakeParams params, audio::AudioMixerParams mixerParams) :
 		LoopTake(params, mixerParams)
 	{
 	}
@@ -58,14 +58,14 @@ public:
 
 };
 
-static std::shared_ptr<TestLoopTake> MakeTestLoopTake(const std::string& id = "take-0")
+static std::shared_ptr<FlipBufferTestTake> MakeTestLoopTake(const std::string& id = "take-0")
 {
 	LoopTakeParams params;
 	params.Id = id;
 	params.Size = { 100, 100 };
 	MergeMixBehaviourParams merge;
 	auto mixerParams = LoopTake::GetMixerParams(params.Size, merge);
-	return std::make_shared<TestLoopTake>(params, mixerParams);
+	return std::make_shared<FlipBufferTestTake>(params, mixerParams);
 }
 
 

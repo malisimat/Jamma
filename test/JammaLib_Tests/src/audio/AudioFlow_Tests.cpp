@@ -7,6 +7,7 @@
 #include <string_view>
 #include <thread>
 #include "gtest/gtest.h"
+#include "../vst/InertVstPlugin.h"
 #include "resources/ResourceLib.h"
 #include "utils/StringUtils.h"
 #include "engine/Station.h"
@@ -2505,10 +2506,9 @@ TEST(AudioCallbackRealtime, AllocationProbeDetectsHeapAllocationAndFree)
 
 // The functional MIDI fake grows vectors; this measured-callback fake retains
 // only bounded events/counters and does no assertions or formatting in dispatch.
-class CallbackMidiFixedPlugin final : public vst::IVstPlugin
+class CallbackMidiFixedPlugin final : public test::InertVstPlugin
 {
 public:
-	bool PreInit(const std::wstring&) override { return true; }
 	bool Load(const std::wstring&, float, unsigned int, unsigned int channels, vst::HostedLayoutMode) override
 	{ _loaded = true; _channels = channels; return true; }
 	void Unload() override { _loaded = false; }
@@ -2534,11 +2534,6 @@ public:
 		return true;
 	}
 	bool MidiBlockWasProcessed() const noexcept override { return _processed; }
-	void SetParameter(unsigned int, float) noexcept override {}
-	float GetParameter(unsigned int) const noexcept override { return 0.0f; }
-	bool OpenEditor(HWND) override { return false; }
-	void CloseEditor() override {}
-	utils::Size2d GetEditorSize() const noexcept override { return {}; }
 	bool IsLoaded() const noexcept override { return _loaded; }
 	const std::string& Name() const noexcept override { return _name; }
 	void SetBypassed(bool bypassed) noexcept override { _bypassed = bypassed; }
@@ -3086,12 +3081,9 @@ TEST(AudioCallbackRealtime, LocalMasterActivationAndCancellationDoNotAllocateRea
 }
 #endif
 
-class AudioFlowRateGainPlugin final : public vst::IVstPlugin
+class AudioFlowRateGainPlugin final : public test::InertVstPlugin
 {
 public:
-    bool PreInit(const std::wstring&) override { return true; }
-    bool Load(const std::wstring&, float, unsigned int, unsigned int, vst::HostedLayoutMode) override { return true; }
-    void Unload() override {}
     void ProcessBlock(float* samples, int32_t count) noexcept override
     {
         ++ProcessCalls;
@@ -3102,14 +3094,6 @@ public:
     { ProcessBlock(left, count); for (int32_t i = 0; i < count; ++i) right[i] *= 2.0f; }
     void ProcessBlockMulti(float* const* channels, int32_t count, int32_t frames) noexcept override
     { for (int32_t i = 0; i < count; ++i) ProcessBlock(channels[i], frames); }
-    void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override {}
-    void SendMidiEvent(const midi::MidiEvent&, bool) noexcept override {}
-    void SetParameter(unsigned int, float) noexcept override {}
-    float GetParameter(unsigned int) const noexcept override { return 0.0f; }
-    bool OpenEditor(HWND) override { return false; }
-    void CloseEditor() override {}
-    utils::Size2d GetEditorSize() const noexcept override { return {}; }
-    bool IsLoaded() const noexcept override { return true; }
     const std::string& Name() const noexcept override { return _name; }
     void SetBypassed(bool bypassed) noexcept override { _bypassed = bypassed; }
     bool IsBypassed() const noexcept override { return _bypassed; }

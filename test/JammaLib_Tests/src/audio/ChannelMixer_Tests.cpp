@@ -4,6 +4,7 @@
 #include <thread>
 
 #include "gtest/gtest.h"
+#include "AudioCaptureSink.h"
 #include "resources/ResourceLib.h"
 #include "audio/ChannelMixer.h"
 #include "engine/Trigger.h"
@@ -13,127 +14,10 @@ using resources::ResourceLib;
 using audio::ChannelMixer;
 using audio::ChannelMixerParams;
 using base::AudioSource;
-using base::AudioSink;
 using base::MultiAudioSource;
-using base::MultiAudioSink;
 using base::AudioSourceParams;
 using base::AudioWriteRequest;
-
-class ChannelMixerMockedSink :
-    public AudioSink
-{
-public:
-    ChannelMixerMockedSink(unsigned int bufSize) :
-        Samples(bufSize, 0.0f)
-    {
-    }
-
-public:
-    virtual void OnBlockWrite(const AudioWriteRequest& request, int writeOffset) override
-    {
-        for (auto i = 0u; i < request.numSamps; i++)
-        {
-            auto destIndex = _writeIndex + writeOffset + i;
-            if (destIndex < Samples.size())
-            {
-                auto samp = request.samples[i * request.stride];
-                Samples[destIndex] = (request.fadeNew * samp) +
-                    (request.fadeCurrent * Samples[destIndex]);
-            }
-        }
-    }
-
-    virtual void EndWrite(unsigned int numSamps, bool updateIndex) override
-    {
-        if (updateIndex)
-            _writeIndex += numSamps;
-    }
-
-    bool IsFilled() const { return _writeIndex >= Samples.size(); }
-    bool MatchesBuffer(const std::vector<float>& buf) const
-    {
-        for (auto samp = 0u; samp < buf.size(); samp++)
-        {
-            if (samp >= Samples.size())
-                return false;
-
-            if (buf[samp] != Samples[samp])
-                return false;
-        }
-
-        return true;
-    }
-
-    std::vector<float> Samples;
-};
-
-class MockMultiSink :
-    public MultiAudioSink
-{
-public:
-    MockMultiSink(unsigned int bufSize)
-        : _sink(std::make_shared<ChannelMixerMockedSink>(bufSize))
-    {
-    }
-
-public:
-    virtual unsigned int NumInputChannels(base::Audible::AudioSourceType source) const override
-    {
-        return 1;
-    }
-
-    bool IsFilled() const { return _sink->IsFilled(); }
-    bool MatchesBuffer(const std::vector<float>& buf) const { return _sink->MatchesBuffer(buf); }
-
-protected:
-    virtual const std::shared_ptr<AudioSink> _InputChannel(unsigned int channel,
-        base::Audible::AudioSourceType source) override
-    {
-        if (channel == 0)
-            return _sink;
-
-        return std::shared_ptr<AudioSink>();
-    }
-
-private:
-    std::shared_ptr<ChannelMixerMockedSink> _sink;
-};
-
-class MultiChannelCaptureSink :
-    public MultiAudioSink
-{
-public:
-    MultiChannelCaptureSink(unsigned int numChannels, unsigned int bufSize)
-        : _sinks()
-    {
-        for (auto channel = 0u; channel < numChannels; ++channel)
-            _sinks.push_back(std::make_shared<ChannelMixerMockedSink>(bufSize));
-    }
-
-public:
-    virtual unsigned int NumInputChannels(base::Audible::AudioSourceType source) const override
-    {
-        return static_cast<unsigned int>(_sinks.size());
-    }
-
-    const std::vector<float>& Samples(unsigned int channel) const
-    {
-        return _sinks.at(channel)->Samples;
-    }
-
-protected:
-    virtual const std::shared_ptr<AudioSink> _InputChannel(unsigned int channel,
-        base::Audible::AudioSourceType source) override
-    {
-        if (channel < _sinks.size())
-            return _sinks[channel];
-
-        return std::shared_ptr<AudioSink>();
-    }
-
-private:
-    std::vector<std::shared_ptr<ChannelMixerMockedSink>> _sinks;
-};
+using test::MultiChannelCaptureSink;
 
 TEST(AudioMixerMeter, PublishesPostGainWhileHiddenAndDecaysToSilence)
 {
@@ -236,7 +120,7 @@ TEST(ChannelMixer, PlayWrapsAroundAndMatches)
     chanParams.NumOutputChannels = 1;
 
     auto chanMixer = ChannelMixer(chanParams);
-    auto sink = std::make_shared<MockMultiSink>(bufSize);
+    auto sink = std::make_shared<MultiChannelCaptureSink>(bufSize);
 
     auto buf = std::vector<float>(bufSize);
     for (auto samp = 0u; samp < bufSize; samp++)
@@ -256,7 +140,7 @@ TEST(ChannelMixer, PlayWrapsAroundAndMatches)
     }
 
     ASSERT_TRUE(sink->IsFilled());
-    ASSERT_TRUE(sink->MatchesBuffer(buf));
+    ASSERT_EQ(buf, sink->Samples());
 }
 
 TEST(ChannelMixer, WriteWrapsAroundAndMatches)

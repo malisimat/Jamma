@@ -1,6 +1,7 @@
 #include "../gui/WorkspaceTestAccess.h"
 #include "../../TestPaths.h"
 #include "gtest/gtest.h"
+#include "../vst/InertVstPlugin.h"
 
 #include <algorithm>
 #include <array>
@@ -33,10 +34,9 @@ using midi::MidiEvent;
 using engine::Station;
 using engine::StationParams;
 
-class StationMidiInstrumentFakePlugin final : public vst::IVstPlugin
+class StationMidiInstrumentFakePlugin final : public test::InertVstPlugin
 {
 public:
-	bool PreInit(const std::wstring&) override { return true; }
 
 	bool Load(const std::wstring&, float, unsigned int, unsigned int hostedChannels,
 		vst::HostedLayoutMode = vst::HostedLayoutMode::Exact) override
@@ -49,7 +49,6 @@ public:
 	void Unload() override { _loaded = false; }
 	void ProcessBlock(float* samples, int32_t count) noexcept override
 	{ float* channels[]{samples}; ProcessBlockMulti(channels, 1, count); }
-	void ProcessBlockStereo(float*, float*, int32_t) noexcept override {}
 
 	void ProcessBlockMulti(float* const* channels, int32_t numChannels, int32_t numSamples) noexcept override
 	{
@@ -142,9 +141,6 @@ public:
 		return LastParamValue;
 	}
 
-	bool OpenEditor(HWND) override { return false; }
-	void CloseEditor() override {}
-	utils::Size2d GetEditorSize() const noexcept override { return { 0, 0 }; }
 	bool IsLoaded() const noexcept override { return _loaded; }
 	const std::string& Name() const noexcept override { return _name; }
 	vst::RenderRole Role() const noexcept override { return RenderRole; }

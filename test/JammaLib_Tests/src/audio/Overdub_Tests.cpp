@@ -5,6 +5,7 @@
 #include <limits>
 #include <optional>
 #include "gtest/gtest.h"
+#include "../vst/InertVstPlugin.h"
 #include "actions/KeyAction.h"
 #include "actions/JobAction.h"
 #include "audio/AudioDevice.h"
@@ -780,10 +781,9 @@ TEST(Overdub, SeededClock_LateTrigger_LoopAlignedWithSource)
 			<< " after " << alignment.ComparedBlocks << " aligned blocks";
 }
 
-class OverdubRenderedLatencyEffect final : public vst::IVstPlugin
+class OverdubRenderedLatencyEffect final : public test::InertVstPlugin
 {
 public:
-	bool PreInit(const std::wstring&) override { return true; }
 	bool Load(const std::wstring&, float, unsigned int, unsigned int,
 		vst::HostedLayoutMode = vst::HostedLayoutMode::Exact) override
 	{
@@ -818,13 +818,6 @@ public:
 			_writeIndex = (_writeIndex + 1u) % _ring[0].size();
 		}
 	}
-	void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override {}
-	void SendMidiEvent(const midi::MidiEvent&, bool) noexcept override {}
-	void SetParameter(unsigned int, float) noexcept override {}
-	float GetParameter(unsigned int) const noexcept override { return 0.0f; }
-	bool OpenEditor(HWND) override { return false; }
-	void CloseEditor() override {}
-	utils::Size2d GetEditorSize() const noexcept override { return { 0u, 0u }; }
 	bool IsLoaded() const noexcept override { return _loaded; }
 	const std::string& Name() const noexcept override { return _name; }
 	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
