@@ -838,9 +838,8 @@ namespace engine
 		std::vector<std::shared_ptr<midi::MidiLoop>> _midiLoops;
 		std::vector<unsigned int> _midiLoopChannels;
 		std::vector<std::string> _midiLoopDevices;
-		std::vector<midi::MidiNoteSnapshot> _midiRecordHeld;
 		// Capture owner only, under _midiCaptureMutex; reset with recording state.
-		std::vector<std::bitset<midi::MidiNote::TotalNoteSlots>> _midiRecordSeededHeld;
+		std::vector<midi::MidiLoop::SeededCaptureNotes> _midiRecordSeededHeld;
 		// Job-thread-owned sample origin for an unseeded first MIDI take.
 		std::optional<std::uint32_t> _midiRecordStartSample;
         // Capture mutex/job owner owns provisional events and close intent. Callback
@@ -851,6 +850,7 @@ namespace engine
         unsigned long _midiCaptureFinalLength = 0ul;
         unsigned long _midiCaptureFinalIndex = 0ul;
         LoopTakeState _midiCaptureFinalState = STATE_RECORDING;
+        std::int64_t _MidiCaptureRotation() const noexcept;
         void _FinalizeMidiCapture(unsigned long length, unsigned long index, LoopTakeState& state);
 
 		midi::MidiOverdubSession _midiOverdubSession;

@@ -350,29 +350,61 @@ bool MidiLoop::MapRecordedCaptureSamples(const audio::PlaybackRateHistory& histo
 	return true;
 }
 
-void MidiLoop::ClampFullLoopCaptureNotes(std::uint32_t length, const MidiNoteSnapshot& held) noexcept
+void MidiLoop::PrepareRecordedCapture(std::uint32_t length, std::uint8_t channel,
+	const SeededCaptureNotes& seeded, std::optional<std::int64_t> rotation, bool preserveSeededRetriggers)
 {
-	if (_state != MidiLoopState::Recording || length == 0u || held.Held.none()) return;
-	std::size_t kept = 0u;
-	for (std::size_t i = 0u; i < _eventCount; ++i)
+	if (_state != MidiLoopState::Recording)
+		return;
+
+	const auto end = std::copy_if(_events.begin(), _events.begin() + _eventCount, _completionScratch.begin(),
+		[length, channel](const MidiEvent& event) {
+			return event.sampleOffset < length && event.Channel() == channel
+				&& (event.IsNoteOn() || event.IsNoteOff());
+		});
+	MidiNote::SortMidiEvents(_completionScratch.data(), static_cast<std::size_t>(end - _completionScratch.begin()));
+
+	std::array<std::uint8_t, SeededCaptureNotes{}.size()> heldVelocity{};
+	auto heldThroughout = seeded;
+	for (auto event = _completionScratch.begin(); event != end; ++event)
 	{
-		const auto& event = _events[i];
-		if ((event.IsNoteOn() || event.IsNoteOff()) && held.Held.test(NoteSlot(event.Channel(), event.data1)))
-			continue;
-		_events[kept++] = event;
+		const auto note = event->data1 & 0x7fu;
+		if (event->IsNoteOn())
+			heldVelocity[note] = event->data2;
+		else
+		{
+			heldVelocity[note] = 0u;
+			heldThroughout.reset(note);
+		}
 	}
-	_eventCount = kept;
-	// Append every attack before releases so capacity pressure cannot drop a
-	// held pitch. If a release cannot fit, ordinary seam flushing still ends it.
-	for (std::size_t slot = 0u; slot < TotalNoteSlots; ++slot)
-		if (held.Held.test(slot))
-			RecordEvent(MidiEvent::MakeNoteOn(0u, static_cast<std::uint8_t>(slot >> 7u),
-				static_cast<std::uint8_t>(slot & 127u), held.Velocity[slot]).WithFlags(MidiEvent::ExactTiming));
+
+	for (std::uint8_t note = 0u; note < heldVelocity.size(); ++note)
+	{
+		if (!heldVelocity[note])
+			heldThroughout.reset(note);
+		else if (!heldThroughout.test(note) && !(preserveSeededRetriggers && seeded.test(note)))
+			RecordEvent(MidiEvent::MakeNoteOff(length - 1u, channel, note).WithFlags(MidiEvent::BoundaryHeld));
+	}
+
+	if (rotation)
+		NormalizeTriggerCapture(length, *rotation);
+	if (heldThroughout.none())
+		return;
+
+	const auto kept = std::remove_if(_events.begin(), _events.begin() + _eventCount,
+		[channel, &heldThroughout](const MidiEvent& event) {
+			return event.Channel() == channel && heldThroughout.test(event.data1 & 0x7fu)
+				&& (event.IsNoteOn() || event.IsNoteOff());
+		});
+	_eventCount = static_cast<std::size_t>(kept - _events.begin());
+
+	// Fit attacks first. Seam flushing ends any note whose release would exceed capacity.
+	for (std::uint8_t note = 0u; note < heldVelocity.size(); ++note)
+		if (heldThroughout.test(note))
+			RecordEvent(MidiEvent::MakeNoteOn(0u, channel, note, heldVelocity[note]).WithFlags(MidiEvent::ExactTiming));
 	if (length > 1u)
-		for (std::size_t slot = 0u; slot < TotalNoteSlots; ++slot)
-			if (held.Held.test(slot))
-				RecordEvent(MidiEvent::MakeNoteOff(length - 1u, static_cast<std::uint8_t>(slot >> 7u),
-					static_cast<std::uint8_t>(slot & 127u)).WithFlags(MidiEvent::ExactTiming));
+		for (std::uint8_t note = 0u; note < heldVelocity.size(); ++note)
+			if (heldThroughout.test(note))
+				RecordEvent(MidiEvent::MakeNoteOff(length - 1u, channel, note).WithFlags(MidiEvent::ExactTiming));
 }
 
 void MidiLoop::Reset() noexcept
