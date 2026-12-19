@@ -127,21 +127,7 @@ void Station::RestoreSavedRack(const std::vector<io::JamFile::VstEntry>& entries
 
 std::vector<std::vector<unsigned long>> Station::SnapshotAudioRoutesForExport() const
 {
-	std::vector<std::vector<unsigned long>> routes;
-	for (const auto& mixer : _audioMixers)
-	{
-		std::vector<unsigned long> destinations;
-		if (mixer)
-		{
-			auto params = mixer->GetBehaviourParams();
-			if (const auto* wire = std::get_if<audio::WireMixBehaviourParams>(&params))
-				for (auto channel : wire->Channels) destinations.push_back(channel);
-			else if (const auto* merge = std::get_if<audio::MergeMixBehaviourParams>(&params))
-				for (auto channel : merge->Channels) destinations.push_back(channel);
-		}
-		routes.push_back(std::move(destinations));
-	}
-	return routes;
+	return AudioMixer::SaveOutputRoutes(_audioMixers);
 }
 
 double Station::MasterLevelForExport() const
@@ -151,11 +137,7 @@ double Station::MasterLevelForExport() const
 
 std::vector<double> Station::BusLevelsForExport() const
 {
-	std::vector<double> levels;
-	levels.reserve(_audioMixers.size());
-	for (const auto& mixer : _audioMixers)
-		levels.push_back(mixer ? mixer->UnmutedLevel() : AudioMixer::DefaultLevel);
-	return levels;
+	return AudioMixer::SaveBusLevels(_audioMixers);
 }
 
 bool Station::RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels)

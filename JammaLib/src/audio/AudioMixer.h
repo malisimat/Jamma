@@ -265,6 +265,10 @@ namespace audio
 			LiveInputMonitor* monitor = nullptr);
 		void Offset(unsigned int numSamps);
 		void SetChannels(std::vector<unsigned int> channels);
+		// Owner-side readback of wire and merge output routing.
+		std::vector<unsigned int> RoutedOutputs() const;
+		static std::vector<std::vector<unsigned long>> SaveOutputRoutes(std::span<const std::shared_ptr<AudioMixer>> mixers);
+		static std::vector<double> SaveBusLevels(std::span<const std::shared_ptr<AudioMixer>> mixers);
 		void SetMaxChannels(unsigned int channels);
 		void SetBehaviour(std::unique_ptr<MixBehaviour> behaviour);
 		void ExchangeBehaviour(std::unique_ptr<MixBehaviour>& behaviour) noexcept;

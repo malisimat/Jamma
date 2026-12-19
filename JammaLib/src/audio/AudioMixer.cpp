@@ -200,6 +200,35 @@ void AudioMixer::Offset(unsigned int numSamps)
 	_publishedFadeLevel.store(_fade->Current(), std::memory_order_release);
 }
 
+std::vector<unsigned int> AudioMixer::RoutedOutputs() const
+{
+	auto params = GetBehaviourParams();
+	if (auto* wire = std::get_if<WireMixBehaviourParams>(&params)) return std::move(wire->Channels);
+	if (auto* merge = std::get_if<MergeMixBehaviourParams>(&params)) return std::move(merge->Channels);
+	return {};
+}
+
+std::vector<std::vector<unsigned long>> AudioMixer::SaveOutputRoutes(std::span<const std::shared_ptr<AudioMixer>> mixers)
+{
+	std::vector<std::vector<unsigned long>> saved;
+	saved.reserve(mixers.size());
+	for (const auto& mixer : mixers)
+	{
+		const auto outputs = mixer ? mixer->RoutedOutputs() : std::vector<unsigned int>{};
+		saved.emplace_back(outputs.begin(), outputs.end());
+	}
+	return saved;
+}
+
+std::vector<double> AudioMixer::SaveBusLevels(std::span<const std::shared_ptr<AudioMixer>> mixers)
+{
+	std::vector<double> levels;
+	levels.reserve(mixers.size());
+	for (const auto& mixer : mixers)
+		levels.push_back(mixer ? mixer->UnmutedLevel() : DefaultLevel);
+	return levels;
+}
+
 void AudioMixer::SetChannels(std::vector<unsigned int> channels)
 {
 	if (auto wireBehaviour = dynamic_cast<audio::WireMixBehaviour*>(_behaviour.get())) {

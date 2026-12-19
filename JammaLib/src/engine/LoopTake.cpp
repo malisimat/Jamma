@@ -3889,21 +3889,7 @@ std::vector<std::shared_ptr<midi::MidiLoop>> LoopTake::GetMidiLoopSnapshot() con
 
 std::vector<std::vector<unsigned long>> LoopTake::SnapshotAudioRoutesForExport() const
 {
-	std::vector<std::vector<unsigned long>> routes;
-	for (const auto& mixer : _audioMixers)
-	{
-		std::vector<unsigned long> destinations;
-		if (mixer)
-		{
-			auto params = mixer->GetBehaviourParams();
-			if (const auto* wire = std::get_if<WireMixBehaviourParams>(&params))
-				for (auto channel : wire->Channels) destinations.push_back(channel);
-			else if (const auto* merge = std::get_if<MergeMixBehaviourParams>(&params))
-				for (auto channel : merge->Channels) destinations.push_back(channel);
-		}
-		routes.push_back(std::move(destinations));
-	}
-	return routes;
+	return AudioMixer::SaveOutputRoutes(_audioMixers);
 }
 
 double LoopTake::MasterLevelForExport() const
@@ -3913,13 +3899,9 @@ double LoopTake::MasterLevelForExport() const
 
 std::vector<double> LoopTake::BusLevelsForExport() const
 {
-	std::vector<double> levels;
 	const auto state = _AudioStateSnapshot();
 	const auto& mixers = _audioMixers.empty() && state ? state->OutputMixers : _audioMixers;
-	levels.reserve(mixers.size());
-	for (const auto& mixer : mixers)
-		levels.push_back(mixer ? mixer->UnmutedLevel() : AudioMixer::DefaultLevel);
-	return levels;
+	return AudioMixer::SaveBusLevels(mixers);
 }
 
 bool LoopTake::RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels)

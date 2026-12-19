@@ -16,10 +16,8 @@ void StationOutputRoutes::Publish(std::span<const std::shared_ptr<AudioMixer>> m
 	const auto previous = _routes.load();
 	for (const auto& mixer : mixers)
 	{
-		auto params = mixer->GetBehaviourParams();
 		auto& outputs = routes->Buses.emplace_back();
-		if (auto* wire = std::get_if<WireMixBehaviourParams>(&params)) outputs.Playback = std::move(wire->Channels);
-		else if (auto* merge = std::get_if<MergeMixBehaviourParams>(&params)) outputs.Playback = std::move(merge->Channels);
+		outputs.Playback = mixer->RoutedOutputs();
 		outputs.Monitor = outputs.Playback;
 		std::sort(outputs.Monitor.begin(), outputs.Monitor.end());
 		outputs.Monitor.erase(std::unique(outputs.Monitor.begin(), outputs.Monitor.end()), outputs.Monitor.end());
