@@ -779,9 +779,6 @@ void Scene::OnJobTick(Time curTime)
 	}
 
 	actions::JobAction job;
-	job.SetActionTime(Timer::GetTime());
-	job.SetUserConfig(_userConfig);
-	job.SetAudioParams(_audioEngine->GetStreamParams());
 
 	{
 		std::scoped_lock lock(_jobMutex);
@@ -793,7 +790,7 @@ void Scene::OnJobTick(Time curTime)
 			return;
 		}
 
-		job = _jobList.front();
+		job = std::move(_jobList.front());
 		_jobList.pop_front();
 
 		// Run only the newest job,
@@ -812,6 +809,7 @@ void Scene::OnJobTick(Time curTime)
 	{
 		std::scoped_lock lock(_sceneMutex);
 		auto receiver = job.Receiver.lock();
+		// Retain the job for failure reporting and UI-thread plugin retirement.
 		if (receiver && _JobReceiverAvailableLocked(receiver)) receiver->OnAction(job);
 	}
 	catch (const std::exception& error)
@@ -1472,7 +1470,8 @@ void Scene::CommitChanges(bool prepareRackGroups)
 		{
 			if (!readyJobs.empty()) _QueueJobs(std::exchange(readyJobs, {}));
 			job.VstRackLoad->PrepareOnUiThread();
-			_QueueJobs({std::move(job)});
+			readyJobs.push_back(std::move(job));
+			_QueueJobs(std::exchange(readyJobs, {}));
 			continue;
 		}
 		if (job.JobActionType == JobAction::JOB_LOADVST)

@@ -1159,9 +1159,6 @@
     <ClCompile Include="src\io\WavReadWriter.cpp">
       <Filter>src\io</Filter>
     </ClCompile>
-    <ClCompile Include="src\actions\JobAction.cpp">
-      <Filter>src\actions</Filter>
-    </ClCompile>
     <ClCompile Include="src\io\PerformanceGroupPersistence.cpp">
       <Filter>src\io</Filter>
     </ClCompile>

@@ -4,6 +4,7 @@
 #include "engine/Loop.h"
 #include <algorithm>
 #include <fstream>
+#include <utility>
 #include "io/WavReadWriter.h"
 #include "io/NativeMidiSidecar.h"
 #include "../../TestPaths.h"
@@ -174,6 +175,24 @@ TEST_F(VstRackLoadTest, StationRetryPreservesIdentityStateBypassAndPendingRemova
 	for (const auto& job : station->CommitChanges()) station->OnAction(job);
 	station->CommitChanges();
 	EXPECT_EQ(1u, station->GetVstRackSlots().size());
+}
+
+TEST(JobAction, MovesKeepVstStateAndMidiLoopStorage)
+{
+	actions::JobAction pending;
+	pending.VstInitialState = { 1u, 4u, 9u };
+	pending.MidiLoops.resize(1u);
+	const auto* state = pending.VstInitialState.data();
+	const auto* loops = pending.MidiLoops.data();
+
+	auto queued = std::move(pending);
+	EXPECT_EQ(state, queued.VstInitialState.data());
+	EXPECT_EQ(loops, queued.MidiLoops.data());
+
+	actions::JobAction dispatched;
+	dispatched = std::move(queued);
+	EXPECT_EQ(state, dispatched.VstInitialState.data());
+	EXPECT_EQ(loops, dispatched.MidiLoops.data());
 }
 
 TEST_F(VstRackLoadTest, SeveralJobsBeforePublicationComposeRatherThanOverwrite)
