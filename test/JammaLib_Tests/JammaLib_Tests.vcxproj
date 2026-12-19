@@ -153,6 +153,10 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
+    <ClInclude Include="src\midi\MidiTestSinks.h" />
+    <ClInclude Include="src\engine\EngineTestBuilders.h" />
+    <ClInclude Include="src\engine\SceneTestFixture.h" />
+    <ClInclude Include="src\engine\TriggerTestReceivers.h" />
     <ClInclude Include="src\audio\AudioCaptureSink.h" />
     <ClInclude Include="src\vst\InertVstPlugin.h" />
     <ClInclude Include="src\gui\GuiHudTestAccess.h" />
@@ -186,6 +190,8 @@
     <ClCompile Include="src\engine\StationMidiInstrument_Tests.cpp" />
     <ClCompile Include="src\engine\StationVisualState_Tests.cpp" />
     <ClCompile Include="src\engine\Trigger_Tests.cpp" />
+    <ClCompile Include="src\graphics\CameraView_Tests.cpp" />
+    <ClCompile Include="src\engine\ManualTriggerRouting_Tests.cpp" />
 	<ClCompile Include="src\engine\RigSnapshot_Tests.cpp" />
 		<ClCompile Include="src\engine\RigTriggerInputGate_Tests.cpp" />
 	<ClCompile Include="src\engine\PerformanceGroups_Tests.cpp" />
@@ -225,6 +231,12 @@
     <ClCompile Include="src\midi\MidiDevice_Tests.cpp" />
     <ClCompile Include="src\midi\MidiQueue_Tests.cpp" />
     <ClCompile Include="src\midi\MidiLoop_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiLoopTiming_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiLoopCapture_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiLoopEdit_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiLoopSeam_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiLoopQuantisation_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiPointerEditor_Tests.cpp" />
     <ClCompile Include="src\midi\MidiAutomationLaneResolution_Tests.cpp" />
     <ClCompile Include="src\midi\MidiRouterChannelOverride_Tests.cpp" />
     <ClCompile Include="src\midi\MidiOverdub_Tests.cpp" />
