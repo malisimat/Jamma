@@ -5,6 +5,7 @@
 #include <vector>
 #include <any>
 #include <optional>
+#include <span>
 #include <glm/glm.hpp>
 #include "../utils/CommonTypes.h"
 #include "../utils/VecUtils.h"
@@ -73,6 +74,7 @@ namespace graphics
 		void PopMvp() noexcept;
 		void ClearMvp() noexcept;
 		glm::mat4 ModelViewProjection() const noexcept;
+		static glm::mat4 ComposeMatrices(std::span<const glm::mat4> matrices) noexcept;
 		void PushScissorRect(utils::Position2d pos, utils::Size2d size) override;
 		void PopScissorRect() override;
 		utils::Position2d ProjectScreen(utils::Position3d pos);

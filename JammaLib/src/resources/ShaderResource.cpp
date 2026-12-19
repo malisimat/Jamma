@@ -58,47 +58,42 @@ void ShaderResource::Release()
 
 void ShaderResource::SetUniforms(GlDrawContext& ctx)
 {
-	// Find any matching uniforms
-	for (auto uniform : _uniforms)
+	for (const auto& [name, location] : _uniforms)
 	{
-		auto uniformOpt = ctx.GetUniform(uniform.first);
-
-		if (uniformOpt.has_value())
+		if (name == "MVP")
 		{
-			auto val = uniformOpt.value();
+			const auto mvp = ctx.ModelViewProjection();
+			glUniformMatrix4fv(location, 1, GL_FALSE, glm::value_ptr(mvp));
+			continue;
+		}
+		if (name == "Opacity")
+		{
+			glUniform1f(location, ctx.Opacity());
+			continue;
+		}
 
-			if (val.type() == typeid(int))
-				glUniform1i(uniform.second, std::any_cast<int&>(val));
-			else if (val.type() == typeid(unsigned int))
-				glUniform1i(uniform.second, std::any_cast<unsigned int&>(val));
-			else if (val.type() == typeid(float))
-				glUniform1f(uniform.second, std::any_cast<float&>(val));
-			else if (val.type() == typeid(glm::vec3))
-			{
-				auto vec = std::any_cast<glm::vec3&>(val);
-				glUniform3f(uniform.second, vec.x, vec.y, vec.z);
-			}
-			else if (val.type() == typeid(glm::vec4))
-			{
-				const auto& vec = std::any_cast<const glm::vec4&>(val);
-				glUniform4f(uniform.second, vec.x, vec.y, vec.z, vec.w);
-			}
-			else if (val.type() == typeid(glm::mat4))
-				glUniformMatrix4fv(uniform.second, 1, GL_FALSE, glm::value_ptr(std::any_cast<glm::mat4&>(val)));
-			else if (val.type() == typeid(std::vector<glm::mat4>))
-			{
-				auto stack = std::any_cast<std::vector<glm::mat4>>(val);
-				auto collapsed = glm::mat4(1.0);
-				for (auto m : stack)
-				{
-					collapsed *= m;
-				}
-				glUniformMatrix4fv(uniform.second, 1, GL_FALSE, glm::value_ptr(collapsed));
-			}
+		const auto uniform = ctx.GetUniform(name);
+		if (!uniform) continue;
+
+		const auto& value = *uniform;
+		if (const auto* integer = std::any_cast<int>(&value))
+			glUniform1i(location, *integer);
+		else if (const auto* unsignedInteger = std::any_cast<unsigned int>(&value))
+			glUniform1i(location, *unsignedInteger);
+		else if (const auto* scalar = std::any_cast<float>(&value))
+			glUniform1f(location, *scalar);
+		else if (const auto* vector3 = std::any_cast<glm::vec3>(&value))
+			glUniform3f(location, vector3->x, vector3->y, vector3->z);
+		else if (const auto* vector4 = std::any_cast<glm::vec4>(&value))
+			glUniform4f(location, vector4->x, vector4->y, vector4->z, vector4->w);
+		else if (const auto* matrix = std::any_cast<glm::mat4>(&value))
+			glUniformMatrix4fv(location, 1, GL_FALSE, glm::value_ptr(*matrix));
+		else if (const auto* stack = std::any_cast<std::vector<glm::mat4>>(&value))
+		{
+			const auto combined = GlDrawContext::ComposeMatrices(*stack);
+			glUniformMatrix4fv(location, 1, GL_FALSE, glm::value_ptr(combined));
 		}
 	}
-
-	//GlUtils::CheckError("ShaderResource::SetUniforms");
 }
 
 void ShaderResource::InitUniforms(std::vector<std::string> uniforms)

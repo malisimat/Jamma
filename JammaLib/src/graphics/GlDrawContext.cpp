@@ -346,8 +346,13 @@ GlDrawContext::ScissorRect GlDrawContext::_IntersectScissorRect(const ScissorRec
 
 glm::mat4 GlDrawContext::ModelViewProjection() const noexcept
 {
+	return ComposeMatrices(_mvp);
+}
+
+glm::mat4 GlDrawContext::ComposeMatrices(std::span<const glm::mat4> matrices) noexcept
+{
 	auto collapsed = glm::mat4(1.0f);
-	for (const auto& matrix : _mvp)
+	for (const auto& matrix : matrices)
 		collapsed *= matrix;
 	return collapsed;
 }

@@ -53,9 +53,7 @@ void CableRenderer::_Draw(GlDrawContext& context, std::size_t count, int vertexC
 
 	const auto program = shader->GetId();
 	glUseProgram(program);
-	const auto mvp = context.ModelViewProjection();
-	glUniformMatrix4fv(glGetUniformLocation(program, "MVP"), 1, GL_FALSE, glm::value_ptr(mvp));
-	glUniform1f(glGetUniformLocation(program, "Opacity"), context.Opacity());
+	shader->SetUniforms(context);
 	glUniform1i(glGetUniformLocation(program, "SegmentCount"), vertexCount);
 	const auto pointsUniform = glGetUniformLocation(program, "CableControlPoints");
 	const auto colorsUniform = glGetUniformLocation(program, "CableColors");
