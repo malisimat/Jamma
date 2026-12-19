@@ -88,6 +88,9 @@
     <ClCompile Include="src\engine\Trigger_Tests.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
+    <ClCompile Include="src\engine\SceneInteraction_Tests.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
     <ClCompile Include="src\graphics\CameraView_Tests.cpp">
       <Filter>src\graphics</Filter>
     </ClCompile>

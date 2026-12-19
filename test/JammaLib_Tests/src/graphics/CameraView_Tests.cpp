@@ -5,8 +5,8 @@
 using actions::KeyAction;
 using actions::TouchAction;
 using engine::Scene;
-using engine::SceneParams;
 using test::LeftMouseButtonMask;
+using test::RightMouseButtonMask;
 using test::MakeSceneTouch;
 using test::MakeSceneTouchMove;
 using test::MakeTestStation;
@@ -24,11 +24,7 @@ static TouchAction MakeSceneWheel(int value, utils::Position2d pos = { 700, 450 
 }
 
 TEST(CameraView, WheelZoomAtViewportCentreUsesNotches) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	auto wheelRes = scene.OnAction(MakeSceneWheel(1));
 	ASSERT_TRUE(wheelRes.IsEaten);
@@ -44,11 +40,7 @@ TEST(CameraView, WheelZoomAtViewportCentreUsesNotches) {
 }
 
 TEST(CameraView, FrontWheelZoomKeepsCursorFocusUnderPointer) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 	const utils::Position2d cursor{ 1050, 260 };
 	const auto focus = scene.CameraFocusAtCursorForTest(cursor);
 	EXPECT_LT(focus.Y, 0.0f);
@@ -65,11 +57,7 @@ TEST(CameraView, FrontWheelZoomKeepsCursorFocusUnderPointer) {
 }
 
 TEST(CameraView, WheelZoomPreservesFrontPanPosition) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_DOWN, { 800, 500 }, 0, LeftMouseButtonMask));
 	scene.OnAction(MakeSceneTouchMove({ 810, 490 }, LeftMouseButtonMask));
@@ -85,11 +73,7 @@ TEST(CameraView, WheelZoomPreservesFrontPanPosition) {
 }
 
 TEST(CameraView, TopDownWheelZoomKeepsOrthographicProjection) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	KeyAction tab;
 	tab.KeyChar = 9u;
@@ -112,11 +96,7 @@ TEST(CameraView, TopDownWheelZoomKeepsOrthographicProjection) {
 }
 
 TEST(CameraView, TopDownWheelZoomKeepsCursorFocusUnderPointer) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	KeyAction tab;
 	tab.KeyChar = 9u;
@@ -141,11 +121,7 @@ TEST(CameraView, TopDownWheelZoomKeepsCursorFocusUnderPointer) {
 }
 
 TEST(CameraView, StationInteriorWheelChangesAndRemembersFieldOfView) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	KeyAction tab;
 	tab.KeyChar = 9u;
@@ -174,11 +150,7 @@ TEST(CameraView, StationInteriorWheelChangesAndRemembersFieldOfView) {
 }
 
 TEST(CameraView, TabCyclesFrontInteriorAndTopDown) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	KeyAction tab;
 	tab.KeyChar = 9u;
@@ -198,11 +170,7 @@ TEST(CameraView, TabCyclesFrontInteriorAndTopDown) {
 }
 
 TEST(CameraView, RapidTabCyclesSettleAtTheLatestViewTarget) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	KeyAction tab;
 	tab.KeyChar = 9u;
@@ -222,11 +190,7 @@ TEST(CameraView, RapidTabCyclesSettleAtTheLatestViewTarget) {
 }
 
 TEST(CameraView, StationInteriorTemporarilyForcesLoopTakeSelectDepth) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	KeyAction tab;
 	tab.KeyChar = 9u;
@@ -241,11 +205,7 @@ TEST(CameraView, StationInteriorTemporarilyForcesLoopTakeSelectDepth) {
 }
 
 TEST(CameraView, StationInteriorKeepsUserSelectedLoopDepth) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	KeyAction tab;
 	tab.KeyChar = 9u;
@@ -258,11 +218,7 @@ TEST(CameraView, StationInteriorKeepsUserSelectedLoopDepth) {
 }
 
 TEST(CameraView, TopDownVerticalDragMovesPositiveWorldZ) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	KeyAction tab;
 	tab.KeyChar = 9u;
@@ -278,11 +234,7 @@ TEST(CameraView, TopDownVerticalDragMovesPositiveWorldZ) {
 }
 
 TEST(CameraView, StationInteriorFollowsLoopTakeAddition) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	auto firstStation = MakeTestStation("station-a");
 	firstStation->SetModelPosition({ -200.0f, 0.0f, 0.0f });
@@ -305,11 +257,7 @@ TEST(CameraView, StationInteriorFollowsLoopTakeAddition) {
 }
 
 TEST(CameraView, StationInteriorClearsFocusWhenTrackedStationIsRemoved) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	auto firstStation = MakeTestStation("station-a");
 	firstStation->SetModelPosition({ -200.0f, 0.0f, 0.0f });
@@ -342,11 +290,7 @@ TEST(CameraView, StationInteriorClearsFocusWhenTrackedStationIsRemoved) {
 }
 
 TEST(CameraView, StationInteriorKeepsFocusWhenEarlierStationIsRemoved) {
-	SceneParams sceneParams{ base::DrawableParams(),
-		base::MoveableParams(),
-		base::SizeableParams({ 1400u, 900u }) };
-	io::UserConfig userConfig = {};
-	TestScene scene(sceneParams, userConfig);
+	TestScene scene;
 
 	auto removedStation = MakeTestStation("station-a");
 	scene.AddStationForTest(removedStation);
@@ -457,4 +401,91 @@ TEST(CameraView, StationResetUpdatesLoopTakeRevision) {
 	station->CommitChanges();
 	EXPECT_TRUE(station->GetLoopTakeSnapshot().empty());
 	EXPECT_EQ(0u, station->NumTakes());
+}
+
+TEST(SceneDrag, LeftDragPansCameraDirectly) {
+	TestScene scene;
+
+	auto downRes = scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_DOWN, { 800, 500 }, 0, LeftMouseButtonMask));
+	ASSERT_TRUE(downRes.IsEaten);
+	scene.OnAction(MakeSceneTouchMove({ 810, 490 }, LeftMouseButtonMask));
+
+	auto cameraPos = scene.CameraPositionForTest();
+	EXPECT_FLOAT_EQ(-10.0f, cameraPos.X);
+	EXPECT_FLOAT_EQ(10.0f, cameraPos.Y);
+	EXPECT_FLOAT_EQ(420.0f, cameraPos.Z);
+}
+
+TEST(SceneDrag, RightDragUsesDampedMotion) {
+	TestScene scene;
+
+	auto downRes = scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_DOWN, { 800, 500 }, 2, RightMouseButtonMask));
+	ASSERT_TRUE(downRes.IsEaten);
+	scene.OnAction(MakeSceneTouchMove({ 820, 500 }, RightMouseButtonMask));
+
+	auto cameraPos = scene.CameraPositionForTest();
+	EXPECT_LT(cameraPos.X, 0.0f);
+	EXPECT_GT(cameraPos.X, -10.0f);
+	EXPECT_FLOAT_EQ(0.0f, cameraPos.Y);
+	EXPECT_FLOAT_EQ(420.0f, cameraPos.Z);
+}
+
+TEST(SceneDrag, InertialDragCoastsAfterMouseStops) {
+	TestScene scene;
+
+	scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_DOWN, { 800, 500 }, 2, RightMouseButtonMask));
+	scene.OnAction(MakeSceneTouchMove({ 840, 500 }, RightMouseButtonMask));
+	auto cameraAfterMove = scene.CameraPositionForTest();
+
+	scene.TickCameraForTest(256u, 44100u);
+	auto cameraAfterCoast = scene.CameraPositionForTest();
+
+	EXPECT_LT(cameraAfterCoast.X, cameraAfterMove.X);
+
+	for (int i = 0; i < 360; ++i)
+		scene.TickCameraForTest(256u, 44100u);
+
+	auto cameraAfterSettle = scene.CameraPositionForTest();
+	scene.TickCameraForTest(256u, 44100u);
+	auto cameraAfterFinalTick = scene.CameraPositionForTest();
+
+	EXPECT_NEAR(cameraAfterSettle.X, cameraAfterFinalTick.X, 0.1f);
+	EXPECT_NEAR(cameraAfterSettle.Y, cameraAfterFinalTick.Y, 0.1f);
+}
+
+TEST(SceneDrag, RightOverrideAndReleaseStayContinuous) {
+	TestScene scene;
+
+	scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_DOWN, { 800, 500 }, 0, LeftMouseButtonMask));
+	scene.OnAction(MakeSceneTouchMove({ 810, 500 }, LeftMouseButtonMask));
+	auto leftCameraPos = scene.CameraPositionForTest();
+	EXPECT_FLOAT_EQ(-10.0f, leftCameraPos.X);
+
+	auto rightDownRes = scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_DOWN, { 810, 500 }, 2, LeftMouseButtonMask | RightMouseButtonMask));
+	ASSERT_TRUE(rightDownRes.IsEaten);
+	auto cameraAfterRightDown = scene.CameraPositionForTest();
+	EXPECT_FLOAT_EQ(leftCameraPos.X, cameraAfterRightDown.X);
+
+	scene.OnAction(MakeSceneTouchMove({ 830, 500 }, LeftMouseButtonMask | RightMouseButtonMask));
+	auto inertialCameraPos = scene.CameraPositionForTest();
+	EXPECT_LT(inertialCameraPos.X, cameraAfterRightDown.X);
+
+	scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_UP, { 830, 500 }, 2, LeftMouseButtonMask));
+	auto cameraAfterRightUp = scene.CameraPositionForTest();
+	EXPECT_NEAR(inertialCameraPos.X, cameraAfterRightUp.X, 0.001f);
+
+	scene.OnAction(MakeSceneTouchMove({ 840, 500 }, LeftMouseButtonMask));
+	auto blendedCameraPos = scene.CameraPositionForTest();
+	EXPECT_LT(blendedCameraPos.X, cameraAfterRightUp.X);
+	EXPECT_GT(blendedCameraPos.X, cameraAfterRightUp.X - 10.0f);
+}
+
+TEST(SceneDrag, FinalReleaseEndsBackgroundDrag) {
+	TestScene scene;
+
+	scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_DOWN, { 800, 500 }, 0, LeftMouseButtonMask));
+	ASSERT_TRUE(scene.IsSceneTouchingForTest());
+
+	scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_UP, { 800, 500 }, 0, 0u));
+	EXPECT_FALSE(scene.IsSceneTouchingForTest());
 }

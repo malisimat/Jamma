@@ -195,6 +195,7 @@
     <ClCompile Include="src\engine\StationMidiPlayback_Tests.cpp" />
     <ClCompile Include="src\engine\StationVisualState_Tests.cpp" />
     <ClCompile Include="src\engine\Trigger_Tests.cpp" />
+    <ClCompile Include="src\engine\SceneInteraction_Tests.cpp" />
     <ClCompile Include="src\graphics\CameraView_Tests.cpp" />
     <ClCompile Include="src\engine\ManualTriggerRouting_Tests.cpp" />
 	<ClCompile Include="src\engine\RigSnapshot_Tests.cpp" />

@@ -24,11 +24,18 @@ namespace test
 	using utils::Timer;
 
 	inline constexpr unsigned int LeftMouseButtonMask = 1u << 0;
+	inline constexpr unsigned int RightMouseButtonMask = 1u << 2;
 
 	class TestScene :
 		public Scene
 	{
 	public:
+		TestScene() :
+			TestScene(SceneParams{ base::DrawableParams(), base::MoveableParams(),
+				base::SizeableParams({ 1400u, 900u }) }, {})
+		{
+		}
+
 		TestScene(SceneParams params,
 			io::UserConfig user) :
 			Scene(params, user)
