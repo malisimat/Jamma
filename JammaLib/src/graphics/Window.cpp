@@ -1139,18 +1139,33 @@ void Window::InitStyle(WNDCLASSEX& wcex) noexcept
 	wcex.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
 }
 
+void Window::_RequestClose() noexcept
+{
+	if (_closeRequested) return;
+	_closeRequested = true;
+	if (_sceneDispatchDepth != 0u)
+		_nativeDestroyPending = true;
+	else
+		_FinishClose();
+}
+
+void Window::_FinishClose() noexcept
+{
+	_nativeDestroyPending = false;
+	_deferredNativeMessageCount = 0u;
+	CancelMouseCapture();
+	WindowAction action;
+	action.WindowEventType = WindowAction::DESTROY;
+	OnAction(action);
+	PostQuitMessage(0);
+}
+
 Window::SceneDispatchScope::~SceneDispatchScope() noexcept
 {
 	if (--_window._sceneDispatchDepth != 0u) return;
 	if (_window._nativeDestroyPending)
 	{
-		_window._nativeDestroyPending = false;
-		_window._deferredNativeMessageCount = 0u;
-		_window.CancelMouseCapture();
-		WindowAction action;
-		action.WindowEventType = WindowAction::DESTROY;
-		_window.OnAction(action);
-		PostQuitMessage(0);
+		_window._FinishClose();
 		return;
 	}
 	// Plugins can pump the native queue while Scene owns a non-recursive lock.
@@ -1184,7 +1199,7 @@ bool Window::_DeferNativeSceneMessage(HWND hwnd, UINT message, WPARAM wParam, LP
 		return true;
 	case WM_CLOSE:
 	case WM_DESTROY:
-		_nativeDestroyPending = true;
+		_RequestClose();
 		return true;
 	case WM_SIZE: case WM_MOVE:
 	case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
@@ -1236,6 +1251,13 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 
 	if (!window)
 		return DefWindowProc(hWindow, message, wParam, lParam);
+	if (window->CloseRequested())
+	{
+		// Keep repeated WM_CLOSE from destroying the drawable. Default handling
+		// still supplies Win32 cleanup for messages such as WM_INPUT.
+		if (message == WM_CLOSE || message == WM_DESTROY) return 0;
+		return DefWindowProc(hWindow, message, wParam, lParam);
+	}
 	if (window->_DeferNativeSceneMessage(hWindow, message, wParam, lParam))
 		return message == WM_INPUT ? DefWindowProc(hWindow, message, wParam, lParam) : 0;
 	// Finish the old gesture before accepting new input, including a focus-return
@@ -1245,8 +1267,12 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 	if (inputMessage && window->_sceneDispatchDepth == 0u
 		&& (window->_focusLossPending || window->_captureLossPending))
 		window->ProcessDeferredInputLoss();
-	if (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST && window->_sceneDispatchDepth == 0u)
+	if (!window->CloseRequested() && message >= WM_MOUSEFIRST && message <= WM_MOUSELAST
+		&& window->_sceneDispatchDepth == 0u)
 		window->_ReconcileKeyboardState(true);
+	// Focus cleanup or a synthetic release can pump a close synchronously.
+	if (window->CloseRequested())
+		return DefWindowProc(hWindow, message, wParam, lParam);
 
 	switch (message)
 	{
@@ -1748,16 +1774,8 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		if (!window->_rc) break;
 		[[fallthrough]];
 	case WM_DESTROY:
-	{
-		window->CancelMouseCapture();
-		WindowAction winAction;
-		winAction.WindowEventType = WindowAction::DESTROY;
-
-		window->OnAction(winAction);
-
-		PostQuitMessage(0);
+		window->_RequestClose();
 		return 0;
-	}
 	}
 
 	return DefWindowProc(hWindow, message, wParam, lParam);

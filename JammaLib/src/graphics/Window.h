@@ -66,6 +66,7 @@ namespace graphics
 	public:
 		void SetWindowHandle(HWND wnd);
 		HWND GetWindowHandle() const noexcept { return _wnd; }
+		bool CloseRequested() const noexcept { return _closeRequested; } // UI thread only.
 		void ShowMessage(LPCWSTR message);
 		// Optional large/small icon resources belong to the application instance; Window owns presentation.
 		int Create(HINSTANCE hInstance, int nCmdShow, unsigned int largeIconResourceId = 0u, unsigned int smallIconResourceId = 0u);
@@ -141,6 +142,9 @@ namespace graphics
 		std::size_t _deferredNativeMessageCount = 0u;
 		bool _deferredNativeOverflow = false;
 		bool _nativeDestroyPending = false;
+		bool _closeRequested = false;
+		void _RequestClose() noexcept;
+		void _FinishClose() noexcept;
 		void _InstallRelativePointerHost();
 		void _UpdateCameraEligibility();
 		void _UpdatePointerCursor();

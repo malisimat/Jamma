@@ -1059,14 +1059,16 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		if (HandleSlashCommand(text, scene.value().get())) return "Command handled";
 		return scene.value()->SendNinjamChat(text) ? "Chat sent" : "Chat not sent";
 	};
-	while (active)
+	while (active && !window.CloseRequested())
 	{
 		if (scene.value()->JobThreadFailed()) { consoleWindow.RetainOutputForExit(*consoleLines); break; } // UI owns orderly stop and join below.
 		// Dispatch one message before checking the budget so queued work always progresses.
 		constexpr auto messagePumpBudget = std::chrono::milliseconds(2);
 		const auto messagePumpStart = std::chrono::steady_clock::now();
-		while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+		while (!window.CloseRequested() && PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
 		{
+			// PeekMessage can deliver a sent WM_CLOSE before returning a queued message.
+			if (window.CloseRequested() && msg.message != WM_QUIT) break;
 			if (msg.message == WM_DEVICECHANGE && msg.wParam == DBT_DEVNODES_CHANGED)
 			{
 				scene.value()->Controls().RequestMidiRefresh();
@@ -1096,7 +1098,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				break;
 		}
 
-		if (!active)
+		if (!active || window.CloseRequested())
 			break;
 		drainBackendDiagnostics();
 		if (!startupCaptureFinished)
@@ -1253,7 +1255,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 
 	releaseSceneAndWindow();
 
-	return jobThreadFailed ? 1 : (int)msg.wParam;
+	const auto exitCode = active ? 0 : static_cast<int>(msg.wParam);
+	return jobThreadFailed ? 1 : exitCode;
 	}
 	catch (const std::exception& error)
 	{
