@@ -128,7 +128,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 
 	auto mixerParams = GetMixerParams({ 100,100 }, audio::WireMixBehaviourParams());
 	auto take = std::make_shared<LoopTake>(takeParams, mixerParams);
-	take->_capturedMidiStreamId = std::move(takeStruct.CapturedMidiStreamId);
+	take->_vstRack.RestoreCapturedMidiStreamId(std::move(takeStruct.CapturedMidiStreamId));
 	take->RestoreRecordingPlaybackRate(takeStruct.RecordingPlaybackRate);
 	take->_recordingBaselinePacked.store((static_cast<std::uint64_t>(takeStruct.RecordingMasterLengthSamps) << 32u)
 		| takeStruct.RecordingBeatsPerInterval, std::memory_order_release);
@@ -3750,7 +3750,7 @@ std::vector<JobAction> LoopTake::_CommitChanges()
 	if (audioStateChanged)
 		_PublishAudioState();
 
-	if (_vstRack.CommitChain(_midiChannelRoutes)) _PublishAudioState();
+	if (_vstRack.CommitChain()) _PublishAudioState();
 
 	std::vector<JobAction> jobs;
 
@@ -4977,18 +4977,7 @@ std::shared_ptr<engine::Loop> engine::LoopTake::FindStagedAudioLoopById(const st
 bool LoopTake::InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
 	std::string streamId, const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish)
 {
-	if (channel >= 16u || streamId.empty() || !rack.Valid() || !chain || chain->NumPlugins() != rack.Entries.size()) return false;
-	std::vector<int> channels{static_cast<int>(channel + 1u)};
-	std::array<midi::MidiChannelRoute, 16> routes{};
-	routes[channel].PluginIds = {rack.IngressPluginId};
-	auto mask = static_cast<std::uint16_t>(1u << channel);
-	const auto swapRoutes = [&]() noexcept {
-		_allowedMidiChannels.swap(channels);
-		_midiChannelRoutes.swap(routes);
-		std::swap(_allowedMidiChannelMask, mask);
-		_capturedMidiStreamId.swap(streamId);
-	};
-	const bool accepted = _vstRack.InstallCapturedRack(rack.Entries, chain, swapRoutes, publish);
+	const bool accepted = _vstRack.InstallCapturedRack(rack, channel, std::move(streamId), chain, publish);
 	if (accepted) _changesMade = true;
 	return accepted;
 }
@@ -4998,46 +4987,28 @@ void LoopTake::ReleaseReturnedRack(const std::shared_ptr<vst::VstChain>& chain)
 	_vstRack.ReleaseReturnedRack(chain);
 }
 
-void LoopTake::SetAllowedMidiChannels(const std::vector<int>& channels)
+bool LoopTake::_MidiRoutingChanged(bool accepted)
 {
-	std::vector<int> filtered;
-	std::uint16_t mask = 0u;
-	for (auto channel : channels)
-		if (channel >= 1 && channel <= 16 && !(mask & (1u << (channel - 1))))
-		{
-			mask |= static_cast<std::uint16_t>(1u << (channel - 1));
-			filtered.push_back(channel);
-		}
-	const auto removed = static_cast<std::uint16_t>(_allowedMidiChannelMask & ~mask);
-	for (auto channel = 0u; channel < 16u; ++channel)
-		if (removed & (1u << channel)) _midiChannelRoutes[channel] = {};
-	_allowedMidiChannels = std::move(filtered);
-	_allowedMidiChannelMask = mask;
-	_vstRack.TopologyChanged();
+	if (!accepted) return false;
 	_changesMade = true;
 	if (_automationTopologyChanged) _automationTopologyChanged();
+	return true;
+}
+
+void LoopTake::SetAllowedMidiChannels(const std::vector<int>& channels)
+{
+	_vstRack.SetAllowedMidiChannels(channels);
+	_MidiRoutingChanged();
 }
 
 bool LoopTake::SetMidiChannelRoutes(std::array<midi::MidiChannelRoute,16> routes, std::uint64_t revision)
 {
-	if (revision != RackRevision()) return false;
-	std::string diagnostic;
-	auto allowed = vst::RackState::ValidateChannelRoutes(routes, _midiChannelRoutes,
-		GetVstRackSlots(), _allowedMidiChannels, diagnostic);
-	if (!allowed) return false;
-	SetAllowedMidiChannels(*allowed);
-	_midiChannelRoutes = std::move(routes);
-	if (_automationTopologyChanged) _automationTopologyChanged();
-	return true;
+	return _MidiRoutingChanged(_vstRack.SetMidiChannelRoutes(std::move(routes), revision));
 }
 
 bool LoopTake::RestoreMidiRouting(const std::vector<int>& channels, std::array<midi::MidiChannelRoute,16> routes)
 {
-	if (!_vstRack.ValidSavedRouting(routes)) return false;
-	SetAllowedMidiChannels(channels);
-	_midiChannelRoutes = std::move(routes);
-	if (_automationTopologyChanged) _automationTopologyChanged();
-	return true;
+	return _MidiRoutingChanged(_vstRack.RestoreMidiRouting(channels, std::move(routes)));
 }
 
 std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::span<const RackOutputDelay> outputDelays) const

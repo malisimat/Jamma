@@ -292,10 +292,10 @@ namespace engine
 		bool InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
 			std::string streamId, const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish);
 		void ReleaseReturnedRack(const std::shared_ptr<vst::VstChain>& chain);
-		const std::string& CapturedMidiStreamId() const noexcept { return _capturedMidiStreamId; }
-		const std::vector<int>& AllowedMidiChannels() const noexcept { return _allowedMidiChannels; }
-		std::uint16_t AllowedMidiChannelMask() const noexcept { return _allowedMidiChannelMask; }
-		const std::array<midi::MidiChannelRoute,16>& MidiChannelRoutes() const noexcept { return _midiChannelRoutes; }
+		const std::string& CapturedMidiStreamId() const noexcept { return _vstRack.CapturedMidiStreamId(); }
+		const std::vector<int>& AllowedMidiChannels() const noexcept { return _vstRack.AllowedMidiChannels(); }
+		std::uint16_t AllowedMidiChannelMask() const noexcept { return _vstRack.AllowedMidiChannelMask(); }
+		const std::array<midi::MidiChannelRoute,16>& MidiChannelRoutes() const noexcept { return _vstRack.ChannelRoutes(); }
 		bool SetMidiChannelRoutes(std::array<midi::MidiChannelRoute,16> routes, std::uint64_t revision);
 		bool RestoreMidiRouting(const std::vector<int>& channels, std::array<midi::MidiChannelRoute,16> routes);
 		std::shared_ptr<vst::VstChain> PreparedVstChain() const { return _vstRack.ActiveChain(); }
@@ -893,10 +893,7 @@ namespace engine
 		std::function<void()> _automationTopologyChanged;
 		unsigned int _midiSeamMergeWindowMs;
 		float _sampleRate;
-		std::vector<int> _allowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
-		std::uint16_t _allowedMidiChannelMask = 0xffffu;
-		std::array<midi::MidiChannelRoute,16> _midiChannelRoutes{};
-		std::string _capturedMidiStreamId;
+		bool _MidiRoutingChanged(bool accepted = true);
 		std::vector<std::shared_ptr<audio::AudioMixer>> _generatorMixers;
 
 		// Startup-only metadata. Runtime lane pointers are installed by Station only

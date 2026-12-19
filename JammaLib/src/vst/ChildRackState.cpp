@@ -133,12 +133,12 @@ bool ChildRackState::OnAction(JobAction action, Format format, const std::string
 	}
 }
 
-bool ChildRackState::CommitChain(std::array<midi::MidiChannelRoute, 16>& routes)
+bool ChildRackState::CommitChain()
 {
 	if (!_flipVstChain.load(std::memory_order_acquire)) return false;
 	std::lock_guard lock(_slotsMutex);
 	if (!_flipVstChain.exchange(false, std::memory_order_acq_rel)) return false;
-	for (auto& route : routes)
+	for (auto& route : _midiRouting.Routes)
 		for (const auto& identity : _pendingDeletedVstRouteIds) std::erase(route.PluginIds, identity);
 	_pendingDeletedVstRouteIds.clear();
 	_vstChain.store(_backVstChain);
@@ -161,20 +161,60 @@ void ChildRackState::AppendPendingJobs(std::vector<JobAction>& jobs, const std::
 	}
 }
 
-bool ChildRackState::ValidSavedRouting(const std::array<midi::MidiChannelRoute, 16>& routes) const
+void ChildRackState::SetAllowedMidiChannels(const std::vector<int>& channels)
 {
-	std::lock_guard lock(_slotsMutex);
-	return io::JamFile::ValidSavedRouting(_vstSavedEntries, routes);
+	std::vector<int> filtered;
+	std::uint16_t mask = 0u;
+	for (auto channel : channels)
+		if (channel >= 1 && channel <= 16 && !(mask & (1u << (channel - 1))))
+		{
+			mask |= static_cast<std::uint16_t>(1u << (channel - 1));
+			filtered.push_back(channel);
+		}
+
+	const auto removed = static_cast<std::uint16_t>(_midiRouting.Mask & ~mask);
+	for (auto channel = 0u; channel < _midiRouting.Routes.size(); ++channel)
+		if (removed & (1u << channel)) _midiRouting.Routes[channel] = {};
+	_midiRouting.Channels = std::move(filtered);
+	_midiRouting.Mask = mask;
+	++_rackRevision;
 }
 
-bool ChildRackState::InstallCapturedRack(const std::vector<io::JamFile::VstEntry>& entries,
-	const std::shared_ptr<VstChain>& chain, const std::function<void()>& swapRoutes,
-	const std::function<bool()>& publish)
+bool ChildRackState::SetMidiChannelRoutes(MidiRoutes routes, std::uint64_t revision)
 {
+	if (revision != Revision()) return false;
+	std::string diagnostic;
+	const auto allowed = RackState::ValidateChannelRoutes(routes, _midiRouting.Routes,
+		GetVstRackSlots(), _midiRouting.Channels, diagnostic);
+	if (!allowed) return false;
+	SetAllowedMidiChannels(*allowed);
+	_midiRouting.Routes = std::move(routes);
+	return true;
+}
+
+bool ChildRackState::RestoreMidiRouting(const std::vector<int>& channels, MidiRoutes routes)
+{
+	{
+		std::lock_guard lock(_slotsMutex);
+		if (!io::JamFile::ValidSavedRouting(_vstSavedEntries, routes)) return false;
+	}
+	SetAllowedMidiChannels(channels);
+	_midiRouting.Routes = std::move(routes);
+	return true;
+}
+
+bool ChildRackState::InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
+	std::string streamId, const std::shared_ptr<VstChain>& chain, const std::function<bool()>& publish)
+{
+	if (channel >= 16u || streamId.empty() || !rack.Valid() || !chain || chain->NumPlugins() != rack.Entries.size()) return false;
+	MidiRouting routing{{static_cast<int>(channel + 1u)}, static_cast<std::uint16_t>(1u << channel),
+		{}, std::move(streamId)};
+	routing.Routes[channel].PluginIds = {rack.IngressPluginId};
+
 	std::lock_guard lock(_slotsMutex);
 	if (!_vstSavedEntries.empty() || !_requests.empty() || _vstChain.load()) return false;
-	_vstSavedEntries = entries;
-	swapRoutes();
+	_vstSavedEntries = rack.Entries;
+	std::swap(_midiRouting, routing);
 	_vstChain.store(chain);
 	if (publish())
 	{
@@ -183,7 +223,7 @@ bool ChildRackState::InstallCapturedRack(const std::vector<io::JamFile::VstEntry
 	}
 	_vstChain.store(nullptr);
 	_vstSavedEntries.clear();
-	swapRoutes();
+	std::swap(_midiRouting, routing);
 	return false;
 }
 

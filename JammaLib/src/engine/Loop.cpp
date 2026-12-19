@@ -383,7 +383,7 @@ std::optional<std::shared_ptr<Loop>> Loop::FromFile(LoopParams loopParams, io::J
 	loopParams.Id = loopStruct.Id.empty() ? utils::GetGuid() : loopStruct.Id;
 	loopParams.Channel = loopStruct.Channel;
 	auto loop = std::make_shared<Loop>(loopParams, mixerParams);
-	loop->_capturedMidiStreamId = loopStruct.CapturedMidiStreamId;
+	loop->_vstRack.RestoreCapturedMidiStreamId(loopStruct.CapturedMidiStreamId);
 
 	if (!loop->Load(io::WavReadWriter()) || loopStruct.Length == 0ul
 		|| loopStruct.Length > loop->LoopLength())
@@ -1100,10 +1100,10 @@ io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename, const vst::Sav
 
 	io::JamFile::Loop loop;
 	loop.Name = wavFilename;
-	loop.AllowedMidiChannels = _allowedMidiChannels;
-	loop.MidiChannelRoutes = _midiChannelRoutes;
+	loop.AllowedMidiChannels = AllowedMidiChannels();
+	loop.MidiChannelRoutes = MidiChannelRoutes();
 	loop.Id = _loopParams.Id;
-	loop.CapturedMidiStreamId = _capturedMidiStreamId;
+	loop.CapturedMidiStreamId = CapturedMidiStreamId();
 	loop.Channel = _loopParams.Channel;
 	loop.Length = loopLength;
 	loop.Index = (playIndex >= constants::MaxLoopFadeSamps) ?
@@ -2033,7 +2033,7 @@ std::vector<JobAction> Loop::_CommitChanges()
 		_changesMade = true;
 	_vstRack.Collect();
 
-	if (_vstRack.CommitChain(_midiChannelRoutes) && _automationTopologyChanged) _automationTopologyChanged();
+	if (_vstRack.CommitChain() && _automationTopologyChanged) _automationTopologyChanged();
 
 	std::vector<JobAction> jobs;
 	_vstRack.AppendPendingJobs(jobs, Id(), *this);
@@ -2209,60 +2209,31 @@ void engine::Loop::_InitialisePlaybackOffset() noexcept
 bool Loop::InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
 	std::string streamId, const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish)
 {
-	if (channel >= 16u || streamId.empty() || !rack.Valid() || !chain || chain->NumPlugins() != rack.Entries.size()) return false;
-	std::vector<int> channels{static_cast<int>(channel + 1u)};
-	std::array<midi::MidiChannelRoute, 16> routes{};
-	routes[channel].PluginIds = {rack.IngressPluginId};
-	auto mask = static_cast<std::uint16_t>(1u << channel);
-	const auto swapRoutes = [&]() noexcept {
-		_allowedMidiChannels.swap(channels);
-		_midiChannelRoutes.swap(routes);
-		std::swap(_allowedMidiChannelMask, mask);
-		_capturedMidiStreamId.swap(streamId);
-	};
-	const bool accepted = _vstRack.InstallCapturedRack(rack.Entries, chain, swapRoutes, publish);
+	const bool accepted = _vstRack.InstallCapturedRack(rack, channel, std::move(streamId), chain, publish);
 	if (accepted) _changesMade = true;
 	return accepted;
 }
 
-void Loop::SetAllowedMidiChannels(const std::vector<int>& channels)
+bool Loop::_MidiRoutingChanged(bool accepted)
 {
-	std::vector<int> filtered;
-	std::uint16_t mask = 0u;
-	for (auto channel : channels)
-		if (channel >= 1 && channel <= 16 && !(mask & (1u << (channel - 1))))
-		{
-			mask |= static_cast<std::uint16_t>(1u << (channel - 1));
-			filtered.push_back(channel);
-		}
-	const auto removed = static_cast<std::uint16_t>(_allowedMidiChannelMask & ~mask);
-	for (auto channel = 0u; channel < 16u; ++channel)
-		if (removed & (1u << channel)) _midiChannelRoutes[channel] = {};
-	_allowedMidiChannels = std::move(filtered);
-	_allowedMidiChannelMask = mask;
-	_vstRack.TopologyChanged();
+	if (!accepted) return false;
 	_changesMade = true;
 	if (_automationTopologyChanged) _automationTopologyChanged();
+	return true;
+}
+
+void Loop::SetAllowedMidiChannels(const std::vector<int>& channels)
+{
+	_vstRack.SetAllowedMidiChannels(channels);
+	_MidiRoutingChanged();
 }
 
 bool Loop::SetMidiChannelRoutes(std::array<midi::MidiChannelRoute,16> routes, std::uint64_t revision)
 {
-	if (revision != RackRevision()) return false;
-	std::string diagnostic;
-	auto allowed = vst::RackState::ValidateChannelRoutes(routes, _midiChannelRoutes,
-		GetVstRackSlots(), _allowedMidiChannels, diagnostic);
-	if (!allowed) return false;
-	SetAllowedMidiChannels(*allowed);
-	_midiChannelRoutes = std::move(routes);
-	if (_automationTopologyChanged) _automationTopologyChanged();
-	return true;
+	return _MidiRoutingChanged(_vstRack.SetMidiChannelRoutes(std::move(routes), revision));
 }
 
 bool Loop::RestoreMidiRouting(const std::vector<int>& channels, std::array<midi::MidiChannelRoute,16> routes)
 {
-	if (!_vstRack.ValidSavedRouting(routes)) return false;
-	SetAllowedMidiChannels(channels);
-	_midiChannelRoutes = std::move(routes);
-	if (_automationTopologyChanged) _automationTopologyChanged();
-	return true;
+	return _MidiRoutingChanged(_vstRack.RestoreMidiRouting(channels, std::move(routes)));
 }

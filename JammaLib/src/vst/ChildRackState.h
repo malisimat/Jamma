@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "../actions/JobAction.h"
 #include "../base/PublishedAudioSnapshot.h"
@@ -16,7 +17,7 @@
 
 namespace vst
 {
-	// Shared slot and job owner for the serial racks on Loop and LoopTake.
+	// Shared slot, job and MIDI routing owner for the serial racks on Loop and LoopTake.
 	// The engine owner supplies the hosted format and publishes routing topology.
 	class ChildRackState
 	{
@@ -43,7 +44,7 @@ namespace vst
 		void UnloadVstPlugin(std::size_t index);
 		bool UnloadManagedVstPlugin(const std::string& identity);
 		bool OnAction(actions::JobAction action, Format format, const std::string& ownerId);
-		bool CommitChain(std::array<midi::MidiChannelRoute, 16>& routes);
+		bool CommitChain();
 		void AppendPendingJobs(std::vector<actions::JobAction>& jobs, const std::string& ownerId,
 			base::ActionReceiver& receiver);
 
@@ -53,11 +54,20 @@ namespace vst
 		std::vector<VstRackSlot> GetVstRackSlots(std::size_t offset = 0u) const;
 		bool MoveSlot(const RackMove& move, RackMove::Scope scope, const std::string& ownerId);
 		std::uint64_t Revision() const noexcept { return _rackRevision.load(std::memory_order_acquire); }
-		void TopologyChanged() noexcept { ++_rackRevision; }
-		bool ValidSavedRouting(const std::array<midi::MidiChannelRoute, 16>& routes) const;
-		bool InstallCapturedRack(const std::vector<io::JamFile::VstEntry>& entries,
-			const std::shared_ptr<VstChain>& chain, const std::function<void()>& swapRoutes,
-			const std::function<bool()>& publish);
+		using MidiRoutes = std::array<midi::MidiChannelRoute, 16>;
+		// The structural owner serializes these reads, including during the graph publish
+		// inside InstallCapturedRack. Audio reads the separately published graph.
+		const std::vector<int>& AllowedMidiChannels() const noexcept { return _midiRouting.Channels; }
+		std::uint16_t AllowedMidiChannelMask() const noexcept { return _midiRouting.Mask; }
+		const MidiRoutes& ChannelRoutes() const noexcept { return _midiRouting.Routes; }
+		const std::string& CapturedMidiStreamId() const noexcept { return _midiRouting.CapturedStream; }
+		// Session restore sets the stream identity before the rack is published.
+		void RestoreCapturedMidiStreamId(std::string streamId) { _midiRouting.CapturedStream = std::move(streamId); }
+		void SetAllowedMidiChannels(const std::vector<int>& channels);
+		bool SetMidiChannelRoutes(MidiRoutes routes, std::uint64_t revision);
+		bool RestoreMidiRouting(const std::vector<int>& channels, MidiRoutes routes);
+		bool InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
+			std::string streamId, const std::shared_ptr<VstChain>& chain, const std::function<bool()>& publish);
 
 	private:
 		std::shared_ptr<VstChain> _StagedOrActiveChain() const;
@@ -75,6 +85,14 @@ namespace vst
 		// keep staged chain and on-disk slot metadata aligned.
 		mutable std::mutex _slotsMutex;
 		std::vector<io::JamFile::VstEntry> _vstSavedEntries;
+		struct MidiRouting
+		{
+			std::vector<int> Channels{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+			std::uint16_t Mask = 0xffffu;
+			MidiRoutes Routes{};
+			std::string CapturedStream;
+		};
+		MidiRouting _midiRouting;
 		std::vector<std::string> _pendingDeletedVstRouteIds;
 		std::vector<actions::JobAction> _pendingVstLoads;
 		std::vector<actions::JobAction> _pendingVstUnloads;
