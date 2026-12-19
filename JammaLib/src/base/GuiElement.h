@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <tuple>
@@ -201,6 +202,36 @@ namespace base
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
 		virtual void _ReleaseResources() override;
 		virtual void _CommitChanges(std::vector<actions::JobAction>&) {}
+
+		template<typename Child>
+		void _CommitStagedChildren(std::vector<std::shared_ptr<Child>>& committed,
+			const std::vector<std::shared_ptr<Child>>& staged)
+		{
+			// Compute both change lists before a child's Init can re-enter its owner.
+			std::vector<std::shared_ptr<Child>> toAdd;
+			std::vector<std::shared_ptr<Child>> toRemove;
+			for (const auto& child : staged)
+				if (std::ranges::find(committed, child) == committed.end()) toAdd.push_back(child);
+			for (const auto& child : committed)
+				if (std::ranges::find(staged, child) == staged.end()) toRemove.push_back(child);
+
+			for (const auto& child : toAdd)
+			{
+				child->SetParent(GuiElement::shared_from_this());
+				child->Init();
+				_children.push_back(child);
+			}
+			for (const auto& child : toRemove)
+			{
+				if (const auto found = std::find(_children.begin(), _children.end(), child); found != _children.end())
+					_children.erase(found);
+			}
+
+			for (unsigned int i = 0u; i < _children.size(); ++i)
+				_children[i]->SetIndex(i);
+			committed = staged;
+		}
+
 		// Owners that publish child render state finish after every child commit.
 		virtual void _AfterChildrenCommit() {}
 		virtual bool _HitTest(utils::Position2d localPos);

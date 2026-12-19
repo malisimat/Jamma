@@ -3566,32 +3566,7 @@ void LoopTake::_CommitChanges(std::vector<JobAction>& jobs)
 		_flipLoopBuffer = false;
 		audioStateChanged = true;
 
-		// Remove and add any children
-		// (difference between back and front LoopTake buffer)
-		std::vector<std::shared_ptr<Loop>> toAdd;
-		std::vector<std::shared_ptr<Loop>> toRemove;
-		std::copy_if(_backLoops.begin(), _backLoops.end(), std::back_inserter(toAdd), [&](const std::shared_ptr<Loop>& loop) { return (std::find(_loops.begin(), _loops.end(), loop) == _loops.end()); });
-		std::copy_if(_loops.begin(), _loops.end(), std::back_inserter(toRemove), [&](const std::shared_ptr<Loop>& loop) { return (std::find(_backLoops.begin(), _backLoops.end(), loop) == _backLoops.end()); });
-
-		for (auto& loop : toAdd)
-		{
-			loop->SetParent(GuiElement::shared_from_this());
-			loop->Init();
-			_children.push_back(loop);
-		}
-
-		for (auto& loop : toRemove)
-		{
-			auto child = std::find(_children.begin(), _children.end(), loop);
-			if (_children.end() != child)
-				_children.erase(child);
-		}
-
-		// Re-index children so _index values are consistent with TryGetChild lookups
-		for (unsigned int i = 0; i < _children.size(); i++)
-			_children[i]->SetIndex(i);
-
-		_loops = _backLoops; // TODO: Undo?
+		_CommitStagedChildren(_loops, _backLoops);
 		_audioBuffers = _backAudioBuffers;
 		_audioMixers = _backAudioMixers;
 
