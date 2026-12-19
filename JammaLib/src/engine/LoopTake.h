@@ -19,7 +19,7 @@
 #include "../ninjam/NinjamLoopAlignment.h"
 #include "CameraRecordingObservation.h"
 #include "../graphics/CameraBounds.h"
-#include "../graphics/StationModel.h"
+#include "../graphics/TakePresentation.h"
 #include "../engine/Quantiser.h"
 #include "../midi/MidiLoop.h"
 #include "../midi/MidiOverdub.h"
@@ -571,7 +571,7 @@ namespace engine
 		void CollapseRouterToChannels();
 
 	protected:
-		void _PrepareSceneGeometry();
+		graphics::TakePresentation::Material _PresentationMaterial() const noexcept;
 		static unsigned int _CalcLoopHeight(unsigned int takeHeight, unsigned int numLoops);
 		static std::int32_t _ClampPhaseOffset(std::int64_t offsetSamps) noexcept;
 
@@ -642,7 +642,6 @@ namespace engine
 		std::optional<bool> _ForcedMidiQuantisationEnabled() const noexcept;
 		void _UpdateLoops();
 		void _UpdateMidiModels(bool force = false);
-		void _UpdateMidiModelRotation();
 		double _MidiLoopIndexFrac() const noexcept;
 		void _RemoveMidiModelChildren();
 		void _WireVuSliders();
@@ -685,7 +684,6 @@ namespace engine
 		void _FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t targetLoopLength);
 
 	protected:
-		static const utils::Size2d _Gap;
 		static const utils::Size2d _ToggleSize;
 		static const utils::Size2d _ToggleGap;
 
@@ -823,14 +821,13 @@ namespace engine
 		std::atomic<bool> _isPunchInActive;
 		std::atomic<bool> _isMidiPunchInActive;
 		std::shared_ptr<gui::GuiRack> _guiRack;
-		std::shared_ptr<graphics::TakeCoreModel> _takeCore;
+		graphics::TakePresentation _takeVisuals;
 		std::shared_ptr<audio::AudioMixer> _masterMixer;
 		std::shared_ptr<const std::atomic<bool>> _stationMuteControl;
 		std::shared_ptr<audio::CaptureSourceMuteControl> _captureSourceMuteControl =
 			std::make_shared<audio::CaptureSourceMuteControl>();
 		std::shared_ptr<audio::CaptureSourceMuteControl> _replacementSourceMuteControl;
 		void _ReleaseReplacementSourceMute() noexcept;
-		float _parentVisualScale = 1.0f;
 		std::vector<std::shared_ptr<Loop>> _loops;
 		std::vector<std::shared_ptr<Loop>> _backLoops;
         bool _restoredCompletedMaterial=false; // Serialized file construction; never admits a fresh inactive take.

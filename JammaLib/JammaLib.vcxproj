@@ -250,6 +250,7 @@
     <ClInclude Include="src\graphics\QuantisationModel.h" />
     <ClInclude Include="src\graphics\QuantisationDivisionModel.h" />
     <ClInclude Include="src\graphics\StationModel.h" />
+    <ClInclude Include="src\graphics\TakePresentation.h" />
     <ClInclude Include="src\base\Tweakable.h" />
     <ClInclude Include="src\graphics\VU.h" />
     <ClInclude Include="src\base\MultiAudible.h" />
@@ -508,6 +509,7 @@
     <ClCompile Include="src\graphics\QuantisationModel.cpp" />
     <ClCompile Include="src\graphics\QuantisationDivisionModel.cpp" />
     <ClCompile Include="src\graphics\StationModel.cpp" />
+    <ClCompile Include="src\graphics\TakePresentation.cpp" />
     <ClCompile Include="src\graphics\VU.cpp" />
     <ClCompile Include="src\graphics\Compositor.cpp" />
     <ClCompile Include="src\graphics\Camera.cpp" />

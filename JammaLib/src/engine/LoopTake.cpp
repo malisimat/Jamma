@@ -56,7 +56,6 @@ using audio::WireMixBehaviourParams;
 using gui::GuiRackParams;
 using utils::Size2d;
 
-const Size2d LoopTake::_Gap = { 6, 6 };
 const Size2d LoopTake::_ToggleSize = { 64, 32 };
 const Size2d LoopTake::_ToggleGap = { 6, 6 };
 
@@ -106,7 +105,6 @@ LoopTake::LoopTake(LoopTakeParams params,
 	_guiRack = std::make_shared<gui::GuiRack>(_GetRackParams(params.Size));
 
 	_children.push_back(_guiRack);
-	_takeCore = std::make_shared<graphics::TakeCoreModel>();
 
 	_WireVuSliders();
 	_PublishMidiLoopSnapshot();
@@ -307,100 +305,29 @@ void LoopTake::SetSize(utils::Size2d size)
 	_ArrangeChildren();
 }
 
-void LoopTake::_PrepareSceneGeometry()
+graphics::TakePresentation::Material LoopTake::_PresentationMaterial() const noexcept
 {
-	const auto takeVisualScale = static_cast<float>(_masterMixer ? _masterMixer->UnmutedLevel() : 1.0);
-
-	for (size_t i = 0; i < _loops.size(); ++i)
-	{
-		const auto channelVisualScale = (i < _audioMixers.size() && _audioMixers[i]) ?
-			static_cast<float>(_audioMixers[i]->UnmutedLevel()) :
-			1.0f;
-		_loops[i]->SetMasterVisualScale(takeVisualScale * channelVisualScale * _parentVisualScale);
-	}
-
-	for (size_t i = 0; i < _backLoops.size(); ++i)
-	{
-		const auto channelVisualScale = (i < _backAudioMixers.size() && _backAudioMixers[i]) ?
-			static_cast<float>(_backAudioMixers[i]->UnmutedLevel()) :
-			1.0f;
-		_backLoops[i]->SetMasterVisualScale(takeVisualScale * channelVisualScale * _parentVisualScale);
-	}
-
-	// One amplitude multiplier for every audio channel in this take. This only
-	// contracts a dense/loud layer enough to fit; relative channel levels survive.
-	float largestHalfHeight = 0.0f;
-	const auto measureAudio = [&](const auto& loops, const auto& mixers) {
-		for (size_t i = 0; i < loops.size(); ++i)
-			if (const auto& loop = loops[i]; loop && loop->Model())
-			{
-				const auto channelGain = i < mixers.size() && mixers[i] ? mixers[i]->UnmutedLevel() : 1.0;
-				const auto parentGain = static_cast<float>(channelGain) * takeVisualScale * _parentVisualScale;
-				largestHalfHeight = (std::max)(largestHalfHeight, loop->UnfittedVisualHalfHeight(parentGain));
-			}
+	return {
+		{graphics::TakePresentation::AudioLayer{_loops, _audioMixers},
+			graphics::TakePresentation::AudioLayer{_backLoops, _backAudioMixers}},
+		_midiLoops,
+		static_cast<float>(_masterMixer ? _masterMixer->UnmutedLevel() : 1.0)
 	};
-	measureAudio(_loops, _audioMixers);
-	measureAudio(_backLoops, _backAudioMixers);
-	const auto bandHeight = static_cast<float>(GetSize().Height) * 0.94f;
-	const auto sceneHeightScale = LoopModel::FitSceneHeight(largestHalfHeight, bandHeight);
-	for (const auto& loop : _loops) if (loop && loop->Model()) loop->Model()->SetSceneHeightScale(sceneHeightScale);
-	for (const auto& loop : _backLoops) if (loop && loop->Model()) loop->Model()->SetSceneHeightScale(sceneHeightScale);
-
-	// Apply all immutable note snapshots before choosing a shared pitch mapping.
-	graphics::MidiModel::PitchRange range;
-	for (const auto& loop : _midiLoops)
-		if (const auto model = loop ? loop->Model() : nullptr)
-		{
-			const auto stream = model->PrepareSceneGeometry();
-			if (!stream.Empty())
-			{
-				range.Low = (std::min)(range.Low, stream.Low);
-				range.High = (std::max)(range.High, stream.High);
-			}
-		}
-	for (const auto& loop : _midiLoops)
-		if (const auto model = loop ? loop->Model() : nullptr)
-			model->SetSceneLayout(static_cast<float>(GetSize().Height) * 0.94f /
-				static_cast<float>(model->ModelScale()), range);
-	_UpdateMidiModelRotation();
-	for (const auto& loop : _midiLoops)
-		if (loop && loop->Model()) loop->Model()->SetMuted(IsMuted());
-	float nearest = std::numeric_limits<float>::max();
-	for (const auto& loop : _loops)
-		if (loop && loop->Model())
-		{
-			// Use the published mesh radius, including remote-loop scaling.
-			nearest = (std::min)(nearest, loop->Model()->SceneInnerRadius() * static_cast<float>(loop->ModelScale()));
-		}
-	for (const auto& loop : _midiLoops)
-		if (const auto model = loop ? loop->Model() : nullptr)
-			nearest = (std::min)(nearest, model->SceneInnerRadius());
-	const auto coreRadius = graphics::TakeCoreModel::OuterRadius(
-		nearest == std::numeric_limits<float>::max() ? 40.0f : nearest);
-	_takeCore->SetLayout(coreRadius, (std::min)(5.0f, static_cast<float>(GetSize().Height) * 0.08f),
-		CurrentSelectDepth() == base::SelectDepth::DEPTH_LOOP);
-	_takeCore->SetState(GlobalId(), IsSelected(), _isPicking3d, IsMuted());
-	const auto depth = CurrentSelectDepth();
-	_takeCore->SetVisible((depth == base::SelectDepth::DEPTH_LOOPTAKE ||
-		depth == base::SelectDepth::DEPTH_LOOP) && coreRadius > 0.0f);
 }
 
-void LoopTake::Draw3d(DrawContext& ctx,
-	unsigned int numInstances,
-	base::DrawPass pass)
+void LoopTake::Draw3d(DrawContext& ctx, unsigned int numInstances, base::DrawPass pass)
 {
-	_PrepareSceneGeometry();
-	if (_isVisible && pass == base::PASS_SCENE)
-	{
-		auto& glCtx = dynamic_cast<graphics::GlDrawContext&>(ctx);
-		const auto pos = ModelPosition();
-		const auto scale = static_cast<float>(ModelScale());
-		glCtx.PushMvp(glm::translate(glm::mat4(1.0f), glm::vec3(pos.X, pos.Y, pos.Z)));
-		glCtx.PushMvp(glm::scale(glm::mat4(1.0f), glm::vec3(scale)));
-		_takeCore->Draw3d(ctx, 1u, pass);
-		glCtx.PopMvp();
-		glCtx.PopMvp();
-	}
+	const auto material = _PresentationMaterial();
+	const auto height = GetSize().Height;
+	_takeVisuals.PrepareSceneGeometry(material, height);
+	const auto phase = _midiVisualLoopLength.load(std::memory_order_relaxed) > 0ul
+		? _MidiLoopIndexFrac() : LoopIndexFrac();
+	if (const auto snapshot = _MidiLoopSnapshotState())
+		graphics::TakePresentation::RotateMidiModels(*snapshot, phase);
+	_takeVisuals.DrawCore(ctx, pass, material, {
+		ModelPosition(), static_cast<float>(ModelScale()), height, CurrentSelectDepth(),
+		GlobalId(), IsSelected(), _isPicking3d, IsMuted(), _isVisible
+	});
 	base::GuiElement::Draw3d(ctx, numInstances, pass);
 }
 
@@ -2263,25 +2190,8 @@ bool LoopTake::HasCameraContent() const
 
 graphics::CameraBounds LoopTake::CameraBoundsInParent(float parentVisualScale) const
 {
-	graphics::CameraBounds bounds;
-	const auto takeVisualScale = static_cast<float>(_masterMixer ? _masterMixer->UnmutedLevel() : 1.0);
-	const auto includeAudio = [&](const auto& loops, const auto& mixers) {
-		for (size_t index = 0u; index < loops.size(); ++index)
-		{
-			if (!loops[index] || !loops[index]->IsVisible()) continue;
-			const auto channelScale = index < mixers.size() && mixers[index]
-				? static_cast<float>(mixers[index]->UnmutedLevel()) : 1.0f;
-			bounds.Include(loops[index]->CameraBoundsInParent(takeVisualScale * channelScale * parentVisualScale));
-		}
-	};
-	includeAudio(_loops, _audioMixers);
-	includeAudio(_backLoops, _backAudioMixers);
-	for (const auto& loop : _midiLoops)
-		if (const auto model = loop ? loop->Model() : nullptr; model && model->IsVisible())
-			bounds.Include(model->CameraLocalBounds().Transformed(model->ModelPosition(),
-				static_cast<float>(model->ModelScale())));
-	if (_takeCore && _takeCore->IsVisible()) bounds.Include(_takeCore->CameraLocalBounds());
-	return bounds.Transformed(ModelPosition(), static_cast<float>(ModelScale()));
+	return _takeVisuals.CameraBoundsInParent(_PresentationMaterial(), parentVisualScale,
+		ModelPosition(), static_cast<float>(ModelScale()));
 }
 
 float LoopTake::VisualRadius() const noexcept
@@ -2293,80 +2203,28 @@ std::optional<engine::QuantisationLoopTakeVisual> LoopTake::QuantisationVisual()
 {
 	const auto midiSnapshot = _MidiLoopSnapshotState();
 	const auto midiLengthSamps = _midiVisualLoopLength.load(std::memory_order_relaxed);
-	const auto hasMidi = midiSnapshot && !midiSnapshot->empty() && midiLengthSamps > 0ul;
-	const auto loopLengthSamps = hasMidi ? midiLengthSamps : VisualLoopLengthSamps();
-	if (loopLengthSamps == 0ul)
-		return std::nullopt;
-	const auto loopIndexFrac = hasMidi ? _MidiLoopIndexFrac() : LoopIndexFrac();
-
-	const auto resolvedQuantisation = ResolvedMidiQuantisation();
-	const auto grainSamps = resolvedQuantisation.GrainSamps;
-	// Fractional remote cells need not divide a locally recorded loop. Keep the
-	// overlay visible and let its boundary source determine the final positions.
-	const auto loopGrains = grainSamps > 0u ? static_cast<std::uint32_t>(
-		(loopLengthSamps + grainSamps - 1u) / grainSamps) : 0u;
-
-	const auto takeSize = GetSize();
-	const auto takePos = ModelPosition();
-	return QuantisationLoopTakeVisual{
-		loopLengthSamps,
-		grainSamps,
-		loopGrains,
-		loopIndexFrac,
-		takePos.Y,
-		std::max(8.0f, static_cast<float>(takeSize.Height) * 0.45f),
-		VisualRadius(),
-		MidiQuantisation().Fraction,
-		resolvedQuantisation.PhaseOffsetSamps,
-		MidiQuantisationTransportStartSamps(),
-		true,
-		static_cast<std::uint32_t>(resolvedQuantisation.GridInterval()),
-		static_cast<std::uint32_t>(resolvedQuantisation.GridDivisions() / midi::MidiQuantisation::Divisor(resolvedQuantisation.Fraction)),
-		resolvedQuantisation.HasRemoteGrid() ? resolvedQuantisation.RemoteOriginSamps : 0,
-		0,
-		midiSnapshot && !midiSnapshot->empty()
-	};
+	const auto containsMidi = midiSnapshot && !midiSnapshot->empty();
+	const auto hasMidiPhase = containsMidi && midiLengthSamps > 0ul;
+	const auto loopLength = hasMidiPhase ? midiLengthSamps : VisualLoopLengthSamps();
+	if (loopLength == 0ul) return std::nullopt;
+	const auto phase = hasMidiPhase ? _MidiLoopIndexFrac() : LoopIndexFrac();
+	const auto settings = ResolvedMidiQuantisation();
+	return graphics::TakePresentation::FillQuantisationVisual({
+		.LoopLengthSamps = loopLength,
+		.LoopIndexFrac = phase,
+		.YCenter = ModelPosition().Y,
+		.Radius = VisualRadius(),
+		.Fraction = MidiQuantisation().Fraction,
+		.TransportStartSamps = MidiQuantisationTransportStartSamps(),
+		.UseAbsoluteLocalGrid = true,
+		.ContainsMidiLoops = containsMidi
+	}, settings, GetSize().Height);
 }
 
 std::vector<engine::QuantisationLoopTakeVisual> LoopTake::QuantisationVisualsFor(
 	const std::vector<std::shared_ptr<LoopTake>>& takes)
 {
-	std::vector<engine::QuantisationLoopTakeVisual> visuals;
-	visuals.reserve(takes.size());
-
-	for (const auto& take : takes)
-	{
-		if (!take)
-			continue;
-
-        auto visual = take->QuantisationVisual();
-        if (!visual) continue;
-        const auto& midiLoops = take->GetMidiLoops();
-        if (midiLoops.empty())
-        {
-            visuals.push_back(*visual);
-            continue;
-        }
-        // Loop-local overrides draw their own grids without changing siblings.
-        for (const auto& loop : midiLoops)
-        {
-            if (!loop || !loop->Model()) continue;
-            auto streamVisual = *visual;
-            const auto settings = take->SnapshotMidiLoopQuantisation(loop);
-            streamVisual.LoopLengthSamps = loop->LoopLengthSamps();
-            streamVisual.GrainSamps = settings.GrainSamps;
-            streamVisual.Fraction = settings.Fraction;
-            streamVisual.PhaseOffsetSamps = settings.PhaseOffsetSamps;
-            streamVisual.GridIntervalSamps = static_cast<std::uint32_t>(settings.GridInterval());
-            streamVisual.GridBaseDivisions = static_cast<std::uint32_t>(settings.GridDivisions() / midi::MidiQuantisation::Divisor(settings.Fraction));
-            streamVisual.GridOriginSamps = settings.HasRemoteGrid() ? settings.RemoteOriginSamps : 0;
-            // Grids are station-local: keep the take's picker-ring center and
-            // 90% height instead of the MIDI child's take-local geometry.
-            visuals.push_back(streamVisual);
-        }
-	}
-
-	return visuals;
+	return graphics::TakePresentation::QuantisationVisualsFor(takes);
 }
 
 std::shared_ptr<Loop> LoopTake::AddLoop(unsigned int chan, std::string stationName)
@@ -3642,7 +3500,7 @@ unsigned int LoopTake::_CalcLoopHeight(unsigned int takeHeight, unsigned int num
 		return 0;
 
 	auto minHeight = 5;
-	int totalGap = (numLoops + 1) * (int)_Gap.Width;
+	int totalGap = (numLoops + 1) * static_cast<int>(graphics::TakePresentation::LoopGap.Width);
 	int height = (((int)takeHeight) - totalGap) / (int)numLoops;
 
 	if (height < minHeight)
@@ -3669,13 +3527,13 @@ void LoopTake::InitResources(ResourceLib& resourceLib, bool forceInit)
 {
 	GuiElement::InitResources(resourceLib, forceInit);
 	// The decorative surface stays outside the interactive child/index hierarchy.
-	_takeCore->InitResources(resourceLib, forceInit);
+	_takeVisuals.InitResources(resourceLib, forceInit);
 }
 
 void LoopTake::_ReleaseResources()
 {
 	GuiElement::_ReleaseResources();
-	_takeCore->ReleaseResources();
+	_takeVisuals.ReleaseResources();
 }
 
 void LoopTake::_InitResources(ResourceLib& resourceLib, bool forceInit)
@@ -4235,53 +4093,7 @@ void LoopTake::_PublishAudioState()
 
 void LoopTake::_ArrangeChildren()
 {
-	auto numLoops = (unsigned int)_backLoops.size();
-	auto numMidiLoops = 0u;
-	for (auto& midiLoop : _midiLoops)
-	{
-		if (midiLoop && midiLoop->Model())
-			numMidiLoops++;
-	}
-	// MIDI streams in one take share a single visual ring, regardless of channel.
-	auto numVisualRings = numLoops + (numMidiLoops > 0u ? 1u : 0u);
-
-	if (0 == numVisualRings)
-		return;
-
-	utils::Size2d loopSize = { static_cast<unsigned int>((std::max)(1, static_cast<int>(_sizeParams.Size.Width) - 2 * static_cast<int>(_Gap.Width))),
-		static_cast<unsigned int>((std::max)(1, static_cast<int>(_sizeParams.Size.Height) - 2 * static_cast<int>(_Gap.Height))) };
-
-	auto loopCount = 0u;
-	auto dScale = 0.1;
-	auto dTotalScale = 0.4 / ((double)numVisualRings);
-
-	for (auto& loop : _backLoops)
-	{
-		loop->SetPosition({ (int)_Gap.Width + ((int)loopSize.Width * (int)loop->LoopChannel()), (int)_Gap.Height });
-		loop->SetSize(loopSize);
-		loop->SetModelPosition({ 0.0f, 0.0f, 0.0f });
-		loop->SetModelScale(1.0 + (loopCount * dScale) - (dTotalScale * 0.5));
-		loop->SetPickerLayoutHeight(static_cast<float>(loopSize.Height));
-
-		loopCount++;
-	}
-
-	for (auto midiLoopIndex = 0u; midiLoopIndex < _midiLoops.size(); ++midiLoopIndex)
-	{
-		auto& midiLoop = _midiLoops[midiLoopIndex];
-		if (!midiLoop)
-			continue;
-
-		auto midiModel = midiLoop->Model();
-		if (!midiModel)
-			continue;
-
-		midiModel->SetModelPosition({ 0.0f, 0.0f, 0.0f });
-		midiModel->SetModelScale(1.0 + (loopCount * dScale) - (dTotalScale * 0.5));
-		midiModel->SetSceneLayout(static_cast<float>(GetSize().Height) * 0.94f /
-			static_cast<float>(midiModel->ModelScale()), {});
-
-	}
+	_takeVisuals.Arrange(_backLoops, _midiLoops, _sizeParams.Size, GetSize().Height);
 }
 
 GuiRackParams LoopTake::_GetRackParams(utils::Size2d size)
@@ -4327,25 +4139,6 @@ void LoopTake::_UpdateMidiModels(bool force)
 	{
 		if (midiLoop)
 			midiLoop->QueueModelUpdateFromEvents(displayLength, force);
-	}
-}
-
-void LoopTake::_UpdateMidiModelRotation()
-{
-	const auto loopIndexFrac = _midiVisualLoopLength.load(std::memory_order_relaxed) > 0ul
-		? _MidiLoopIndexFrac() : LoopIndexFrac();
-	auto snapshot = _MidiLoopSnapshotState();
-	if (!snapshot)
-		return;
-
-	for (const auto& midiLoop : *snapshot)
-	{
-		if (!midiLoop)
-			continue;
-
-		auto midiModel = midiLoop->Model();
-		if (midiModel)
-			midiModel->SetLoopIndexFrac(loopIndexFrac);
 	}
 }
 
@@ -4782,12 +4575,7 @@ void LoopTake::SetSampleRate(float sampleRate, std::optional<unsigned int> midiS
 
 void LoopTake::SetParentVisualScale(float scale) noexcept
 {
-	_parentVisualScale = std::max(0.0f, scale);
-	for (auto& loop : _loops)
-	{
-		if (loop)
-			loop->SetMasterVisualScale(_parentVisualScale);
-	}
+	_takeVisuals.SetParentScale(_loops, scale);
 }
 
 void LoopTake::ForceUnloadAllVstPlugins()
