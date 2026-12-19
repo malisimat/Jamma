@@ -690,7 +690,7 @@ void Trigger::_ApplyManualEdge(const TriggerInputEdge& edge,
 					ditchTake && gesture.DitchToken == ditchTake->Token)
 				{
 					_currentInputMidiSample = sample;
-					Ditch(cfg, params);
+					Ditch();
 					_currentInputMidiSample.reset();
 					if (_pendingCompletion == STRUCTURAL_DITCH) _RetireManualDitchHolds();
 				}
@@ -2105,7 +2105,7 @@ bool Trigger::StateMachine(bool isDown,
 			{
 				if (_isDitchDown)
 				{
-					StartOverdub(cfg, params);
+					StartCapture(CaptureType::Overdub);
 					_isDitchDown = false; // Prevent next release ditching the playing loop
 					_isLastDitchDownRaw = false;
 					_isLastDitchDown = false;
@@ -2113,7 +2113,7 @@ bool Trigger::StateMachine(bool isDown,
 						binding.Reset();
 				}
 				else
-					StartRecording(cfg, params);
+					StartCapture(CaptureType::Recording);
 			}
 
 			changedState = true;
@@ -2124,7 +2124,7 @@ bool Trigger::StateMachine(bool isDown,
 				_isDitchDown = true;
 			else if (_isDitchDown)
 			{
-				Ditch(cfg, params);
+				Ditch();
 				_isDitchDown = false;
 				changedState = true;
 			}
@@ -2135,7 +2135,7 @@ bool Trigger::StateMachine(bool isDown,
 		{
 			if (isDown)
 			{
-				EndRecording(cfg, params);
+				EndCapture(CaptureType::Recording);
 				_isDitchDown = false; // Prevent next release ditching the playing loop
 				_isLastDitchDownRaw = false;
 				_isLastDitchDown = false;
@@ -2150,7 +2150,7 @@ bool Trigger::StateMachine(bool isDown,
 				_isDitchDown = true;
 			else if (_isDitchDown)
 			{
-				Ditch(cfg, params);
+				Ditch();
 				_isDitchDown = false;
 				changedState = true;
 			}
@@ -2163,7 +2163,7 @@ bool Trigger::StateMachine(bool isDown,
 			{
 				if (_isDitchDown)
 				{
-					EndOverdub(cfg, params);
+					EndCapture(CaptureType::Overdub);
 					_isDitchDown = false; // Prevent next release ditching the playing loop
 					_isLastDitchDownRaw = false;
 					_isLastDitchDown = false;
@@ -2185,7 +2185,7 @@ bool Trigger::StateMachine(bool isDown,
 			}
 			else if (_isDitchDown)
 			{
-				Ditch(cfg, params);
+				Ditch();
 				_isDitchDown = false;
 				changedState = true;
 			}
@@ -2215,11 +2215,8 @@ bool Trigger::StateMachine(bool isDown,
 	return changedState;
 }
 
-void Trigger::StartRecording(const std::optional<io::UserConfig>& cfg,
-	const std::optional<audio::AudioStreamParams>& params)
+void Trigger::StartCapture(CaptureType type) noexcept
 {
-	(void)cfg;
-	(void)params;
 	_recordSampCount = 0;
 	_activeHistoryIndex.reset();
 
@@ -2227,27 +2224,25 @@ void Trigger::StartRecording(const std::optional<io::UserConfig>& cfg,
 	{
 		auto historyToken = _nextHistoryToken++;
 		if (historyToken == 0u) historyToken = _nextHistoryToken++;
-		_QueueStructuralCommand(TriggerAction::TRIGGER_REC_START,
-			STRUCTURAL_START_RECORDING, historyToken, 0u);
+		const bool overdub = type == CaptureType::Overdub;
+		_QueueStructuralCommand(overdub ? TriggerAction::TRIGGER_OVERDUB_START : TriggerAction::TRIGGER_REC_START,
+			overdub ? STRUCTURAL_START_OVERDUB : STRUCTURAL_START_RECORDING, historyToken, 0u);
 	}
 }
 
-void Trigger::EndRecording(const std::optional<io::UserConfig>& cfg,
-	const std::optional<audio::AudioStreamParams>& params)
+void Trigger::EndCapture(CaptureType type) noexcept
 {
-	(void)cfg;
-	(void)params;
 	if (_activeHistoryIndex && *_activeHistoryIndex < _loopTakeHistorySize)
-		_QueueStructuralCommand(TriggerAction::TRIGGER_REC_END,
-			STRUCTURAL_END_RECORDING,
+	{
+		const bool overdub = type == CaptureType::Overdub;
+		_QueueStructuralCommand(overdub ? TriggerAction::TRIGGER_OVERDUB_END : TriggerAction::TRIGGER_REC_END,
+			overdub ? STRUCTURAL_END_OVERDUB : STRUCTURAL_END_RECORDING,
 			_loopTakeHistory[*_activeHistoryIndex].Token, _recordSampCount);
+	}
 }
 
-void Trigger::Ditch(const std::optional<io::UserConfig>& cfg,
-	const std::optional<audio::AudioStreamParams>& params)
+void Trigger::Ditch() noexcept
 {
-	(void)cfg;
-	(void)params;
 	const auto historyIndex = _activeHistoryIndex ? _activeHistoryIndex :
 		(_loopTakeHistorySize == 0u ? std::optional<std::size_t>() :
 			std::optional<std::size_t>(_loopTakeHistorySize - 1u));
@@ -2259,34 +2254,6 @@ void Trigger::Ditch(const std::optional<io::UserConfig>& cfg,
 	{
 		_SuspendSessionActions(_loopTakeHistory[*historyIndex].Token);
 	}
-}
-
-void Trigger::StartOverdub(const std::optional<io::UserConfig>& cfg,
-	const std::optional<audio::AudioStreamParams>& params)
-{
-	(void)cfg;
-	(void)params;
-	_recordSampCount = 0;
-	_activeHistoryIndex.reset();
-
-	if (_receiver && _loopTakeHistorySize < _HistoryCapacity)
-	{
-		auto historyToken = _nextHistoryToken++;
-		if (historyToken == 0u) historyToken = _nextHistoryToken++;
-		_QueueStructuralCommand(TriggerAction::TRIGGER_OVERDUB_START,
-			STRUCTURAL_START_OVERDUB, historyToken, 0u);
-	}
-}
-
-void Trigger::EndOverdub(const std::optional<io::UserConfig>& cfg,
-	const std::optional<audio::AudioStreamParams>& params)
-{
-	(void)cfg;
-	(void)params;
-	if (_activeHistoryIndex && *_activeHistoryIndex < _loopTakeHistorySize)
-		_QueueStructuralCommand(TriggerAction::TRIGGER_OVERDUB_END,
-			STRUCTURAL_END_OVERDUB,
-			_loopTakeHistory[*_activeHistoryIndex].Token, _recordSampCount);
 }
 
 bool Trigger::StartPunchIn(const std::optional<io::UserConfig>& cfg,

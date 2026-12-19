@@ -482,14 +482,10 @@ namespace engine
 		bool _CanApplyCaptureRoutingAtAudioBoundary() const noexcept;
 		void _PublishTriggerStateSnapshot() noexcept;
 
-		// Only call from state machine
-		void StartRecording(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
-		void EndRecording(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
-		void SetDitchDown(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
-		void SetDitchUp(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
-		void Ditch(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
-		void StartOverdub(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
-		void EndOverdub(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
+		enum class CaptureType { Recording, Overdub };
+		void StartCapture(CaptureType type) noexcept;
+		void EndCapture(CaptureType type) noexcept;
+		void Ditch() noexcept;
 		bool StartPunchIn(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
 		bool EndPunchIn(const std::optional<io::UserConfig>& cfg, const std::optional<audio::AudioStreamParams>& params);
 		unsigned int CalcInputAlignedDelaySamps(const std::optional<io::UserConfig>& cfg,
