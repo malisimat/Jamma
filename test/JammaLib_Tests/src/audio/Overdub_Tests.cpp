@@ -349,10 +349,6 @@ static void SimulateAudioCallback(ChannelMixer& chanMixer,
 	chanMixer.Source()->SetSourceType(Audible::AUDIOSOURCE_ADC);
 	chanMixer.WriteToSink(station, numSamps);
 
-	station->SetSourceType(Audible::AUDIOSOURCE_MONITOR);
-	station->OnBounce(numSamps, cfg, streamParams);
-
-	station->SetSourceType(Audible::AUDIOSOURCE_BOUNCE);
 	station->OnBounce(numSamps, cfg, streamParams);
 	station->EndMultiWrite(numSamps, true, Audible::AUDIOSOURCE_BOUNCE);
 

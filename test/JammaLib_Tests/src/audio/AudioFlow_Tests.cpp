@@ -1879,6 +1879,14 @@ namespace audio
 			host.SetStations(std::move(stations));
 		}
 
+		static void PrepareDuplexCapture(AudioHost& host,
+			std::shared_ptr<const std::vector<std::shared_ptr<Station>>> stations,
+			const AudioStreamParams& params)
+		{
+			Prepare(host, std::move(stations), params);
+			host.PrepareStream(params);
+		}
+
         static void PrepareRateClock(AudioHost& host, const std::shared_ptr<utils::Timer>& clock,
             unsigned int sampleRate)
         {
@@ -3086,6 +3094,7 @@ public:
     void Unload() override {}
     void ProcessBlock(float* samples, int32_t count) noexcept override
     {
+        ++ProcessCalls;
         Count = static_cast<unsigned int>(count);
         for (int32_t i = 0; i < count; ++i) { Input[i] = samples[i]; samples[i] *= 2.0f; }
     }
@@ -3106,11 +3115,97 @@ public:
     bool IsBypassed() const noexcept override { return _bypassed; }
     vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
     std::array<float, constants::MaxBlockSize> Input{};
+    unsigned int ProcessCalls = 0u;
     unsigned int Count = 0u;
 private:
     std::string _name = "rate-gain";
     bool _bypassed = false;
 };
+
+#ifdef _DEBUG
+TEST(AudioCallbackRealtime, DuplexCallbackBouncesActiveOverdubOncePerBlock)
+{
+	constexpr auto sampleRate = 48000u;
+	constexpr auto sourceLength = 1024u;
+	constexpr auto captureLength = 128u;
+	constexpr auto dry = 0.25f;
+	io::UserConfig config;
+	const auto age = config.TriggerLoopAlignmentSamps(sampleRate);
+	for (const auto blockSize : {32u, 64u})
+	{
+		SCOPED_TRACE(blockSize);
+		const audio::AudioStreamParams params{ "Test", sampleRate, 2u, blockSize, 0u, 0u, 1u, 1u };
+		audio::AudioHost host(config);
+		auto station = MakeStation(1u);
+		auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{station});
+		audio::AudioHostRealtimeTestAccess::PrepareDuplexCapture(host, stations, params);
+		auto source = station->AddTake();
+		source->Record({0u}, "source");
+		station->CommitChanges();
+		auto sourceLoop = source->GetLoops().front();
+		WriteLoopSamples(sourceLoop, std::vector<float>(constants::MaxLoopFadeSamps + sourceLength, dry));
+		source->Play(constants::MaxLoopFadeSamps, sourceLength, 0u);
+		auto plugin = std::make_shared<AudioFlowRateGainPlugin>();
+		actions::JobAction load;
+		load.JobActionType = actions::JobAction::JOB_LOADVST;
+		load.VstPath = L"rate-gain.dll";
+		load.PreInitPlugin = plugin;
+		ASSERT_TRUE(sourceLoop->OnAction(load).IsEaten);
+		station->CommitChanges();
+
+		std::array<float, 64u> input{}, output{};
+		// Start the target when the delayed input reaches its trigger sample.
+		const auto firstBounce = ((age + 256u + blockSize - 1u) / blockSize) * blockSize;
+		for (auto frame = 0u; frame < firstBounce; frame += blockSize)
+			ASSERT_EQ(0, audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockSize));
+		ASSERT_FLOAT_EQ(2.0f * dry, output.front());
+
+		auto target = station->AddTake();
+		target->ConfigureTriggerCapture({firstBounce - age, 0, captureLength, age, 0u});
+		target->Overdub({}, "target", {}, {}, source);
+		auto bounceMixer = std::make_shared<audio::AudioMixer>(Trigger::GetOverdubMixerParams({0u}));
+		target->SetActiveBounce(source, Trigger::CreateBounceWriter(bounceMixer));
+		station->CommitChanges();
+		const auto targetLoop = target->GetLoops().front();
+
+		unsigned int completionJobs = 0u;
+		for (auto frame = 0u; frame < captureLength; frame += blockSize)
+		{
+			SCOPED_TRACE(frame);
+			plugin->ProcessCalls = 0u;
+			int callbackResult;
+			AudioCallbackAllocationProbe::Counts counts;
+			{
+				AudioCallbackAllocationProbe::Scope probe;
+				callbackResult = audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockSize);
+				counts = probe.GetCounts();
+			}
+			ASSERT_EQ(0, callbackResult);
+			EXPECT_EQ(2u, plugin->ProcessCalls); // One capture and one playback on the source.
+			EXPECT_EQ(0u, counts.Allocations);
+			EXPECT_EQ(0u, counts.Reallocations);
+			EXPECT_EQ(0u, counts.Frees);
+			ASSERT_TRUE(targetLoop->TriggerCaptureCoverageValid());
+
+			if (frame == 0u)
+				target->Play(constants::MaxLoopFadeSamps, captureLength, 0u);
+			for (const auto& job : target->CommitChanges())
+			{
+				if (job.JobActionType == actions::JobAction::JOB_ENDRECORDING)
+					++completionJobs;
+				target->OnAction(job);
+			}
+		}
+		EXPECT_EQ(1u, completionJobs);
+		EXPECT_TRUE(targetLoop->TriggerCaptureComplete());
+		EXPECT_EQ(LoopTake::STATE_PLAYING, target->TakeState());
+		const auto captured = targetLoop->ExportSamples();
+		ASSERT_EQ(captureLength, captured.size());
+		for (const auto sample : captured)
+			EXPECT_FLOAT_EQ(2.0f * dry, sample);
+	}
+}
+#endif
 
 TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShift)
 {

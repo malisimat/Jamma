@@ -1597,10 +1597,6 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 
 				_channelMixer->WriteToSink(station, numSamps);
 
-				station->SetSourceType(Audible::AUDIOSOURCE_MONITOR);
-				station->OnBounce(numSamps, _userConfig, _preparedStreamParams);
-
-				station->SetSourceType(Audible::AUDIOSOURCE_BOUNCE);
 				station->OnBounce(numSamps, _userConfig, _preparedStreamParams);
 
 				station->EndMultiWrite(numSamps, true, Audible::AUDIOSOURCE_BOUNCE);
