@@ -3533,16 +3533,6 @@ std::vector<io::JamFile::VstEntry> Station::VstEntries(const vst::SavedStateLook
 	return _rackState.VstEntries(savedState);
 }
 
-bool Station::TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const
-{
-	return _rackState.TryGroupVstEntries(output);
-}
-
-bool Station::TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry)
-{
-	return _rackState.TryRestoreGroupVstEntry(entry);
-}
-
 ActionResult Station::OnAction(JobAction action)
 {
 	if (MembershipRemoving()) return ActionResult::NoAction();

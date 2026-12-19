@@ -1458,13 +1458,6 @@ protected:
    engine::Station::GetMixerParams(params.Size, MergeMixBehaviourParams{}));
  }
 
- template<typename Owner>
- static std::vector<io::JamFile::VstEntry> CaptureGroup(Owner& owner)
- {
-  std::vector<io::JamFile::VstEntry> entries;
-  EXPECT_TRUE(owner.TryGroupVstEntries(entries));
-  return entries;
- }
 };
 
 TEST_F(VstMetadataReentryTest, LoopFileCaptureAllowsReentrantMetadataUpdate)
@@ -1477,19 +1470,9 @@ TEST_F(VstMetadataReentryTest, TakeFileCaptureAllowsReentrantMetadataUpdate)
  CheckCapture(MakeTake(), [](LoopTake& take) { return take.VstEntries(); });
 }
 
-TEST_F(VstMetadataReentryTest, TakeGroupCaptureAllowsReentrantMetadataUpdate)
-{
- CheckCapture(MakeTake(), [](LoopTake& take) { return CaptureGroup(take); });
-}
-
 TEST_F(VstMetadataReentryTest, StationFileCaptureAllowsReentrantMetadataUpdate)
 {
  CheckCapture(MakeStation(), [](engine::Station& station) { return station.VstEntries(); });
-}
-
-TEST_F(VstMetadataReentryTest, StationGroupCaptureAllowsReentrantMetadataUpdate)
-{
- CheckCapture(MakeStation(), [](engine::Station& station) { return CaptureGroup(station); });
 }
 
 class RackControlsRemoteStation final : public engine::Station
@@ -2252,6 +2235,44 @@ TEST(VstStaging, RejectedPresetStaysInactiveAndTheSameSlotCanRetryAtEveryDepth)
 		EXPECT_EQ(accepting, owner->GetVstPlugin(0u));
 	};
 	check(MakeTemplateStation());
+	check(MakeTake());
+	check(MakeLoop());
+}
+
+TEST(VstStaging, ChildRackCanRetryTheExactFailedSlotAtCapacity)
+{
+	const auto check = [](const auto& owner)
+	{
+		const std::wstring path = L"test-rack-capacity.vst3";
+		constexpr auto capacity = vst::RackState::MaxRackPlugins;
+		for (std::size_t index = 0u; index < capacity; ++index)
+			ASSERT_FALSE(owner->LoadVstPlugin(path).empty());
+		auto jobs = owner->CommitChanges();
+		ASSERT_EQ(capacity, jobs.size());
+		for (std::size_t index = 0u; index < jobs.size(); ++index)
+		{
+			if (index + 1u == capacity) jobs[index].PreInitPlugin = std::make_shared<RackControlsFailedPlugin>();
+			else jobs[index].PreInitPlugin = std::make_shared<StateGatePlugin>();
+			ASSERT_TRUE(owner->OnAction(jobs[index]).IsEaten);
+		}
+		owner->CommitChanges();
+		const auto slots = owner->GetVstRackSlots();
+		ASSERT_EQ(capacity, slots.size());
+		ASSERT_TRUE(slots.back().Failed);
+		EXPECT_TRUE(owner->LoadVstPlugin(path).empty());
+		ASSERT_TRUE(owner->LoadManagedVstPlugin(path, slots.back().Identity));
+		jobs = owner->CommitChanges();
+		ASSERT_EQ(1u, jobs.size());
+		auto replacement = std::make_shared<StateGatePlugin>();
+		jobs.front().PreInitPlugin = replacement;
+		ASSERT_TRUE(owner->OnAction(jobs.front()).IsEaten);
+		owner->CommitChanges();
+		const auto retried = owner->GetVstRackSlots();
+		ASSERT_EQ(capacity, retried.size());
+		EXPECT_EQ(slots.back().Identity, retried.back().Identity);
+		EXPECT_EQ(replacement, retried.back().Plugin);
+		EXPECT_EQ(slots.front().Plugin, retried.front().Plugin);
+	};
 	check(MakeTake());
 	check(MakeLoop());
 }

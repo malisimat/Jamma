@@ -206,18 +206,6 @@ TEST_F(VstRackLoadTest, MissingTakePluginPreservesTheTakeDuringSessionRestore)
 	EXPECT_EQ(entries.front().State, plugin.State);
 }
 
-TEST_F(VstRackLoadTest, GroupCaptureKeepsFailedSlotsWithTheirSavedState)
-{
-	auto station = Station();
-	CheckFailedRestore(station);
-	std::vector<io::JamFile::VstEntry> entries;
-	ASSERT_TRUE(station->TryGroupVstEntries(entries));
-	ASSERT_EQ(entries.size(), 2u);
-	EXPECT_EQ(entries[0].Id, "failed-first");
-	EXPECT_TRUE(entries[0].Bypass);
-	EXPECT_EQ(entries[0].DecodeState(), (std::vector<std::uint8_t>{1u, 4u, 9u}));
-}
-
 TEST_F(VstRackLoadTest, RepeatedUnloadRequestsCompleteWithoutQueueDeduplication)
 {
 	auto station = Station();

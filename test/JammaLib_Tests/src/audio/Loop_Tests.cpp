@@ -819,9 +819,8 @@ TEST(Loop, TwoLoopsWithSameContentProduceSameSamples)
     for (auto i = 0u; i < loopLength; i++)
         seedData[constants::MaxLoopFadeSamps + i] = static_cast<float>(i + 1) * 0.01f;
 
-    auto makeSeededLoop = [&]()
+    const auto seedLoop = [&](Loop& loop)
     {
-        auto loop = MakeLoop();
         loop.Record();
         AudioWriteRequest writeReq;
         writeReq.samples    = seedData.data();
@@ -833,11 +832,12 @@ TEST(Loop, TwoLoopsWithSameContentProduceSameSamples)
         loop.OnBlockWrite(writeReq, 0);
         loop.EndWrite(static_cast<unsigned int>(totalRecordSamps), true);
         loop.Play(constants::MaxLoopFadeSamps, loopLength, false);
-        return loop;
     };
 
-    auto loopL = makeSeededLoop();
-    auto loopR = makeSeededLoop();
+    auto loopL = MakeLoop();
+    auto loopR = MakeLoop();
+    seedLoop(loopL);
+    seedLoop(loopR);
 
     auto sinkL = std::make_shared<MockMultiSink>(blockSize);
     auto sinkR = std::make_shared<MockMultiSink>(blockSize);

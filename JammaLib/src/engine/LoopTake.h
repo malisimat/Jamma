@@ -1,5 +1,5 @@
 #pragma once
-#include "../vst/VstRackSlot.h"
+#include "../vst/ChildRackState.h"
 #include "../audio/InputHistory.h"
 #include "../audio/PlaybackRate.h"
 
@@ -294,7 +294,7 @@ namespace engine
 		unsigned int GetLastBufSize() const noexcept { return _lastBufSize; }
 		std::shared_ptr<vst::IVstPlugin> GetVstPlugin(size_t index) const;
 		std::vector<vst::VstRackSlot> GetVstRackSlots(std::size_t offset = 0u) const;
-		std::uint64_t RackRevision() const noexcept { return _rackRevision.load(std::memory_order_acquire); }
+		std::uint64_t RackRevision() const noexcept { return _vstRack.Revision(); }
 		bool MoveVstSlot(const vst::RackMove& move);
 		void SetAllowedMidiChannels(const std::vector<int>& channels);
 		bool InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
@@ -306,25 +306,23 @@ namespace engine
 		const std::array<midi::MidiChannelRoute,16>& MidiChannelRoutes() const noexcept { return _midiChannelRoutes; }
 		bool SetMidiChannelRoutes(std::array<midi::MidiChannelRoute,16> routes, std::uint64_t revision);
 		bool RestoreMidiRouting(const std::vector<int>& channels, std::array<midi::MidiChannelRoute,16> routes);
-		std::shared_ptr<vst::VstChain> PreparedVstChain() const { return _vstChain.load(); }
+		std::shared_ptr<vst::VstChain> PreparedVstChain() const { return _vstRack.ActiveChain(); }
 
 		void SetAutomationTopologyChangedCallback(std::function<void()> changed);
 		std::shared_ptr<vst::IVstPlugin> FindVstPlugin(const vst::IVstPlugin* observer,
 			const std::string& identity, std::size_t& index) const
 		{
-			const auto chain = _vstChain.load(std::memory_order_acquire);
+			const auto chain = _vstRack.ActiveChain();
 			return chain ? chain->FindPlugin(observer, identity, index) : nullptr;
 		}
 		std::vector<io::JamFile::VstEntry> VstEntries(const vst::SavedStateLookup* savedState = nullptr) const;
-		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
-		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);
 
 		// True if plugin is hosted by this take's VST chain. Identity comparison
 		// only; non-RT (reads the published chain). Used to resolve the owner of
 		// an editor-driven automation event.
 		bool OwnsPlugin(const vst::IVstPlugin* plugin) const noexcept
 		{
-			auto chain = _vstChain.load(std::memory_order_acquire);
+			auto chain = _vstRack.ActiveChain();
 			return chain && chain->ContainsPlugin(plugin);
 		}
 
@@ -338,7 +336,7 @@ namespace engine
 			unsigned int stationLatencySamps, const RenderState* prepared = nullptr);
 		int CurrentVstLatencySamps() const noexcept
 		{
-			auto chain = _vstChain.borrow();
+			auto chain = _vstRack.BorrowChain();
 			return chain ? chain->GetLatencySamples() : 0;
 		}
 
@@ -683,7 +681,6 @@ namespace engine
 		static std::size_t _BuildRebasedMidiOverdubSourceEvents(const midi::MidiOverdubLoopState& state,
 			midi::MidiEvent* outEvents,
 			std::size_t outCapacity) noexcept;
-		static void _DrainVstChain(std::shared_ptr<vst::VstChain> chain);
 
 	protected:
 		void _ResizeVstScratch(unsigned int channelCount);
@@ -923,26 +920,12 @@ namespace engine
 		std::vector<std::shared_ptr<audio::AudioBuffer>> _backAudioBuffers;
 		base::PublishedAudioSnapshot<const AudioState> _audioState;
 		const AudioState* _renderAudioState = nullptr; // Scoped synchronous leaf-to-Take routing only.
-		// Live VST chain published atomically for lock-free audio-thread reads.
-		base::PublishedAudioSnapshot<vst::VstChain> _vstChain;
-		std::shared_ptr<vst::VstChain> _backVstChain;
-		std::atomic<bool> _flipVstChain{ false };
-		// Non-audio membership/commit only; propagated to child loops. Weak
-		// Station capture avoids retaining a removed hierarchy or touching audio.
+		vst::ChildRackState::Format _VstRackFormat() const;
+		vst::ChildRackState _vstRack;
+		// Scene-serialized topology notification only. Audio uses the prepared snapshot.
 		std::function<void()> _automationTopologyChanged;
-		std::vector<actions::JobAction> _pendingVstLoads;
-		std::vector<actions::JobAction> _pendingVstUnloads;
 		unsigned int _midiSeamMergeWindowMs;
 		float _sampleRate;
-		// _vstPluginPaths: written on job thread (OnAction), read on main thread (VstEntries).
-		// Access is guarded by _vstPathsMutex in both directions.
-		mutable std::mutex _vstPathsMutex;
-		std::vector<std::wstring> _vstPluginPaths;
-		std::vector<io::JamFile::VstEntry> _vstSavedEntries;
-		std::vector<std::string> _pendingDeletedVstRouteIds; // Job staging, applied on serialized commit.
-		// UI stages requests, job completes them. Audio never reads this counter.
-		std::atomic<unsigned int> _vstJobsPending{ 0u };
-		std::atomic<std::uint64_t> _rackRevision{1u};
 		std::vector<int> _allowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
 		std::uint16_t _allowedMidiChannelMask = 0xffffu;
 		std::array<midi::MidiChannelRoute,16> _midiChannelRoutes{};

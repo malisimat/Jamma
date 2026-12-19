@@ -281,8 +281,6 @@ namespace engine
 		bool LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d viewport);
 		std::shared_ptr<gui::GuiRack> GetGuiRack() const { return _guiRack; }
 		std::vector<io::JamFile::VstEntry> VstEntries(const vst::SavedStateLookup* savedState = nullptr) const;
-		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
-		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);
 		bool AcceptsLiveMidiChannel(std::uint8_t channel) const noexcept;
 		void SetAllowedMidiChannels(const std::vector<int>& channels);
 		const std::vector<int>& AllowedMidiChannels() const noexcept { return _allowedMidiChannels; }

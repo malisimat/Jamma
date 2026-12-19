@@ -1,5 +1,5 @@
 #pragma once
-#include "../vst/VstRackSlot.h"
+#include "../vst/ChildRackState.h"
 #include "../audio/InputHistory.h"
 #include "../audio/PlaybackRate.h"
 
@@ -118,118 +118,8 @@ namespace engine
 		Loop(const Loop&) = delete;
 		Loop& operator=(const Loop&) = delete;
 
-		// Move (exclusive ownership only; both audio readers must be stopped).
-		Loop(Loop&& other) :
-			Jammable(other._loopParams, other._loggingConfig),
-			_visualUpdatesEnabled(other._visualUpdatesEnabled),
-			_isPunchInActive(other._isPunchInActive.load(std::memory_order_relaxed)),
-			_lastPeak(other._lastPeak),
-			_pitch(other._pitch),
-			_loopLength(other._loopLength.load(std::memory_order_relaxed)),
-			_playState(other._playState.load(std::memory_order_relaxed)),
-			_playbackOffsetSamps(other.PlaybackOffsetSamps()),
-			_inheritedPlaybackOffsetSamps(other._inheritedPlaybackOffsetSamps.load(std::memory_order_relaxed)),
-			_appliedPlaybackOffsetSamps(static_cast<double>(other.TotalPlaybackOffsetSamps())),
-			_playbackRateBlock(other._playbackRateBlock),
-			_recordingPlaybackRate(other._recordingPlaybackRate),
-			_playbackFraction(other._playbackFraction),
-			_playIndex(other._playIndex.load(std::memory_order_relaxed)),
-			_loopParams{other._loopParams},
-			_mixer(std::move(other._mixer)),
-			_hanning(std::move(other._hanning)),
-			_model(std::move(other._model)),
-			_vu(std::move(other._vu)),
-			_bufferBank(std::move(other._bufferBank)),
-			_monitorBufferBank(std::move(other._monitorBufferBank)),
-			_vstChain(),
-			_backVstChain(std::move(other._backVstChain)),
-			_flipVstChain(other._flipVstChain.load(std::memory_order_relaxed)),
-			_automationTopologyChanged(std::move(other._automationTopologyChanged)),
-			_pendingVstLoads(std::move(other._pendingVstLoads)),
-			_pendingVstUnloads(std::move(other._pendingVstUnloads)),
-			_sampleRate(other._sampleRate.load(std::memory_order_relaxed)),
-			_blockSize(other._blockSize),
-			_vstPluginPaths(std::move(other._vstPluginPaths)),
-			_vstSavedEntries(std::move(other._vstSavedEntries)),
-			_vstJobsPending(other._vstJobsPending.exchange(0u)),
-			_rackRevision(other._rackRevision.fetch_add(1u) + 1u)
-		{
-			other._InvalidateAudioSource();
-			_vstChain.store(other._vstChain.exchange(nullptr, std::memory_order_acq_rel), std::memory_order_release);
-			_writeIndex.store(other._writeIndex.load(std::memory_order_relaxed), std::memory_order_relaxed);
-			other._writeIndex.store(0ul, std::memory_order_relaxed);
-			other._visualUpdatesEnabled = true;
-			other._isPunchInActive.store(false, std::memory_order_relaxed);
-			other._loopParams = LoopParams();
-			other._mixer = std::make_unique<audio::AudioMixer>(audio::AudioMixerParams());
-			other._playbackDelay = std::make_shared<audio::PlaybackDelay>();
-			other._flipVstChain.store(false, std::memory_order_relaxed);
-		}
-
-		Loop& operator=(Loop&& other)
-		{
-			if (this != &other)
-			{
-				_InvalidateAudioSource();
-				other._InvalidateAudioSource();
-				ReleaseResources();
-				std::swap(_visualUpdatesEnabled, other._visualUpdatesEnabled);
-				bool punchIn = _isPunchInActive.load(std::memory_order_relaxed);
-				_isPunchInActive.store(other._isPunchInActive.exchange(punchIn, std::memory_order_relaxed), std::memory_order_relaxed);
-				std::swap(_lastPeak, other._lastPeak);
-				std::swap(_pitch, other._pitch);
-				std::swap(_state, other._state);
-				std::swap(_guiParams, other._guiParams);
-				auto loopLength = _loopLength.load(std::memory_order_relaxed);
-				_loopLength.store(other._loopLength.exchange(loopLength, std::memory_order_relaxed), std::memory_order_relaxed);
-				auto writeIndex = _writeIndex.load(std::memory_order_relaxed);
-				_writeIndex.store(other._writeIndex.exchange(writeIndex, std::memory_order_relaxed), std::memory_order_relaxed);
-				auto offset = PlaybackOffsetSamps();
-				_playbackOffsetSamps.store(other._playbackOffsetSamps.exchange(offset, std::memory_order_relaxed), std::memory_order_relaxed);
-				const auto inheritedOffset = _inheritedPlaybackOffsetSamps.load(std::memory_order_relaxed);
-				_inheritedPlaybackOffsetSamps.store(other._inheritedPlaybackOffsetSamps.exchange(inheritedOffset, std::memory_order_relaxed), std::memory_order_relaxed);
-				_playbackOffsetInitialised = other._playbackOffsetInitialised = false;
-				_playbackOffsetPublished.store(false, std::memory_order_relaxed);
-				other._playbackOffsetPublished.store(false, std::memory_order_relaxed);
-				std::swap(_playbackRateBlock, other._playbackRateBlock);
-				std::swap(_recordingPlaybackRate, other._recordingPlaybackRate);
-				std::swap(_playbackFraction, other._playbackFraction);
-				auto playIndex = _playIndex.load(std::memory_order_relaxed);
-				_playIndex.store(other._playIndex.exchange(playIndex, std::memory_order_relaxed), std::memory_order_relaxed);
-				auto playState = _playState.load(std::memory_order_relaxed);
-				_playState.store(other._playState.exchange(playState, std::memory_order_relaxed), std::memory_order_relaxed);
-				std::swap(_loopParams, other._loopParams);
-				std::swap(_loggingConfig, other._loggingConfig);
-				_mixer.swap(other._mixer);
-				_hanning.swap(other._hanning);
-				_model.swap(other._model);
-				_vu.swap(other._vu);
-				std::swap(_bufferBank, other._bufferBank);
-				std::swap(_monitorBufferBank, other._monitorBufferBank);
-				auto chain = _vstChain.exchange(other._vstChain.load(std::memory_order_acquire), std::memory_order_acq_rel);
-				other._vstChain.store(chain, std::memory_order_release);
-				_backVstChain.swap(other._backVstChain);
-				_automationTopologyChanged.swap(other._automationTopologyChanged);
-				_playbackDelay.swap(other._playbackDelay);
-				bool flip = _flipVstChain.load(std::memory_order_relaxed);
-				_flipVstChain.store(other._flipVstChain.load(std::memory_order_relaxed), std::memory_order_relaxed);
-				other._flipVstChain.store(flip, std::memory_order_relaxed);
-				std::swap(_pendingVstLoads, other._pendingVstLoads);
-				std::swap(_pendingVstUnloads, other._pendingVstUnloads);
-				const auto sampleRate = _sampleRate.load(std::memory_order_relaxed);
-				_sampleRate.store(other._sampleRate.exchange(sampleRate, std::memory_order_relaxed),
-					std::memory_order_relaxed);
-				std::swap(_blockSize, other._blockSize);
-				std::swap(_vstPluginPaths, other._vstPluginPaths);
-				std::swap(_vstSavedEntries, other._vstSavedEntries);
-				const auto pending = _vstJobsPending.exchange(other._vstJobsPending.load());
-				other._vstJobsPending.store(pending);
-				++_rackRevision;
-				++other._rackRevision;
-			}
-
-			return *this;
-		}
+		Loop(Loop&&) = delete;
+		Loop& operator=(Loop&&) = delete;
 
 	public:
 		static std::optional<std::shared_ptr<Loop>> FromFile(LoopParams loopParams,
@@ -464,7 +354,7 @@ namespace engine
 		// Non-RT accessor to retrieve a loaded plugin instance (or nullptr).
 		std::shared_ptr<vst::IVstPlugin> GetVstPlugin(size_t index) const;
 		std::vector<vst::VstRackSlot> GetVstRackSlots(std::size_t offset = 0u) const;
-		std::uint64_t RackRevision() const noexcept { return _rackRevision.load(std::memory_order_acquire); }
+		std::uint64_t RackRevision() const noexcept { return _vstRack.Revision(); }
 		bool MoveVstSlot(const vst::RackMove& move);
 		void SetAllowedMidiChannels(const std::vector<int>& channels);
 		bool InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
@@ -475,19 +365,19 @@ namespace engine
 		const std::array<midi::MidiChannelRoute,16>& MidiChannelRoutes() const noexcept { return _midiChannelRoutes; }
 		bool SetMidiChannelRoutes(std::array<midi::MidiChannelRoute,16> routes, std::uint64_t revision);
 		bool RestoreMidiRouting(const std::vector<int>& channels, std::array<midi::MidiChannelRoute,16> routes);
-		std::shared_ptr<vst::VstChain> PreparedVstChain() const { return _vstChain.load(); }
+		std::shared_ptr<vst::VstChain> PreparedVstChain() const { return _vstRack.ActiveChain(); }
 
 		void SetAutomationTopologyChangedCallback(std::function<void()> changed)
 			{ _automationTopologyChanged = std::move(changed); }
 		std::shared_ptr<vst::IVstPlugin> FindVstPlugin(const vst::IVstPlugin* observer,
 			const std::string& identity, std::size_t& index) const
 		{
-			const auto chain = _vstChain.load(std::memory_order_acquire);
+			const auto chain = _vstRack.ActiveChain();
 			return chain ? chain->FindPlugin(observer, identity, index) : nullptr;
 		}
 		bool OwnsPlugin(const vst::IVstPlugin* plugin) const noexcept
 		{
-			const auto chain = _vstChain.load(std::memory_order_acquire);
+			const auto chain = _vstRack.ActiveChain();
 			return chain && chain->ContainsPlugin(plugin);
 		}
 		bool ReconfigureVstFormat(float sampleRate, unsigned int blockSize);
@@ -501,7 +391,7 @@ namespace engine
 		// Real-time-safe latency sum of the published loaded, non-bypassed chain.
 		int CurrentVstLatencySamps() const noexcept
 		{
-			auto chain = _vstChain.borrow();
+			auto chain = _vstRack.BorrowChain();
 			return chain ? chain->GetLatencySamples() : 0;
 		}
 
@@ -649,27 +539,12 @@ namespace engine
 		float _masterVisualScale = 1.0f;
 		audio::BufferBank _bufferBank;
 		audio::BufferBank _monitorBufferBank;
-		// Live VST chain published atomically for lock-free audio-thread reads.
-		base::PublishedAudioSnapshot<vst::VstChain> _vstChain;
+		vst::ChildRackState _vstRack;
 		std::shared_ptr<audio::PlaybackDelay> _playbackDelay = std::make_shared<audio::PlaybackDelay>();
-		std::shared_ptr<vst::VstChain> _backVstChain;
-		std::atomic<bool> _flipVstChain{ false };
-		// Scene-serialized non-audio membership/commit only. Callback captures a
-		// weak Station owner and is never invoked from audio or plugin jobs.
+		// Scene-serialized topology notification only. Audio uses the prepared snapshot.
 		std::function<void()> _automationTopologyChanged;
-		std::vector<actions::JobAction> _pendingVstLoads;
-		std::vector<actions::JobAction> _pendingVstUnloads;
 		std::atomic<float> _sampleRate{ static_cast<float>(constants::DefaultSampleRate) };
 		unsigned int _blockSize{ constants::DefaultBufferSizeSamps };
-		// Non-RT metadata: written on job thread (OnAction), read on main thread (VstEntries).
-		// Access is guarded by _vstPathsMutex in both directions.
-		mutable std::mutex _vstPathsMutex;
-		std::vector<std::wstring> _vstPluginPaths;
-		std::vector<io::JamFile::VstEntry> _vstSavedEntries;
-		std::vector<std::string> _pendingDeletedVstRouteIds; // Job staging, applied on serialized commit.
-		// UI stages requests, job completes them. Audio never reads this counter.
-		std::atomic<unsigned int> _vstJobsPending{ 0u };
-		std::atomic<std::uint64_t> _rackRevision{1u};
 		std::vector<int> _allowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
 		std::uint16_t _allowedMidiChannelMask = 0xffffu;
 		std::array<midi::MidiChannelRoute,16> _midiChannelRoutes{};
@@ -683,6 +558,5 @@ namespace engine
 		void _AdvanceSpectralPlayback(unsigned int numSamps) noexcept;
 		float _ReadSpectralSample(unsigned long storageIndex, unsigned int blockOffset, std::uint64_t generation) const noexcept;
 		spectral::SpectralSourceLayout _SpectralSourceLayout() const noexcept;
-		static void _DrainVstChain(std::shared_ptr<vst::VstChain> chain);
 	};
 }
