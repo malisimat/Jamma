@@ -217,31 +217,7 @@ static bool IsWindowPlacementVisible(const utils::Position2d& position, const ut
 
 static bool UpdateIni(const std::wstring& finalPath, const std::string& data)
 {
-	std::error_code directoryError;
-	std::filesystem::create_directories(std::filesystem::path(finalPath).parent_path(), directoryError);
-	if (directoryError) return false;
-	const std::wstring tempPath = finalPath + L".tmp";
-	const HANDLE file = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-		FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (file == INVALID_HANDLE_VALUE)
-		return false;
-	DWORD written = 0;
-	const bool flushed = WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr)
-		&& written == data.size() && FlushFileBuffers(file);
-	CloseHandle(file);
-	if (!flushed)
-	{
-		DeleteFileW(tempPath.c_str());
-		return false;
-	}
-
-	if (!MoveFileExW(tempPath.c_str(), finalPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-	{
-		DeleteFileW(tempPath.c_str());
-		return false;
-	}
-
-	return true;
+	return io::TextReadWriter::WriteAtomically(finalPath, data, io::TextReadWriter::PublishMode::ReplaceExisting);
 }
 
 static bool SaveRigAtomic(const std::wstring& finalPath, const io::RigFile& rig)
@@ -252,9 +228,10 @@ static bool SaveRigAtomic(const std::wstring& finalPath, const io::RigFile& rig)
 		return false;
 	// Validate the exact bytes before opening the staging file. A malformed
 	// candidate must never replace a curated rig, including invalid UTF-8.
-	const auto parsed = io::RigFile::FromStream(std::stringstream(json.str()));
+	const auto data = json.str();
+	const auto parsed = io::RigFile::FromStream(std::stringstream(data));
 	if (!parsed || *parsed != *normalized) return false;
-	return UpdateIni(finalPath, json.str());
+	return io::TextReadWriter::WriteAtomically(finalPath, data, io::TextReadWriter::PublishMode::ReplaceExisting);
 }
 
 std::optional<io::InitFile> LoadIni(const std::wstring& initPath)
@@ -416,53 +393,29 @@ static std::optional<std::wstring> NewGeneratedPath(const std::wstring& director
 	return std::nullopt;
 }
 
-// Generated files are never allowed to replace a pre-existing target.
-static bool PublishNewFile(const std::wstring& finalPath, const std::string& data)
+static bool PublishNewFile(const std::wstring& path, std::string_view data)
 {
-	std::error_code directoryError;
-	std::filesystem::create_directories(std::filesystem::path(finalPath).parent_path(), directoryError);
-	if (directoryError) return false;
-	for (unsigned int suffix = 0; suffix < 100u; ++suffix)
-	{
-		const auto temp = finalPath + L".tmp-" + std::to_wstring(GetCurrentProcessId())
-			+ L"-" + std::to_wstring(suffix);
-		const HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-			FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (file == INVALID_HANDLE_VALUE)
-		{
-			if (GetLastError() == ERROR_FILE_EXISTS) continue;
-			return false;
-		}
-		DWORD written = 0;
-		const bool flushed = WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr)
-			&& written == data.size() && FlushFileBuffers(file);
-		CloseHandle(file);
-		if (!flushed || !MoveFileExW(temp.c_str(), finalPath.c_str(), MOVEFILE_WRITE_THROUGH))
-		{
-			DeleteFileW(temp.c_str());
-			return false;
-		}
-		return true;
-	}
-	return false;
+	return io::TextReadWriter::WriteAtomically(path, data, io::TextReadWriter::PublishMode::CreateOnly);
 }
 
 static bool SaveGeneratedRig(const std::wstring& path, const io::RigFile& rig)
 {
 	std::stringstream stream;
 	if (!io::RigFile::ToJsonStream(rig, stream)) return false;
-	const auto parsed = io::RigFile::FromStream(std::stringstream(stream.str()));
+	const auto data = stream.str();
+	const auto parsed = io::RigFile::FromStream(std::stringstream(data));
 	return parsed && io::StartupConfig::ValidateRig(*parsed)
-		&& PublishNewFile(path, stream.str());
+		&& PublishNewFile(path, data);
 }
 
 static bool SaveGeneratedJam(const std::wstring& path, const io::JamFile& jam)
 {
 	std::stringstream stream;
 	if (!io::JamFile::ToStream(jam, stream)) return false;
-	const auto parsed = io::JamFile::FromStream(std::stringstream(stream.str()));
+	const auto data = stream.str();
+	const auto parsed = io::JamFile::FromStream(std::stringstream(data));
 	return parsed && io::StartupConfig::ValidateJam(*parsed)
-		&& PublishNewFile(path, stream.str());
+		&& PublishNewFile(path, data);
 }
 
 int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow)
