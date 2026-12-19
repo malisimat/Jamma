@@ -5,9 +5,8 @@ For versioned unzip-and-run distribution folders, see [Portable Windows releases
 ## Environment
 
 - Windows
-- Visual Studio 2022 with the C++ desktop workload
+- Visual Studio 2026 (version 18) or its Build Tools with the Desktop development with C++ workload and the `v145` toolset. The native projects select `v145` and use `stdcpplatest` for the Debug and Release x64 builds below. [Microsoft C++ toolset reference](https://learn.microsoft.com/en-us/cpp/overview/what-s-new-for-msvc)
 - Windows SDK 10.0
-- Toolset `v145`, standard `stdcpplatest`, platform `x64`
 
 ## Fresh Setup
 
@@ -37,12 +36,14 @@ Release configurations enable compiler whole-program optimization (`/GL`) for th
 
 `Directory.Build.props` backfills `SolutionDir` and the vcpkg manifest properties when they are unset, but direct project builds should still pass `SolutionDir` explicitly so `.tlog` state stays stable.
 
-Before building, read the local `.vscode\tasks.json` and use the applicable task's explicit MSBuild executable and arguments. The file is intentionally machine-specific and authoritative; do not guess a Visual Studio installation or discover a different MSBuild from `PATH`.
+Before each build or native test run, read the local `.vscode\tasks.json`. Use the applicable task's absolute MSBuild executable and arguments. The local file records this machine's installation and settings.
 
 ## Preferred PowerShell Build Snippet
 
+Set `$msbuild` from the local task once per PowerShell session. Run the line for the project you need with the arguments from that task.
+
 ```powershell
-$msbuild = "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe"
+$msbuild = "C:\path\to\MSBuild.exe" # Substitute the absolute path from the local task.
 
 $repoRoot = (Get-Location).Path
 while (-not (Test-Path (Join-Path $repoRoot "Jamma.sln"))) {
@@ -65,11 +66,9 @@ $solutionDirArg = "/p:SolutionDir=$($repoRoot.TrimEnd('\'))\"
 
 ## Running Tests
 
-Build and run the native tests:
+Use the local test task or build and run the native tests with `$msbuild` set from that task.
 
 ```powershell
-$msbuild = "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe"
-
 $repoRoot = (Get-Location).Path
 while (-not (Test-Path (Join-Path $repoRoot "Jamma.sln"))) {
     $parent = Split-Path $repoRoot -Parent
@@ -85,7 +84,7 @@ $solutionDirArg = "/p:SolutionDir=$($repoRoot.TrimEnd('\'))\"
 & (Join-Path $repoRoot "test\JammaLib_Tests\bin\x64\Debug\JammaLib_Tests.exe")
 ```
 
-Run a specific test:
+You can run a specific test by passing its GoogleTest filter.
 
 ```powershell
 $repoRoot = (Get-Location).Path
@@ -115,6 +114,10 @@ Copy-Item doc\vscode-tasks.example.json .vscode\tasks.json
 
 Starter content lives in [vscode-tasks.example.json](vscode-tasks.example.json). Replace its `C:\path\to\MSBuild.exe` placeholders with the MSBuild executable installed on that machine.
 
+## Runtime files
+
+The app and native test builds copy resources and the x64 configuration's vcpkg runtime DLLs to their executable output directories. The native test build also copies GoogleTest DLLs. [Shared runtime targets](../Jamma.Runtime.targets)
+
 ## Troubleshooting
 
 - **Google Test missing headers/libraries**: Verify `vcpkg integrate install`, `vcpkg install`, and that `vcpkg_installed\` contains `gtest`.
@@ -134,32 +137,11 @@ if ((@([Environment]::GetEnvironmentVariables('Process').Keys |
 # Invoke the applicable task's absolute MSBuild executable directly here.
 ```
 
-- **Silent test failures / crash on startup**: If the test exe exits with code `1` and no output, stale Release gtest DLLs may be sitting in the Debug output folder. Rebuild both Debug and Release to refresh the copied runtime files. You can also manually copy the debug DLLs from `vcpkg_installed`:
+- **Silent test failures or crash on startup** can come from stale GoogleTest DLLs in the Debug output folder. Run the Debug x64 test build to refresh the runtime files. You can also copy the Debug DLLs from `vcpkg_installed`.
 
 ```powershell
 $src = ".\vcpkg_installed\x64-windows\debug\bin"
 $dst = ".\test\JammaLib_Tests\bin\x64\Debug"
 Copy-Item "$src\gtest.dll"      "$dst\gtest.dll"      -Force
 Copy-Item "$src\gtest_main.dll" "$dst\gtest_main.dll" -Force
-```
-
-After copying, `gtest.dll` should be ~1.8 MB (the Release version is ~448 KB).
-
-Rebuilding both Debug/Release configurations via solution build will also refresh them:
-
-```powershell
-$msbuild = "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe"
-
-$repoRoot = (Get-Location).Path
-while (-not (Test-Path (Join-Path $repoRoot "Jamma.sln"))) {
-    $parent = Split-Path $repoRoot -Parent
-    if ($parent -eq $repoRoot) {
-        throw "Could not find Jamma.sln. Start in this repository or set `$repoRoot explicitly."
-    }
-    $repoRoot = $parent
-}
-
-$sln = Join-Path $repoRoot "Jamma.sln"
-& $msbuild $sln /m /t:Build /p:Configuration=Debug /p:Platform=x64 /p:VcpkgEnableManifest=true
-& $msbuild $sln /m /t:Build /p:Configuration=Release /p:Platform=x64 /p:VcpkgEnableManifest=true
 ```
