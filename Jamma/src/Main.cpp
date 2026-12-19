@@ -755,6 +755,16 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	ResourceLib resourceLib;
 	Window window(*(scene.value()), resourceLib);
 
+	JobFailureNotice jobFailureNotice;
+	const auto reportJobFailure = [&]() noexcept {
+		jobFailureNotice.Report(scene.value()->JobThreadFailureDetail(),
+			[&](std::string_view detail) { return JobFailureNotice::Show(window.GetWindowHandle(), detail); },
+			[&](std::string_view detail) {
+				const auto path = JobFailureNotice::FallbackPath(initPath);
+				return JobFailureNotice::Persist(path.c_str(), detail);
+			},
+			JobFailureNotice::Debug);
+	};
 	const auto releaseSceneAndWindow = [&] {
 		window.Release();
 		vst::DrainUiThreadDestroyQueue();
@@ -774,6 +784,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		startupLog.Write("[BOOT] Renderer startup failed. Exiting before starting audio or publishing defaults.");
 		consoleCommands.Close();
 		scene.value()->Shutdown();
+		reportJobFailure();
 		releaseSceneAndWindow();
 		return result;
 	}
@@ -1056,8 +1067,6 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	bool explicitConsoleAction = false;
 	std::deque<std::string> pendingConsoleOutput;
 	std::size_t pendingCaptureLoss = 0;
-	JobFailureNotice jobFailureNotice;
-	const auto workerFailurePath = JobFailureNotice::FallbackPath(initPath);
 	const auto retainExitConsole = [&] {
 		if (consoleWindow.Created()) JobFailureNotice::Drain(*consoleLines, pendingConsoleOutput, [&](const std::string& line) {
 			consoleWindow.Append(std::span<const std::string>(&line, 1));
@@ -1299,10 +1308,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	consoleWindow.Destroy();
 
 	const bool jobThreadFailed = scene.value()->JobThreadFailed();
-	jobFailureNotice.Report(scene.value()->JobThreadFailureDetail(),
-		[&](std::string_view detail) { return JobFailureNotice::Show(window.GetWindowHandle(), detail); },
-		[&](std::string_view detail) { return JobFailureNotice::Persist(workerFailurePath.c_str(), detail); },
-		JobFailureNotice::Debug);
+	reportJobFailure();
 	if (!jobThreadFailed && rigDefaultSave.Poll(*scene.value(), window.GetWindowHandle(), *defaults, false)) { rigReadyForDefaults = true; defaultsValid = true; hardwareDefaults->store(std::make_shared<const io::InitFile>(*defaults), std::memory_order_release); }
 	if (!jobThreadFailed && defaultsValid && rigReadyForDefaults && jamReadyForDefaults)
 	{
