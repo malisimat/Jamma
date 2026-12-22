@@ -77,6 +77,7 @@ namespace engine
 			unsigned int RecordingAdcChannels = 0u, RecordingDacChannels = 0u;
 			std::string RecordingStatus;
 			std::string DeviceStatus, ActiveAudioStatus, FileStatus;
+			std::optional<audio::AudioStreamParams> ActiveAudio;
 			audio::AsioInventory Inventory;
 			std::unordered_map<std::string, std::vector<unsigned int>> AcceptedBufferSizes;
 			std::optional<Candidate<io::UserConfig::AudioSettings>> AudioAccepted;
@@ -93,7 +94,8 @@ namespace engine
 		void InitializeCandidates(io::UserConfig::AudioSettings audio, std::vector<io::UserConfig::MidiSettings> midi)
 		{ _submittedAudio.Value = std::move(audio); _submittedMidi.Value = std::move(midi); }
 		void SubmitAudio(io::UserConfig::AudioSettings value, std::uint64_t revision, DeviceSelectionSchedule::Edit edit)
-		{ _submittedAudio = {std::move(value), revision}; _audioSchedule.Changed(edit); _devicePageDirty |= edit == DeviceSelectionSchedule::Edit::Device; }
+		{ _audioDraftComplete = true; _submittedAudio = {std::move(value), revision}; _audioSchedule.Changed(edit); _devicePageDirty |= edit == DeviceSelectionSchedule::Edit::Device; }
+		void HoldIncompleteAudioDraft(std::uint64_t revision);
 		void SubmitMidi(std::vector<io::UserConfig::MidiSettings> value, std::uint64_t revision)
 		{ _submittedMidi = {std::move(value), revision}; _midiDraftPending = true; }
 		void RequestMidiRefresh() noexcept override { _midiRefreshRequested.store(true, std::memory_order_release); }
@@ -240,6 +242,7 @@ namespace engine
 		io::UserConfig* _config = nullptr;
 		std::uint64_t _sceneIdentity = 0u;
 		Candidate<io::UserConfig::AudioSettings> _submittedAudio, _admittedAudio;
+		bool _audioDraftComplete = true;
 		Candidate<std::vector<io::UserConfig::MidiSettings>> _submittedMidi;
 		Presentation _presentation;
 		std::uint64_t _admittedMidiRevision = 0u;
@@ -251,6 +254,8 @@ namespace engine
 		void _AcceptAudioDraft(const io::UserConfig::AudioSettings& settings, bool refresh, bool preservePreferences);
 		bool _AdmitBoundary(StationAccess access, DeviceSelectionSchedule::Clock::time_point now);
 		void _ApplyAdmittedOperation(const audio::AudioStreamParams& actual, DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects);
+		void _ApplyLatencyCandidate(DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects);
+		void _ConfirmAudioUnavailable(StationAccess access, const Effects& effects);
 		void _ApplyAudioCandidate(const audio::AudioStreamParams& actual, DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects, std::string& error);
 		void _CaptureSession(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects);
 		void _RefreshMidiIfNeeded(StationAccess access, const Effects& effects, bool quitting);

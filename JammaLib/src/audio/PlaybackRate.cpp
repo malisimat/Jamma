@@ -210,6 +210,12 @@ PlaybackRateHistory::PlaybackRateHistory(std::size_t capacity, Ruler ruler)
 {
 }
 
+bool PlaybackRateHistory::CanPrepareCaptureHistory(std::uint64_t frames) noexcept
+{
+	constexpr std::uint64_t maxHistoryBytes = 128ull * 1024u * 1024u;
+	return frames <= maxHistoryBytes / (sizeof(Segment) + sizeof(MusicalSegment));
+}
+
 void PlaybackRateHistory::Prepare(std::size_t capacity)
 {
 	if (capacity != Capacity())

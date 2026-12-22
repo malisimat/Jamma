@@ -212,7 +212,9 @@ public:
 		if (!root || !Keys(*root, "$", {"version", "name", "devices", "settings", "triggers"})) return std::nullopt;
 		RigFile rig{};
 		if (!Scalar(*root, "version", "$", rig.Version) || !Scalar(*root, "name", "$", rig.Name)) return std::nullopt;
-		if (rig.Version != CurrentVersion) { Error("$.version", "Unsupported rig version"); return std::nullopt; }
+		const bool legacyAudio = rig.Version == "2.0";
+		if (!legacyAudio && rig.Version != CurrentVersion) { Error("$.version", "Unsupported rig version"); return std::nullopt; }
+		rig.Version = CurrentVersion;
 		const auto devices = Object(Field(*root, "devices", "$"), "$.devices");
 		const auto settings = Object(Field(*root, "settings", "$"), "$.settings");
 		if (!devices || !settings || !Keys(*devices, "$.devices", {"audio", "midi", "serial"}) || !Keys(*settings, "$.settings", {"loop", "trigger", "midi"})) return std::nullopt;
@@ -221,12 +223,32 @@ public:
 		const auto trigger = Object(Field(*settings, "trigger", "$.settings"), "$.settings.trigger");
 		const auto midiSettings = Object(Field(*settings, "midi", "$.settings"), "$.settings.midi");
 		if (!audio || !loop || !trigger || !midiSettings) return std::nullopt;
-		if (!Keys(*audio, "$.devices.audio", {"name", "samplerate", "bufsize", "inlatency", "outlatency", "numbuffers", "numchannelsin", "numchannelsout"})) return std::nullopt;
+		const std::string audioPath = "$.devices.audio";
+		using AudioSettings = UserConfig::AudioSettings;
+		if (!Keys(*audio, audioPath, {"name", "samplerate", "bufsize", "numbuffers", "numchannelsin", "numchannelsout",
+			legacyAudio ? "inlatency" : AudioSettings::InputLatencyOverrideKey,
+			legacyAudio ? "outlatency" : AudioSettings::OutputLatencyOverrideKey})) return std::nullopt;
 		auto& a = rig.User.Audio;
-		if (!Scalar(*audio, "name", "$.devices.audio", a.Name) || !Scalar(*audio, "samplerate", "$.devices.audio", a.SampleRate) ||
-			!Scalar(*audio, "bufsize", "$.devices.audio", a.BufSize) || !Scalar(*audio, "inlatency", "$.devices.audio", a.LatencyIn) ||
-			!Scalar(*audio, "outlatency", "$.devices.audio", a.LatencyOut) || !Scalar(*audio, "numbuffers", "$.devices.audio", a.NumBuffers) ||
-			!Scalar(*audio, "numchannelsin", "$.devices.audio", a.NumChannelsIn) || !Scalar(*audio, "numchannelsout", "$.devices.audio", a.NumChannelsOut)) return std::nullopt;
+		if (!Scalar(*audio, "name", audioPath, a.Name) || !Scalar(*audio, "samplerate", audioPath, a.SampleRate) ||
+			!Scalar(*audio, "bufsize", audioPath, a.BufSize) || !Scalar(*audio, "numbuffers", audioPath, a.NumBuffers) ||
+			!Scalar(*audio, "numchannelsin", audioPath, a.NumChannelsIn) || !Scalar(*audio, "numchannelsout", audioPath, a.NumChannelsOut)) return std::nullopt;
+		if (legacyAudio && (audio->KeyValues.contains("inlatency") || audio->KeyValues.contains("outlatency")))
+		{
+			unsigned int unusedLegacySamples = 0u;
+			for (const auto* key : {"inlatency", "outlatency"})
+				if (audio->KeyValues.contains(key) && !Scalar(*audio, key, audioPath, unusedLegacySamples)) return std::nullopt;
+			Add(Output, Severity::Warning, audioPath, "Ignoring legacy latency values; using Auto for input and output");
+		}
+		if (!AudioSettings::ReadLatencyOverride(*audio, AudioSettings::InputLatencyOverrideKey, a.ManualInputLatency))
+		{
+			Error(audioPath + "." + AudioSettings::InputLatencyOverrideKey, "Expected nonnegative whole samples within integer range");
+			return std::nullopt;
+		}
+		if (!AudioSettings::ReadLatencyOverride(*audio, AudioSettings::OutputLatencyOverrideKey, a.ManualOutputLatency))
+		{
+			Error(audioPath + "." + AudioSettings::OutputLatencyOverrideKey, "Expected nonnegative whole samples within integer range");
+			return std::nullopt;
+		}
 		if (!Keys(*loop, "$.settings.loop", {"fadeSamps", "midiSeamMergeWindowMs", "seedGrainMinMs", "seedGrainTargetMaxMs", "seedBpmMin", "seedQuantisation"})) return std::nullopt;
 		auto& l = rig.User.Loop;
 		std::string quantisation;
@@ -314,6 +336,8 @@ std::optional<RigFile> RigFile::Normalize(const RigFile& rig, Diagnostics* diagn
 		!require(audio.SampleRate > 0u, "$.devices.audio.samplerate", "Sample rate must be positive") ||
 		!require(audio.BufSize > 0u, "$.devices.audio.bufsize", "Buffer size must be positive") ||
 		!require(audio.NumBuffers > 0u, "$.devices.audio.numbuffers", "Buffer count must be positive") ||
+		!require(audio.ManualInputLatency.value_or(0) >= 0, "$.devices.audio.inputlatencyoverride", "Expected nonnegative whole samples") ||
+		!require(audio.ManualOutputLatency.value_or(0) >= 0, "$.devices.audio.outputlatencyoverride", "Expected nonnegative whole samples") ||
 		!require(audio.NumChannelsIn > 0u || audio.NumChannelsOut > 0u, "$.devices.audio", "At least one input or output channel is required") ||
 		!require(audio.NumChannelsIn <= JamFile::MaxAudioRouteChannels, "$.devices.audio.numchannelsin", "Input channel capacity exceeded") ||
 		!require(audio.NumChannelsOut <= JamFile::MaxAudioRouteChannels, "$.devices.audio.numchannelsout", "Output channel capacity exceeded")) return std::nullopt;
@@ -481,8 +505,10 @@ bool RigFile::ToJsonStream(const RigFile& rig, std::stringstream& ss, Diagnostic
 	std::vector<Part> serial;
 	for (const auto& device : user.Serial.Devices) serial.push_back(Part{{{"id", device.Name}, {"port", device.Port}, {"baudrate", integer(device.BaudRate)}, {"enabled", device.Enabled}}});
 	const auto& a = user.Audio;
-	Part audio{{{"name", a.Name}, {"samplerate", integer(a.SampleRate)}, {"bufsize", integer(a.BufSize)}, {"inlatency", integer(a.LatencyIn)},
-		{"outlatency", integer(a.LatencyOut)}, {"numbuffers", integer(a.NumBuffers)}, {"numchannelsin", integer(a.NumChannelsIn)}, {"numchannelsout", integer(a.NumChannelsOut)}}};
+	Part audio{{{"name", a.Name}, {"samplerate", integer(a.SampleRate)}, {"bufsize", integer(a.BufSize)},
+		{"numbuffers", integer(a.NumBuffers)}, {"numchannelsin", integer(a.NumChannelsIn)}, {"numchannelsout", integer(a.NumChannelsOut)}}};
+	if (a.ManualInputLatency) audio.KeyValues[UserConfig::AudioSettings::InputLatencyOverrideKey] = integer(*a.ManualInputLatency);
+	if (a.ManualOutputLatency) audio.KeyValues[UserConfig::AudioSettings::OutputLatencyOverrideKey] = integer(*a.ManualOutputLatency);
 	const auto& l = user.Loop;
 	Part loop{{{"midiSeamMergeWindowMs", integer(l.MidiSeamMergeWindowMs)}, {"fadeSamps", integer(l.FadeSamps)}, {"seedGrainMinMs", integer(l.SeedGrainMinMs)}, {"seedGrainTargetMaxMs", integer(l.SeedGrainTargetMaxMs)},
 		{"seedBpmMin", integer(l.SeedBpmMin)}, {"seedQuantisation", std::string(l.SeedUsesPowers ? "power" : "multiple")}}};
@@ -750,10 +776,10 @@ std::optional<RigFile> RigFileRouting::WithoutMidiInput(const RigFile& rig, size
 }
 
 const std::string RigFile::DefaultJson = R"json({
-  "version":"2.0",
+  "version":"2.1",
   "name":"default",
   "devices":{
-    "audio":{"name":"default","samplerate":44100,"bufsize":512,"inlatency":4600,"outlatency":6000,"numbuffers":4,"numchannelsin":2,"numchannelsout":2},
+    "audio":{"name":"default","samplerate":44100,"bufsize":512,"numbuffers":4,"numchannelsin":2,"numchannelsout":2},
     "midi":[{"id":"midi-1","name":"default","enabled":true}],
     "serial":[]
   },

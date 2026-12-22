@@ -1400,7 +1400,7 @@ TEST_F(RigSnapshotTest, HardwarePreferenceMergeRetainsTriggerIdentityAndUnrelate
 	auto rig = EmptyRig();
 	rig.Triggers = {TriggerDescriptor("trigger", "Station")};
 	rig.User.Loop.FadeSamps = 123u;
-	rig.User.Audio.LatencyIn = 27u;
+	rig.User.Audio.ManualInputLatency = 27;
 	auto station = RuntimeStation("Station");
 	engine::RigCoordinator coordinator;
 	ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("Station")}, {station}, 0u, {}, engine::TriggerParams(), [](const auto&) {return true;}));
@@ -1409,7 +1409,8 @@ TEST_F(RigSnapshotTest, HardwarePreferenceMergeRetainsTriggerIdentityAndUnrelate
 	ASSERT_TRUE(coordinator.MergeHardwarePreferences(audio, std::nullopt));
 	const auto applied = coordinator.Accepted();
 	EXPECT_EQ(applied->Rig.User.Loop.FadeSamps, 123u);
-	EXPECT_EQ(applied->Rig.User.Audio.LatencyIn, 27u);
+	EXPECT_EQ(27, applied->Rig.User.Audio.ManualInputLatency);
+	EXPECT_FALSE(applied->Rig.User.Audio.ManualOutputLatency);
 	EXPECT_EQ(applied->Triggers.front().Instance, initial->Triggers.front().Instance);
 	std::vector<io::UserConfig::MidiSettings> desired{{"missing",true,"missing-input"}};
 	ASSERT_TRUE(coordinator.MergeHardwarePreferences(std::nullopt, desired));
@@ -1657,12 +1658,16 @@ TEST(RigDefaultSaveTest, WriteOrderingAndIndependentFailuresPreserveDefaults)
  rig.Triggers.push_back(trigger);
  auto live = rig; live.Name = "runtime"; live.Triggers.clear(); live.User.Loop.FadeSamps = 999u;
  live.User.Audio.Name = "new-device"; live.User.Midi.Devices = {{"new-midi", true}};
+ live.User.Audio.ManualInputLatency = 0;
+ live.User.Audio.ManualOutputLatency = 654;
  const auto preferences = RigDefaultSave::WithHardwarePreferences(rig, live);
  EXPECT_EQ(rig.Name, preferences.Name);
  ASSERT_EQ(1u, preferences.Triggers.size());
  EXPECT_EQ(trigger.StationTarget, preferences.Triggers.front().StationTarget);
  EXPECT_EQ(123u, preferences.User.Loop.FadeSamps);
  EXPECT_EQ("new-device", preferences.User.Audio.Name);
+ EXPECT_EQ(0, preferences.User.Audio.ManualInputLatency);
+ EXPECT_EQ(654, preferences.User.Audio.ManualOutputLatency);
  ASSERT_EQ(1u, preferences.User.Midi.Devices.size());
  EXPECT_EQ("new-midi", preferences.User.Midi.Devices.front().Name);
 }

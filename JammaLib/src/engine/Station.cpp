@@ -1540,14 +1540,11 @@ void Station::OnBounce(unsigned int numSamps,
 	const io::UserConfig& config,
 	const std::optional<audio::AudioStreamParams>& params)
 {
-	auto outLatency = params.has_value() ? params.value().OutputLatency : 0u;
-	if (0u == outLatency)
-		outLatency = config.Audio.LatencyOut;
-
-	const auto sampleRate = params.has_value() ? params->SampleRate : config.Audio.SampleRate;
-	const auto inputLatency = params.has_value() && params->InputLatency != 0u ? params->InputLatency : config.Audio.LatencyIn;
+	const auto outputLatency = params ? params->OutputLatency : 0u;
+	const auto sampleRate = params ? params->SampleRate : config.Audio.SampleRate;
+	const auto inputLatency = params ? params->InputLatency : 0u;
 	const auto sourceAge = (std::max)(inputLatency, config.TriggerLoopAlignmentSamps(sampleRate));
-	const auto sourceOffset = -static_cast<long>(sourceAge + outLatency);
+	const auto sourceOffset = -static_cast<long>(sourceAge + outputLatency);
 	auto state = _BorrowAudioState();
 	if (!state)
 		return;

@@ -231,7 +231,8 @@ namespace engine
 			// RtAudio object. Exercise request choice/failure scheduling hermetically.
 			scene._audioEngine->_backendLifetimeUncertain = true;
 			std::string error;
-			scene._operation._ApplyAudioCandidate(actual, std::chrono::steady_clock::now(), {scene._sceneMutex, scene._stations}, {}, error);
+			scene._operation._ApplyAudioCandidate(actual, std::chrono::steady_clock::now(),
+				{scene._sceneMutex, scene._stations}, scene._operation._effects, error);
 			EXPECT_FALSE(error.empty());
 			scene._audioEngine->_backendLifetimeUncertain = false;
 			return scene._operation._admittedAudio.Value;

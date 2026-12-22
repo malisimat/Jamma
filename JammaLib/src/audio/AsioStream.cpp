@@ -19,6 +19,27 @@ namespace audio
 
 	long AsioStream::Backend::StopDriver() { return ASIOStop(); }
 
+	long AsioStream::Backend::QueryDriverLatencies(long* input, long* output)
+	{
+		return ASIOGetLatencies(input, output);
+	}
+
+	AsioLatencyReport AsioStream::Backend::QueryLatenciesFromOwner() noexcept
+	{
+		AsioLatencyReport report;
+		if (std::this_thread::get_id() != _owner || !isStreamOpen()) return report;
+		report.Queried = true;
+		report.Status = _queryDriverLatencies(&report.RawInputSamples, &report.RawOutputSamples);
+		if (report.Status == ASE_OK)
+		{
+			if (report.RawInputSamples >= 0)
+				report.InputSamples = static_cast<unsigned int>(report.RawInputSamples);
+			if (report.RawOutputSamples >= 0)
+				report.OutputSamples = static_cast<unsigned int>(report.RawOutputSamples);
+		}
+		return report;
+	}
+
 	void AsioStream::Backend::StartFromOwner()
 	{
 		if (std::this_thread::get_id() != _owner)

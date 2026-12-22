@@ -535,11 +535,14 @@ ActionResult Scene::OnAction(GuiAction action)
 		const auto draft = _workspace->Settings().EditDeviceDraft(*deviceChange, _operation.DeviceInventory(),
 			rig ? rig->Rig.User.Serial.Devices : _userConfig.Serial.Devices, !_SessionHasTakes(), _CurrentSampleRate());
 		using Draft = SceneSettingsControls::DraftChange;
-		if (draft == Draft::Device || draft == Draft::Channels || draft == Draft::Format)
+		if ((draft == Draft::Device || draft == Draft::Channels || draft == Draft::Format || draft == Draft::Latency) &&
+			_workspace->Settings().AudioDraftComplete())
 		{
 			_operation.SubmitAudio(_workspace->Settings().AudioDraft(), _workspace->Settings().AudioDraftRevision(), draft == Draft::Device ? DeviceSelectionSchedule::Edit::Device :
 				draft == Draft::Channels ? DeviceSelectionSchedule::Edit::Channels : DeviceSelectionSchedule::Edit::Format);
 		}
+		else if (draft == Draft::Device || draft == Draft::Channels || draft == Draft::Format || draft == Draft::Latency)
+			_operation.HoldIncompleteAudioDraft(_workspace->Settings().AudioDraftRevision());
 		if (draft == Draft::Midi) _operation.SubmitMidi(_workspace->Settings().MidiDraft(), _workspace->Settings().MidiDraftRevision());
 		if (draft != Draft::None) return ActionResult::NoAction();
 	}

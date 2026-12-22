@@ -29,6 +29,11 @@ void NinjamController::SetAudioFormat(unsigned int sampleRate,
 	_session.SetAudioFormat(sampleRate, blockSize, numInputChannels, numOutputChannels, inLatencySamps, outLatencySamps);
 }
 
+void NinjamController::SetHardwareLatencies(unsigned int input, unsigned int output)
+{
+	_session.SetHardwareLatencies(input, output);
+}
+
 NinjamSessionPumpResult NinjamController::Pump()
 {
 	auto result = _session.Pump();

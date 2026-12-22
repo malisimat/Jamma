@@ -2163,6 +2163,7 @@ void Workspace::ApplyControlPresentation(SessionControl::Presentation presentati
 		presentation.RecordingAdcChannels, presentation.RecordingDacChannels, presentation.RecordingStatus);
 	_settingsControls->SetDeviceStatus(presentation.DeviceStatus);
 	_settingsControls->SetActiveAudioStatus(presentation.ActiveAudioStatus);
+	_settingsControls->SetActiveAudio(std::move(presentation.ActiveAudio));
 	_settingsControls->SetFileStatus(presentation.FileStatus);
 	if (presentation.PagesChanged && presentation.Midi)
 	{

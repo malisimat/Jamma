@@ -39,13 +39,17 @@ namespace io
 			std::string Name; // The name of the device (used for matching rig preferences)
 			unsigned int SampleRate = constants::DefaultSampleRate; // The sample rate of the stream, in Hz
 			unsigned int BufSize = 0u; // The buffer size used by the device
-			unsigned int LatencyIn = 0u; // The input latency, in samples
-			unsigned int LatencyOut = 0u; // The output latency, in samples
+			// An absent override selects Auto. An explicit zero selects Manual.
+			std::optional<int> ManualInputLatency;
+			std::optional<int> ManualOutputLatency;
+			static constexpr const char* InputLatencyOverrideKey = "inputlatencyoverride";
+			static constexpr const char* OutputLatencyOverrideKey = "outputlatencyoverride";
 			unsigned int NumBuffers = 0u; // The number of buffers used by the device, if applicable
 			unsigned int NumChannelsIn = 0u; // The number of input channels used in current scene
 			unsigned int NumChannelsOut = 0u; // The number of output channels used in current scene
 
 			static std::optional<AudioSettings> FromJson(const Json::JsonPart& json);
+			static bool ReadLatencyOverride(const Json::JsonPart& json, const char* key, std::optional<int>& result);
 			bool operator==(const AudioSettings&) const = default;
 		};
 

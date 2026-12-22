@@ -1240,7 +1240,7 @@ TEST(TriggerPredelayStation, RouterDrainsEveryEndpointBeforeClosingAndCapturesUp
     }
 }
 
-TEST(TriggerPredelayStation, ZeroReportedHardwareLatencyUsesConfiguredSourceAge)
+TEST(TriggerPredelayStation, ZeroEffectiveHardwareLatencyUsesCaptureAlignment)
 {
     auto station = TriggerPredelayStationTest::MakeStation();
     auto action = TriggerPredelayStationTest::Start(100000u, 0.0);
@@ -1248,14 +1248,15 @@ TEST(TriggerPredelayStation, ZeroReportedHardwareLatencyUsesConfiguredSourceAge)
     action.MidiInputDevices.clear();
     io::UserConfig config;
     config.Audio.SampleRate = 48000u;
-    config.Audio.LatencyIn = 100000u;
+    config.Audio.ManualInputLatency = 100000;
     action.SetUserConfig(config);
     audio::AudioStreamParams params;
     params.SampleRate = 48000u;
     params.InputLatency = 0u;
     action.SetAudioParams(params);
     ASSERT_TRUE(station->OnAction(action).IsEaten);
-    EXPECT_EQ(100000u, station->GetLoopTakes().back()->CaptureTiming().SourceAgeSamps);
+    EXPECT_EQ(config.TriggerLoopAlignmentSamps(params.SampleRate),
+        station->GetLoopTakes().back()->CaptureTiming().SourceAgeSamps);
 }
 
 TEST(TriggerPredelayStation, FirstAudioAndMixedMasterReserveCompensatedOrigin)

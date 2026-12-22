@@ -28,6 +28,8 @@ namespace audio
 		~OutputRecorder();
 		void Start(io::FloatWaveFormat format, unsigned int blockFrames, MakeSink makeSink,
 			OutputRecordingInputs inputs = {});
+		static bool CanBuffer(unsigned int sampleRate, unsigned int blockFrames, unsigned int outputChannels,
+			unsigned int inputChannels, std::uint64_t delayFrames) noexcept;
 		void Stop();
 		void Pump();
 		void Join();

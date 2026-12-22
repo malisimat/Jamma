@@ -428,8 +428,7 @@ void NinjamConnection::SetAudioFormat(unsigned int sampleRate,
 	_numOutputChannels = std::max(
 		numOutputChannels > 0 ? numOutputChannels : 2u,
 		MinimumOutputChannels);
-	_inLatencySamps = inLatencySamps;
-	_outLatencySamps = outLatencySamps;
+	SetHardwareLatencies(inLatencySamps, outLatencySamps);
 	_ResizeScratchBuffers(_blockSize, _InputScratchChannelCapacity());
 	if constexpr (ExportLatencyCompensationEnabled)
 		_ResizeExportDelayLines();
@@ -440,6 +439,12 @@ void NinjamConnection::SetAudioFormat(unsigned int sampleRate,
 	{
 		_client->config_remote_autochan_nch = static_cast<int>(_numOutputChannels);
 	}
+}
+
+void NinjamConnection::SetHardwareLatencies(unsigned int input, unsigned int output)
+{
+	_inLatencySamps = input;
+	_outLatencySamps = output;
 }
 
 void NinjamConnection::_ResizeExportDelayLines()

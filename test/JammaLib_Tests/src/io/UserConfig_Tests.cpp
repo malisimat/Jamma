@@ -78,8 +78,8 @@ TEST(UserConfig, ParsesAudioSettings) {
 	ASSERT_TRUE(audio.has_value());
 	ASSERT_EQ(0, audio.value().Name.compare("Soundblaster"));
 	ASSERT_EQ(12, audio.value().BufSize);
-	ASSERT_EQ(212, audio.value().LatencyIn);
-	ASSERT_EQ(212, audio.value().LatencyOut);
+	EXPECT_FALSE(audio->ManualInputLatency);
+	EXPECT_FALSE(audio->ManualOutputLatency);
 	ASSERT_EQ(6, audio.value().NumChannelsIn);
 	ASSERT_EQ(8, audio.value().NumChannelsOut);
 }
@@ -219,8 +219,8 @@ TEST(UserConfig, ParsesFile) {
 
 	ASSERT_EQ(0, cfg.value().Audio.Name.compare("HDMI"));
 	ASSERT_EQ(255, cfg.value().Audio.BufSize);
-	ASSERT_EQ(414, cfg.value().Audio.LatencyIn);
-	ASSERT_EQ(414, cfg.value().Audio.LatencyOut);
+	EXPECT_FALSE(cfg->Audio.ManualInputLatency);
+	EXPECT_FALSE(cfg->Audio.ManualOutputLatency);
 	ASSERT_EQ(0, cfg.value().Audio.NumChannelsIn);
 	ASSERT_EQ(10, cfg.value().Audio.NumChannelsOut);
 
@@ -267,7 +267,19 @@ TEST(UserConfig, RequiredSectionsAndLegacyDeviceShapesKeepTheirParsingRules)
 	ASSERT_TRUE(defaults);
 	EXPECT_EQ(constants::DefaultBufferSizeSamps, defaults->Audio.BufSize);
 	EXPECT_EQ(2u, defaults->Audio.NumChannelsIn);
-	EXPECT_EQ(512u, defaults->Audio.LatencyIn);
+	EXPECT_FALSE(defaults->Audio.ManualInputLatency);
+	EXPECT_FALSE(defaults->Audio.ManualOutputLatency);
+
+	const auto manual = parse(R"({"audio":{"inputlatencyoverride":0,"outputlatencyoverride":654}})");
+	ASSERT_TRUE(manual);
+	EXPECT_EQ(0, manual->Audio.ManualInputLatency);
+	EXPECT_EQ(654, manual->Audio.ManualOutputLatency);
+	for (const auto* invalid : {
+		R"({"audio":{"inputlatencyoverride":-1}})",
+		R"({"audio":{"inputlatencyoverride":1.5}})",
+		R"({"audio":{"outputlatencyoverride":2147483648}})",
+		R"({"audio":{"outputlatencyoverride":null}})" })
+		EXPECT_FALSE(parse(invalid));
 	EXPECT_EQ(constants::DefaultMidiSeamMergeWindowMs, defaults->Loop.MidiSeamMergeWindowMs);
 	EXPECT_EQ(constants::DefaultDebounceMs, defaults->Trigger.DebounceMs);
 	EXPECT_TRUE(defaults->Midi.Devices.empty());
@@ -597,8 +609,8 @@ TEST(UserConfig, DefaultConstructedAudioHasDefinedUnavailableValues)
 {
     UserConfig config;
     EXPECT_EQ(0u, config.Audio.BufSize);
-    EXPECT_EQ(0u, config.Audio.LatencyIn);
-    EXPECT_EQ(0u, config.Audio.LatencyOut);
+    EXPECT_FALSE(config.Audio.ManualInputLatency);
+    EXPECT_FALSE(config.Audio.ManualOutputLatency);
     EXPECT_EQ(0u, config.Audio.NumBuffers);
     EXPECT_EQ(0u, config.Audio.NumChannelsIn);
     EXPECT_EQ(0u, config.Audio.NumChannelsOut);

@@ -1,6 +1,11 @@
 #include "../../../console/DiagnosticThread.h"
 #include "AudioDevice.h"
 #include "AsioStream.h"
+#include "OutputRecorder.h"
+#include "ChannelMixer.h"
+#include "PlaybackRate.h"
+#include "Constants.h"
+#include <sstream>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -12,7 +17,7 @@ void AudioDevice::ReportBackendError(RtAudioError::Type type, const std::string&
 	console::DiagnosticThread::BackendError(static_cast<int>(type), message);
 }
 
-void AudioStreamParams::PrintParams()
+void AudioStreamParams::PrintParams() const
 {
 	std::cout << "[ASIO] running " << Name << " rate=" << SampleRate
 		<< " input=" << NumInputChannels << " output=" << NumOutputChannels
@@ -57,8 +62,6 @@ bool AudioDevice::Start()
 		if (!_stream->isStreamRunning()) _stream->startStream();
 		if (!_stream->isStreamRunning()) return false;
 		_streamState = StreamState::RUNNING;
-		_audioStreamParams.InputLatency = static_cast<unsigned int>(_stream->getInputStreamLatency());
-		_audioStreamParams.OutputLatency = static_cast<unsigned int>(_stream->getOutputStreamLatency());
 		return true;
 	}
 	catch (const RtAudioError& err)
@@ -113,6 +116,162 @@ bool AudioDevice::Resume()
 }
 
 AudioStreamParams AudioDevice::GetAudioStreamParams() { return _audioStreamParams; }
+
+AudioStreamParams AudioDevice::ObserveLatencies(std::uint64_t settingsRevision)
+{
+	auto observed = _audioStreamParams;
+	observed.LatencyReport = _stream ? _stream->QueryLatencies() : AsioLatencyReport{};
+	observed.InputLatency = observed.OutputLatency = 0u;
+	observed.InputLatencySource = observed.OutputLatencySource = LatencySource::Inactive;
+	observed.LatencyRevision = ++_nextLatencyRevision;
+	if (!observed.StreamRevision) observed.StreamRevision = observed.LatencyRevision;
+	observed.SettingsRevision = settingsRevision;
+	return observed;
+}
+
+void AudioDevice::SetResolvedLatencies(const AudioStreamParams& params) noexcept
+{
+	_audioStreamParams.LatencyReport = params.LatencyReport;
+	_audioStreamParams.InputLatency = params.InputLatency;
+	_audioStreamParams.OutputLatency = params.OutputLatency;
+	_audioStreamParams.InputLatencySource = params.InputLatencySource;
+	_audioStreamParams.OutputLatencySource = params.OutputLatencySource;
+	_audioStreamParams.StreamRevision = params.StreamRevision;
+	_audioStreamParams.SettingsRevision = params.SettingsRevision;
+	_audioStreamParams.LatencyRevision = params.LatencyRevision;
+}
+
+bool AudioDevice::ValidateLatencyIntent(const io::UserConfig::AudioSettings& settings, std::string& error)
+{
+	const auto valid = [](std::optional<int> samples)
+	{
+		return !samples || (*samples >= 0 && static_cast<unsigned int>(*samples) <= constants::MaxLoopBufferSize);
+	};
+	if (valid(settings.ManualInputLatency) && valid(settings.ManualOutputLatency)) return true;
+	error = "Manual audio latency is outside the supported sample range";
+	return false;
+}
+
+bool AudioDevice::ResolveLatencies(AudioStreamParams& params,
+	const io::UserConfig::AudioSettings& settings, std::string& error)
+{
+	error.clear();
+	if (!ValidateLatencyIntent(settings, error)) return false;
+	if (params.BufSize == 0u || params.BufSize > constants::MaxBlockSize)
+	{
+		error = "Negotiated audio buffer exceeds engine block capacity";
+		return false;
+	}
+	const auto resolve = [](unsigned int channels, std::optional<int> manual,
+		std::optional<unsigned int> device, unsigned int& samples, LatencySource& source)
+	{
+		samples = 0u;
+		source = LatencySource::Inactive;
+		if (!channels) return true;
+		if (manual)
+		{
+			samples = static_cast<unsigned int>(*manual);
+			source = LatencySource::Manual;
+		}
+		else if (device)
+		{
+			samples = *device;
+			source = LatencySource::Device;
+		}
+		else return false;
+		return true;
+	};
+	const bool input = resolve(params.NumInputChannels, settings.ManualInputLatency, params.LatencyReport.InputSamples,
+		params.InputLatency, params.InputLatencySource);
+	const bool output = resolve(params.NumOutputChannels, settings.ManualOutputLatency, params.LatencyReport.OutputSamples,
+		params.OutputLatency, params.OutputLatencySource);
+	if (!input || !output)
+	{
+		error = !input ? "Input latency is unavailable; enter a Manual input latency"
+			: "Output latency is unavailable; enter a Manual output latency";
+		return false;
+	}
+
+	const auto history = io::UserConfig::TriggerHistorySamples(params.SampleRate);
+	if (!history)
+	{
+		error = "Negotiated sample rate exceeds capture history limits";
+		return false;
+	}
+	const auto alignment = static_cast<std::uint64_t>(*history) + constants::MaxLoopFadeSamps;
+	const auto sourceAge = (std::max)(alignment, static_cast<std::uint64_t>(params.InputLatency));
+	const auto sourceHistory = static_cast<std::uint64_t>(params.SampleRate) * 2u + constants::MaxLoopFadeSamps;
+	const auto mixerFrames = alignment - (std::min)(alignment, static_cast<std::uint64_t>(params.InputLatency)) + params.BufSize;
+	const auto dacFrames = (std::max)(ChannelMixer::DefaultBufferSize, params.BufSize);
+	const auto rateHistoryFrames = (std::max)(static_cast<std::uint64_t>(params.SampleRate) * 2u,
+		alignment + params.InputLatency) + 130u;
+	// A positive trigger pre-delay can pin an additional history window at the seam.
+	if (sourceAge + *history > sourceHistory || sourceAge + params.OutputLatency > sourceHistory ||
+		sourceAge + params.OutputLatency > (std::numeric_limits<std::int32_t>::max)() ||
+		!PlaybackRateHistory::CanPrepareCaptureHistory(rateHistoryFrames) ||
+		mixerFrames * params.NumInputChannels + static_cast<std::uint64_t>(dacFrames) * params.NumOutputChannels >
+			constants::MaxLoopBufferSize)
+	{
+		error = "Audio latency exceeds supported capture history or mixer capacity";
+		return false;
+	}
+	const auto roundTrip = static_cast<std::uint64_t>(params.InputLatency) + params.OutputLatency;
+	const auto exceedsRecorderBudget = [&](unsigned int outputs, unsigned int inputs)
+	{
+		return OutputRecorder::CanBuffer(params.SampleRate, params.BufSize, outputs, inputs, 0u) &&
+			!OutputRecorder::CanBuffer(params.SampleRate, params.BufSize, outputs, inputs, roundTrip);
+	};
+	if (exceedsRecorderBudget(params.NumOutputChannels, params.NumInputChannels) ||
+		(params.NumOutputChannels >= 2u && exceedsRecorderBudget(2u, 2u)))
+	{
+		error = "Audio round-trip latency exceeds the output recording buffer";
+		return false;
+	}
+	return true;
+}
+
+void AudioDevice::LogLatencies(const char* reason, const AudioStreamParams& params,
+	const io::UserConfig::AudioSettings& settings, const std::string& error) noexcept
+try
+{
+	const auto sourceName = [](LatencySource source)
+	{
+		switch (source)
+		{
+		case LatencySource::Device: return "Device";
+		case LatencySource::Manual: return "Manual";
+		default: return "Inactive";
+		}
+	};
+	const auto ms = [&](unsigned int samples) { return params.SampleRate ? samples * 1000.0 / params.SampleRate : 0.0; };
+	std::ostringstream line;
+	line << "[ASIO latency] reason=" << reason << " streamRevision=" << params.StreamRevision
+		<< " settingsRevision=" << params.SettingsRevision << " latencyRevision=" << params.LatencyRevision
+		<< " device='" << params.Name << "' rate=" << params.SampleRate
+		<< " buffer=" << params.BufSize << " buffers=" << params.NumBuffers
+		<< " query=" << (params.LatencyReport.Queried ? std::to_string(params.LatencyReport.Status) : "unavailable")
+		<< " rawInput=" << params.LatencyReport.RawInputSamples << " rawOutput=" << params.LatencyReport.RawOutputSamples
+		<< " inputMode=" << (settings.ManualInputLatency ? "Manual" : "Auto")
+		<< " inputSamples=" << params.InputLatency << " inputSource=" << sourceName(params.InputLatencySource)
+		<< " inputMs=" << ms(params.InputLatency)
+		<< " outputMode=" << (settings.ManualOutputLatency ? "Manual" : "Auto")
+		<< " outputSamples=" << params.OutputLatency << " outputSource=" << sourceName(params.OutputLatencySource)
+		<< " outputMs=" << ms(params.OutputLatency);
+	if (!error.empty()) line << " error='" << error << "'";
+	std::cout << line.str() << std::endl;
+}
+catch (...) {}
+
+void AudioDevice::LogLatencyRejection(const char* reason, const io::UserConfig::AudioSettings& settings,
+	std::uint64_t settingsRevision, const std::string& error) noexcept
+try
+{
+	AudioStreamParams attempted{settings.Name, settings.SampleRate, settings.NumBuffers, settings.BufSize,
+		0u, 0u, settings.NumChannelsIn, settings.NumChannelsOut};
+	attempted.SettingsRevision = settingsRevision;
+	LogLatencies(reason, attempted, settings, error);
+}
+catch (...) {}
 
 AsioInventory AudioDevice::DiscoverAsio()
 {
@@ -272,17 +431,26 @@ std::optional<std::unique_ptr<AudioDevice>> AudioDevice::Open(
 	std::function<void(RtAudioError::Type, const std::string&)> onError,
 	io::UserConfig::AudioSettings settings, void* audioSink, bool generatedRig,
 	const AsioInventory* suppliedInventory, AsioOpenReport* report,
-	const std::function<void(const AudioStreamParams&)>& prepareForStart, bool exactSelection)
+	const std::function<void(const AudioStreamParams&)>& prepareForStart, bool exactSelection,
+	std::uint64_t settingsRevision, const char* reason)
 {
 	(void)onError; // The bounded backend mailbox handles callbacks, including asynchronous faults.
 	AsioInventory discovered;
 	if (!suppliedInventory) { discovered = DiscoverAsio(); suppliedInventory = &discovered; }
 	if (report) *report = {};
 	std::string validationError;
+	if (!ValidateLatencyIntent(settings, validationError))
+	{
+		LogLatencyRejection(reason, settings, settingsRevision, validationError);
+		if (report) { AsioAttempt failed; failed.Name = settings.Name; failed.Error = validationError;
+			report->Attempts.push_back(std::move(failed)); }
+		return std::nullopt;
+	}
 	const auto exactId = exactSelection ? ValidateExactSelection(*suppliedInventory, settings, validationError) :
 		std::optional<unsigned int>{};
 	if (exactSelection && !exactId)
 	{
+		LogLatencyRejection(reason, settings, settingsRevision, validationError);
 		if (report) { AsioAttempt failed; failed.Name = settings.Name; failed.Error = validationError;
 			report->Attempts.push_back(std::move(failed)); }
 		return std::nullopt;
@@ -331,6 +499,8 @@ std::optional<std::unique_ptr<AudioDevice>> AudioDevice::Open(
 					<< " input=" << inputs << " output=" << outputs << " rate=" << rate
 					<< " buffer=" << settings.BufSize << " buffers=" << settings.NumBuffers << std::endl;
 				std::unique_ptr<AudioDevice> openedDevice;
+				AudioStreamParams params{candidate->Name, rate, settings.NumBuffers, settings.BufSize, 0u, 0u, inputs, outputs};
+				params.SettingsRevision = settingsRevision;
 				try
 				{
 					auto stream = std::make_unique<AsioStream>();
@@ -364,15 +534,15 @@ std::optional<std::unique_ptr<AudioDevice>> AudioDevice::Open(
 					if (!attempt.Opened) { attempt.Error = "stream did not open"; }
 					else
 					{
-						// ASIO publishes its latencies during openStream, before the first
-						// callback. Prepare the host with those same values before startStream.
-						AudioStreamParams params{ candidate->Name, stream->getStreamSampleRate(), options.numberOfBuffers,
-							bufferSize,
-							static_cast<unsigned int>(stream->getInputStreamLatency()),
-							static_cast<unsigned int>(stream->getOutputStreamLatency()),
-							inputs, outputs };
+						params.SampleRate = stream->getStreamSampleRate();
+						params.NumBuffers = options.numberOfBuffers;
+						params.BufSize = bufferSize;
 						openedDevice = std::make_unique<AudioDevice>(params, std::move(stream));
+						params = openedDevice->ObserveLatencies(settingsRevision);
+						if (!ResolveLatencies(params, settings, attempt.Error))
+							throw std::runtime_error(attempt.Error);
 						if (prepareForStart) prepareForStart(params);
+						openedDevice->SetResolvedLatencies(params);
 						try
 						{
 							attempt.Started = openedDevice->Start();
@@ -380,6 +550,7 @@ std::optional<std::unique_ptr<AudioDevice>> AudioDevice::Open(
 							{
 								params = openedDevice->GetAudioStreamParams();
 								if (report) { report->Attempts.push_back(attempt); report->StartedParams = params; }
+								LogLatencies(reason, params, settings);
 								params.PrintParams();
 								return openedDevice;
 							}
@@ -391,6 +562,7 @@ std::optional<std::unique_ptr<AudioDevice>> AudioDevice::Open(
 				catch (const RtAudioError& err) { attempt.Error = err.getMessage(); }
 				catch (const std::exception& err) { attempt.Error = err.what(); }
 				catch (...) { attempt.Error = "stream preparation failed"; }
+				LogLatencies(reason, params, settings, attempt.Error);
 				if (openedDevice && !openedDevice->TryStop())
 				{
 					attempt.Error += "; backend teardown could not be confirmed";

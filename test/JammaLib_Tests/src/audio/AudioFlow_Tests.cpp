@@ -552,8 +552,6 @@ public:
 		}
 		station->SetVisible(true); station->SetEnabled(true); station->CommitChanges();
 		auto mixer = MakeChannelMixer(channels, age + 2u * block);
-		config.Audio.LatencyIn = inputLatency;
-		config.Audio.LatencyOut = outputLatency;
 		audio::AudioStreamParams stream;
 		stream.SampleRate = 48000u; stream.InputLatency = inputLatency; stream.OutputLatency = outputLatency;
 		engine::DualBinding activate, ditch;
@@ -798,7 +796,6 @@ TEST(AudioFlow, Delly9FirstMasterUsesOriginalStereoPassBeforeDelayedCaptureArriv
 		SCOPED_TRACE(enabled);
 		io::UserConfig config;
 		config.Audio.SampleRate = rate; config.Audio.BufSize = block;
-		config.Audio.LatencyIn = inputLatency; config.Audio.LatencyOut = 177u;
 		config.Audio.NumChannelsIn = 8u; config.Audio.NumChannelsOut = 8u;
 		config.Loop.FadeSamps = 800u; config.Loop.SeedGrainMinMs = 300u;
 		config.Loop.SeedGrainTargetMaxMs = 3000u; config.Loop.SeedBpmMin = 80u;
@@ -1949,8 +1946,6 @@ TEST(AudioCallbackRealtime, PreparedCallbackDoesNotAllocateOrFree)
 	config.Audio.Name = std::string(192u, 'c');
 	config.Audio.SampleRate = 48000u;
 	config.Audio.BufSize = 128u;
-	config.Audio.LatencyIn = 0u;
-	config.Audio.LatencyOut = 0u;
 	config.Audio.NumBuffers = 2u;
 	config.Audio.NumChannelsIn = 1u;
 	config.Audio.NumChannelsOut = 1u;
@@ -2710,8 +2705,6 @@ TEST(AudioCallbackRealtime, PreparedCallbackWithSceneTickDoesNotAllocate)
 	config.Audio.Name = "test-device";
 	config.Audio.SampleRate = 48000u;
 	config.Audio.BufSize = 128u;
-	config.Audio.LatencyIn = 0u;
-	config.Audio.LatencyOut = 0u;
 	config.Audio.NumBuffers = 2u;
 	config.Audio.NumChannelsIn = 1u;
 	config.Audio.NumChannelsOut = 1u;

@@ -63,16 +63,18 @@ namespace gui
 		struct AudioDeviceChange { std::string Name; };
 		enum class AudioField { Inputs, Outputs, SampleRate, BufferSize };
 		struct AudioValueChange { AudioField Field; unsigned int Value; };
+		struct AudioLatencyModeChange { bool Output; bool Manual; };
+		struct AudioLatencySamplesChange { bool Output; std::optional<int> Samples; };
 		struct MidiDeviceChange { std::size_t Choice; std::string Name, RegistryId; bool Enabled; };
 		using DeviceChange = std::variant<SaveSession, LoadSession, RefreshMidi, RefreshAudio,
-			AudioDeviceChange, AudioValueChange, MidiDeviceChange>;
+			AudioDeviceChange, AudioValueChange, AudioLatencyModeChange, AudioLatencySamplesChange, MidiDeviceChange>;
 		struct DevicePages { std::vector<GuiSettingEntry> Audio, Midi; };
 		using Change = std::variant<ViewModeChange, GlobalQuantisationChange, ChannelChange,
 			OffsetChange, PlaybackRateChange, RequestServerTempo, ToggleAudioPause, SetOutputRecording,
 			SetOutputRecordingMode, MetronomeChange, MetronomeLevelChange, SubdivisionChange, TapTempo, Reclock,
 			UseMaster, SyncToServer, ResetAll>;
 
-		enum class DraftChange { None, Device, Channels, Format, Midi };
+		enum class DraftChange { None, Device, Channels, Format, Latency, Midi };
 		DraftChange EditDeviceDraft(const DeviceChange& command, const audio::AsioInventory& inventory,
 			const std::vector<io::UserConfig::SerialSettings>& serialDevices, bool allowRateFallback,
 			unsigned int activeSampleRate);
@@ -81,6 +83,8 @@ namespace gui
 		void AcceptAudioDraft(io::UserConfig::AudioSettings value, std::uint64_t revision) { if (revision == _audioDraftRevision) _audioDraft = std::move(value); }
 		void AcceptMidiDraft(std::vector<io::UserConfig::MidiSettings> value, std::uint64_t revision) { if (revision == _midiDraftRevision) _midiDraft = std::move(value); }
 		const io::UserConfig::AudioSettings& AudioDraft() const noexcept { return _audioDraft; }
+		bool AudioDraftComplete() const noexcept;
+		void SetActiveAudio(std::optional<audio::AudioStreamParams> params);
 		const std::vector<io::UserConfig::MidiSettings>& MidiDraft() const noexcept { return _midiDraft; }
 		void SetAudioDraftFromStream(const audio::AudioStreamParams& params);
 		void SetAudioDraft(io::UserConfig::AudioSettings value) { _audioDraft = std::move(value); }
@@ -134,6 +138,8 @@ namespace gui
 		static constexpr unsigned int AudioInputControlIndex = 7201u;
 		static constexpr unsigned int RefreshMidiControlIndex = 7206u;
 		static constexpr unsigned int RefreshAudioControlIndex = 7207u;
+		static constexpr unsigned int AudioLatencyModeControlIndex = 7220u;
+		static constexpr unsigned int AudioLatencySamplesControlIndex = 7222u;
 		static constexpr unsigned int SaveSessionControlIndex = 7210u;
 		static constexpr unsigned int LoadSessionControlIndex = 7211u;
 		static constexpr unsigned int DefaultSessionControlIndex = 7212u;
@@ -179,6 +185,22 @@ namespace gui
 		std::vector<unsigned int> _audioRateChoices;
 		std::string _audioRateDeviceName;
 		std::array<std::shared_ptr<GuiNumericInput>, 4> _audioInputs;
+		class LatencySamplesInput;
+		struct LatencyRow
+		{
+			std::shared_ptr<GuiDropDown> Mode;
+			std::shared_ptr<GuiTextBox> Samples;
+			std::shared_ptr<GuiLabel> Milliseconds;
+			std::shared_ptr<GuiCommandReceiver> ModeBinding, SamplesBinding;
+			bool AwaitingSamples = false;
+			bool InvalidSamples = false;
+		};
+		std::array<LatencyRow, 2> _latencyRows;
+		std::optional<audio::AudioStreamParams> _activeAudio;
+		std::shared_ptr<GuiLabel> _activeLatencyStatus;
+		std::string _deviceStatusText;
+		void _RefreshDeviceStatus();
+		void _RefreshLatencyDraft(const io::UserConfig::AudioSettings& draft, bool updateManualText);
 		struct MidiDeviceChoice
 		{
 			std::string HardwareName, RegistryId;

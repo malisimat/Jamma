@@ -2348,14 +2348,7 @@ unsigned int Trigger::CalcInputAlignedDelaySamps(const std::optional<io::UserCon
 	if (!cfg.has_value())
 		return 0u;
 
-	// Resolve latency from runtime stream params first; fallback to configured
-	// input latency if stream params are unavailable or report 0.
-	auto inputLatency = params.has_value() ?
-		params.value().InputLatency :
-		0u;
-
-	if (0u == inputLatency)
-		inputLatency = cfg.value().Audio.LatencyIn;
+	const auto inputLatency = params ? params->InputLatency : 0u;
 
 	// Audio written this callback corresponds to older captured ADC samples:
 	// hardware input latency + additional ring-buffer read delay.

@@ -74,8 +74,6 @@ static std::pair<UserConfig, AudioStreamParams> MakeAudioConfig(unsigned int num
 	cfg.Audio.NumBuffers = 1u;
 	cfg.Audio.NumChannelsIn = numChans;
 	cfg.Audio.NumChannelsOut = numChans;
-	cfg.Audio.LatencyIn = 0u;
-	cfg.Audio.LatencyOut = 0u;
 	cfg.Trigger.PreDelaySamps = 0u;
 
 	AudioStreamParams streamParams{};
@@ -337,9 +335,7 @@ static void SimulateAudioCallback(ChannelMixer& chanMixer,
 	std::uint32_t& deviceSample)
 {
 	station->BeginCaptureAudioBoundary(deviceSample, deviceSample, deviceSample);
-	auto inLatency = (0u == streamParams.InputLatency) ?
-		cfg.Audio.LatencyIn :
-		streamParams.InputLatency;
+	const auto inLatency = streamParams.InputLatency;
 
 	chanMixer.FromAdc(inBuf, numChans, numSamps);
 	chanMixer.InitPlay(0u, numSamps);

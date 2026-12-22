@@ -430,13 +430,11 @@ void NinjamSession::Start(const io::JamFile::NinjamConfig& config)
 	auto conn = std::make_unique<NinjamConnection>(
 		config.Host, config.User, config.Pass, config.WorkDir);
 
-	conn->SetAudioFormat(
-		_audioSampleRate.load(std::memory_order_relaxed),
-		_audioBlockSize.load(std::memory_order_relaxed),
-		_audioNumInputChannels.load(std::memory_order_relaxed),
-		_audioNumOutputChannels.load(std::memory_order_relaxed),
-		_audioInLatencySamps.load(std::memory_order_relaxed),
-		_audioOutLatencySamps.load(std::memory_order_relaxed));
+	{
+		std::scoped_lock lifecycleLock(_lifecycleMutex);
+		conn->SetAudioFormat(_audioSampleRate, _audioBlockSize, _audioNumInputChannels,
+			_audioNumOutputChannels, _audioInLatencySamps, _audioOutLatencySamps);
+	}
 
 	std::cout << "[NINJAM] Auto-connect enabled from JAM config" << std::endl;
 	std::cout << "[NINJAM] Type a message and press Enter to chat" << std::endl;
@@ -448,6 +446,8 @@ void NinjamSession::Start(const io::JamFile::NinjamConfig& config)
 
 	{
 		std::scoped_lock lifecycleLock(_lifecycleMutex);
+		// A latency-only edit can complete while Connect is in progress.
+		conn->SetHardwareLatencies(_audioInLatencySamps, _audioOutLatencySamps);
 		auto* published = conn.get();
 		_ownedConnection = std::move(conn);
 		_connection.store(published, std::memory_order_seq_cst);
@@ -542,6 +542,7 @@ void NinjamSession::SetAudioFormat(unsigned int sampleRate,
 	unsigned int inLatencySamps,
 	unsigned int outLatencySamps)
 {
+	std::scoped_lock lifecycleLock(_lifecycleMutex);
 	const bool sampleRateChanged = _audioSampleRate != sampleRate;
 	_audioSampleRate = sampleRate;
 	_audioBlockSize = blockSize;
@@ -555,6 +556,14 @@ void NinjamSession::SetAudioFormat(unsigned int sampleRate,
 		conn->SetAudioFormat(sampleRate, blockSize, numInputChannels, numOutputChannels, inLatencySamps, outLatencySamps);
 	// Existing session-epoch ownership invalidates old sample-unit observations.
 	if (sampleRateChanged) _forceUnavailableEdge.store(true, std::memory_order_release);
+}
+
+void NinjamSession::SetHardwareLatencies(unsigned int input, unsigned int output)
+{
+	std::scoped_lock lifecycleLock(_lifecycleMutex);
+	_audioInLatencySamps = input;
+	_audioOutLatencySamps = output;
+	if (_ownedConnection) _ownedConnection->SetHardwareLatencies(input, output);
 }
 
 NinjamRemoteTiming NinjamSession::ProcessExportBlock(const float* interleavedDacOutput,

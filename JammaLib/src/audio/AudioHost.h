@@ -82,7 +82,12 @@ namespace audio
 		// Serialized control owner only; caller excludes job/session/MIDI writers.
 		bool BeginQuiescence(QuiescenceState& state, std::string& error);
 		bool EndQuiescence(const QuiescenceState& state, std::string& error);
-		bool Reconfigure(const io::UserConfig::AudioSettings& settings, std::string& error);
+		bool Reconfigure(const io::UserConfig::AudioSettings& settings, std::string& error,
+			std::uint64_t settingsRevision = 0u);
+		enum class LatencyChange { Applied, Deferred, Failed };
+		bool IsLatencyOnlyChange(const io::UserConfig::AudioSettings& settings);
+		LatencyChange ApplyLatencySettings(const io::UserConfig::AudioSettings& settings,
+			std::uint64_t settingsRevision, std::string& error);
 		const AsioInventory& GetAsioInventory() const noexcept { return _asioInventory; }
 
 		void SetStations(std::shared_ptr<const std::vector<std::shared_ptr<engine::Station>>> stations, std::uint64_t revision = 0u);
@@ -151,7 +156,7 @@ namespace audio
 		OutputRecorder& Recording() noexcept { return *_outputRecorder; }
 		// Both control owners have stopped or have yet to start their callbacks.
 		void TransferRecordingTo(AudioHost& successor) noexcept;
-		bool HasMatchingRunningStream(const io::UserConfig::AudioSettings& request);
+		bool HasMatchingStream(const io::UserConfig::AudioSettings& request);
 		bool HasOpenStream(); // Serialized control callers; includes paused streams.
 		// Window lifecycle owner: notification observation only, no hardware polling.
 		bool ObserveBackendReset(bool deviceChange = false,
@@ -229,6 +234,10 @@ namespace audio
 		friend class LocalMasterPromotionSafetyTestAccess;
 		bool TryEnterCallback() noexcept;
 		void PrepareStream(const AudioStreamParams& params);
+		void PrepareCaptureCompensation(const AudioStreamParams& params);
+		bool CaptureBusyAtBoundary();
+		bool ApplyObservedLatencies(const io::UserConfig::AudioSettings& settings,
+			std::uint64_t settingsRevision, const char* reason, std::string& error);
 		void LeaveCallback() noexcept;
 		class CallbackLease
 		{

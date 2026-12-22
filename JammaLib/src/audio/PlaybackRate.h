@@ -149,6 +149,7 @@ namespace audio
 		enum class Ruler { SourceOnly, SourceAndMaster };
 		explicit PlaybackRateHistory(std::size_t capacity, Ruler ruler = Ruler::SourceAndMaster);
 		// Quiescent lifecycle only: no audio OR job reader may retain this history.
+		static bool CanPrepareCaptureHistory(std::uint64_t frames) noexcept;
 		void Prepare(std::size_t capacity);
 		void Clear() noexcept;
 		void RetainFrom(std::uint64_t deviceFrame) noexcept { _retainFrom = deviceFrame; }

@@ -68,19 +68,31 @@ std::optional<UserConfig> UserConfig::FromJson(const Json::JsonPart& json)
 	return config;
 }
 
+bool UserConfig::AudioSettings::ReadLatencyOverride(const Json::JsonPart& json, const char* key, std::optional<int>& result)
+{
+	const auto field = Json::Field(json, key);
+	if (!field) { result.reset(); return true; }
+	const auto samples = std::get_if<unsigned long>(field);
+	if (!samples || *samples > static_cast<unsigned long>((std::numeric_limits<int>::max)())) return false;
+	result = static_cast<int>(*samples);
+	return true;
+}
+
 std::optional<UserConfig::AudioSettings> UserConfig::AudioSettings::FromJson(const Json::JsonPart& json)
 {
-	// Parsed audio preserves the legacy defaults for a configured device.
-	return AudioSettings{
+	AudioSettings settings{
 		.Name = Json::Value<std::string>(json, "name"),
 		.SampleRate = Json::GetUnsigned(json, "samplerate").value_or(constants::DefaultSampleRate),
 		.BufSize = Json::GetUnsigned(json, "bufsize").value_or(constants::DefaultBufferSizeSamps),
-		.LatencyIn = Json::GetUnsigned(json, "inlatency").value_or(512u),
-		.LatencyOut = Json::GetUnsigned(json, "outlatency").value_or(512u),
 		.NumBuffers = Json::GetUnsigned(json, "numbuffers").value_or(4u),
 		.NumChannelsIn = Json::GetUnsigned(json, "numchannelsin").value_or(2u),
 		.NumChannelsOut = Json::GetUnsigned(json, "numchannelsout").value_or(2u)
 	};
+	if (!ReadLatencyOverride(json, InputLatencyOverrideKey, settings.ManualInputLatency) ||
+		!ReadLatencyOverride(json, OutputLatencyOverrideKey, settings.ManualOutputLatency)) return std::nullopt;
+	if (Json::Field(json, "inlatency") || Json::Field(json, "outlatency"))
+		std::clog << "[Audio] Ignoring legacy latency values; using Auto for directions without overrides.\n";
+	return settings;
 }
 
 std::optional<UserConfig::LoopSettings> UserConfig::LoopSettings::FromJson(const Json::JsonPart& json)

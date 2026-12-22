@@ -430,81 +430,58 @@ namespace audio
 		if (const auto stations = _audioStations.load())
 			for (const auto& station : *stations)
 				if (station) station->SetNumDacChannels(_audioDevice->GetAudioStreamParams().NumOutputChannels);
-		_publishedStreamParams.store(std::make_shared<const AudioStreamParams>(
-			_audioDevice->GetAudioStreamParams()), std::memory_order_release);
+		_publishedStreamParams.store(std::make_shared<const AudioStreamParams>(actual), std::memory_order_release);
+		AudioDevice::LogLatencies("startup-applied", actual, _userConfig.Audio);
 		_callbackRecoveryBlocked.store(false, std::memory_order_release);
 		if (admissionWasOpen) ReopenCallbackAdmission();
 		return true;
 	}
 
-	void AudioHost::PrepareStream(const AudioStreamParams& audioStreamParams)
+	void AudioHost::PrepareCaptureCompensation(const AudioStreamParams& params)
 	{
-		if (audioStreamParams.BufSize == 0u || audioStreamParams.BufSize > constants::MaxBlockSize)
-			throw std::runtime_error("Negotiated audio buffer exceeds engine block capacity");
-		_preparedStreamParams = audioStreamParams;
+		const auto reserve = io::UserConfig::TriggerHistorySamples(params.SampleRate).value();
+		// One descriptor per callback, even when the device delivers single frames.
+		const auto window = (std::max)(static_cast<std::uint64_t>(params.SampleRate) * 2u,
+			static_cast<std::uint64_t>(reserve) + params.InputLatency + constants::MaxLoopFadeSamps) + 128u;
+		auto mixer = std::make_shared<ChannelMixer>(ChannelMixerParams{
+			_userConfig.AdcBufferDelay(params.InputLatency, params.SampleRate) + params.BufSize,
+			(std::max)(ChannelMixer::DefaultBufferSize, params.BufSize),
+			params.NumInputChannels, params.NumOutputChannels});
+		_playbackRateHistory.Prepare(static_cast<std::size_t>(window + 2u));
+		_channelMixer = std::move(mixer);
+		_rateHistoryWindow = window;
 		_captureHistoryEpochDeviceSample = _audioSampleCounter.load(std::memory_order_relaxed);
-		_callbackOutputChannels.store(audioStreamParams.NumOutputChannels, std::memory_order_release);
-		_callbackContext->OutputChannels.store(audioStreamParams.NumOutputChannels, std::memory_order_release);
-		_ninjamMetronome.Configure(audioStreamParams.SampleRate);
-		_liveInputMonitor.Prepare(audioStreamParams.NumOutputChannels, constants::MaxBlockSize);
-		_playbackRate.Configure(audioStreamParams.SampleRate);
+		if (const auto clock = _timingClock.load()) clock->BeginRecordingSeedEpoch();
+	}
 
-		auto inLatency = (0u == audioStreamParams.InputLatency) ?
-			_userConfig.Audio.LatencyIn :
-			audioStreamParams.InputLatency;
+	void AudioHost::PrepareStream(const AudioStreamParams& params)
+	{
+		// AudioDevice has checked the negotiated geometry and the effective pair.
+		PrepareCaptureCompensation(params);
+		_preparedStreamParams = params;
+		_callbackOutputChannels.store(params.NumOutputChannels, std::memory_order_release);
+		_callbackContext->OutputChannels.store(params.NumOutputChannels, std::memory_order_release);
+		_ninjamMetronome.Configure(params.SampleRate);
+		_liveInputMonitor.Prepare(params.NumOutputChannels, constants::MaxBlockSize);
+		_playbackRate.Configure(params.SampleRate);
+		_playbackControlPending = false;
+		_playbackAuthoritySuspended = false;
 
-		const auto reserve = io::UserConfig::TriggerHistorySamples(audioStreamParams.SampleRate);
-        // One descriptor per callback, sized for the entire physical pre-delay window
-        // even at one-frame callbacks. Storage is prepared with callback admission closed.
-        _rateHistoryWindow = (std::max)(static_cast<std::uint64_t>(audioStreamParams.SampleRate) * 2u, static_cast<std::uint64_t>(reserve.value_or(0u)) + inLatency + constants::MaxLoopFadeSamps) + 128u;
-        _playbackRateHistory.Prepare(static_cast<std::size_t>(_rateHistoryWindow + 2u));
-        if (const auto clock = _timingClock.load()) clock->BeginRecordingSeedEpoch();
-        _playbackControlPending = false;
-        _playbackAuthoritySuspended = false;
-		const auto outputLatency = audioStreamParams.OutputLatency != 0u ? audioStreamParams.OutputLatency : _userConfig.Audio.LatencyOut;
-		if (!reserve || static_cast<std::uint64_t>((std::max)(inLatency,
-			constants::MaxLoopFadeSamps + reserve.value_or(0u))) + outputLatency >
-			static_cast<std::uint64_t>((std::numeric_limits<long>::max)()))
-			throw std::runtime_error("Audio latency exceeds bounded trigger capture sample arithmetic");
-
-		_channelMixer->SetParams(audio::ChannelMixerParams({
-				_userConfig.AdcBufferDelay(inLatency, audioStreamParams.SampleRate) + audioStreamParams.BufSize,
-				(std::max)(audio::ChannelMixer::DefaultBufferSize, audioStreamParams.BufSize),
-				audioStreamParams.NumInputChannels,
-				audioStreamParams.NumOutputChannels }));
-
-		auto stationsSnapshot = _audioStations.load();
-		if (stationsSnapshot)
-		{
-			for (auto& station : *stationsSnapshot)
-			{
+		if (const auto stations = _audioStations.load())
+			for (const auto& station : *stations)
 				if (station)
 				{
-					station->SetupBuffers(audioStreamParams.BufSize);
-					station->SetSampleRate(static_cast<float>(audioStreamParams.SampleRate));
-                    station->ResetPlaybackRateHistoryForDevice(audioStreamParams.SampleRate);
-					station->SetNumAdcChannels(audioStreamParams.NumInputChannels);
-					if (!station->ReconfigureVstFormat(static_cast<float>(audioStreamParams.SampleRate), audioStreamParams.BufSize))
+					station->SetupBuffers(params.BufSize);
+					station->SetSampleRate(static_cast<float>(params.SampleRate));
+					station->ResetPlaybackRateHistoryForDevice(params.SampleRate);
+					station->SetNumAdcChannels(params.NumInputChannels);
+					if (!station->ReconfigureVstFormat(static_cast<float>(params.SampleRate), params.BufSize))
 						throw std::runtime_error("Plugin audio format transition failed");
 				}
-			}
-		}
 
 		if (_ninjamController)
-		{
-			auto outLatency = (0u == audioStreamParams.OutputLatency) ?
-				_userConfig.Audio.LatencyOut :
-				audioStreamParams.OutputLatency;
-
-			_ninjamController->SetAudioFormat(
-				audioStreamParams.SampleRate,
-				audioStreamParams.BufSize,
-				audioStreamParams.NumInputChannels,
-				audioStreamParams.NumOutputChannels,
-				inLatency,
-				outLatency);
-		}
-
+			_ninjamController->SetAudioFormat(params.SampleRate, params.BufSize,
+				params.NumInputChannels, params.NumOutputChannels, params.InputLatency, params.OutputLatency);
 	}
 
 	void AudioHost::Close()
@@ -574,12 +551,27 @@ namespace audio
 		if (_backendResetObserved) { error = "Audio device unavailable after driver reset"; return false; }
 		if (_backendLifetimeUncertain) { error = "Backend lifetime is uncertain; audio remains suspended"; return false; }
 		if (!CallbackAdmissionIsQuiescent()) { error = "Audio callback boundary is not quiescent"; return false; }
-		if (state.WasRunning && (!_audioDevice ||
-			(!_audioDevice->IsRunning() && !_audioDevice->Start())))
+		if (state.WasRunning && IsCallbackRecoveryBlocked()) { error = "Audio unavailable; apply audio settings to recover"; return false; }
+		bool restarted = false;
+		if (state.WasRunning && (!_audioDevice || !_audioDevice->IsRunning()))
 		{
-			_callbackRecoveryBlocked.store(true, std::memory_order_release);
-			error = "Audio could not resume; callback admission remains closed";
-			return false;
+			if (!_audioDevice || !_audioDevice->IsOpen())
+				error = "Audio stream is unavailable";
+			else if (ApplyObservedLatencies(_userConfig.Audio, GetStreamParams().SettingsRevision, "resume-verified", error))
+			{
+				restarted = _audioDevice->Start();
+				if (!restarted)
+				{
+					error = "Audio driver failed to start";
+					AudioDevice::LogLatencies("resume-failed", *_preparedStreamParams, _userConfig.Audio, error);
+				}
+			}
+			if (!error.empty())
+			{
+				_publishedStreamParams.store({}, std::memory_order_release);
+				_callbackRecoveryBlocked.store(true, std::memory_order_release);
+				return false;
+			}
 		}
 		if (!state.WasRunning && _audioDevice && _audioDevice->IsRunning() && !_audioDevice->Pause())
 		{
@@ -587,7 +579,13 @@ namespace audio
 			error = "Audio could not restore its stopped state; callback admission remains closed";
 			return false;
 		}
-		if (state.AdmissionWasOpen && !ReopenCallbackAdmission()) { error = "Callback admission remains blocked after lifecycle failure"; return false; }
+		if (state.AdmissionWasOpen && !ReopenCallbackAdmission())
+		{
+			error = "Callback admission remains blocked after lifecycle failure";
+			if (restarted) AudioDevice::LogLatencies("resume-failed", *_preparedStreamParams, _userConfig.Audio, error);
+			return false;
+		}
+		if (restarted) AudioDevice::LogLatencies("resume-applied", *_preparedStreamParams, _userConfig.Audio);
 		return true;
 	}
 
@@ -652,15 +650,129 @@ namespace audio
 		return stopped;
 	}
 
-	bool AudioHost::HasMatchingRunningStream(const io::UserConfig::AudioSettings& request)
+	bool AudioHost::HasMatchingStream(const io::UserConfig::AudioSettings& request)
 	{
 		std::scoped_lock lock(_audioMutex);
-		return _audioDevice && _audioDevice->IsRunning() &&
+		return _audioDevice && _audioDevice->IsOpen() && !_audioDevice->ResetRequested() &&
 			!_callbackRecoveryBlocked.load(std::memory_order_acquire) && _userConfig.Audio == request;
 	}
 
-	bool AudioHost::Reconfigure(const io::UserConfig::AudioSettings& settings, std::string& error)
+	bool AudioHost::IsLatencyOnlyChange(const io::UserConfig::AudioSettings& settings)
 	{
+		std::scoped_lock lock(_audioMutex);
+		if (!_audioDevice || !_audioDevice->IsOpen() || _audioDevice->ResetRequested() ||
+			_callbackRecoveryBlocked.load(std::memory_order_acquire)) return false;
+		const auto& active = _userConfig.Audio;
+		return active.Name == settings.Name && active.SampleRate == settings.SampleRate &&
+			active.BufSize == settings.BufSize && active.NumBuffers == settings.NumBuffers &&
+			active.NumChannelsIn == settings.NumChannelsIn && active.NumChannelsOut == settings.NumChannelsOut &&
+			(active.ManualInputLatency != settings.ManualInputLatency ||
+				active.ManualOutputLatency != settings.ManualOutputLatency);
+	}
+
+	bool AudioHost::CaptureBusyAtBoundary()
+	{
+		if (_audioAppliedRigSnapshot)
+			for (const auto& trigger : _audioAppliedRigSnapshot->Triggers)
+				if (trigger.Instance && !trigger.Instance->CanApplyCaptureRouting()) return true;
+		if (const auto stations = _audioStations.load())
+			for (const auto& station : *stations)
+				if (station)
+					for (const auto& take : station->GetLoopTakes())
+						if (take && take->HasPendingTriggerCapture()) return true;
+		return false;
+	}
+
+	bool AudioHost::ApplyObservedLatencies(const io::UserConfig::AudioSettings& settings,
+		std::uint64_t settingsRevision, const char* reason, std::string& error)
+	{
+		AudioStreamParams params{};
+		try
+		{
+			params = _audioDevice->ObserveLatencies(settingsRevision);
+			if (AudioDevice::ResolveLatencies(params, settings, error))
+			{
+				const bool inputChanged = !_preparedStreamParams || params.InputLatency != _preparedStreamParams->InputLatency;
+				const bool outputChanged = !_preparedStreamParams || params.OutputLatency != _preparedStreamParams->OutputLatency;
+				if ((inputChanged || outputChanged) && CaptureBusyAtBoundary())
+					error = "Device latency changed while a capture was pending";
+				else
+				{
+					auto published = std::make_shared<const AudioStreamParams>(params);
+					if (inputChanged) PrepareCaptureCompensation(params);
+					if (inputChanged || outputChanged)
+						if (_ninjamController) _ninjamController->SetHardwareLatencies(params.InputLatency, params.OutputLatency);
+					_preparedStreamParams = std::move(params);
+					_audioDevice->SetResolvedLatencies(*published);
+					_userConfig.Audio.ManualInputLatency = _tickUserConfig->Audio.ManualInputLatency = settings.ManualInputLatency;
+					_userConfig.Audio.ManualOutputLatency = _tickUserConfig->Audio.ManualOutputLatency = settings.ManualOutputLatency;
+					_publishedStreamParams.store(std::move(published), std::memory_order_release);
+					AudioDevice::LogLatencies(reason, *_preparedStreamParams, settings);
+					return true;
+				}
+			}
+		}
+		catch (const std::exception& ex) { error = ex.what(); }
+		AudioDevice::LogLatencies(reason, params, settings, error);
+		return false;
+	}
+
+	AudioHost::LatencyChange AudioHost::ApplyLatencySettings(const io::UserConfig::AudioSettings& settings,
+		std::uint64_t settingsRevision, std::string& error)
+	{
+		std::scoped_lock lock(_audioMutex);
+		error.clear();
+		if (!_audioDevice || !_audioDevice->IsOpen() || _audioDevice->ResetRequested() ||
+			_callbackRecoveryBlocked.load(std::memory_order_acquire))
+		{
+			error = "Audio stream is unavailable";
+			return LatencyChange::Failed;
+		}
+		if (_outputRecorder->Current() != OutputRecorder::State::Idle)
+		{
+			error = "Waiting for output recording to finish";
+			return LatencyChange::Deferred;
+		}
+		const bool admissionWasOpen = (_callbackAdmission.load(std::memory_order_acquire) & _CallbackAdmissionClosed) == 0u;
+		CloseCallbackAdmission();
+		while (!CallbackAdmissionIsQuiescent()) std::this_thread::yield();
+		if (CaptureBusyAtBoundary())
+		{
+			error = "Waiting for recording or pending capture";
+			if (admissionWasOpen) ReopenCallbackAdmission();
+			return LatencyChange::Deferred;
+		}
+		const auto previous = GetStreamParams();
+		const bool accepted = ApplyObservedLatencies(settings, settingsRevision, "latency-edit", error);
+		if (accepted)
+		{
+			if (admissionWasOpen) ReopenCallbackAdmission();
+			return LatencyChange::Applied;
+		}
+		std::string restoreError;
+		if (ApplyObservedLatencies(_userConfig.Audio, previous.SettingsRevision, "latency-rollback", restoreError))
+		{
+			if (admissionWasOpen) ReopenCallbackAdmission();
+			error += "; previous audio restored";
+		}
+		else
+		{
+			if (_audioDevice->IsRunning() && !_audioDevice->Pause()) error += "; ASIO stop failed";
+			_publishedStreamParams.store({}, std::memory_order_release);
+			_callbackRecoveryBlocked.store(true, std::memory_order_release);
+			error += "; audio stopped: " + restoreError;
+		}
+		return LatencyChange::Failed;
+	}
+
+	bool AudioHost::Reconfigure(const io::UserConfig::AudioSettings& settings, std::string& error,
+		std::uint64_t settingsRevision)
+	{
+		if (!AudioDevice::ValidateLatencyIntent(settings, error))
+		{
+			AudioDevice::LogLatencyRejection("reconfigure-rejected", settings, settingsRevision, error);
+			return false;
+		}
 		_outputRecorder->Stop();
 		std::scoped_lock lock(_audioMutex);
 		error.clear();
@@ -671,16 +783,7 @@ namespace audio
 		CloseCallbackAdmission();
 		while (!CallbackAdmissionIsQuiescent()) std::this_thread::yield();
 		const auto stations = _audioStations.load();
-		bool captureBlocked = false;
-		if (_audioAppliedRigSnapshot)
-			for (const auto& trigger : _audioAppliedRigSnapshot->Triggers)
-				if (trigger.Instance && !trigger.Instance->CanApplyCaptureRouting()) captureBlocked = true;
-		if (stations)
-			for (const auto& station : *stations)
-				if (station)
-					for (const auto& take : station->GetLoopTakes())
-						if (take && take->HasPendingTriggerCapture()) captureBlocked = true;
-		if (captureBlocked)
+		if (CaptureBusyAtBoundary())
 		{
 			error = "Audio change waits for recording or pending capture";
 			if (admissionWasOpen) ReopenCallbackAdmission();
@@ -709,13 +812,13 @@ namespace audio
 		_publishedStreamParams.store({}, std::memory_order_release);
 		const auto discovered = AudioDevice::DiscoverAsio();
 		if (discovered.EnumerationError.empty()) _asioInventory = discovered;
-		const auto openExact = [this](const io::UserConfig::AudioSettings& request) {
-			_userConfig.Audio = request;
+		const auto openExact = [this](const io::UserConfig::AudioSettings& request,
+			std::uint64_t revision, const char* reason) {
 			return AudioDevice::Open(AudioHost::BackendAudioCallback, {}, request,
 				_callbackContext.get(), false, &_asioInventory, &_asioOpenReport,
-				[this](const AudioStreamParams& params) { PrepareStream(params); }, true);
+				[this](const AudioStreamParams& params) { PrepareStream(params); }, true, revision, reason);
 		};
-		auto candidate = discovered.EnumerationError.empty() ? openExact(settings) :
+		auto candidate = discovered.EnumerationError.empty() ? openExact(settings, settingsRevision, "reconfigure") :
 			std::optional<std::unique_ptr<AudioDevice>>{};
 		if (!discovered.EnumerationError.empty())
 		{
@@ -746,7 +849,7 @@ namespace audio
 				restoreSettings.NumChannelsIn = previousParams.NumInputChannels;
 				restoreSettings.NumChannelsOut = previousParams.NumOutputChannels;
 			}
-			auto restored = previousParams.SampleRate == 0u ? std::optional<std::unique_ptr<AudioDevice>>{} : openExact(restoreSettings);
+			auto restored = previousParams.SampleRate == 0u ? std::optional<std::unique_ptr<AudioDevice>>{} : openExact(restoreSettings, previousParams.SettingsRevision, "reconfigure-rollback");
 			if (restored) _audioDevice = std::move(*restored);
 			_userConfig.Audio = previousConfig;
 			if (!_audioDevice || _asioOpenReport.TeardownUncertain)
@@ -757,13 +860,16 @@ namespace audio
 					(!_asioOpenReport.Attempts.empty() ? _asioOpenReport.Attempts.back().Error : "no previous stream");
 				return false;
 			}
-			_publishedStreamParams.store(std::make_shared<const AudioStreamParams>(_audioDevice->GetAudioStreamParams()), std::memory_order_release);
+			const auto restoredParams = _audioDevice->GetAudioStreamParams();
+			_publishedStreamParams.store(std::make_shared<const AudioStreamParams>(restoredParams), std::memory_order_release);
+			AudioDevice::LogLatencies("rollback-applied", restoredParams, _userConfig.Audio);
 			_callbackRecoveryBlocked.store(false, std::memory_order_release);
 			if (admissionWasOpen) ReopenCallbackAdmission();
 			error = candidateError + "; previous audio restored";
 			return false;
 		}
 		const auto actual = _audioDevice->GetAudioStreamParams();
+		_userConfig.Audio = settings;
 		_userConfig.Audio.Name = actual.Name;
 		_userConfig.Audio.SampleRate = actual.SampleRate;
 		_userConfig.Audio.BufSize = actual.BufSize;
@@ -786,6 +892,7 @@ namespace audio
 		midi::PublishMidiClockAnchor(_midiClockAnchor, _audioSampleCounter.load(std::memory_order_relaxed),
 			std::chrono::duration_cast<std::chrono::microseconds>(Timer::GetTime().time_since_epoch()).count());
 		_publishedStreamParams.store(std::make_shared<const AudioStreamParams>(actual), std::memory_order_release);
+		AudioDevice::LogLatencies("reconfigure-applied", actual, _userConfig.Audio);
 		_callbackRecoveryBlocked.store(false, std::memory_order_release);
 		if (admissionWasOpen) ReopenCallbackAdmission();
 		return true;
@@ -1535,8 +1642,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
             if (station && !station->IsRemote() && !station->PlaybackRateAligned()) _playbackAligning = true;
         PublishPlaybackRateReceipt(timingClock, audioStreamParams.SampleRate);
 
-		const auto captureInputLatency = audioStreamParams.InputLatency != 0u
-			? audioStreamParams.InputLatency : _userConfig.Audio.LatencyIn;
+		const auto captureInputLatency = audioStreamParams.InputLatency;
 		const auto earliestPhysicalInput = static_cast<std::uint32_t>(_captureHistoryEpochDeviceSample)
 			- captureInputLatency;
 		const auto recordingGeometry = timingClock && _activeNinjamFollowPolicy != ninjam::NinjamLocalFollowPolicy::NoSync
@@ -1563,10 +1669,6 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 					_adcPeaks[channel].store(peak, std::memory_order_relaxed);
 			}
 
-			auto inLatency = (0u == audioStreamParams.InputLatency) ?
-				_userConfig.Audio.LatencyIn :
-				audioStreamParams.InputLatency;
-
 			_channelMixer->FromAdc(inBuf, audioStreamParams.NumInputChannels, numSamps);
             dacContext = {_channelMixer->ObserveInputHistory(blockStartSample, numSamps, captureInputLatency, true)};
             for (const auto& station : stations)
@@ -1584,7 +1686,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 				_channelMixer->WriteToSink(station, numSamps);
 			}
 
-			_channelMixer->InitPlay(_userConfig.AdcBufferDelay(inLatency, audioStreamParams.SampleRate), numSamps);
+			_channelMixer->InitPlay(_userConfig.AdcBufferDelay(captureInputLatency, audioStreamParams.SampleRate), numSamps);
 			_channelMixer->Source()->SetSourceType(Audible::AUDIOSOURCE_ADC);
 
 			for (auto& station : stations)

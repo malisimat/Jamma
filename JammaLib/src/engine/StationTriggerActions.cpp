@@ -151,8 +151,7 @@ std::optional<TriggerCaptureTiming> Station::TriggerOperation::ResolveCaptureTim
 		if (!timing.ContentTransportOrigin) return std::nullopt;
 	}
 	timing.CapacitySamps = *capacity;
-	auto inputLatency = params ? params->InputLatency : 0u;
-	if (inputLatency == 0u && config) inputLatency = config->Audio.LatencyIn;
+	const auto inputLatency = params ? params->InputLatency : 0u;
 	timing.SourceAgeSamps = (std::max)(inputLatency, constants::MaxLoopFadeSamps + *capacity);
 	if (timing.SourceAgeSamps > static_cast<unsigned int>((std::numeric_limits<std::int32_t>::max)()))
 		return std::nullopt;
@@ -399,8 +398,7 @@ ActionResult Station::TriggerOperation::FinishCapture()
 		}
 	}
 
-	auto outputLatency = overdub && params ? params->OutputLatency : 0u;
-	if (overdub && outputLatency == 0u && config) outputLatency = config->Audio.LatencyOut;
+	const auto outputLatency = overdub && params ? params->OutputLatency : 0u;
 	// Keep the overdub capture cursor in hardware time. Playback plugin latency is
 	// compensated at rendering.
 	const auto playPos = !config ? 0ul : overdub ? config->LoopPlayPos(errorSamps, length, outputLatency)
