@@ -10,7 +10,7 @@
 // Usage: LatencyMeasure.exe [bufferSize] [--panel]
 //        LatencyMeasure.exe --self-test
 //   bufferSize overrides the active rig selected by Jamma defaults; fallback 512
-//   --panel opens ASIO4ALL settings and allows 30 seconds for edits
+//   --panel opens the selected ASIO driver's control panel for 30 seconds
 //
 // Setup: patch output channel 0 to input channel 0 on the
 //        interface with a physical cable before running.
@@ -28,6 +28,8 @@
 #include <cmath>
 #include <algorithm>
 #include <limits>
+#include <optional>
+#include <utility>
 #include <cassert>
 #include <cstdint>
 #include <thread>
@@ -38,14 +40,21 @@
 #include "rtaudio/include/asio.h"
 #include "../../JammaLib/src/io/Json.h"
 
-static std::optional<unsigned int> TryReadRigBufferSize()
+struct RigAudioSettings
+{
+    std::string device;
+    unsigned int sampleRate = 44100u;
+    unsigned int bufferSize = 512u;
+};
+
+static RigAudioSettings ReadRigAudioSettings()
 {
     char* appData = nullptr;
     size_t appDataSize = 0u;
     if (_dupenv_s(&appData, &appDataSize, "APPDATA") || !appData)
     {
         std::free(appData);
-        return std::nullopt;
+        return {};
     }
     const auto configDirectory = std::string(appData) + "\\Jamma\\";
     std::free(appData);
@@ -71,8 +80,16 @@ static std::optional<unsigned int> TryReadRigBufferSize()
     };
     auto audioPart = findPart(findPart(rootPart, "devices"), "audio");
     if (!audioPart) audioPart = findPart(findPart(rootPart, "user"), "audio");
-    auto size = audioPart ? io::Json::GetUnsigned(*audioPart, "bufsize") : std::nullopt;
-    return size && *size > 0u ? size : std::nullopt;
+    RigAudioSettings settings;
+    if (audioPart)
+    {
+        settings.device = io::Json::GetString(*audioPart, "name").value_or("");
+        if (const auto rate = io::Json::GetUnsigned(*audioPart, "samplerate"); rate && *rate)
+            settings.sampleRate = *rate;
+        if (const auto size = io::Json::GetUnsigned(*audioPart, "bufsize"); size && *size)
+            settings.bufferSize = *size;
+    }
+    return settings;
 }
 
 // ============================================================
@@ -275,23 +292,33 @@ int main(int argc, char* argv[])
         std::cout << "Self-test passed: full-period signal, known delays, inversion, attenuation and silence.\n";
         return 0;
     }
-    unsigned int bufSize = TryReadRigBufferSize().value_or(512u);
-    if (argc >= 2)
+    const auto rig = ReadRigAudioSettings();
+    auto bufSize = rig.bufferSize;
+    bool showPanel = false;
+    bool bufferOverride = false;
+    for (int arg = 1; arg < argc; ++arg)
     {
-        try { bufSize = (unsigned int)std::stoul(argv[1]); }
-        catch (...) { std::cerr << "Invalid buffer size argument.\n"; return 1; }
+        const std::string value = argv[arg];
+        if (value == "--panel") { showPanel = true; continue; }
+        if (!bufferOverride && !value.empty() && value.find_first_not_of("0123456789") == std::string::npos)
+        {
+            try
+            {
+                if (const auto samples = std::stoul(value); samples > 0u)
+                {
+                    bufSize = static_cast<unsigned int>(samples);
+                    bufferOverride = true;
+                    continue;
+                }
+            }
+            catch (const std::out_of_range&) {}
+        }
+        std::cerr << "Usage: LatencyMeasure.exe [bufferSize] [--panel] or --self-test\n";
+        return 1;
     }
-
-    constexpr unsigned int SampleRate = 44100;
 
     std::cout << "=== Jamma Loopback Latency Measurement ===\n";
     std::cout << "Requested buffer size : " << bufSize << " samples\n";
-    std::cout << "MLS length            : " << MlsLength << " samples ("
-              << std::fixed << std::setprecision(1)
-              << MlsLength * 1000.0 / SampleRate << " ms)\n";
-    std::cout << "Max lag searched      : " << MaxLag << " samples ("
-              << std::fixed << std::setprecision(1)
-              << MaxLag * 1000.0 / SampleRate << " ms)\n\n";
     std::cout << "SETUP: patch output ch0 to input ch0 before running.\n\n";
 
     // Generate reference and pre-allocate capture buffer
@@ -308,52 +335,42 @@ int main(int argc, char* argv[])
     // Open ASIO stream
     RtAudio rtAudio(RtAudio::WINDOWS_ASIO);
 
-    if (rtAudio.getDeviceCount() == 0)
+    std::optional<unsigned int> deviceId;
+    RtAudio::DeviceInfo device;
+    const auto deviceCount = rtAudio.getDeviceCount();
+    for (unsigned int id = 0; id < deviceCount; ++id)
     {
-        std::cerr << "No ASIO devices found.\n";
-        return 1;
-    }
-
-    unsigned int inDevId  = rtAudio.getDefaultInputDevice();
-    unsigned int outDevId = rtAudio.getDefaultOutputDevice();
-    bool foundAsio4All = false;
-    for (unsigned int id = 0; id < rtAudio.getDeviceCount(); ++id)
-    {
-        const auto info = rtAudio.getDeviceInfo(id);
-        if (info.name == "ASIO4ALL v2" && info.inputChannels && info.outputChannels)
+        auto info = rtAudio.getDeviceInfo(id);
+        if (!info.probed || !info.inputChannels || !info.outputChannels || info.sampleRates.empty()) continue;
+        const bool configured = info.name == rig.device;
+        if (configured || !deviceId || info.name == "ASIO4ALL v2")
         {
-            inDevId = outDevId = id;
-            foundAsio4All = true;
-            break;
+            deviceId = id;
+            device = std::move(info);
+            if (configured) break;
         }
     }
-    if (!foundAsio4All) { std::cerr << "ASIO4ALL v2 duplex device unavailable.\n"; return 1; }
-    auto         inInfo   = rtAudio.getDeviceInfo(inDevId);
-    auto         outInfo  = rtAudio.getDeviceInfo(outDevId);
-
-    std::cout << "Input device  : " << inInfo.name
-              << " (" << inInfo.inputChannels << " ch)\n";
-    std::cout << "Output device : " << outInfo.name
-              << " (" << outInfo.outputChannels << " ch)\n\n";
-
-    if (inInfo.inputChannels == 0 || outInfo.outputChannels == 0)
+    if (!deviceId)
     {
-        std::cerr << "Device has no input or output channels.\n";
+        std::cerr << "No duplex ASIO device available.\n";
         return 1;
     }
+    if (!rig.device.empty() && rig.device != "default" && rig.device != device.name)
+        std::cout << "Rig device unavailable for duplex measurement: " << rig.device << '\n';
+    const auto supportsRigRate = std::find(device.sampleRates.begin(), device.sampleRates.end(), rig.sampleRate) != device.sampleRates.end();
+    const auto requestedRate = supportsRigRate ? rig.sampleRate : device.sampleRates.front();
+    std::cout << "ASIO device           : " << device.name << '\n';
+    if (!supportsRigRate)
+        std::cout << "Rig rate " << rig.sampleRate << " Hz unavailable; using " << requestedRate << " Hz\n";
 
-    state.numInChannels  = (std::min)(2u, inInfo.inputChannels);
-    state.numOutChannels = (std::min)(2u, outInfo.outputChannels);
-
+    state.numInChannels  = (std::min)(2u, device.inputChannels);
+    state.numOutChannels = (std::min)(2u, device.outputChannels);
     RtAudio::StreamParameters inParams;
-    inParams.deviceId     = inDevId;
-    inParams.nChannels    = state.numInChannels;
-    inParams.firstChannel = 0;
-
+    inParams.deviceId = *deviceId;
+    inParams.nChannels = state.numInChannels;
     RtAudio::StreamParameters outParams;
-    outParams.deviceId     = outDevId;
-    outParams.nChannels    = state.numOutChannels;
-    outParams.firstChannel = 0;
+    outParams.deviceId = *deviceId;
+    outParams.nChannels = state.numOutChannels;
 
     RtAudio::StreamOptions opts;
     opts.numberOfBuffers = 2;
@@ -363,7 +380,7 @@ int main(int argc, char* argv[])
         rtAudio.openStream(
             &outParams, &inParams,
             RTAUDIO_FLOAT32,
-            SampleRate,
+            requestedRate,
             &bufSize,
             AudioCallback,
             &state,
@@ -376,7 +393,7 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    if (argc >= 3 && std::string(argv[2]) == "--panel")
+    if (showPanel)
     {
         ASIOControlPanel();
         const auto panelDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -389,23 +406,29 @@ int main(int argc, char* argv[])
         }
     }
 
+    const auto sampleRate = rtAudio.getStreamSampleRate();
+    const auto milliseconds = [sampleRate](long long samples) { return samples * 1000.0 / sampleRate; };
     long long reportedIn  = rtAudio.getInputStreamLatency();
     long long reportedOut = rtAudio.getOutputStreamLatency();
 
+    std::cout << "Actual sample rate       : " << sampleRate << " Hz\n";
     std::cout << "Actual buffer size       : " << bufSize << " samples\n";
+    std::cout << "MLS length               : " << MlsLength << " samples ("
+              << std::fixed << std::setprecision(1) << milliseconds(MlsLength) << " ms)\n";
+    std::cout << "Max lag searched         : " << MaxLag << " samples (" << milliseconds(MaxLag) << " ms)\n";
     std::cout << "Reported input latency   : " << std::setw(5) << reportedIn
               << " samples  (" << std::fixed << std::setprecision(2)
-              << reportedIn * 1000.0 / SampleRate << " ms)\n";
+              << milliseconds(reportedIn) << " ms)\n";
     std::cout << "Reported output latency  : " << std::setw(5) << reportedOut
               << " samples  (" << std::fixed << std::setprecision(2)
-              << reportedOut * 1000.0 / SampleRate << " ms)\n";
+              << milliseconds(reportedOut) << " ms)\n";
     std::cout << "Reported roundtrip (sum) : " << std::setw(5) << (reportedIn + reportedOut)
               << " samples  (" << std::fixed << std::setprecision(2)
-              << (reportedIn + reportedOut) * 1000.0 / SampleRate << " ms)\n\n";
+              << milliseconds(reportedIn + reportedOut) << " ms)\n\n";
 
     std::cout << "Running measurement...\n";
 
-    state.warmupLeft = static_cast<int>((SampleRate * 3u + bufSize - 1u) / bufSize);
+    state.warmupLeft = static_cast<int>((sampleRate * 3u + bufSize - 1u) / bufSize);
     rtAudio.startStream();
 
     // Wait for the callback to finish — poll, yielding the CPU between checks.
@@ -448,7 +471,7 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    double measuredMs = result.lagSamples * 1000.0 / SampleRate;
+    double measuredMs = milliseconds(result.lagSamples);
 
     std::cout << "=== Results ===\n";
     std::cout << "Measured roundtrip       : " << std::setw(5) << result.lagSamples
@@ -462,7 +485,7 @@ int main(int argc, char* argv[])
     std::cout << "Measured - reported      : " << std::showpos << delta
               << std::noshowpos << " samples  ("
               << std::fixed << std::setprecision(2)
-              << delta * 1000.0 / SampleRate << " ms)"
+              << milliseconds(delta) << " ms)"
               << "  [unexplained roundtrip difference; one-way split is not measured]\n";
 
     if (capturePeak >= 0.999f)

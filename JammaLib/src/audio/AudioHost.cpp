@@ -548,7 +548,11 @@ namespace audio
 	{
 		std::scoped_lock lock(_audioMutex);
 		error.clear();
-		if (_backendResetObserved) { error = "Audio device unavailable after driver reset"; return false; }
+		if (_backendResetObserved || (_audioDevice && _audioDevice->ResetRequested()))
+		{
+			error = "Audio device unavailable after driver reset";
+			return false;
+		}
 		if (_backendLifetimeUncertain) { error = "Backend lifetime is uncertain; audio remains suspended"; return false; }
 		if (!CallbackAdmissionIsQuiescent()) { error = "Audio callback boundary is not quiescent"; return false; }
 		if (state.WasRunning && IsCallbackRecoveryBlocked()) { error = "Audio unavailable; apply audio settings to recover"; return false; }
@@ -565,6 +569,11 @@ namespace audio
 					error = "Audio driver failed to start";
 					AudioDevice::LogLatencies("resume-failed", *_preparedStreamParams, _userConfig.Audio, error);
 				}
+			}
+			if (_audioDevice && _audioDevice->ResetRequested())
+			{
+				error = "Audio device unavailable after driver reset";
+				return false;
 			}
 			if (!error.empty())
 			{
@@ -686,11 +695,17 @@ namespace audio
 	bool AudioHost::ApplyObservedLatencies(const io::UserConfig::AudioSettings& settings,
 		std::uint64_t settingsRevision, const char* reason, std::string& error)
 	{
+		if (_audioDevice->ResetRequested())
+		{
+			error = "Audio device unavailable after driver reset";
+			return false;
+		}
 		AudioStreamParams params{};
 		try
 		{
 			params = _audioDevice->ObserveLatencies(settingsRevision);
-			if (AudioDevice::ResolveLatencies(params, settings, error))
+			if (_audioDevice->ResetRequested()) error = "Audio device unavailable after driver reset";
+			else if (AudioDevice::ResolveLatencies(params, settings, error))
 			{
 				const bool inputChanged = !_preparedStreamParams || params.InputLatency != _preparedStreamParams->InputLatency;
 				const bool outputChanged = !_preparedStreamParams || params.OutputLatency != _preparedStreamParams->OutputLatency;
@@ -739,23 +754,24 @@ namespace audio
 		if (CaptureBusyAtBoundary())
 		{
 			error = "Waiting for recording or pending capture";
-			if (admissionWasOpen) ReopenCallbackAdmission();
+			if (admissionWasOpen && !_audioDevice->ResetRequested()) ReopenCallbackAdmission();
 			return LatencyChange::Deferred;
 		}
 		const auto previous = GetStreamParams();
 		const bool accepted = ApplyObservedLatencies(settings, settingsRevision, "latency-edit", error);
 		if (accepted)
 		{
-			if (admissionWasOpen) ReopenCallbackAdmission();
+			if (admissionWasOpen && !_audioDevice->ResetRequested()) ReopenCallbackAdmission();
 			return LatencyChange::Applied;
 		}
+		if (_audioDevice->ResetRequested()) return LatencyChange::Failed;
 		std::string restoreError;
 		if (ApplyObservedLatencies(_userConfig.Audio, previous.SettingsRevision, "latency-rollback", restoreError))
 		{
-			if (admissionWasOpen) ReopenCallbackAdmission();
+			if (admissionWasOpen && !_audioDevice->ResetRequested()) ReopenCallbackAdmission();
 			error += "; previous audio restored";
 		}
-		else
+		else if (!_audioDevice->ResetRequested())
 		{
 			if (_audioDevice->IsRunning() && !_audioDevice->Pause()) error += "; ASIO stop failed";
 			_publishedStreamParams.store({}, std::memory_order_release);

@@ -589,7 +589,9 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	rigFile.User = config;
 	ASSERT_TRUE(rig.BuildInitial(rigFile, {}, stations, 2u, {}, {}, {}));
 	control.Bind(host, input, rig, config, 1u);
-	auto device = Access::Device(std::make_unique<Access::FakeBackend>(calls));
+	auto backend = std::make_unique<Access::FakeBackend>(calls);
+	auto* fake = backend.get();
+	auto device = Access::Device(std::move(backend));
 	auto* stream = device.get();
 	Access::Install(host, std::move(device));
 	bool structuralBusy = false;
@@ -628,4 +630,15 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	EXPECT_EQ(running.ActiveAudio->InputLatencySource, audio::LatencySource::Device);
 	EXPECT_FALSE(running.AudioPaused);
 	EXPECT_TRUE(running.AudioPauseEnabled);
+
+	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	ASSERT_FALSE(stream->IsRunning());
+	fake->stopStream(); // Driver notification before the window pump observes it.
+	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	EXPECT_FALSE(stream->IsRunning());
+	EXPECT_EQ(calls.LatencyQueries, 1u);
+	EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
+	EXPECT_TRUE(host.ObserveBackendReset());
+	std::string error;
+	EXPECT_TRUE(host.SuspendResetStream(error));
 }
