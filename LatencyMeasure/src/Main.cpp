@@ -7,8 +7,10 @@
 // records input channel 0, then cross-correlates to find
 // the roundtrip hardware latency.
 //
-// Usage: LatencyMeasure.exe [bufferSize]
-//   bufferSize  overrides APPDATA/Jamma/default.rig; default is 512
+// Usage: LatencyMeasure.exe [bufferSize] [--panel]
+//        LatencyMeasure.exe --self-test
+//   bufferSize overrides the active rig selected by Jamma defaults; fallback 512
+//   --panel opens ASIO4ALL settings and allows 30 seconds for edits
 //
 // Setup: patch output channel 0 to input channel 0 on the
 //        interface with a physical cable before running.
@@ -30,8 +32,10 @@
 #include <cstdint>
 #include <thread>
 #include <chrono>
+#include <Windows.h>
 
 #include "rtaudio/RtAudio.h"
+#include "rtaudio/include/asio.h"
 #include "../../JammaLib/src/io/Json.h"
 
 static std::optional<unsigned int> TryReadRigBufferSize()
@@ -43,8 +47,19 @@ static std::optional<unsigned int> TryReadRigBufferSize()
         std::free(appData);
         return std::nullopt;
     }
-    const auto rigPath = std::string(appData) + "\\Jamma\\default.rig";
+    const auto configDirectory = std::string(appData) + "\\Jamma\\";
     std::free(appData);
+    auto rigPath = configDirectory + "default.rig";
+    char* defaultsOverride = nullptr;
+    size_t defaultsOverrideSize = 0;
+    _dupenv_s(&defaultsOverride, &defaultsOverrideSize, "JAMMA_DEFAULTS_PATH");
+    const auto defaultsPath = defaultsOverride && *defaultsOverride ? std::string(defaultsOverride) : configDirectory + "defaults.json";
+    std::free(defaultsOverride);
+    std::ifstream defaultsFile(defaultsPath);
+    std::stringstream defaultsJson; defaultsJson << defaultsFile.rdbuf();
+    auto defaults = io::Json::FromStream(std::move(defaultsJson));
+    if (const auto part = defaults ? std::get_if<io::Json::JsonPart>(&*defaults) : nullptr)
+        if (const auto rig = io::Json::GetString(*part, "rig"); rig && !rig->empty()) rigPath = *rig;
     std::ifstream file(rigPath);
     std::stringstream json; json << file.rdbuf();
     auto root = io::Json::FromStream(std::move(json));
@@ -54,7 +69,8 @@ static std::optional<unsigned int> TryReadRigBufferSize()
         auto item = part->KeyValues.find(key);
         return item == part->KeyValues.end() ? nullptr : std::get_if<io::Json::JsonPart>(&item->second);
     };
-    const auto audioPart = findPart(findPart(rootPart, "user"), "audio");
+    auto audioPart = findPart(findPart(rootPart, "devices"), "audio");
+    if (!audioPart) audioPart = findPart(findPart(rootPart, "user"), "audio");
     auto size = audioPart ? io::Json::GetUnsigned(*audioPart, "bufsize") : std::nullopt;
     return size && *size > 0u ? size : std::nullopt;
 }
@@ -63,13 +79,13 @@ static std::optional<unsigned int> TryReadRigBufferSize()
 // MLS configuration
 //
 // Degree 10, primitive polynomial x^10 + x^7 + 1.
-// Taps at 1-indexed positions {10, 7}, 0-indexed {9, 6}.
+// Right-shifting register: outgoing bit 0 XOR bit 3 feeds bit 9.
 // Period: 2^10 - 1 = 1023 samples (~23 ms at 44100 Hz).
 // ============================================================
 static constexpr int   MlsDegree = 10;
 static constexpr int   MlsLength = (1 << MlsDegree) - 1;  // 1023
 static constexpr int   MlsMask   = (1 << MlsDegree) - 1;  // 0x3FF
-static constexpr float MlsAmp    = 0.5f;  // leave 6 dB headroom
+static constexpr float MlsAmp    = 0.05f; // leave headroom for laptop speaker/microphone loopback
 
 // Search up to this many samples for the correlation peak (~185 ms at 44100)
 static constexpr int MaxLag = 8192;
@@ -85,8 +101,7 @@ static std::vector<float> GenerateMls()
     for (int i = 0; i < MlsLength; ++i)
     {
         seq[i] = (reg & 1u) ? MlsAmp : -MlsAmp;
-        // Fibonacci LFSR: feedback = tap9 XOR tap6
-        uint32_t fb = ((reg >> 9) ^ (reg >> 6)) & 1u;
+        uint32_t fb = (reg ^ (reg >> 3)) & 1u;
         reg = ((reg >> 1) | (fb << 9)) & MlsMask;
     }
 
@@ -111,7 +126,7 @@ struct MeasureState
     int                captureCount = 0;    // callback-thread only
 
     std::atomic<Phase> phase{ Phase::Warmup };
-    int                warmupLeft   = 20;   // callbacks to ignore at startup
+    int                warmupLeft   = 0;    // set from the accepted buffer size before stream start
 
     int                numInChannels  = 1;
     int                numOutChannels = 1;
@@ -220,14 +235,17 @@ static CorrResult CrossCorrelate(
             break;
         for (int i = 0; i < count; ++i)
             corr += ref[i] * captured[i + lag];
-        if (corr > bestCorr)
+        if (std::abs(corr) > bestCorr)
         {
-            bestCorr = corr;
+            bestCorr = std::abs(corr);
             bestLag  = lag;
         }
     }
 
-    return { bestLag, bestCorr / refEnergy };
+    float captureEnergy = 0.0f;
+    for (int i = 0; i < refLen; ++i)
+        captureEnergy += captured[i + bestLag] * captured[i + bestLag];
+    return { bestLag, captureEnergy > 0.0f ? bestCorr / std::sqrt(refEnergy * captureEnergy) : 0.0f };
 }
 
 // ============================================================
@@ -235,6 +253,28 @@ static CorrResult CrossCorrelate(
 // ============================================================
 int main(int argc, char* argv[])
 {
+    if (argc == 2 && std::string(argv[1]) == "--self-test")
+    {
+        const auto reference = GenerateMls();
+        for (int shift = 1; shift < MlsLength; ++shift)
+        {
+            float correlation = 0.0f;
+            for (int i = 0; i < MlsLength; ++i)
+                correlation += reference[i] * reference[(i + shift) % MlsLength];
+            if (std::abs(correlation + MlsAmp * MlsAmp) > 0.0001f) return 1;
+        }
+        for (int lag : { 0, 2500, MaxLag - 1 })
+        {
+            std::vector<float> capture(MlsLength + MaxLag, 0.0f);
+            for (int i = 0; i < MlsLength; ++i) capture[i + lag] = -0.01f * reference[i];
+            const auto result = CrossCorrelate(reference, capture, MaxLag);
+            if (result.lagSamples != lag || result.peakNormalized < 0.99f) return 1;
+        }
+        const auto silence = CrossCorrelate(reference, std::vector<float>(MlsLength + MaxLag), MaxLag);
+        if (silence.peakNormalized != 0.0f) return 1;
+        std::cout << "Self-test passed: full-period signal, known delays, inversion, attenuation and silence.\n";
+        return 0;
+    }
     unsigned int bufSize = TryReadRigBufferSize().value_or(512u);
     if (argc >= 2)
     {
@@ -276,6 +316,18 @@ int main(int argc, char* argv[])
 
     unsigned int inDevId  = rtAudio.getDefaultInputDevice();
     unsigned int outDevId = rtAudio.getDefaultOutputDevice();
+    bool foundAsio4All = false;
+    for (unsigned int id = 0; id < rtAudio.getDeviceCount(); ++id)
+    {
+        const auto info = rtAudio.getDeviceInfo(id);
+        if (info.name == "ASIO4ALL v2" && info.inputChannels && info.outputChannels)
+        {
+            inDevId = outDevId = id;
+            foundAsio4All = true;
+            break;
+        }
+    }
+    if (!foundAsio4All) { std::cerr << "ASIO4ALL v2 duplex device unavailable.\n"; return 1; }
     auto         inInfo   = rtAudio.getDeviceInfo(inDevId);
     auto         outInfo  = rtAudio.getDeviceInfo(outDevId);
 
@@ -290,17 +342,17 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    state.numInChannels  = 1;
-    state.numOutChannels = 1;
+    state.numInChannels  = (std::min)(2u, inInfo.inputChannels);
+    state.numOutChannels = (std::min)(2u, outInfo.outputChannels);
 
     RtAudio::StreamParameters inParams;
     inParams.deviceId     = inDevId;
-    inParams.nChannels    = 1;
+    inParams.nChannels    = state.numInChannels;
     inParams.firstChannel = 0;
 
     RtAudio::StreamParameters outParams;
     outParams.deviceId     = outDevId;
-    outParams.nChannels    = 1;
+    outParams.nChannels    = state.numOutChannels;
     outParams.firstChannel = 0;
 
     RtAudio::StreamOptions opts;
@@ -324,6 +376,19 @@ int main(int argc, char* argv[])
         return 1;
     }
 
+    if (argc >= 3 && std::string(argv[2]) == "--panel")
+    {
+        ASIOControlPanel();
+        const auto panelDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (std::chrono::steady_clock::now() < panelDeadline)
+        {
+            MSG message;
+            while (PeekMessage(&message, nullptr, 0, 0, PM_REMOVE))
+            { TranslateMessage(&message); DispatchMessage(&message); }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
     long long reportedIn  = rtAudio.getInputStreamLatency();
     long long reportedOut = rtAudio.getOutputStreamLatency();
 
@@ -340,23 +405,42 @@ int main(int argc, char* argv[])
 
     std::cout << "Running measurement...\n";
 
+    state.warmupLeft = static_cast<int>((SampleRate * 3u + bufSize - 1u) / bufSize);
     rtAudio.startStream();
 
     // Wait for the callback to finish — poll, yielding the CPU between checks.
     // This is a one-shot utility; a spin-sleep is appropriate here.
-    while (state.phase.load(std::memory_order_acquire) != Phase::Done)
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (state.phase.load(std::memory_order_acquire) != Phase::Done &&
+        std::chrono::steady_clock::now() < deadline)
+    {
+        // ASIO4ALL laptop endpoints can need owner-thread COM/window dispatch.
+        MSG message;
+        while (PeekMessage(&message, nullptr, 0, 0, PM_REMOVE))
+        { TranslateMessage(&message); DispatchMessage(&message); }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 
+    const bool completed = state.phase.load(std::memory_order_acquire) == Phase::Done;
+    long liveIn = 0, liveOut = 0;
+    const auto query = ASIOGetLatencies(&liveIn, &liveOut);
+    std::cout << "Live ASIO query status   : " << query << " input=" << liveIn << " output=" << liveOut << " samples\n";
+    if (query == ASE_OK) { reportedIn = liveIn; reportedOut = liveOut; }
     if (rtAudio.isStreamRunning())
         rtAudio.stopStream();
     if (rtAudio.isStreamOpen())
         rtAudio.closeStream();
+    if (!completed) { std::cerr << "ERROR: Capture timed out.\n"; return 1; }
 
     std::cout << "Capture complete. Computing cross-correlation...\n\n";
 
     auto result = CrossCorrelate(reference, captured, MaxLag);
+    float capturePeak = 0.0f;
+    for (float sample : captured) capturePeak = (std::max)(capturePeak, std::abs(sample));
+    std::cout << std::setprecision(6) << "Capture peak=" << capturePeak << " correlation=" << result.peakNormalized
+              << " candidate lag=" << result.lagSamples << " samples\n";
 
-    if (result.lagSamples < 0 || result.peakNormalized < 0.05f)
+    if (result.lagSamples < 0 || result.peakNormalized < 0.3f)
     {
         std::cerr << "ERROR: No signal detected in capture buffer.\n"
                   << "Check cable connection, gain levels, and that the\n"
@@ -379,12 +463,11 @@ int main(int argc, char* argv[])
               << std::noshowpos << " samples  ("
               << std::fixed << std::setprecision(2)
               << delta * 1000.0 / SampleRate << " ms)"
-              << "  [converter pipeline not reported by ASIO]\n";
+              << "  [unexplained roundtrip difference; one-way split is not measured]\n";
 
-    if (result.peakNormalized < 0.3f)
+    if (capturePeak >= 0.999f)
     {
-        std::cout << "\nWARNING: Low correlation peak. Results may be unreliable.\n"
-                  << "Check cable, interface gain, and ASIO panel settings.\n";
+        std::cout << "\nWARNING: Capture reached full scale; lower loopback gain and repeat.\n";
     }
 
     return 0;
