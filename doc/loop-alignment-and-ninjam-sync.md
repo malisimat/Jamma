@@ -317,6 +317,7 @@ local position; server-follow timing may realign it to the live server.
 
 Save holds playback until the local JAM and any requested startup-default update
 finish. Press **Pause** during Save to keep playback stopped afterward.
+Reset is unavailable until Save finishes. Check the save result before resetting.
 
 Interactive Load checks the selected JAM and reads its media while the current
 session remains active. A canceled or invalid Load leaves the current session in
@@ -324,3 +325,9 @@ place. A valid replacement retains the active rig and the latest playback
 choice. If playback is paused, use **Resume** to start it. If audio was offline,
 use the audio device recovery controls. If the driver fails to start after the
 switch, the loaded session stays open with audio stopped.
+
+For missing media, **Locate** opens the picker and **Skip** continues without
+that item. Canceling the picker returns to the prompt. **Cancel Load**, Escape
+at the prompt, or closing the prompt keeps the current session. Confirm the
+replacement VST before Jamma gives it the saved state and automation. A located
+module can still fail when the MIDI rack starts. Use **Retry VST** on the take.

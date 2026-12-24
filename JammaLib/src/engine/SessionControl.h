@@ -97,7 +97,7 @@ namespace engine
 		void RequestSessionLoad(std::wstring path) override { RequestSessionLoad(std::move(path), _effects); }
 		void PickSessionForLoad() override { PickSessionForLoad(_effects); }
 		bool BeginLoadDecision() override;
-		void FinishLoadDecision(bool saveFirst, bool loadAnyway) override;
+		void FinishLoadDecision(LoadDecision choice) override;
 		bool ConsumeSavedLoadContinuation() override { return std::exchange(_loadPickerAfterSave, false); }
 		midi::MidiConnectionResult GetMidiConnectionResult() const override { return MidiSnapshot()->Connection; }
 		void Bind(audio::AudioHost& audio, io::IoInputSubsystem& input, RigCoordinator& rig, io::UserConfig& config, std::uint64_t sceneIdentity);

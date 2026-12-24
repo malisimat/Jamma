@@ -605,17 +605,17 @@ bool SessionControl::BeginLoadDecision()
 	return true;
 }
 
-void SessionControl::FinishLoadDecision(bool saveFirst, bool loadAnyway)
+void SessionControl::FinishLoadDecision(LoadDecision choice)
 {
 	if (Current() != LoadPicking) return;
 	Begin(None);
 	if (IsReplacing()) return;
-	if (saveFirst)
+	if (choice == LoadDecision::SaveFirst)
 	{
 		RequestSave(false, false, _effects);
 		_loadAfterSave = Current() == Save;
 	}
-	else if (loadAnyway) PickSessionForLoad(_effects);
+	else if (choice == LoadDecision::LoadAnyway) PickSessionForLoad(_effects);
 }
 
 void SessionControl::PickSessionForLoad(const Effects& effects)

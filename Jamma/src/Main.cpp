@@ -273,7 +273,8 @@ std::optional<io::JamFile> LoadJamFile(const std::wstring& path, bool* readable 
 class InteractiveLoadDialogs
 {
 public:
-	enum Choice { Cancel = IDCANCEL, SaveFirst = 100, LoadAnyway, Locate, Skip };
+	struct LoadCancelled {};
+	enum Choice { Cancel = IDCANCEL, SaveFirst = 100, LoadAnyway, Locate, Skip, UseModule };
 
 	static int Choose(HWND owner, const wchar_t* instruction, const std::wstring& message,
 		const TASKDIALOG_BUTTON* buttons, UINT count, int defaultButton)
@@ -292,21 +293,31 @@ public:
 		return SUCCEEDED(TaskDialogIndirect(&dialog, &answer, nullptr, nullptr)) ? answer : Cancel;
 	}
 
-	static std::optional<std::wstring> Resolve(HWND owner, const io::IoSessionLoader::AssetIssue& issue,
-		const std::function<bool()>& cancelled)
+	static std::optional<std::wstring> Resolve(Window& window, const io::IoSessionLoader::AssetIssue& issue)
 	{
 		using Kind = io::IoSessionLoader::AssetKind;
-		const TASKDIALOG_BUTTON buttons[] = {{Locate, L"Locate"}, {Skip, L"Skip"}};
+		const TASKDIALOG_BUTTON buttons[] = {{UseModule, L"Use VST"}, {Locate, L"Locate"}, {Skip, L"Skip"}, {Cancel, L"Cancel Load"}};
 		const auto message = utils::DecodeUtf8(issue.Name + "\n" + issue.Owner + "\n" + issue.Reason);
-		while (!cancelled())
+		const auto owner = window.GetWindowHandle();
+		auto module = issue.SuggestedModule;
+		while (!window.CloseRequested())
 		{
-			if (Choose(owner, L"Session asset unavailable", message, buttons, 2, Locate) != Locate || cancelled())
-				return {};
+			const auto choice = module.empty()
+				? Choose(owner, L"Session asset unavailable", message, buttons + 1, 3, Locate)
+				: Choose(owner, L"Use this VST for the saved slot?",
+					message + L"\n\n" + module + L"\n\nJamma cannot verify the plugin identity. "
+					L"The selected plugin will receive the saved state, routing and automation.",
+					buttons, 4, Cancel);
+			if (choice == UseModule && !module.empty()) return module;
+			if (choice == Skip) return {};
+			if (choice != Locate || window.CloseRequested()) break;
 			auto path = issue.Kind == Kind::Vst ? utils::PickFile(L"Locate saved VST plugin", owner)
 				: utils::PickMediaFile(L"Locate saved media", issue.Kind == Kind::Midi, owner);
-			if (!path.empty() && !cancelled()) return path;
+			if (path.empty() || window.CloseRequested()) continue;
+			if (issue.Kind != Kind::Vst) return utils::ToVerbatimPath(path);
+			module = std::move(path);
 		}
-		return {};
+		throw LoadCancelled{};
 	}
 
 	struct Exchange
@@ -327,7 +338,7 @@ public:
 			return std::move(Answer);
 		}
 
-		void Pump(HWND owner, const std::function<bool()>& cancelled)
+		void Pump(Window& window, std::stop_source& cancellation)
 		{
 			std::optional<io::IoSessionLoader::AssetIssue> request;
 			{
@@ -335,7 +346,9 @@ public:
 				request = std::exchange(Issue, {});
 			}
 			if (!request) return;
-			auto answer = Resolve(owner, *request, cancelled);
+			std::optional<std::wstring> answer;
+			try { answer = Resolve(window, *request); }
+			catch (const LoadCancelled&) { cancellation.request_stop(); return; }
 			{
 				std::scoped_lock lock(Mutex);
 				Answer = std::move(answer);
@@ -1255,7 +1268,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			};
 			const auto choice = Dialog::Choose(window.GetWindowHandle(), L"Save the current session before loading?",
 				L"The current session may contain unsaved changes.", buttons, 3, Dialog::Cancel);
-			scene.value()->Controls().FinishLoadDecision(choice == Dialog::SaveFirst, choice == Dialog::LoadAnyway);
+			using Decision = SessionControls::LoadDecision;
+			scene.value()->Controls().FinishLoadDecision(choice == Dialog::SaveFirst ? Decision::SaveFirst :
+				choice == Dialog::LoadAnyway ? Decision::LoadAnyway : Decision::Cancel);
 		}
 		scene.value()->PumpDeviceAndFileControls();
 		if (window.CloseRequested()) break;
@@ -1304,12 +1319,18 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			const bool current = it->Scene == scene.value()->Identity() &&
 				scene.value()->LoadPreflightIdentity() == it->Operation;
 			if (!current) it->Cancellation.request_stop();
-			else it->Prompts->Pump(window.GetWindowHandle(), [&] { return window.CloseRequested(); });
+			else it->Prompts->Pump(window, it->Cancellation);
 			if (window.CloseRequested()) break;
 			if (it->Result.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) { ++it; continue; }
+			const bool cancelled = it->Cancellation.stop_requested();
 			auto completion = std::move(it->Result);
 			it = loadFiles.erase(it);
 			if (!current) continue;
+			if (cancelled)
+			{
+				scene.value()->FinishSessionLoad(false, "Load cancelled");
+				continue;
+			}
 			std::shared_ptr<Scene> replacement;
 			try
 			{
@@ -1322,14 +1343,15 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				io::IoSessionLoader::SkipCounts recovered{};
 				auto loaded = Scene::FromFile(sceneParams, std::move(*files.Jam), accepted->Rig,
 					utils::GetParentDirectory(files.Path), saveRig, &*files.Media, &skipped,
-					[&](const auto& issue) {
-						return InteractiveLoadDialogs::Resolve(window.GetWindowHandle(), issue, [&] { return window.CloseRequested(); });
-					}, &recovered, scene.value()->GetAudioStreamParams().SampleRate);
+					[&](const auto& issue) { return InteractiveLoadDialogs::Resolve(window, issue); },
+					&recovered, scene.value()->GetAudioStreamParams().SampleRate);
 				if (!loaded) throw std::runtime_error("The session could not be reconstructed");
 				replacement = std::move(*loaded);
 				if (!window.CloseRequested() && scene.value()->AdmitPreparedSessionLoad(std::move(files.Path), accepted))
 					loadCandidate.emplace(SessionLoadCandidate{std::move(replacement), accepted, skipped, recovered});
 			}
+			catch (const InteractiveLoadDialogs::LoadCancelled&)
+			{ scene.value()->FinishSessionLoad(false, "Load cancelled"); }
 			catch (const std::exception& error)
 			{ scene.value()->FinishSessionLoad(false, "Load failed; current session retained: " + std::string(error.what())); }
 			catch (...) { scene.value()->FinishSessionLoad(false, "Load failed; current session retained"); }
@@ -1376,7 +1398,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				std::string status = "Loaded session";
 				if (recovered.AudioLoops || recovered.MidiStreams || recovered.VstPlugins)
 					status += " (recovered " + std::to_string(recovered.AudioLoops) + " WAV, " +
-						std::to_string(recovered.MidiStreams) + " MIDI, " + std::to_string(recovered.VstPlugins) + " VST)";
+						std::to_string(recovered.MidiStreams) + " MIDI, " + std::to_string(recovered.VstPlugins) + " VST paths)";
+				if (recovered.PendingMidiRacks)
+					status += "; MIDI racks awaiting activation: " + std::to_string(recovered.PendingMidiRacks);
 				if (skipped.AudioLoops || skipped.MidiStreams || skipped.VstPlugins)
 					status += " (skipped " + std::to_string(skipped.AudioLoops) + " WAV, " +
 						std::to_string(skipped.MidiStreams) + " MIDI, " + std::to_string(skipped.VstPlugins) + " VST)";

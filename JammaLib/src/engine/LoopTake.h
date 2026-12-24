@@ -111,6 +111,7 @@ namespace engine
 			std::size_t AudioLoops = 0u;
 			std::size_t MidiStreams = 0u;
 			std::size_t VstPlugins = 0u;
+			std::size_t PendingMidiRacks = 0u;
 		};
 
 		static std::optional<io::NativeMidiSidecar::Stream> ReadSavedMidi(

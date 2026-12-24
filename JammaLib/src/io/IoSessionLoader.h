@@ -19,6 +19,7 @@ namespace io
 		{
 			AssetKind Kind;
 			std::string Owner, Name, Reason;
+			std::wstring SuggestedModule;
 		};
 		using AssetResolver = std::function<std::optional<std::wstring>(const AssetIssue&)>;
 		using SkipCounts = engine::LoopTake::RestoredCounts;

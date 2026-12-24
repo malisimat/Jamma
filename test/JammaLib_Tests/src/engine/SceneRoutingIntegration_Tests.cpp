@@ -3315,10 +3315,10 @@ TEST_F(SceneRoutingIntegrationTest, SaveFirstFolderCancellationEndsLoadDecision)
     unsigned int picks = 0;
     Access::PickDirectory(*scene, [&](const auto&) { ++picks; return std::wstring{}; });
     ASSERT_TRUE(scene->Controls().BeginLoadDecision());
-    scene->Controls().FinishLoadDecision(false, false);
+    scene->Controls().FinishLoadDecision(engine::SessionControls::LoadDecision::Cancel);
     EXPECT_EQ(0u, picks);
     ASSERT_TRUE(scene->Controls().BeginLoadDecision());
-    scene->Controls().FinishLoadDecision(true, false);
+    scene->Controls().FinishLoadDecision(engine::SessionControls::LoadDecision::SaveFirst);
     EXPECT_EQ(1u, picks);
     EXPECT_FALSE(scene->Controls().ConsumeSavedLoadContinuation());
     EXPECT_TRUE(Access::ControlIdle(*scene));

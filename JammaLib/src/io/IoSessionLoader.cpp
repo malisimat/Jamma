@@ -8,6 +8,7 @@
 #include <cwctype>
 #include <iostream>
 #include <set>
+#include <ranges>
 #include <utility>
 
 using namespace io;
@@ -478,14 +479,17 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 				++result.Recovered.VstPlugins;
 				return true;
 			};
-			for (auto it = recoveredVstDirectories.rbegin(); it != recoveredVstDirectories.rend(); ++it)
-			{
-				if (!attempt(*it / original.filename())) continue;
-				std::rotate(it.base() - 1, it.base(), recoveredVstDirectories.end());
-				return true;
-			}
-
+			// Legacy slots carry routing identity, not the processor's identity.
+			// Show a matching sibling before loading its code or applying state.
 			AssetIssue issue{AssetKind::Vst, owner, saved.Path, "The original VST module is missing."};
+			for (const auto& dir : recoveredVstDirectories | std::views::reverse)
+			{
+				const auto sibling = dir / original.filename();
+				std::error_code error;
+				if (!std::filesystem::exists(sibling, error)) continue;
+				issue.SuggestedModule = sibling.wstring();
+				break;
+			}
 			while (const auto located = resolve(issue))
 			{
 				if (attempt(*located))
@@ -495,6 +499,7 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 					recoveredVstDirectories.push_back(parent);
 					return true;
 				}
+				issue.SuggestedModule.clear();
 				issue.Reason = "The selected VST could not open or restore the saved plugin state.";
 			}
 			return load(saved, true);
@@ -526,7 +531,7 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 					if (index == missing.back()) return finish(candidate);
 					return probe(std::vector<JamFile::VstEntry>{candidate[index]});
 				};
-				if (restoreVst(entries[index], owner, attempt)) continue;
+				if (restoreVst(entries[index], owner + " (Skip leaves this rack unavailable)", attempt)) continue;
 				recoveredVstDirectories = std::move(priorDirectories);
 				result.Recovered.VstPlugins = priorCount;
 				if (deferred) result.Skipped.VstPlugins += entries.size();
@@ -609,7 +614,11 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 			if (restoreRack)
 				for (const auto& take : station.value()->GetLoopTakes())
 					for (const auto& rack : take->MidiStreamRacks())
+					{
 						result.Skipped.VstPlugins -= rack.Configuration.Entries.size();
+						if (!rack.Chain && std::ranges::none_of(rack.Configuration.Entries, missingModule))
+							++result.Recovered.PendingMidiRacks;
+					}
 
 			result.Stations.push_back(station.value());
 			result.StationDescriptors.push_back(stationStruct);
