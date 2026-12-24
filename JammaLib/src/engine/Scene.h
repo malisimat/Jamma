@@ -178,6 +178,9 @@ namespace engine
 		{ _workspace->Notices().Notify(std::move(title),std::move(message)); }
 		void SetRuntimeDialogFallback(gui::RuntimeDialogs::Fallback fallback)
 		{ _workspace->Notices().SetFallback(std::move(fallback)); }
+		gui::RuntimeDialogChoice ChooseRuntimeDialog(std::string title, std::string message,
+			std::vector<gui::GuiPopupAction> actions)
+		{ return _workspace->Notices().Choose(std::move(title), std::move(message), std::move(actions)); }
 		void InitAudio(bool generatedRig = false,
 			const audio::AsioInventory* inventory = nullptr, bool exactSelection = false,
 			audio::AudioHost::InitialPlayback playback = audio::AudioHost::InitialPlayback::Playing);

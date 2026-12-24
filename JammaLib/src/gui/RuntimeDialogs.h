@@ -3,9 +3,11 @@
 #include "GuiPopup.h"
 #include "GuiPopupManager.h"
 #include "../actions/GuiAction.h"
+#include "../utils/StringUtils.h"
 #include <deque>
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <iostream>
 #include <mutex>
@@ -15,22 +17,35 @@ namespace gui
 {
 	// Decision tokens, popup resources and callbacks belong exclusively to the UI.
 	using RuntimeDialogDecision = std::shared_ptr<std::optional<bool>>;
+	using RuntimeDialogChoice = std::shared_ptr<std::optional<unsigned int>>;
 
 	class RuntimeDialogs
 	{
 		struct Request
 		{
-			std::string Title, Message, Accept;
+			std::string Title, Message;
+			std::vector<GuiPopupAction> Actions;
 			RuntimeDialogDecision Decision;
+			RuntimeDialogChoice Choice;
+
+			bool Resolved() const
+			{ return (Decision && Decision->has_value()) || (Choice && Choice->has_value()); }
+
+			void Resolve(unsigned int index) const
+			{
+				if (Resolved()) return;
+				if (Decision) *Decision = index == 1u;
+				if (Choice) *Choice = index;
+			}
 		};
 		class Receiver : public base::ActionReceiver
 		{
 		public:
-			std::optional<bool> Choice;
+			std::optional<unsigned int> Choice;
 			actions::ActionResult OnAction(actions::GuiAction action) override
 			{
-				if (action.ElementType == actions::GuiAction::ACTIONELEMENT_BUTTON && action.Index <= 1u)
-					Choice = action.Index == 1u;
+				if (action.ElementType == actions::GuiAction::ACTIONELEMENT_BUTTON && !Choice)
+					Choice = action.Index;
 				return actions::ActionResult::NoAction();
 			}
 		};
@@ -41,13 +56,20 @@ namespace gui
 		void Notify(std::string title, std::string message)
 		{
 			std::scoped_lock lock(_noticeMutex);
-			_notices.push_back({std::move(title),std::move(message),{}, {}});
+			_notices.push_back({std::move(title),std::move(message),{{"OK",0u}}, {}, {}});
 		}
 		RuntimeDialogDecision Confirm(std::string title, std::string message, std::string accept)
 		{
 			auto decision = std::make_shared<std::optional<bool>>();
-			_pending.push_back({std::move(title),std::move(message),std::move(accept),decision});
+			_pending.push_back({std::move(title),std::move(message),{{"Cancel",0u},{std::move(accept),1u}},decision,{}});
 			return decision;
+		}
+		// Action zero is the safe result for Escape, dismissal and renderer loss.
+		RuntimeDialogChoice Choose(std::string title, std::string message, std::vector<GuiPopupAction> actions)
+		{
+			auto choice = std::make_shared<std::optional<unsigned int>>();
+			_pending.push_back({std::move(title),std::move(message),std::move(actions),{},choice});
+			return choice;
 		}
 		void SetFallback(Fallback fallback) { _fallback = std::move(fallback); }
 		void Pump(GuiPopupManager& manager, utils::Size2d viewport, bool rendererAvailable)
@@ -59,21 +81,20 @@ namespace gui
 			}
 			if (_active)
 			{
-				if (_receiver->Choice || !manager.Contains(_popup) ||
-					(_active->Decision && _active->Decision->has_value()))
-					_Close(manager,_receiver->Choice.value_or(false));
+				if (_receiver->Choice || !manager.Contains(_popup) || _active->Resolved())
+					_Close(manager,_receiver->Choice.value_or(0u));
 				else if (!rendererAvailable)
-				{ _DeliverFallback(*_active); _Close(manager,false); }
+				{ _DeliverFallback(*_active); _Close(manager,0u); }
 				else FitToViewport(viewport);
 			}
 			while (!_active && !_pending.empty())
 			{
 				auto request = std::move(_pending.front()); _pending.pop_front();
-				if (request.Decision && request.Decision->has_value()) continue;
-				if (!rendererAvailable || !_CanPresent(request))
+				if (request.Resolved()) continue;
+				if (!rendererAvailable || (!request.Choice && !_CanPresent(request)))
 				{
 					_DeliverFallback(request);
-					if (request.Decision) *request.Decision = false;
+					request.Resolve(0u);
 					continue;
 				}
 				if (manager.IsOpen()) { _pending.push_front(std::move(request)); break; }
@@ -84,27 +105,36 @@ namespace gui
 				_receiver = std::make_shared<Receiver>();
 				_popup->SetTitle(_active->Title);
 				_popup->SetBodyLines({});
-				_popup->ConfigureButtons(_active->Decision
-					? GuiPopupButtonConfig{{{"Cancel",0u},{_active->Accept,1u}},true}
-					: GuiPopupButtonConfig{{{"OK",0u}},true});
+				_popup->ConfigureButtons({_active->Actions,true});
 				_popup->SetButtonReceiver(_receiver);
 				GuiScrollPanelParams scroll; scroll.Size = {1u,1u}; scroll.MinSize = {0u,0u}; scroll.ScrollBarWidth = 12u;
 				_messageScroll = std::make_shared<GuiScrollPanel>(scroll);
-				_displayMessage = _active->Message;
-				std::replace(_displayMessage.begin(),_displayMessage.end(),'\n',' ');
-				std::replace(_displayMessage.begin(),_displayMessage.end(),'\r',' ');
+				_displayMessage = _active->Choice ? _DisplayChoiceMessage(_active->Message) : _active->Message;
+				if (!_active->Choice)
+				{
+					std::replace(_displayMessage.begin(),_displayMessage.end(),'\n',' ');
+					std::replace(_displayMessage.begin(),_displayMessage.end(),'\r',' ');
+				}
 				auto label = GuiPopupParams::Header(_displayMessage,1u,24u);
 				label.WrapWidth = (std::numeric_limits<int>::max)(); label.MinSize = {0u,0u};
 				label.VerticalAlign = GuiTextVerticalAlign::Top; label.Ellipsize = false;
 				_messageLabel = std::make_shared<GuiLabel>(label);
 				_messageScroll->SetContent(_messageLabel); _popup->AddChild(_messageScroll);
-				_popup->SetKeyAction([weak = std::weak_ptr<Receiver>(_receiver)](actions::KeyAction action) {
-					if (auto receiver = weak.lock(); receiver && action.KeyChar == 13u &&
-						action.KeyActionType == actions::KeyAction::KEY_UP) receiver->Choice = false;
+				const auto weakReceiver = std::weak_ptr<Receiver>(_receiver);
+				_popup->SetKeyAction([weakReceiver](actions::KeyAction action) {
+					if (auto receiver = weakReceiver.lock(); receiver && action.KeyChar == 13u &&
+						action.KeyActionType == actions::KeyAction::KEY_UP && !receiver->Choice) receiver->Choice = 0u;
 					return true;
 				});
 				_popup->Init(); FitToViewport(viewport);
-				manager.Open(_popup);
+				std::function<bool()> canDismiss;
+				if (_active->Choice)
+					canDismiss = [weakReceiver] {
+						// Keep capturing queued input until Pump closes the modal.
+						if (auto receiver = weakReceiver.lock(); receiver && !receiver->Choice) receiver->Choice = 0u;
+						return false;
+					};
+				manager.Open(_popup, nullptr, {}, std::move(canDismiss));
 			}
 		}
 		bool InitResources(resources::ResourceLib& resources, bool forceInit)
@@ -122,6 +152,19 @@ namespace gui
 		void FitToViewport(utils::Size2d viewport)
 		{ if (_popup) { _popup->FitToViewport(viewport); _LayoutMessage(); } }
 	private:
+		static std::string _DisplayChoiceMessage(const std::string& message)
+		{
+			// Angle brackets cannot occur in Windows filenames, so these escapes
+			// stay distinguishable from literal paths in the ASCII font atlas.
+			std::string display;
+			for (const auto ch : utils::DecodeUtf8(message))
+			{
+				if (ch == '\n' || (ch >= graphics::Font::kGlyphStartCodepoint && ch <= graphics::Font::kGlyphEndCodepoint))
+					display += static_cast<char>(ch);
+				else display += std::format("<U+{:04X}>", static_cast<unsigned int>(ch));
+			}
+			return display;
+		}
 		static bool _CanPresent(const Request& request)
 		{
 			// Font currently interprets bytes as codepoints and has an ASCII atlas.
@@ -132,7 +175,8 @@ namespace gui
 						|| ch == '\n' || ch == '\r';
 				});
 			};
-			return ascii(request.Title) && ascii(request.Message) && ascii(request.Accept);
+			return ascii(request.Title) && ascii(request.Message) &&
+				std::ranges::all_of(request.Actions, [&](const auto& action) { return ascii(action.Text); });
 		}
 		static bool _FontReady(const std::shared_ptr<graphics::Font>& font)
 		{
@@ -207,11 +251,11 @@ namespace gui
 		void _DeliverFallback(const Request& request)
 		{
 			_Log(request);
-			if (_fallback) { try { _fallback(request.Title,request.Message); } catch (...) {} }
+			if (!request.Choice && _fallback) { try { _fallback(request.Title,request.Message); } catch (...) {} }
 		}
-		void _Close(GuiPopupManager& manager, bool accepted)
+		void _Close(GuiPopupManager& manager, unsigned int index)
 		{
-			if (_active->Decision && !_active->Decision->has_value()) *_active->Decision = accepted;
+			_active->Resolve(index);
 			manager.Close(_popup);
 			_popup->ReleaseResources(); _popup->DetachGuiOwnershipForRetirement();
 			_popup.reset(); _messageScroll.reset(); _messageLabel.reset(); _receiver.reset(); _active.reset();

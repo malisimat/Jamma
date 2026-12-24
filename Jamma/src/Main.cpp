@@ -46,9 +46,6 @@
 #include <functional>
 #include <future>
 #include <condition_variable>
-#include <commctrl.h>
-#pragma comment(lib, "comctl32.lib")
-#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #include <list>
 #include <stop_token>
 #include <filesystem>
@@ -274,45 +271,34 @@ class InteractiveLoadDialogs
 {
 public:
 	struct LoadCancelled {};
-	enum Choice { Cancel = IDCANCEL, SaveFirst = 100, LoadAnyway, Locate, Skip, UseModule };
+	enum Choice : unsigned int { Cancel, SaveFirst, LoadAnyway, Locate, Skip, UseModule, OtherOptions };
+	using Prompt = std::function<Choice(std::string, std::string, std::vector<gui::GuiPopupAction>)>;
 
-	static int Choose(HWND owner, const wchar_t* instruction, const std::wstring& message,
-		const TASKDIALOG_BUTTON* buttons, UINT count, int defaultButton)
-	{
-		TASKDIALOGCONFIG dialog{};
-		dialog.cbSize = sizeof(dialog);
-		dialog.hwndParent = owner;
-		dialog.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-		dialog.pszWindowTitle = L"Load Jamma session";
-		dialog.pszMainInstruction = instruction;
-		dialog.pszContent = message.c_str();
-		dialog.cButtons = count;
-		dialog.pButtons = buttons;
-		dialog.nDefaultButton = defaultButton;
-		int answer = Cancel;
-		return SUCCEEDED(TaskDialogIndirect(&dialog, &answer, nullptr, nullptr)) ? answer : Cancel;
-	}
-
-	static std::optional<std::wstring> Resolve(Window& window, const io::IoSessionLoader::AssetIssue& issue)
+	static std::optional<std::wstring> Resolve(Window& window, const io::IoSessionLoader::AssetIssue& issue,
+		const Prompt& prompt)
 	{
 		using Kind = io::IoSessionLoader::AssetKind;
-		const TASKDIALOG_BUTTON buttons[] = {{UseModule, L"Use VST"}, {Locate, L"Locate"}, {Skip, L"Skip"}, {Cancel, L"Cancel Load"}};
-		const auto message = utils::DecodeUtf8(issue.Name + "\n" + issue.Owner + "\n" + issue.Reason);
+		const auto message = issue.Reason + "\n\nSaved asset: " + issue.Name + "\nUsed by: " + issue.Owner;
 		const auto owner = window.GetWindowHandle();
 		auto module = issue.SuggestedModule;
 		while (!window.CloseRequested())
 		{
-			const auto choice = module.empty()
-				? Choose(owner, L"Session asset unavailable", message, buttons + 1, 3, Locate)
-				: Choose(owner, L"Use this VST for the saved slot?",
-					message + L"\n\n" + module + L"\n\nJamma cannot verify the plugin identity. "
-					L"The selected plugin will receive the saved state, routing and automation.",
-					buttons, 4, Cancel);
-			if (choice == UseModule && !module.empty()) return module;
+			if (!module.empty())
+			{
+				const auto choice = prompt("Use this VST for the saved slot?",
+					"Jamma cannot verify the plugin identity. The selected plugin will receive the saved state, "
+					"routing and automation.\n\nReplacement: " + utils::EncodeUtf8(module) + "\n\n" + message,
+					{{"Use VST", UseModule}, {"Other Options", OtherOptions}});
+				if (choice == UseModule) return module;
+				if (choice != OtherOptions) break;
+			}
+			const auto choice = prompt("Session asset unavailable", message,
+				{{"Locate", Locate}, {"Skip", Skip}, {"Cancel Load", Cancel}});
 			if (choice == Skip) return {};
 			if (choice != Locate || window.CloseRequested()) break;
 			auto path = issue.Kind == Kind::Vst ? utils::PickFile(L"Locate saved VST plugin", owner)
 				: utils::PickMediaFile(L"Locate saved media", issue.Kind == Kind::Midi, owner);
+			module.clear();
 			if (path.empty() || window.CloseRequested()) continue;
 			if (issue.Kind != Kind::Vst) return utils::ToVerbatimPath(path);
 			module = std::move(path);
@@ -338,7 +324,7 @@ public:
 			return std::move(Answer);
 		}
 
-		void Pump(Window& window, std::stop_source& cancellation)
+		void Pump(Window& window, std::stop_source& cancellation, const Prompt& prompt)
 		{
 			std::optional<io::IoSessionLoader::AssetIssue> request;
 			{
@@ -347,7 +333,7 @@ public:
 			}
 			if (!request) return;
 			std::optional<std::wstring> answer;
-			try { answer = Resolve(window, *request); }
+			try { answer = Resolve(window, *request, prompt); }
 			catch (const LoadCancelled&) { cancellation.request_stop(); return; }
 			{
 				std::scoped_lock lock(Mutex);
@@ -1162,9 +1148,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		if (HandleSlashCommand(text, scene.value().get())) return "Command handled";
 		return scene.value()->SendNinjamChat(text) ? "Chat sent" : "Chat not sent";
 	};
-	while (active && !window.CloseRequested())
-	{
-		if (scene.value()->JobThreadFailed()) { consoleWindow.RetainOutputForExit(*consoleLines); break; } // UI owns orderly stop and join below.
+	const auto pumpMessages = [&] {
 		// Dispatch one message before checking the budget so queued work always progresses.
 		constexpr auto messagePumpBudget = std::chrono::milliseconds(2);
 		const auto messagePumpStart = std::chrono::steady_clock::now();
@@ -1200,6 +1184,30 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			if (std::chrono::steady_clock::now() - messagePumpStart >= messagePumpBudget)
 				break;
 		}
+	};
+	using Dialog = InteractiveLoadDialogs;
+	const Dialog::Prompt prompt = [&](std::string title, std::string message, std::vector<gui::GuiPopupAction> actions) {
+		const auto decision = scene.value()->ChooseRuntimeDialog(std::move(title), std::move(message), std::move(actions));
+		const auto canPresent = [&] { return active && !window.CloseRequested() && !scene.value()->JobThreadFailed(); };
+		// VST reconstruction is synchronous on the UI thread. Keep the current
+		// Scene drawing and receiving input while its popup owns the decision.
+		while (canPresent() && !decision->has_value())
+		{
+			window.Render();
+			if (!canPresent()) break;
+			window.Swap();
+			if (decision->has_value()) break;
+			MsgWaitForMultipleObjectsEx(0, nullptr, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+			pumpMessages();
+		}
+		if (canPresent()) return static_cast<Dialog::Choice>(decision->value());
+		*decision = Dialog::Cancel;
+		return Dialog::Cancel;
+	};
+	while (active && !window.CloseRequested())
+	{
+		if (scene.value()->JobThreadFailed()) { consoleWindow.RetainOutputForExit(*consoleLines); break; } // UI owns orderly stop and join below.
+		pumpMessages();
 
 		if (!active || window.CloseRequested())
 			break;
@@ -1262,16 +1270,14 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		const bool panelLoadRequested = scene.value()->Controls().ConsumePanelLoadRequest();
 		if ((windowLoadRequested || panelLoadRequested) && scene.value()->Controls().BeginLoadDecision())
 		{
-			using Dialog = InteractiveLoadDialogs;
-			const TASKDIALOG_BUTTON buttons[] = {
-				{Dialog::SaveFirst, L"Save First"}, {Dialog::LoadAnyway, L"Load Anyway"}, {Dialog::Cancel, L"Cancel"}
-			};
-			const auto choice = Dialog::Choose(window.GetWindowHandle(), L"Save the current session before loading?",
-				L"The current session may contain unsaved changes.", buttons, 3, Dialog::Cancel);
+			const auto choice = prompt("Save the current session before loading?",
+				"The current session may contain unsaved changes.",
+				{{"Save First", Dialog::SaveFirst}, {"Load Anyway", Dialog::LoadAnyway}, {"Cancel", Dialog::Cancel}});
 			using Decision = SessionControls::LoadDecision;
 			scene.value()->Controls().FinishLoadDecision(choice == Dialog::SaveFirst ? Decision::SaveFirst :
 				choice == Dialog::LoadAnyway ? Decision::LoadAnyway : Decision::Cancel);
 		}
+		if (!active || window.CloseRequested()) break;
 		scene.value()->PumpDeviceAndFileControls();
 		if (window.CloseRequested()) break;
 		if (scene.value()->Controls().ConsumeSavedLoadContinuation())
@@ -1319,8 +1325,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			const bool current = it->Scene == scene.value()->Identity() &&
 				scene.value()->LoadPreflightIdentity() == it->Operation;
 			if (!current) it->Cancellation.request_stop();
-			else it->Prompts->Pump(window, it->Cancellation);
-			if (window.CloseRequested()) break;
+			else it->Prompts->Pump(window, it->Cancellation, prompt);
+			if (!active || window.CloseRequested()) break;
 			if (it->Result.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) { ++it; continue; }
 			const bool cancelled = it->Cancellation.stop_requested();
 			auto completion = std::move(it->Result);
@@ -1343,7 +1349,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				io::IoSessionLoader::SkipCounts recovered{};
 				auto loaded = Scene::FromFile(sceneParams, std::move(*files.Jam), accepted->Rig,
 					utils::GetParentDirectory(files.Path), saveRig, &*files.Media, &skipped,
-					[&](const auto& issue) { return InteractiveLoadDialogs::Resolve(window, issue); },
+					[&](const auto& issue) { return Dialog::Resolve(window, issue, prompt); },
 					&recovered, scene.value()->GetAudioStreamParams().SampleRate);
 				if (!loaded) throw std::runtime_error("The session could not be reconstructed");
 				replacement = std::move(*loaded);
@@ -1357,7 +1363,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			catch (...) { scene.value()->FinishSessionLoad(false, "Load failed; current session retained"); }
 			if (replacement) replacement->Shutdown();
 		}
-		if (window.CloseRequested()) break;
+		if (!active || window.CloseRequested()) break;
 		const auto pendingJamPath = scene.value()->Controls().TakeReadySessionLoad();
 		if (!pendingJamPath.empty())
 		{
