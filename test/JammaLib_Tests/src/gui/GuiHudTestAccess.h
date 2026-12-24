@@ -8,6 +8,7 @@ namespace gui
 	public:
 		static void SetSubmitRigEdit(GuiHud& hud, std::function<bool(const io::RigFile&)> submit)
 		{ hud._submitRigEdit = std::move(submit); }
+		static void AddTrigger(GuiHud& hud) { hud._AddTrigger(); }
 		static std::shared_ptr<GuiButton> TriggerClose(GuiHud& hud, std::size_t index)
 		{ return hud._triggerCards.at(index)->_close; }
 		static void CableFrame(GuiHud& hud)

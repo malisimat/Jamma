@@ -959,14 +959,25 @@ void SessionControl::_AcceptAudioCandidate(const audio::AudioStreamParams& actua
 	ConfirmMidiConnectionChange(midiState->Connection, refreshedMidi, newMidiNames, access);
 	_midiState.store(std::make_shared<const MidiState>(MidiState{refreshedMidi, newMidiNames, serialIds}), std::memory_order_release);
 	_midiActive.store(true, std::memory_order_release);
-	{ std::scoped_lock lock(access.Mutex); effects.ApplyRuntimeAvailabilityLocked({acceptedParams.NumInputChannels, newMidiNames, serialIds, true, false, true, oldRate}); }
-	const bool merged = preservePreferences || _rig->MergeHardwarePreferences(settings, std::nullopt);
+	const bool merged = _PublishAudioAvailability(access, effects,
+		{acceptedParams.NumInputChannels, newMidiNames, serialIds, true, false, true, oldRate},
+		preservePreferences ? std::nullopt : std::optional{settings});
 	_SetDeviceStatus(preservePreferences ? "Audio devices rescanned; current audio restored" :
 		(!merged ? "Applied; rig update unavailable" : (acceptedParams.NumOutputChannels < actual.NumOutputChannels ? "Ready; unavailable output routes disconnected" : "Ready")));
 	_Notice("Audio device", !merged ? "Audio device ready, but the rig could not be updated" :
 		(acceptedParams.NumOutputChannels < actual.NumOutputChannels ? "Ready; unavailable output routes disconnected" : "Audio device ready"));
 	_AcceptAudioDraft(settings, refresh, preservePreferences);
 	_devicePageDirty = true;
+}
+
+bool SessionControl::_PublishAudioAvailability(StationAccess access, const Effects& effects,
+	const RuntimeAvailability& availability, const std::optional<io::UserConfig::AudioSettings>& settings)
+{
+	std::scoped_lock lock(access.Mutex);
+	// HUD edits copy these rig preferences, so merge them before publishing the routing snapshot.
+	const bool merged = !settings || _rig->MergeHardwarePreferences(settings, std::nullopt);
+	effects.ApplyRuntimeAvailabilityLocked(availability);
+	return merged;
 }
 
 void SessionControl::_AcceptAudioDraft(const io::UserConfig::AudioSettings& settings, bool refresh, bool preservePreferences)

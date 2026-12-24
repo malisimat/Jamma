@@ -557,6 +557,24 @@ namespace engine
         }
 		static void AudioHeartbeat(Scene& scene)
 		{ scene._audioEngine->_audioCallbackHeartbeat.fetch_add(1u); }
+		static void PublishRecoveredAudio(Scene& scene, const io::UserConfig::AudioSettings& settings)
+		{
+			auto lifecycle = ExcludeJob(scene);
+			scene._audioEngine->CloseCallbackAdmission();
+			const auto accepted = scene._rigCoordinator.Accepted();
+			ASSERT_TRUE(scene._inputSubsystem->RequestCloseRigTriggerInputFromUi(accepted->Revision));
+			ASSERT_TRUE(scene._operation._PublishAudioAvailability({scene._sceneMutex, scene._stations},
+				scene._ControlEffects(), {settings.NumChannelsIn, {}, {}, true, false, true}, settings));
+			ASSERT_TRUE(scene._inputSubsystem->OpenRigTriggerInput(scene._rigCoordinator.Accepted()->Revision));
+			std::scoped_lock lock(scene._sceneMutex);
+			ASSERT_TRUE(scene._workspace->Hud()->ApplyPendingRoutingConfig());
+			AudioHeartbeat(scene);
+		}
+		static void AddHudTrigger(Scene& scene)
+		{
+			std::scoped_lock lock(scene._sceneMutex);
+			gui::GuiHudTestAccess::AddTrigger(*scene._workspace->Hud());
+		}
 		static gui::RoutingEditAvailability RoutingAvailability(Scene& scene)
 		{ std::scoped_lock lock(scene._sceneMutex); return scene._RoutingEditAvailability(); }
 		static void AudioBoundary(Scene& scene)
@@ -1481,6 +1499,36 @@ TEST_F(SceneRoutingIntegrationTest, RoutingEditLivenessExpiresAndRecoversOnNewHe
     Access::AudioHeartbeat(*scene);
     EXPECT_EQ(Availability::Ready, Access::RoutingAvailability(*scene));
     scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, TriggerAddUsesRecoveredAudioPreferences)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	using Result = engine::RigCoordinator::EditResult;
+	std::optional<Result> submission;
+	auto scene = FreshScene({Station("Mic"), Station("Station2")}, {Trigger("Trig1", "Station1")});
+	ASSERT_TRUE(scene);
+	EXPECT_EQ(gui::RoutingEditAvailability::AudioCallbackInactive, Access::RoutingAvailability(*scene));
+	auto recovered = scene->AcceptedRigSnapshot()->Rig.User.Audio;
+	recovered.Name = "Recovered ASIO";
+	recovered.BufSize = 512u;
+	recovered.NumChannelsIn = recovered.NumChannelsOut = 2u;
+	ASSERT_NO_FATAL_FAILURE(Access::PublishRecoveredAudio(*scene, recovered));
+	Access::ObserveHudRigSubmission(*scene, submission);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+	do
+	{
+		Access::AddHudTrigger(*scene);
+		if (submission != Result::EditsDisabled) break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	} while (std::chrono::steady_clock::now() < deadline);
+	ASSERT_EQ(Result::Pending, submission);
+	Settle(scene);
+	const auto accepted = scene->AcceptedRigSnapshot();
+	ASSERT_EQ(2u, accepted->Rig.Triggers.size());
+	EXPECT_FALSE(accepted->Rig.Triggers.back().StationTarget);
+	EXPECT_EQ(recovered, accepted->Rig.User.Audio);
+	scene->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, StoppedStreamMembershipPreservesSelectionAndRouteIdentity)
