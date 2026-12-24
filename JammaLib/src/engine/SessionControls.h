@@ -42,6 +42,7 @@ namespace engine
 		virtual void RequestSessionLoad(std::wstring path) = 0;
 		virtual void PickSessionForLoad() = 0;
 		virtual bool ConsumePanelLoadRequest() = 0;
+		virtual std::wstring TakeSessionLoadPreflightPath() = 0;
 		virtual std::wstring TakeReadySessionLoad() = 0;
 		virtual RigSaveMode RequestedRigSaveMode() const noexcept = 0;
 	};

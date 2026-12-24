@@ -351,14 +351,15 @@ namespace audio
 	}
 
 	bool AudioHost::InitWithBlockAdvancement(std::shared_ptr<ninjam::NinjamController> controller,
-		std::shared_ptr<utils::Timer> clock, bool generatedRig, const AsioInventory* inventory, bool exactSelection)
+		std::shared_ptr<utils::Timer> clock, bool generatedRig, const AsioInventory* inventory, bool exactSelection,
+		InitialPlayback playback)
 	{
 		auto advance = [clock](Time, unsigned int numSamps,
 			const std::optional<io::UserConfig>&, const std::optional<AudioStreamParams>&)
 		{
 			AdvanceBlock(clock.get(), numSamps);
 		};
-		return _Init(std::move(controller), std::move(advance), std::move(clock), generatedRig, inventory, exactSelection);
+		return _Init(std::move(controller), std::move(advance), std::move(clock), generatedRig, inventory, exactSelection, playback);
 	}
 
 	void AudioHost::AdvanceBlock(utils::Timer* clock, unsigned int numSamps)
@@ -368,7 +369,7 @@ namespace audio
 
 	bool AudioHost::_Init(std::shared_ptr<ninjam::NinjamController> ninjamController,
 		TickCallback tickCallback, std::shared_ptr<utils::Timer> clock,
-		bool generatedRig, const AsioInventory* inventory, bool exactSelection)
+		bool generatedRig, const AsioInventory* inventory, bool exactSelection, InitialPlayback playback)
 	{
 		std::scoped_lock lock(_audioMutex);
 		_activeQuiescenceGeneration = 0;
@@ -402,12 +403,15 @@ namespace audio
 
 		_audioSampleCounter.store(0u, std::memory_order_release);
 		_audioCallbackHeartbeat.store(0u, std::memory_order_release);
+		if (playback == InitialPlayback::Offline) return false;
+		const bool startImmediately = playback == InitialPlayback::Playing;
 		const auto prepareForStart = [this](const AudioStreamParams& params) { PrepareStream(params); };
 		if (inventory) _asioInventory = *inventory;
 		else _asioInventory = AudioDevice::DiscoverAsio();
 		auto dev = audio::AudioDevice::Open(AudioHost::BackendAudioCallback,
 			[](RtAudioError::Type type, const std::string& err) { std::cout << "[" << type << " RtAudio Error] " << err << std::endl; },
-			_userConfig.Audio, _callbackContext.get(), generatedRig, &_asioInventory, &_asioOpenReport, prepareForStart, exactSelection);
+			_userConfig.Audio, _callbackContext.get(), generatedRig, &_asioInventory, &_asioOpenReport, prepareForStart,
+			exactSelection, 0u, "open", startImmediately);
 		_backendLifetimeUncertain = _asioOpenReport.TeardownUncertain;
 		if (_backendLifetimeUncertain) _callbackRecoveryBlocked.store(true, std::memory_order_release);
 		if (!dev)
@@ -434,7 +438,7 @@ namespace audio
 		_publishedStreamParams.store(std::make_shared<const AudioStreamParams>(actual), std::memory_order_release);
 		AudioDevice::LogLatencies("startup-applied", actual, _userConfig.Audio);
 		_callbackRecoveryBlocked.store(false, std::memory_order_release);
-		if (admissionWasOpen) ReopenCallbackAdmission();
+		if (startImmediately && admissionWasOpen) ReopenCallbackAdmission();
 		return true;
 	}
 
@@ -492,6 +496,7 @@ namespace audio
 		_activeQuiescenceGeneration = 0;
 		CloseCallbackAdmission();
 		const bool deviceStopped = !_audioDevice || _audioDevice->TryStop();
+		if (_audioDevice) _backendLifetimeUncertain = !deviceStopped;
 		// Closing admission prevents another engine callback from entering. Wait
 		// for an already admitted callback before Scene releases plugin state,
 		// even when the backend could not confirm that its stream stopped.
@@ -517,6 +522,33 @@ namespace audio
 			}
 		}
 
+	}
+
+	bool AudioHost::TeardownConfirmed()
+	{
+		std::scoped_lock lock(_audioMutex);
+		return !_backendLifetimeUncertain && (!_audioDevice || !_audioDevice->IsOpen());
+	}
+
+	void AudioHost::BlockAudioAfterUnconfirmedTeardown()
+	{
+		std::scoped_lock lock(_audioMutex);
+		_backendLifetimeUncertain = true;
+		_callbackRecoveryBlocked.store(true, std::memory_order_release);
+		CloseCallbackAdmission();
+	}
+
+	void AudioHost::SelectRetainedStream(const AudioStreamParams& stream)
+	{
+		std::scoped_lock lock(_audioMutex);
+		assert(!_audioDevice);
+		auto& settings = _userConfig.Audio;
+		settings.Name = stream.Name;
+		settings.SampleRate = stream.SampleRate;
+		settings.BufSize = stream.BufSize;
+		settings.NumBuffers = stream.NumBuffers;
+		settings.NumChannelsIn = stream.NumInputChannels;
+		settings.NumChannelsOut = stream.NumOutputChannels;
 	}
 
 	void AudioHost::TransferRecordingTo(AudioHost& successor) noexcept

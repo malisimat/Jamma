@@ -139,6 +139,8 @@ namespace engine
 		{ scene._workspace->ApplyControlPresentation(std::move(presentation), scene.shared_from_this()); }
 		static bool ControlIdle(const Scene& scene) { return scene._operation.Current() == SessionControl::None && !scene._operation.HoldsWriter(); }
 		static bool InputGateOpen(Scene& scene) { const auto rig = scene.AcceptedRigSnapshot(); return rig && scene._inputSubsystem->TryAcceptUiRigTriggerInput(rig->Revision); }
+		static bool JobStarted(const Scene& scene) { return scene._jobRunner.joinable(); }
+		static bool AudioQuiescent(const Scene& scene) { return scene._audioEngine->CallbackAdmissionIsQuiescent(); }
         static utils::Position2d CanvasPoint(Scene& scene, utils::Position2d offset = {})
         {
             // The former (560,300) lies inside stacked Inputs at 800x600.
@@ -3148,6 +3150,11 @@ TEST_F(SceneRoutingIntegrationTest, CaptureBecomingBusyBeforeAdmissionRejectsSes
 		auto excludeJob = Access::ExcludeJob(*scene);
 		ASSERT_TRUE(Access::InputGateOpen(*scene));
 		scene->Controls().RequestSessionLoad(L"test-owned-unopened-path.jam");
+		const auto path = scene->Controls().TakeSessionLoadPreflightPath();
+		ASSERT_FALSE(path.empty());
+		scene->PumpDeviceAndFileControls();
+		EXPECT_TRUE(Access::InputGateOpen(*scene));
+		ASSERT_TRUE(scene->AdmitPreparedSessionLoad(path, scene->AcceptedRigSnapshot()));
 		scene->PumpDeviceAndFileControls(); // Request closes producers; admission still awaits job acknowledgement.
 		EXPECT_FALSE(Access::InputGateOpen(*scene));
 		io::UserConfig config{}; config.Audio.NumChannelsIn = 1u;
@@ -3169,6 +3176,64 @@ TEST_F(SceneRoutingIntegrationTest, CaptureBecomingBusyBeforeAdmissionRejectsSes
 		EXPECT_EQ(1u, station->NumTakes());
 	}
 	scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, PreflightLeavesInputOpenAndLateCaptureRejectsPreparedSession)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("Local")}, {Trigger("Record", "Local")});
+	ASSERT_TRUE(scene);
+	auto excludeJob = Access::ExcludeJob(*scene);
+	const auto accepted = scene->AcceptedRigSnapshot();
+	ASSERT_TRUE(accepted);
+	scene->Controls().RequestSessionLoad(L"test-owned-preflight.jam");
+	const auto path = scene->Controls().TakeSessionLoadPreflightPath();
+	ASSERT_FALSE(path.empty());
+	scene->PumpDeviceAndFileControls();
+	ASSERT_TRUE(Access::InputGateOpen(*scene));
+	io::UserConfig config{};
+	config.Audio.NumChannelsIn = 1u;
+	const auto trigger = accepted->Triggers.front().Instance;
+	Access::StartRecording(*scene, trigger, config);
+	ASSERT_EQ(engine::TRIGSTATE_RECORDING, trigger->GetState());
+	EXPECT_FALSE(scene->AdmitPreparedSessionLoad(path, accepted));
+	EXPECT_TRUE(Access::InputGateOpen(*scene));
+	EXPECT_TRUE(Access::ControlIdle(*scene));
+	EXPECT_EQ(engine::TRIGSTATE_RECORDING, trigger->GetState());
+	excludeJob.unlock();
+	scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, PreparedReplacementStaysDetachedUntilOfflineCommit)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto oldScene = FreshScene({Station("Old local")}, {});
+	ASSERT_TRUE(oldScene);
+	io::JamFile manifest;
+	manifest.Name = "prepared";
+	manifest.Stations.push_back(Station("Loaded local"));
+	manifest.TransportInitialised = false;
+	const engine::SceneParams params({""}, {}, {640u, 480u});
+	auto media = io::IoSessionLoader::PrepareMedia(manifest, L"");
+	const auto candidate = engine::Scene::FromFile(params, manifest, oldScene->AcceptedRigSnapshot()->Rig,
+		L"", {}, &media);
+	ASSERT_TRUE(candidate);
+	EXPECT_TRUE(Access::InputGateOpen(*oldScene));
+	EXPECT_FALSE(Access::InputGateOpen(**candidate));
+	EXPECT_FALSE(Access::JobStarted(**candidate));
+	EXPECT_TRUE(Access::AudioQuiescent(**candidate));
+	oldScene->Shutdown(candidate->get());
+	ASSERT_TRUE((*candidate)->ActivatePreparedSession(audio::AudioHost::InitialPlayback::Offline, {},
+		oldScene->AudioTeardownConfirmed(), false));
+	EXPECT_TRUE(Access::InputGateOpen(**candidate));
+	EXPECT_TRUE(Access::JobStarted(**candidate));
+	EXPECT_EQ(0u, (*candidate)->GetAudioStreamParams().SampleRate);
+	EXPECT_TRUE(Access::AudioQuiescent(**candidate));
+	EXPECT_FALSE((*candidate)->RequestedPlaybackForSessionLoad());
+	(*candidate)->Controls().RequestAudioRefresh();
+	(*candidate)->PumpDeviceAndFileControls();
+	EXPECT_TRUE(Access::ControlIdle(**candidate)); // A device notification cannot recover audio implicitly.
+	(*candidate)->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, SaveControlsRemainEnabledWhileLoadKeepsItsBusyGate)

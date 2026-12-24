@@ -29,6 +29,7 @@
 #include "../audio/AudioBuffer.h"
 #include "../gui/GuiRack.h"
 #include "../io/JamFile.h"
+#include "../io/NativeMidiSidecar.h"
 #include "../vst/VstChain.h"
 #include "../vst/RackMove.h"
 #include "../base/TriggerPunchTarget.h"
@@ -96,9 +97,26 @@ namespace engine
 		LoopTake& operator=(const LoopTake&) = delete;
 
 	public:
+		struct PreparedMedia
+		{
+			// Keep descriptor indices even when a sidecar cannot be loaded.
+			std::vector<std::optional<std::vector<float>>> Audio;
+			std::vector<std::optional<io::NativeMidiSidecar::Stream>> Midi;
+		};
+
+		struct RestoredCounts
+		{
+			std::size_t AudioLoops = 0u;
+			std::size_t MidiStreams = 0u;
+			std::size_t VstPlugins = 0u;
+		};
+
+		static std::optional<io::NativeMidiSidecar::Stream> ReadSavedMidi(
+			const io::JamFile::MidiStream& descriptor, const std::wstring& directory);
 		static std::optional<std::shared_ptr<LoopTake>> FromFile(LoopTakeParams takeParams,
 			io::JamFile::LoopTake takeStruct,
-			std::wstring dir);
+			std::wstring dir,
+			PreparedMedia* prepared = nullptr, RestoredCounts* restored = nullptr);
 		static audio::AudioMixerParams GetMixerParams(utils::Size2d loopSize,
 			audio::BehaviourParams behaviour);
 

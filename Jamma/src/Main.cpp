@@ -20,6 +20,7 @@
 #include "../ninjam/NinjamSession.h"
 #include "../io/TextReadWriter.h"
 #include "../io/InitFile.h"
+#include "../io/IoSessionLoader.h"
 #include "../io/StartupConfig.h"
 #include "ConsoleCapture.h"
 #include "CrtCapture.h"
@@ -43,6 +44,9 @@
 #include <vector>
 #include <fstream>
 #include <functional>
+#include <future>
+#include <list>
+#include <stop_token>
 #include <filesystem>
 #include <sstream>
 #include <string_view>
@@ -1055,6 +1059,32 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	bool startupCompletionArmed = false;
 	bool startupCaptureFinished = false;
 	const auto startupJobsFinished = std::make_shared<std::atomic<bool>>(false);
+	struct SessionLoadFiles
+	{
+		std::wstring Path;
+		std::optional<io::JamFile> Jam;
+		std::optional<io::IoSessionLoader::PreparedMedia> Media;
+	};
+	struct SessionLoadCandidate
+	{
+		std::shared_ptr<Scene> Replacement;
+		std::shared_ptr<const RigSnapshot> AcceptedRig;
+		io::IoSessionLoader::SkipCounts Skipped;
+	};
+	struct SessionLoadPreflight
+	{
+		std::uint64_t Scene = 0;
+		std::uint64_t Operation = 0;
+		std::stop_source Cancellation;
+		std::future<SessionLoadFiles> Result;
+	};
+	std::list<SessionLoadPreflight> loadFiles;
+	std::optional<SessionLoadCandidate> loadCandidate;
+	const auto discardCandidate = [&] {
+		if (!loadCandidate) return;
+		loadCandidate->Replacement->Shutdown();
+		loadCandidate.reset();
+	};
 	bool consoleCreationAttempted = false;
 	bool pendingConsoleToggle = false;
 	bool explicitConsoleAction = false;
@@ -1166,46 +1196,109 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			scene.value()->Controls().PickSessionForLoad();
 		}
 		scene.value()->PumpDeviceAndFileControls();
+		if (window.CloseRequested()) break;
+		if (auto path = scene.value()->Controls().TakeSessionLoadPreflightPath(); !path.empty())
+		{
+			const auto identity = scene.value()->LoadPreflightIdentity();
+			try
+			{
+				auto& job = loadFiles.emplace_back();
+				job.Scene = scene.value()->Identity();
+				job.Operation = identity.value();
+				job.Result = std::async(std::launch::async, [path = std::move(path), stop = job.Cancellation.get_token()] {
+					SessionLoadFiles files;
+					files.Path = path;
+					if (stop.stop_requested()) return files;
+					files.Jam = LoadJamFile(path);
+					if (files.Jam && !stop.stop_requested())
+						files.Media.emplace(io::IoSessionLoader::PrepareMedia(*files.Jam, utils::GetParentDirectory(path), stop));
+					return files;
+				});
+			}
+			catch (const std::exception& error)
+			{
+				if (!loadFiles.empty() && !loadFiles.back().Result.valid()) loadFiles.pop_back();
+				scene.value()->FinishSessionLoad(false, "Could not start session preflight: " + std::string(error.what()));
+			}
+		}
+		for (auto it = loadFiles.begin(); it != loadFiles.end();)
+		{
+			const bool current = it->Scene == scene.value()->Identity() &&
+				scene.value()->LoadPreflightIdentity() == it->Operation;
+			if (!current) it->Cancellation.request_stop();
+			if (it->Result.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) { ++it; continue; }
+			auto completion = std::move(it->Result);
+			it = loadFiles.erase(it);
+			if (!current) continue;
+			std::shared_ptr<Scene> replacement;
+			try
+			{
+				auto files = completion.get();
+				if (!files.Jam || !files.Media) throw std::runtime_error("The JAM could not be read");
+				if (window.CloseRequested()) break;
+				const auto accepted = scene.value()->AcceptedRigSnapshot();
+				if (!accepted) throw std::runtime_error("The live rig is unavailable");
+				io::IoSessionLoader::SkipCounts skipped{};
+				auto loaded = Scene::FromFile(sceneParams, std::move(*files.Jam), accepted->Rig,
+					utils::GetParentDirectory(files.Path), saveRig, &*files.Media, &skipped);
+				if (!loaded) throw std::runtime_error("The session could not be reconstructed");
+				replacement = std::move(*loaded);
+				if (!window.CloseRequested() && scene.value()->AdmitPreparedSessionLoad(std::move(files.Path), accepted))
+					loadCandidate.emplace(SessionLoadCandidate{std::move(replacement), accepted, skipped});
+			}
+			catch (const std::exception& error)
+			{ scene.value()->FinishSessionLoad(false, "Load failed; current session retained: " + std::string(error.what())); }
+			catch (...) { scene.value()->FinishSessionLoad(false, "Load failed; current session retained"); }
+			if (replacement) replacement->Shutdown();
+		}
+		if (window.CloseRequested()) break;
 		const auto pendingJamPath = scene.value()->Controls().TakeReadySessionLoad();
 		if (!pendingJamPath.empty())
 		{
-			std::optional<std::shared_ptr<Scene>> replacement;
-			std::string loadError;
-			try
+			if (window.CloseRequested()) break;
+			if (!loadCandidate || loadCandidate->AcceptedRig != scene.value()->AcceptedRigSnapshot())
 			{
-				auto selectedJam = LoadJamFile(pendingJamPath);
-				if (selectedJam)
-				{
-					const auto activeRig = scene.value()->AcceptedRigSnapshot();
-					replacement = Scene::FromFile(sceneParams, std::move(*selectedJam),
-						activeRig ? activeRig->Rig : rig, utils::GetParentDirectory(pendingJamPath), saveRig);
-				}
+				scene.value()->FinishSessionLoad(false, "Load cutover changed; current session retained");
+				discardCandidate();
 			}
-			catch (const std::exception& error) { loadError = error.what(); }
-			catch (...) { loadError = "Unknown construction error"; }
-			if (!replacement)
-				scene.value()->FinishSessionLoad(false, "Load failed; current session retained: " + loadError);
 			else
 			{
-				if (defaults) replacement.value()->SetLogging(defaults->Logging);
+				auto& replacement = loadCandidate->Replacement;
+				if (defaults) replacement->SetLogging(defaults->Logging);
+				const auto playback = scene.value()->PlaybackForSessionLoad();
+				const bool requestedPlayback = scene.value()->RequestedPlaybackForSessionLoad();
+				const auto previousStream = scene.value()->GetAudioStreamParams();
 				scene.value()->FinishSessionLoad(true);
-				scene.value()->Shutdown(replacement.value().get());
+				scene.value()->Shutdown(replacement.get());
+				const bool teardownConfirmed = scene.value()->AudioTeardownConfirmed();
 				if (scene.value()->JobThreadFailed()) break; // Keep outgoing failure for owner notification below.
+				if (window.CloseRequested()) break;
 				rigDefaultSave.PollLoadedPath(scene.value()->Identity()); // Replacement carries this accepted rig.
-				window.ReplaceScene(*replacement.value());
+				window.ReplaceScene(*replacement);
 				scene = std::move(replacement);
+				const auto skipped = loadCandidate->Skipped;
+				loadCandidate.reset();
 				rigDefaultSave.InvalidateSavedRevision();
 				vst::DrainUiThreadDestroyQueue();
 				scene.value()->Controls().SetSessionSaveFolder(utils::GetParentDirectory(pendingJamPath));
 				scene.value()->Controls().SetCurrentJamPath(pendingJamPath);
 				configureDefaultJamSave();
-				scene.value()->InitGlobalKeyCapture();
-				// Preserve rig hardware choices and inventory across loaded content.
-				scene.value()->InitAudio(false, nullptr, true);
-				const bool started = scene.value()->GetAsioOpenReport().StartedParams.has_value();
-				scene.value()->Controls().ReportFileOutcome(started ? "Loaded session (check log for asset warnings)" : "Loaded session; audio stopped, retry available");
+				const bool activated = scene.value()->ActivatePreparedSession(playback, previousStream, teardownConfirmed,
+					requestedPlayback);
+				if (activated && !window.CloseRequested()) scene.value()->InitGlobalKeyCapture();
+				using Playback = audio::AudioHost::InitialPlayback;
+				std::string status = "Loaded session";
+				if (skipped.AudioLoops || skipped.MidiStreams || skipped.VstPlugins)
+					status += " (skipped " + std::to_string(skipped.AudioLoops) + " WAV, " +
+						std::to_string(skipped.MidiStreams) + " MIDI, " + std::to_string(skipped.VstPlugins) + " VST)";
+				if (!activated) status += "; session worker unavailable, restart to recover audio";
+				else if (!teardownConfirmed) status += "; previous audio device could not close, restart to recover audio";
+				else if (scene.value()->PlaybackForSessionLoad() == Playback::Offline) status += "; audio stopped, retry available";
+				else if (playback == Playback::Paused) status += "; audio paused";
+				scene.value()->Controls().ReportFileOutcome(status);
 			}
 		}
+		else if (loadCandidate && !scene.value()->SessionLoadPending()) discardCandidate();
 
 		if (rigDefaultSave.Poll(*scene.value(), window.GetWindowHandle(), *defaults)) { rigReadyForDefaults = true; defaultsValid = true; hardwareDefaults->store(std::make_shared<const io::InitFile>(*defaults), std::memory_order_release); }
 		if (!rigDefaultSave.Busy() && scene.value()->ConsumeRigSaveRequest())
@@ -1236,7 +1329,10 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	// Shutdown stops the audio callback before it closes VST editor windows and
 	// releases their plugins, while this main thread's COM STA is still valid.
 	consoleCommands.Close();
+	for (auto& job : loadFiles) job.Cancellation.request_stop();
 	scene.value()->Shutdown();
+	discardCandidate();
+	loadFiles.clear();
 	consoleWindow.RetainOutputForExit(*consoleLines);
 	consoleWindow.Destroy();
 

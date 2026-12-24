@@ -56,6 +56,7 @@ namespace audio
 		using TickCallback = std::function<void(Time streamTime, unsigned int numSamps,
 			const std::optional<io::UserConfig>& cfg,
 			const std::optional<AudioStreamParams>& params)>;
+		enum class InitialPlayback { Playing, Paused, Offline };
 
 		AudioHost(io::UserConfig userConfig);
 		~AudioHost();
@@ -66,7 +67,8 @@ namespace audio
 		// The exact shared clock is retained in the prepared callback, not copied per block.
 		// Its instance is fixed for this stream; timing geometry still changes at the boundary.
 		bool InitWithBlockAdvancement(std::shared_ptr<ninjam::NinjamController> controller,
-			std::shared_ptr<utils::Timer> clock, bool generatedRig = false, const AsioInventory* inventory = nullptr, bool exactSelection = false);
+			std::shared_ptr<utils::Timer> clock, bool generatedRig = false, const AsioInventory* inventory = nullptr,
+			bool exactSelection = false, InitialPlayback playback = InitialPlayback::Playing);
 		// Callback-only compatibility seam: caller retains the clock.
 		static void AdvanceBlock(utils::Timer* clock, unsigned int numSamps);
 		const AsioOpenReport& GetAsioOpenReport() const noexcept { return _asioOpenReport; }
@@ -74,6 +76,9 @@ namespace audio
 		// retained because replacement could not establish a teardown barrier.
 		bool LastInitReplacedStream() const noexcept { return _lastInitReplacedStream; }
 		void Close();
+		bool TeardownConfirmed();
+		void BlockAudioAfterUnconfirmedTeardown();
+		void SelectRetainedStream(const AudioStreamParams& stream);
 		struct QuiescenceState
 		{
 			bool WasRunning = false;
@@ -233,7 +238,8 @@ namespace audio
 		void AdoptLocalSourceMasterAtAudioBoundary(
 			const std::vector<std::shared_ptr<engine::Station>>& stations, unsigned long length) noexcept;
 		bool _Init(std::shared_ptr<ninjam::NinjamController> controller, TickCallback tickCallback,
-			std::shared_ptr<utils::Timer> clock, bool generatedRig, const AsioInventory* inventory, bool exactSelection);
+			std::shared_ptr<utils::Timer> clock, bool generatedRig, const AsioInventory* inventory, bool exactSelection,
+			InitialPlayback playback = InitialPlayback::Playing);
 		friend class LocalMasterPromotionSafetyTestAccess;
 		bool TryEnterCallback() noexcept;
 		void PrepareStream(const AudioStreamParams& params);

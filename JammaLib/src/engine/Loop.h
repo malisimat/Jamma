@@ -96,7 +96,10 @@ namespace engine
 	public:
 		static std::optional<std::shared_ptr<Loop>> FromFile(LoopParams loopParams,
 			io::JamFile::Loop loopStruct,
-			std::wstring dir);
+			std::wstring dir,
+			const std::vector<float>* preparedSamples = nullptr);
+		static std::optional<std::vector<float>> ReadSavedSamples(
+			const io::JamFile::Loop& descriptor, const std::wstring& directory);
 		static audio::AudioMixerParams GetMixerParams(utils::Size2d loopSize,
 			audio::BehaviourParams behaviour);
 
@@ -520,6 +523,7 @@ namespace engine
 
 
 	private:
+		bool _RestoreBodySamples(std::span<const float> samples);
 		std::size_t _CollectAudioSourceCaptures(); // Off callback only.
 		void _InvalidateAudioSource() noexcept;
 		void _CopySpectralSourceAtAudioBoundary() noexcept;

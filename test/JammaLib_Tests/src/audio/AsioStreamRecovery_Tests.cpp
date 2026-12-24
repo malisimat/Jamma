@@ -646,6 +646,7 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	effects.CheckEligibility = [&] { return engine::SessionControl::Eligibility{false, false, structuralBusy}; };
 
 	ASSERT_TRUE(stream->IsRunning());
+	EXPECT_EQ(audio::AudioHost::InitialPlayback::Playing, control.PlaybackForSessionLoad());
 	const auto expectQuiescentOutsideSceneLock = [&] {
 		EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
 		const bool unlocked = sceneMutex.try_lock();
@@ -668,6 +669,7 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	control.ToggleAudioPause({sceneMutex, stations}, effects);
 	draining.join();
 	EXPECT_FALSE(stream->IsRunning());
+	EXPECT_EQ(audio::AudioHost::InitialPlayback::Paused, control.PlaybackForSessionLoad());
 	EXPECT_TRUE(stream->IsOpen());
 	EXPECT_EQ(1u, calls.Stops);
 	std::array<float, 8> output;
@@ -728,6 +730,7 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
 	EXPECT_TRUE(host.ObserveBackendReset());
 	EXPECT_TRUE(host.SuspendResetStream(error));
+	EXPECT_EQ(audio::AudioHost::InitialPlayback::Offline, control.PlaybackForSessionLoad());
 }
 
 TEST(AsioStreamRecovery, SupersededAndConsumedHoldsCannotRestartAudio)
@@ -788,6 +791,44 @@ TEST(AsioStreamRecovery, WindowCloseDuringDriverStartKeepsAudioGated)
 	EXPECT_EQ(2u, calls.Stops);
 	EXPECT_FALSE(host.GetDevice()->IsRunning());
 	EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
+}
+
+TEST(AsioStreamRecovery, PreparedLoadStartsOnceAndKeepsFailedStartGated)
+{
+	for (const bool fail : {false, true})
+	{
+		SCOPED_TRACE(fail);
+		Access::Calls calls;
+		io::UserConfig config{};
+		audio::AudioHost host(config);
+		io::IoInputSubsystem input(config, io::LoggingConfig{});
+		engine::RigCoordinator rig;
+		engine::SessionControl control;
+		control.Bind(host, input, rig, config, 1u);
+		auto backend = std::make_unique<Access::FakeBackend>(calls);
+		backend->PrepareStopped();
+		backend->FailStart = fail;
+		backend->stopStream(); // Buffer preparation may signal the initial rate.
+		backend->FinishPreparationFromOwner();
+		Access::Install(host, Access::Device(std::move(backend)));
+		host.CloseCallbackAdmission();
+		const std::vector<std::shared_ptr<engine::Station>> stations;
+		std::mutex sceneMutex;
+		engine::SessionControl::Effects effects;
+		effects.ApplyRuntimeAvailabilityLocked = [](const auto&) {};
+		calls.OnStart = [&] {
+			EXPECT_TRUE(control.HoldsWriter());
+			EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
+		};
+		EXPECT_EQ(0u, calls.Starts);
+		EXPECT_FALSE(host.GetDevice()->IsRunning());
+		control.AcquireSessionActivationWriter();
+		control.StartPreparedSessionAudio({sceneMutex, stations}, effects);
+		control.ReleaseWriter();
+		EXPECT_EQ(1u, calls.Starts);
+		EXPECT_EQ(fail, host.CallbackAdmissionIsQuiescent());
+		EXPECT_EQ(!fail, host.GetDevice()->IsRunning());
+	}
 }
 
 TEST(AsioStreamRecovery, SessionSaveHoldsAudioUntilPublicationAndLocalFinalization)

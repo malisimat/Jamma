@@ -11,6 +11,38 @@ using namespace io;
 using namespace engine;
 using namespace audio;
 
+IoSessionLoader::PreparedMedia IoSessionLoader::PrepareMedia(const JamFile& jam, const std::wstring& directory,
+	std::stop_token stop)
+{
+	PreparedMedia result;
+	result.Stations.reserve(jam.Stations.size());
+	for (const auto& station : jam.Stations)
+	{
+		if (stop.stop_requested()) return {};
+		auto& takes = result.Stations.emplace_back();
+		takes.reserve(station.LoopTakes.size());
+		for (const auto& take : station.LoopTakes)
+		{
+			auto& media = takes.emplace_back();
+			media.Audio.reserve(take.Loops.size());
+			for (const auto& loop : take.Loops)
+			{
+				if (stop.stop_requested()) return {};
+				media.Audio.push_back(Loop::ReadSavedSamples(loop, directory));
+			}
+			media.Midi.reserve(take.MidiStreams.size());
+			for (const auto& midi : take.MidiStreams)
+			{
+				if (stop.stop_requested()) return {};
+				media.Midi.push_back(JamFile::IsSafeSidecarPath(midi.SidecarPath)
+					? LoopTake::ReadSavedMidi(midi, directory) : std::nullopt);
+			}
+		}
+	}
+	if (stop.stop_requested()) return {};
+	return result;
+}
+
 void IoSessionLoader::AssignMissingIdentities(JamFile& jam)
 {
 	std::set<std::string> stationIds, takeIds, audioLoopIds, midiLoopIds, pluginIds;
@@ -79,8 +111,12 @@ void IoSessionLoader::AssignMissingIdentities(JamFile& jam)
 }
 
 std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(StationParams stationParams,
-	AudioMixerParams mixerParams, JamFile::Station stationStruct, std::wstring dir)
+	AudioMixerParams mixerParams, JamFile::Station stationStruct, std::wstring dir,
+	std::vector<LoopTake::PreparedMedia>* prepared, LoopTake::RestoredCounts* restored)
 {
+	LoopTake::RestoredCounts counts;
+	if (prepared && prepared->size() != stationStruct.LoopTakes.size())
+		return std::nullopt;
 	std::cout << "[LOAD] Constructing station " << stationParams.Index << " '" << stationStruct.Name
 		<< "' (takes=" << stationStruct.LoopTakes.size() << ", VSTs=" << stationStruct.VstChain.size() << ")." << std::endl;
 	stationParams.Name = stationStruct.Name;
@@ -131,6 +167,7 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 			while (index < stationStruct.VstChain.size() && stationStruct.VstChain[index].GroupId == vstEntry.GroupId) ++index;
 			if (!station->RestoreStationRackGroup({stationStruct.VstChain.begin() + first, stationStruct.VstChain.begin() + index}))
 				std::cerr << "[VST][restore] Station '" << stationStruct.Name << "': rack group " << vstEntry.GroupId << " is unavailable." << std::endl;
+			else counts.VstPlugins += index - first;
 			continue;
 		}
 		std::cout << "[LOAD] Station '" << stationStruct.Name << "': loading VST " << vstEntry.Path << std::endl;
@@ -140,6 +177,7 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 			std::cout << "[LOAD] Station '" << stationStruct.Name << "': failed VST " << vstEntry.Path
 				<< "; continuing without it." << std::endl;
 		}
+		else ++counts.VstPlugins;
 	}
 
 	auto numTakes = (unsigned int)stationStruct.LoopTakes.size();
@@ -162,14 +200,29 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 		// histories and source references survive migration to the explicit Id.
 		takeParams.Id = !takeStruct.Id.empty() ? takeStruct.Id :
 			!takeStruct.Name.empty() ? takeStruct.Name : utils::GetGuid();
-		auto take = LoopTake::FromFile(takeParams, takeStruct, dir);
+		auto* takeMedia = prepared ? &(*prepared)[takeCount] : nullptr;
+		LoopTake::RestoredCounts takeCounts;
+		auto take = LoopTake::FromFile(takeParams, takeStruct, dir, takeMedia, &takeCounts);
+		counts.AudioLoops += takeCounts.AudioLoops;
+		counts.MidiStreams += takeCounts.MidiStreams;
+		counts.VstPlugins += takeCounts.VstPlugins;
 
 		if (take.has_value())
 		{
 			station->AddTake(take.value());
 			// AddTake establishes the station bus count. Saved routes are applied
 			// afterwards so its normal one-to-one defaults cannot overwrite them.
-			if (takeStruct.HasAudioRoutes && !take.value()->RestoreAudioRoutes(takeStruct.AudioRoutes))
+			auto routes = std::move(takeStruct.AudioRoutes);
+			if (takeMedia && takeStruct.HasAudioRoutes && routes.size() <= takeMedia->Audio.size())
+			{
+				// Saved mixer rows address the original loop order.
+				std::vector<std::vector<unsigned long>> survivingRoutes;
+				for (std::size_t index = 0u; index < takeMedia->Audio.size(); ++index)
+					if (takeMedia->Audio[index] && index < routes.size())
+						survivingRoutes.push_back(std::move(routes[index]));
+				routes = std::move(survivingRoutes);
+			}
+			if (takeStruct.HasAudioRoutes && !take.value()->RestoreAudioRoutes(routes))
 			{
 				std::cout << "Load: invalid audio routes in take " << takeStruct.Name << std::endl;
 				return std::nullopt;
@@ -227,9 +280,19 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 					plugin = take->GetVstPlugin(savedTarget.PluginIndex);
 				else if (savedTarget.Scope == "loop")
 				{
-					const auto& loops = take->GetLoops();
-					if (savedTarget.LoopIndex < loops.size() && loops[savedTarget.LoopIndex])
-						plugin = loops[savedTarget.LoopIndex]->GetVstPlugin(savedTarget.PluginIndex);
+					const auto loopIndex = savedTarget.LoopIndex;
+					if (prepared)
+					{
+						if (savedTake != stationStruct.LoopTakes.end() && loopIndex < savedTake->Loops.size())
+							if (const auto loop = take->FindStagedAudioLoopById(savedTake->Loops[loopIndex].Id))
+								plugin = loop->GetVstPlugin(savedTarget.PluginIndex);
+					}
+					else
+					{
+						const auto& loops = take->GetLoops();
+						if (loopIndex < loops.size() && loops[loopIndex])
+							plugin = loops[loopIndex]->GetVstPlugin(savedTarget.PluginIndex);
+					}
 				}
 
 				if (plugin && !savedTarget.PluginId.empty() && plugin->StateId() != savedTarget.PluginId) plugin.reset();
@@ -252,13 +315,17 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 		stationStruct.AdoptLegacyRack, std::move(stationStruct.SharedTemplateRoutes));
 	std::cout << "[LOAD] Constructed station '" << stationStruct.Name << "'." << std::endl;
 
+	if (restored) *restored = counts;
 	return station;
 }
 
 IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile& jam,
-	const RigFile& rig, const std::wstring& directory)
+	const RigFile& rig, const std::wstring& directory, PreparedMedia* prepared)
 {
 	ReconstructedSession result;
+	if (prepared && prepared->Stations.size() != jam.Stations.size())
+		return result;
+	auto media = prepared ? std::exchange(*prepared, PreparedMedia{}) : PreparedMedia{};
 	JamFile restoredJam = jam;
 	AssignMissingIdentities(restoredJam);
 	result.HudAudioInputCount = std::max(1u, rig.User.Audio.NumChannelsIn);
@@ -294,7 +361,20 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 	size_t stationDescriptorIndex = 0u;
 	for (const auto& stationStruct : restoredJam.Stations)
 	{
-		auto station = ReconstructStation(stationParams, mixerParams, stationStruct, directory);
+		auto* stationMedia = prepared ? &media.Stations[stationDescriptorIndex] : nullptr;
+		LoopTake::RestoredCounts counts;
+		auto station = ReconstructStation(stationParams, mixerParams, stationStruct, directory, stationMedia, &counts);
+		result.Skipped.VstPlugins += stationStruct.VstChain.size();
+		for (const auto& take : stationStruct.LoopTakes)
+		{
+			result.Skipped.AudioLoops += take.Loops.size();
+			result.Skipped.MidiStreams += take.MidiStreams.size();
+			result.Skipped.VstPlugins += take.VstChain.size();
+			for (const auto& loop : take.Loops) result.Skipped.VstPlugins += loop.VstChain.size();
+		}
+		result.Skipped.AudioLoops -= counts.AudioLoops;
+		result.Skipped.MidiStreams -= counts.MidiStreams;
+		result.Skipped.VstPlugins -= counts.VstPlugins;
 		if (station.has_value())
 		{
 

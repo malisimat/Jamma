@@ -124,7 +124,7 @@ namespace io
 	bool IoInputSubsystem::InitGlobalKeyCapture()
 	{
 		if (_globalKeyHook)
-			return true;
+			return _ownsGlobalKeyHook;
 
 		const auto insertDown = (GetAsyncKeyState(VK_INSERT) & 0x8000) != 0;
 		_globalInsertDown.store(insertDown, std::memory_order_release);
@@ -147,16 +147,18 @@ namespace io
 			return false;
 		}
 
+		_ownsGlobalKeyHook = true;
 		return true;
 	}
 
 	void IoInputSubsystem::CloseGlobalKeyCapture()
 	{
-		if (!_globalKeyHook)
+		if (!_ownsGlobalKeyHook)
 			return;
 
 		UnhookWindowsHookEx(_globalKeyHook);
 		_globalKeyHook = nullptr;
+		_ownsGlobalKeyHook = false;
 	}
 
 	std::vector<std::string> IoInputSubsystem::ConnectedSerialDeviceIds() const
@@ -166,6 +168,7 @@ namespace io
 
 	bool IoInputSubsystem::PumpGlobalKeyCapture(actions::KeyAction& action) noexcept
 	{
+		if (!_ownsGlobalKeyHook) return false;
 		const auto pumpOne = [&action](unsigned int vk,
 			std::atomic<bool>& down,
 			std::atomic<bool>& lastDispatched) noexcept

@@ -50,6 +50,8 @@ void SessionControl::Finish(io::IoInputSubsystem& input, std::optional<std::uint
 	ReleaseWriter();
 	_kind = None;
 	_loadReady = false;
+	_pendingLoadRig.reset();
+	_pendingLoadPath.clear();
 	_admissionPending.store(false, std::memory_order_release);
 }
 
@@ -57,6 +59,8 @@ void SessionControl::FinishReplacement()
 {
 	// Replacement keeps the old input gate closed and abandons its paused stream.
 	_paused = _loadReady = false;
+	_pendingLoadRig.reset();
+	_pendingLoadPath.clear();
 	ReleaseWriter();
 	_kind = None;
 }
@@ -135,12 +139,16 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 	if (quitting) return;
 	for (const auto& station : access.Stations)
 		if (station) station->FlushPendingLostLiveMidiNotes();
+	const auto settleAdmission = [&] {
+		return !PlaybackRequested() || (!_explicitAudioRecovery.load(std::memory_order_acquire) &&
+			_audio->ReopenCallbackAdmission());
+	};
 	const auto accepted = _rig->Accepted();
 	if (!accepted)
 	{
 		// Reset can remove the rig while this job owns admission closure.
 		if (_sourceLossRecoveryGateClosed && _audio->CallbackAdmissionIsQuiescent() &&
-			(!PlaybackRequested() || _audio->ReopenCallbackAdmission())) _sourceLossRecoveryGateClosed = false;
+			settleAdmission()) _sourceLossRecoveryGateClosed = false;
 		return;
 	}
 	const auto controlBoundaryPending = [&accepted]() {
@@ -196,7 +204,7 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 			station->AcknowledgeAudioBoundary();
 			station->ReleaseRetiredAudioStates();
 		}
-	if (!pending() && (!PlaybackRequested() || _audio->ReopenCallbackAdmission())) _sourceLossRecoveryGateClosed = false;
+	if (!pending() && settleAdmission()) _sourceLossRecoveryGateClosed = false;
 }
 
 void SessionControl::PumpMidi(StationAccess access)
@@ -215,9 +223,12 @@ void SessionControl::PumpSerial(StationAccess access)
 	_input->PumpSerial(_audio->GetStreamParams(), access.Mutex);
 }
 
-bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& ninjam, const std::shared_ptr<utils::Timer>& clock, bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection, StationAccess access, const Effects& effects)
+bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& ninjam, const std::shared_ptr<utils::Timer>& clock,
+	bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection, StationAccess access, const Effects& effects,
+	audio::AudioHost::InitialPlayback playback)
 {
 	_audio->Recording().Stop();
+	_playbackRequested.store(playback != audio::AudioHost::InitialPlayback::Paused, std::memory_order_release);
 	if (inventory) _deviceInventory = *inventory;
 	_devicePageDirty = true;
 	const auto previousMidi = _midiState.load(std::memory_order_acquire);
@@ -228,8 +239,8 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 		_audio->CloseCallbackAdmission();
 		_sourceLossRecoveryGateClosed = true;
 		started = _audio->InitWithBlockAdvancement(ninjam,
-			clock, generatedRig, inventory, exactSelection);
-		if (!started)
+			clock, generatedRig, inventory, exactSelection, playback);
+		if (!started && playback != audio::AudioHost::InitialPlayback::Offline)
 		{
 			const auto& report = _audio->GetAsioOpenReport();
 			_Notice("Audio device",report.Attempts.empty() ? "Audio device could not be started; retry in settings" : report.Attempts.back().Error);
@@ -259,6 +270,7 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 					_audioStreamEpoch, started ? actual.Name : std::string(), started ? actual.NumInputChannels : 0u);
 	}
 
+	if (IsReplacing()) return false;
 	if (started) {
 		InitMidi(generatedRig);
 
@@ -320,7 +332,7 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 		_playbackRequested.store(false, std::memory_order_release);
 		return;
 	}
-	if ((Current() != None && !fileOperation) || HoldsWriter()) return;
+	if ((Current() != None && Current() != LoadPreflight && !fileOperation) || HoldsWriter()) return;
 	_writer = std::unique_lock(_lifecycleMutex, std::try_to_lock);
 	if (!HoldsWriter()) return;
 	struct PlaybackTransition
@@ -345,23 +357,41 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 	// driver on the window owner without holding the Scene lock.
 	if (_audio->BeginQuiescence(state, error))
 	{
-		if (!running)
-		{
-			std::scoped_lock midiLifecycle(_midiLifecycleMutex);
-			// Discard events accumulated while callbacks were stopped before
-			// allowing the first resumed block to dispatch monitoring MIDI.
-			_input->SuspendMidiDispatch();
-			{
-				std::scoped_lock lock(access.Mutex);
-				for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
-				state.AdmissionWasOpen = !_sourceLossRecoveryGateClosed;
-			}
-			_input->ResumeMidiDispatch();
-		}
-		state.WasRunning = true;
-		if (_audio->EndQuiescence(state, error, [this] { return PlaybackRequested(); }))
-			return;
+		if (running ? _audio->EndQuiescence(state, error, [this] { return PlaybackRequested(); })
+			: _ResumePausedAudio(state, access, error)) return;
 	}
+	if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
+	_SetDeviceStatus(error);
+	_Notice("Audio", error);
+}
+
+bool SessionControl::_ResumePausedAudio(audio::AudioHost::QuiescenceState& state, StationAccess access, std::string& error)
+{
+	{
+		std::scoped_lock midiLifecycle(_midiLifecycleMutex);
+		// Discard events accumulated while callbacks were stopped before
+		// allowing the first resumed block to dispatch monitoring MIDI.
+		_input->SuspendMidiDispatch();
+		{
+			std::scoped_lock lock(access.Mutex);
+			for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
+			state.AdmissionWasOpen = !_sourceLossRecoveryGateClosed;
+		}
+		_input->ResumeMidiDispatch();
+	}
+	state.WasRunning = true;
+	return _audio->EndQuiescence(state, error, [this] { return PlaybackRequested(); });
+}
+
+void SessionControl::StartPreparedSessionAudio(StationAccess access, const Effects& effects)
+{
+	if (IsReplacing()) return;
+	_playbackRequested.store(true, std::memory_order_release);
+	if (!_audio->GetStreamParams().SampleRate) return;
+	std::string error;
+	audio::AudioHost::QuiescenceState state;
+	if (_audio->BeginQuiescence(state, error) && _ResumePausedAudio(state, access, error)) return;
+	RequireExplicitAudioRecovery();
 	if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
 	_SetDeviceStatus(error);
 	_Notice("Audio", error);
@@ -425,7 +455,7 @@ void SessionControl::_PumpOutputRecording(const audio::AudioStreamParams& actual
 	const auto operation = Current();
 	if (_audioResetPending || IsReplacing() || _audio->IsCallbackRecoveryBlocked() ||
 		!device || !device->IsRunning() ||
-		(operation != None && operation != Midi && operation != AudioRefresh &&
+		(operation != None && operation != Midi && operation != AudioRefresh && operation != LoadPreflight && operation != Load &&
 			!(operation == Audio && _audio->IsLatencyOnlyChange(_submittedAudio.Value))))
 		recorder.Stop();
 	const auto previous = recorder.Current();
@@ -561,10 +591,12 @@ void SessionControl::PickSessionForLoad(const Effects& effects)
 {
 	if (Current() != SessionControl::None || !_rig->EditsEnabled()) { ReportFileOutcome("Another operation is busy"); return; }
 	if (effects.CheckEligibility().CaptureBusy) { ReportFileOutcome("Load unavailable during capture or pending actions"); return; }
-	Begin(SessionControl::Load);
-	try { _pendingLoadPath = utils::PickJamFile(); }
+	Begin(LoadPicking);
+	std::wstring selected;
+	try { selected = utils::PickJamFile(); }
 	catch (...) { Begin(SessionControl::None); throw; }
-	if (_pendingLoadPath.empty()) Begin(SessionControl::None);
+	Begin(None);
+	if (!IsReplacing()) RequestSessionLoad(std::move(selected), effects);
 }
 
 void SessionControl::RequestSessionLoad(std::wstring path, const Effects& effects)
@@ -572,12 +604,49 @@ void SessionControl::RequestSessionLoad(std::wstring path, const Effects& effect
 	if (path.empty()) return;
 	if (Current() != SessionControl::None || !_rig->EditsEnabled()) { ReportFileOutcome("Another operation is busy"); return; }
 	if (effects.CheckEligibility().CaptureBusy) { ReportFileOutcome("Load unavailable during capture or pending actions"); return; }
-	_pendingLoadPath = std::move(path); Begin(SessionControl::Load);
+	_pendingLoadPath = std::move(path);
+	NextIdentity();
+	Begin(LoadPreflight);
+	ReportFileStatus("Checking session files");
+}
+
+std::wstring SessionControl::TakeSessionLoadPreflightPath()
+{
+	return Current() == LoadPreflight ? std::exchange(_pendingLoadPath, {}) : std::wstring();
+}
+
+bool SessionControl::AdmitPreparedSessionLoad(std::wstring path, std::shared_ptr<const RigSnapshot> rig,
+	const Effects& effects)
+{
+	if (Current() != LoadPreflight || IsReplacing()) return false;
+	const auto eligibility = effects.CheckEligibility();
+	const auto* device = _audio->GetDevice();
+	if (!rig || rig != _rig->Accepted() || !_rig->EditsEnabled() || eligibility.CaptureBusy || eligibility.StructuralBusy ||
+		(device && device->ResetRequested()))
+	{
+		ReportFileOutcome("Session changed during load preparation; current session retained");
+		Begin(None);
+		return false;
+	}
+	_pendingLoadPath = std::move(path);
+	_pendingLoadRig = std::move(rig);
+	Begin(Load);
+	ReportFileStatus("Waiting to switch sessions");
+	return true;
 }
 
 std::wstring SessionControl::TakeReadySessionLoad()
 {
 	return LoadReady() ? std::exchange(_pendingLoadPath, {}) : std::wstring();
+}
+
+audio::AudioHost::InitialPlayback SessionControl::PlaybackForSessionLoad() const
+{
+	using Playback = audio::AudioHost::InitialPlayback;
+	const auto* device = _audio->GetDevice();
+	if (!device || !device->IsOpen() || !_audio->GetStreamParams().SampleRate ||
+		device->ResetRequested() || _audio->IsCallbackRecoveryBlocked()) return Playback::Offline;
+	return PlaybackRequested() ? Playback::Playing : Playback::Paused;
 }
 
 bool SessionControl::FinishOperation(std::string* restorationError, StationAccess access, bool reportInFileStatus)
@@ -622,13 +691,22 @@ void SessionControl::FinishSessionLoad(bool replaced, const std::string& error, 
 		_sessionReplacing.store(true, std::memory_order_release);
 		FinishReplacement();
 	}
-	else { ReportFileOutcome(error.empty() ? "Load failed; current session retained" : error); FinishOperation(nullptr, access); }
+	else
+	{
+		ReportFileOutcome(error.empty() ? "Load failed; current session retained" : error);
+		if (Current() == LoadPreflight)
+		{
+			_pendingLoadPath.clear();
+			Begin(None);
+		}
+		else FinishOperation(nullptr, access, false);
+	}
 }
 
 void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, bool quitting)
 {
 	// VST state calls may pump native messages while Save holds the boundary.
-	if (quitting || IsReplacing() || Current() == SavePreparing || _manualPlaybackTransition ||
+	if (quitting || IsReplacing() || Current() == SavePreparing || Current() == LoadPicking || _manualPlaybackTransition ||
 		(HoldsWriter() && !_savePublication.valid())) return;
 	const bool deviceChange = _audioChangeHintRequested.exchange(false, std::memory_order_acq_rel) && !_manualAudioRefresh;
 	if (_audio->ObserveBackendReset(deviceChange))
@@ -637,12 +715,15 @@ void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, 
 		_audioResetPending = true;
 		_SetDeviceStatus("Audio driver requested reset; suspending unavailable device");
 		std::cout << "[ASIO] driver requested reset; suspending stream on window lifecycle owner" << std::endl;
+		if (Current() == LoadPreflight)
+			FinishSessionLoad(false, "Audio device reset during load preparation; current session retained", access);
 	}
 	const auto eligibility = effects.CheckEligibility();
 	const auto now = std::chrono::steady_clock::now();
 	const auto actual = _audio->GetStreamParams();
 	_UpdateWindowPresentation(actual, eligibility.StructuralBusy);
 	if (SavePublishing()) { _PollSave(access, effects); return; }
+	if (Current() == LoadPreflight) { _PumpOutputRecording(actual); return; }
 	const bool scheduled = _ScheduleWindowOperation(now, actual, effects, eligibility.StructuralBusy);
 	_PumpOutputRecording(actual);
 	if (!scheduled) return;
@@ -666,7 +747,7 @@ void SessionControl::_UpdateWindowPresentation(const audio::AudioStreamParams& a
 	const bool fileOperation = Current() == Save || Current() == Load;
 	_presentation.AudioPaused = usable && (fileOperation ? !PlaybackRequested() : !device->IsRunning());
 	_presentation.AudioPauseEnabled = usable && !inventoryBusy
-		&& (Current() == None || (fileOperation && PlaybackRequested()))
+		&& (Current() == None || Current() == LoadPreflight || (fileOperation && PlaybackRequested()))
 		&& !_rigSaveInProgress && !_rigSaveDialogOpen && _rig->EditsEnabled();
 	const bool filesEnabled = !inventoryBusy && Current() == SessionControl::None && _rig->EditsEnabled();
 	_SetSessionEnabled(filesEnabled, filesEnabled && !_defaultJamPath.empty() && static_cast<bool>(_defaultJamSaver));
@@ -736,6 +817,7 @@ bool SessionControl::_ScheduleAudioRefresh(bool streamOpen)
 	// Notifications never interrupt an open stream. Explicit Rescan uses the
 	// admitted Reconfigure path, which closes it before ASIO discovery.
 	_audioRefreshRequested.exchange(false, std::memory_order_acq_rel);
+	if (!streamOpen && !_manualAudioRefresh && _explicitAudioRecovery.load(std::memory_order_acquire)) return false;
 	if (streamOpen && !_manualAudioRefresh)
 	{
 		_SetDeviceStatus("Device change detected; Rescan audio devices to refresh the list");
@@ -840,6 +922,16 @@ void SessionControl::_ApplyAdmittedOperation(const audio::AudioStreamParams& act
 			_ApplyLatencyCandidate(now, access, effects);
 			FinishOperation(nullptr, access);
 			return;
+		}
+		if (Current() == Load)
+		{
+			const auto eligibility = effects.CheckEligibility();
+			if (!_pendingLoadRig || _pendingLoadRig != _rig->Accepted() || !_rig->EditsEnabled() ||
+				eligibility.CaptureBusy || eligibility.StructuralBusy)
+			{
+				FinishSessionLoad(false, "Session changed before load cutover; current session retained", access);
+				return;
+			}
 		}
 		if (!PauseAudio(*_audio, error))
 		{
@@ -981,6 +1073,7 @@ void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual
 
 void SessionControl::_AcceptAudioCandidate(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects, bool refresh)
 {
+	_explicitAudioRecovery.store(false, std::memory_order_release);
 	const bool preservePreferences = Current() == AudioRescan && actual.SampleRate != 0u;
 	// Rescan retains the previous running/paused state. A selected/recovered
 	// replacement starts even when the previous stream was absent.

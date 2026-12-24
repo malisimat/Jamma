@@ -34,7 +34,7 @@ using namespace ninjam;
 using namespace std::placeholders;
 
 Scene::Scene(SceneParams params,
-	UserConfig user) :
+	UserConfig user, bool deferActivation) :
 	Drawable(params),
 	Moveable(params),
 	Sizeable(params),
@@ -149,7 +149,18 @@ Scene::Scene(SceneParams params,
 	_PublishAudioStations();
 
 	_startupJobDiagnostics = params.StartupDiagnostics;
-	_jobRunner = std::thread([this, onStart = params.OnJobThreadStart]() {
+	_activationDeferred = deferActivation;
+	if (_activationDeferred)
+	{
+		_audioEngine->CloseCallbackAdmission();
+		_deferredJobStart = std::move(params.OnJobThreadStart);
+	}
+	else _StartJob(std::move(params.OnJobThreadStart));
+}
+
+void Scene::_StartJob(std::function<void()> onStart)
+{
+	_jobRunner = std::thread([this, onStart = std::move(onStart)]() mutable {
 		this->_JobLoop(std::move(onStart));
 	});
 }
@@ -270,17 +281,28 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	io::JamFile jamStruct,
 	io::RigFile rigStruct,
 	std::wstring dir,
-	std::function<bool(const io::RigFile&)> saveRig)
+	std::function<bool(const io::RigFile&)> saveRig,
+	io::IoSessionLoader::PreparedMedia* preparedMedia,
+	io::IoSessionLoader::SkipCounts* skipped)
 {
 	std::cout << "[LOAD] Constructing scene for JAM '" << jamStruct.Name << "' with "
 		<< jamStruct.Stations.size() << " station descriptor(s) and " << rigStruct.Triggers.size()
 		<< " rig trigger(s)." << std::endl;
-	auto scene = std::make_shared<Scene>(sceneParams, rigStruct.User);
+	auto scene = std::make_shared<Scene>(sceneParams, rigStruct.User, preparedMedia != nullptr);
+	// Partial installation can already have attached Scene-owned receivers.
+	// Retire a rejected interactive candidate after releasing its writer.
+	struct RejectCandidate
+	{
+		Scene& Candidate;
+		bool Rejected;
+		~RejectCandidate() { if (Rejected) Candidate.Shutdown(); }
+	} reject{*scene, preparedMedia != nullptr};
 	// Candidate restoration excludes its already-started job owner through publication.
 	std::unique_lock candidateLifecycle(scene->_operation.LifecycleMutex());
 	scene->_operation.SetHardwarePreferenceSaver(std::move(saveRig));
 
-	auto loaded = IoSessionLoader::Reconstruct(jamStruct, rigStruct, dir);
+	auto loaded = IoSessionLoader::Reconstruct(jamStruct, rigStruct, dir, preparedMedia);
+	if (skipped) *skipped = loaded.Skipped;
 	if (!scene->_rigCoordinator.BuildInitial(rigStruct,
 		loaded.StationDescriptors,
 		loaded.Stations,
@@ -324,7 +346,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 
 	if (scene->_workspace->Hud())
 		scene->_workspace->Hud()->SetRoutingConfig(loaded.HudAudioInputCount, std::move(loaded.HudMidiInputs), *acceptedRig);
-	scene->_inputSubsystem->OpenRigTriggerInput(acceptedRig->Revision);
+	if (!scene->_activationDeferred) scene->_inputSubsystem->OpenRigTriggerInput(acceptedRig->Revision);
 
 	const bool hasLocalLoopContent = std::any_of(scene->_stations.begin(), scene->_stations.end(),
 		[](const std::shared_ptr<Station>& station)
@@ -380,6 +402,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	// connection state and are intentionally never restored from a .jam.
 	scene->InitReceivers();
 
+	reject.Rejected = false;
 	return scene;
 }
 
@@ -496,7 +519,7 @@ void Scene::_HandleReclockArm()
 
 ActionResult Scene::OnAction(GuiAction action)
 {
-	if (_isSceneQuitting.load(std::memory_order_acquire)) return ActionResult::NoAction();
+	if (_activationDeferred || _isSceneQuitting.load(std::memory_order_acquire)) return ActionResult::NoAction();
 	const bool rigSave = action.Index == GuiMainPanel::SaveRigControlIndex || action.Index == GuiMainPanel::SaveRigAsControlIndex || action.Index == GuiMainPanel::SaveRigDefaultControlIndex;
 	if (_operation.HoldsWriter() && !SceneSettingsControls::IsOperationControl(action.Index) && !rigSave) return ActionResult::NoAction();
 	if (action.Index == GuiMainPanel::LoadRigControlIndex) { _panelRigLoadRequested = true; return ActionResult::NoAction(); }
@@ -1292,6 +1315,8 @@ void Scene::Shutdown(Scene* successor)
 
 	if (_jobRunner.joinable())
 		_jobRunner.join();
+	else if (_activationDeferred)
+		_inputSubsystem->AcknowledgeRigTriggerInputCloseFromJob();
 	_workspace->FinishRenderer();
 	assert(_inputSubsystem->RigTriggerInputReadyForShutdown());
 	_inputSubsystem->PublishEmptyRigInputDispatch();
@@ -2518,19 +2543,63 @@ void Scene::_PumpSourceLossRecovery()
 	_operation.RecoverSourcesLocked({ _sceneMutex, _stations }, _stationManagement.Busy(), _isSceneQuitting.load(std::memory_order_acquire));
 }
 
-void Scene::InitAudio(bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection)
+void Scene::InitAudio(bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection,
+	audio::AudioHost::InitialPlayback playback)
 {
 	{
 		std::scoped_lock lifecycle(_operation.LifecycleMutex());
-		if (_operation.InitAudio(_networkService->GetController(), _quantisation.Clock(), generatedRig, inventory, exactSelection,
-			{ _sceneMutex, _stations }, _ControlEffects()))
-		{
-			CommitChanges(false); // Group SDK calls run at the next UI commit after lifecycle release.
-			_PumpSourceLossRecovery();
-		}
+		_InitAudioWithLifecycle(generatedRig, inventory, exactSelection, playback);
 	}
 	// Page finalization may reenter Scene; flush owned presentation after lifecycle release.
 	_workspace->ApplyControlPresentation(_operation.TakePresentation(), ActionReceiver::shared_from_this());
+}
+
+void Scene::_InitAudioWithLifecycle(bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection,
+	audio::AudioHost::InitialPlayback playback, bool loadedSession)
+{
+	const bool applied = _operation.InitAudio(_networkService->GetController(), _quantisation.Clock(), generatedRig,
+		inventory, exactSelection, {_sceneMutex, _stations}, _ControlEffects(), playback);
+	if (loadedSession && !_audioEngine->GetStreamParams().SampleRate) _operation.RequireExplicitAudioRecovery();
+	if (!applied) return;
+	CommitChanges(false); // Group SDK calls run at the next UI commit after lifecycle release.
+	_PumpSourceLossRecovery();
+}
+
+bool Scene::ActivatePreparedSession(audio::AudioHost::InitialPlayback playback,
+	const audio::AudioStreamParams& previousStream, bool previousTeardownConfirmed, bool requestedPlayback)
+{
+	assert(_activationDeferred);
+	using Playback = audio::AudioHost::InitialPlayback;
+	const auto rig = _rigCoordinator.Accepted();
+	if (_isSceneQuitting.load(std::memory_order_acquire) || _operation.IsReplacing() || !rig) return false;
+	{
+		_operation.AcquireSessionActivationWriter();
+		struct ReleaseWriter
+		{
+			SessionControl& Control;
+			~ReleaseWriter() { Control.ReleaseWriter(); }
+		} release{_operation};
+		// The committed Scene needs its job owner before the driver can run.
+		try { _StartJob(std::move(_deferredJobStart)); }
+		catch (const std::exception& error)
+		{
+			std::cout << "[LOAD] Could not start the session job: " << error.what() << std::endl;
+			return false;
+		}
+		// Use negotiated hardware from a running or paused outgoing scene without
+		// replacing the accepted rig's preferred settings.
+		if (playback != Playback::Offline && previousStream.SampleRate)
+			_audioEngine->SelectRetainedStream(previousStream);
+		if (!previousTeardownConfirmed) playback = Playback::Offline;
+		_InitAudioWithLifecycle(false, nullptr, true,
+			playback == Playback::Playing ? Playback::Paused : playback, true);
+		if (!previousTeardownConfirmed) _audioEngine->BlockAudioAfterUnconfirmedTeardown();
+		if (playback == Playback::Offline) _operation.SetOfflineLoadPlaybackIntent(requestedPlayback);
+		if (playback == Playback::Playing) _operation.StartPreparedSessionAudio({_sceneMutex, _stations}, _ControlEffects());
+		_activationDeferred = false;
+	}
+	_workspace->ApplyControlPresentation(_operation.TakePresentation(), ActionReceiver::shared_from_this());
+	return !_operation.IsReplacing();
 }
 
 void Scene::FinishSessionLoad(bool replaced, const std::string& error) { _operation.FinishSessionLoad(replaced, error,

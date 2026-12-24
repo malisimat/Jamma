@@ -19,6 +19,7 @@
 #include "io/IoSessionLoader.h"
 #include "io/JamFile.h"
 #include "io/NativeMidiSidecar.h"
+#include "io/WavReadWriter.h"
 #include "vst/RackMove.h"
 
 using base::AudioWriteRequest;
@@ -1321,4 +1322,70 @@ TEST(IoSessionExporter, ChildMidiRoutingExportsAndRestoresIndependentLocalState)
 		EXPECT_EQ(staged, takes[0]->GetLoops()[0]);
 		EXPECT_EQ(loopRoutes, takes[0]->GetLoops()[0]->MidiChannelRoutes());
 	}
+}
+
+TEST(IoSessionExporter, PreparedLoadKeepsDecodedMediaAndCompactsMissingLoopRoutes)
+{
+	ChosenMasterDirectory directory;
+	io::JamFile jam;
+	auto& station = jam.Stations.emplace_back();
+	station.Name = "Prepared load";
+	auto& savedTake = station.LoopTakes.emplace_back();
+	savedTake.Name = "Mixed material";
+	savedTake.HasAudioRoutes = true;
+	savedTake.AudioRoutes = {{0u}, {3u}};
+	savedTake.BusLevels = {0.25, 0.75};
+	io::JamFile::Loop savedLoop{};
+	savedLoop.Length = 64u;
+	savedLoop.Mix.Mix = io::JamFile::LoopMix::MIX_WIRE;
+	savedLoop.Level = 1.0;
+	savedLoop.Speed = 1.0;
+	savedLoop.Name = "missing.wav";
+	savedLoop.VstChain.push_back({"unavailable.dll"});
+	savedTake.Loops.push_back(savedLoop);
+	savedLoop.VstChain.clear();
+	savedLoop.Id = "surviving-loop";
+	savedLoop.Name = "kept.wav";
+	savedTake.Loops.push_back(savedLoop);
+
+	const auto wavPath = directory.Path / "kept.wav";
+	ASSERT_TRUE(io::WavReadWriter().Write(wavPath.wstring(), std::vector<float>(64u, 0.25f), 64u, 48000u));
+	const auto midiPath = directory.Path / "kept.jammidi";
+	io::NativeMidiSidecar::Stream notes;
+	notes.LogicalLength = 64u;
+	notes.Events = {{0u, 0x90u, 60u, 100u}, {32u, 0x80u, 60u, 0u}};
+	{
+		std::ofstream file(midiPath, std::ios::binary);
+		ASSERT_TRUE(io::NativeMidiSidecar::ToStream(notes, file));
+	}
+	savedTake.MidiPlayLength = 64u;
+	savedTake.MidiStreams.push_back({"missing.jammidi", 0u, "test", 64u, 0u});
+	savedTake.MidiStreams.push_back({"kept.jammidi", 0u, "test", 64u, 0u});
+
+	auto prepared = io::IoSessionLoader::PrepareMedia(jam, directory.Path.wstring());
+	ASSERT_TRUE(std::filesystem::remove(wavPath));
+	ASSERT_TRUE(std::filesystem::remove(midiPath));
+	const auto restored = io::IoSessionLoader::Reconstruct(jam, {}, directory.Path.wstring(), &prepared);
+	EXPECT_EQ(1u, restored.Skipped.AudioLoops);
+	EXPECT_EQ(1u, restored.Skipped.MidiStreams);
+	EXPECT_EQ(1u, restored.Skipped.VstPlugins);
+	ASSERT_EQ(1u, restored.Stations.size());
+	const auto takes = restored.Stations.front()->GetLoopTakeSnapshot();
+	ASSERT_EQ(1u, takes.size());
+	takes.front()->CommitChanges();
+	ASSERT_EQ(1u, takes.front()->GetLoops().size());
+	EXPECT_EQ("surviving-loop", takes.front()->GetLoops().front()->Id());
+	EXPECT_EQ(std::vector<std::vector<unsigned long>>({{3u}}), takes.front()->SnapshotAudioRoutesForExport());
+	EXPECT_EQ(std::vector<double>({0.75}), takes.front()->BusLevelsForExport());
+	const auto streams = takes.front()->GetMidiLoopSnapshot();
+	ASSERT_EQ(1u, streams.size());
+	EXPECT_EQ(2u, streams.front()->EventCount());
+
+	auto missing = io::IoSessionLoader::PrepareMedia(jam, directory.Path.wstring());
+	const auto empty = io::IoSessionLoader::Reconstruct(jam, {}, directory.Path.wstring(), &missing);
+	EXPECT_EQ(2u, empty.Skipped.AudioLoops);
+	EXPECT_EQ(2u, empty.Skipped.MidiStreams);
+	EXPECT_EQ(1u, empty.Skipped.VstPlugins);
+	ASSERT_EQ(1u, empty.Stations.size());
+	EXPECT_TRUE(empty.Stations.front()->GetLoopTakeSnapshot().empty());
 }
