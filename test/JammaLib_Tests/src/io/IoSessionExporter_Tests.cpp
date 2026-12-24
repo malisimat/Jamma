@@ -1463,6 +1463,44 @@ TEST(IoSessionExporter, PreparedLoadKeepsDecodedMediaAndCompactsMissingLoopRoute
 	EXPECT_TRUE(empty.Stations.front()->GetLoopTakeSnapshot().empty());
 }
 
+TEST(IoSessionExporter, PreparedLoadSharesOneBudgetAcrossWavAndMidi)
+{
+	ChosenMasterDirectory directory;
+	io::JamFile jam;
+	auto& station = jam.Stations.emplace_back();
+	auto& take = station.LoopTakes.emplace_back();
+	const std::vector<float> samples(64u, 0.25f);
+	for (const auto* name : {"first.wav", "second.wav"})
+	{
+		auto& loop = take.Loops.emplace_back();
+		loop.Name = name;
+		loop.Length = static_cast<unsigned long>(samples.size());
+		ASSERT_TRUE(io::WavReadWriter().Write((directory.Path / name).wstring(), samples, loop.Length, 48000u));
+	}
+	io::NativeMidiSidecar::Stream notes;
+	notes.LogicalLength = 64u;
+	notes.Events = {{0u, 0x90u, 60u, 100u}};
+	take.MidiStreams.push_back({"notes.jammidi", 0u, "test", 64u, 0u});
+	{
+		std::ofstream file(directory.Path / "notes.jammidi", std::ios::binary);
+		ASSERT_TRUE(io::NativeMidiSidecar::ToStream(notes, file));
+	}
+
+	using Loader = io::IoSessionLoader;
+	const auto wavBytes = samples.size() * sizeof(float);
+	EXPECT_THROW(Loader::PrepareMedia(jam, directory.Path.wstring(), {}, {}, {}, wavBytes),
+		Loader::PreparedMediaBudgetExceeded);
+	EXPECT_THROW(Loader::PrepareMedia(jam, directory.Path.wstring(), {}, {}, {}, 2u * wavBytes),
+		Loader::PreparedMediaBudgetExceeded);
+
+	const auto prepared = Loader::PrepareMedia(jam, directory.Path.wstring(), {}, {}, {},
+		2u * wavBytes + sizeof(io::NativeMidiSidecar::Event));
+	const auto& media = prepared.Stations.at(0).at(0);
+	ASSERT_TRUE(media.Audio.at(0));
+	ASSERT_TRUE(media.Audio.at(1));
+	ASSERT_TRUE(media.Midi.at(0));
+}
+
 TEST(IoSessionExporter, PreparedLoadRetriesInvalidLocateAndFindsExactMediaSiblings)
 {
 	ChosenMasterDirectory directory;

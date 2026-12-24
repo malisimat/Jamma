@@ -70,8 +70,10 @@ bool NativeMidiSidecar::ToStream(const Stream& stream, std::ostream& out, std::s
 	return true;
 }
 
-std::optional<NativeMidiSidecar::Stream> NativeMidiSidecar::FromStream(std::istream& in, std::string* error)
+std::optional<NativeMidiSidecar::Stream> NativeMidiSidecar::FromStream(std::istream& in, std::string* error,
+	std::stop_token stop, const std::function<void(std::size_t)>& reserveBytes)
 {
+	if (stop.stop_requested()) return std::nullopt;
 	std::size_t consumed = 0u;
 	char magic[8]{};
 	std::uint16_t major = 0u;
@@ -99,9 +101,11 @@ std::optional<NativeMidiSidecar::Stream> NativeMidiSidecar::FromStream(std::istr
 		SetError(error, "MIDI sidecar count exceeds limit");
 		return std::nullopt;
 	}
+	if (reserveBytes) reserveBytes(eventCount * sizeof(Event));
 	stream.Events.resize(eventCount);
 	for (auto& event : stream.Events)
 	{
+		if (stop.stop_requested()) return std::nullopt;
 		if (!ReadBytes(in, &event.SampleOffset, sizeof(event.SampleOffset), consumed)
 			|| !ReadBytes(in, &event.Status, sizeof(event.Status), consumed) || !ReadBytes(in, &event.Data1, sizeof(event.Data1), consumed)
 			|| !ReadBytes(in, &event.Data2, sizeof(event.Data2), consumed)
@@ -114,9 +118,11 @@ std::optional<NativeMidiSidecar::Stream> NativeMidiSidecar::FromStream(std::istr
 	if (minor < 5u)
 		for (const auto& event : stream.Events)
 			if (event.Flags & 4u) { SetError(error, "invalid legacy MIDI flags"); return std::nullopt; }
+	if (reserveBytes) reserveBytes(laneCount * sizeof(JamFile::AutomationLane));
 	stream.Lanes.resize(laneCount);
 	for (auto& lane : stream.Lanes)
 	{
+		if (stop.stop_requested()) return std::nullopt;
 		std::uint8_t mapping = 0u;
 		std::uint8_t scope = 0u;
 		std::uint32_t pointCount = 0u;
@@ -146,6 +152,8 @@ std::optional<NativeMidiSidecar::Stream> NativeMidiSidecar::FromStream(std::istr
 				SetError(error, "invalid MIDI automation plugin identity");
 				return std::nullopt;
 			}
+			if (reserveBytes && identityBytes > lane.TargetPluginId.capacity())
+				reserveBytes(identityBytes + 1u);
 			lane.TargetPluginId.resize(identityBytes);
 			if (!ReadBytes(in, lane.TargetPluginId.data(), identityBytes, consumed))
 			{
@@ -153,9 +161,11 @@ std::optional<NativeMidiSidecar::Stream> NativeMidiSidecar::FromStream(std::istr
 				return std::nullopt;
 			}
 		}
+		if (reserveBytes) reserveBytes(pointCount * sizeof(decltype(lane.Points)::value_type));
 		lane.Points.resize(pointCount);
 		for (auto& point : lane.Points)
 		{
+			if (stop.stop_requested()) return std::nullopt;
 			if (!ReadBytes(in, &point.Fraction, sizeof(point.Fraction), consumed) || !ReadBytes(in, &point.Value, sizeof(point.Value), consumed))
 			{
 				SetError(error, "truncated MIDI automation point");

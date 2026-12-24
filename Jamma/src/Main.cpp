@@ -1281,8 +1281,15 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 					if (stop.stop_requested()) return files;
 					files.Jam = LoadJamFile(path);
 					if (files.Jam && !stop.stop_requested())
-						files.Media.emplace(io::IoSessionLoader::PrepareMedia(*files.Jam, utils::GetParentDirectory(path),
-							stop, [&](const auto& issue) { return prompts->Ask(issue, stop); }, expectedSampleRate));
+					{
+						// Leave headroom for the live scene, incoming Loop buffers and plugins.
+						MEMORYSTATUSEX memory{sizeof(memory)};
+						const auto budget = GlobalMemoryStatusEx(&memory)
+							? (std::min)({memory.ullAvailPhys, memory.ullAvailPageFile, memory.ullAvailVirtual}) / 2
+							: io::IoSessionLoader::DefaultPreparedMediaBudget;
+						files.Media.emplace(io::IoSessionLoader::PrepareMedia(*files.Jam, utils::ToVerbatimPath(utils::GetParentDirectory(path)),
+							stop, [&](const auto& issue) { return prompts->Ask(issue, stop); }, expectedSampleRate, budget));
+					}
 					return files;
 				});
 			}

@@ -13,6 +13,7 @@
 #include <mutex>
 #include <limits>
 #include <span>
+#include <stop_token>
 #include "ActionReceiver.h"
 #include "../base/BounceWriter.h"
 #include "Tweakable.h"
@@ -100,7 +101,8 @@ namespace engine
 			const std::vector<float>* preparedSamples = nullptr);
 		static std::optional<std::vector<float>> ReadSavedSamples(
 			const io::JamFile::Loop& descriptor, const std::wstring& filename,
-			std::optional<unsigned int> expectedSampleRate = {});
+			std::optional<unsigned int> expectedSampleRate = {}, std::stop_token stop = {},
+			const std::function<void(std::size_t)>& reserveBytes = {});
 		static audio::AudioMixerParams GetMixerParams(utils::Size2d loopSize,
 			audio::BehaviourParams behaviour);
 

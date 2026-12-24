@@ -114,11 +114,14 @@ LoopTake::~LoopTake()
 }
 
 std::optional<io::NativeMidiSidecar::Stream> LoopTake::ReadSavedMidi(
-	const io::JamFile::MidiStream& descriptor, const std::wstring& filename)
+	const io::JamFile::MidiStream& descriptor, const std::wstring& filename,
+	std::stop_token stop, const std::function<void(std::size_t)>& reserveBytes)
 {
+	if (stop.stop_requested()) return std::nullopt;
 	std::ifstream stream(std::filesystem::path(filename), std::ios::binary);
 	std::string error;
-	auto sidecar = stream ? io::NativeMidiSidecar::FromStream(stream, &error) : std::nullopt;
+	auto sidecar = stream ? io::NativeMidiSidecar::FromStream(stream, &error, stop, reserveBytes) : std::nullopt;
+	if (stop.stop_requested()) return std::nullopt;
 	if (!sidecar)
 	{
 		std::cout << "Load: skipped MIDI sidecar " << descriptor.SidecarPath
@@ -296,8 +299,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	}
 
 	take->RestoreMidiRouting(takeStruct.AllowedMidiChannels, takeStruct.MidiChannelRoutes);
-	// Preserve an intentionally empty take; retain the existing skip behavior
-	// when recorded content was declared but every asset failed to restore.
+	// Keep empty takes and interactive take racks even if every recorded asset was skipped.
 	if (!(restoreVst && !takeStruct.VstChain.empty()) && counts.AudioLoops == 0u && midiState.Streams.empty()
 		&& (!takeStruct.Loops.empty() || !takeStruct.MidiStreams.empty()))
 	{

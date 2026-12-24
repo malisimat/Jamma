@@ -15,18 +15,29 @@ using namespace engine;
 using namespace audio;
 
 IoSessionLoader::PreparedMedia IoSessionLoader::PrepareMedia(const JamFile& jam, const std::wstring& directory,
-	std::stop_token stop, const AssetResolver& resolve, std::optional<unsigned int> expectedSampleRate)
+	std::stop_token stop, const AssetResolver& resolve, std::optional<unsigned int> expectedSampleRate,
+	std::size_t mediaBudget)
 {
 	PreparedMedia result;
 	std::vector<std::filesystem::path> recoveredDirectories;
 	const auto recover = [&](AssetIssue issue, const auto& read, bool& recovered)
 	{
-		const auto savedPath = std::filesystem::path(utils::DecodeUtf8(issue.Name));
-		auto decoded = read((std::filesystem::path(directory) / savedPath).wstring(), false);
+		const auto attempt = [&](const std::filesystem::path& path, bool replacement) {
+			auto remaining = mediaBudget;
+			auto decoded = read(path.wstring(), replacement, [&](std::size_t bytes) {
+				if (bytes > remaining) throw PreparedMediaBudgetExceeded{};
+				remaining -= bytes;
+			});
+			// Failed decodes free their storage before the next attempt.
+			if (decoded) mediaBudget = remaining;
+			return decoded;
+		};
+		const auto savedPath = std::filesystem::path(utils::DecodeUtf8(issue.Name)).make_preferred();
+		auto decoded = attempt(std::filesystem::path(directory) / savedPath, false);
 		if (decoded || !resolve) return decoded;
 		for (auto it = recoveredDirectories.rbegin(); it != recoveredDirectories.rend() && !stop.stop_requested(); ++it)
 		{
-			decoded = read((*it / savedPath.filename()).wstring(), true);
+			decoded = attempt(*it / savedPath.filename(), true);
 			if (decoded)
 			{
 				std::rotate(it.base() - 1, it.base(), recoveredDirectories.end());
@@ -38,7 +49,7 @@ IoSessionLoader::PreparedMedia IoSessionLoader::PrepareMedia(const JamFile& jam,
 		{
 			const auto located = resolve(issue);
 			if (!located || stop.stop_requested()) break;
-			decoded = read(*located, true);
+			decoded = attempt(std::filesystem::path(*located), true);
 			if (decoded)
 			{
 				const auto parent = std::filesystem::path(*located).parent_path();
@@ -65,8 +76,9 @@ IoSessionLoader::PreparedMedia IoSessionLoader::PrepareMedia(const JamFile& jam,
 			{
 				if (stop.stop_requested()) return {};
 				bool recovered = false;
-				const auto read = [&](const std::wstring& path, bool replacement) {
-					return Loop::ReadSavedSamples(loop, path, replacement ? expectedSampleRate : std::nullopt);
+				const auto read = [&](const std::wstring& path, bool replacement, const auto& reserveBytes) {
+					return Loop::ReadSavedSamples(loop, path, replacement ? expectedSampleRate : std::nullopt,
+						stop, reserveBytes);
 				};
 				media.Audio.push_back(JamFile::IsSafeSidecarPath(loop.Name)
 					? recover({AssetKind::Wav, station.Name + " / " + take.Name, loop.Name,
@@ -80,8 +92,8 @@ IoSessionLoader::PreparedMedia IoSessionLoader::PrepareMedia(const JamFile& jam,
 			{
 				if (stop.stop_requested()) return {};
 				bool recovered = false;
-				const auto read = [&](const std::wstring& path, bool) {
-					auto decoded = LoopTake::ReadSavedMidi(midi, path);
+				const auto read = [&](const std::wstring& path, bool, const auto& reserveBytes) {
+					auto decoded = LoopTake::ReadSavedMidi(midi, path, stop, reserveBytes);
 					if (decoded && resolve)
 					{
 						if (take.MidiPlayIndex >= (midiLength ? midiLength : decoded->LogicalLength))

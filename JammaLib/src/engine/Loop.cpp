@@ -348,17 +348,18 @@ Loop::Loop(LoopParams params,
 
 std::optional<std::vector<float>> Loop::ReadSavedSamples(
 	const io::JamFile::Loop& descriptor, const std::wstring& filename,
-	std::optional<unsigned int> expectedSampleRate)
+	std::optional<unsigned int> expectedSampleRate, std::stop_token stop,
+	const std::function<void(std::size_t)>& reserveBytes)
 {
 	if (descriptor.Length == 0ul
 		|| descriptor.BodyPlayIndex >= descriptor.Length)
 		return std::nullopt;
 
 	constexpr auto maxLoopBodySamps = constants::MaxLoopBufferSize - constants::MaxLoopFadeSamps;
-	auto decoded = io::WavReadWriter().Read(filename, maxLoopBodySamps);
-	if (!decoded || descriptor.Length > std::get<0>(*decoded).size()
-		|| (expectedSampleRate && std::get<2>(*decoded) != *expectedSampleRate))
-		return std::nullopt;
+	if (descriptor.Length > maxLoopBodySamps) return std::nullopt;
+	auto decoded = io::WavReadWriter::ReadPcm16(filename, maxLoopBodySamps, descriptor.Length,
+		expectedSampleRate, stop, reserveBytes);
+	if (!decoded) return std::nullopt;
 	return std::move(std::get<0>(*decoded));
 }
 

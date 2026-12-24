@@ -114,7 +114,8 @@ namespace engine
 		};
 
 		static std::optional<io::NativeMidiSidecar::Stream> ReadSavedMidi(
-			const io::JamFile::MidiStream& descriptor, const std::wstring& filename);
+			const io::JamFile::MidiStream& descriptor, const std::wstring& filename,
+			std::stop_token stop = {}, const std::function<void(std::size_t)>& reserveBytes = {});
 		using VstRestorer = std::function<bool(const io::JamFile::VstEntry&, const std::string&,
 			const std::function<bool(io::JamFile::VstEntry, bool)>&)>;
 

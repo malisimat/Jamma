@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <stdexcept>
 #include <stop_token>
 
 #include "JamFile.h"
@@ -27,9 +28,15 @@ namespace io
 			// Indexed by the same Station and LoopTake order as the parsed JAM.
 			std::vector<std::vector<engine::LoopTake::PreparedMedia>> Stations;
 		};
+		static constexpr std::size_t DefaultPreparedMediaBudget = 1024u * 1024u * 1024u;
+		struct PreparedMediaBudgetExceeded : std::runtime_error
+		{
+			PreparedMediaBudgetExceeded() : std::runtime_error("Decoded session media exceeds the load memory budget") {}
+		};
 		static PreparedMedia PrepareMedia(const JamFile& jam, const std::wstring& directory,
 			std::stop_token stop = {}, const AssetResolver& resolve = {},
-			std::optional<unsigned int> expectedSampleRate = {});
+			std::optional<unsigned int> expectedSampleRate = {},
+			std::size_t mediaBudget = DefaultPreparedMediaBudget);
 		struct MasterPosition { unsigned long LengthSamps; std::uint64_t AbsoluteSamplePos; };
 		struct ReconstructedSession
 		{
