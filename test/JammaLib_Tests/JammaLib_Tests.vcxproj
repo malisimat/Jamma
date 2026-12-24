@@ -283,6 +283,11 @@
       <Project>{92321565-166e-4317-b9c2-e4722e519f0e}</Project>
     </ProjectReference>
   </ItemGroup>
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>kissfft-float.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" Condition="'$(Platform)' == 'x64'">
     <Import Project="..\..\Jamma.Runtime.targets" />

@@ -9,10 +9,6 @@
 #include <vector>
 #include <kissfft/kiss_fftr.h>
 
-#ifdef _MSC_VER
-#pragma comment(lib, "kissfft-float.lib")
-#endif
-
 using namespace spectral;
 
 // The installed header defaults to float; reject conflicting build definitions.
