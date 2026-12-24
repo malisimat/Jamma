@@ -9,7 +9,6 @@
 #include <sstream>
 #include <string_view>
 #include <tuple>
-#include <fstream>
 #include <utility>
 #include <vector>
 #include "../io/JamFile.h"
@@ -22,6 +21,140 @@ using namespace engine;
 
 namespace io
 {
+	class SavedSidecarSource
+	{
+	public:
+		// Inspect the opened entry and prevent writers and renames until its
+		// handle is closed. OPEN_REPARSE_POINT prevents following a leaf redirect.
+		struct CloseFile
+		{
+			void operator()(void* handle) const noexcept { CloseHandle(handle); }
+		};
+		using ReadHandle = std::unique_ptr<void, CloseFile>;
+
+		static std::filesystem::path NormalizedPath(HANDLE handle)
+		{
+			std::array<wchar_t, MAX_PATH> name;
+			const auto size = GetFinalPathNameByHandleW(handle, name.data(),
+				static_cast<DWORD>(name.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+			if (!size) return {};
+			if (size < name.size())
+				return std::filesystem::path(std::wstring_view(name.data(), size));
+			std::vector<wchar_t> longName(size);
+			const auto length = GetFinalPathNameByHandleW(handle, longName.data(),
+				size, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+			if (!length || length >= size) return {};
+			return std::filesystem::path(std::wstring_view(longName.data(), length));
+		}
+
+		static ReadHandle OpenDirectory(const std::filesystem::path& path)
+		{
+			const auto handle = CreateFileW(path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+				FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+			if (handle == INVALID_HANDLE_VALUE) return {};
+			ReadHandle directory(handle);
+			BY_HANDLE_FILE_INFORMATION info{};
+			if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(handle, &info)
+				|| !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				return {};
+			return directory;
+		}
+
+		static ReadHandle OpenOrdinaryFile(const std::filesystem::path& path)
+		{
+			const auto handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+				nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+			if (handle == INVALID_HANDLE_VALUE) return {};
+			ReadHandle file(handle);
+			BY_HANDLE_FILE_INFORMATION info{};
+			if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(handle, &info)
+				|| (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+				|| info.nNumberOfLinks != 1)
+				return {};
+			// Reject short-name and other path aliases. The loader must reopen
+			// the very same directory entry by the persisted filename.
+			if (NormalizedPath(handle) != path) return {};
+			return file;
+		}
+
+		static std::optional<JamFile> ReadManifest(const std::filesystem::path& path) try
+		{
+			if (path.empty()) return {};
+			const auto file = OpenOrdinaryFile(path);
+			if (!file) return {};
+			// An oversized prior manifest only limits reuse. It does not
+			// prevent a new Save from capturing and writing the current session.
+			constexpr std::uint64_t maxCandidateBytes = 64u * 1024u * 1024u;
+			LARGE_INTEGER size{};
+			if (!GetFileSizeEx(file.get(), &size)
+				|| static_cast<std::uint64_t>(size.QuadPart) > maxCandidateBytes)
+				return {};
+			std::array<char, 64u * 1024u> chunk;
+			std::stringstream bytes;
+			DWORD received = 0;
+			do
+			{
+				if (!ReadFile(file.get(), chunk.data(), static_cast<DWORD>(chunk.size()), &received, nullptr))
+					return {};
+				if (!bytes.write(chunk.data(), received)) return {};
+			} while (received);
+			return JamFile::FromStream(std::move(bytes));
+		}
+		catch (const std::exception&) { return {}; }
+
+		template<typename Entry>
+		static auto UniqueIds(const std::vector<Entry>* entries)
+		{
+			std::unordered_map<std::string_view, const Entry*> ids;
+			if (!entries) return ids;
+			ids.reserve(entries->size());
+			for (const auto& entry : *entries)
+			{
+				if (entry.Id.empty()) continue;
+				const auto [match, inserted] = ids.emplace(entry.Id, &entry);
+				if (!inserted) match->second = nullptr;
+			}
+			return ids;
+		}
+
+		template<typename Entry>
+		static const Entry* Match(const std::unordered_map<std::string_view, const Entry*>& current,
+			const std::unordered_map<std::string_view, const Entry*>& previous, const Entry& entry)
+		{
+			const auto match = previous.find(entry.Id);
+			return match != previous.end() && current.at(entry.Id) == &entry ? match->second : nullptr;
+		}
+
+		static ReadHandle Verify(const std::filesystem::path& directory, const std::string& name,
+			std::string_view encoded) try
+		{
+			if (name.empty() || name.back() == '.' || name.back() == ' '
+				|| name.find_first_of("\\/:<>|\"?*") != std::string::npos
+				|| std::ranges::any_of(name, [](unsigned char ch) { return ch < 32; }))
+				return {};
+			const auto filename = utils::DecodeUtf8(name);
+			if (filename.empty() || utils::EncodeUtf8(filename) != name) return {};
+			auto file = OpenOrdinaryFile(directory / filename);
+			LARGE_INTEGER length{};
+			if (!file || !GetFileSizeEx(file.get(), &length)
+				|| static_cast<std::uint64_t>(length.QuadPart) != encoded.size())
+				return {};
+
+			std::array<char, 64u * 1024u> chunk;
+			while (!encoded.empty())
+			{
+				const auto count = static_cast<DWORD>(std::min(encoded.size(), chunk.size()));
+				DWORD received = 0;
+				if (!ReadFile(file.get(), chunk.data(), count, &received, nullptr) || received != count
+					|| encoded.substr(0, count) != std::string_view(chunk.data(), count))
+					return {};
+				encoded.remove_prefix(count);
+			}
+			return file;
+		}
+		catch (const std::exception&) { return {}; }
+	};
+
 	class IoSessionExporter::VstSaveState
 	{
 	public:
@@ -366,12 +499,9 @@ namespace io
                 if (!CloseHandle(handle)) success = false;
                 return success;
             }
-            bool WriteWav(const std::wstring& path, const std::vector<float>& samples, unsigned int sampleRate)
-            {
-                const auto bytes = WavReadWriter::EncodePcm16(samples, sampleRate);
-                return bytes && Write(path, *bytes);
-            }
         };
+        SavedSidecarSource::ReadHandle directoryHandle;
+        std::vector<SavedSidecarSource::ReadHandle> reusedFiles;
         AttemptFiles files;
         AudioPauseGuard pause{ host, {}, false, result };
         try
@@ -396,16 +526,46 @@ namespace io
         std::error_code directoryError;
         if (!std::filesystem::is_directory(exportDir, directoryError) || directoryError)
         { appendError("Save folder is unavailable"); return result; }
+        std::filesystem::path directory(exportDir);
+        auto resultDirectory = directory;
+        // Use the resolved directory for both selection and publication. A
+        // redirected folder picked by the user can otherwise change targets
+        // while the selected sidecar handles are still locked in the old one.
+        std::filesystem::path resolvedDirectory;
+        if (numbered)
+        {
+            directoryHandle = SavedSidecarSource::OpenDirectory(directory);
+            if (directoryHandle)
+                resolvedDirectory = SavedSidecarSource::NormalizedPath(directoryHandle.get());
+            if (!resolvedDirectory.empty())
+            {
+                directory = resolvedDirectory;
+                resultDirectory = directory;
+                // Prefer a plain drive path for callers that pass it to the
+                // loader or file picker. Verify that removing the verbatim
+                // prefix still addresses the pinned directory.
+                const auto& path = resolvedDirectory.native();
+                if (path.starts_with(L"\\\\?\\") && path.size() >= 7u && path[5] == L':' && path[6] == L'\\')
+                {
+                    const std::filesystem::path normalPath(path.substr(4));
+                    const auto normalHandle = SavedSidecarSource::OpenDirectory(normalPath);
+                    if (normalHandle && SavedSidecarSource::NormalizedPath(normalHandle.get()) == directory)
+                        resultDirectory = normalPath;
+                }
+            }
+        }
         std::vector<wchar_t> volumePath(32768, L'\0');
-        if (!GetVolumePathNameW(exportDir.c_str(), volumePath.data(), static_cast<DWORD>(volumePath.size())))
+        if (!GetVolumePathNameW(directory.c_str(), volumePath.data(), static_cast<DWORD>(volumePath.size())))
         { appendError("Cannot establish destination filesystem"); return result; }
         const auto driveType = GetDriveTypeW(volumePath.data());
         if (driveType != DRIVE_FIXED && driveType != DRIVE_REMOVABLE && driveType != DRIVE_RAMDISK)
         { appendError("Atomic save requires a local filesystem"); return result; }
         std::uint64_t maxVersion = 0;
+        std::filesystem::path previousManifest;
+        bool ambiguousVersion = false;
         if (numbered)
         {
-            for (const auto& entry : std::filesystem::directory_iterator(exportDir))
+            for (const auto& entry : std::filesystem::directory_iterator(directory))
             {
                 const auto name = entry.path().filename().wstring();
                 if (name.size() < 13 || name.compare(0, 8, L"session-") || name.substr(name.size()-4) != L".jam") continue;
@@ -418,7 +578,14 @@ namespace io
                     { appendError("Session version exceeds numbering capacity"); return result; }
                     value = value * 10 + (digit-L'0');
                 }
-                maxVersion = std::max(maxVersion, value);
+                if (value > maxVersion || previousManifest.empty())
+                {
+                    maxVersion = value;
+                    previousManifest = entry.path();
+                    ambiguousVersion = false;
+                }
+                else if (value == maxVersion)
+                    ambiguousVersion = true;
             }
         }
         if (maxVersion == std::numeric_limits<std::uint64_t>::max())
@@ -671,7 +838,7 @@ namespace io
 						if (loopIndex < busLevels.size()) jamTake.BusLevels.push_back(busLevels[loopIndex]);
 
 						LoopSnapshot snap;
-						snap.FinalPath = exportDir + L"\\" + utils::DecodeUtf8(wavFilename);
+						snap.FinalPath = (directory / utils::DecodeUtf8(wavFilename)).wstring();
 						snap.TemporaryPath = snap.FinalPath + L".tmp.wav";
 						snap.Samples = std::move(samples);
 						loops.push_back(std::move(snap));
@@ -749,7 +916,7 @@ namespace io
 						manifestStream.PhaseOffsetSamps = overrides.PhaseOffsetSamps;
 
 						MidiSnapshot midiSnapshot;
-						midiSnapshot.FinalPath = exportDir + L"\\" + utils::DecodeUtf8(filename);
+						midiSnapshot.FinalPath = (directory / utils::DecodeUtf8(filename)).wstring();
 						midiSnapshot.TemporaryPath = midiSnapshot.FinalPath + L".tmp";
 						midiSnapshot.Stream = std::move(sidecar);
 						midiStreams.push_back(std::move(midiSnapshot));
@@ -785,6 +952,71 @@ namespace io
             appendError("Session capture or serialization failed"); return result;
 		}
 
+        // Media snapshots follow manifest traversal order. Match against the
+        // saved IDs, then update only the media reference in the new capture.
+        const auto previous = ambiguousVersion || resolvedDirectory.empty() ? std::optional<JamFile>{}
+            : SavedSidecarSource::ReadManifest(previousManifest);
+        reusedFiles.reserve(loops.size() + midiStreams.size());
+        files.Paths.reserve(loops.size() + midiStreams.size() + 1);
+        std::vector<const std::wstring*> finalPaths;
+        finalPaths.reserve(loops.size() + midiStreams.size());
+        const auto stageSidecar = [&](auto& name, const auto* oldEntry, auto pathField,
+            const auto& snapshot, const std::string& bytes)
+        {
+            if (oldEntry)
+            {
+                const auto& oldName = oldEntry->*pathField;
+                if (auto file = SavedSidecarSource::Verify(directory, oldName, bytes))
+                {
+                    name = oldName;
+                    reusedFiles.push_back(std::move(file));
+                    return true;
+                }
+            }
+            if (!files.Write(snapshot.TemporaryPath, bytes)) return false;
+            finalPaths.push_back(&snapshot.FinalPath);
+            return true;
+        };
+
+        std::size_t loopIndex = 0;
+        std::size_t midiIndex = 0;
+        const auto oldStations = SavedSidecarSource::UniqueIds(previous ? &previous->Stations : nullptr);
+        const auto stationsById = SavedSidecarSource::UniqueIds(previous ? &jam.Stations : nullptr);
+        for (auto& station : jam.Stations)
+        {
+            const auto oldStation = SavedSidecarSource::Match(stationsById, oldStations, station);
+            const auto oldTakes = SavedSidecarSource::UniqueIds(oldStation ? &oldStation->LoopTakes : nullptr);
+            const auto takesById = SavedSidecarSource::UniqueIds(oldStation ? &station.LoopTakes : nullptr);
+            for (auto& take : station.LoopTakes)
+            {
+                const auto oldTake = SavedSidecarSource::Match(takesById, oldTakes, take);
+                const auto oldLoops = SavedSidecarSource::UniqueIds(oldTake ? &oldTake->Loops : nullptr);
+                const auto loopsById = SavedSidecarSource::UniqueIds(oldTake ? &take.Loops : nullptr);
+                for (auto& loop : take.Loops)
+                {
+                    const auto& snapshot = loops[loopIndex++];
+                    const auto bytes = WavReadWriter::EncodePcm16(snapshot.Samples, sampleRate);
+                    const auto oldLoop = SavedSidecarSource::Match(loopsById, oldLoops, loop);
+                    if (!bytes || !stageSidecar(loop.Name, oldLoop, &JamFile::Loop::Name, snapshot, *bytes))
+                    { appendError("Failed writing WAV asset"); return result; }
+                }
+                const auto oldMidi = SavedSidecarSource::UniqueIds(oldTake ? &oldTake->MidiStreams : nullptr);
+                const auto midiById = SavedSidecarSource::UniqueIds(oldTake ? &take.MidiStreams : nullptr);
+                for (auto& stream : take.MidiStreams)
+                {
+                    const auto& snapshot = midiStreams[midiIndex++];
+                    std::stringstream bytes;
+                    std::string error;
+                    if (!NativeMidiSidecar::ToStream(snapshot.Stream, bytes, &error))
+                    { appendError("Failed serializing MIDI asset: " + error); return result; }
+                    const auto oldStream = SavedSidecarSource::Match(midiById, oldMidi, stream);
+                    if (!stageSidecar(stream.SidecarPath, oldStream, &JamFile::MidiStream::SidecarPath,
+                        snapshot, std::move(bytes).str()))
+                    { appendError("Failed writing MIDI asset"); return result; }
+                }
+            }
+        }
+
 		std::stringstream jamStream;
 		std::string serializationError;
 		if (!io::JamFile::ToStream(jam, jamStream, &serializationError))
@@ -798,40 +1030,18 @@ namespace io
         std::stringstream validation(jamStream.str());
         if (!JamFile::FromStream(std::move(validation)))
         { appendError("Serialized session failed validation"); return result; }
-        files.Paths.reserve(loops.size() * 2 + midiStreams.size() * 2 + 1);
-        for (const auto& loop : loops)
-        {
-            if (!files.WriteWav(loop.TemporaryPath, loop.Samples, sampleRate))
-            { appendError("Failed writing WAV asset"); return result; }
-        }
-        for (const auto& midi : midiStreams)
-        {
-            std::stringstream bytes;
-            std::string error;
-            if (!NativeMidiSidecar::ToStream(midi.Stream, bytes, &error))
-            { appendError("Failed serializing MIDI asset: " + error); return result; }
-            if (!files.Write(midi.TemporaryPath, bytes.str()))
-            { appendError("Failed writing MIDI asset"); return result; }
-        }
-        const auto jamPath = exportDir + L"\\" + utils::DecodeUtf8(manifestStem + ".jam");
-        const auto temporaryJamPath = exportDir + L"\\" + utils::DecodeUtf8(assetPrefix + "manifest.tmp");
+        const auto jamPath = (directory / utils::DecodeUtf8(manifestStem + ".jam")).wstring();
+        const auto temporaryJamPath = (directory / utils::DecodeUtf8(assetPrefix + "manifest.tmp")).wstring();
         if (!files.Write(temporaryJamPath, jamStream.str()))
         { appendError("Failed writing session manifest"); return result; }
-        for (const auto& loop : loops)
+        for (std::size_t index = 0; index < finalPaths.size(); ++index)
         {
-            if (!MoveFileExW(loop.TemporaryPath.c_str(), loop.FinalPath.c_str(), MOVEFILE_WRITE_THROUGH))
-            { appendError("Failed publishing WAV asset"); return result; }
-            try { files.Paths.push_back(loop.FinalPath); }
-            catch (...) { DeleteFileW(loop.FinalPath.c_str()); throw; }
+            auto finalPath = *finalPaths[index];
+            if (!MoveFileExW(files.Paths[index].c_str(), finalPath.c_str(), MOVEFILE_WRITE_THROUGH))
+            { appendError("Failed publishing session asset"); return result; }
+            files.Paths[index] = std::move(finalPath);
         }
-        for (const auto& midi : midiStreams)
-        {
-            if (!MoveFileExW(midi.TemporaryPath.c_str(), midi.FinalPath.c_str(), MOVEFILE_WRITE_THROUGH))
-            { appendError("Failed publishing MIDI asset"); return result; }
-            try { files.Paths.push_back(midi.FinalPath); }
-            catch (...) { DeleteFileW(midi.FinalPath.c_str()); throw; }
-        }
-        result.Path = jamPath;
+        result.Path = (resultDirectory / utils::DecodeUtf8(manifestStem + ".jam")).wstring();
         // Same-directory move, without REPLACE_EXISTING or COPY_ALLOWED: a
         // competing saver cannot replace an existing numbered version.
         if (!MoveFileExW(temporaryJamPath.c_str(), jamPath.c_str(), MOVEFILE_WRITE_THROUGH))
