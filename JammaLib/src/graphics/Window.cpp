@@ -1143,6 +1143,7 @@ void Window::_RequestClose() noexcept
 {
 	if (_closeRequested) return;
 	_closeRequested = true;
+	if (_scene) _scene->OnWindowCloseRequested();
 	if (_sceneDispatchDepth != 0u)
 		_nativeDestroyPending = true;
 	else

@@ -49,7 +49,7 @@ namespace io
             const std::wstring& exportDir,
             const std::function<bool(std::string&)>& afterCapture = {},
             const std::function<bool(std::string&)>& beforeCapture = {}, const engine::PerformanceGroups* groups = nullptr,
-			const VstSaveState* vstState = nullptr);
+			const VstSaveState* vstState = nullptr, const std::function<bool()>& playbackRequested = {});
 
 		// Legacy offline/test entry point; rejects a non-null AudioDevice because
         // device pause alone does not prove callback quiescence.
@@ -81,6 +81,6 @@ namespace io
             const std::wstring& exportDir, bool numbered,
             const std::function<bool(std::string&)>& afterCapture,
             const std::function<bool(std::string&)>& beforeCapture, const engine::PerformanceGroups* groups,
-			const VstSaveState* vstState);
+			const VstSaveState* vstState, const std::function<bool()>& playbackRequested);
 	};
 }

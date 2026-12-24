@@ -1026,7 +1026,8 @@ std::string Scene::_RequestStationRenameLocked(const std::shared_ptr<Station>& s
 RigCoordinator::EditResult Scene::_RequestRigEditLocked(const io::RigFile& candidateRig, RigCoordinator::EditReceiptPtr* receipt)
 {
 	if (receipt) receipt->reset();
-	if (_operation.Current() != SessionControl::None || _stationManagement.Busy() || _operation.RigSaveDialogOpen() || _operation.RigSaveInProgress()) return RigCoordinator::EditResult::EditsDisabled;
+	if (_operation.Current() != SessionControl::None || _operation.HoldsWriter() || _stationManagement.Busy() ||
+		_operation.RigSaveDialogOpen() || _operation.RigSaveInProgress()) return RigCoordinator::EditResult::EditsDisabled;
 	switch (_RoutingEditAvailability())
 	{
 	case gui::RoutingEditAvailability::Applying: return RigCoordinator::EditResult::EditsDisabled;
@@ -2443,7 +2444,8 @@ SessionControl::Effects Scene::_ControlEffects()
 				_stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen(), saveRackBusy};
 		},
 		[this](const SessionControl::RuntimeAvailability& update) { _ApplyRuntimeAvailabilityLocked(update); },
-		[this](const std::wstring& folder, const audio::AudioStreamParams& actual, const SessionControl::Restore& restore, const SessionControl::Restore& eligible) {
+		[this](const std::wstring& folder, const audio::AudioStreamParams& actual, const SessionControl::Restore& restore,
+			const SessionControl::Restore& eligible, const std::function<bool()>& playbackRequested) {
 			bool restorationReady = true;
 			{
 				std::scoped_lock lock(_sceneMutex);
@@ -2459,7 +2461,8 @@ SessionControl::Effects Scene::_ControlEffects()
 			}
 			return io::IoSessionExporter::ExportSessionVersionToDirectory(_stations, AcceptedRigSnapshot(), _quantisation,
 				_globalMidiQuantState, _transportOffsetLoopFrac, _userConfig, actual, _audioEngine.get(), _sceneMutex,
-				_networkService->GetController(), folder, restore, eligible, &_performanceGroups.Groups());
+				_networkService->GetController(), folder, restore, eligible, &_performanceGroups.Groups(), nullptr,
+				playbackRequested);
 		},
 		[this](SessionResetMode mode) { _ResetSessionWhileQuiescent(mode); }
 	};

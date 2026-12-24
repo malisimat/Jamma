@@ -390,7 +390,7 @@ namespace io
         if (device) return false;
         return ExportToDirectory(stations, rigSnapshot, quantisation, globalMidiQuantState,
             transportOffsetLoopFrac, userConfig, streamParams, nullptr, sceneMutex,
-            ninjamController, exportDir, false, {}, {}, groups, nullptr).Success;
+            ninjamController, exportDir, false, {}, {}, groups, nullptr, {}).Success;
     }
 
 	IoSessionExporter::ExportResult IoSessionExporter::ExportSessionVersionToDirectory(const std::vector<std::shared_ptr<Station>>& stations,
@@ -406,11 +406,11 @@ namespace io
 		const std::wstring& exportDir,
         const std::function<bool(std::string&)>& afterCapture,
         const std::function<bool(std::string&)>& beforeCapture, const engine::PerformanceGroups* groups,
-		const VstSaveState* vstState)
+		const VstSaveState* vstState, const std::function<bool()>& playbackRequested)
     {
         return ExportToDirectory(stations, rigSnapshot, quantisation, globalMidiQuantState,
             transportOffsetLoopFrac, userConfig, streamParams, host, sceneMutex,
-            ninjamController, exportDir, true, afterCapture, beforeCapture, groups, vstState);
+            ninjamController, exportDir, true, afterCapture, beforeCapture, groups, vstState, playbackRequested);
     }
 
 	IoSessionExporter::ExportResult IoSessionExporter::ExportToDirectory(const std::vector<std::shared_ptr<Station>>& stations,
@@ -426,7 +426,7 @@ namespace io
 		const std::wstring& exportDir, bool numbered,
         const std::function<bool(std::string&)>& afterCapture,
         const std::function<bool(std::string&)>& beforeCapture, const engine::PerformanceGroups* groups,
-		const VstSaveState* vstState)
+		const VstSaveState* vstState, const std::function<bool()>& playbackRequested)
     {
         ExportResult result;
         const auto appendError = [&](const std::string& error)
@@ -439,6 +439,7 @@ namespace io
         struct AudioPauseGuard
         {
             audio::AudioHost* Host;
+            const std::function<bool()>& PlaybackRequested;
             audio::AudioHost::QuiescenceState State{};
             bool Active = false;
             ExportResult& Result;
@@ -457,7 +458,7 @@ namespace io
                 std::string error;
                 try
                 {
-                    Result.AudioResumed = Host->EndQuiescence(State, error);
+                    Result.AudioResumed = Host->EndQuiescence(State, error, PlaybackRequested);
                     if (!Result.AudioResumed) Result.Error += "; audio restoration failed: " + error;
                 }
                 catch (...)
@@ -503,7 +504,7 @@ namespace io
         SavedSidecarSource::ReadHandle directoryHandle;
         std::vector<SavedSidecarSource::ReadHandle> reusedFiles;
         AttemptFiles files;
-        AudioPauseGuard pause{ host, {}, false, result };
+        AudioPauseGuard pause{ host, playbackRequested, {}, false, result };
         try
         {
 

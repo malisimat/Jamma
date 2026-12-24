@@ -78,12 +78,15 @@ namespace audio
 		{
 			bool WasRunning = false;
 			bool AdmissionWasOpen = false;
+			std::uint64_t Generation = 0;
+			std::uint64_t PreviousGeneration = 0;
 		};
 		// Serialized control owner only; caller excludes job/session/MIDI writers.
 		bool BeginQuiescence(QuiescenceState& state, std::string& error);
-		bool EndQuiescence(const QuiescenceState& state, std::string& error);
+		bool EndQuiescence(const QuiescenceState& state, std::string& error,
+			const std::function<bool()>& playbackRequested = {});
 		bool Reconfigure(const io::UserConfig::AudioSettings& settings, std::string& error,
-			std::uint64_t settingsRevision = 0u);
+			std::uint64_t settingsRevision = 0u, QuiescenceState* operation = nullptr);
 		enum class LatencyChange { Applied, Deferred, Failed };
 		bool IsLatencyOnlyChange(const io::UserConfig::AudioSettings& settings);
 		LatencyChange ApplyLatencySettings(const io::UserConfig::AudioSettings& settings,
@@ -345,6 +348,7 @@ namespace audio
 		AsioInventory _asioInventory; // lifecycle owner writes; UI reads under control exclusion
 		bool _backendLifetimeUncertain = false;
 		bool _backendResetObserved = false; // Serialized lifecycle owner.
+		std::uint64_t _nextQuiescenceGeneration = 0, _activeQuiescenceGeneration = 0; // Guarded by _audioMutex.
 		friend class AsioStreamTestAccess;
 		std::chrono::steady_clock::time_point _deviceChangeUntil{}, _lastDeviceHeartbeatAt{};
 		std::chrono::milliseconds _deviceStallThreshold{500};

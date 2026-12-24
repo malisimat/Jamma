@@ -37,9 +37,9 @@ bool SessionControl::PauseAudio(audio::AudioHost& audio, std::string& error)
 
 SessionControl::AudioRestoration SessionControl::RestoreAudio(audio::AudioHost& audio, std::string& error)
 {
-	const bool success = !_paused || audio.EndQuiescence(_pause, error);
-	const bool admissionRestored = _paused && success && _pause.AdmissionWasOpen;
-	_paused = false;
+	const bool held = std::exchange(_paused, false);
+	const bool success = !held || audio.EndQuiescence(_pause, error, [this] { return PlaybackRequested(); });
+	const bool admissionRestored = held && success && _pause.AdmissionWasOpen && PlaybackRequested();
 	return {success, admissionRestored};
 }
 
@@ -140,7 +140,7 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 	{
 		// Reset can remove the rig while this job owns admission closure.
 		if (_sourceLossRecoveryGateClosed && _audio->CallbackAdmissionIsQuiescent() &&
-			_audio->ReopenCallbackAdmission()) _sourceLossRecoveryGateClosed = false;
+			(!PlaybackRequested() || _audio->ReopenCallbackAdmission())) _sourceLossRecoveryGateClosed = false;
 		return;
 	}
 	const auto controlBoundaryPending = [&accepted]() {
@@ -196,7 +196,7 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 			station->AcknowledgeAudioBoundary();
 			station->ReleaseRetiredAudioStates();
 		}
-	if (!pending() && _audio->ReopenCallbackAdmission()) _sourceLossRecoveryGateClosed = false;
+	if (!pending() && (!PlaybackRequested() || _audio->ReopenCallbackAdmission())) _sourceLossRecoveryGateClosed = false;
 }
 
 void SessionControl::PumpMidi(StationAccess access)
@@ -299,51 +299,61 @@ void SessionControl::CloseAudio()
 
 void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effects)
 {
-	if (Current() != None || HoldsWriter() || IsReplacing() || RigSaveInProgress() || RigSaveDialogOpen()) return;
-	std::unique_lock lifecycle(_lifecycleMutex, std::try_to_lock);
-	if (!lifecycle.owns_lock() || !_rig->EditsEnabled() || effects.CheckEligibility().StructuralBusy) return;
-	auto* device = _audio ? _audio->GetDevice() : nullptr;
-	if (!device || !device->IsOpen() || _audio->IsCallbackRecoveryBlocked()) return;
-	// Stop the device on the window owner; no Scene lock is held while the
-	// backend waits for the final callback. No pause state is saved in the jam.
-	const bool running = device->IsRunning();
-	if (running) _audio->Recording().Stop();
-	if (!running)
+	if (IsReplacing() || RigSaveInProgress() || RigSaveDialogOpen() || _manualPlaybackTransition) return;
+	const bool fileOperation = Current() == Save || Current() == Load;
+	if (fileOperation && !PlaybackRequested()) return;
+	if (HoldsWriter() && fileOperation)
 	{
-		std::scoped_lock midiLifecycle(_midiLifecycleMutex);
-		// Discard monitoring events accumulated while callbacks were stopped and
-		// release held notes before the first resumed block. Join MIDI producers
-		// before taking the Scene lock, as in the session-operation boundary.
-		_input->SuspendMidiDispatch();
-		{
-			std::scoped_lock lock(access.Mutex);
-			for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
-		}
-		_input->ResumeMidiDispatch();
-	}
-	if (running)
-	{
-		if (!device->Pause()) _Notice("Audio", "Audio could not pause");
+		// The file operation owns the stop. A newer Pause can cancel its
+		// restart, while Resume must wait for the operation to finish.
+		_playbackRequested.store(false, std::memory_order_release);
 		return;
 	}
-
+	if ((Current() != None && !fileOperation) || HoldsWriter()) return;
+	_writer = std::unique_lock(_lifecycleMutex, std::try_to_lock);
+	if (!HoldsWriter()) return;
+	struct PlaybackTransition
+	{
+		SessionControl& Control;
+		~PlaybackTransition()
+		{
+			Control._manualPlaybackTransition = false;
+			Control.ReleaseWriter();
+		}
+	} transition{*this};
+	_manualPlaybackTransition = true;
+	if (!_rig->EditsEnabled() || effects.CheckEligibility().StructuralBusy) return;
+	const auto* device = _audio ? _audio->GetDevice() : nullptr;
+	if (!device || !device->IsOpen() || _audio->IsCallbackRecoveryBlocked()) return;
+	const bool running = device->IsRunning();
+	if (!running && fileOperation) return;
+	_playbackRequested.store(!running, std::memory_order_release);
 	std::string error;
 	audio::AudioHost::QuiescenceState state;
-	bool resumed = false;
+	// Drain engine callbacks before touching their MIDI state and stop the
+	// driver on the window owner without holding the Scene lock.
+	if (_audio->BeginQuiescence(state, error))
 	{
-		std::scoped_lock lock(access.Mutex);
-		if (_audio->BeginQuiescence(state, error))
+		if (!running)
 		{
-			state.WasRunning = true;
-			resumed = _audio->EndQuiescence(state, error);
+			std::scoped_lock midiLifecycle(_midiLifecycleMutex);
+			// Discard events accumulated while callbacks were stopped before
+			// allowing the first resumed block to dispatch monitoring MIDI.
+			_input->SuspendMidiDispatch();
+			{
+				std::scoped_lock lock(access.Mutex);
+				for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
+				state.AdmissionWasOpen = !_sourceLossRecoveryGateClosed;
+			}
+			_input->ResumeMidiDispatch();
 		}
+		state.WasRunning = true;
+		if (_audio->EndQuiescence(state, error, [this] { return PlaybackRequested(); }))
+			return;
 	}
-	if (!resumed)
-	{
-		if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
-		_SetDeviceStatus(error);
-		_Notice("Audio", error);
-	}
+	if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
+	_SetDeviceStatus(error);
+	_Notice("Audio", error);
 }
 
 bool SessionControl::_RecordingStartAllowed(const audio::AudioStreamParams& actual) const
@@ -582,7 +592,7 @@ void SessionControl::FinishSessionLoad(bool replaced, const std::string& error, 
 void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, bool quitting)
 {
 	// VST state calls may pump native messages while Save holds the boundary.
-	if (quitting || Current() == SavePreparing || (Current() == Save && HoldsWriter())) return;
+	if (quitting || Current() == SavePreparing || _manualPlaybackTransition || HoldsWriter()) return;
 	const bool deviceChange = _audioChangeHintRequested.exchange(false, std::memory_order_acq_rel) && !_manualAudioRefresh;
 	if (_audio->ObserveBackendReset(deviceChange))
 	{
@@ -615,9 +625,11 @@ void SessionControl::_UpdateWindowPresentation(const audio::AudioStreamParams& a
 {
 	auto* device = _audio->GetDevice();
 	const bool usable = device && device->IsOpen() && actual.SampleRate && !_audio->IsCallbackRecoveryBlocked();
-	_presentation.AudioPaused = usable && !device->IsRunning();
+	const bool fileOperation = Current() == Save || Current() == Load;
+	_presentation.AudioPaused = usable && (fileOperation ? !PlaybackRequested() : !device->IsRunning());
 	_presentation.AudioPauseEnabled = usable && !inventoryBusy
-		&& Current() == None && !_rigSaveInProgress && !_rigSaveDialogOpen && _rig->EditsEnabled();
+		&& (Current() == None || (fileOperation && PlaybackRequested()))
+		&& !_rigSaveInProgress && !_rigSaveDialogOpen && _rig->EditsEnabled();
 	const bool filesEnabled = !inventoryBusy && Current() == SessionControl::None && _rig->EditsEnabled();
 	_SetSessionEnabled(filesEnabled, filesEnabled && !_defaultJamPath.empty() && static_cast<bool>(_defaultJamSaver));
 	if (actual.BufSize && !_acceptedBufferSizes.contains(actual.Name)) { _acceptedBufferSizes[actual.Name] = {actual.BufSize}; _devicePageDirty = true; }
@@ -908,7 +920,7 @@ void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual
 	else
 	{
 		_SetDeviceStatus("Changing audio device");
-		const bool applied = _audio->Reconfigure(requested, error, _admittedAudio.Revision);
+		const bool applied = _audio->Reconfigure(requested, error, _admittedAudio.Revision, &_pause);
 		const auto acceptedParams = _audio->GetStreamParams();
 		const auto freshInventory = _audio->GetAsioInventory();
 		if (freshInventory.EnumerationError.empty()) _deviceInventory = freshInventory;
@@ -1005,7 +1017,8 @@ void SessionControl::_CaptureSession(const audio::AudioStreamParams& actual, Sta
 			for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
 			if (effects.CheckEligibility().CaptureBusy) { eligibilityError = "Save unavailable during capture or pending actions"; return false; }
 			return true;
-		});
+		},
+		[this] { return PlaybackRequested(); });
 	CompleteSessionSave(result.Success, result.Path, result.Error, folder, asDefault);
 	if (!result.AudioResumed) ReportFileOutcome("Save outcome: " + utils::EncodeUtf8(result.Path) + "; audio restoration failed: " + result.Error);
 	if (Current() != SessionControl::None) FinishOperation(nullptr, access);

@@ -61,7 +61,8 @@ namespace engine
 			// These synchronous effects never retain borrowed values or callbacks.
 			std::function<Eligibility()> CheckEligibility;
 			std::function<void(const RuntimeAvailability&)> ApplyRuntimeAvailabilityLocked;
-			std::function<io::IoSessionExporter::ExportResult(const std::wstring&, const audio::AudioStreamParams&, const Restore&, const Restore&)> CaptureSession;
+			std::function<io::IoSessionExporter::ExportResult(const std::wstring&, const audio::AudioStreamParams&,
+				const Restore&, const Restore&, const std::function<bool()>&)> CaptureSession;
 			std::function<void(SessionResetMode)> ResetSessionWhileQuiescent;
 		};
 		template<class T> struct Candidate { T Value; std::uint64_t Revision = 0u; };
@@ -178,6 +179,8 @@ namespace engine
 		bool TryAcquireBoundary(io::IoInputSubsystem& input);
 		bool PauseAudio(audio::AudioHost& audio, std::string& error);
 		AudioRestoration RestoreAudio(audio::AudioHost& audio, std::string& error);
+		bool PlaybackRequested() const noexcept
+		{ return _playbackRequested.load(std::memory_order_acquire) && !IsReplacing(); }
 		void RestoreRunningAudio() { _pause.WasRunning = _pause.AdmissionWasOpen = true; }
 		bool LoadReady() const { return _loadReady; }
 		void MarkLoadReady() { _loadReady = true; }
@@ -277,5 +280,7 @@ namespace engine
 		std::atomic<bool> _admissionPending{false}; // UI publishes; job acquires.
 		audio::AudioHost::QuiescenceState _pause{};
 		bool _paused = false, _inputClosed = false, _loadReady = false;
+		std::atomic<bool> _playbackRequested{ true }; // Window owner publishes user intent.
+		bool _manualPlaybackTransition = false; // Prevent reentry from a driver call on the window owner.
 	};
 }

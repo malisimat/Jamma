@@ -18,8 +18,9 @@ namespace audio
 	public:
 		struct Calls
 		{
-			unsigned int Stops = 0u, Closes = 0u, Errors = 0u, LatencyQueries = 0u;
+			unsigned int Starts = 0u, Stops = 0u, Closes = 0u, Errors = 0u, LatencyQueries = 0u;
 			long Result = ASE_OK, QueryResult = ASE_OK, InputLatency = 0, OutputLatency = 0;
+			std::function<void()> OnStart, OnStop;
 		};
 		class FakeBackend : public AsioStream::Backend
 		{
@@ -33,12 +34,25 @@ namespace audio
 			}
 			~FakeBackend() override { stream_.state = STREAM_CLOSED; _current = nullptr; }
 			void closeStream() override { ++_calls.Closes; Backend::closeStream(); }
-			void startStream() override { stream_.state = STREAM_RUNNING; if (NotifyOnStart) stopStream(); }
+			void startStream() override
+			{
+				++_calls.Starts;
+				if (_calls.OnStart) _calls.OnStart();
+				if (FailStart) return;
+				stream_.state = STREAM_RUNNING;
+				if (NotifyOnStart) stopStream();
+			}
 			void PrepareStopped() { stream_.state = STREAM_STOPPED; }
 			void DrainCompleted() { stream_.state = STREAM_STOPPING; }
 			bool NotifyOnStart = false;
+			bool FailStart = false;
 		private:
-			static long StopDriver() { ++_current->Stops; return _current->Result; }
+			static long StopDriver()
+			{
+				++_current->Stops;
+				if (_current->OnStop) _current->OnStop();
+				return _current->Result;
+			}
 			static long QueryLatencies(long* input, long* output)
 			{
 				++_current->LatencyQueries;
@@ -62,11 +76,20 @@ namespace audio
 			const auto params = device->GetAudioStreamParams();
 			host._publishedStreamParams.store(std::make_shared<const AudioStreamParams>(params));
 			host._preparedStreamParams = params;
+			host._callbackOutputChannels.store(params.NumOutputChannels, std::memory_order_release);
 			host._audioDevice = std::move(device);
 		}
 		static void Heartbeat(AudioHost& host) { host._audioCallbackHeartbeat.fetch_add(1u); }
 		static bool EnterCallback(AudioHost& host) { return host.TryEnterCallback(); }
 		static void LeaveCallback(AudioHost& host) { host.LeaveCallback(); }
+		static bool AdmissionClosed(const AudioHost& host)
+		{
+			return (host._callbackAdmission.load(std::memory_order_acquire) & AudioHost::_CallbackAdmissionClosed) != 0;
+		}
+		static void RenderClosedCallback(AudioHost& host, float* output, unsigned int frames)
+		{
+			AudioHost::AudioCallback(output, nullptr, frames, 0.0, 0u, &host);
+		}
 		static bool StaleAuthorizedReopen(AudioHost& host)
 		{
 			auto expected = AudioHost::_CallbackAdmissionClosed;
@@ -85,6 +108,12 @@ namespace audio
 			return control.TakePresentation();
 		}
 		static void Begin(engine::SessionControl& control, engine::SessionControl::Kind kind) { control.Begin(kind); }
+		static bool HoldForLoad(engine::SessionControl& control, AudioHost& host, std::string& error)
+		{
+			control.Begin(engine::SessionControl::Load);
+			control._writer = std::unique_lock(control._lifecycleMutex);
+			return control.PauseAudio(host, error);
+		}
 		static void Inventory(engine::SessionControl& control) { control._deviceInventory.Devices = {{0u, "Primary ASIO device", true}}; }
 	};
 }
@@ -599,10 +628,36 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	effects.CheckEligibility = [&] { return engine::SessionControl::Eligibility{false, false, structuralBusy}; };
 
 	ASSERT_TRUE(stream->IsRunning());
+	const auto expectQuiescentOutsideSceneLock = [&] {
+		EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
+		const bool unlocked = sceneMutex.try_lock();
+		EXPECT_TRUE(unlocked);
+		if (unlocked) sceneMutex.unlock();
+	};
+	calls.OnStop = expectQuiescentOutsideSceneLock;
+	calls.OnStart = [&] {
+		expectQuiescentOutsideSceneLock();
+		control.ToggleAudioPause({sceneMutex, stations}, effects); // Native message reentry.
+	};
+	ASSERT_TRUE(Access::EnterCallback(host));
+	std::jthread draining([&] {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		while (!Access::AdmissionClosed(host) && std::chrono::steady_clock::now() < deadline)
+			std::this_thread::yield();
+		EXPECT_TRUE(Access::AdmissionClosed(host));
+		Access::LeaveCallback(host);
+	});
 	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	draining.join();
 	EXPECT_FALSE(stream->IsRunning());
 	EXPECT_TRUE(stream->IsOpen());
 	EXPECT_EQ(1u, calls.Stops);
+	std::array<float, 8> output;
+	output.fill(1.0f);
+	const auto sample = host.GetAudioSampleCounter();
+	Access::RenderClosedCallback(host, output.data(), 4u);
+	EXPECT_EQ((std::array<float, 8>{}), output);
+	EXPECT_EQ(sample, host.GetAudioSampleCounter());
 	const auto paused = Access::PausePresentation(control, host);
 	EXPECT_TRUE(paused.AudioPaused);
 	EXPECT_TRUE(paused.AudioPauseEnabled);
@@ -618,6 +673,7 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	calls.InputLatency = 517;
 	control.ToggleAudioPause({sceneMutex, stations}, effects);
 	EXPECT_TRUE(stream->IsRunning());
+	EXPECT_EQ(1u, calls.Starts);
 	EXPECT_EQ(1u, calls.Stops);
 	EXPECT_EQ(calls.LatencyQueries, 1u);
 	// Resume keeps the same prepared device and does not reopen hardware.
@@ -631,14 +687,87 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	EXPECT_FALSE(running.AudioPaused);
 	EXPECT_TRUE(running.AudioPauseEnabled);
 
+	std::string error;
+	ASSERT_TRUE(Access::HoldForLoad(control, host, error)) << error;
+	const auto held = Access::PausePresentation(control, host);
+	EXPECT_TRUE(held.AudioPauseEnabled);
+	EXPECT_FALSE(held.AudioPaused);
+	control.ToggleAudioPause({sceneMutex, stations}, effects); // Cancel automatic resume.
+	control.FinishSessionLoad(false, "fixture retains the old session", {sceneMutex, stations});
+	EXPECT_FALSE(stream->IsRunning());
+	EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
+	EXPECT_EQ(1u, calls.Starts);
+	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	EXPECT_TRUE(stream->IsRunning());
+	EXPECT_EQ(2u, calls.Starts);
+
 	control.ToggleAudioPause({sceneMutex, stations}, effects);
 	ASSERT_FALSE(stream->IsRunning());
 	fake->stopStream(); // Driver notification before the window pump observes it.
 	control.ToggleAudioPause({sceneMutex, stations}, effects);
 	EXPECT_FALSE(stream->IsRunning());
-	EXPECT_EQ(calls.LatencyQueries, 1u);
+	EXPECT_EQ(2u, calls.LatencyQueries);
 	EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
 	EXPECT_TRUE(host.ObserveBackendReset());
-	std::string error;
 	EXPECT_TRUE(host.SuspendResetStream(error));
+}
+
+TEST(AsioStreamRecovery, SupersededAndConsumedHoldsCannotRestartAudio)
+{
+	Access::Calls calls;
+	audio::AudioHost host(io::UserConfig{});
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls)));
+	std::string error;
+	audio::AudioHost::QuiescenceState original, newer;
+	ASSERT_TRUE(host.BeginQuiescence(original, error)) << error;
+	ASSERT_TRUE(host.BeginQuiescence(newer, error)) << error;
+	EXPECT_FALSE(host.EndQuiescence(original, error));
+	EXPECT_FALSE(host.GetDevice()->IsRunning());
+	EXPECT_EQ(0u, calls.Starts);
+	ASSERT_TRUE(host.EndQuiescence(newer, error)) << error;
+	EXPECT_EQ(0u, calls.Starts);
+	ASSERT_TRUE(host.EndQuiescence(original, error)) << error;
+	EXPECT_EQ(1u, calls.Starts);
+	EXPECT_FALSE(host.EndQuiescence(newer, error));
+	ASSERT_TRUE(host.BeginQuiescence(original, error)) << error;
+	host.Close();
+	EXPECT_FALSE(host.EndQuiescence(original, error));
+	EXPECT_EQ(1u, calls.Starts);
+}
+
+TEST(AsioStreamRecovery, FailedResumeKeepsCallbacksClosed)
+{
+	Access::Calls calls;
+	audio::AudioHost host(io::UserConfig{});
+	auto backend = std::make_unique<Access::FakeBackend>(calls);
+	auto* fake = backend.get();
+	Access::Install(host, Access::Device(std::move(backend)));
+	std::string error;
+	audio::AudioHost::QuiescenceState state;
+	ASSERT_TRUE(host.BeginQuiescence(state, error)) << error;
+	fake->FailStart = true;
+	EXPECT_FALSE(host.EndQuiescence(state, error));
+	EXPECT_NE(std::string::npos, error.find("failed to start"));
+	EXPECT_EQ(1u, calls.Starts);
+	EXPECT_FALSE(host.GetDevice()->IsRunning());
+	EXPECT_TRUE(host.IsCallbackRecoveryBlocked());
+	EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
+	EXPECT_FALSE(host.ReopenCallbackAdmission());
+}
+
+TEST(AsioStreamRecovery, WindowCloseDuringDriverStartKeepsAudioGated)
+{
+	Access::Calls calls;
+	audio::AudioHost host(io::UserConfig{});
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls)));
+	engine::SessionControl control;
+	std::string error;
+	audio::AudioHost::QuiescenceState state;
+	ASSERT_TRUE(host.BeginQuiescence(state, error)) << error;
+	calls.OnStart = [&] { control.BeginReplacement(); };
+	EXPECT_TRUE(host.EndQuiescence(state, error, [&] { return !control.IsReplacing(); })) << error;
+	EXPECT_EQ(1u, calls.Starts);
+	EXPECT_EQ(2u, calls.Stops);
+	EXPECT_FALSE(host.GetDevice()->IsRunning());
+	EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
 }

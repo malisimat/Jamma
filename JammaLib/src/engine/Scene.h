@@ -156,6 +156,7 @@ namespace engine
 		// Borrow only while this Scene remains alive; do not cache across replacement.
 		SessionControls& Controls() noexcept { return _operation; }
 		void FinishSessionLoad(bool replaced, const std::string& error = {});
+		void OnWindowCloseRequested() noexcept { _operation.BeginReplacement(); }
 		std::uint64_t Identity() const noexcept { return _sceneIdentity; }
 		// Owned values only; off-callback workers may post, UI alone presents.
 		void ReportRuntimeNotice(std::string title, std::string message)

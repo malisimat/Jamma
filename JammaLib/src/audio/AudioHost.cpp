@@ -371,6 +371,7 @@ namespace audio
 		bool generatedRig, const AsioInventory* inventory, bool exactSelection)
 	{
 		std::scoped_lock lock(_audioMutex);
+		_activeQuiescenceGeneration = 0;
 		if (_backendLifetimeUncertain && !_audioDevice) return false;
 		_lastInitReplacedStream = false;
 		const bool admissionWasOpen = (_callbackAdmission.load(std::memory_order_acquire) & _CallbackAdmissionClosed) == 0u;
@@ -488,6 +489,7 @@ namespace audio
 	{
 		_outputRecorder->Stop();
 		std::scoped_lock lock(_audioMutex);
+		_activeQuiescenceGeneration = 0;
 		CloseCallbackAdmission();
 		const bool deviceStopped = !_audioDevice || _audioDevice->TryStop();
 		// Closing admission prevents another engine callback from entering. Wait
@@ -528,6 +530,7 @@ namespace audio
 	{
 		_outputRecorder->Stop();
 		std::scoped_lock lock(_audioMutex);
+		state = {};
 		error.clear();
 		if (_backendResetObserved) { error = "Audio device reset is awaiting reconciliation"; return false; }
 		if (_backendLifetimeUncertain && !_audioDevice) { error = "Backend teardown is unconfirmed; restart the application to recover"; return false; }
@@ -537,31 +540,44 @@ namespace audio
 		while (!CallbackAdmissionIsQuiescent()) std::this_thread::yield();
 		if (state.WasRunning && !_audioDevice->Pause())
 		{
+			_activeQuiescenceGeneration = 0;
 			_callbackRecoveryBlocked.store(true, std::memory_order_release);
 			error = "Audio backend pause failed; callback admission remains closed";
 			return false;
 		}
+		state.PreviousGeneration = _activeQuiescenceGeneration;
+		state.Generation = _activeQuiescenceGeneration = ++_nextQuiescenceGeneration;
 		return true;
 	}
 
-	bool AudioHost::EndQuiescence(const QuiescenceState& state, std::string& error)
+	bool AudioHost::EndQuiescence(const QuiescenceState& state, std::string& error,
+		const std::function<bool()>& playbackRequested)
 	{
 		std::scoped_lock lock(_audioMutex);
 		error.clear();
-		if (_backendResetObserved || (_audioDevice && _audioDevice->ResetRequested()))
-		{
+		const auto resetRequested = [&]() {
+			if (!_backendResetObserved && (!_audioDevice || !_audioDevice->ResetRequested())) return false;
+			_activeQuiescenceGeneration = 0;
+			_callbackRecoveryBlocked.store(true, std::memory_order_release);
 			error = "Audio device unavailable after driver reset";
-			return false;
-		}
+			return true;
+		};
+		if (resetRequested()) return false;
 		if (_backendLifetimeUncertain) { error = "Backend lifetime is uncertain; audio remains suspended"; return false; }
 		if (!CallbackAdmissionIsQuiescent()) { error = "Audio callback boundary is not quiescent"; return false; }
-		if (state.WasRunning && IsCallbackRecoveryBlocked()) { error = "Audio unavailable; apply audio settings to recover"; return false; }
+		if (state.Generation == 0 || state.Generation != _activeQuiescenceGeneration)
+		{ error = "Audio restoration was superseded"; return false; }
+		_activeQuiescenceGeneration = state.PreviousGeneration;
+		const auto wantsPlayback = [&]() { return !playbackRequested || playbackRequested(); };
+		if (state.WasRunning && wantsPlayback() && IsCallbackRecoveryBlocked())
+		{ error = "Audio unavailable; apply audio settings to recover"; return false; }
 		bool restarted = false;
-		if (state.WasRunning && (!_audioDevice || !_audioDevice->IsRunning()))
+		if (state.WasRunning && wantsPlayback() && (!_audioDevice || !_audioDevice->IsRunning()))
 		{
 			if (!_audioDevice || !_audioDevice->IsOpen())
 				error = "Audio stream is unavailable";
-			else if (ApplyObservedLatencies(_userConfig.Audio, GetStreamParams().SettingsRevision, "resume-verified", error))
+			else if (ApplyObservedLatencies(_userConfig.Audio, GetStreamParams().SettingsRevision, "resume-verified", error)
+				&& wantsPlayback())
 			{
 				restarted = _audioDevice->Start();
 				if (!restarted)
@@ -570,11 +586,7 @@ namespace audio
 					AudioDevice::LogLatencies("resume-failed", *_preparedStreamParams, _userConfig.Audio, error);
 				}
 			}
-			if (_audioDevice && _audioDevice->ResetRequested())
-			{
-				error = "Audio device unavailable after driver reset";
-				return false;
-			}
+			if (resetRequested()) return false;
 			if (!error.empty())
 			{
 				_publishedStreamParams.store({}, std::memory_order_release);
@@ -582,19 +594,23 @@ namespace audio
 				return false;
 			}
 		}
-		if (!state.WasRunning && _audioDevice && _audioDevice->IsRunning() && !_audioDevice->Pause())
+		// Native lifecycle calls can pump the window. Recheck intent before
+		// admitting audio, and stop a replacement or restarted stream if needed.
+		const bool play = wantsPlayback();
+		if ((!state.WasRunning || !play) && _audioDevice && _audioDevice->IsRunning() && !_audioDevice->Pause())
 		{
 			_callbackRecoveryBlocked.store(true, std::memory_order_release);
 			error = "Audio could not restore its stopped state; callback admission remains closed";
 			return false;
 		}
-		if (state.AdmissionWasOpen && !ReopenCallbackAdmission())
+		if (resetRequested()) return false;
+		if (play && state.AdmissionWasOpen && !ReopenCallbackAdmission())
 		{
 			error = "Callback admission remains blocked after lifecycle failure";
 			if (restarted) AudioDevice::LogLatencies("resume-failed", *_preparedStreamParams, _userConfig.Audio, error);
 			return false;
 		}
-		if (restarted) AudioDevice::LogLatencies("resume-applied", *_preparedStreamParams, _userConfig.Audio);
+		if (restarted && play) AudioDevice::LogLatencies("resume-applied", *_preparedStreamParams, _userConfig.Audio);
 		return true;
 	}
 
@@ -636,6 +652,7 @@ namespace audio
 			now - _lastDeviceHeartbeatAt >= _deviceStallThreshold;
 		if (now >= _deviceChangeUntil) _deviceChangeUntil = {};
 		if (!_audioDevice->ResetRequested() && !stalledAfterChange) return false;
+		_activeQuiescenceGeneration = 0;
 		_backendResetObserved = true;
 		_deviceChangeUntil = {};
 		CloseCallbackAdmission();
@@ -648,6 +665,7 @@ namespace audio
 		std::scoped_lock lock(_audioMutex);
 		CloseCallbackAdmission();
 		if (!CallbackAdmissionIsQuiescent()) { error = "Waiting for audio callback to leave the reset boundary"; return false; }
+		_activeQuiescenceGeneration = 0;
 		// Admission protects engine state even if the driver cannot confirm stop.
 		// Retain topology/capture snapshots for the existing source-loss handshake.
 		const bool stopped = !_audioDevice || _audioDevice->TryStop();
@@ -782,7 +800,7 @@ namespace audio
 	}
 
 	bool AudioHost::Reconfigure(const io::UserConfig::AudioSettings& settings, std::string& error,
-		std::uint64_t settingsRevision)
+		std::uint64_t settingsRevision, QuiescenceState* operation)
 	{
 		if (!AudioDevice::ValidateLatencyIntent(settings, error))
 		{
@@ -814,6 +832,16 @@ namespace audio
 					if (admissionWasOpen) ReopenCallbackAdmission();
 					return false;
 				}
+		// Only the operation replacing its own stream may restore the new
+		// prepared stream. Invalidate any saved copy of the old receipt.
+		const bool transfer = operation && operation->Generation != 0 &&
+			operation->Generation == _activeQuiescenceGeneration;
+		_activeQuiescenceGeneration = 0;
+		if (transfer)
+		{
+			operation->PreviousGeneration = 0;
+			operation->Generation = _activeQuiescenceGeneration = ++_nextQuiescenceGeneration;
+		}
 		if (_audioDevice && !_audioDevice->TryStop())
 		{
 			_backendLifetimeUncertain = true;
