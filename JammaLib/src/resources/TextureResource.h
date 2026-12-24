@@ -26,42 +26,8 @@ namespace resources
 		TextureResource(const TextureResource&) = delete;
 		TextureResource& operator=(const TextureResource&) = delete;
 
-		TextureResource(TextureResource&& other) :
-			Resource(other._name),
-			_width(other._width),
-			_height(other._height),
-			_texture(other._texture),
-			_isNinePatch(other._isNinePatch),
-			_borderX(other._borderX),
-			_borderY(other._borderY)
-		{
-
-			other._name = "";
-			other._width = 0;
-			other._height = 0;
-			other._texture = 0;
-			other._isNinePatch = false;
-			other._borderX = 0;
-			other._borderY = 0;
-		}
-
-		TextureResource& operator=(TextureResource&& other)
-		{
-			if (this != &other)
-			{
-
-				Release();
-				std::swap(_name, other._name);
-				std::swap(_width, other._width);
-				std::swap(_height, other._height);
-				std::swap(_texture, other._texture);
-				std::swap(_isNinePatch, other._isNinePatch);
-				std::swap(_borderX, other._borderX);
-				std::swap(_borderY, other._borderY);
-			}
-
-			return *this;
-		}
+		TextureResource(TextureResource&&) = delete;
+		TextureResource& operator=(TextureResource&&) = delete;
 
 		virtual Type GetType() const override { return TEXTURE; }
 		virtual GLuint GetId() const override { return _texture; }

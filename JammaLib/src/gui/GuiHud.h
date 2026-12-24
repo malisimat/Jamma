@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,12 +24,10 @@
 namespace resources
 {
 	class ResourceLib;
-	class ShaderResource;
 }
 
 namespace engine
 {
-	struct RoutingGraph;
 	struct RigSnapshot;
 	class Trigger;
 }
@@ -69,12 +68,11 @@ namespace gui
 	};
 
 	class GuiButton;
-	class GuiToggle;
+	class GuiHudTestAccess;
 	class GuiLabel;
 	class GuiPopup;
 	class GuiScrollPanel;
 	class GuiHudSocket;
-	class GuiTriggerRename;
 
 	class GuiHud : public GuiPanel
 	{
@@ -87,15 +85,6 @@ namespace gui
 			std::string StationName;
 			std::optional<glm::dvec2> ScreenPosition;
 			glm::vec4 color;
-		};
-
-		struct CableRoute
-		{
-			enum class Kind { Capture, Station };
-			Kind RouteKind = Kind::Capture;
-			size_t TriggerIndex = 0u;
-			std::optional<io::RigFileRouting::Source> Source;
-			std::optional<size_t> StationIndex;
 		};
 
 	public:
@@ -134,7 +123,6 @@ namespace gui
 		void SetClockStatus(unsigned long masterLengthSamps, midi::MidiQuantisationFraction fraction);
 		void SetPerformanceGroupFeedback(const std::string& text);
 		utils::Rect2d OccupiedTopStripBounds() const;
-		utils::Rect2d OccupiedRightRailBounds() const;
 		void SetTopPanelLayout(GuiTopPanelLayout layout);
 		void SetEditModeAlpha(float alpha) noexcept { _editModeAlpha = std::clamp(alpha, 0.0f, 1.0f); }
 		struct OverdubOutput
@@ -154,14 +142,9 @@ namespace gui
 		std::uint64_t CurrentRigRevision() const { return _currentRigRevision ? _currentRigRevision() : _displayedRevision; }
 		bool HasCableDrag() const noexcept { return _cableDrag.has_value(); }
 		bool IsApplying() const { return _RoutingEditAvailability() == RoutingEditAvailability::Applying; }
-		static std::vector<CableRoute> BuildCableRoutes(const engine::RoutingGraph& graph);
 		static int RevealScrollOffset(int currentOffset, int viewportHeight,
 			int contentHeight, int itemTop, int itemBottom);
 		static unsigned int SourceCardWidth(unsigned int viewportWidth, unsigned int count);
-		// UI-owned geometry snapshot: visible real snap sockets and presented
-		// curves with original route identity, including decorative continuations.
-		void BuildInteractionGeometry(std::vector<CableInteraction::Endpoint>& endpoints,
-			std::vector<CableInteraction::Cable>& cables) const;
 
 	protected:
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
@@ -169,11 +152,35 @@ namespace gui
 
 	private:
 		friend class GuiHudTestAccess;
-		std::vector<std::optional<CableInteraction::Endpoint>> _BuildStationEndpoints(
-			std::vector<CableInteraction::Endpoint>& endpoints) const;
-		static void _FanSourceCableEnds(const std::vector<CableInteraction::Endpoint>& sources,
-			std::vector<CableInteraction::Cable>& cables);
-		static void _PresentCableEnds(std::vector<CableInteraction::Cable>& cables);
+		struct CableLayout
+		{
+			utils::Position2d Origin;
+			std::array<int, 3> ScrollOffsets{};
+			bool operator==(const CableLayout&) const = default;
+		};
+		struct CablePresentation
+		{
+			std::vector<CableInteraction::Endpoint> Sources;
+			std::vector<CableInteraction::Endpoint> Endpoints;
+			std::vector<CableInteraction::Cable> Cables;
+			std::size_t StationEndpointStart = 0u;
+			std::size_t Generation = 0u;
+		};
+		struct SourceFanPin
+		{
+			std::size_t SourceIndex;
+			std::size_t FanSocketIndex;
+			int Offset = 0;
+		};
+		void _MapCableRoutes();
+		const CablePresentation& _PresentedCables() const;
+		void _BuildCablePresentation(CablePresentation& presentation) const;
+		void _BuildStationEndpoints(CablePresentation& presentation,
+			std::vector<std::optional<CableInteraction::Endpoint>>& stationEnds) const;
+		CableInteraction::Endpoint _TriggerSocket(std::size_t index, CableInteraction::EndpointKind kind,
+			utils::Rect2d clip) const;
+		std::optional<std::size_t> _OverdubOutputIndexAt(utils::Position2d point, bool blocked) const;
+		void _InvalidateCableGeometry() noexcept;
 		static constexpr int _OuterMargin = 8;
 		static constexpr int _TopPosY = 8;
 		static constexpr unsigned int _TopStripHeight = 68u;
@@ -192,16 +199,11 @@ namespace gui
 		static constexpr unsigned int _RightRailPaddingH = 0u;
 		static constexpr unsigned int _RightRailPaddingV = 12u;
 		static constexpr unsigned int _RightRailSpacing = 10u;
-		static constexpr unsigned int _TriggerButtonWidth = 136u;
-		static constexpr unsigned int _TriggerButtonHeight = 132u;
 		static constexpr unsigned int _TriggerFooterHeight = 56u;
 		static constexpr unsigned int _TriggerControlSize = 34u;
-		static constexpr unsigned int _TriggerCloseSize = 24u;
 		static constexpr unsigned int _SocketSize = 24u;
 		static constexpr int _SourceSocketY = -static_cast<int>(_SocketSize / 2u);
 		static constexpr unsigned int _CableEndSize = 10u;
-		static constexpr int _TriggerOutputPinBottomOffset = 12;
-		static constexpr int _TriggerInputPinTopOffset = _TriggerOutputPinBottomOffset;
 		static constexpr int _TriggerInputFanHalfHeight = 7;
 		static constexpr unsigned int _AudioInputPeakHoldSamps = 3000u;
 		static constexpr double _MidiInputFallRate = 0.003;
@@ -235,57 +237,34 @@ namespace gui
 		void _LayoutSourceIdentity();
 		utils::Rect2d _ContentClip(const std::shared_ptr<GuiScrollPanel>& scroll) const;
 		utils::Rect2d _SourceSocketClip(const std::shared_ptr<GuiScrollPanel>& scroll) const;
-		bool _InitCableShader(resources::ResourceLib& resourceLib);
-		bool _InitCableVertexArray();
 		void _DrawCables(base::DrawContext& ctx);
 		void _DrawCableSockets(base::DrawContext& ctx);
 		void _LayoutCableMonitors();
 		void _DrawOverlayElement(base::DrawContext& ctx,
-			const std::shared_ptr<base::GuiElement>& element) const;
-		void _RebuildCableVertices();
+			base::GuiElement& element) const;
+		void _RebuildCableVertices(const std::vector<CableInteraction::Cable>& cables);
 		bool _CableVisible(const CableInteraction::Cable& cable) const;
-		void _FilterCableHits(std::vector<CableInteraction::Endpoint>& endpoints,
-			std::vector<CableInteraction::Cable>& cables, utils::Position2d point) const;
-		void _UpdateCableHover(utils::Position2d point);
+		bool _CableHitsBlocked(utils::Position2d point) const;
+		bool _CanPickCable(const CableInteraction::Cable& cable, utils::Position2d point) const;
+		void _UpdateCableHover(utils::Position2d point, bool blocked);
+		std::span<const CableInteraction::Endpoint> _PickableCableSockets(const CablePresentation& presentation) const;
 		void _UpdateSocketHighlights();
 		std::optional<size_t> _SourceControlAt(utils::Position2d point) const;
-		bool _SourceVisible(size_t index) const;
 		actions::ActionResult _BeginCableDrag(utils::Position2d point);
 		void _CancelCableDrag();
-		utils::Position2d _ElementCenter(const std::shared_ptr<base::GuiElement>& element) const;
-		void _AppendCurve(const utils::Position2d& start,
-			const utils::Position2d& end,
-			const glm::vec4& color);
-		void _AppendStationCurve(const utils::Position2d& start,
-			const utils::Position2d& end,
-			const glm::vec4& color);
+		utils::Position2d _ElementCenter(const base::GuiElement& element) const;
+		void _AppendCurve(CableInteraction::RouteKind kind, utils::Position2d start,
+			utils::Position2d end, glm::vec4 color);
 
-		std::shared_ptr<GuiLabel> _MakeHeader(const std::string& text,
-			unsigned int width,
-			unsigned int horizontalInset = 0u) const;
 		std::shared_ptr<GuiButton> _MakeSourceButton(const std::string& text,
 			const glm::vec3& tint,
 			unsigned int width);
-		std::shared_ptr<GuiButton> _MakeTriggerButton(const std::string& text,
-			std::weak_ptr<engine::Trigger> trigger, std::string id);
 		struct SourceWidgets
 		{
 			std::shared_ptr<GuiButton> Button;
-			std::shared_ptr<base::GuiElement> Socket;
+			std::shared_ptr<GuiHudSocket> Socket;
 		};
-
-		struct TriggerWidgets
-		{
-			std::shared_ptr<GuiButton> Card;
-			std::shared_ptr<GuiButton> Close;
-			std::shared_ptr<GuiButton> Edit;
-			std::shared_ptr<GuiTriggerRename> Rename;
-			std::shared_ptr<base::GuiElement> InputSocket;
-			std::shared_ptr<base::GuiElement> OutputSocket;
-			std::shared_ptr<GuiLabel> SourceLabel;
-			std::shared_ptr<GuiToggle> Manual;
-		};
-
+		class TriggerCard;
 
 		struct RoutingPresentation
 		{
@@ -326,10 +305,8 @@ namespace gui
 		std::string _sourceIdentity;
 		std::shared_ptr<base::ActionReceiver> _deletePopupReceiver;
 		std::vector<SourceWidgets> _sourceWidgets;
-		std::vector<TriggerWidgets> _triggerWidgets;
+		std::vector<std::shared_ptr<TriggerCard>> _triggerCards;
 		std::vector<std::unique_ptr<GuiVu>> _inputVus;
-		int _lastAudioScrollOffset = 0;
-		int _lastMidiScrollOffset = 0;
 		unsigned int _audioInputCount = 0u;
 		std::vector<std::string> _midiInputNames;
 		std::vector<std::string> _triggerNames;
@@ -370,7 +347,6 @@ namespace gui
 		std::optional<RoutingEditAvailability> _lastRoutingEditAvailability;
 		GuiPopupManager* _popupManager = nullptr;
 		bool _revealNewestTrigger = false;
-		int _lastTriggerScrollOffset = 0;
 		bool _cableRevealHeld = false;
 		std::optional<CableInteraction::Endpoint> _hoveredCableEndpoint;
 		std::optional<CableInteraction::Handle> _hoveredCableRoute;
@@ -388,18 +364,18 @@ namespace gui
 		std::chrono::steady_clock::time_point _lastCableFrame = std::chrono::steady_clock::now();
 		std::chrono::steady_clock::time_point _cableEditRevealUntil{};
 		std::optional<size_t> _editedCableTrigger;
-		std::vector<glm::vec4> _cableControlPoints;
-		std::vector<glm::vec4> _cableColors;
-		std::vector<glm::vec4> _cableRenderColors;
-		std::weak_ptr<resources::ShaderResource> _cableShader;
-		unsigned int _cableVertexArray = 0;
-		unsigned int _cableVertexBuffer = 0;
+		std::vector<graphics::CableRenderer::Stroke> _cableStrokes;
+		graphics::CableRenderer _cableRenderer;
 		bool _cablesDirty = true;
+		std::size_t _drawnCableGeneration = 0u;
+		// Geometry is window-owned. Const picking may fill the current presentation.
+		mutable std::optional<CableLayout> _presentedCableLayout;
+		mutable CablePresentation _cablePresentation;
+		std::vector<std::vector<SourceFanPin>> _capturePins;
+		std::map<std::size_t, std::vector<std::size_t>> _stationTriggerIndices;
 		bool _loopEditorMode = false;
 		std::optional<utils::Position2d> _cableHoverPoint;
 		std::vector<StationAnchor> _stationAnchors;
-		static constexpr int _CableSegments = CableInteraction::CurveVertexCount;
-		static constexpr size_t _CableBatchSize = 16u;
 		static constexpr float _SocketHitRadius = 14.0f;
 		static constexpr float _CableHitRadius = 9.0f;
 		static constexpr float _SnapRadius = 28.0f;

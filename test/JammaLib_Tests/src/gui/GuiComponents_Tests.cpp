@@ -1473,6 +1473,9 @@ TEST(GuiMainPanel, AudioParametersShareInlineRowsAndRetainCommandsAfterReplaceme
 	io::UserConfig::AudioSettings draft;
 	draft.Name = "Test ASIO";
 	draft.SampleRate = 44100u;
+	draft.NumChannelsIn = 2u;
+	draft.NumChannelsOut = 2u;
+	controls.SetAudioDraft(draft);
 	audio::AsioInventory inventory;
 	const auto pages = controls.BuildDevicePages(inventory, draft, {}, {}, {}, popups, owner);
 	gui::GuiMainPanelParams params;
@@ -1520,6 +1523,50 @@ TEST(GuiMainPanel, AudioParametersShareInlineRowsAndRetainCommandsAfterReplaceme
 	const auto decoded = controls.DecodeDeviceChange(*owner->LastAction);
 	ASSERT_TRUE(decoded);
 	EXPECT_TRUE(std::holds_alternative<gui::SceneSettingsControls::AudioValueChange>(*decoded));
+
+	const auto inputLatency = std::ranges::find(pages.Audio, "Input latency (samples)", &gui::GuiSettingEntry::Label);
+	ASSERT_NE(pages.Audio.end(), inputLatency);
+	const auto mode = std::dynamic_pointer_cast<gui::GuiDropDown>(inputLatency->Control->TryGetChild(0u));
+	const auto samples = std::dynamic_pointer_cast<gui::GuiTextBox>(inputLatency->Control->TryGetChild(1u));
+	ASSERT_TRUE(mode);
+	ASSERT_TRUE(samples);
+	const auto edit = [&]() {
+		const auto change = controls.DecodeDeviceChange(*owner->LastAction);
+		return change ? controls.EditDeviceDraft(*change, inventory, {}, true, 44100u)
+			: gui::SceneSettingsControls::DraftChange::None;
+	};
+	using DraftChange = gui::SceneSettingsControls::DraftChange;
+	mode->SetSelectedIndex(1, true);
+	EXPECT_EQ(DraftChange::Latency, edit());
+	EXPECT_FALSE(controls.AudioDraftComplete());
+	EXPECT_TRUE(samples->Text().empty());
+
+	owner->LastAction.reset();
+	samples->RequestFocus();
+	samples->SetText("1.5", true);
+	EXPECT_FALSE(owner->LastAction);
+	samples->FinalizeEdits();
+	ASSERT_TRUE(owner->LastAction);
+	EXPECT_EQ(DraftChange::None, edit());
+	EXPECT_FALSE(controls.AudioDraft().ManualInputLatency);
+
+	samples->RequestFocus();
+	samples->SetText("0");
+	samples->FinalizeEdits();
+	EXPECT_EQ(DraftChange::Latency, edit());
+	EXPECT_TRUE(controls.AudioDraftComplete());
+	EXPECT_EQ(0, controls.AudioDraft().ManualInputLatency);
+	EXPECT_FALSE(controls.AudioDraft().ManualOutputLatency);
+
+	mode->SetSelectedIndex(0, true);
+	EXPECT_EQ(DraftChange::Latency, edit());
+	audio::AudioStreamParams active{};
+	active.SampleRate = 44100u;
+	active.LatencyReport.InputSamples = 321u;
+	controls.SetActiveAudio(active);
+	mode->SetSelectedIndex(1, true);
+	EXPECT_EQ(DraftChange::Latency, edit());
+	EXPECT_EQ(321, controls.AudioDraft().ManualInputLatency);
 }
 
 TEST(GuiFocusManager, MovingOrClearingFocusFinalizesNumericEdits) {

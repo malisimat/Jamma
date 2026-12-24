@@ -34,15 +34,15 @@ namespace vst
 		bool IsVstEditorOpen(const std::shared_ptr<IVstPlugin>& plugin) const;
 		bool CloseVstEditorForPlugin(const std::shared_ptr<IVstPlugin>& plugin);
 		bool ToggleVstEditorForPlugin(const std::shared_ptr<IVstPlugin>& plugin);
-		bool TryOpenVstEditorForLoop(const std::shared_ptr<engine::Loop>& loop, size_t pluginIndex);
-		bool TryOpenVstEditorForStation(const std::shared_ptr<engine::Station>& station, size_t pluginIndex);
-		bool TryOpenVstEditorForHover(const std::shared_ptr<base::GuiElement>& hovering,
-			base::SelectDepth depth,
-			size_t pluginIndex);
-
-		static actions::ActionResult EatAction();
 
 	private:
+		bool _CloseEditorsIf(const std::function<bool(const IVstPlugin*)>& matches);
+		static bool _TakeOwnsPlugin(const engine::LoopTake& take, const IVstPlugin* plugin);
+		bool _TryOpenVstEditorForTakeLoops(const engine::LoopTake& take);
+		bool _TryOpenVstEditorForStation(const std::shared_ptr<engine::Station>& station);
+		bool _TryOpenVstEditorForHover(const std::shared_ptr<base::GuiElement>& hovering);
+		static actions::ActionResult EatAction();
+
 		base::LoggingConfig _loggingConfig;
 		mutable std::mutex _vstEditorWindowsMutex;
 		std::vector<std::shared_ptr<graphics::VstEditorWindow>> _vstEditorWindows;

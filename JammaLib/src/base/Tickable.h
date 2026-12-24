@@ -1,9 +1,9 @@
 #pragma once
 
 #include <optional>
-#include "Timer.h"
+#include "../utils/SteadyTime.h"
 #include "../io/UserConfig.h"
-#include "../audio/AudioDevice.h"
+#include "../audio/AudioStreamParams.h"
 
 namespace base
 {

@@ -39,14 +39,6 @@ void AudioBuffer::EndPlay(unsigned int numSamps)
 		return;
 	}
 
-	/*if (_sampsRecorded < bufSize)
-	{
-		if (_playIndex > _writeIndex)
-			_playIndex = _writeIndex;
-
-		return;
-	}*/
-
 	_playIndex %= bufSize;
 }
 

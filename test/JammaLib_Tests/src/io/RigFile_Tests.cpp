@@ -61,10 +61,10 @@ TEST(RigFile, StrictParserRejectsMalformedUnsupportedAndDuplicateFields)
 		EXPECT_FALSE(RigFile::FromStream(std::stringstream(json), &diagnostics));
 		EXPECT_FALSE(diagnostics.empty());
 	}
-	for (const auto& version : {"1.0", "2.1", "3.0"})
+	for (const auto& version : {"1.0", "2.2", "3.0"})
 	{
 		auto json = RigFile::DefaultJson;
-		const auto offset = json.find("2.0");
+		const auto offset = json.find(RigFile::CurrentVersion);
 		ASSERT_NE(std::string::npos, offset);
 		json.replace(offset, 3u, version);
 		EXPECT_FALSE(RigFile::FromStream(std::stringstream(json)));
@@ -134,10 +134,35 @@ TEST(RigFile, ParsesAudioSettings) {
 	ASSERT_TRUE(rig);
 	EXPECT_EQ("Soundblaster", rig->User.Audio.Name);
 	EXPECT_EQ(12u, rig->User.Audio.BufSize);
-	EXPECT_EQ(212u, rig->User.Audio.LatencyIn);
-	EXPECT_EQ(212u, rig->User.Audio.LatencyOut);
+	EXPECT_FALSE(rig->User.Audio.ManualInputLatency);
+	EXPECT_FALSE(rig->User.Audio.ManualOutputLatency);
 	EXPECT_EQ(6u, rig->User.Audio.NumChannelsIn);
 	EXPECT_EQ(8u, rig->User.Audio.NumChannelsOut);
+
+	auto current = RigFile::DefaultJson;
+	const std::string audioStart = R"("audio":{)";
+	const auto audioObject = current.find(audioStart);
+	ASSERT_NE(std::string::npos, audioObject);
+	const auto audio = audioObject + audioStart.size();
+	current.insert(audio, R"("inputlatencyoverride":0,)");
+	const auto manual = RigFile::FromStream(std::stringstream(current));
+	ASSERT_TRUE(manual);
+	EXPECT_EQ(0, manual->User.Audio.ManualInputLatency);
+	EXPECT_FALSE(manual->User.Audio.ManualOutputLatency);
+
+	std::stringstream serialized;
+	ASSERT_TRUE(RigFile::ToJsonStream(*manual, serialized));
+	EXPECT_EQ(std::string::npos, serialized.str().find("outlatency"));
+	const auto restored = RigFile::FromStream(std::move(serialized));
+	ASSERT_TRUE(restored);
+	EXPECT_EQ(*manual, *restored);
+	const auto key = std::string(R"("inputlatencyoverride":)");
+	for (const auto* invalid : {"-1", "1.5", "2147483648", "null", R"("2")"})
+	{
+		auto malformed = current;
+		malformed.replace(audio + key.size(), 1u, invalid);
+		EXPECT_FALSE(RigFile::FromStream(std::stringstream(malformed))) << invalid;
+	}
 }
 
 TEST(RigFile, PreservesInputOnlyAudioAndExplicitTriggerTimingUnits)
@@ -247,7 +272,7 @@ TEST(RigFile, ParsesFile) {
 	const auto rig = RigFileTest::Read(first + "," + second);
 	ASSERT_TRUE(rig); EXPECT_EQ(RigFile::CurrentVersion, rig->Version); EXPECT_EQ("rig", rig->Name);
 	EXPECT_EQ("HDMI", rig->User.Audio.Name); EXPECT_EQ(255u, rig->User.Audio.BufSize);
-	EXPECT_EQ(414u, rig->User.Audio.LatencyIn); EXPECT_EQ(414u, rig->User.Audio.LatencyOut);
+	EXPECT_FALSE(rig->User.Audio.ManualInputLatency); EXPECT_FALSE(rig->User.Audio.ManualOutputLatency);
 	EXPECT_EQ(0u, rig->User.Audio.NumChannelsIn); EXPECT_EQ(10u, rig->User.Audio.NumChannelsOut);
 	ASSERT_EQ(2u, rig->Triggers.size());
 	ASSERT_EQ(2u, rig->Triggers[0].ControlBindings.Activate.size()); ASSERT_EQ(1u, rig->Triggers[1].ControlBindings.Activate.size());

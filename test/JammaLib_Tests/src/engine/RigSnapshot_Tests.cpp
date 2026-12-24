@@ -1,3 +1,4 @@
+#include "../gui/GuiHudTestAccess.h"
 #include "engine/RigCoordinator.h"
 #include "engine/StationManagement.h"
 #include "gui/GuiStationControls.h"
@@ -764,9 +765,10 @@ TEST_F(RigSnapshotTest, DuplicateTriggerIdsFailInitialAndCandidateValidation)
 	EXPECT_EQ(engine::RigCoordinator::EditResult::ValidationFailed, coordinator.SubmitCandidate(duplicate));
 }
 
-TEST_F(RigSnapshotTest, HudCableRoutesContainOnlyResolvedGraphEdges)
+TEST_F(RigSnapshotTest, HudPresentsOnlyResolvedGraphEdges)
 {
-	engine::RoutingGraph graph;
+	engine::RigSnapshot snapshot;
+	snapshot.Revision = 29u;
 	io::RigFileRouting::TriggerResolution resolved;
 	resolved.TriggerIndex = 0u;
 	resolved.TriggerName = "resolved";
@@ -776,18 +778,34 @@ TEST_F(RigSnapshotTest, HudCableRoutesContainOnlyResolvedGraphEdges)
 	unbound.TriggerIndex = 1u;
 	unbound.TriggerName = "unbound";
 	unbound.Sources.push_back({ io::RigFileRouting::SourceKind::Midi, 0u, "Keys", false });
-	graph.Triggers = { resolved, unbound };
+	snapshot.Graph.Triggers = { resolved, unbound };
 
-	const auto routes = gui::GuiHud::BuildCableRoutes(graph);
+	gui::GuiHudParams params;
+	params.Size = { 1200u, 800u };
+	const auto hud = std::make_shared<gui::GuiHud>(params);
+	hud->SetRoutingConfig(2u, {}, snapshot);
+	hud->SetStationAnchors({ { 3u, "Station", glm::dvec2{ -100, 400 }, glm::vec4{ 1.0f } } });
+	hud->Init();
 
-	ASSERT_EQ(3u, routes.size());
-	EXPECT_EQ(gui::GuiHud::CableRoute::Kind::Capture, routes[0].RouteKind);
-	EXPECT_EQ(0u, routes[0].TriggerIndex);
-	EXPECT_EQ(gui::GuiHud::CableRoute::Kind::Station, routes[1].RouteKind);
-	EXPECT_EQ(3u, routes[1].StationIndex.value());
-	EXPECT_EQ(gui::GuiHud::CableRoute::Kind::Capture, routes[2].RouteKind);
-	EXPECT_EQ(1u, routes[2].TriggerIndex);
-	EXPECT_FALSE(routes[2].Source->Available);
+	std::vector<gui::CableInteraction::Endpoint> endpoints;
+	std::vector<gui::CableInteraction::Cable> cables;
+	gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
+	using Route = gui::CableInteraction::RouteKind;
+	ASSERT_EQ(3u, cables.size());
+	EXPECT_EQ(Route::Capture, cables[0].Route.Kind);
+	EXPECT_EQ(0u, cables[0].Route.TriggerIndex);
+	ASSERT_TRUE(cables[0].Start.Source);
+	EXPECT_EQ(1u, cables[0].Start.Source->AdcChannel);
+	EXPECT_EQ(Route::Station, cables[1].Route.Kind);
+	EXPECT_EQ(3u, cables[1].Finish.StationIndex);
+	EXPECT_EQ(0, cables[1].Finish.Position.X);
+	EXPECT_TRUE(cables[1].Finish.Continuation);
+	EXPECT_EQ(Route::Capture, cables[2].Route.Kind);
+	EXPECT_EQ(1u, cables[2].Route.TriggerIndex);
+	ASSERT_TRUE(cables[2].Start.Source);
+	EXPECT_FALSE(cables[2].Start.Available);
+	EXPECT_EQ("Keys", cables[2].Start.Source->MidiDevice);
+	EXPECT_EQ(29u, cables[2].Route.Revision);
 }
 
 TEST(GuiHudLayout, RevealScrollOffsetClampsAndRevealsItems)
@@ -1382,7 +1400,7 @@ TEST_F(RigSnapshotTest, HardwarePreferenceMergeRetainsTriggerIdentityAndUnrelate
 	auto rig = EmptyRig();
 	rig.Triggers = {TriggerDescriptor("trigger", "Station")};
 	rig.User.Loop.FadeSamps = 123u;
-	rig.User.Audio.LatencyIn = 27u;
+	rig.User.Audio.ManualInputLatency = 27;
 	auto station = RuntimeStation("Station");
 	engine::RigCoordinator coordinator;
 	ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("Station")}, {station}, 0u, {}, engine::TriggerParams(), [](const auto&) {return true;}));
@@ -1391,7 +1409,8 @@ TEST_F(RigSnapshotTest, HardwarePreferenceMergeRetainsTriggerIdentityAndUnrelate
 	ASSERT_TRUE(coordinator.MergeHardwarePreferences(audio, std::nullopt));
 	const auto applied = coordinator.Accepted();
 	EXPECT_EQ(applied->Rig.User.Loop.FadeSamps, 123u);
-	EXPECT_EQ(applied->Rig.User.Audio.LatencyIn, 27u);
+	EXPECT_EQ(27, applied->Rig.User.Audio.ManualInputLatency);
+	EXPECT_FALSE(applied->Rig.User.Audio.ManualOutputLatency);
 	EXPECT_EQ(applied->Triggers.front().Instance, initial->Triggers.front().Instance);
 	std::vector<io::UserConfig::MidiSettings> desired{{"missing",true,"missing-input"}};
 	ASSERT_TRUE(coordinator.MergeHardwarePreferences(std::nullopt, desired));
@@ -1639,12 +1658,16 @@ TEST(RigDefaultSaveTest, WriteOrderingAndIndependentFailuresPreserveDefaults)
  rig.Triggers.push_back(trigger);
  auto live = rig; live.Name = "runtime"; live.Triggers.clear(); live.User.Loop.FadeSamps = 999u;
  live.User.Audio.Name = "new-device"; live.User.Midi.Devices = {{"new-midi", true}};
+ live.User.Audio.ManualInputLatency = 0;
+ live.User.Audio.ManualOutputLatency = 654;
  const auto preferences = RigDefaultSave::WithHardwarePreferences(rig, live);
  EXPECT_EQ(rig.Name, preferences.Name);
  ASSERT_EQ(1u, preferences.Triggers.size());
  EXPECT_EQ(trigger.StationTarget, preferences.Triggers.front().StationTarget);
  EXPECT_EQ(123u, preferences.User.Loop.FadeSamps);
  EXPECT_EQ("new-device", preferences.User.Audio.Name);
+ EXPECT_EQ(0, preferences.User.Audio.ManualInputLatency);
+ EXPECT_EQ(654, preferences.User.Audio.ManualOutputLatency);
  ASSERT_EQ(1u, preferences.User.Midi.Devices.size());
  EXPECT_EQ("new-midi", preferences.User.Midi.Devices.front().Name);
 }

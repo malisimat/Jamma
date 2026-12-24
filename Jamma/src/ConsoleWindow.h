@@ -1,12 +1,14 @@
 #pragma once
 #include <Windows.h>
 #include <deque>
+#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
 namespace console
 {
 	class CommandMailbox;
+	class LineRing;
 	struct ConsoleWindowTestAccess;
 	// UI-thread RAII owner. Producers hand off through LineRing; no Scene/audio access.
 	class ConsoleWindow
@@ -23,6 +25,9 @@ namespace console
 		bool Created() const noexcept { return _window != nullptr; }
 		bool Foreground() const noexcept;
 		bool Contains(HWND target) const noexcept;
+		using ExecuteCommand = std::function<std::string(const std::string&)>;
+		void PumpFrame(LineRing& lines, const ExecuteCommand& execute);
+		void RetainOutputForExit(LineRing& lines) noexcept;
 		void Append(std::span<const std::string> lines);
 		void UpdateStatus(bool connected);
 		static constexpr LONG MaxHistoryUnits = 256 * 1024;
@@ -38,6 +43,7 @@ namespace console
 		static constexpr COLORREF BackgroundColor = RGB(24, 27, 33);
 		static constexpr COLORREF InputColor = RGB(35, 39, 47);
 		static constexpr COLORREF TextColor = RGB(232, 235, 240);
+		void CaptureLines(LineRing& lines);
 		void Layout();
 		void SetFontForDpi(UINT dpi);
 		void Submit();
@@ -50,6 +56,7 @@ namespace console
 		HFONT _font = nullptr;
 		HBRUSH _backgroundBrush = nullptr, _inputBrush = nullptr;
 		UINT _dpi = 96;
+		std::deque<std::string> _pendingOutput;
 		std::deque<LONG> _entries;
 		LONG _units = 0;
 		bool _connected = false;

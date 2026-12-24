@@ -23,9 +23,69 @@ using base::GuiElement;
 using base::Action;
 using base::DrawPass;
 
+namespace graphics
+{
+	class WglBootstrap
+	{
+	public:
+		WglBootstrap() = default;
+		WglBootstrap(const WglBootstrap&) = delete;
+		WglBootstrap& operator=(const WglBootstrap&) = delete;
+		~WglBootstrap()
+		{
+			if (_context)
+			{
+				if (wglGetCurrentContext() == _context) wglMakeCurrent(nullptr, nullptr);
+				wglDeleteContext(_context);
+			}
+			if (_dc) ReleaseDC(_window, _dc);
+			if (_window) DestroyWindow(_window);
+		}
+
+		LPCWSTR Create(HINSTANCE instance, LPCWSTR windowClass, DWORD style)
+		{
+			_window = CreateWindowExW(0, windowClass, L"WGL bootstrap", style,
+				0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
+			if (!_window) return L"Could not create the WGL bootstrap window.";
+			_dc = GetDC(_window);
+			if (!_dc) return L"Could not get the WGL bootstrap device context.";
+
+			PIXELFORMATDESCRIPTOR format{};
+			format.nSize = sizeof(format);
+			format.nVersion = 1;
+			format.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+			format.iPixelType = PFD_TYPE_RGBA;
+			format.cColorBits = 32;
+			format.cAlphaBits = 8;
+			format.cDepthBits = 24;
+
+			const auto pixelFormat = ChoosePixelFormat(_dc, &format);
+			if (!pixelFormat || !SetPixelFormat(_dc, pixelFormat, &format))
+				return L"Could not set the WGL bootstrap pixel format.";
+			_context = wglCreateContext(_dc);
+			if (!_context || !wglMakeCurrent(_dc, _context))
+				return L"Could not activate the WGL bootstrap context.";
+			return nullptr;
+		}
+
+		template<typename Function>
+		static Function GetProcedure(const char* name)
+		{
+			const auto address = wglGetProcAddress(name);
+			const auto value = reinterpret_cast<std::intptr_t>(address);
+			if (value >= -1 && value <= 3) return nullptr;
+			return reinterpret_cast<Function>(address);
+		}
+
+	private:
+		HWND _window = nullptr;
+		HDC _dc = nullptr;
+		HGLRC _context = nullptr;
+	};
+}
+
 Window::Window(Scene& scene,
 	ResourceLib& resourceLib) :
-	_windowClass(nullptr),
 	_rc(nullptr),
 	_dc(nullptr),
 	_wnd(nullptr),
@@ -53,7 +113,6 @@ Window::Window(Scene& scene,
 
 	_config.Size = { scene.GetSize().Width, scene.GetSize().Height };
 	_config.Position = { scene.Position().X, scene.Position().Y};
-	//_config.Position = { CW_USEDEFAULT, 0};
 	_config.State = WINDOWED;
 	_restoreConfig = _config;
 }
@@ -136,91 +195,67 @@ void Window::InitScene()
 
 void Window::ShowMessage(LPCWSTR message)
 {
-	MessageBox(0, message, L"Window::create", MB_ICONERROR);
+	std::cerr << "[ERROR][WGL] " << utils::EncodeUtf8(message) << std::endl;
+	MessageBoxW(nullptr, message, L"Window::create", MB_ICONERROR);
+}
+
+LPCWSTR Window::_CreateRenderingContext(HINSTANCE instance, Position2d position, Size2d size)
+{
+	WglBootstrap bootstrap;
+	if (const auto error = bootstrap.Create(instance, _windowClass, _style)) return error;
+	const auto chooseFormat = WglBootstrap::GetProcedure<PFNWGLCHOOSEPIXELFORMATARBPROC>("wglChoosePixelFormatARB");
+	const auto createContext = WglBootstrap::GetProcedure<PFNWGLCREATECONTEXTATTRIBSARBPROC>("wglCreateContextAttribsARB");
+	if (!chooseFormat || !createContext) return L"The driver does not expose WGL pixel format and context creation.";
+
+	_wnd = CreateWindowExW(WS_EX_ACCEPTFILES, _windowClass, L"OpenGL Window", _style,
+		position.X, position.Y, size.Width, size.Height, nullptr, nullptr, instance, this);
+	if (!_wnd) return L"Could not create the OpenGL window.";
+	_dc = GetDC(_wnd);
+	if (!_dc) return L"Could not get the OpenGL window device context.";
+
+	const int pixelAttribs[] = {
+		WGL_DRAW_TO_WINDOW_ARB, GL_TRUE,
+		WGL_SUPPORT_OPENGL_ARB, GL_TRUE,
+		WGL_DOUBLE_BUFFER_ARB, GL_TRUE,
+		WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB,
+		WGL_ACCELERATION_ARB, WGL_FULL_ACCELERATION_ARB,
+		WGL_COLOR_BITS_ARB, 32,
+		WGL_ALPHA_BITS_ARB, 8,
+		WGL_DEPTH_BITS_ARB, 24,
+		WGL_STENCIL_BITS_ARB, 8,
+		WGL_SAMPLE_BUFFERS_ARB, GL_TRUE,
+		WGL_SAMPLES_ARB, 4,
+		0
+	};
+
+	int pixelFormatID = 0;
+	UINT formatCount = 0;
+	if (!chooseFormat(_dc, pixelAttribs, nullptr, 1, &pixelFormatID, &formatCount) || formatCount == 0 || pixelFormatID == 0)
+		return L"The driver did not provide the requested OpenGL pixel format.";
+	PIXELFORMATDESCRIPTOR format{};
+	if (!DescribePixelFormat(_dc, pixelFormatID, sizeof(format), &format) || !SetPixelFormat(_dc, pixelFormatID, &format))
+		return L"Could not set the OpenGL window pixel format.";
+
+	const int major_min = 4, minor_min = 0;
+	const int contextAttribs[] =
+	{
+		WGL_CONTEXT_MAJOR_VERSION_ARB, major_min,
+		WGL_CONTEXT_MINOR_VERSION_ARB, minor_min,
+		WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
+		0
+	};
+
+	_rc = createContext(_dc, nullptr, contextAttribs);
+	if (!_rc || !wglMakeCurrent(_dc, _rc)) return L"Could not activate the OpenGL 4.0 core context.";
+	return nullptr;
 }
 
 int Window::Create(HINSTANCE hInstance, int nCmdShow, unsigned int largeIconResourceId, unsigned int smallIconResourceId)
 {
+	const auto fail = [this](LPCWSTR error) { ShowMessage(error); return 1; };
 	_windowClass = MAKEINTATOM(Window::Register(hInstance, largeIconResourceId, smallIconResourceId));
-	if (_windowClass == 0) {
-		ShowMessage(L"registerClass() failed.");
-		return 1;
-	}
-
-	// Temporary window creation to get supported formats
-	HWND fakeWND = CreateWindowEx(
-		0,
-		_windowClass, L"Fake Window",
-		_style,
-		0, 0,						// Position x, y
-		1, 1,						// width, height
-		nullptr, nullptr,					// parent window, menu
-		hInstance, nullptr);			// instance, param
-
-	if (fakeWND == 0) {
-		ShowMessage(L"CreateWindowEx() failed.");
-		return 1;
-	}
-
-	HDC fakeDC = GetDC(fakeWND);	// Device Context
-
-	PIXELFORMATDESCRIPTOR fakePFD;
-	ZeroMemory(&fakePFD, sizeof(fakePFD));
-	fakePFD.nSize = sizeof(fakePFD);
-	fakePFD.nVersion = 1;
-	fakePFD.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
-	fakePFD.iPixelType = PFD_TYPE_RGBA;
-	fakePFD.cColorBits = 32;
-	fakePFD.cAlphaBits = 8;
-	fakePFD.cDepthBits = 24;
-
-	const int fakePFDID = ChoosePixelFormat(fakeDC, &fakePFD);
-	if (fakePFDID == 0) {
-		ShowMessage(L"ChoosePixelFormat() failed.");
-		return 1;
-	}
-
-	if (SetPixelFormat(fakeDC, fakePFDID, &fakePFD) == false) {
-		ShowMessage(L"SetPixelFormat() failed.");
-		return 1;
-	}
-
-	HGLRC fakeRC = wglCreateContext(fakeDC);	// Rendering Contex
-
-	if (fakeRC == 0) {
-		ShowMessage(L"wglCreateContext() failed.");
-		return 1;
-	}
-
-	if (wglMakeCurrent(fakeDC, fakeRC) == false) {
-		ShowMessage(L"wglMakeCurrent() failed.");
-		return 1;
-	}
-
-	// Get pointers to functions (or init opengl loader here)
-	PFNWGLCHOOSEPIXELFORMATARBPROC wglChoosePixelFormatARB = nullptr;
-	wglChoosePixelFormatARB = reinterpret_cast<PFNWGLCHOOSEPIXELFORMATARBPROC>(wglGetProcAddress("wglChoosePixelFormatARB"));
-	if (wglChoosePixelFormatARB == nullptr)
-	{
-		ShowMessage(L"wglGetProcAddress() failed.");
-		return 1;
-	}
-
-	PFNWGLCREATECONTEXTATTRIBSARBPROC wglCreateContextAttribsARB = nullptr;
-	wglCreateContextAttribsARB = reinterpret_cast<PFNWGLCREATECONTEXTATTRIBSARBPROC>(wglGetProcAddress("wglCreateContextAttribsARB"));
-	if (wglCreateContextAttribsARB == nullptr)
-	{
-		ShowMessage(L"wglGetProcAddress() failed.");
-		return 1;
-	}
-
-	PFNWGLSWAPINTERVALEXTPROC wglSwapIntervalEXT = nullptr;
-	wglSwapIntervalEXT = reinterpret_cast<PFNWGLSWAPINTERVALEXTPROC>(wglGetProcAddress("wglSwapIntervalEXT"));
-	if (wglSwapIntervalEXT == nullptr)
-	{
-		ShowMessage(L"wglGetProcAddress() failed.");
-		return 1;
-	}
+	if (!_windowClass) return fail(L"Could not register the OpenGL window class.");
+	_windowInstance = hInstance;
 
 	auto size = (WINDOWED == _config.State) ? AdjustSize(_config.Size, _style) : _config.Size;
 	auto pos = _config.Position;
@@ -238,89 +273,27 @@ int Window::Create(HINSTANCE hInstance, int nCmdShow, unsigned int largeIconReso
 			ClampToWorkArea(pos, size, workArea);
 	}
 
-	// Create a new window and context
-	_wnd = CreateWindowEx(
-		WS_EX_ACCEPTFILES,
-		_windowClass, L"OpenGL Window",	// class name, window name
-		_style,							// styles
-		pos.X, pos.Y,		// posx, posy. If x is set to CW_USEDEFAULT y is ignored
-		size.Width, size.Height,	// width, height
-		nullptr, nullptr,						// parent window, menu
-		hInstance, this);				// instance, param
+	if (const auto error = _CreateRenderingContext(hInstance, pos, size)) return fail(error);
+	const auto swapInterval = WglBootstrap::GetProcedure<PFNWGLSWAPINTERVALEXTPROC>("wglSwapIntervalEXT");
+	if (!swapInterval) return fail(L"The driver does not expose WGL swap interval control.");
+	swapInterval(1);
 
-	_dc = GetDC(_wnd);
-
-	const int pixelAttribs[] = {
-		WGL_DRAW_TO_WINDOW_ARB, GL_TRUE,
-		WGL_SUPPORT_OPENGL_ARB, GL_TRUE,
-		WGL_DOUBLE_BUFFER_ARB, GL_TRUE,
-		WGL_PIXEL_TYPE_ARB, WGL_TYPE_RGBA_ARB,
-		WGL_ACCELERATION_ARB, WGL_FULL_ACCELERATION_ARB,
-		WGL_COLOR_BITS_ARB, 32,
-		WGL_ALPHA_BITS_ARB, 8,
-		WGL_DEPTH_BITS_ARB, 24,
-		WGL_STENCIL_BITS_ARB, 8,
-		WGL_SAMPLE_BUFFERS_ARB, GL_TRUE,
-		WGL_SAMPLES_ARB, 4,
-		0
-	};
-
-	int pixelFormatID; UINT numFormats;
-	const bool status = wglChoosePixelFormatARB(_dc, pixelAttribs, nullptr, 1, &pixelFormatID, &numFormats);
-
-	if (status == false || numFormats == 0)
+	const auto status = glewInit();
+	if (status != GLEW_OK)
 	{
-		ShowMessage(L"wglChoosePixelFormatARB() failed.");
-		return 1;
+		const auto* reason = reinterpret_cast<const char*>(glewGetErrorString(status));
+		const auto description = reason ? utils::DecodeUtf8(reason) : std::wstring{};
+		return fail(description.empty() ? L"Could not initialise GLEW." : description.c_str());
 	}
 
-	PIXELFORMATDESCRIPTOR PFD;
-	DescribePixelFormat(_dc, pixelFormatID, sizeof(PFD), &PFD);
-	SetPixelFormat(_dc, pixelFormatID, &PFD);
-
-	const int major_min = 4, minor_min = 0;
-	const int contextAttribs[] =
-	{
-		WGL_CONTEXT_MAJOR_VERSION_ARB, major_min,
-		WGL_CONTEXT_MINOR_VERSION_ARB, minor_min,
-		WGL_CONTEXT_PROFILE_MASK_ARB, WGL_CONTEXT_CORE_PROFILE_BIT_ARB,
-//		WGL_CONTEXT_FLAGS_ARB, WGL_CONTEXT_DEBUG_BIT_ARB,
-		0
-	};
-
-	_rc = wglCreateContextAttribsARB(_dc, 0, contextAttribs);
-	if (_rc == nullptr) {
-		ShowMessage(L"wglCreateContextAttribsARB() failed.");
-		return 1;
-	}
-
-	// Delete temporary context and window
-	wglMakeCurrent(nullptr, nullptr);
-	wglDeleteContext(fakeRC);
-	ReleaseDC(fakeWND, fakeDC);
-	DestroyWindow(fakeWND);
-	if (!wglMakeCurrent(_dc, _rc))
-	{
-		ShowMessage(L"wglMakeCurrent() failed.");
-		return 1;
-	}
-
-	wglSwapIntervalEXT(1);
+	_glInitialized = true;
 	GlDeleteQueue::SetRenderThread(std::this_thread::get_id());
-
-	// Init opengl loader here (extra safe version)
-	GLenum err = glewInit();
-	if (GLEW_OK != err)
+	if ((GLEW_VERSION_4_3 || GLEW_KHR_debug) && glDebugMessageCallback)
 	{
-		auto errStr = (const char*)glewGetErrorString(err);
-		ShowMessage(CharsToUnicodeString(errStr));
-		return 1;
+		glEnable(GL_DEBUG_OUTPUT);
+		glDebugMessageCallback(Window::MessageCallback, nullptr);
 	}
 
-	// During init, enable debug output
-	glEnable(GL_DEBUG_OUTPUT);
-	glDebugMessageCallback(Window::MessageCallback, 0);
-	
 	// Need to re-enable this and disable depth rendering by fonts (semi transparent imgs)
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -580,10 +553,6 @@ void Window::Render()
 
 	_scene->ApplyDeferredHoverUpdates();
 
-	// Save the picker render to bmp:
-	// std::vector<unsigned char> data = _pickContext->GetTexture();
-	// stbi_write_bmp("picker.bmp", _config.Size.Width, _config.Size.Height, 4, data.data());
-
 	// An empty selection has no halo; avoid both full-screen blur passes.
 	const bool hasSelection = _scene->HasSelection();
 	if (hasSelection)
@@ -661,15 +630,20 @@ void Window::Release()
 	_scene->SetRelativePointerHost({}, {});
 	_released = true;
 
-	if (_dc && _rc)
+	if (_glInitialized)
 	{
-		wglMakeCurrent(_dc, _rc);
-		ReleaseGlResources();
-		wglMakeCurrent(nullptr, nullptr);
+		const bool current = wglGetCurrentContext() == _rc || wglMakeCurrent(_dc, _rc);
+		if (current)
+			ReleaseGlResources();
+		else
+			std::cerr << "[ERROR][WGL] Could not make the context current for resource teardown." << std::endl;
+		GlDeleteQueue::SetRenderThread({});
+		_glInitialized = false;
 	}
 
 	if (_rc)
 	{
+		if (wglGetCurrentContext() == _rc) wglMakeCurrent(nullptr, nullptr);
 		wglDeleteContext(_rc);
 		_rc = nullptr;
 	}
@@ -682,8 +656,16 @@ void Window::Release()
 
 	if (_wnd)
 	{
+		if (GetWindowLongPtrW(_wnd, GWLP_USERDATA) == reinterpret_cast<LONG_PTR>(this))
+			SetWindowLongPtrW(_wnd, GWLP_USERDATA, 0);
 		DestroyWindow(_wnd);
 		_wnd = nullptr;
+	}
+	if (_windowClass)
+	{
+		UnregisterClassW(_windowClass, _windowInstance);
+		_windowClass = nullptr;
+		_windowInstance = nullptr;
 	}
 	_scene = nullptr;
 }
@@ -1154,8 +1136,28 @@ ATOM Window::Register(HINSTANCE hInstance, unsigned int largeIconResourceId, uns
 
 void Window::InitStyle(WNDCLASSEX& wcex) noexcept
 {
-	//wcex.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
 	wcex.style = CS_HREDRAW | CS_VREDRAW | CS_OWNDC;
+}
+
+void Window::_RequestClose() noexcept
+{
+	if (_closeRequested) return;
+	_closeRequested = true;
+	if (_sceneDispatchDepth != 0u)
+		_nativeDestroyPending = true;
+	else
+		_FinishClose();
+}
+
+void Window::_FinishClose() noexcept
+{
+	_nativeDestroyPending = false;
+	_deferredNativeMessageCount = 0u;
+	CancelMouseCapture();
+	WindowAction action;
+	action.WindowEventType = WindowAction::DESTROY;
+	OnAction(action);
+	PostQuitMessage(0);
 }
 
 Window::SceneDispatchScope::~SceneDispatchScope() noexcept
@@ -1163,13 +1165,7 @@ Window::SceneDispatchScope::~SceneDispatchScope() noexcept
 	if (--_window._sceneDispatchDepth != 0u) return;
 	if (_window._nativeDestroyPending)
 	{
-		_window._nativeDestroyPending = false;
-		_window._deferredNativeMessageCount = 0u;
-		_window.CancelMouseCapture();
-		WindowAction action;
-		action.WindowEventType = WindowAction::DESTROY;
-		_window.OnAction(action);
-		PostQuitMessage(0);
+		_window._FinishClose();
 		return;
 	}
 	// Plugins can pump the native queue while Scene owns a non-recursive lock.
@@ -1201,8 +1197,9 @@ bool Window::_DeferNativeSceneMessage(HWND hwnd, UINT message, WPARAM wParam, LP
 		// lParam points at a RECT whose lifetime ends with this native call.
 		if (HasRelativePointer()) _captureLossPending = true;
 		return true;
+	case WM_CLOSE:
 	case WM_DESTROY:
-		_nativeDestroyPending = true;
+		_RequestClose();
 		return true;
 	case WM_SIZE: case WM_MOVE:
 	case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
@@ -1254,6 +1251,13 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 
 	if (!window)
 		return DefWindowProc(hWindow, message, wParam, lParam);
+	if (window->CloseRequested())
+	{
+		// Keep repeated WM_CLOSE from destroying the drawable. Default handling
+		// still supplies Win32 cleanup for messages such as WM_INPUT.
+		if (message == WM_CLOSE || message == WM_DESTROY) return 0;
+		return DefWindowProc(hWindow, message, wParam, lParam);
+	}
 	if (window->_DeferNativeSceneMessage(hWindow, message, wParam, lParam))
 		return message == WM_INPUT ? DefWindowProc(hWindow, message, wParam, lParam) : 0;
 	// Finish the old gesture before accepting new input, including a focus-return
@@ -1263,8 +1267,12 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 	if (inputMessage && window->_sceneDispatchDepth == 0u
 		&& (window->_focusLossPending || window->_captureLossPending))
 		window->ProcessDeferredInputLoss();
-	if (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST && window->_sceneDispatchDepth == 0u)
+	if (!window->CloseRequested() && message >= WM_MOUSEFIRST && message <= WM_MOUSELAST
+		&& window->_sceneDispatchDepth == 0u)
 		window->_ReconcileKeyboardState(true);
+	// Focus cleanup or a synthetic release can pump a close synchronously.
+	if (window->CloseRequested())
+		return DefWindowProc(hWindow, message, wParam, lParam);
 
 	switch (message)
 	{
@@ -1400,111 +1408,27 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		window->_UpdatePointerCursor();
 		return TRUE;
 	case WM_LBUTTONDOWN:
-	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
-
-		TouchAction touchAction;
-		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_DOWN;
-		touchAction.Index = 0;
-		touchAction.Position = { x, winHeight - y };
-		touchAction.Modifiers = window->Modifiers();
-
-		window->OnAction(touchAction);
-
-		return 0;
-	}
 	case WM_LBUTTONUP:
-	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
-
-		TouchAction touchAction;
-		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_UP;
-		touchAction.Index = 0;
-		touchAction.Position = { x, winHeight - y };
-		touchAction.Modifiers = window->Modifiers();
-
-		window->OnAction(touchAction);
-
-		return 0;
-	}
+	case WM_MBUTTONDOWN:
+	case WM_MBUTTONUP:
 	case WM_RBUTTONDOWN:
-	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
-
-		TouchAction touchAction;
-		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_DOWN;
-		touchAction.Index = 2;
-		touchAction.Position = { x, winHeight - y };
-		touchAction.Modifiers = window->Modifiers();
-
-		window->OnAction(touchAction);
-
-		return 0;
-	}
 	case WM_RBUTTONUP:
 	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
+		const bool down = message == WM_LBUTTONDOWN || message == WM_MBUTTONDOWN || message == WM_RBUTTONDOWN;
+		int button = 0;
+		if (message == WM_MBUTTONDOWN || message == WM_MBUTTONUP)
+			button = 1;
+		else if (message == WM_RBUTTONDOWN || message == WM_RBUTTONUP)
+			button = 2;
 
+		const auto winHeight = static_cast<int>(window->GetSize().Height);
 		TouchAction touchAction;
 		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_UP;
-		touchAction.Index = 2;
-		touchAction.Position = { x, winHeight - y };
+		touchAction.State = down ? TouchAction::TOUCH_DOWN : TouchAction::TOUCH_UP;
+		touchAction.Index = button;
+		touchAction.Position = { GET_X_LPARAM(lParam), winHeight - GET_Y_LPARAM(lParam) };
 		touchAction.Modifiers = window->Modifiers();
-
 		window->OnAction(touchAction);
-
-		return 0;
-	}
-	case WM_MBUTTONDOWN:
-	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
-
-		TouchAction touchAction;
-		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_DOWN;
-		touchAction.Index = 1;
-		touchAction.Position = { x, winHeight - y };
-		touchAction.Modifiers = window->Modifiers();
-
-		window->OnAction(touchAction);
-
-		return 0;
-	}
-	case WM_MBUTTONUP:
-	{
-		int winHeight = (int)window->GetSize().Height;
-		int x = GET_X_LPARAM(lParam);
-		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
-
-		TouchAction touchAction;
-		touchAction.Touch = TouchAction::TOUCH_MOUSE;
-		touchAction.State = TouchAction::TOUCH_UP;
-		touchAction.Index = 1;
-		touchAction.Position = { x, winHeight - y };
-		touchAction.Modifiers = window->Modifiers();
-
-		window->OnAction(touchAction);
-
 		return 0;
 	}
 	case WM_MOUSELEAVE:
@@ -1532,7 +1456,6 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		int winHeight = (int)window->GetSize().Height;
 		int x = GET_X_LPARAM(lParam);
 		int y = GET_Y_LPARAM(lParam);
-		POINT pt = { x, y };
 
 		TouchMoveAction touchAction;
 		if (message == PointerRefreshMessage)
@@ -1551,33 +1474,6 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		touchAction.Modifiers = window->Modifiers();
 
 		window->OnAction(touchAction);
-
-		/*MOUSEOVERSTATE mouseoverstate = MOUSEOVER_NORMAL;
-
-		mouseoverstate = overComponent->MouseOverState();
-
-		if (ButtonsDown > 0)
-		{
-		// Started mouse capture
-		switch (mouseoverstate)
-		{
-		case MOUSEOVER_HAND:
-		SetCursor(HandCursor);
-		break;
-		case MOUSEOVER_OPENHAND:
-		SetCursor(OpenHandCursor);
-		break;
-		case MOUSEOVER_CLOSEDHAND:
-		SetCursor(ClosedHandCursor);
-		break;
-		case MOUSEOVER_CARET:
-		SetCursor(CaretCursor);
-		break;
-		default:
-		SetCursor(ArrowCursor);
-		break;
-		}
-		}*/
 
 		if (!window->IsTrackingMouse())
 		{
@@ -1617,109 +1513,37 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		return 0;
 	}
 	case WM_KEYDOWN:
-	{
-		bool repeatkey = false;
-
-		if (lParam & (0x01 << 30))
-			repeatkey = true;
-
-		if (repeatkey)
-		{
-			const auto scan = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-			const auto key = scan == 0x29u ? 192u : static_cast<unsigned int>(wParam);
-			if (!window->_scene->PreservesCameraIdleForKey(key) && !window->_scene->IsCameraTriggerKey(key))
-			{
-				window->_scene->OnHumanActivity();
-				if (key < window->_heldKeys.size()) window->_heldKeys.set(key);
-			}
-			else if (!window->_scene->PreservesCameraIdleForKey(key)) window->_scene->OnCameraTriggerActivity();
-		}
-		if (!repeatkey)
-		{
-			if (window->_scene->IsUiVerbose()) std::cout << "KeyDown " << wParam << "\n";
-			unsigned int keyCode = static_cast<unsigned int>(wParam);
-			const unsigned int scanCode = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-			// Normalise the physical key left of '1' (US backtick/tilde) across layouts.
-			if (0x29u == scanCode)
-				keyCode = 192u;
-
-			KeyAction keyAction;
-			keyAction.KeyChar = keyCode;
-			keyAction.KeyActionType = KeyAction::KEY_DOWN;
-			keyAction.Modifiers = window->Modifiers();
-
-			window->OnAction(keyAction);
-		}
-
-		return 0;
-	}
 	case WM_KEYUP:
-	{
-		if (window->_scene->IsUiVerbose()) std::cout << "KeyUp " << wParam << "\n";
-		unsigned int keyCode = static_cast<unsigned int>(wParam);
-		const unsigned int scanCode = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-		if (0x29u == scanCode)
-			keyCode = 192u;
-
-		KeyAction keyAction;
-		keyAction.KeyChar = keyCode;
-		keyAction.KeyActionType = KeyAction::KEY_UP;
-		keyAction.Modifiers = window->Modifiers();
-
-		window->OnAction(keyAction);
-
-		return 0;
-	}
 	case WM_SYSKEYDOWN:
-	{
-		bool repeatkey = false;
-
-		if (lParam & (0x01 << 30))
-			repeatkey = true;
-
-		if (repeatkey)
-		{
-			const auto scan = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-			const auto key = scan == 0x29u ? 192u : static_cast<unsigned int>(wParam);
-			if (!window->_scene->PreservesCameraIdleForKey(key) && !window->_scene->IsCameraTriggerKey(key))
-			{
-				window->_scene->OnHumanActivity();
-				if (key < window->_heldKeys.size()) window->_heldKeys.set(key);
-			}
-			else if (!window->_scene->PreservesCameraIdleForKey(key)) window->_scene->OnCameraTriggerActivity();
-		}
-		if (!repeatkey)
-		{
-			if (window->_scene->IsUiVerbose()) std::cout << "SysKeyDown " << wParam << "\n";
-			unsigned int keyCode = static_cast<unsigned int>(wParam);
-			const unsigned int scanCode = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-			if (0x29u == scanCode)
-				keyCode = 192u;
-
-			KeyAction keyAction;
-			keyAction.KeyChar = keyCode;
-			keyAction.IsSystem = true;
-			keyAction.KeyActionType = KeyAction::KEY_DOWN;
-			keyAction.Modifiers = window->Modifiers();
-
-			window->OnAction(keyAction);
-		}
-		return 0;
-	}
 	case WM_SYSKEYUP:
 	{
-		if (window->_scene->IsUiVerbose()) std::cout << "SysKeyUp " << wParam << "\n";
-		unsigned int keyCode = static_cast<unsigned int>(wParam);
-		const unsigned int scanCode = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
-		if (0x29u == scanCode)
-			keyCode = 192u;
+		const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+		const bool system = message == WM_SYSKEYDOWN || message == WM_SYSKEYUP;
+		const auto scanCode = (static_cast<unsigned int>(lParam) >> 16u) & 0xffu;
+		// Normalise the physical key left of '1' (US backtick/tilde) across layouts.
+		const auto keyCode = scanCode == 0x29u ? 192u : static_cast<unsigned int>(wParam);
+		if (down && (lParam & (1u << 30u)))
+		{
+			if (!window->_scene->PreservesCameraIdleForKey(keyCode) && !window->_scene->IsCameraTriggerKey(keyCode))
+			{
+				window->_scene->OnHumanActivity();
+				if (keyCode < window->_heldKeys.size()) window->_heldKeys.set(keyCode);
+			}
+			else if (!window->_scene->PreservesCameraIdleForKey(keyCode)) window->_scene->OnCameraTriggerActivity();
+			return 0;
+		}
+		if (window->_scene->IsUiVerbose())
+		{
+			const auto* label = system ? (down ? "SysKeyDown " : "SysKeyUp ")
+				: (down ? "KeyDown " : "KeyUp ");
+			std::cout << label << wParam << "\n";
+		}
 
 		KeyAction keyAction;
 		keyAction.KeyChar = keyCode;
-		keyAction.IsSystem = true;
-		keyAction.KeyActionType = KeyAction::KEY_UP;
+		keyAction.IsSystem = system;
+		keyAction.KeyActionType = down ? KeyAction::KEY_DOWN : KeyAction::KEY_UP;
 		keyAction.Modifiers = window->Modifiers();
-
 		window->OnAction(keyAction);
 		return 0;
 	}
@@ -1789,17 +1613,13 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		window->_heldKeys.reset();
 		return 0;
 	}
+	case WM_CLOSE:
+		// Keep the drawable alive until Main stops Scene and releases GL resources.
+		if (!window->_rc) break;
+		[[fallthrough]];
 	case WM_DESTROY:
-	{
-		window->CancelMouseCapture();
-		WindowAction winAction;
-		winAction.WindowEventType = WindowAction::DESTROY;
-
-		window->OnAction(winAction);
-
-		PostQuitMessage(0);
+		window->_RequestClose();
 		return 0;
-	}
 	}
 
 	return DefWindowProc(hWindow, message, wParam, lParam);
@@ -1849,7 +1669,6 @@ bool Window::BeginRelativePointer(int button, utils::Position2d anchor)
 	_pendingRelativeDelta = {};
 	_relativeButton = button;
 	// Keep the visible cursor free while raw input supplies gesture deltas.
-	// SetCursorPos(_relativeAnchorScreen.x, _relativeAnchorScreen.y);
 	return true;
 }
 

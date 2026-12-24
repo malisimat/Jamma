@@ -11,27 +11,10 @@ namespace gui
 	class GuiModelParams : public base::GuiElementParams
 	{
 	public:
-		GuiModelParams() :
-			base::GuiElementParams(0, DrawableParams{ "" },
-				MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-				SizeableParams{ 1,1 },
-				"",
-				"",
-				"",
-				{}),
-			ModelTextures({}),
-			ModelShaders({}),
-			Verts({}),
-			Uvs({})
-		{
-		}
+		GuiModelParams() = default;
 
 		GuiModelParams(base::GuiElementParams params) :
-			base::GuiElementParams(params),
-			ModelTextures({}),
-			ModelShaders({}),
-			Verts({}),
-			Uvs({})
+			base::GuiElementParams(params)
 		{
 		}
 

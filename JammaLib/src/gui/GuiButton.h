@@ -18,16 +18,8 @@ namespace gui
 		static constexpr unsigned int DefaultMinWidth = 36u;
 		static constexpr unsigned int DefaultTextPadding = GuiStyle::TextPadding;
 
-		GuiButtonParams() :
-			base::GuiElementParams(0, DrawableParams{ "" },
-				MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-				SizeableParams{ 1,1 },
-				"",
-				"",
-				"",
-				{})
+		GuiButtonParams() : GuiButtonParams(base::GuiElementParams{})
 		{
-			GuiPassThrough = false;
 		}
 
 		GuiButtonParams(base::GuiElementParams guiParams) :

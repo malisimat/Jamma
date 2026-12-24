@@ -434,6 +434,63 @@ TEST(JamFile, DistinguishesMissingAndExplicitlyEmptyAudioRoutes)
 	EXPECT_NE(std::string::npos, serialized.str().find("\"audioRoutes\":[]"));
 }
 
+TEST(JamFile, ValidatesAudioRoutesAtBothOwnerLevels)
+{
+	const auto parse = [](const std::string& field)
+	{
+		return Json::FromStream(std::stringstream(R"({"name":"routed")" + field + "}"));
+	};
+	for (const auto& value : {R"(true)", R"([1])", R"([{"input":0,"outputs":true}])",
+		R"([{"input":0,"outputs":[]},{"input":0,"outputs":[]}])", R"([{"input":0,"outputs":[1,1]}])",
+		R"([{"input":0,"outputs":[-1]}])"})
+	{
+		SCOPED_TRACE(value);
+		const auto json = parse(std::string(R"(,"audioRoutes":)") + value);
+		ASSERT_TRUE(json);
+		const auto& owner = std::get<Json::JsonPart>(*json);
+		EXPECT_FALSE(JamFile::Station::FromJson(owner));
+		EXPECT_FALSE(JamFile::LoopTake::FromJson(owner));
+	}
+
+	const auto check = [&]<typename Owner>(std::size_t limit)
+	{
+		const auto missing = parse("");
+		const auto empty = parse(R"(,"audioRoutes":[])");
+		ASSERT_TRUE(missing);
+		ASSERT_TRUE(empty);
+		const auto absent = Owner::FromJson(std::get<Json::JsonPart>(*missing));
+		const auto disconnected = Owner::FromJson(std::get<Json::JsonPart>(*empty));
+		ASSERT_TRUE(absent);
+		ASSERT_TRUE(disconnected);
+		EXPECT_FALSE(absent->HasAudioRoutes);
+		EXPECT_TRUE(disconnected->HasAudioRoutes);
+		EXPECT_TRUE(disconnected->AudioRoutes.empty());
+
+		const auto row = [&](std::size_t input, std::size_t output)
+		{
+			return parse(R"(,"audioRoutes":[{"input":)" + std::to_string(input)
+				+ R"(,"outputs":[)" + std::to_string(output) + "]}]");
+		};
+		const auto maxInput = limit - 1u;
+		const auto maxOutput = JamFile::MaxAudioRouteChannels - 1u;
+		const auto valid = row(maxInput, maxOutput);
+		const auto invalidInput = row(limit, maxOutput);
+		const auto invalidOutput = row(maxInput, JamFile::MaxAudioRouteChannels);
+		ASSERT_TRUE(valid);
+		ASSERT_TRUE(invalidInput);
+		ASSERT_TRUE(invalidOutput);
+		const auto routed = Owner::FromJson(std::get<Json::JsonPart>(*valid));
+		ASSERT_TRUE(routed);
+		ASSERT_EQ(limit, routed->AudioRoutes.size());
+		EXPECT_TRUE(routed->HasAudioRoutes);
+		EXPECT_EQ((std::vector<unsigned long>{static_cast<unsigned long>(maxOutput)}), routed->AudioRoutes.back());
+		EXPECT_FALSE(Owner::FromJson(std::get<Json::JsonPart>(*invalidInput)));
+		EXPECT_FALSE(Owner::FromJson(std::get<Json::JsonPart>(*invalidOutput)));
+	};
+	check.operator()<JamFile::Station>(JamFile::MaxAudioRouteChannels);
+	check.operator()<JamFile::LoopTake>(JamFile::MaxLoopsPerTake);
+}
+
 TEST(JamFile, SignedTransportOffsetClampsEndpointsAndDefaultsMissingToZero) {
 	for (const auto [serialized, expected] : {
 		std::pair{ "-2", -1.0 },
@@ -1283,6 +1340,69 @@ TEST(JamFile, ChildMidiRoutingRoundTripsIndependentMasksAndUnavailableCables)
 	EXPECT_EQ(take.MidiChannelRoutes, savedStation.LoopTakes.at(1).MidiChannelRoutes);
 	EXPECT_EQ(loop.MidiChannelRoutes, savedStation.LoopTakes.at(1).Loops.at(0).MidiChannelRoutes);
 	EXPECT_EQ(JamFile::CurrentFormatMinor, restored->FormatMinor);
+}
+
+TEST(JamFile, RecoversLegacyMaterialArraysStartingWithAnObject)
+{
+	const auto manifest = R"({
+		"name": "legacy",
+		"stations": [
+			{"name": "A", "vst": [
+				{"path": "a.dll", "id": "a", "state": "AQ=="},
+				null,
+				{"path": "b.dll", "id": "b", "state": "Ag=="}
+			], "takes": [
+				{"name": "first", "loops": [
+					{"name": "left.wav", "length": 220, "channel": 0},
+					null,
+					{"name": "right.wav", "length": 220, "channel": 1}
+				], "midiStreams": [
+					{"id": "left-midi", "sidecar": "left.mid", "channel": 0, "logicalLength": 220, "automationGlobalSampleOrigin": "0"},
+					null,
+					{"id": "right-midi", "sidecar": "right.mid", "channel": 1, "logicalLength": 220, "automationGlobalSampleOrigin": "0"}
+				]},
+				null,
+				{"name": "second", "loops": [{"name": "later.wav", "length": 220}], "midiStreams": []}
+			]},
+			null,
+			{"name": "B", "takes": []}
+		]
+	})";
+	const auto jam = JamFile::FromStream(std::stringstream(manifest));
+	ASSERT_TRUE(jam);
+	ASSERT_EQ(2u, jam->Stations.size());
+	EXPECT_EQ("A", jam->Stations[0].Name);
+	EXPECT_EQ("B", jam->Stations[1].Name);
+	const auto& plugins = jam->Stations[0].VstChain;
+	ASSERT_EQ(2u, plugins.size());
+	EXPECT_EQ("a.dll", plugins[0].Path);
+	EXPECT_EQ("a", plugins[0].Id);
+	EXPECT_EQ("AQ==", plugins[0].State);
+	EXPECT_EQ("b.dll", plugins[1].Path);
+	EXPECT_EQ("b", plugins[1].Id);
+	EXPECT_EQ("Ag==", plugins[1].State);
+	const auto& takes = jam->Stations[0].LoopTakes;
+	ASSERT_EQ(2u, takes.size());
+	EXPECT_EQ("first", takes[0].Name);
+	EXPECT_EQ("second", takes[1].Name);
+	ASSERT_EQ(2u, takes[0].Loops.size());
+	EXPECT_EQ("left.wav", takes[0].Loops[0].Name);
+	EXPECT_EQ("right.wav", takes[0].Loops[1].Name);
+	ASSERT_EQ(1u, takes[1].Loops.size());
+	EXPECT_EQ("later.wav", takes[1].Loops[0].Name);
+	const auto& streams = takes[0].MidiStreams;
+	ASSERT_EQ(2u, streams.size());
+	EXPECT_EQ("left-midi", streams[0].Id);
+	EXPECT_EQ("left.mid", streams[0].SidecarPath);
+	EXPECT_EQ("right-midi", streams[1].Id);
+	EXPECT_EQ("right.mid", streams[1].SidecarPath);
+	EXPECT_TRUE(takes[1].MidiStreams.empty());
+
+	EXPECT_FALSE(Json::FromStrictStream(std::stringstream(manifest)));
+	const auto mixedHistory = R"({"name":"legacy","triggerHistories":[{"triggerId":"t","takes":[
+		{"sourceType":0,"sourceTakeId":"","targetTakeId":"first"},null
+	]}]})";
+	EXPECT_FALSE(JamFile::FromStream(std::stringstream(mixedHistory)));
 }
 
 TEST(JamFile, LegacyChildVstsWithoutIdentitiesPreserveRecordedMaterial)

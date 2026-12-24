@@ -45,8 +45,7 @@ Scene::Scene(SceneParams params,
 	_quantisation(),
 	_loggingConfig{},
 	_stations(),
-	_workspace(std::make_unique<gui::Workspace>(params.Size, _sceneIdentity)),
-	_quantisationInteraction(_workspace->CtrlOverlay(), _quantisation, _stations),
+	_workspace(std::make_unique<gui::Workspace>(params.Size, _sceneIdentity, _quantisation, _stations)),
 	_userConfig(user),
 	_audioEngine(std::make_unique<audio::AudioHost>(user)),
 	_inputSubsystem(std::make_unique<io::IoInputSubsystem>(user, io::LoggingConfig{})),
@@ -136,7 +135,6 @@ Scene::Scene(SceneParams params,
 		[this](std::string title, std::string message, std::string accept) {
 			return _workspace->Notices().Confirm(std::move(title),std::move(message),std::move(accept)); },
 		[this](const std::wstring& error) { ReportRuntimeNotice("VST",utils::EncodeUtf8(error)); }});
-	_workspace->BindQuantisation(_quantisation, _quantisationInteraction);
 	_workspace->Initialize(std::move(hudParams), _inputSubsystem->ForcedChannelOverride(),
 		_transportOffsetLoopFrac, _globalMidiQuantState,
 		[this](const auto& subtree) { _workspace->OnSettingsHidden(subtree); },
@@ -183,9 +181,14 @@ void Scene::ConnectNinjam(const std::string& host,
 
 void Scene::DisconnectNinjam()
 {
+	// The window thread may already hold the lifecycle writer during session reset.
+	// Exclude the whole job pump so a snapshot taken before Stop cannot restore timing.
+	std::unique_lock lifecycle(_operation.LifecycleMutex(), std::defer_lock);
+	if (!_operation.HoldsWriter()) lifecycle.lock();
 	{
 		std::scoped_lock lock(_sceneMutex);
 		_ApplyNinjamTimingUpdate(_networkService->ResetTempoSyncOnDisconnect());
+		_workspace->SynchronizeTempoPrompt(std::nullopt);
 		_SetNinjamMetronomeSession(false);
 	}
 	if (_loggingConfig.Event == "verbose")
@@ -537,11 +540,14 @@ ActionResult Scene::OnAction(GuiAction action)
 		const auto draft = _workspace->Settings().EditDeviceDraft(*deviceChange, _operation.DeviceInventory(),
 			rig ? rig->Rig.User.Serial.Devices : _userConfig.Serial.Devices, !_SessionHasTakes(), _CurrentSampleRate());
 		using Draft = SceneSettingsControls::DraftChange;
-		if (draft == Draft::Device || draft == Draft::Channels || draft == Draft::Format)
+		if ((draft == Draft::Device || draft == Draft::Channels || draft == Draft::Format || draft == Draft::Latency) &&
+			_workspace->Settings().AudioDraftComplete())
 		{
 			_operation.SubmitAudio(_workspace->Settings().AudioDraft(), _workspace->Settings().AudioDraftRevision(), draft == Draft::Device ? DeviceSelectionSchedule::Edit::Device :
 				draft == Draft::Channels ? DeviceSelectionSchedule::Edit::Channels : DeviceSelectionSchedule::Edit::Format);
 		}
+		else if (draft == Draft::Device || draft == Draft::Channels || draft == Draft::Format || draft == Draft::Latency)
+			_operation.HoldIncompleteAudioDraft(_workspace->Settings().AudioDraftRevision());
 		if (draft == Draft::Midi) _operation.SubmitMidi(_workspace->Settings().MidiDraft(), _workspace->Settings().MidiDraftRevision());
 		if (draft != Draft::None) return ActionResult::NoAction();
 	}
@@ -635,12 +641,12 @@ ActionResult Scene::OnAction(GuiAction action)
 	return ActionResult::NoAction();
 }
 
-void Scene::OnTick(Time curTime,
+void Scene::OnTick(Time,
 	unsigned int samps,
-	const std::optional<io::UserConfig>& cfg,
-	const std::optional<audio::AudioStreamParams>& params)
+	const std::optional<io::UserConfig>&,
+	const std::optional<audio::AudioStreamParams>&)
 {
-	_audioEngine->AdvanceBlock(_quantisation.Clock().get(), curTime, samps, cfg, params);
+	AudioHost::AdvanceBlock(_quantisation.Clock().get(), samps);
 }
 
 void Scene::_QueueJobs(std::vector<actions::JobAction> jobs)
@@ -781,9 +787,6 @@ void Scene::OnJobTick(Time curTime)
 	}
 
 	actions::JobAction job;
-	job.SetActionTime(Timer::GetTime());
-	job.SetUserConfig(_userConfig);
-	job.SetAudioParams(_audioEngine->GetStreamParams());
 
 	{
 		std::scoped_lock lock(_jobMutex);
@@ -795,7 +798,7 @@ void Scene::OnJobTick(Time curTime)
 			return;
 		}
 
-		job = _jobList.front();
+		job = std::move(_jobList.front());
 		_jobList.pop_front();
 
 		// Run only the newest job,
@@ -814,6 +817,7 @@ void Scene::OnJobTick(Time curTime)
 	{
 		std::scoped_lock lock(_sceneMutex);
 		auto receiver = job.Receiver.lock();
+		// Retain the job for failure reporting and UI-thread plugin retirement.
 		if (receiver && _JobReceiverAvailableLocked(receiver)) receiver->OnAction(job);
 	}
 	catch (const std::exception& error)
@@ -1143,7 +1147,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
         for(const auto& station:SnapshotStations()) if(station && !station->IsRemote()) _windowSubsystem->CloseVstEditorsForStation(station);
     _workspace->ResetRackControls();
     _workspace->ResetSessionEditor();
-	_workspace->CancelBackgroundClick();
+	_workspace->CancelBackgroundClick({ _sceneMutex, _stations });
 	// Slider cancellation can notify Scene; finish it before taking the scene lock.
 	_workspace->Settings().Offset()->ClearPointerState();
 	std::vector<std::shared_ptr<LoopTake>> discarded;
@@ -1257,7 +1261,7 @@ void Scene::Shutdown(Scene* successor)
 	// Finish any admitted job tick before borrowing lifecycle state. No scene,
 	// MIDI or application gate mutex is held while acquiring this owner boundary.
 	std::unique_lock lifecycle(_operation.LifecycleMutex());
-	_workspace->CancelBackgroundClick();
+	_workspace->CancelBackgroundClick({ _sceneMutex, _stations });
 	{
 		// Recovery borrows callback-owned fields under this same lock. Finish
 		// that borrow before teardown, and prevent a later job reopening admission.
@@ -1474,7 +1478,8 @@ void Scene::CommitChanges(bool prepareRackGroups)
 		{
 			if (!readyJobs.empty()) _QueueJobs(std::exchange(readyJobs, {}));
 			job.VstRackLoad->PrepareOnUiThread();
-			_QueueJobs({std::move(job)});
+			readyJobs.push_back(std::move(job));
+			_QueueJobs(std::exchange(readyJobs, {}));
 			continue;
 		}
 		if (job.JobActionType == JobAction::JOB_LOADVST)
@@ -1491,19 +1496,6 @@ void Scene::CommitChanges(bool prepareRackGroups)
 
 	if (hoverChanged)
 		_workspace->InvalidateHover2d();
-}
-
-std::shared_ptr<StationRemote> Scene::FindRemoteStation(const std::vector<std::shared_ptr<Station>>& stations,
-	const std::string& userName)
-{
-	for (const auto& station : stations)
-	{
-		auto remote = std::dynamic_pointer_cast<StationRemote>(station);
-		if (remote && remote->RemoteUserName() == userName)
-			return remote;
-	}
-
-	return nullptr;
 }
 
 void Scene::InitResources(resources::ResourceLib& resourceLib, bool forceInit)
@@ -1815,16 +1807,6 @@ std::shared_ptr<GuiElement> Scene::_ChildFromPathLocked(const std::vector<unsign
 	return HierarchySelection::Resolve(HierarchySelection::LockedStations(_stations), path);
 }
 
-QuantisationPolicy Scene::_QuantisationPolicy() const
-{
-	QuantisationPolicy policy;
-	policy.SeedGrainMinMs = _userConfig.Loop.SeedGrainMinMs;
-	policy.SeedGrainTargetMaxMs = _userConfig.Loop.SeedGrainTargetMaxMs;
-	policy.SeedBpmMin = _userConfig.Loop.SeedBpmMin;
-	policy.SeedUsesPowers = _userConfig.Loop.SeedUsesPowers;
-	return policy;
-}
-
 unsigned int Scene::_CurrentSampleRate() const
 {
 	const auto streamRate = _audioEngine->GetStreamParams().SampleRate;
@@ -1848,13 +1830,6 @@ std::uint64_t Scene::_EstimatedAudioSampleAt(Time actionTime) const
 		anchor.Sample,
 		anchor.SteadyMicros,
 		actionMicros);
-}
-
-void Scene::_ApplyQuantisationTiming(const QuantisationTiming& timing, const char* source)
-{
-	_quantisation.SetSeedUsesPowers(_userConfig.Loop.SeedUsesPowers);
-	_quantisation.ApplyTiming(timing, source);
-	_quantisation.SetMidiGrain(timing.SeedSamps, source, _stations);
 }
 
 bool Scene::_HandleTapTempo(Time actionTime)
@@ -1973,7 +1948,7 @@ bool Scene::_StationManagementAvailableLocked() const
 	return _operation.Current() == SessionControl::None && !_operation.HoldsWriter() && !_stationManagement.Busy() && _rigCoordinator.EditsEnabled() && !_operation.RigSaveDialogOpen() && !_operation.RigSaveInProgress() &&
 		std::none_of(_stations.begin(), _stations.end(), [](const auto& station) { return station->IsPresentationMoving(); }) &&
 		!_workspace->PopupOpen() && !_workspace->Editor().IsEngaged() && !_workspace->IsEditingText() &&
-		!_quantisationInteraction.OwnsPointer() && !_workspace->CameraDragging() && !_workspace->Touching() &&
+		!_workspace->QuantisationOwnsPointer() && !_workspace->CameraDragging() && !_workspace->Touching() &&
 		!_workspace->HasPointerCapture() && (!_workspace->Hud() || !_workspace->Hud()->HasCableDrag());
 }
 
@@ -2199,7 +2174,6 @@ void Scene::Draw(DrawContext& ctx)
 	if (_stationManagement.Busy()) _workspace->SetFeedback("Applying station change...");
 	gui::Workspace::OverlayPresentation presentation;
 	presentation.RigSaveEnabled = _rigCoordinator.EditsEnabled() && !_stationManagement.Busy() && !_operation.RigSaveInProgress() && !_operation.RigSaveDialogOpen();
-	presentation.QuantisationFeedback = _workspace->QuantisationFeedback();
 	presentation.ForcedChannel = _inputSubsystem->ForcedChannelOverride();
 	presentation.Stream = _audioEngine->GetStreamParams();
 	for (auto channel = 0u; channel < presentation.Stream.NumInputChannels; ++channel)
@@ -2214,7 +2188,7 @@ void Scene::Draw(DrawContext& ctx)
 		hud->SetClockStatus(clock ? clock->SeedSourceLength() : 0ul,
 			_quantisation.DefaultMidiQuantisationFraction());
 	}
-	_workspace->DrawOverlayLocked(ctx, _stations, _quantisationInteraction, presentation);
+	_workspace->DrawOverlayLocked(ctx, _stations, presentation);
 }
 
 void Scene::DrawBackground(DrawContext& ctx)
@@ -2227,11 +2201,9 @@ void Scene::Draw3d(DrawContext& ctx, unsigned int numInstances, base::DrawPass p
 {
 	std::scoped_lock lock(_sceneMutex);
 	if (pass == PASS_SCENE) _quantisation.ApplyOverlayAlpha(_quantisation.OverlayAlpha(Timer::GetTime()), _stations);
-	_workspace->DrawWorldLocked(ctx, pass, _stations, _quantisationInteraction,
-		_performanceGroups.Groups(), { .HasSelection = _HasSelection(),
-			.BackgroundPreview = _workspace->BackgroundPreviewActive({ _sceneMutex, _stations }, _WorkspaceInputPresentation()),
-			.BackgroundSelectionPreview = _workspace->BackgroundSelectionPreviewActive({ _sceneMutex, _stations }, _WorkspaceInputPresentation()),
-			.EditControlsSuppressed = _workspace->EditControlsSuppressed() });
+	_workspace->DrawWorldLocked(ctx, pass, _stations, _performanceGroups.Groups(), {
+		.HasSelection = _HasSelection(),
+		.QuantisationResetRequested = _quantisationInputResetRequested.load(std::memory_order_acquire) });
 }
 
 void Scene::_InitResources(ResourceLib& resourceLib, bool forceInit)
@@ -2258,9 +2230,7 @@ void Scene::AddChild(std::shared_ptr<base::GuiElement> child)
 
 gui::Workspace::InputPresentation Scene::_WorkspaceInputPresentation() const
 {
-	auto stream = _audioEngine->GetStreamParams();
-	stream.SampleRate = _CurrentSampleRate();
-	return { .Config = _userConfig, .Stream = std::move(stream),
+	return { .Config = _userConfig, .SampleRate = _CurrentSampleRate(),
 		.Quitting = _isSceneQuitting.load(std::memory_order_acquire), .WriterHeld = _operation.HoldsWriter(),
 		.RigSaveDialogOpen = _operation.RigSaveDialogOpen(),
 		.QuantisationResetRequested = _quantisationInputResetRequested.load(std::memory_order_acquire),
@@ -2339,7 +2309,7 @@ ActionResult Scene::OnAction(KeyAction action)
 	if (manualRelease && !contextual) return {true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
 	if (_workspace->OwnsBackgroundClick() && action.KeyActionType == KeyAction::KEY_DOWN && action.KeyChar == 27u)
 	{
-		_workspace->CancelBackgroundClick();
+		_workspace->CancelBackgroundClick({ _sceneMutex, _stations });
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
 	// A consumed physical press keeps its release even when focus changes.

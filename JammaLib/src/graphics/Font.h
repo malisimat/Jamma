@@ -13,7 +13,6 @@
 #include <gl/gl.h>
 #include "../resources/ShaderResource.h"
 #include "../graphics/GlDrawContext.h"
-#include "../utils/FunctionUtils.h"
 #include "../../lib/stb/stb_truetype.h"
 
 namespace graphics
@@ -89,57 +88,8 @@ namespace graphics
 		Font(const Font&) = delete;
 		Font& operator=(const Font&) = delete;
 
-		Font(Font&& other) :
-			_params(other._params),
-			_charWidths(std::move(other._charWidths)),
-			_fontData(std::move(other._fontData)),
-			_glyphs(std::move(other._glyphs)),
-			_fontInfo(other._fontInfo),
-			_fontScale(other._fontScale),
-			_fontAscent(other._fontAscent),
-			_fontDescent(other._fontDescent),
-			_fontLineGap(other._fontLineGap),
-			_atlasWidth(other._atlasWidth),
-			_atlasHeight(other._atlasHeight),
-			_atlasTexture(other._atlasTexture),
-			_shader(other._shader)
-		{
-			other._params = {};
-			other._charWidths = {};
-			other._fontData.clear();
-			other._glyphs.clear();
-			other._fontInfo = {};
-			other._fontScale = 0.0f;
-			other._fontAscent = 0.0f;
-			other._fontDescent = 0.0f;
-			other._fontLineGap = 0.0f;
-			other._atlasWidth = 0;
-			other._atlasHeight = 0;
-			other._atlasTexture = 0;
-			other._shader = std::weak_ptr<resources::ShaderResource>();
-		}
-
-		Font& operator=(Font&& other)
-		{
-			if (this != &other)
-			{
-				std::swap(_params, other._params);
-				std::swap(_charWidths, other._charWidths);
-				_fontData.swap(other._fontData);
-				_glyphs.swap(other._glyphs);
-				std::swap(_fontInfo, other._fontInfo);
-				std::swap(_fontScale, other._fontScale);
-				std::swap(_fontAscent, other._fontAscent);
-				std::swap(_fontDescent, other._fontDescent);
-				std::swap(_fontLineGap, other._fontLineGap);
-				std::swap(_atlasWidth, other._atlasWidth);
-				std::swap(_atlasHeight, other._atlasHeight);
-				std::swap(_atlasTexture, other._atlasTexture);
-				_shader.swap(other._shader);
-			}
-
-			return *this;
-		}
+		Font(Font&&) = delete;
+		Font& operator=(Font&&) = delete;
 
 		GLuint InitVertexArray(const std::string& str, GLenum usage, GLuint* outPosBuffer = nullptr, GLuint* outUvBuffer = nullptr);
 		void Draw(GlDrawContext& ctx, GLuint vertexArray, unsigned int numChars, glm::vec3 color = glm::vec3(1.0f));
@@ -149,7 +99,6 @@ namespace graphics
 		
 		static std::optional<std::unique_ptr<Font>> Load(FontOptions::FontSize size,
 			std::weak_ptr<resources::ShaderResource> shader);
-		static std::string GetFontName(FontOptions::FontSize size);
 		static std::string GetFontFilename();
 		static unsigned int GetPixelHeightForSize(FontOptions::FontSize size);
 		static FontOptions::FontSize GetClosestSizeForPixelHeight(unsigned int desiredPixelHeight);
@@ -169,9 +118,7 @@ namespace graphics
 			float AtlasV1 = 1.0f;
 		};
 
-		int GetCharNum(char c) const;
 		bool _LoadGlyphs(FontOptions::FontSize size);
-		bool _CreateAtlasTexture(const std::vector<unsigned char>& bitmap, int atlasWidth, int atlasHeight);
 		GlyphMetrics _GetGlyph(unsigned int codepoint) const;
 		float _MeasureCodepoint(unsigned int codepoint, unsigned int prevCodepoint) const;
 		

@@ -8,8 +8,7 @@ namespace actions
 		public base::Action
 	{
 	public:
-		KeyAction();
-		~KeyAction();
+		KeyAction() = default;
 
 	public:
 		enum KeyActionType
@@ -19,10 +18,10 @@ namespace actions
 		};
 
 	public:
-		KeyActionType KeyActionType;
-		unsigned int KeyChar;
-		bool IsSystem;
+		KeyActionType KeyActionType = KEY_DOWN;
+		unsigned int KeyChar = 0u;
+		bool IsSystem = false;
 		bool IsSynthetic = false;
-		Action::Modifiers Modifiers;
+		Action::Modifiers Modifiers = base::Action::MODIFIER_NONE;
 	};
 }

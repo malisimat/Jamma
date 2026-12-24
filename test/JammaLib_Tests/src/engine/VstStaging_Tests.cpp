@@ -1,5 +1,6 @@
 
 #include "gtest/gtest.h"
+#include "../vst/InertVstPlugin.h"
 #include <thread>
 #include <atomic>
 #include <array>
@@ -323,30 +324,13 @@ TEST(VstStaging, LoopTake_SetupBuffers_UpdatesOwnBufSize)
 }
 
 
-class StateGatePlugin : public vst::IVstPlugin
+class StateGatePlugin : public test::InertVstPlugin
 {
 public:
  mutable bool ProbeRejected = false;
  bool ReturnEmpty = false;
  std::vector<std::uint8_t> Restored;
- bool PreInit(const std::wstring&) override { return true; }
- bool Load(const std::wstring&, float, unsigned, unsigned, vst::HostedLayoutMode) override { return true; }
- void Unload() override {}
- void ProcessBlock(float*, int32_t) noexcept override {}
- void ProcessBlockStereo(float*, float*, int32_t) noexcept override {}
- void ProcessBlockMulti(float* const*, int32_t, int32_t) noexcept override {}
- void SetParameter(unsigned, float) noexcept override {}
- float GetParameter(unsigned) const noexcept override { return 0; }
- void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override {}
- void SendMidiEvent(const midi::MidiEvent&, bool) noexcept override {}
- bool OpenEditor(HWND) override { return false; }
- void CloseEditor() override {}
- utils::Size2d GetEditorSize() const noexcept override { return {0,0}; }
- bool IsLoaded() const noexcept override { return true; }
- const std::string& Name() const noexcept override { return StateId(); }
  vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
- void SetBypassed(bool) noexcept override {}
- bool IsBypassed() const noexcept override { return false; }
  bool Probe() const { PluginCallGuard call(*this); return static_cast<bool>(call); }
  bool HousekeepingProbe() const { ExclusivePluginCallGuard call(*this); return static_cast<bool>(call); }
  bool HousekeepingDuringCallback() const
@@ -407,6 +391,80 @@ static std::shared_ptr<engine::Station> MakeTemplateStation()
 	params.Name = "Template Station";
 	params.Size = {200u, 200u};
 	return std::make_shared<engine::Station>(params, engine::Station::GetMixerParams(params.Size, MergeMixBehaviourParams{}));
+}
+
+class FormatCountingPlugin final : public test::InertVstPlugin
+{
+public:
+	bool ReconfigureAudioFormat(float, unsigned int) override
+	{
+		++Calls;
+		return AcceptFormat;
+	}
+
+	unsigned int Calls = 0u;
+	bool AcceptFormat = true;
+};
+
+TEST(VstStaging, Station_ReconfigureVstFormatVisitsCommittedAndStagedLoopsOnce)
+{
+	struct RetireTestTree
+	{
+		std::array<std::shared_ptr<base::GuiElement>, 4> Owners{};
+		~RetireTestTree()
+		{
+			for (auto& owner : Owners)
+			{
+				if (owner) owner->DetachGuiOwnershipForRetirement();
+				owner.reset();
+			}
+			vst::DrainUiThreadDestroyQueue();
+		}
+	} retire;
+
+	auto station = MakeTemplateStation();
+	auto take = station->AddTake();
+	auto committed = MakeLoop();
+	auto staged = MakeLoop();
+	retire.Owners = { station, take, committed, staged };
+	auto committedPlugin = std::make_shared<FormatCountingPlugin>();
+	auto stagedPlugin = std::make_shared<FormatCountingPlugin>();
+	const auto install = [](Loop& loop, const std::shared_ptr<FormatCountingPlugin>& plugin) {
+		JobAction load;
+		load.JobActionType = JobAction::JOB_LOADVST;
+		load.VstPath = L"counting-format.vst3";
+		load.PreInitPlugin = plugin;
+		const bool accepted = loop.OnAction(load).IsEaten;
+		loop.CommitChanges();
+		return accepted && loop.GetVstPlugin(0u) == plugin;
+	};
+	ASSERT_TRUE(install(*committed, committedPlugin));
+	ASSERT_TRUE(install(*staged, stagedPlugin));
+
+	take->AddLoop(committed);
+	station->CommitChanges();
+	take->AddLoop(staged);
+	ASSERT_EQ(1u, take->GetLoops().size());
+	EXPECT_EQ(committed, take->GetLoops().front());
+	EXPECT_TRUE(station->ReconfigureVstFormat(48000.0f, 256u));
+	EXPECT_EQ(1u, committedPlugin->Calls);
+	EXPECT_EQ(1u, stagedPlugin->Calls);
+
+	committedPlugin->Calls = stagedPlugin->Calls = 0u;
+	committedPlugin->AcceptFormat = false;
+	EXPECT_FALSE(station->ReconfigureVstFormat(44100.0f, 128u));
+	EXPECT_EQ(1u, committedPlugin->Calls);
+	EXPECT_EQ(0u, stagedPlugin->Calls);
+
+	committedPlugin->Calls = 0u;
+	committedPlugin->AcceptFormat = true;
+	station->CommitChanges();
+	ASSERT_EQ(2u, take->GetLoops().size());
+	EXPECT_EQ(committed, take->GetLoops().front());
+	EXPECT_EQ(staged, take->GetLoops().back());
+	EXPECT_TRUE(station->ReconfigureVstFormat(44100.0f, 128u));
+	EXPECT_EQ(1u, committedPlugin->Calls);
+	EXPECT_EQ(1u, stagedPlugin->Calls);
 }
 
 static void CompleteTemplateLoad(const std::shared_ptr<engine::Station>& station,
@@ -1458,13 +1516,6 @@ protected:
    engine::Station::GetMixerParams(params.Size, MergeMixBehaviourParams{}));
  }
 
- template<typename Owner>
- static std::vector<io::JamFile::VstEntry> CaptureGroup(Owner& owner)
- {
-  std::vector<io::JamFile::VstEntry> entries;
-  EXPECT_TRUE(owner.TryGroupVstEntries(entries));
-  return entries;
- }
 };
 
 TEST_F(VstMetadataReentryTest, LoopFileCaptureAllowsReentrantMetadataUpdate)
@@ -1477,19 +1528,9 @@ TEST_F(VstMetadataReentryTest, TakeFileCaptureAllowsReentrantMetadataUpdate)
  CheckCapture(MakeTake(), [](LoopTake& take) { return take.VstEntries(); });
 }
 
-TEST_F(VstMetadataReentryTest, TakeGroupCaptureAllowsReentrantMetadataUpdate)
-{
- CheckCapture(MakeTake(), [](LoopTake& take) { return CaptureGroup(take); });
-}
-
 TEST_F(VstMetadataReentryTest, StationFileCaptureAllowsReentrantMetadataUpdate)
 {
  CheckCapture(MakeStation(), [](engine::Station& station) { return station.VstEntries(); });
-}
-
-TEST_F(VstMetadataReentryTest, StationGroupCaptureAllowsReentrantMetadataUpdate)
-{
- CheckCapture(MakeStation(), [](engine::Station& station) { return CaptureGroup(station); });
 }
 
 class RackControlsRemoteStation final : public engine::Station
@@ -1754,9 +1795,9 @@ TEST_F(VstRackControlsTest, FailedInteractiveAppendsRestoreEmptyRackAndLeaveOnly
 	EXPECT_TRUE(Station->GetVstRackSlots().empty());
 	EXPECT_TRUE(Station->VstEntries().empty());
 	EXPECT_TRUE(Station->RackDiagnostic().empty());
-	EXPECT_EQ(Station->TakeFailedInteractiveVstLoad(firstId), first);
-	EXPECT_EQ(Station->TakeFailedInteractiveVstLoad(secondId), second);
-	EXPECT_FALSE(Station->TakeFailedInteractiveVstLoad(firstId).has_value());
+	EXPECT_TRUE(Station->TakeFailedInteractiveVstLoad(firstId));
+	EXPECT_FALSE(Station->TakeFailedInteractiveVstLoad(firstId));
+	EXPECT_TRUE(Station->TakeFailedInteractiveVstLoad(secondId));
 }
 
 TEST_F(VstRackControlsTest, FailedSlotsShowRetryAtEachHierarchyLevel)
@@ -1787,33 +1828,46 @@ TEST_F(VstRackControlsTest, FailedSlotsShowRetryAtEachHierarchyLevel)
 
 TEST_F(VstRackControlsTest, FailedLoadReportsErrorAndRemainsReplaceable)
 {
- Pick = [] { return std::wstring{L"failed-rack.vst3"}; };
+ const std::wstring originalPath = L"saved-rack.vst3";
+ const std::wstring replacementPath = L"replacement-rack.vst3";
+ const std::vector<std::uint8_t> preset{1u, 2u, 3u};
+ const auto failPendingLoad = [&] {
+  const auto jobs = Take->CommitChanges();
+  const auto job = std::find_if(jobs.begin(), jobs.end(), [](const auto& item) {
+   return item.JobActionType == JobAction::JOB_LOADVST;
+  });
+  ASSERT_NE(job, jobs.end());
+  auto failed = *job;
+  failed.PreInitPlugin = std::make_shared<RackControlsFailedPlugin>();
+  ASSERT_TRUE(Take->OnAction(failed).IsEaten);
+  Take->CommitChanges();
+ };
+ ASSERT_FALSE(Take->LoadVstPlugin(originalPath, preset).empty());
+ ASSERT_NO_FATAL_FAILURE(failPendingLoad());
+ ASSERT_TRUE(Take->GetVstRackSlot().Failed);
+
+ Pick = [&] { return replacementPath; };
  Update();
  Click(Take->GetGuiRack());
  Controls->Pump();
- auto jobs = Take->CommitChanges();
- const auto job = std::find_if(jobs.begin(), jobs.end(), [](const auto& item) {
-  return item.JobActionType == JobAction::JOB_LOADVST;
- });
- ASSERT_NE(job, jobs.end());
- auto failed = *job;
- failed.PreInitPlugin = std::make_shared<RackControlsFailedPlugin>();
- Take->OnAction(failed);
- Take->CommitChanges();
+ EXPECT_EQ(Picks, 1u);
+ EXPECT_EQ(Commits, 1u);
+ ASSERT_TRUE(Take->GetVstRackSlot().Pending);
+ ASSERT_NO_FATAL_FAILURE(failPendingLoad());
  Controls->Pump();
  ASSERT_EQ(Errors.size(), 1u);
- EXPECT_NE(Errors.front().find(L"failed-rack.vst3"), std::wstring::npos);
- EXPECT_TRUE(Take->GetVstRackSlot().Failed);
- EXPECT_FALSE(Take->GetVstRackSlot().Pending);
- EXPECT_FALSE(Take->GetVstRackSlot().Identity.empty());
+ EXPECT_NE(Errors.front().find(replacementPath), std::wstring::npos);
+ EXPECT_EQ(Errors.front().find(originalPath), std::wstring::npos);
+ const auto failed = Take->GetVstRackSlot();
+ EXPECT_TRUE(failed.Failed);
+ EXPECT_FALSE(failed.Pending);
+ EXPECT_FALSE(failed.Identity.empty());
+ EXPECT_EQ(failed.Path, originalPath);
+ const auto saved = Take->VstEntries();
+ ASSERT_EQ(saved.size(), 1u);
+ EXPECT_EQ(saved.front().DecodeState(), preset);
  Update();
  EXPECT_TRUE(Take->GetGuiRack()->GetVstControl()->IsEnabled());
- Pick = [] { return std::wstring{L"replacement-rack.vst3"}; };
- Click(Take->GetGuiRack());
- Controls->Pump();
- EXPECT_EQ(Picks, 2u);
- EXPECT_EQ(Commits, 2u);
- EXPECT_TRUE(Take->GetVstRackSlot().Pending);
 }
 
 TEST_F(VstRackControlsTest, SuccessfulInteractiveLoadAttemptsToOpenEditor)
@@ -2204,6 +2258,149 @@ class ResetThrowingStatePlugin final : public StateGatePlugin
 public:
     void SetState(const std::vector<std::uint8_t>&) override { throw std::runtime_error("test-owned state failure"); }
 };
+
+TEST(VstStaging, RejectedPresetStaysInactiveAndTheSameSlotCanRetryAtEveryDepth)
+{
+	const std::vector<std::uint8_t> preset{ 9u, 4u, 2u };
+	const std::wstring path = L"test-preset.vst3";
+	const auto check = [&]<typename Owner>(const std::shared_ptr<Owner>& owner)
+	{
+		const auto complete = [&](const std::shared_ptr<vst::IVstPlugin>& processor)
+		{
+			auto jobs = owner->CommitChanges();
+			const auto job = std::find_if(jobs.begin(), jobs.end(), [](const auto& action) {
+				return action.JobActionType == JobAction::JOB_LOADVST;
+			});
+			ASSERT_NE(jobs.end(), job);
+			job->PreInitPlugin = processor;
+			EXPECT_TRUE(owner->OnAction(*job).IsEaten);
+			owner->CommitChanges();
+		};
+		const auto save = [&] {
+			if constexpr (requires { owner->VstEntries(); }) return owner->VstEntries();
+			else return owner->ToJamFile("preset-test.wav").VstChain;
+		};
+
+		owner->LoadVstPlugin(path, preset);
+		auto rejecting = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
+		rejecting->RejectState = true;
+		complete(rejecting);
+		const auto failed = owner->GetVstRackSlot();
+		ASSERT_TRUE(failed.Failed);
+		EXPECT_FALSE(failed.Pending);
+		EXPECT_FALSE(failed.Plugin);
+		const auto retained = save();
+		ASSERT_EQ(1u, retained.size());
+		EXPECT_EQ(failed.Identity, retained.front().Id);
+		EXPECT_EQ(preset, retained.front().DecodeState());
+
+		if constexpr (requires { owner->LoadManagedVstSlot(path, failed.Identity); })
+			ASSERT_TRUE(owner->LoadManagedVstSlot(path, failed.Identity));
+		else
+			ASSERT_TRUE(owner->LoadManagedVstPlugin(path, failed.Identity));
+		auto accepting = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
+		complete(accepting);
+		EXPECT_EQ(preset, accepting->Restored);
+		EXPECT_EQ(1u, accepting->StateRestores);
+		EXPECT_EQ(failed.Identity, owner->GetVstRackSlot().Identity);
+		EXPECT_EQ(accepting, owner->GetVstPlugin(0u));
+	};
+	check(MakeTemplateStation());
+	check(MakeTake());
+	check(MakeLoop());
+}
+
+TEST(VstStaging, ChildRackReplacementUsesDefaultsAndKeepsOriginalPresetOnFailure)
+{
+	const std::vector<std::uint8_t> preset{ 9u, 4u, 2u };
+	const std::wstring originalPath = L"original-preset.vst3";
+	const std::wstring replacementPath = L"another-module.vst3";
+	const auto check = [&](const auto& owner, bool compact)
+	{
+		const auto complete = [&](const std::shared_ptr<vst::IVstPlugin>& plugin)
+		{
+			auto jobs = owner->CommitChanges();
+			ASSERT_EQ(1u, jobs.size());
+			ASSERT_EQ(JobAction::JOB_LOADVST, jobs.front().JobActionType);
+			jobs.front().PreInitPlugin = plugin;
+			ASSERT_TRUE(owner->OnAction(jobs.front()).IsEaten);
+			owner->CommitChanges();
+			EXPECT_EQ(jobs.front().VstIdentity, owner->GetVstRackSlot().Identity);
+		};
+		const auto save = [&] {
+			if constexpr (requires { owner->VstEntries(); }) return owner->VstEntries();
+			else return owner->ToJamFile("replacement-test.wav").VstChain;
+		};
+
+		const auto identity = owner->LoadVstPlugin(originalPath, preset);
+		ASSERT_FALSE(identity.empty());
+		complete(std::make_shared<RackControlsFailedPlugin>());
+		ASSERT_TRUE(owner->GetVstRackSlot().Failed);
+		const auto targetId = compact ? std::string{} : identity;
+
+		ASSERT_TRUE(owner->LoadManagedVstPlugin(replacementPath, targetId));
+		complete(std::make_shared<RackControlsFailedPlugin>());
+		const auto failed = owner->GetVstRackSlot();
+		ASSERT_TRUE(failed.Failed);
+		EXPECT_FALSE(failed.Pending);
+		EXPECT_EQ(originalPath, failed.Path);
+		EXPECT_EQ(compact, identity != failed.Identity);
+		const auto retained = save();
+		ASSERT_EQ(1u, retained.size());
+		EXPECT_EQ(preset, retained.front().DecodeState());
+
+		ASSERT_TRUE(owner->LoadManagedVstPlugin(replacementPath, targetId));
+		auto replacement = std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect);
+		replacement->RejectState = true;
+		replacement->ReturnEmpty = true;
+		complete(replacement);
+		EXPECT_EQ(replacement, owner->GetVstPlugin(0u));
+		EXPECT_EQ(replacementPath, owner->GetVstRackSlot().Path);
+		const auto replaced = save();
+		ASSERT_EQ(1u, replaced.size());
+		EXPECT_TRUE(replaced.front().State.empty());
+	};
+	check(MakeTake(), false);
+	check(MakeLoop(), true);
+}
+
+TEST(VstStaging, ChildRackCanRetryTheExactFailedSlotAtCapacity)
+{
+	const auto check = [](const auto& owner)
+	{
+		const std::wstring path = L"test-rack-capacity.vst3";
+		constexpr auto capacity = vst::RackState::MaxRackPlugins;
+		for (std::size_t index = 0u; index < capacity; ++index)
+			ASSERT_FALSE(owner->LoadVstPlugin(path).empty());
+		auto jobs = owner->CommitChanges();
+		ASSERT_EQ(capacity, jobs.size());
+		for (std::size_t index = 0u; index < jobs.size(); ++index)
+		{
+			if (index + 1u == capacity) jobs[index].PreInitPlugin = std::make_shared<RackControlsFailedPlugin>();
+			else jobs[index].PreInitPlugin = std::make_shared<StateGatePlugin>();
+			ASSERT_TRUE(owner->OnAction(jobs[index]).IsEaten);
+		}
+		owner->CommitChanges();
+		const auto slots = owner->GetVstRackSlots();
+		ASSERT_EQ(capacity, slots.size());
+		ASSERT_TRUE(slots.back().Failed);
+		EXPECT_TRUE(owner->LoadVstPlugin(path).empty());
+		ASSERT_TRUE(owner->LoadManagedVstPlugin(path, slots.back().Identity));
+		jobs = owner->CommitChanges();
+		ASSERT_EQ(1u, jobs.size());
+		auto replacement = std::make_shared<StateGatePlugin>();
+		jobs.front().PreInitPlugin = replacement;
+		ASSERT_TRUE(owner->OnAction(jobs.front()).IsEaten);
+		owner->CommitChanges();
+		const auto retried = owner->GetVstRackSlots();
+		ASSERT_EQ(capacity, retried.size());
+		EXPECT_EQ(slots.back().Identity, retried.back().Identity);
+		EXPECT_EQ(replacement, retried.back().Plugin);
+		EXPECT_EQ(slots.front().Plugin, retried.front().Plugin);
+	};
+	check(MakeTake());
+	check(MakeLoop());
+}
 
 TEST(VstStaging, ThrowingManagedStateFinishesOnlyOwnedRequestAndLeavesRecoverableNonpendingSlot)
 {

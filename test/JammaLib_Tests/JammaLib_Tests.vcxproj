@@ -37,7 +37,9 @@
   <ImportGroup Label="ExtensionSettings" />
   <ImportGroup Label="Shared" />
   <ImportGroup Label="PropertySheets" />
-  <PropertyGroup Label="UserMacros">
+  <PropertyGroup Label="UserMacros" Condition="'$(Platform)' == 'x64'">
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+    <JammaDeployGoogleTest>true</JammaDeployGoogleTest>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutDir>bin\$(Platform)\$(Configuration)\</OutDir>
@@ -69,7 +71,7 @@
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
       <WarningLevel>Level3</WarningLevel>
-      <AdditionalIncludeDirectories>$(SolutionDir)lib\vst2sdk;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;$(SolutionDir)JammaLib\src;$(SolutionDir)JammaLib\src\base;$(SolutionDir)JammaLib\src\utils;$(SolutionDir)JammaLib\lib;$(SolutionDir)JammaLib\lib\opengl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(SolutionDir)lib\vst2sdk;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;$(VcpkgInstalledDir)$(VcpkgTriplet)\include\vst3sdk;$(SolutionDir)JammaLib\src;$(SolutionDir)JammaLib\src\base;$(SolutionDir)JammaLib\src\utils;$(SolutionDir)JammaLib\lib;$(SolutionDir)JammaLib\lib\opengl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -90,7 +92,7 @@
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
       <WarningLevel>Level3</WarningLevel>
-      <AdditionalIncludeDirectories>$(SolutionDir)lib\vst2sdk;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;$(SolutionDir)JammaLib\src;$(SolutionDir)JammaLib\src\base;$(SolutionDir)JammaLib\src\utils;$(SolutionDir)JammaLib\lib;$(SolutionDir)JammaLib\lib\opengl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(SolutionDir)lib\vst2sdk;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;$(VcpkgInstalledDir)$(VcpkgTriplet)\include\vst3sdk;$(SolutionDir)JammaLib\src;$(SolutionDir)JammaLib\src\base;$(SolutionDir)JammaLib\src\utils;$(SolutionDir)JammaLib\lib;$(SolutionDir)JammaLib\lib\opengl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpplatest</LanguageStandard>
     </ClCompile>
     <Link>
@@ -99,11 +101,6 @@
       <AdditionalDependencies>vst2sdk.lib;njclient.lib;ogg.lib;vorbis.lib;vorbisenc.lib;vorbisfile.lib;ws2_32.lib;gtest_main.lib;gtest.lib;sdk_hosting.lib;sdk.lib;sdk_common.lib;pluginterfaces.lib;base.lib;opengl32.lib;Comctl32.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(ProjectDir)..\..\lib\vst2sdk\x64\Debug\MD;$(ProjectDir)..\..\lib\njclient\x64\Debug\MD;$(SolutionDir)vcpkg_installed\x64-windows\debug\lib;$(SolutionDir)vcpkg_installed\x64-windows\debug\lib\vst3sdk;$(SolutionDir)vcpkg_installed\x64-windows\debug\lib\manual-link;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
-    <PostBuildEvent>
-      <Command>xcopy /y "$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\bin\gtest.dll" "$(OutDir)"
-xcopy /y "$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\bin\gtest_main.dll" "$(OutDir)"</Command>
-      <Message>Copying debug gtest DLLs</Message>
-    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <ClCompile>
@@ -118,7 +115,7 @@ xcopy /y "$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\bin\gtest_main.dll" "$(OutDi
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <WarningLevel>Level3</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <AdditionalIncludeDirectories>$(SolutionDir)lib\vst2sdk;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;$(SolutionDir)JammaLib\src;$(SolutionDir)JammaLib\src\base;$(SolutionDir)JammaLib\src\utils;$(SolutionDir)JammaLib\lib;$(SolutionDir)JammaLib\lib\opengl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(SolutionDir)lib\vst2sdk;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;$(VcpkgInstalledDir)$(VcpkgTriplet)\include\vst3sdk;$(SolutionDir)JammaLib\src;$(SolutionDir)JammaLib\src\base;$(SolutionDir)JammaLib\src\utils;$(SolutionDir)JammaLib\lib;$(SolutionDir)JammaLib\lib\opengl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -141,7 +138,7 @@ xcopy /y "$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\bin\gtest_main.dll" "$(OutDi
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <WarningLevel>Level3</WarningLevel>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-      <AdditionalIncludeDirectories>$(SolutionDir)lib\vst2sdk;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;$(SolutionDir)JammaLib\src;$(SolutionDir)JammaLib\src\base;$(SolutionDir)JammaLib\src\utils;$(SolutionDir)JammaLib\lib;$(SolutionDir)JammaLib\lib\opengl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(SolutionDir)lib\vst2sdk;$(VcpkgInstalledDir)$(VcpkgTriplet)\include;$(VcpkgInstalledDir)$(VcpkgTriplet)\include\vst3sdk;$(SolutionDir)JammaLib\src;$(SolutionDir)JammaLib\src\base;$(SolutionDir)JammaLib\src\utils;$(SolutionDir)JammaLib\lib;$(SolutionDir)JammaLib\lib\opengl;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpplatest</LanguageStandard>
     </ClCompile>
     <Link>
@@ -156,7 +153,16 @@ xcopy /y "$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\bin\gtest_main.dll" "$(OutDi
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
+    <ClInclude Include="src\midi\MidiTestSinks.h" />
+    <ClInclude Include="src\engine\StationMidiInstrumentTestSupport.h" />
+    <ClInclude Include="src\engine\EngineTestBuilders.h" />
+    <ClInclude Include="src\engine\SceneTestFixture.h" />
+    <ClInclude Include="src\engine\TriggerTestReceivers.h" />
+    <ClInclude Include="src\audio\AudioCaptureSink.h" />
+    <ClInclude Include="src\vst\InertVstPlugin.h" />
     <ClInclude Include="src\gui\GuiHudTestAccess.h" />
+    <ClInclude Include="src\gui\LoopGridEditorTestAccess.h" />
+    <ClInclude Include="src\gui\WorkspaceTestAccess.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\audio\Spectral_Tests.cpp" />
@@ -185,8 +191,13 @@ xcopy /y "$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\bin\gtest_main.dll" "$(OutDi
     <ClCompile Include="src\engine\StationRemote_Tests.cpp" />
     <ClCompile Include="src\engine\StationRack_Tests.cpp" />
     <ClCompile Include="src\engine\StationMidiInstrument_Tests.cpp" />
+    <ClCompile Include="src\engine\StationMidiChildRacks_Tests.cpp" />
+    <ClCompile Include="src\engine\StationMidiPlayback_Tests.cpp" />
     <ClCompile Include="src\engine\StationVisualState_Tests.cpp" />
     <ClCompile Include="src\engine\Trigger_Tests.cpp" />
+    <ClCompile Include="src\engine\SceneInteraction_Tests.cpp" />
+    <ClCompile Include="src\graphics\CameraView_Tests.cpp" />
+    <ClCompile Include="src\engine\ManualTriggerRouting_Tests.cpp" />
 	<ClCompile Include="src\engine\RigSnapshot_Tests.cpp" />
 		<ClCompile Include="src\engine\RigTriggerInputGate_Tests.cpp" />
 	<ClCompile Include="src\engine\PerformanceGroups_Tests.cpp" />
@@ -226,6 +237,12 @@ xcopy /y "$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\bin\gtest_main.dll" "$(OutDi
     <ClCompile Include="src\midi\MidiDevice_Tests.cpp" />
     <ClCompile Include="src\midi\MidiQueue_Tests.cpp" />
     <ClCompile Include="src\midi\MidiLoop_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiLoopTiming_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiLoopCapture_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiLoopEdit_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiLoopSeam_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiLoopQuantisation_Tests.cpp" />
+    <ClCompile Include="src\midi\MidiPointerEditor_Tests.cpp" />
     <ClCompile Include="src\midi\MidiAutomationLaneResolution_Tests.cpp" />
     <ClCompile Include="src\midi\MidiRouterChannelOverride_Tests.cpp" />
     <ClCompile Include="src\midi\MidiOverdub_Tests.cpp" />
@@ -266,8 +283,15 @@ xcopy /y "$(VcpkgInstalledDir)$(VcpkgTriplet)\debug\bin\gtest_main.dll" "$(OutDi
       <Project>{92321565-166e-4317-b9c2-e4722e519f0e}</Project>
     </ProjectReference>
   </ItemGroup>
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>kissfft-float.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
-  <ImportGroup Label="ExtensionTargets" />
+  <ImportGroup Label="ExtensionTargets" Condition="'$(Platform)' == 'x64'">
+    <Import Project="..\..\Jamma.Runtime.targets" />
+  </ImportGroup>
   <ItemGroup>
     <ClCompile Include="src\audio\PlaybackRate_Tests.cpp" />
     <ClCompile Include="src\audio\LoopPlaybackRate_Tests.cpp" />

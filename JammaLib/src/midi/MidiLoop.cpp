@@ -12,7 +12,7 @@
 
 using namespace midi;
 
-float MidiLoop::MsToLoopFrac(float ms, float sampleRate, std::uint32_t loopLengthSamps) noexcept
+float AutomationLane::PointSet::MsToLoopFrac(float ms, float sampleRate, std::uint32_t loopLengthSamps) noexcept
 {
 	if (0u == loopLengthSamps || sampleRate <= 0.0f)
 		return 0.0f;
@@ -23,7 +23,7 @@ float MidiLoop::MsToLoopFrac(float ms, float sampleRate, std::uint32_t loopLengt
 	return frac;
 }
 
-bool MidiLoop::FracIsAheadWithin(float candidateFrac,
+bool AutomationLane::PointSet::FracIsAheadWithin(float candidateFrac,
 	float startFrac,
 	float windowFrac) noexcept
 {
@@ -35,63 +35,40 @@ bool MidiLoop::FracIsAheadWithin(float candidateFrac,
 	return ahead < windowFrac;
 }
 
-float MidiLoop::ClampAutomationFrac(double frac) noexcept
+void AutomationLane::PointSet::Insert(float frac, float value,
+	float sampleRate, std::uint32_t loopLengthSamps) noexcept
 {
-	auto fracF = static_cast<float>(frac);
-	if (fracF < 0.0f)
-		return 0.0f;
-	if (fracF > 1.0f)
-		return 1.0f;
-	return fracF;
-}
+	constexpr float mergeWindowMs = 10.0f;
+	constexpr float futureProtectWindowMs = 800.0f;
+	const auto epsilon = MsToLoopFrac(mergeWindowMs, sampleRate, loopLengthSamps);
 
-void MidiLoop::InsertOrUpdateAutomationPoint(std::array<std::pair<float, float>, AutomationLane::MaxPoints>& points,
-	std::size_t& count,
-	float sampleRate,
-	std::uint32_t loopLengthSamps,
-	float frac,
-	float value) noexcept
-{
-	const auto automationFracEpsilon = MsToLoopFrac(AutomationMergeWindowMs, sampleRate, loopLengthSamps);
-
-	// Find the first point at or ahead of frac (sorted array; insertAt == count means all are behind).
+	// Find the first point at or ahead of frac in the sorted array.
 	std::size_t insertAt = 0u;
-	while (insertAt < count && points[insertAt].first < frac)
+	while (insertAt < PointCount && Points[insertAt].first < frac)
 		++insertAt;
 
-	// Merge into the nearest existing point if it falls within the snap window.
-	// Prefer the ahead point over the behind point: it's what playback encounters next,
-	// and on a running write-head it's more likely to be in the overwrite zone.
-	if (insertAt < count && (points[insertAt].first - frac) <= automationFracEpsilon)
+	// Prefer snapping to the ahead point the playhead will encounter next.
+	if (insertAt < PointCount && (Points[insertAt].first - frac) <= epsilon)
 	{
-		// Loop invariant guarantees points[insertAt].first >= frac, so the difference is non-negative.
-		points[insertAt].second = value;
+		Points[insertAt].second = value;
+		return;
 	}
-	else if (insertAt > 0u && (frac - points[insertAt - 1u].first) <= automationFracEpsilon)
+	if (insertAt > 0u && (frac - Points[insertAt - 1u].first) <= epsilon)
 	{
-		points[insertAt - 1u].second = value;
+		Points[insertAt - 1u].second = value;
+		return;
 	}
-	else if (count < AutomationLane::MaxPoints)
+	if (PointCount == MaxPoints)
 	{
-		// Shift right and insert in sorted order.
-		for (std::size_t i = count; i > insertAt; --i)
-			points[i] = points[i - 1u];
-		points[insertAt] = std::make_pair(frac, value);
-		++count;
-	}
-	else if (count > 0u)
-	{
-		// Array is full and no nearby point to merge into — must evict one entry.
-		// Prefer evicting ahead of the write-head (likely overwrite territory),
-		// but protect the immediate future hold region used by editor automation.
-		const auto protectWindowFrac = MsToLoopFrac(AutomationFutureProtectWindowMs, sampleRate, loopLengthSamps);
-		std::size_t evictAt = count; // sentinel: no candidate yet
+		// Protect the immediate future hold region used by editor automation.
+		const auto protectWindowFrac = MsToLoopFrac(futureProtectWindowMs, sampleRate, loopLengthSamps);
+		std::size_t evictAt = PointCount; // sentinel: no candidate yet
 
 		// Pass 1: scan forward from the insertion position for the first ahead-point
 		// that lies outside the protect window (i.e., far enough ahead to be safe to lose).
-		for (std::size_t i = insertAt; i < count; ++i)
+		for (std::size_t i = insertAt; i < PointCount; ++i)
 		{
-			if (!FracIsAheadWithin(points[i].first, frac, protectWindowFrac))
+			if (!FracIsAheadWithin(Points[i].first, frac, protectWindowFrac))
 			{
 				evictAt = i;
 				break;
@@ -101,14 +78,13 @@ void MidiLoop::InsertOrUpdateAutomationPoint(std::array<std::pair<float, float>,
 		// Pass 2 (fallback): all ahead points are protected, so scan backward from the
 		// insertion position looking for a point that is NOT in the wrap-around future
 		// protect window (i.e., sufficiently far behind in the loop).
-		// Guard skipped when protectWindowFrac == 0: in that case Pass 1 always succeeds
-		// immediately since FracIsAheadWithin always returns false.
-		if (protectWindowFrac > 0.0f && evictAt == count)
+		// With no protection window and no ahead points, leave eviction at index 0.
+		if (protectWindowFrac > 0.0f && evictAt == PointCount)
 		{
 			for (std::size_t i = insertAt; i > 0u; --i)
 			{
 				const auto idx = i - 1u;
-				if (!FracIsAheadWithin(points[idx].first, frac, protectWindowFrac))
+				if (!FracIsAheadWithin(Points[idx].first, frac, protectWindowFrac))
 				{
 					evictAt = idx;
 					break;
@@ -119,45 +95,26 @@ void MidiLoop::InsertOrUpdateAutomationPoint(std::array<std::pair<float, float>,
 		// Last resort: everything is within the protect window (e.g. all points clustered
 		// around the write-head). Evict the nearest-ahead point, or index 0 if frac is
 		// past all existing points.
-		if (evictAt == count)
-			evictAt = (insertAt < count) ? insertAt : 0u;
+		if (evictAt == PointCount)
+			evictAt = (insertAt < PointCount) ? insertAt : 0u;
 
 		// Compact the array by removing the evicted entry.
-		for (std::size_t i = evictAt + 1u; i < count; ++i)
-			points[i - 1u] = points[i];
-		--count;
+		for (std::size_t i = evictAt + 1u; i < PointCount; ++i)
+			Points[i - 1u] = Points[i];
+		--PointCount;
 
-		// Re-scan for the insertion position: evicting a point before the original
-		// insertAt shifts all subsequent indices, so we cannot reuse the old value.
-		insertAt = 0u;
-		while (insertAt < count && points[insertAt].first < frac)
+		if (evictAt < insertAt)
+			--insertAt;
+		// The scanned prefix still precedes frac. Resume here in case eviction
+		// removed a NaN that had stopped the search.
+		while (insertAt < PointCount && Points[insertAt].first < frac)
 			++insertAt;
-
-		for (std::size_t i = count; i > insertAt; --i)
-			points[i] = points[i - 1u];
-		points[insertAt] = std::make_pair(frac, value);
-		++count;
 	}
-}
 
-float MidiLoop::SampleToAutomationFrac(std::uint32_t sample,
-	std::uint32_t loopLengthSamps) noexcept
-{
-	if (0u == loopLengthSamps)
-		return 0.0f;
-	return static_cast<float>(sample % loopLengthSamps)
-		/ static_cast<float>(loopLengthSamps);
-}
-
-bool MidiLoop::FracWithinOverwriteWindow(float frac,
-	float startFrac,
-	float endFrac,
-	bool wraps) noexcept
-{
-	if (!wraps)
-		return frac >= startFrac && frac < endFrac;
-
-	return frac >= startFrac || frac < endFrac;
+	for (std::size_t i = PointCount; i > insertAt; --i)
+		Points[i] = Points[i - 1u];
+	Points[insertAt] = { frac, value };
+	++PointCount;
 }
 
 MidiLoop::MidiLoop(float sampleRate, unsigned int midiSeamMergeWindowMs) noexcept
@@ -350,29 +307,61 @@ bool MidiLoop::MapRecordedCaptureSamples(const audio::PlaybackRateHistory& histo
 	return true;
 }
 
-void MidiLoop::ClampFullLoopCaptureNotes(std::uint32_t length, const MidiNoteSnapshot& held) noexcept
+void MidiLoop::PrepareRecordedCapture(std::uint32_t length, std::uint8_t channel,
+	const SeededCaptureNotes& seeded, std::optional<std::int64_t> rotation, bool preserveSeededRetriggers)
 {
-	if (_state != MidiLoopState::Recording || length == 0u || held.Held.none()) return;
-	std::size_t kept = 0u;
-	for (std::size_t i = 0u; i < _eventCount; ++i)
+	if (_state != MidiLoopState::Recording)
+		return;
+
+	const auto end = std::copy_if(_events.begin(), _events.begin() + _eventCount, _completionScratch.begin(),
+		[length, channel](const MidiEvent& event) {
+			return event.sampleOffset < length && event.Channel() == channel
+				&& (event.IsNoteOn() || event.IsNoteOff());
+		});
+	MidiNote::SortMidiEvents(_completionScratch.data(), static_cast<std::size_t>(end - _completionScratch.begin()));
+
+	std::array<std::uint8_t, SeededCaptureNotes{}.size()> heldVelocity{};
+	auto heldThroughout = seeded;
+	for (auto event = _completionScratch.begin(); event != end; ++event)
 	{
-		const auto& event = _events[i];
-		if ((event.IsNoteOn() || event.IsNoteOff()) && held.Held.test(NoteSlot(event.Channel(), event.data1)))
-			continue;
-		_events[kept++] = event;
+		const auto note = event->data1 & 0x7fu;
+		if (event->IsNoteOn())
+			heldVelocity[note] = event->data2;
+		else
+		{
+			heldVelocity[note] = 0u;
+			heldThroughout.reset(note);
+		}
 	}
-	_eventCount = kept;
-	// Append every attack before releases so capacity pressure cannot drop a
-	// held pitch. If a release cannot fit, ordinary seam flushing still ends it.
-	for (std::size_t slot = 0u; slot < TotalNoteSlots; ++slot)
-		if (held.Held.test(slot))
-			RecordEvent(MidiEvent::MakeNoteOn(0u, static_cast<std::uint8_t>(slot >> 7u),
-				static_cast<std::uint8_t>(slot & 127u), held.Velocity[slot]).WithFlags(MidiEvent::ExactTiming));
+
+	for (std::uint8_t note = 0u; note < heldVelocity.size(); ++note)
+	{
+		if (!heldVelocity[note])
+			heldThroughout.reset(note);
+		else if (!heldThroughout.test(note) && !(preserveSeededRetriggers && seeded.test(note)))
+			RecordEvent(MidiEvent::MakeNoteOff(length - 1u, channel, note).WithFlags(MidiEvent::BoundaryHeld));
+	}
+
+	if (rotation)
+		NormalizeTriggerCapture(length, *rotation);
+	if (heldThroughout.none())
+		return;
+
+	const auto kept = std::remove_if(_events.begin(), _events.begin() + _eventCount,
+		[channel, &heldThroughout](const MidiEvent& event) {
+			return event.Channel() == channel && heldThroughout.test(event.data1 & 0x7fu)
+				&& (event.IsNoteOn() || event.IsNoteOff());
+		});
+	_eventCount = static_cast<std::size_t>(kept - _events.begin());
+
+	// Fit attacks first. Seam flushing ends any note whose release would exceed capacity.
+	for (std::uint8_t note = 0u; note < heldVelocity.size(); ++note)
+		if (heldThroughout.test(note))
+			RecordEvent(MidiEvent::MakeNoteOn(0u, channel, note, heldVelocity[note]).WithFlags(MidiEvent::ExactTiming));
 	if (length > 1u)
-		for (std::size_t slot = 0u; slot < TotalNoteSlots; ++slot)
-			if (held.Held.test(slot))
-				RecordEvent(MidiEvent::MakeNoteOff(length - 1u, static_cast<std::uint8_t>(slot >> 7u),
-					static_cast<std::uint8_t>(slot & 127u)).WithFlags(MidiEvent::ExactTiming));
+		for (std::uint8_t note = 0u; note < heldVelocity.size(); ++note)
+			if (heldThroughout.test(note))
+				RecordEvent(MidiEvent::MakeNoteOff(length - 1u, channel, note).WithFlags(MidiEvent::ExactTiming));
 }
 
 void MidiLoop::Reset() noexcept
@@ -1970,17 +1959,11 @@ void MidiLoop::SetAutomationValueAtFrac(std::size_t laneIdx, double frac, float 
 {
 	if (laneIdx >= MaxAutomationLanes)
 		return;
-	try
-	{
-		auto& lane = _lanes[laneIdx];
-		const auto current = lane.PublishedPoints.load();
-		auto updated = std::make_shared<AutomationLane::PointSet>();
-		if (current) *updated = *current;
-		InsertOrUpdateAutomationPoint(updated->Points, updated->PointCount,
-			_sampleRate, _loopLengthSamps, ClampAutomationFrac(frac), value);
-		lane.PublishedPoints.store(std::move(updated));
-	}
-	catch (const std::bad_alloc&) { /* Keep the last complete publication. */ }
+
+	auto fracF = static_cast<float>(frac);
+	if (fracF < 0.0f) fracF = 0.0f;
+	else if (fracF > 1.0f) fracF = 1.0f;
+	_lanes[laneIdx].Edit(fracF, value, _sampleRate, _loopLengthSamps);
 }
 
 void MidiLoop::OverwriteAutomationWindow(std::size_t laneIdx,
@@ -1995,50 +1978,47 @@ void MidiLoop::OverwriteAutomationWindow(std::size_t laneIdx,
 	const auto durationWrapped = durationSamples % _loopLengthSamps;
 	const bool overwritesFullLoop = durationSamples >= _loopLengthSamps && durationWrapped == 0u;
 	const auto endWrapped = (startWrapped + durationWrapped) % _loopLengthSamps;
-	const auto startFrac = SampleToAutomationFrac(startWrapped, _loopLengthSamps);
-	const auto endFrac = SampleToAutomationFrac(endWrapped, _loopLengthSamps);
+	const auto loopLength = static_cast<float>(_loopLengthSamps);
+	const auto startFrac = static_cast<float>(startWrapped) / loopLength;
+	const auto endFrac = static_cast<float>(endWrapped) / loopLength;
 	const bool wraps = !overwritesFullLoop && durationWrapped > 0u && endWrapped <= startWrapped;
+	_lanes[laneIdx].Edit(startFrac, value, _sampleRate, _loopLengthSamps,
+		AutomationLane::OverwriteWindow{endFrac, wraps, overwritesFullLoop});
+}
 
+void AutomationLane::Edit(float frac, float value, float sampleRate, std::uint32_t loopLengthSamps,
+	std::optional<OverwriteWindow> window) noexcept
+{
 	try
 	{
-		auto& lane = _lanes[laneIdx];
-		const auto current = lane.PublishedPoints.load();
-		auto updated = std::make_shared<AutomationLane::PointSet>();
-		if (current) *updated = *current;
-		auto& points = updated->Points;
-		auto& count = updated->PointCount;
-
-		if (overwritesFullLoop)
+		const auto current = PublishedPoints.load();
+		auto updated = current ? std::make_shared<PointSet>(*current) : std::make_shared<PointSet>();
+		if (window)
 		{
-			count = 0u;
-		}
-		else
-		{
-			// Compact in place: keep points outside the window, preserving sort order.
-			std::size_t keptCount = 0u;
-			for (std::size_t i = 0u; i < count; ++i)
+			if (window->FullLoop)
+				updated->PointCount = 0u;
+			else
 			{
-				if (FracWithinOverwriteWindow(points[i].first, startFrac, endFrac, wraps))
-					continue;
-				points[keptCount++] = points[i];
+				const auto begin = updated->Points.begin();
+				const auto keptEnd = std::remove_if(begin, begin + updated->PointCount, [&](const auto& point)
+				{
+					return window->Wraps ? point.first >= frac || point.first < window->EndFrac
+						: point.first >= frac && point.first < window->EndFrac;
+				});
+				updated->PointCount = static_cast<std::size_t>(keptEnd - begin);
 			}
-			count = keptCount;
 		}
-
-		InsertOrUpdateAutomationPoint(points, count, _sampleRate, _loopLengthSamps, startFrac, value);
-		InsertOrUpdateAutomationPoint(points, count, _sampleRate, _loopLengthSamps, endFrac, value);
-		lane.PublishedPoints.store(std::move(updated));
+		updated->Insert(frac, value, sampleRate, loopLengthSamps);
+		if (window)
+			updated->Insert(window->EndFrac, value, sampleRate, loopLengthSamps);
+		PublishedPoints.store(std::move(updated));
 	}
 	catch (const std::bad_alloc&) { /* Keep the last complete publication. */ }
 }
 
-std::optional<float> MidiLoop::GetAutomationValueAtCursor(std::size_t laneIdx, double frac,
-	std::uint16_t& cursorIdx) const noexcept
+std::optional<float> AutomationLane::ValueAtCursor(double frac, std::uint16_t& cursorIdx) const noexcept
 {
-	if (laneIdx >= MaxAutomationLanes)
-		return std::nullopt;
-
-	const auto pointsView = _lanes[laneIdx].PublishedPoints.borrow();
+	const auto pointsView = PublishedPoints.borrow();
 	if (!pointsView.ReadSucceeded()) return std::nullopt;
 	if (!pointsView) return 0.0f;
 	const auto fracF = static_cast<float>(frac);
@@ -2084,21 +2064,18 @@ void MidiLoop::ClearAutomationLane(std::size_t laneIdx) noexcept
 		return;
 
 	auto& lane = _lanes[laneIdx];
-	try { lane.PublishedPoints.store(nullptr); }
-	catch (const std::bad_alloc&) { return; } // Keep the old mapping and point set together.
+	if (!lane.ClearPoints()) return; // Keep the old mapping and point set together.
 	lane.Mapping.MatchKey.store(AutomationMapping::kInactive, std::memory_order_relaxed);
 	lane.Mapping.TargetPlugin = nullptr;
 	lane.Mapping.SavedTarget = {};
 	lane.Mapping.TargetParameterIndex = 0u;
 }
 
-void MidiLoop::ClearAutomationLanePoints(std::size_t laneIdx) noexcept
+bool AutomationLane::ClearPoints() noexcept
 {
-	if (laneIdx >= MaxAutomationLanes)
-		return;
-
-	try { _lanes[laneIdx].PublishedPoints.store(nullptr); }
-	catch (const std::bad_alloc&) { /* Keep the last complete publication. */ }
+	try { PublishedPoints.store(nullptr); }
+	catch (const std::bad_alloc&) { return false; }
+	return true;
 }
 
 std::optional<std::size_t> MidiLoop::ResolveAutomationLaneFor(const vst::IVstPlugin* plugin,
@@ -2150,31 +2127,9 @@ bool MidiLoop::WireEditorAutomationLane(std::size_t laneIdx,
 	return true;
 }
 
-std::uint16_t MidiLoop::SnapshotAutomationLanePoints(std::size_t laneIdx,
-	std::pair<float, float>* out, std::size_t maxPoints) const noexcept
-{
-	if (laneIdx >= MaxAutomationLanes || !out || 0u == maxPoints)
-		return 0u;
-
-	const auto points = _lanes[laneIdx].PublishedPoints.load();
-	if (!points) return 0u;
-	const auto count = (std::min)({points->PointCount, maxPoints,
-		static_cast<std::size_t>((std::numeric_limits<std::uint16_t>::max)())});
-	std::copy_n(points->Points.begin(), count, out);
-	return static_cast<std::uint16_t>(count);
-}
-
 void MidiLoop::CollectAutomationPointSnapshots()
 {
 	for (auto& lane : _lanes) lane.PublishedPoints.collect();
-}
-
-bool MidiLoop::IsAutomationLaneActive(std::size_t laneIdx) const noexcept
-{
-	if (laneIdx >= MaxAutomationLanes)
-		return false;
-
-	return _lanes[laneIdx].Mapping.IsActive();
 }
 
 void MidiLoop::SetSampleRate(float sampleRate, std::optional<unsigned int> midiSeamMergeWindowMs) noexcept

@@ -5,6 +5,7 @@
 #include <limits>
 #include <optional>
 #include "gtest/gtest.h"
+#include "../vst/InertVstPlugin.h"
 #include "actions/KeyAction.h"
 #include "actions/JobAction.h"
 #include "audio/AudioDevice.h"
@@ -73,8 +74,6 @@ static std::pair<UserConfig, AudioStreamParams> MakeAudioConfig(unsigned int num
 	cfg.Audio.NumBuffers = 1u;
 	cfg.Audio.NumChannelsIn = numChans;
 	cfg.Audio.NumChannelsOut = numChans;
-	cfg.Audio.LatencyIn = 0u;
-	cfg.Audio.LatencyOut = 0u;
 	cfg.Trigger.PreDelaySamps = 0u;
 
 	AudioStreamParams streamParams{};
@@ -336,9 +335,7 @@ static void SimulateAudioCallback(ChannelMixer& chanMixer,
 	std::uint32_t& deviceSample)
 {
 	station->BeginCaptureAudioBoundary(deviceSample, deviceSample, deviceSample);
-	auto inLatency = (0u == streamParams.InputLatency) ?
-		cfg.Audio.LatencyIn :
-		streamParams.InputLatency;
+	const auto inLatency = streamParams.InputLatency;
 
 	chanMixer.FromAdc(inBuf, numChans, numSamps);
 	chanMixer.InitPlay(0u, numSamps);
@@ -349,10 +346,6 @@ static void SimulateAudioCallback(ChannelMixer& chanMixer,
 	chanMixer.Source()->SetSourceType(Audible::AUDIOSOURCE_ADC);
 	chanMixer.WriteToSink(station, numSamps);
 
-	station->SetSourceType(Audible::AUDIOSOURCE_MONITOR);
-	station->OnBounce(numSamps, cfg, streamParams);
-
-	station->SetSourceType(Audible::AUDIOSOURCE_BOUNCE);
 	station->OnBounce(numSamps, cfg, streamParams);
 	station->EndMultiWrite(numSamps, true, Audible::AUDIOSOURCE_BOUNCE);
 
@@ -366,7 +359,6 @@ static void SimulateAudioCallback(ChannelMixer& chanMixer,
 	chanMixer.ToDac(outBuf, numChans, numSamps);
 	chanMixer.Sink()->EndMultiWrite(numSamps, true, Audible::AUDIOSOURCE_LOOPS);
 
-	station->OnTick(utils::Timer::GetTime(), numSamps, cfg, streamParams);
 	deviceSample += numSamps;
 	station->BeginCaptureAudioBoundary(deviceSample, deviceSample, deviceSample);
 	DrainCommitJobs(station);
@@ -784,10 +776,9 @@ TEST(Overdub, SeededClock_LateTrigger_LoopAlignedWithSource)
 			<< " after " << alignment.ComparedBlocks << " aligned blocks";
 }
 
-class OverdubRenderedLatencyEffect final : public vst::IVstPlugin
+class OverdubRenderedLatencyEffect final : public test::InertVstPlugin
 {
 public:
-	bool PreInit(const std::wstring&) override { return true; }
 	bool Load(const std::wstring&, float, unsigned int, unsigned int,
 		vst::HostedLayoutMode = vst::HostedLayoutMode::Exact) override
 	{
@@ -822,13 +813,6 @@ public:
 			_writeIndex = (_writeIndex + 1u) % _ring[0].size();
 		}
 	}
-	void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override {}
-	void SendMidiEvent(const midi::MidiEvent&, bool) noexcept override {}
-	void SetParameter(unsigned int, float) noexcept override {}
-	float GetParameter(unsigned int) const noexcept override { return 0.0f; }
-	bool OpenEditor(HWND) override { return false; }
-	void CloseEditor() override {}
-	utils::Size2d GetEditorSize() const noexcept override { return { 0u, 0u }; }
 	bool IsLoaded() const noexcept override { return _loaded; }
 	const std::string& Name() const noexcept override { return _name; }
 	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }

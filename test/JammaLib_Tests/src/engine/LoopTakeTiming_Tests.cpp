@@ -18,6 +18,7 @@
 #include "engine/Loop.h"
 #include "engine/Station.h"
 #include "engine/Quantiser.h"
+#include "gui/QuantiserController.h"
 #include "io/UserConfig.h"
 #include "engine/LoopTake.h"
 #include "io/JamFile.h"
@@ -1239,7 +1240,7 @@ TEST(TriggerPredelayStation, RouterDrainsEveryEndpointBeforeClosingAndCapturesUp
     }
 }
 
-TEST(TriggerPredelayStation, ZeroReportedHardwareLatencyUsesConfiguredSourceAge)
+TEST(TriggerPredelayStation, ZeroEffectiveHardwareLatencyUsesCaptureAlignment)
 {
     auto station = TriggerPredelayStationTest::MakeStation();
     auto action = TriggerPredelayStationTest::Start(100000u, 0.0);
@@ -1247,14 +1248,15 @@ TEST(TriggerPredelayStation, ZeroReportedHardwareLatencyUsesConfiguredSourceAge)
     action.MidiInputDevices.clear();
     io::UserConfig config;
     config.Audio.SampleRate = 48000u;
-    config.Audio.LatencyIn = 100000u;
+    config.Audio.ManualInputLatency = 100000;
     action.SetUserConfig(config);
     audio::AudioStreamParams params;
     params.SampleRate = 48000u;
     params.InputLatency = 0u;
     action.SetAudioParams(params);
     ASSERT_TRUE(station->OnAction(action).IsEaten);
-    EXPECT_EQ(100000u, station->GetLoopTakes().back()->CaptureTiming().SourceAgeSamps);
+    EXPECT_EQ(config.TriggerLoopAlignmentSamps(params.SampleRate),
+        station->GetLoopTakes().back()->CaptureTiming().SourceAgeSamps);
 }
 
 TEST(TriggerPredelayStation, FirstAudioAndMixedMasterReserveCompensatedOrigin)
@@ -1645,12 +1647,12 @@ TEST(AudioLoopShift, HandleChangesAudioOnlyAndDoubleClickResetsAcceptedOffset)
 	engine::Quantiser quantiser;
 	quantiser.SetClock(std::make_shared<Timer>());
 	ASSERT_TRUE(quantiser.TrySetMasterFromHover(loop,base::DEPTH_LOOP,stations,1000u,io::UserConfig{},false));
-	engine::QuantiserController controller(overlay, quantiser, stations);
-	engine::QuantisationInteractionContext context;
+	gui::QuantiserController controller(overlay, quantiser, stations);
+	gui::QuantisationInteractionContext context;
 	context.SelectDepth = base::DEPTH_LOOP;
 	context.CursorPos = {200,200}; context.ViewportSize = {800,600}; context.SampleRate = 1000u;
 	context.SelectedAudioLoops = {loop}; context.LoopDepthHasAudioTarget = true;
-	const engine::QuantiserController::ChildResolver resolve = [loop](const auto&) { return loop; };
+	const gui::QuantiserController::ChildResolver resolve = [loop](const auto&) { return loop; };
 	const auto now = Timer::GetTime();
 	controller.OnCtrlModifierChanged(true, now, context, resolve);
 	ASSERT_TRUE(overlay.ButtonCenter(0)); EXPECT_FALSE(overlay.ButtonCenter(1));

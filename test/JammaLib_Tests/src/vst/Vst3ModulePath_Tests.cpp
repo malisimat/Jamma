@@ -5,6 +5,10 @@
 #include <filesystem>
 #include <fstream>
 #include "../../TestPaths.h"
+#if __has_include("vst3sdk/pluginterfaces/vst/ivsteditcontroller.h")
+#include "vst3sdk/pluginterfaces/vst/ivsteditcontroller.h"
+#endif
+
 namespace vst
 {
 	struct Vst3PluginTestAccess
@@ -12,6 +16,8 @@ namespace vst
 		static std::wstring Resolve(const std::wstring& path, std::error_code& error) { return Vst3Plugin::ResolveModulePath(path, error); }
 		static RenderRole InferRole(RenderRole reported, int inputBuses, int outputChannels)
 		{ return Vst3Plugin::InferRoleFromAudioBuses(reported, inputBuses, outputChannels); }
+		static bool SupportsVst3(const Vst3Plugin& plugin) { return plugin._impl != nullptr; }
+		static bool LatencyRefreshPending(const Vst3Plugin& plugin) { return plugin._latencyRefreshRequested.load(); }
 	};
 }
 TEST(Vst3Role, MissingMetadataUsesAudioBusShape)
@@ -23,6 +29,30 @@ TEST(Vst3Role, MissingMetadataUsesAudioBusShape)
 	EXPECT_EQ(RenderRole::Unknown, Access::InferRole(RenderRole::Unknown, 1, 0));
 	EXPECT_EQ(RenderRole::Instrument, Access::InferRole(RenderRole::Instrument, 1, 2));
 }
+#if __has_include("vst3sdk/pluginterfaces/vst/ivsteditcontroller.h")
+TEST(Vst3ControllerPolling, LatencyOnlyRestartSurvivesBusyPollAndClearsOnRetryOrUnload)
+{
+	using Access = vst::Vst3PluginTestAccess;
+	vst::Vst3Plugin plugin;
+	if (!Access::SupportsVst3(plugin)) GTEST_SKIP() << "VST3 hosting is disabled";
+
+	plugin.OnRestartComponent(Steinberg::Vst::kLatencyChanged);
+	ASSERT_TRUE(Access::LatencyRefreshPending(plugin));
+	{
+		vst::IVstPlugin::PluginCallGuard reader(plugin);
+		ASSERT_TRUE(reader);
+		plugin.PollPendingChanges();
+		EXPECT_TRUE(Access::LatencyRefreshPending(plugin));
+	}
+	plugin.PollPendingChanges();
+	EXPECT_FALSE(Access::LatencyRefreshPending(plugin));
+
+	plugin.OnRestartComponent(Steinberg::Vst::kLatencyChanged);
+	plugin.Unload();
+	EXPECT_FALSE(Access::LatencyRefreshPending(plugin));
+}
+#endif
+
 class Vst3ModuleFiles : public testing::Test
 {
 protected:

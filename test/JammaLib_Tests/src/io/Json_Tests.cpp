@@ -2,6 +2,7 @@
 #include "gtest/gtest.h"
 #include <regex>
 #include "resources/ResourceLib.h"
+#include "io/InitFile.h"
 #include "io/Json.h"
 
 using io::Json;
@@ -27,11 +28,49 @@ TEST(Json, WritesEscapedControlCharacters) {
 	EXPECT_EQ("\"\\u0000\\u0001\\b\\t\\n\\u000B\\f\\r\\u000E\\u001F\x80\"", stream.str());
 }
 
-TEST(Json, ClassifiesNonAsciiTokenWithoutCrtFailure) {
+TEST(Json, RejectsUnquotedNonAsciiTokenWithoutCrtFailure) {
 	const std::string nonAsciiToken{ static_cast<char>(0x80) };
 
-	EXPECT_FALSE(Json::IsAllDigits(nonAsciiToken, false));
-	EXPECT_FALSE(Json::IsAllDigits(nonAsciiToken, true));
+	EXPECT_FALSE(Json::FromStream(std::stringstream(nonAsciiToken)));
+	EXPECT_FALSE(Json::FromStream(std::stringstream("{\"value\":" + nonAsciiToken + "}")));
+}
+
+TEST(Json, RejectsIncompleteAndExcessivelyNestedLegacyInput) {
+	for (const auto incomplete : {"", "tru", "-", "12e+", "{\"n\":", "{\"n\":12",
+		"{\"n\":true,", "[12", "[{},"})
+	{
+		EXPECT_FALSE(Json::FromStream(std::stringstream(incomplete))) << incomplete;
+	}
+
+	std::string nested = "0";
+	for (unsigned int i = 0; i < 65u; ++i)
+		nested = "{\"child\":" + nested + "}";
+	EXPECT_FALSE(Json::FromStream(std::stringstream(nested)));
+	EXPECT_FALSE(Json::FromStream(std::stringstream("{} {}")));
+	EXPECT_TRUE(Json::FromStream(std::stringstream("12")));
+}
+
+TEST(Json, LegacyCompatibilityDoesNotRelaxStrictParsing) {
+	const auto json = R"({"enabled":TrUe,"path":"C:\\Jams\q","number":1,"number":2,"metadata":["tag",1,[2,3]],"win":[50,-228,2030,1061]})";
+	const auto parsed = Json::FromStream(std::stringstream(json));
+	ASSERT_TRUE(parsed);
+	const auto& object = std::get<Json::JsonPart>(*parsed);
+	EXPECT_TRUE(object.KeyOrder.empty());
+	EXPECT_EQ(true, std::get<bool>(object.KeyValues.at("enabled")));
+	EXPECT_EQ(R"(C:\Jamsq)", std::get<std::string>(object.KeyValues.at("path")));
+	EXPECT_EQ(2ul, std::get<unsigned long>(object.KeyValues.at("number")));
+	EXPECT_TRUE(std::holds_alternative<std::monostate>(object.KeyValues.at("metadata")));
+	const auto defaults = io::InitFile::FromStream(std::stringstream(json));
+	ASSERT_TRUE(defaults);
+	EXPECT_EQ(50, defaults->WinPos.X);
+	EXPECT_EQ(-228, defaults->WinPos.Y);
+
+	EXPECT_FALSE(Json::FromStrictStream(std::stringstream("TrUe")));
+	EXPECT_FALSE(Json::FromStrictStream(std::stringstream(R"("\q")")));
+	EXPECT_FALSE(Json::FromStrictStream(std::stringstream(R"({"number":1,"number":2})")));
+	EXPECT_FALSE(Json::FromStrictStream(std::stringstream("[1,0.25]")));
+	EXPECT_FALSE(Json::FromStrictStream(std::stringstream(R"(["tag",1])")));
+	EXPECT_FALSE(Json::FromStream(std::stringstream(R"(["tag",1,{"unfinished":}])")));
 }
 
 TEST(Json, ParsesBool) {
@@ -157,6 +196,25 @@ TEST(Json, ParsesIntArray) {
 	ASSERT_EQ(2, res.size());
 	ASSERT_EQ(-3, (int)res[0]);
 	ASSERT_EQ(4, (int)res[1]);
+}
+
+TEST(Json, ParsesMixedLegacyNumericArrays) {
+	auto parsed = Json::FromStream(std::stringstream("[50,-228,2030,1061]"));
+	ASSERT_TRUE(parsed);
+	EXPECT_EQ((std::vector<long>{50, -228, 2030, 1061}),
+		std::get<std::vector<long>>(std::get<Json::JsonArray>(*parsed).Array));
+
+	parsed = Json::FromStream(std::stringstream("[1,0.25,-1]"));
+	ASSERT_TRUE(parsed);
+	EXPECT_EQ((std::vector<double>{1, 0.25, -1}),
+		std::get<std::vector<double>>(std::get<Json::JsonArray>(*parsed).Array));
+}
+
+TEST(Json, ParsesEscapedLegacyStringArray) {
+	const auto parsed = Json::FromStream(std::stringstream(R"(["foo\"bar,baz","C:\\Jams"])"));
+	ASSERT_TRUE(parsed);
+	EXPECT_EQ((std::vector<std::string>{R"(foo"bar,baz)", R"(C:\Jams)"}),
+		std::get<std::vector<std::string>>(std::get<Json::JsonArray>(*parsed).Array));
 }
 
 TEST(Json, ParsesUnsignedLongArray) {

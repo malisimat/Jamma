@@ -13,14 +13,6 @@
 using namespace graphics;
 using namespace actions;
 
-BOOL CALLBACK VstEditorWindow::_EnumChildrenProc(HWND hWnd, LPARAM lParam) noexcept
-{
-	auto* outChildren = reinterpret_cast<std::vector<HWND>*>(lParam);
-	if (outChildren)
-		outChildren->push_back(hWnd);
-	return TRUE;
-}
-
 void VstEditorWindow::_CaptureChildWindows(std::vector<HWND>& outChildren) const
 {
 	outChildren.clear();

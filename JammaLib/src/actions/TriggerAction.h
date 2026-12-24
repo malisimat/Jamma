@@ -13,8 +13,7 @@ namespace actions
 		public base::Action
 	{
 	public:
-		TriggerAction();
-		~TriggerAction();
+		TriggerAction() = default;
 
 	public:
 		enum TriggerActionType
@@ -25,7 +24,6 @@ namespace actions
 			TRIGGER_DITCH_UNMUTE,
 			TRIGGER_OVERDUB_START,
 			TRIGGER_OVERDUB_END,
-			TRIGGER_OVERDUB_DITCH,
 			TRIGGER_PUNCHIN_START,
 			TRIGGER_PUNCHIN_END
 		};
@@ -37,10 +35,10 @@ namespace actions
 			std::optional<std::uint16_t> DeviceIndex;
 		};
 
-		TriggerActionType ActionType;
+		TriggerActionType ActionType = TRIGGER_REC_START;
 		std::string TargetId;
 		std::string SourceId;
-		unsigned long SampleCount;
+		unsigned long SampleCount = 0ul;
 		std::optional<std::uint32_t> MidiSample;
 		std::optional<MidiCaptureSource> CaptureMidiSource;
 		std::uint64_t CaptureToken = 0u;
@@ -48,10 +46,10 @@ namespace actions
 		std::vector<unsigned int> InputChannels;
 		std::vector<std::string> MidiInputDevices;
 		std::shared_ptr<base::BounceWriter> OverdubWriter;
-		bool ApplyToTargetTake;
-		bool ApplyToSourceTake;
-		bool ApplyToTargetAudio;
-		bool ApplyToTargetMidi;
+		bool ApplyToTargetTake = true;
+		bool ApplyToSourceTake = true;
+		bool ApplyToTargetAudio = true;
+		bool ApplyToTargetMidi = true;
 		bool IsSourceLossCancellation = false;
 	};
 }

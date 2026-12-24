@@ -124,11 +124,8 @@ namespace vst
 		void CloseEditor() override;
 
 		// Runs pending non-RT housekeeping requested by the plugin via
-		// IComponentHandler::restartComponent() — currently just the MIDI
-		// controller-mapping table rebuild (kMidiCCAssignmentChanged).
-		// Called from the editor's idle timer; safe to call at any time
-		// (a no-op when nothing is pending). Must be called from the
-		// main/UI thread only.
+		// IComponentHandler::restartComponent(), including latency refreshes.
+		// Non-audio polling drains deferred controller and latency notifications.
 		void PollPendingChanges() const noexcept override { PollPendingControllerChanges(); }
 		void IdleEditor() noexcept override;
 
@@ -164,9 +161,8 @@ namespace vst
 		bool TrySetState(const std::vector<std::uint8_t>& blob) override;
 		void SendMidiPanicImmediately() noexcept override;
 
-		// Runs the same pending-rebuild housekeeping as IdleEditor() (only
-		// the MIDI controller-mapping table today). Safe to call from any
-		// non-RT thread; bounded exclusive entry defers while any SDK/audio
+		// Runs the same pending housekeeping as IdleEditor(). Safe to call from
+		// a non-RT thread. Bounded exclusive entry defers while any SDK/audio
 		// call or state operation is active. Pending work survives deferral.
 		void PollPendingControllerChanges() const noexcept;
 
@@ -178,12 +174,14 @@ namespace vst
 		MidiInputCapabilities _midiInput{};
 		bool _midiOutput = false;
 		bool _midiOnly = false;
+		void _ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t numSamples, bool stereo) noexcept;
 		void ProcessCurrentBlock(int32_t numSamples) noexcept;
 		unsigned int _hostedChannels = 0u; // Load owner writes before publication; immutable while hosted.
 		friend struct Vst3PluginTestAccess;
 		static RenderRole InferRoleFromAudioBuses(RenderRole reportedRole, int audioInputBuses, int audioOutputChannels) noexcept;
 		static std::wstring ResolveModulePath(const std::wstring& path, std::error_code& error);
 		bool LoadModule(const std::wstring& path, const char* stage);
+		void ReleaseModule();
 		std::wstring _requestedModulePath, _resolvedModulePath; // Non-RT lifecycle owner only.
 		friend void QueueForUiThreadDestroy(std::shared_ptr<IVstPlugin> plugin);
 		friend std::size_t DrainUiThreadDestroyQueue() noexcept;

@@ -126,6 +126,7 @@ namespace ninjam
 			unsigned int numOutputChannels,
 			unsigned int inLatencySamps = 0u,
 			unsigned int outLatencySamps = 0u);
+		void SetHardwareLatencies(unsigned int input, unsigned int output);
 
 		NinjamRemoteTiming ProcessExportBlock(const float* interleavedDacOutput,
 			unsigned int numDacChannels,

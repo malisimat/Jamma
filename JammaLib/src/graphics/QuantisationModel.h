@@ -3,13 +3,12 @@
 #include <vector>
 #include <glm/vec3.hpp>
 #include "../engine/Quantiser.h"
-#include "../gui/GuiModel.h"
-#include "Timer.h"
+#include "QuantisationOverlayModel.h"
 
 namespace engine
 {
 	class QuantisationModel :
-		public gui::GuiModel
+		public graphics::QuantisationOverlayModel
 	{
 	public:
 		struct VisualCounts
@@ -21,12 +20,8 @@ namespace engine
 
 		QuantisationModel();
 
-		virtual void Draw3d(base::DrawContext& ctx, unsigned int numInstances, base::DrawPass pass) override;
 		void SetTiming(unsigned int seedSamps);
 		void SetLoopTakeVisuals(unsigned int seedSamps, const std::vector<engine::QuantisationLoopTakeVisual>& visuals);
-		void SetOverlayVisible(bool visible, bool confirm);
-		void SetOverlayAlpha(float alpha) noexcept;
-		bool OverlayVisible() const noexcept;
 
 		static std::vector<float> BuildGateGeometry(unsigned int gateCount,
 			float innerRadius,
@@ -48,14 +43,6 @@ namespace engine
 		static constexpr float MinVisualRadius = 24.0f;
 		static constexpr float FramePart = 0.0f;
 		static constexpr float BackingPart = 1.0f;
-		static void AppendPartUvs(std::vector<float>* uvs, float partKind);
-		static void AppendQuad(std::vector<float>& verts,
-			std::vector<float>* uvs,
-			float partKind,
-			const glm::vec3& a,
-			const glm::vec3& b,
-			const glm::vec3& c,
-			const glm::vec3& d);
 		static glm::vec3 GatePoint(float x, float y, float z);
 		static void BuildGateMesh(std::vector<float>& verts,
 			std::vector<float>* uvs,
@@ -63,8 +50,5 @@ namespace engine
 			float outerRadius,
 			float halfHeight);
 		unsigned int _seedSamps;
-		bool _overlayVisible;
-		float _overlayAlpha;
-		Time _confirmedAt;
 	};
 }

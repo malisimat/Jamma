@@ -33,34 +33,8 @@ namespace graphics
 		ImageFullscreen(const ImageFullscreen&) = delete;
 		ImageFullscreen& operator=(const ImageFullscreen&) = delete;
 
-		// Move
-		ImageFullscreen(ImageFullscreen&& other) :
-			base::Drawable(other._drawParams),
-			_texture(std::move(other._texture)),
-			_blurDirection(other._blurDirection),
-			_vertexArray(std::move(other._vertexArray)),
-			_shaderName(std::move(other._shaderName)),
-			_shader(std::move(other._shader))
-		{
-			other._texture = 0;
-			other._vertexArray = 0;
-			other._shader = std::weak_ptr<resources::ShaderResource>();
-		}
-
-		ImageFullscreen& operator=(ImageFullscreen&& other)
-		{
-			if (this != &other)
-			{
-				ReleaseResources();
-				std::swap(_texture, other._texture);
-				std::swap(_blurDirection, other._blurDirection);
-				std::swap(_vertexArray, other._vertexArray);
-				std::swap(_shaderName, other._shaderName),
-				_shader.swap(other._shader);
-			}
-
-			return *this;
-		}
+		ImageFullscreen(ImageFullscreen&&) = delete;
+		ImageFullscreen& operator=(ImageFullscreen&&) = delete;
 
 	public:
 		virtual void Draw(base::DrawContext& ctx) override;
