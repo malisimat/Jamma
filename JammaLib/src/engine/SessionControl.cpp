@@ -313,8 +313,6 @@ void SessionControl::CloseAudio()
 		// detached transaction before the app writes its exit defaults.
 		auto publication = _TakeSavePublication();
 		_RecordSaveOutcome(publication);
-		_savePublishing = false;
-		_resetAfterSave.reset();
 		_paused = false;
 		Begin(None);
 	}
@@ -515,12 +513,6 @@ bool SessionControl::_ValidateAudioDraft(std::string& error, const Effects& effe
 
 void SessionControl::RequestReset(const Effects& effects,SessionResetMode mode)
 {
-	if (SavePublishing() && !IsReplacing())
-	{
-		_resetAfterSave = mode;
-		ReportFileStatus("Reset queued after Save");
-		return;
-	}
 	if (Current() != None || HoldsWriter() || !_rig->EditsEnabled() || effects.CheckEligibility().StructuralBusy)
 	{ ReportFileOutcome("Another operation is busy; retry Reset All"); return; }
     _resetMode=mode;
@@ -751,7 +743,7 @@ void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, 
 	const auto now = std::chrono::steady_clock::now();
 	const auto actual = _audio->GetStreamParams();
 	_UpdateWindowPresentation(actual, eligibility.StructuralBusy);
-	if (SavePublishing()) { _PollSave(access, effects); return; }
+	if (SavePublishing()) { _PollSave(access); return; }
 	if (Current() == LoadPreflight) { _PumpOutputRecording(actual); return; }
 	const bool scheduled = _ScheduleWindowOperation(now, actual, effects, eligibility.StructuralBusy);
 	_PumpOutputRecording(actual);
@@ -1224,21 +1216,20 @@ void SessionControl::_CaptureSession(const audio::AudioStreamParams& actual, Sta
 					std::move(defaultWrite), std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - committed)
 				};
 			});
-			_savePublishing = true;
 			return;
 		}
 		if (outcome.File.Error.empty()) outcome.File.Error = "Session capture cancelled";
 	}
 	catch (const std::exception& error) { outcome.File.Error = std::string("Session capture failed: ") + error.what(); }
 	catch (...) { outcome.File.Error = "Session capture failed"; }
-	_FinishSave(std::move(outcome), access, effects);
+	_FinishSave(std::move(outcome), access);
 }
 
-void SessionControl::_PollSave(StationAccess access, const Effects& effects)
+void SessionControl::_PollSave(StationAccess access)
 {
 	using namespace std::chrono_literals;
 	if (!_savePublication.valid() || _savePublication.wait_for(0ms) != std::future_status::ready) return;
-	_FinishSave(_TakeSavePublication(), access, effects);
+	_FinishSave(_TakeSavePublication(), access);
 }
 
 SessionControl::SavePublicationResult SessionControl::_TakeSavePublication()
@@ -1257,23 +1248,12 @@ void SessionControl::_RecordSaveOutcome(SavePublicationResult& publication)
 		std::exchange(_pendingSaveAsDefault, false), std::move(publication.DefaultWrite));
 }
 
-void SessionControl::_FinishSave(SavePublicationResult publication, StationAccess access, const Effects& effects)
+void SessionControl::_FinishSave(SavePublicationResult publication, StationAccess access)
 {
 	using Clock = std::chrono::steady_clock;
 	const auto operation = Identity();
-	const bool continueLoad = std::exchange(_loadAfterSave, false) && publication.File.Success && !_resetAfterSave;
+	const bool continueLoad = std::exchange(_loadAfterSave, false) && publication.File.Success;
 	_RecordSaveOutcome(publication);
-	_savePublishing = false;
-	// A queued reset adopts the already stopped boundary. It can prepare the
-	// new session before any callback resumes, even when the Save itself failed.
-	if (const auto reset = std::exchange(_resetAfterSave, {}); reset && !IsReplacing())
-	{
-		NextIdentity();
-		Begin(ResetSession);
-		try { _ResetWhileQuiescent(*reset, effects); }
-		catch (const std::exception& error) { ReportFileOutcome(std::string("Session reset failed: ") + error.what()); }
-		catch (...) { ReportFileOutcome("Session reset failed"); }
-	}
 	const auto restartStarted = Clock::now();
 	FinishOperation(nullptr, access, false);
 	_loadPickerAfterSave = continueLoad && !IsReplacing();

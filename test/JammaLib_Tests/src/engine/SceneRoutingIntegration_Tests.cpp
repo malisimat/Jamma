@@ -197,9 +197,6 @@ namespace engine
         static bool WaitForSave(Scene& scene)
         { return scene._operation._savePublication.wait_for(std::chrono::seconds(5)) == std::future_status::ready; }
         static bool PlaybackRequested(Scene& scene) { return scene._operation.PlaybackRequested(); }
-        static bool ResetQueued(Scene& scene) { return scene._operation._resetAfterSave.has_value(); }
-        static bool ResetConfirmationRouted(Scene& scene)
-        { return scene._WorkspaceInputPresentation().SaveResetConfirmation == scene._resetAllDecision; }
         static unsigned long ClockLength(Scene& scene) { return scene._quantisation.Clock()->SeedSourceLength(); }
         static void SetClock(Scene& scene) { scene._quantisation.Clock()->SetSeedSourceLength(96000ul); }
         static void SetResetQuantisationState(Scene& scene)
@@ -482,7 +479,7 @@ namespace engine
             if (operation._savePublication.valid())
             {
                 operation._savePublication.wait();
-                operation._PollSave(access, effects);
+                operation._PollSave(access);
             }
             jobExclusion = std::unique_lock(operation.LifecycleMutex());
             return result;
@@ -3255,7 +3252,7 @@ TEST_F(SceneRoutingIntegrationTest, SaveControlsRemainEnabledWhileLoadKeepsItsBu
     exclusion.unlock(); scene->Shutdown();
 }
 
-TEST_F(SceneRoutingIntegrationTest, DelayedSaveAcceptsPauseAndConfirmedResetFromSessionControls)
+TEST_F(SceneRoutingIntegrationTest, DelayedSaveAllowsPauseButRejectsResetUntilFailureIsReported)
 {
     using Access = engine::SourceLossIntegrationTestAccess;
     auto scene = FreshScene({Station("Empty")}, {});
@@ -3272,18 +3269,14 @@ TEST_F(SceneRoutingIntegrationTest, DelayedSaveAcceptsPauseAndConfirmedResetFrom
 
     command.Index = 7214u; // Reset session
     scene->OnAction(command);
-    ASSERT_TRUE(Access::ResetDecision(*scene));
-    EXPECT_TRUE(Access::ResetConfirmationRouted(*scene));
-    // The Reset decision and the publication become ready before the same pump.
-    *Access::ResetDecision(*scene) = true;
-    EXPECT_FALSE(Access::ResetQueued(*scene));
+    EXPECT_FALSE(Access::ResetDecision(*scene));
     EXPECT_FALSE(Access::ControlIdle(*scene));
 
     finish.set_value();
     ASSERT_TRUE(Access::WaitForSave(*scene));
     scene->PumpDeviceAndFileControls();
     EXPECT_TRUE(Access::ControlIdle(*scene));
-    EXPECT_EQ("Session reset", Access::FileStatus(*scene));
+    EXPECT_EQ("Injected publication failure", Access::FileStatus(*scene));
     scene->Shutdown();
 }
 

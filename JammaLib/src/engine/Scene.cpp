@@ -649,9 +649,7 @@ ActionResult Scene::OnAction(GuiAction action)
 	}
 	else if (const auto reset=std::get_if<Settings::ResetAll>(&*change))
 	{
-		const bool operationBusy = !_operation.SavePublishing() &&
-			(_operation.Current() != SessionControl::None || _operation.HoldsWriter());
-		if (operationBusy || _stationManagement.Busy() ||
+		if (_operation.Current() != SessionControl::None || _operation.HoldsWriter() || _stationManagement.Busy() ||
 			_operation.RigSaveInProgress() || _operation.RigSaveDialogOpen())
 		{ _operation.ReportFileOutcome("Another operation is busy; retry Reset All"); return ActionResult::NoAction(); }
         if(!_resetAllDecision)
@@ -2268,7 +2266,6 @@ gui::Workspace::InputPresentation Scene::_WorkspaceInputPresentation() const
 		.Quitting = _isSceneQuitting.load(std::memory_order_acquire), .WriterHeld = _operation.HoldsWriter(),
 		.RigSaveDialogOpen = _operation.RigSaveDialogOpen(),
 		.QuantisationResetRequested = _quantisationInputResetRequested.load(std::memory_order_acquire),
-		.SaveResetConfirmation = _operation.SavePublishing() ? _resetAllDecision : nullptr,
         .MasterChangeAllowedLocked = [this] { return _operation.Current()==SessionControl::None && !_operation.HoldsWriter() && !_CaptureIsBusyLocked() && _audioEngine->CanPublishLocalMasterTiming(); },
 		.Verbose = IsUiVerbose() };
 }
@@ -2528,13 +2525,6 @@ void Scene::_ApplyRuntimeAvailabilityLocked(const SessionControl::RuntimeAvailab
 
 void Scene::PumpDeviceAndFileControls()
 {
-	if (_operation.SavePublishing() && !_operation.IsReplacing())
-	{
-		// Input may accept the reset before Render gets to resolve its dialog.
-		// Give that decision the stopped boundary before polling the Save.
-		_workspace->ResolveChosenConfirmation(_resetAllDecision);
-		_ConsumeResetDecision();
-	}
 	_operation.PumpOnWindow({ _sceneMutex, _stations }, _ControlEffects(), _isSceneQuitting.load(std::memory_order_acquire));
 	_workspace->ApplyControlPresentation(_operation.TakePresentation(), ActionReceiver::shared_from_this());
 }

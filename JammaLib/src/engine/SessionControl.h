@@ -37,7 +37,7 @@ namespace engine
 		std::mutex& LifecycleMutex() { return _lifecycleMutex; }
 		bool HoldsWriter() const { return _writer.owns_lock(); }
 		void AcquireSessionActivationWriter() { _writer = std::unique_lock(_lifecycleMutex); }
-		bool SavePublishing() const noexcept { return _savePublishing; }
+		bool SavePublishing() const noexcept { return _savePublication.valid(); }
 		bool SessionLoadPending() const noexcept { return Current() == LoadPreflight || Current() == Load; }
 		std::optional<std::uint64_t> LoadPreflightIdentity() const noexcept
 		{ return Current() == LoadPreflight && !IsReplacing() ? std::optional{Identity()} : std::nullopt; }
@@ -257,8 +257,6 @@ namespace engine
 		std::future<SavePublicationResult> _savePublication;
 		std::chrono::steady_clock::time_point _saveHoldStarted{};
 		std::chrono::milliseconds _saveSnapshotDuration{};
-		bool _savePublishing = false;
-		std::optional<SessionResetMode> _resetAfterSave;
 		bool _panelLoadRequested = false;
 		std::mutex _midiLifecycleMutex;
 		std::atomic<bool> _midiRefreshRequested{ false };
@@ -305,11 +303,11 @@ namespace engine
 		void _ConfirmAudioUnavailable(StationAccess access, const Effects& effects);
 		void _ApplyAudioCandidate(const audio::AudioStreamParams& actual, DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects, std::string& error);
 		void _CaptureSession(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects);
-		void _PollSave(StationAccess access, const Effects& effects);
+		void _PollSave(StationAccess access);
 		SavePublicationResult _TakeSavePublication();
 		static DefaultJamWriteResult _WriteStartupDefault(const DefaultJamSaver& saveDefault, const std::wstring& path);
 		void _RecordSaveOutcome(SavePublicationResult& publication);
-		void _FinishSave(SavePublicationResult publication, StationAccess access, const Effects& effects);
+		void _FinishSave(SavePublicationResult publication, StationAccess access);
 		void _ResetWhileQuiescent(SessionResetMode mode, const Effects& effects);
 		void _RefreshMidiIfNeeded(StationAccess access, const Effects& effects, bool quitting);
 		void _ReconcileMidiDeviceRequestOnJob(StationAccess access, const Effects& effects, bool quitting);

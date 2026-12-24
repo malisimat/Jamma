@@ -973,7 +973,7 @@ TEST(AsioStreamRecovery, SessionSaveHoldsAudioUntilPublicationAndLocalFinalizati
 		EXPECT_FALSE(control.ConsumeSavedLoadContinuation());
 		EXPECT_FALSE(control.HoldsWriter());
 		EXPECT_EQ(SessionControl::None, control.Current());
-		EXPECT_EQ(scenario == Scenario::ResetWhileWriting, resetApplied);
+		EXPECT_FALSE(resetApplied);
 		EXPECT_EQ(closing, defaultApplied);
 		const bool held = scenario == Scenario::AlreadyPaused || scenario == Scenario::PauseWhileWriting ||
 			scenario == Scenario::DriverReset || closing;
