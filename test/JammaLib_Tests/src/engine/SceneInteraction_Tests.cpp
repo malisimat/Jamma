@@ -818,6 +818,26 @@ TEST(Scene, MidiEditorDefaultsToFirstPopulatedWiredChannel) {
 	EXPECT_EQ(loops[0], candidate); // Explicit loop hover retains that stream, even when empty.
 }
 
+TEST(Scene, NinjamDisconnectClosesTempoPromptBeforeNextFrame) {
+	class TempoPromptScene : public TestScene
+	{
+	public:
+		void ShowTempoPrompt()
+		{
+			_workspace->SynchronizeTempoPrompt(ninjam::NinjamTempoProposal{
+				{ 1u, 1u }, { 144000u, 44100u, 18000u, 147.0f, 8u } });
+		}
+		bool TempoPromptOpen() const { return _workspace->PopupOpen(); }
+	};
+	TempoPromptScene scene;
+	scene.ShowTempoPrompt();
+	ASSERT_TRUE(scene.TempoPromptOpen());
+
+	scene.DisconnectNinjam();
+
+	EXPECT_FALSE(scene.TempoPromptOpen());
+}
+
 TEST(SceneReset, ConnectedEmptyPreservesTimingAndEachDisconnectClearsOnce) {
 	SceneParams sceneParams{ base::DrawableParams(),
 		base::MoveableParams(),

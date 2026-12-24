@@ -181,9 +181,14 @@ void Scene::ConnectNinjam(const std::string& host,
 
 void Scene::DisconnectNinjam()
 {
+	// The window thread may already hold the lifecycle writer during session reset.
+	// Exclude the whole job pump so a snapshot taken before Stop cannot restore timing.
+	std::unique_lock lifecycle(_operation.LifecycleMutex(), std::defer_lock);
+	if (!_operation.HoldsWriter()) lifecycle.lock();
 	{
 		std::scoped_lock lock(_sceneMutex);
 		_ApplyNinjamTimingUpdate(_networkService->ResetTempoSyncOnDisconnect());
+		_workspace->SynchronizeTempoPrompt(std::nullopt);
 		_SetNinjamMetronomeSession(false);
 	}
 	if (_loggingConfig.Event == "verbose")
