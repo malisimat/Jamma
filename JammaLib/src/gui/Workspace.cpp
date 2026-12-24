@@ -786,6 +786,8 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 	if (presentation.Quitting) return ActionResult::NoAction();
 	if (presentation.WriterHeld)
 	{
+		if (_runtimeDialogs.IsActiveConfirmation(_popupManager, presentation.SaveResetConfirmation))
+			return _popupManager.OnAction(action);
 		// File controls remain reachable; their owner performs operation admission.
 		if (!_popupManager.IsOpen() && !presentation.RigSaveDialogOpen)
 			if (auto result = _RouteSettingsTouch(action)) return *result;
@@ -1740,7 +1742,12 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 		if (!_popupManager.IsOpen() && !_focusManager.IsEditingText() && !(*_editor).IsEditingText())
 			return ActionResult::NoAction();
 	}
-	if (presentation.WriterHeld) return ActionResult::NoAction();
+	if (presentation.WriterHeld)
+	{
+		if (_runtimeDialogs.IsActiveConfirmation(_popupManager, presentation.SaveResetConfirmation))
+			return _popupManager.OnAction(action);
+		return ActionResult::NoAction();
+	}
 	if (suppressedKey && !contextual) return ActionResult::NoAction();
 	if (27u == action.KeyChar && _interaction.OwnsPointer())
 	{

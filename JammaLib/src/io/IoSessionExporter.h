@@ -29,6 +29,26 @@ namespace io
             std::string Error;
         };
 
+        class PreparedDestination;
+        using Publication = std::move_only_function<ExportResult()>;
+        static std::shared_ptr<const PreparedDestination> PrepareDestination(
+            const std::wstring& exportDir, bool numbered, ExportResult& result);
+        // The caller owns the audio hold and MIDI/structural writer exclusions.
+        // The returned publication owns its data and can run on a worker.
+        static Publication CaptureForPublication(const std::vector<std::shared_ptr<engine::Station>>& stations,
+            const std::shared_ptr<const engine::RigSnapshot>& rigSnapshot,
+            const engine::Quantiser& quantisation,
+            io::JamFile::GlobalMidiQuantState globalMidiQuantState,
+            double transportOffsetLoopFrac,
+            const io::UserConfig& userConfig,
+            const audio::AudioStreamParams& streamParams,
+            audio::AudioHost* host,
+            std::mutex& sceneMutex,
+            std::shared_ptr<const PreparedDestination> destination,
+            const engine::PerformanceGroups* groups,
+            ExportResult& result,
+            const VstSaveState* vstState = nullptr);
+
         // Control owner excludes job/UI/trigger writers before calling.
         // beforeCapture runs quiescent, outside Scene mutex, to exclude MIDI
         // writers and recheck capture admission. afterCapture releases caller
@@ -68,6 +88,8 @@ namespace io
 			const std::shared_ptr<ninjam::NinjamController>& ninjamController,
 			const std::wstring& exportDir, const engine::PerformanceGroups* groups = nullptr);
     private:
+        class CapturedSession;
+        static ExportResult Publish(CapturedSession& capture);
         static ExportResult ExportToDirectory(const std::vector<std::shared_ptr<engine::Station>>& stations,
             const std::shared_ptr<const engine::RigSnapshot>& rigSnapshot,
             const engine::Quantiser& quantisation,

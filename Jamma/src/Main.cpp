@@ -1029,7 +1029,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			MessageBoxW(owner,wideMessage.c_str(),wideTitle.c_str(),MB_OK | MB_ICONWARNING);
 		});
 		if (const auto currentDefaults = LoadIni(initPath))
-			scene.value()->Controls().SetDefaultJamSaver(currentDefaults->Jam, [&](const std::wstring& savedPath) {
+			scene.value()->Controls().SetDefaultJamSaver(currentDefaults->Jam, [initPath](const std::wstring& savedPath)
+				-> SessionControls::DefaultJamWriteResult {
 			auto current = LoadIni(initPath);
 			if (!current) return false;
 			current->Jam = savedPath;
@@ -1037,9 +1038,11 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			current->JamOrigin = "user";
 			std::stringstream stream;
 			if (!io::InitFile::ToStream(*current, stream) || !UpdateIni(initPath, stream.str())) return false;
-			*defaults = *current;
-			return true;
-		});
+				return SessionControls::DefaultJamWriteResult{std::move(*current)};
+			}, [&](const io::InitFile& updated) {
+				*defaults = updated;
+				hardwareDefaults->store(std::make_shared<const io::InitFile>(updated), std::memory_order_release);
+			});
 	};
 	configureDefaultJamSave();
 	hardwareDefaults->store(std::make_shared<const io::InitFile>(*defaults), std::memory_order_release);

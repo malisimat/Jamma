@@ -49,6 +49,15 @@ namespace gui
 			_pending.push_back({std::move(title),std::move(message),std::move(accept),decision});
 			return decision;
 		}
+		bool IsActiveConfirmation(const GuiPopupManager& manager, const RuntimeDialogDecision& decision) const
+		{
+			return decision && _active && _active->Decision == decision && manager.Top() == _popup;
+		}
+		void ResolveChosenConfirmation(GuiPopupManager& manager, const RuntimeDialogDecision& decision)
+		{
+			if (IsActiveConfirmation(manager, decision) && _receiver->Choice.has_value())
+				_Close(manager, *_receiver->Choice);
+		}
 		void SetFallback(Fallback fallback) { _fallback = std::move(fallback); }
 		void Pump(GuiPopupManager& manager, utils::Size2d viewport, bool rendererAvailable)
 		{

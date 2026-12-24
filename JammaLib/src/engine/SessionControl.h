@@ -3,6 +3,7 @@
 #include "SessionControls.h"
 #include <atomic>
 #include <functional>
+#include <future>
 #include <unordered_map>
 #include <vector>
 #include <utility>
@@ -34,6 +35,7 @@ namespace engine
 		// Job/startup/teardown callers retain their existing lock scopes.
 		std::mutex& LifecycleMutex() { return _lifecycleMutex; }
 		bool HoldsWriter() const { return _writer.owns_lock(); }
+		bool SavePublishing() const noexcept { return _savePublishing; }
 		void ReleaseWriter() { if (_writer.owns_lock()) _writer.unlock(); }
 		bool AdmissionPending() const { return _admissionPending.load(std::memory_order_acquire); }
 		bool InputClosed() const { return _inputClosed; }
@@ -54,15 +56,14 @@ namespace engine
 			std::optional<unsigned int> PreviousSampleRate;
 			std::optional<io::UserConfig::AudioSettings> ConfirmedGeneratedAudio;
 		};
-		using Restore = std::function<bool(std::string&)>;
 		struct Effects
 		{
 			// Eligibility/export run outside Scene lock; runtime application holds it.
 			// These synchronous effects never retain borrowed values or callbacks.
 			std::function<Eligibility()> CheckEligibility;
 			std::function<void(const RuntimeAvailability&)> ApplyRuntimeAvailabilityLocked;
-			std::function<io::IoSessionExporter::ExportResult(const std::wstring&, const audio::AudioStreamParams&,
-				const Restore&, const Restore&, const std::function<bool()>&)> CaptureSession;
+			std::function<io::IoSessionExporter::Publication(std::shared_ptr<const io::IoSessionExporter::PreparedDestination>,
+				const audio::AudioStreamParams&, io::IoSessionExporter::ExportResult&)> CaptureSession;
 			std::function<void(SessionResetMode)> ResetSessionWhileQuiescent;
 		};
 		template<class T> struct Candidate { T Value; std::uint64_t Revision = 0u; };
@@ -130,13 +131,19 @@ namespace engine
 		void RequestSessionLoad(std::wstring path, const Effects& effects);
 		std::wstring TakeReadySessionLoad() override;
 		void FinishSessionLoad(bool replaced, const std::string& error, StationAccess access);
-		bool FinishOperation(std::string* restorationError, StationAccess access);
-		void CompleteSessionSave(bool success, const std::wstring& path, const std::string& error, std::wstring folder, bool asDefault);
+		bool FinishOperation(std::string* restorationError, StationAccess access, bool reportInFileStatus = true);
+		void CompleteSessionSave(bool success, const std::wstring& path, const std::string& error, std::wstring folder,
+			bool asDefault, std::optional<DefaultJamWriteResult> defaultWrite = std::nullopt);
 		const std::wstring& SessionSaveFolder() const noexcept { return _sessionSaveFolder; }
 		void ReportFileStatus(const std::string& status);
 		void ReportFileOutcome(const std::string& status) override;
 		void SetSessionSaveFolder(std::wstring folder) override { _sessionSaveFolder = std::move(folder); }
-		void SetDefaultJamSaver(std::wstring path, std::function<bool(const std::wstring&)> saver) override { _defaultJamPath = std::move(path); _defaultJamSaver = std::move(saver); }
+		void SetDefaultJamSaver(std::wstring path, DefaultJamSaver saver, DefaultJamApplied applied = {}) override
+		{
+			_defaultJamPath = std::move(path);
+			_defaultJamSaver = std::move(saver);
+			_defaultJamApplied = std::move(applied);
+		}
 		void SetCurrentJamPath(std::wstring path) override { _currentJamPath = std::move(path); }
 		const std::wstring& CurrentJamPath() const noexcept override { return _currentJamPath; }
 		bool ConsumePanelLoadRequest() override { return std::exchange(_panelLoadRequested, false); }
@@ -215,8 +222,21 @@ namespace engine
 		std::function<std::wstring(const std::wstring&)> _pickSessionDirectory;
 		std::wstring _sessionSaveFolder, _pendingSaveFolder, _pendingLoadPath;
 		std::wstring _defaultJamPath, _currentJamPath;
-		std::function<bool(const std::wstring&)> _defaultJamSaver;
+		DefaultJamSaver _defaultJamSaver;
+		DefaultJamApplied _defaultJamApplied;
 		bool _pendingSaveAsDefault = false;
+		struct SavePublicationResult
+		{
+			io::IoSessionExporter::ExportResult File;
+			std::chrono::milliseconds Duration{};
+			DefaultJamWriteResult DefaultWrite;
+			std::chrono::milliseconds DefaultDuration{};
+		};
+		std::future<SavePublicationResult> _savePublication;
+		std::chrono::steady_clock::time_point _saveHoldStarted{};
+		std::chrono::milliseconds _saveSnapshotDuration{};
+		bool _savePublishing = false;
+		std::optional<SessionResetMode> _resetAfterSave;
 		bool _panelLoadRequested = false;
 		std::mutex _midiLifecycleMutex;
 		std::atomic<bool> _midiRefreshRequested{ false };
@@ -263,6 +283,12 @@ namespace engine
 		void _ConfirmAudioUnavailable(StationAccess access, const Effects& effects);
 		void _ApplyAudioCandidate(const audio::AudioStreamParams& actual, DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects, std::string& error);
 		void _CaptureSession(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects);
+		void _PollSave(StationAccess access, const Effects& effects);
+		SavePublicationResult _TakeSavePublication();
+		static DefaultJamWriteResult _WriteStartupDefault(const DefaultJamSaver& saveDefault, const std::wstring& path);
+		void _RecordSaveOutcome(SavePublicationResult& publication);
+		void _FinishSave(SavePublicationResult publication, StationAccess access, const Effects& effects);
+		void _ResetWhileQuiescent(SessionResetMode mode, const Effects& effects);
 		void _RefreshMidiIfNeeded(StationAccess access, const Effects& effects, bool quitting);
 		void _ReconcileMidiDeviceRequestOnJob(StationAccess access, const Effects& effects, bool quitting);
 		bool _ValidateAudioDraft(std::string& error, const Effects& effects) const;

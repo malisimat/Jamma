@@ -306,6 +306,7 @@ namespace engine
 		void _HandleReclockArm();
 		void _ResetSessionWhileQuiescent(SessionResetMode mode);
 		gui::RuntimeDialogDecision _resetAllDecision;
+		void _ConsumeResetDecision();
         SessionResetMode _resetDecisionMode=SessionResetMode::PreserveStationVsts;
 		void _SetQuantisation(unsigned int quantiseSamps, utils::Timer::QuantisationType quantisation);
 		void _SetMidiQuantisationGrain(unsigned int grainSamps, const char* source);

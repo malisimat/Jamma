@@ -9,6 +9,7 @@
 #include <bitset>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <tuple>
 #include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
@@ -172,6 +173,31 @@ namespace engine
         static void SetFileControls(Scene& scene, bool enabled) { scene._workspace->Settings().SetSessionEnabled(enabled, enabled); scene._workspace->MainPanel()->SetRigSaveEnabled(enabled); }
         static gui::RuntimeDialogDecision ResetDecision(Scene& scene) { return scene._resetAllDecision; }
         static void ResolveReset(Scene& scene, bool accept) { ASSERT_TRUE(scene._resetAllDecision); *scene._resetAllDecision = accept; scene.AdvanceUiAnimations(); }
+        static bool StartDelayedSave(Scene& scene, std::shared_future<void> release)
+        {
+            auto effects = scene._ControlEffects();
+            effects.CaptureSession = [release](auto, const auto&, auto&) {
+                return io::IoSessionExporter::Publication{[release] {
+                    release.get();
+                    io::IoSessionExporter::ExportResult result;
+                    result.Error = "Injected publication failure";
+                    return result;
+                }};
+            };
+            auto& operation = scene._operation;
+            operation.Begin(SessionControl::Save);
+            operation.NextIdentity();
+            operation._writer = std::unique_lock(operation.LifecycleMutex());
+            operation._pendingSaveFolder = TestPaths::FixtureDirectory().wstring();
+            operation._CaptureSession(scene._audioEngine->GetStreamParams(), {scene._sceneMutex, scene._stations}, effects);
+            return operation.SavePublishing();
+        }
+        static bool WaitForSave(Scene& scene)
+        { return scene._operation._savePublication.wait_for(std::chrono::seconds(5)) == std::future_status::ready; }
+        static bool PlaybackRequested(Scene& scene) { return scene._operation.PlaybackRequested(); }
+        static bool ResetQueued(Scene& scene) { return scene._operation._resetAfterSave.has_value(); }
+        static bool ResetConfirmationRouted(Scene& scene)
+        { return scene._WorkspaceInputPresentation().SaveResetConfirmation == scene._resetAllDecision; }
         static unsigned long ClockLength(Scene& scene) { return scene._quantisation.Clock()->SeedSourceLength(); }
         static void SetClock(Scene& scene) { scene._quantisation.Clock()->SetSeedSourceLength(96000ul); }
         static void SetResetQuantisationState(Scene& scene)
@@ -426,16 +452,37 @@ namespace engine
         }
         static void RemoteGrid(Scene& scene, const engine::RemoteTransportGeometry& geometry, std::int64_t origin)
         { std::scoped_lock lock(scene._sceneMutex); scene._quantisation.SetRemoteMidiGrid(geometry, origin, scene._stations); }
-        static io::IoSessionExporter::ExportResult SaveOffline(Scene& scene, const std::wstring& directory)
+        static io::IoSessionExporter::ExportResult SaveOffline(Scene& scene, const std::wstring& directory,
+            std::unique_lock<std::mutex>& jobExclusion)
         {
             auto effects=scene._ControlEffects(); const auto capture=effects.CaptureSession;
             io::IoSessionExporter::ExportResult result;
-            effects.CaptureSession=[&](const auto& folder,const auto& actual,const auto& restore,const auto& eligible,
-                const auto& playbackRequested) {
-                result=capture(folder,actual,restore,eligible,playbackRequested); return result;
+            effects.CaptureSession=[&](auto destination, const auto& actual, auto& captureResult) {
+                auto publication = capture(std::move(destination), actual, captureResult);
+                if (!publication)
+                {
+                    result = captureResult;
+                    return io::IoSessionExporter::Publication{};
+                }
+                return io::IoSessionExporter::Publication{[&result, publication = std::move(publication)]() mutable {
+                    result = publication();
+                    return result;
+                }};
             };
-            scene._operation._pendingSaveFolder=directory;
-            scene._operation._CaptureSession(scene._audioEngine->GetStreamParams(),{scene._sceneMutex,scene._stations},effects);
+            auto& operation = scene._operation;
+            operation.Begin(SessionControl::Save);
+            // These fixtures exclude the job while staging pending audio state.
+            // Transfer that same lease into Save instead of taking it twice.
+            operation._writer = std::move(jobExclusion);
+            operation._pendingSaveFolder = directory;
+            const SessionControl::StationAccess access{scene._sceneMutex, scene._stations};
+            operation._CaptureSession(scene._audioEngine->GetStreamParams(), access, effects);
+            if (operation._savePublication.valid())
+            {
+                operation._savePublication.wait();
+                operation._PollSave(access, effects);
+            }
+            jobExclusion = std::unique_lock(operation.LifecycleMutex());
             return result;
         }
         static bool Export(Scene& scene, const std::wstring& directory)
@@ -3143,6 +3190,38 @@ TEST_F(SceneRoutingIntegrationTest, SaveControlsRemainEnabledWhileLoadKeepsItsBu
     exclusion.unlock(); scene->Shutdown();
 }
 
+TEST_F(SceneRoutingIntegrationTest, DelayedSaveAcceptsPauseAndConfirmedResetFromSessionControls)
+{
+    using Access = engine::SourceLossIntegrationTestAccess;
+    auto scene = FreshScene({Station("Empty")}, {});
+    ASSERT_TRUE(scene);
+    std::promise<void> finish;
+    ASSERT_TRUE(Access::StartDelayedSave(*scene, finish.get_future().share()));
+    ASSERT_TRUE(Access::PlaybackRequested(*scene));
+
+    actions::GuiAction command;
+    command.ElementType = actions::GuiAction::ACTIONELEMENT_BUTTON;
+    command.Index = 7013u; // Pause
+    scene->OnAction(command);
+    EXPECT_FALSE(Access::PlaybackRequested(*scene));
+
+    command.Index = 7214u; // Reset session
+    scene->OnAction(command);
+    ASSERT_TRUE(Access::ResetDecision(*scene));
+    EXPECT_TRUE(Access::ResetConfirmationRouted(*scene));
+    // The Reset decision and the publication become ready before the same pump.
+    *Access::ResetDecision(*scene) = true;
+    EXPECT_FALSE(Access::ResetQueued(*scene));
+    EXPECT_FALSE(Access::ControlIdle(*scene));
+
+    finish.set_value();
+    ASSERT_TRUE(Access::WaitForSave(*scene));
+    scene->PumpDeviceAndFileControls();
+    EXPECT_TRUE(Access::ControlIdle(*scene));
+    EXPECT_EQ("Session reset", Access::FileStatus(*scene));
+    scene->Shutdown();
+}
+
 TEST_F(SceneRoutingIntegrationTest, EmptyJamSaveDestinationFallbackCancellationFailureAndRepeatedAdmission)
 {
     using Access = engine::SourceLossIntegrationTestAccess;
@@ -3954,7 +4033,7 @@ TEST_F(SceneRoutingIntegrationTest, ImmediateOfflineSaveAdoptsPendingManualInten
     auto admitted=Access::BorrowMute(*scene); ASSERT_TRUE(admitted); ASSERT_EQ(1u,admitted->Takes.size()); EXPECT_EQ(take,admitted->Takes[0].Take); EXPECT_TRUE(admitted->Takes[0].Muted); admitted.reset();
     EXPECT_FALSE(take->GetTweakState() & base::Tweakable::TWEAKSTATE_MUTED); // No callback has consumed the admitted intent.
     const ScopedMuteDirectory ownedDirectory("jamma-pending-mute-save-"); const auto& directory=ownedDirectory.Path;
-    const auto saved=Access::SaveOffline(*scene,directory.wstring()); ASSERT_TRUE(saved.Success) << saved.Error;
+    const auto saved=Access::SaveOffline(*scene,directory.wstring(),job); ASSERT_TRUE(saved.Success) << saved.Error;
     std::ifstream file(std::filesystem::path(saved.Path)); std::stringstream json; json<<file.rdbuf();
     auto jam=io::JamFile::FromStream(std::move(json)); ASSERT_TRUE(jam); ASSERT_EQ(1u,jam->Stations.size());
     ASSERT_EQ(1u,jam->Stations[0].LoopTakes.size());
@@ -4036,7 +4115,7 @@ TEST_F(SceneRoutingIntegrationTest, OfflineSaveCommitsReleasedMarqueeButCancelsA
         if(commit) { press.State=actions::TouchAction::TOUCH_UP; press.Position=move.Position; press.MouseButtonsDown=0u; scene->OnAction(press); }
         else { ASSERT_TRUE(Access::ApplyMuteBoundary(*scene)); ASSERT_TRUE(station->RetainedMuted()); }
         const ScopedMuteDirectory ownedDirectory("jamma-marquee-save-"); const auto& directory=ownedDirectory.Path;
-        const auto saved=Access::SaveOffline(*scene,directory.wstring()); ASSERT_TRUE(saved.Success) << saved.Error;
+        const auto saved=Access::SaveOffline(*scene,directory.wstring(),job); ASSERT_TRUE(saved.Success) << saved.Error;
         std::ifstream file(std::filesystem::path(saved.Path)); std::stringstream json; json<<file.rdbuf();
         auto jam=io::JamFile::FromStream(std::move(json)); ASSERT_TRUE(jam); ASSERT_EQ(1u,jam->Stations.size());
         EXPECT_EQ(commit,jam->Stations[0].Muted); EXPECT_EQ(commit,station->RetainedMuted());
@@ -4150,7 +4229,7 @@ TEST_F(SceneRoutingIntegrationTest, RestoredChosenMasterAndOtherCompletedSourceR
     ASSERT_EQ(engine::Quantiser::MasterOutcome::Applying,Access::AssignMaster(*source,chosen).Outcome); Access::ActivateMaster(*source);
     ASSERT_TRUE(Access::ChosenMaster(*source));
     const ScopedMuteDirectory directory("jamma-chosen-master-scene-");
-    const auto saved=Access::SaveOffline(*source,directory.Path.wstring()); ASSERT_TRUE(saved.Success) << saved.Error;
+    const auto saved=Access::SaveOffline(*source,directory.Path.wstring(),sourceJob); ASSERT_TRUE(saved.Success) << saved.Error;
     std::ifstream file(std::filesystem::path(saved.Path)); std::stringstream bytes; bytes<<file.rdbuf();
     const auto jam=io::JamFile::FromStream(std::move(bytes)); ASSERT_TRUE(jam); ASSERT_TRUE(jam->ChosenMaster); file.close();
     const auto rig=source->AcceptedRigSnapshot()->Rig; sourceJob.unlock(); source->Shutdown();
@@ -4185,7 +4264,7 @@ TEST_F(SceneRoutingIntegrationTest, RestoredChosenMasterAndOtherCompletedSourceR
         else
         {
             EXPECT_FALSE(Access::ChosenMaster(*restored)); EXPECT_EQ(before,Access::MasterClock(*restored));
-            const auto resaved=Access::SaveOffline(*restored,directory.Path.wstring()); ASSERT_TRUE(resaved.Success) << resaved.Error;
+            const auto resaved=Access::SaveOffline(*restored,directory.Path.wstring(),job); ASSERT_TRUE(resaved.Success) << resaved.Error;
             std::ifstream again(std::filesystem::path(resaved.Path)); std::stringstream contents; contents<<again.rdbuf();
             const auto unknown=io::JamFile::FromStream(std::move(contents)); ASSERT_TRUE(unknown); EXPECT_FALSE(unknown->ChosenMaster); EXPECT_TRUE(unknown->MasterAudioLoopId.empty());
         }

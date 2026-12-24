@@ -98,6 +98,7 @@ namespace gui
 			const io::UserConfig& Config;
 			unsigned int SampleRate;
 			bool Quitting, WriterHeld, RigSaveDialogOpen, QuantisationResetRequested;
+			RuntimeDialogDecision SaveResetConfirmation;
             std::function<bool()> MasterChangeAllowedLocked;
             bool Verbose;
 		};
@@ -164,6 +165,8 @@ namespace gui
 		void CloseTakeDitch() { _popupManager.Close(_takeDitchDialog); }
 		void CloseStationRemoval() { _popupManager.Close(_stationDeleteDialog); }
 		void PumpNativeControls() { _racks->Pump(); _runtimeDialogs.Pump(_popupManager, _size, _runtimeRendererReady); }
+		void ResolveChosenConfirmation(const RuntimeDialogDecision& decision)
+		{ _runtimeDialogs.ResolveChosenConfirmation(_popupManager, decision); }
         void ResetSessionEditor() { _editor->ResetSession(); _undoHistory.Clear(); }
 		void ResetRackControls() { _racks->Reset(); }
 		void FinishRenderer() { _runtimeRendererReady = false; _runtimeDialogs.Pump(_popupManager, _size, false); }

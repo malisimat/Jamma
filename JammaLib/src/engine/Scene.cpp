@@ -448,16 +448,20 @@ void Scene::UpdateCamera()
 		{ _sceneMutex, _stations }, _WorkspaceInputPresentation());
 }
 
+void Scene::_ConsumeResetDecision()
+{
+	if (!_resetAllDecision || !_resetAllDecision->has_value()) return;
+	const bool accepted = **_resetAllDecision;
+	_resetAllDecision.reset();
+	if (accepted) _operation.RequestReset(_ControlEffects(), _resetDecisionMode);
+}
+
 bool Scene::AdvanceUiAnimations()
 {
 	// Native picker/editor calls can pump Windows messages; never hold the
 	// scene lock while processing a captured rack gesture.
 	_workspace->PumpNativeControls();
-	if (_resetAllDecision && _resetAllDecision->has_value())
-	{
-		const bool accepted = **_resetAllDecision; _resetAllDecision.reset();
-		if (accepted) _operation.RequestReset(_ControlEffects(),_resetDecisionMode);
-	}
+	_ConsumeResetDecision();
 	if (_quantisationInputResetRequested.exchange(false, std::memory_order_acq_rel))
 		_workspace->ReleaseQuantisationInput({ _sceneMutex, _stations }, _WorkspaceInputPresentation());
 	std::scoped_lock lock(_sceneMutex);
@@ -620,7 +624,9 @@ ActionResult Scene::OnAction(GuiAction action)
 	}
 	else if (const auto reset=std::get_if<Settings::ResetAll>(&*change))
 	{
-		if (_operation.Current() != SessionControl::None || _operation.HoldsWriter() || _stationManagement.Busy() ||
+		const bool operationBusy = !_operation.SavePublishing() &&
+			(_operation.Current() != SessionControl::None || _operation.HoldsWriter());
+		if (operationBusy || _stationManagement.Busy() ||
 			_operation.RigSaveInProgress() || _operation.RigSaveDialogOpen())
 		{ _operation.ReportFileOutcome("Another operation is busy; retry Reset All"); return ActionResult::NoAction(); }
         if(!_resetAllDecision)
@@ -2235,6 +2241,7 @@ gui::Workspace::InputPresentation Scene::_WorkspaceInputPresentation() const
 		.Quitting = _isSceneQuitting.load(std::memory_order_acquire), .WriterHeld = _operation.HoldsWriter(),
 		.RigSaveDialogOpen = _operation.RigSaveDialogOpen(),
 		.QuantisationResetRequested = _quantisationInputResetRequested.load(std::memory_order_acquire),
+		.SaveResetConfirmation = _operation.SavePublishing() ? _resetAllDecision : nullptr,
         .MasterChangeAllowedLocked = [this] { return _operation.Current()==SessionControl::None && !_operation.HoldsWriter() && !_CaptureIsBusyLocked() && _audioEngine->CanPublishLocalMasterTiming(); },
 		.Verbose = IsUiVerbose() };
 }
@@ -2444,25 +2451,28 @@ SessionControl::Effects Scene::_ControlEffects()
 				_stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen(), saveRackBusy};
 		},
 		[this](const SessionControl::RuntimeAvailability& update) { _ApplyRuntimeAvailabilityLocked(update); },
-		[this](const std::wstring& folder, const audio::AudioStreamParams& actual, const SessionControl::Restore& restore,
-			const SessionControl::Restore& eligible, const std::function<bool()>& playbackRequested) {
+		[this](std::shared_ptr<const io::IoSessionExporter::PreparedDestination> destination,
+			const audio::AudioStreamParams& actual, io::IoSessionExporter::ExportResult& result) {
 			bool restorationReady = true;
+			bool cancelledPreview = false;
 			{
 				std::scoped_lock lock(_sceneMutex);
-				if (_performanceGroups.MuteMarqueeActive()) restorationReady = _performanceGroups.CancelMuteMarquee(_stations,
-					[this](auto application) { _PublishGroupMuteApplication(std::move(application)); });
+				if (_performanceGroups.MuteMarqueeActive())
+				{
+					cancelledPreview = true;
+					restorationReady = _performanceGroups.CancelMuteMarquee(_stations,
+						[this](auto application) { _PublishGroupMuteApplication(std::move(application)); });
+				}
 				restorationReady &= !_performanceGroups.MuteMarqueeActive();
 			}
-			if (!restorationReady)
+			if (!restorationReady || (cancelledPreview && !_audioEngine->ApplyPendingRigWhileQuiescent()))
 			{
-				io::IoSessionExporter::ExportResult result;
 				result.Error = "Finish restoring mute preview before saving";
-				return result;
+				return io::IoSessionExporter::Publication{};
 			}
-			return io::IoSessionExporter::ExportSessionVersionToDirectory(_stations, AcceptedRigSnapshot(), _quantisation,
+			return io::IoSessionExporter::CaptureForPublication(_stations, AcceptedRigSnapshot(), _quantisation,
 				_globalMidiQuantState, _transportOffsetLoopFrac, _userConfig, actual, _audioEngine.get(), _sceneMutex,
-				_networkService->GetController(), folder, restore, eligible, &_performanceGroups.Groups(), nullptr,
-				playbackRequested);
+				std::move(destination), &_performanceGroups.Groups(), result);
 		},
 		[this](SessionResetMode mode) { _ResetSessionWhileQuiescent(mode); }
 	};
@@ -2491,6 +2501,13 @@ void Scene::_ApplyRuntimeAvailabilityLocked(const SessionControl::RuntimeAvailab
 
 void Scene::PumpDeviceAndFileControls()
 {
+	if (_operation.SavePublishing() && !_operation.IsReplacing())
+	{
+		// Input may accept the reset before Render gets to resolve its dialog.
+		// Give that decision the stopped boundary before polling the Save.
+		_workspace->ResolveChosenConfirmation(_resetAllDecision);
+		_ConsumeResetDecision();
+	}
 	_operation.PumpOnWindow({ _sceneMutex, _stations }, _ControlEffects(), _isSceneQuitting.load(std::memory_order_acquire));
 	_workspace->ApplyControlPresentation(_operation.TakePresentation(), ActionReceiver::shared_from_this());
 }
