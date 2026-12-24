@@ -41,7 +41,7 @@ namespace vst
 
 		std::string LoadVstPlugin(std::wstring path, std::vector<std::uint8_t> initialState);
 		bool LoadManagedVstPlugin(std::wstring path, const std::string& identity);
-		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, Format format, const std::string& ownerId);
+		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, Format format, const std::string& ownerId, bool retainUnavailable = true);
 		void UnloadVstPlugin(std::size_t index);
 		bool UnloadManagedVstPlugin(const std::string& identity);
 		bool OnAction(actions::JobAction action, Format format, const std::string& ownerId);

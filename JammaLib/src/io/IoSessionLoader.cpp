@@ -3,6 +3,9 @@
 #include "NativeMidiSidecar.h"
 #include "../midi/MidiLoop.h"
 #include <algorithm>
+#include <filesystem>
+#include <cmath>
+#include <cwctype>
 #include <iostream>
 #include <set>
 #include <utility>
@@ -12,9 +15,42 @@ using namespace engine;
 using namespace audio;
 
 IoSessionLoader::PreparedMedia IoSessionLoader::PrepareMedia(const JamFile& jam, const std::wstring& directory,
-	std::stop_token stop)
+	std::stop_token stop, const AssetResolver& resolve, std::optional<unsigned int> expectedSampleRate)
 {
 	PreparedMedia result;
+	std::vector<std::filesystem::path> recoveredDirectories;
+	const auto recover = [&](AssetIssue issue, const auto& read, bool& recovered)
+	{
+		const auto savedPath = std::filesystem::path(utils::DecodeUtf8(issue.Name));
+		auto decoded = read((std::filesystem::path(directory) / savedPath).wstring(), false);
+		if (decoded || !resolve) return decoded;
+		for (auto it = recoveredDirectories.rbegin(); it != recoveredDirectories.rend() && !stop.stop_requested(); ++it)
+		{
+			decoded = read((*it / savedPath.filename()).wstring(), true);
+			if (decoded)
+			{
+				std::rotate(it.base() - 1, it.base(), recoveredDirectories.end());
+				recovered = true;
+				return decoded;
+			}
+		}
+		while (!stop.stop_requested())
+		{
+			const auto located = resolve(issue);
+			if (!located || stop.stop_requested()) break;
+			decoded = read(*located, true);
+			if (decoded)
+			{
+				const auto parent = std::filesystem::path(*located).parent_path();
+				std::erase(recoveredDirectories, parent);
+				recoveredDirectories.push_back(parent);
+				recovered = true;
+				break;
+			}
+			issue.Reason = "The selected file could not restore the saved material.";
+		}
+		return decoded;
+	};
 	result.Stations.reserve(jam.Stations.size());
 	for (const auto& station : jam.Stations)
 	{
@@ -28,14 +64,47 @@ IoSessionLoader::PreparedMedia IoSessionLoader::PrepareMedia(const JamFile& jam,
 			for (const auto& loop : take.Loops)
 			{
 				if (stop.stop_requested()) return {};
-				media.Audio.push_back(Loop::ReadSavedSamples(loop, directory));
+				bool recovered = false;
+				const auto read = [&](const std::wstring& path, bool replacement) {
+					return Loop::ReadSavedSamples(loop, path, replacement ? expectedSampleRate : std::nullopt);
+				};
+				media.Audio.push_back(JamFile::IsSafeSidecarPath(loop.Name)
+					? recover({AssetKind::Wav, station.Name + " / " + take.Name, loop.Name,
+						"The original WAV is missing or incompatible."}, read, recovered)
+					: std::nullopt);
+				media.AudioRecovered.push_back(recovered);
 			}
 			media.Midi.reserve(take.MidiStreams.size());
+			auto midiLength = take.MidiPlayLength;
 			for (const auto& midi : take.MidiStreams)
 			{
 				if (stop.stop_requested()) return {};
+				bool recovered = false;
+				const auto read = [&](const std::wstring& path, bool) {
+					auto decoded = LoopTake::ReadSavedMidi(midi, path);
+					if (decoded && resolve)
+					{
+						if (take.MidiPlayIndex >= (midiLength ? midiLength : decoded->LogicalLength))
+							decoded.reset();
+						else if (std::ranges::any_of(decoded->Lanes, [](const auto& lane) {
+							float previous = 0.0f;
+							for (const auto& point : lane.Points)
+							{
+								const auto fraction = static_cast<float>(point.Fraction);
+								if (!std::isfinite(static_cast<float>(point.Value)) || fraction < previous) return true;
+								previous = fraction;
+							}
+							return false;
+						})) decoded.reset();
+					}
+					return decoded;
+				};
 				media.Midi.push_back(JamFile::IsSafeSidecarPath(midi.SidecarPath)
-					? LoopTake::ReadSavedMidi(midi, directory) : std::nullopt);
+					? recover({AssetKind::Midi, station.Name + " / " + take.Name, midi.SidecarPath,
+						"The original MIDI sidecar is missing or incompatible."}, read, recovered)
+					: std::nullopt);
+				media.MidiRecovered.push_back(recovered);
+				if (media.Midi.back() && midiLength == 0ul) midiLength = media.Midi.back()->LogicalLength;
 			}
 		}
 	}
@@ -112,7 +181,8 @@ void IoSessionLoader::AssignMissingIdentities(JamFile& jam)
 
 std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(StationParams stationParams,
 	AudioMixerParams mixerParams, JamFile::Station stationStruct, std::wstring dir,
-	std::vector<LoopTake::PreparedMedia>* prepared, LoopTake::RestoredCounts* restored)
+	std::vector<LoopTake::PreparedMedia>* prepared, LoopTake::RestoredCounts* restored,
+	const LoopTake::VstRestorer& restoreVst, const RackRestorer& restoreRack)
 {
 	LoopTake::RestoredCounts counts;
 	if (prepared && prepared->size() != stationStruct.LoopTakes.size())
@@ -158,6 +228,15 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 				if (savedTake.Loops[loopIndex].VstChain[pluginIndex].Id.empty()) savedTake.Loops[loopIndex].VstChain[pluginIndex].Id
 					= savedTake.Id + ":loop:" + std::to_string(loopIndex) + ":vst:" + std::to_string(pluginIndex);
 	}
+	const auto probeModules = [&](const auto& entries) { return station->CanRestoreRackGroup(entries); };
+	const auto recoverRackPaths = [&](auto& entries, const std::string& owner,
+		bool requireInstrument, const std::string& ingress = {})
+	{
+		return restoreRack
+			&& restoreRack(entries, owner, probeModules, [&](const auto& candidate) {
+				return station->CanRestoreRackGroup(candidate, requireInstrument, ingress);
+			}, true);
+	};
 	for (std::size_t index = 0u; !rackInactive && index < stationStruct.VstChain.size(); )
 	{
 		const auto& vstEntry = stationStruct.VstChain[index];
@@ -165,13 +244,21 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 		if (!vstEntry.GroupId.empty())
 		{
 			while (index < stationStruct.VstChain.size() && stationStruct.VstChain[index].GroupId == vstEntry.GroupId) ++index;
-			if (!station->RestoreStationRackGroup({stationStruct.VstChain.begin() + first, stationStruct.VstChain.begin() + index}))
+			const std::vector<JamFile::VstEntry> original(stationStruct.VstChain.begin() + first,
+				stationStruct.VstChain.begin() + index);
+			auto entries = original;
+			const bool restored = restoreRack && restoreRack(entries, stationStruct.Name, probeModules,
+				[&](const auto& candidate) { return station->RestoreStationRackGroup(candidate, false); }, false);
+			if (!restored && !station->RestoreStationRackGroup(original))
 				std::cerr << "[VST][restore] Station '" << stationStruct.Name << "': rack group " << vstEntry.GroupId << " is unavailable." << std::endl;
 			else counts.VstPlugins += index - first;
 			continue;
 		}
 		std::cout << "[LOAD] Station '" << stationStruct.Name << "': loading VST " << vstEntry.Path << std::endl;
-		if (!station->LoadVstPluginSynchronously(vstEntry))
+		const auto load = [&](JamFile::VstEntry entry, bool retain) {
+			return station->LoadVstPluginSynchronously(std::move(entry), retain);
+		};
+		if (!(restoreVst ? restoreVst(vstEntry, stationStruct.Name, load) : load(vstEntry, true)))
 		{
 			// Restore the station and rig target even when this optional processor is missing.
 			std::cout << "[LOAD] Station '" << stationStruct.Name << "': failed VST " << vstEntry.Path
@@ -202,13 +289,27 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 			!takeStruct.Name.empty() ? takeStruct.Name : utils::GetGuid();
 		auto* takeMedia = prepared ? &(*prepared)[takeCount] : nullptr;
 		LoopTake::RestoredCounts takeCounts;
-		auto take = LoopTake::FromFile(takeParams, takeStruct, dir, takeMedia, &takeCounts);
+		auto take = LoopTake::FromFile(takeParams, takeStruct, dir, takeMedia, &takeCounts, restoreVst);
 		counts.AudioLoops += takeCounts.AudioLoops;
 		counts.MidiStreams += takeCounts.MidiStreams;
 		counts.VstPlugins += takeCounts.VstPlugins;
+		if (!take && takeMedia)
+		{
+			takeMedia->AudioRecovered.clear();
+			takeMedia->MidiRecovered.clear();
+		}
 
 		if (take.has_value())
 		{
+			if (restoreRack)
+			{
+				// Only recover racks of MIDI streams that survived material restoration.
+				const auto restoredRacks = take.value()->MidiStreamRacks();
+				for (auto rack : restoredRacks)
+					if (recoverRackPaths(rack.Configuration.Entries, stationStruct.Name + " / " + takeStruct.Name,
+						true, rack.Configuration.IngressPluginId))
+						take.value()->SetMidiStreamRack(std::move(rack), [] { return true; });
+			}
 			station->AddTake(take.value());
 			// AddTake establishes the station bus count. Saved routes are applied
 			// afterwards so its normal one-to-one defaults cannot overwrite them.
@@ -310,6 +411,14 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 
 	// Validate the complete pending take hierarchy before Scene admits audio.
 	station->RefreshRackLatency();
+	if (stationStruct.RackTemplate)
+		recoverRackPaths(*stationStruct.RackTemplate, stationStruct.Name, false);
+	if (stationStruct.ActiveRack)
+		recoverRackPaths(stationStruct.ActiveRack->Entries, stationStruct.Name, false);
+	for (auto& group : stationStruct.LiveTakeRacks)
+		recoverRackPaths(group.Entries, stationStruct.Name, true);
+	for (auto& group : stationStruct.LiveLoopRacks)
+		recoverRackPaths(group.Entries, stationStruct.Name, true);
 	station->RestoreRackTemplates(std::move(stationStruct.RackTemplate), std::move(stationStruct.LiveTakeRacks),
 		std::move(stationStruct.LiveLoopRacks), stationStruct.RackMode, std::move(stationStruct.ActiveRack),
 		stationStruct.AdoptLegacyRack, std::move(stationStruct.SharedTemplateRoutes));
@@ -320,12 +429,101 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 }
 
 IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile& jam,
-	const RigFile& rig, const std::wstring& directory, PreparedMedia* prepared)
+	const RigFile& rig, const std::wstring& directory, PreparedMedia* prepared, const AssetResolver& resolve)
 {
 	ReconstructedSession result;
 	if (prepared && prepared->Stations.size() != jam.Stations.size())
 		return result;
 	auto media = prepared ? std::exchange(*prepared, PreparedMedia{}) : PreparedMedia{};
+	std::vector<std::filesystem::path> recoveredVstDirectories;
+	LoopTake::VstRestorer restoreVst;
+	RackRestorer restoreRack;
+	const auto extension = [](const std::filesystem::path& path) {
+		auto ext = path.extension().wstring();
+		std::ranges::transform(ext, ext.begin(), [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
+		return ext;
+	};
+	const auto missingModule = [&](const JamFile::VstEntry& entry) {
+		const auto original = std::filesystem::path(utils::DecodeUtf8(entry.Path));
+		const auto expected = extension(original);
+		std::error_code error;
+		return (expected == L".dll" || expected == L".vst3") && !std::filesystem::exists(original, error) && !error;
+	};
+	if (resolve)
+	{
+		restoreVst = [&](const auto& saved, const auto& owner, const auto& load)
+		{
+			const auto original = std::filesystem::path(utils::DecodeUtf8(saved.Path));
+			const auto expected = extension(original);
+			if (!missingModule(saved)) return load(saved, true);
+
+			const auto attempt = [&](const std::filesystem::path& path) {
+				std::error_code error;
+				if (extension(path) != expected || !std::filesystem::exists(path, error)) return false;
+				auto entry = saved;
+				entry.Path = utils::EncodeUtf8(path.wstring());
+				if (!load(std::move(entry), false)) return false;
+				++result.Recovered.VstPlugins;
+				return true;
+			};
+			for (auto it = recoveredVstDirectories.rbegin(); it != recoveredVstDirectories.rend(); ++it)
+			{
+				if (!attempt(*it / original.filename())) continue;
+				std::rotate(it.base() - 1, it.base(), recoveredVstDirectories.end());
+				return true;
+			}
+
+			AssetIssue issue{AssetKind::Vst, owner, saved.Path, "The original VST module is missing."};
+			while (const auto located = resolve(issue))
+			{
+				if (attempt(*located))
+				{
+					const auto parent = std::filesystem::path(*located).parent_path();
+					std::erase(recoveredVstDirectories, parent);
+					recoveredVstDirectories.push_back(parent);
+					return true;
+				}
+				issue.Reason = "The selected VST could not open or restore the saved plugin state.";
+			}
+			return load(saved, true);
+		};
+		restoreRack = [&](auto& entries, const auto& owner, const auto& probe, const auto& finish, bool deferred)
+		{
+			std::vector<std::size_t> missing;
+			for (std::size_t index = 0u; index < entries.size(); ++index)
+				if (missingModule(entries[index])) missing.push_back(index);
+			if (missing.empty()) return false;
+
+			// An installed member can make the rack unavailable regardless of the selected replacement.
+			auto installed = entries;
+			std::erase_if(installed, missingModule);
+			if (!installed.empty() && !probe(installed))
+			{
+				if (deferred) result.Skipped.VstPlugins += entries.size();
+				return false;
+			}
+
+			auto candidate = entries;
+			auto priorDirectories = recoveredVstDirectories;
+			const auto priorCount = result.Recovered.VstPlugins;
+			for (const auto index : missing)
+			{
+				const auto attempt = [&](JamFile::VstEntry located, bool retain) {
+					if (retain) return false;
+					candidate[index] = std::move(located);
+					if (index == missing.back()) return finish(candidate);
+					return probe(std::vector<JamFile::VstEntry>{candidate[index]});
+				};
+				if (restoreVst(entries[index], owner, attempt)) continue;
+				recoveredVstDirectories = std::move(priorDirectories);
+				result.Recovered.VstPlugins = priorCount;
+				if (deferred) result.Skipped.VstPlugins += entries.size();
+				return false;
+			}
+			entries = std::move(candidate);
+			return true;
+		};
+	}
 	JamFile restoredJam = jam;
 	AssignMissingIdentities(restoredJam);
 	result.HudAudioInputCount = std::max(1u, rig.User.Audio.NumChannelsIn);
@@ -363,7 +561,17 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 	{
 		auto* stationMedia = prepared ? &media.Stations[stationDescriptorIndex] : nullptr;
 		LoopTake::RestoredCounts counts;
-		auto station = ReconstructStation(stationParams, mixerParams, stationStruct, directory, stationMedia, &counts);
+		const auto priorVstCount = result.Recovered.VstPlugins;
+		const auto priorVstSkips = result.Skipped.VstPlugins;
+		const auto priorDirectories = recoveredVstDirectories;
+		auto station = ReconstructStation(stationParams, mixerParams, stationStruct, directory, stationMedia, &counts,
+			restoreVst, restoreRack);
+		if (!station)
+		{
+			result.Recovered.VstPlugins = priorVstCount;
+			result.Skipped.VstPlugins = priorVstSkips;
+			recoveredVstDirectories = priorDirectories;
+		}
 		result.Skipped.VstPlugins += stationStruct.VstChain.size();
 		for (const auto& take : stationStruct.LoopTakes)
 		{
@@ -371,12 +579,25 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 			result.Skipped.MidiStreams += take.MidiStreams.size();
 			result.Skipped.VstPlugins += take.VstChain.size();
 			for (const auto& loop : take.Loops) result.Skipped.VstPlugins += loop.VstChain.size();
+			if (restoreRack)
+				for (const auto& stream : take.MidiStreams)
+					if (stream.Rack) result.Skipped.VstPlugins += stream.Rack->Entries.size();
 		}
 		result.Skipped.AudioLoops -= counts.AudioLoops;
 		result.Skipped.MidiStreams -= counts.MidiStreams;
 		result.Skipped.VstPlugins -= counts.VstPlugins;
 		if (station.has_value())
 		{
+			if (stationMedia)
+				for (const auto& take : *stationMedia)
+				{
+					result.Recovered.AudioLoops += std::ranges::count(take.AudioRecovered, true);
+					result.Recovered.MidiStreams += std::ranges::count(take.MidiRecovered, true);
+				}
+			if (restoreRack)
+				for (const auto& take : station.value()->GetLoopTakes())
+					for (const auto& rack : take->MidiStreamRacks())
+						result.Skipped.VstPlugins -= rack.Configuration.Entries.size();
 
 			result.Stations.push_back(station.value());
 			result.StationDescriptors.push_back(stationStruct);

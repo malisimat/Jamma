@@ -132,6 +132,7 @@ namespace audio
 			return control._savePublication.valid() &&
 				control._savePublication.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
 		}
+		static void ContinueLoadAfterSave(engine::SessionControl& control) { control._loadAfterSave = true; }
 		static void Inventory(engine::SessionControl& control) { control._deviceInventory.Devices = {{0u, "Primary ASIO device", true}}; }
 	};
 }
@@ -914,6 +915,8 @@ TEST(AsioStreamRecovery, SessionSaveHoldsAudioUntilPublicationAndLocalFinalizati
 		const auto committedPath = (directory / L"session-save-hold-fixture.jam").wstring();
 		Access::BeginSave(control, host, directory, updateDefault, access, effects);
 		ASSERT_TRUE(control.SavePublishing());
+		const bool saveFirst = scenario == Scenario::Play || scenario == Scenario::FileFailure || scenario == Scenario::StartFailure;
+		if (saveFirst) Access::ContinueLoadAfterSave(control);
 		ASSERT_EQ(std::future_status::ready, workerId.wait_for(std::chrono::seconds(5)));
 		EXPECT_NE(windowId, workerId.get());
 		const auto operation = control.Identity();
@@ -966,6 +969,8 @@ TEST(AsioStreamRecovery, SessionSaveHoldsAudioUntilPublicationAndLocalFinalizati
 		}
 
 		EXPECT_FALSE(control.SavePublishing());
+		EXPECT_EQ(saveFirst && fileSuccess, control.ConsumeSavedLoadContinuation());
+		EXPECT_FALSE(control.ConsumeSavedLoadContinuation());
 		EXPECT_FALSE(control.HoldsWriter());
 		EXPECT_EQ(SessionControl::None, control.Current());
 		EXPECT_EQ(scenario == Scenario::ResetWhileWriting, resetApplied);

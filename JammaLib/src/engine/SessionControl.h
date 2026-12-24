@@ -96,6 +96,9 @@ namespace engine
 		void BindEffects(Effects effects) { _effects = std::move(effects); }
 		void RequestSessionLoad(std::wstring path) override { RequestSessionLoad(std::move(path), _effects); }
 		void PickSessionForLoad() override { PickSessionForLoad(_effects); }
+		bool BeginLoadDecision() override;
+		void FinishLoadDecision(bool saveFirst, bool loadAnyway) override;
+		bool ConsumeSavedLoadContinuation() override { return std::exchange(_loadPickerAfterSave, false); }
 		midi::MidiConnectionResult GetMidiConnectionResult() const override { return MidiSnapshot()->Connection; }
 		void Bind(audio::AudioHost& audio, io::IoInputSubsystem& input, RigCoordinator& rig, io::UserConfig& config, std::uint64_t sceneIdentity);
 		void InitializeCandidates(io::UserConfig::AudioSettings audio, std::vector<io::UserConfig::MidiSettings> midi)
@@ -243,6 +246,7 @@ namespace engine
 		DefaultJamSaver _defaultJamSaver;
 		DefaultJamApplied _defaultJamApplied;
 		bool _pendingSaveAsDefault = false;
+		bool _loadAfterSave = false, _loadPickerAfterSave = false;
 		struct SavePublicationResult
 		{
 			io::IoSessionExporter::ExportResult File;

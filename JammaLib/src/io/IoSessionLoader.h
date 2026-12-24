@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <stop_token>
 
 #include "JamFile.h"
@@ -12,15 +13,23 @@ namespace io
 	class IoSessionLoader
 	{
 	public:
+		enum class AssetKind { Wav, Midi, Vst };
+		struct AssetIssue
+		{
+			AssetKind Kind;
+			std::string Owner, Name, Reason;
+		};
+		using AssetResolver = std::function<std::optional<std::wstring>(const AssetIssue&)>;
+		using SkipCounts = engine::LoopTake::RestoredCounts;
+
 		struct PreparedMedia
 		{
 			// Indexed by the same Station and LoopTake order as the parsed JAM.
 			std::vector<std::vector<engine::LoopTake::PreparedMedia>> Stations;
 		};
 		static PreparedMedia PrepareMedia(const JamFile& jam, const std::wstring& directory,
-			std::stop_token stop = {});
-
-		using SkipCounts = engine::LoopTake::RestoredCounts;
+			std::stop_token stop = {}, const AssetResolver& resolve = {},
+			std::optional<unsigned int> expectedSampleRate = {});
 		struct MasterPosition { unsigned long LengthSamps; std::uint64_t AbsoluteSamplePos; };
 		struct ReconstructedSession
 		{
@@ -33,17 +42,24 @@ namespace io
 			std::optional<MasterPosition> SavedMaster;
 			// Synchronous VST restoration is included. Deferred rack jobs report their own outcomes.
 			SkipCounts Skipped;
+			SkipCounts Recovered;
 		};
+
+		using RackRestorer = std::function<bool(std::vector<JamFile::VstEntry>&, const std::string&,
+			const std::function<bool(const std::vector<JamFile::VstEntry>&)>&,
+			const std::function<bool(const std::vector<JamFile::VstEntry>&)>&, bool)>;
 
 		// Startup persistence entry; the caller admits the completed station to audio.
 		static std::optional<std::shared_ptr<engine::Station>> ReconstructStation(
 			engine::StationParams stationParams, audio::AudioMixerParams mixerParams,
 			JamFile::Station descriptor, std::wstring directory,
 			std::vector<engine::LoopTake::PreparedMedia>* prepared = nullptr,
-			engine::LoopTake::RestoredCounts* restored = nullptr);
+			engine::LoopTake::RestoredCounts* restored = nullptr,
+			const engine::LoopTake::VstRestorer& restoreVst = {}, const RackRestorer& restoreRack = {});
 		// A prepared load consumes the decoded media.
 		static ReconstructedSession Reconstruct(const JamFile& jam, const RigFile& rig,
-			const std::wstring& directory, PreparedMedia* prepared = nullptr);
+			const std::wstring& directory, PreparedMedia* prepared = nullptr,
+			const AssetResolver& resolve = {});
 		// Exactly once on the loading thread, on a fresh rig before input/audio publication.
 		static void RestoreTriggerHistories(const std::vector<JamFile::TriggerHistory>& histories,
 			const engine::RigSnapshot& initialRig,

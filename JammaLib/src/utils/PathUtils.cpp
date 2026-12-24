@@ -109,7 +109,7 @@ std::wstring utils::PickDirectory(const std::wstring& title, const std::wstring&
 	return SUCCEEDED(dialog->Show(nullptr)) ? picker.SelectedPath() : std::wstring{};
 }
 
-std::wstring utils::PickFile(const std::wstring& title)
+std::wstring utils::PickFile(const std::wstring& title, HWND owner)
 {
 	const COMDLG_FILTERSPEC filters[] =
 	{
@@ -132,7 +132,7 @@ std::wstring utils::PickFile(const std::wstring& title)
 	if (advised && SUCCEEDED(dialog->QueryInterface(IID_PPV_ARGS(&customize))))
 		customize->AddText(100, L"Open a plugin file, or double-click a .vst3 folder to select its bundle.");
 
-	const auto shown = dialog->Show(nullptr);
+	const auto shown = dialog->Show(owner);
 	if (advised) dialog->Unadvise(cookie);
 	if (FAILED(shown)) return {};
 
@@ -155,4 +155,16 @@ std::wstring utils::PickJamFile(const std::wstring& title)
 
 	dialog->SetDefaultExtension(L"jam");
 	return SUCCEEDED(dialog->Show(nullptr)) ? picker.SelectedPath() : std::wstring{};
+}
+
+std::wstring utils::PickMediaFile(const std::wstring& title, bool midi, HWND owner)
+{
+	const COMDLG_FILTERSPEC filters[] = {
+		midi ? COMDLG_FILTERSPEC{L"Jamma MIDI (*.jammidi)", L"*.jammidi"}
+			: COMDLG_FILTERSPEC{L"WAV audio (*.wav)", L"*.wav"},
+		{L"All files (*.*)", L"*.*"}
+	};
+	FilePicker picker(title, FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST, filters);
+	const auto dialog = picker.Get();
+	return dialog && SUCCEEDED(dialog->Show(owner)) ? picker.SelectedPath() : std::wstring{};
 }

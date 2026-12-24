@@ -45,6 +45,10 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <condition_variable>
+#include <commctrl.h>
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #include <list>
 #include <stop_token>
 #include <filesystem>
@@ -292,6 +296,82 @@ std::optional<io::JamFile> LoadJamFile(const std::wstring& path)
 			<< " with " << parsed->Stations.size() << " station descriptor(s)." << std::endl;
 	return parsed;
 }
+
+class InteractiveLoadDialogs
+{
+public:
+	enum Choice { Cancel = IDCANCEL, SaveFirst = 100, LoadAnyway, Locate, Skip };
+
+	static int Choose(HWND owner, const wchar_t* instruction, const std::wstring& message,
+		const TASKDIALOG_BUTTON* buttons, UINT count, int defaultButton)
+	{
+		TASKDIALOGCONFIG dialog{};
+		dialog.cbSize = sizeof(dialog);
+		dialog.hwndParent = owner;
+		dialog.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+		dialog.pszWindowTitle = L"Load Jamma session";
+		dialog.pszMainInstruction = instruction;
+		dialog.pszContent = message.c_str();
+		dialog.cButtons = count;
+		dialog.pButtons = buttons;
+		dialog.nDefaultButton = defaultButton;
+		int answer = Cancel;
+		return SUCCEEDED(TaskDialogIndirect(&dialog, &answer, nullptr, nullptr)) ? answer : Cancel;
+	}
+
+	static std::optional<std::wstring> Resolve(HWND owner, const io::IoSessionLoader::AssetIssue& issue,
+		const std::function<bool()>& cancelled)
+	{
+		using Kind = io::IoSessionLoader::AssetKind;
+		const TASKDIALOG_BUTTON buttons[] = {{Locate, L"Locate"}, {Skip, L"Skip"}};
+		const auto message = utils::DecodeUtf8(issue.Name + "\n" + issue.Owner + "\n" + issue.Reason);
+		while (!cancelled())
+		{
+			if (Choose(owner, L"Session asset unavailable", message, buttons, 2, Locate) != Locate || cancelled())
+				return {};
+			auto path = issue.Kind == Kind::Vst ? utils::PickFile(L"Locate saved VST plugin", owner)
+				: utils::PickMediaFile(L"Locate saved media", issue.Kind == Kind::Midi, owner);
+			if (!path.empty() && !cancelled()) return path;
+		}
+		return {};
+	}
+
+	struct Exchange
+	{
+		std::mutex Mutex;
+		std::condition_variable_any Ready;
+		std::optional<io::IoSessionLoader::AssetIssue> Issue;
+		std::optional<std::wstring> Answer;
+		bool Answered = false;
+
+		std::optional<std::wstring> Ask(const io::IoSessionLoader::AssetIssue& request, std::stop_token stop)
+		{
+			std::unique_lock lock(Mutex);
+			if (stop.stop_requested()) return {};
+			Issue = request;
+			Answered = false;
+			if (!Ready.wait(lock, stop, [this] { return Answered; })) return {};
+			return std::move(Answer);
+		}
+
+		void Pump(HWND owner, const std::function<bool()>& cancelled)
+		{
+			std::optional<io::IoSessionLoader::AssetIssue> request;
+			{
+				std::scoped_lock lock(Mutex);
+				request = std::exchange(Issue, {});
+			}
+			if (!request) return;
+			auto answer = Resolve(owner, *request, cancelled);
+			{
+				std::scoped_lock lock(Mutex);
+				Answer = std::move(answer);
+				Answered = true;
+			}
+			Ready.notify_all();
+		}
+	};
+};
 
 io::JamFile EmptyJam()
 {
@@ -1070,13 +1150,16 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		std::shared_ptr<Scene> Replacement;
 		std::shared_ptr<const RigSnapshot> AcceptedRig;
 		io::IoSessionLoader::SkipCounts Skipped;
+		io::IoSessionLoader::SkipCounts Recovered;
 	};
 	struct SessionLoadPreflight
 	{
 		std::uint64_t Scene = 0;
 		std::uint64_t Operation = 0;
 		std::stop_source Cancellation;
+		std::shared_ptr<InteractiveLoadDialogs::Exchange> Prompts;
 		std::future<SessionLoadFiles> Result;
+		~SessionLoadPreflight() { Cancellation.request_stop(); }
 	};
 	std::list<SessionLoadPreflight> loadFiles;
 	std::optional<SessionLoadCandidate> loadCandidate;
@@ -1190,28 +1273,42 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		}
 		const bool windowLoadRequested = window.ConsumeJamLoadRequest();
 		const bool panelLoadRequested = scene.value()->Controls().ConsumePanelLoadRequest();
-		if (windowLoadRequested || panelLoadRequested)
+		if ((windowLoadRequested || panelLoadRequested) && scene.value()->Controls().BeginLoadDecision())
 		{
-			// Resolve the picker before admission/suspension; cancel changes nothing.
-			scene.value()->Controls().PickSessionForLoad();
+			using Dialog = InteractiveLoadDialogs;
+			const TASKDIALOG_BUTTON buttons[] = {
+				{Dialog::SaveFirst, L"Save First"}, {Dialog::LoadAnyway, L"Load Anyway"}, {Dialog::Cancel, L"Cancel"}
+			};
+			const auto choice = Dialog::Choose(window.GetWindowHandle(), L"Save the current session before loading?",
+				L"The current session may contain unsaved changes.", buttons, 3, Dialog::Cancel);
+			scene.value()->Controls().FinishLoadDecision(choice == Dialog::SaveFirst, choice == Dialog::LoadAnyway);
 		}
 		scene.value()->PumpDeviceAndFileControls();
 		if (window.CloseRequested()) break;
+		if (scene.value()->Controls().ConsumeSavedLoadContinuation())
+			scene.value()->Controls().PickSessionForLoad();
 		if (auto path = scene.value()->Controls().TakeSessionLoadPreflightPath(); !path.empty())
 		{
 			const auto identity = scene.value()->LoadPreflightIdentity();
 			try
 			{
+				const auto accepted = scene.value()->AcceptedRigSnapshot();
+				const auto runtimeRate = scene.value()->GetAudioStreamParams().SampleRate;
+				const auto rate = runtimeRate ? runtimeRate : accepted ? accepted->Rig.User.Audio.SampleRate : 0u;
+				const auto expectedSampleRate = rate ? std::optional{rate} : std::nullopt;
 				auto& job = loadFiles.emplace_back();
 				job.Scene = scene.value()->Identity();
 				job.Operation = identity.value();
-				job.Result = std::async(std::launch::async, [path = std::move(path), stop = job.Cancellation.get_token()] {
+				job.Prompts = std::make_shared<InteractiveLoadDialogs::Exchange>();
+				job.Result = std::async(std::launch::async,
+					[path = std::move(path), stop = job.Cancellation.get_token(), prompts = job.Prompts, expectedSampleRate] {
 					SessionLoadFiles files;
 					files.Path = path;
 					if (stop.stop_requested()) return files;
 					files.Jam = LoadJamFile(path);
 					if (files.Jam && !stop.stop_requested())
-						files.Media.emplace(io::IoSessionLoader::PrepareMedia(*files.Jam, utils::GetParentDirectory(path), stop));
+						files.Media.emplace(io::IoSessionLoader::PrepareMedia(*files.Jam, utils::GetParentDirectory(path),
+							stop, [&](const auto& issue) { return prompts->Ask(issue, stop); }, expectedSampleRate));
 					return files;
 				});
 			}
@@ -1226,6 +1323,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			const bool current = it->Scene == scene.value()->Identity() &&
 				scene.value()->LoadPreflightIdentity() == it->Operation;
 			if (!current) it->Cancellation.request_stop();
+			else it->Prompts->Pump(window.GetWindowHandle(), [&] { return window.CloseRequested(); });
+			if (window.CloseRequested()) break;
 			if (it->Result.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) { ++it; continue; }
 			auto completion = std::move(it->Result);
 			it = loadFiles.erase(it);
@@ -1239,12 +1338,16 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				const auto accepted = scene.value()->AcceptedRigSnapshot();
 				if (!accepted) throw std::runtime_error("The live rig is unavailable");
 				io::IoSessionLoader::SkipCounts skipped{};
+				io::IoSessionLoader::SkipCounts recovered{};
 				auto loaded = Scene::FromFile(sceneParams, std::move(*files.Jam), accepted->Rig,
-					utils::GetParentDirectory(files.Path), saveRig, &*files.Media, &skipped);
+					utils::GetParentDirectory(files.Path), saveRig, &*files.Media, &skipped,
+					[&](const auto& issue) {
+						return InteractiveLoadDialogs::Resolve(window.GetWindowHandle(), issue, [&] { return window.CloseRequested(); });
+					}, &recovered);
 				if (!loaded) throw std::runtime_error("The session could not be reconstructed");
 				replacement = std::move(*loaded);
 				if (!window.CloseRequested() && scene.value()->AdmitPreparedSessionLoad(std::move(files.Path), accepted))
-					loadCandidate.emplace(SessionLoadCandidate{std::move(replacement), accepted, skipped});
+					loadCandidate.emplace(SessionLoadCandidate{std::move(replacement), accepted, skipped, recovered});
 			}
 			catch (const std::exception& error)
 			{ scene.value()->FinishSessionLoad(false, "Load failed; current session retained: " + std::string(error.what())); }
@@ -1277,6 +1380,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				window.ReplaceScene(*replacement);
 				scene = std::move(replacement);
 				const auto skipped = loadCandidate->Skipped;
+				const auto recovered = loadCandidate->Recovered;
 				loadCandidate.reset();
 				rigDefaultSave.InvalidateSavedRevision();
 				vst::DrainUiThreadDestroyQueue();
@@ -1288,6 +1392,9 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				if (activated && !window.CloseRequested()) scene.value()->InitGlobalKeyCapture();
 				using Playback = audio::AudioHost::InitialPlayback;
 				std::string status = "Loaded session";
+				if (recovered.AudioLoops || recovered.MidiStreams || recovered.VstPlugins)
+					status += " (recovered " + std::to_string(recovered.AudioLoops) + " WAV, " +
+						std::to_string(recovered.MidiStreams) + " MIDI, " + std::to_string(recovered.VstPlugins) + " VST)";
 				if (skipped.AudioLoops || skipped.MidiStreams || skipped.VstPlugins)
 					status += " (skipped " + std::to_string(skipped.AudioLoops) + " WAV, " +
 						std::to_string(skipped.MidiStreams) + " MIDI, " + std::to_string(skipped.VstPlugins) + " VST)";

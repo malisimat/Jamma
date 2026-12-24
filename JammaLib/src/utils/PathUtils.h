@@ -30,7 +30,8 @@ namespace utils
 	// Shows a native file-picker dialog for VST plugins.
 	// Opening a .vst3 folder selects its outer bundle; files retain normal behavior.
 	// Returns the chosen plugin path, or an empty wstring if the user cancelled.
-	std::wstring PickFile(const std::wstring& title = L"Choose VST plugin");
+	std::wstring PickFile(const std::wstring& title = L"Choose VST plugin", HWND owner = nullptr);
+	std::wstring PickMediaFile(const std::wstring& title, bool midi, HWND owner);
 	// Shows a native file-picker restricted to Jamma session manifests.
 	std::wstring PickJamFile(const std::wstring& title = L"Load JAM session");
 }

@@ -41,6 +41,9 @@ namespace engine
 		virtual void ReportFileOutcome(const std::string& status) = 0;
 		virtual void RequestSessionLoad(std::wstring path) = 0;
 		virtual void PickSessionForLoad() = 0;
+		virtual bool BeginLoadDecision() = 0;
+		virtual void FinishLoadDecision(bool saveFirst, bool loadAnyway) = 0;
+		virtual bool ConsumeSavedLoadContinuation() = 0;
 		virtual bool ConsumePanelLoadRequest() = 0;
 		virtual std::wstring TakeSessionLoadPreflightPath() = 0;
 		virtual std::wstring TakeReadySessionLoad() = 0;

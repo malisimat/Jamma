@@ -114,9 +114,9 @@ LoopTake::~LoopTake()
 }
 
 std::optional<io::NativeMidiSidecar::Stream> LoopTake::ReadSavedMidi(
-	const io::JamFile::MidiStream& descriptor, const std::wstring& directory)
+	const io::JamFile::MidiStream& descriptor, const std::wstring& filename)
 {
-	std::ifstream stream(std::filesystem::path(directory) / utils::DecodeUtf8(descriptor.SidecarPath), std::ios::binary);
+	std::ifstream stream(std::filesystem::path(filename), std::ios::binary);
 	std::string error;
 	auto sidecar = stream ? io::NativeMidiSidecar::FromStream(stream, &error) : std::nullopt;
 	if (!sidecar)
@@ -138,10 +138,12 @@ std::optional<io::NativeMidiSidecar::Stream> LoopTake::ReadSavedMidi(
 
 std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeParams,
 	io::JamFile::LoopTake takeStruct, std::wstring dir, PreparedMedia* prepared,
-	RestoredCounts* restored)
+	RestoredCounts* restored, const VstRestorer& restoreVst)
 {
 	if (prepared && (prepared->Audio.size() != takeStruct.Loops.size()
-		|| prepared->Midi.size() != takeStruct.MidiStreams.size()))
+		|| prepared->Midi.size() != takeStruct.MidiStreams.size()
+		|| prepared->AudioRecovered.size() != prepared->Audio.size()
+		|| prepared->MidiRecovered.size() != prepared->Midi.size()))
 		return std::nullopt;
 	if (!io::JamFile::ValidSavedRouting(takeStruct.VstChain, takeStruct.MidiChannelRoutes)) return std::nullopt;
 	for (const auto& loop : takeStruct.Loops)
@@ -184,7 +186,11 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 			if (!io::JamFile::ValidSavedRouting(loopStruct.VstChain, loopStruct.MidiChannelRoutes)) return std::nullopt;
 			for (const auto& vstEntry : loopStruct.VstChain)
 			{
-				if (!loop.value()->LoadVstPluginSynchronously(vstEntry))
+				const auto load = [&](io::JamFile::VstEntry entry, bool retain) {
+					return loop.value()->LoadVstPluginSynchronously(std::move(entry), retain);
+				};
+				if (!(restoreVst ? restoreVst(vstEntry, takeStruct.Name + " / " + loopStruct.Name, load)
+					: load(vstEntry, true)))
 				{
 					std::cout << "Load: failed VST for audio loop " << loopStruct.Name << "; preserved recoverable slot." << std::endl;
 				}
@@ -203,7 +209,10 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 			++counts.AudioLoops;
 		}
 		else
+		{
+			if (prepared) prepared->AudioRecovered[index] = false;
 			std::cout << "Load: skipped audio loop " << loopStruct.Name << std::endl;
+		}
 	}
 
 	LoopTake::MidiExportState midiState;
@@ -217,7 +226,10 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	for (std::size_t index = 0u; index < takeStruct.MidiStreams.size(); ++index)
 	{
 		const auto& streamStruct = takeStruct.MidiStreams[index];
-		const auto decoded = prepared ? std::nullopt : ReadSavedMidi(streamStruct, dir);
+		const bool recovered = prepared && prepared->MidiRecovered[index];
+		if (prepared) prepared->MidiRecovered[index] = false;
+		const auto decoded = prepared ? std::nullopt : ReadSavedMidi(streamStruct,
+			(std::filesystem::path(dir) / utils::DecodeUtf8(streamStruct.SidecarPath)).wstring());
 		const auto& sidecar = prepared ? prepared->Midi[index] : decoded;
 		if (!sidecar) continue;
 		if (midiState.LoopLengthSamps == 0ul)
@@ -261,17 +273,22 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 					static_cast<float>(lane.Points[pointIndex].Value) };
 		}
 		midiState.Streams.push_back(std::move(restored));
+		if (prepared) prepared->MidiRecovered[index] = recovered;
 	}
 	if (!midiState.Streams.empty() && !take->RestoreMidiFromExport(midiState))
 	{
 		std::cout << "Load: skipped MIDI state for take " << takeStruct.Name << std::endl;
 		midiState.Streams.clear();
+		if (prepared) std::fill(prepared->MidiRecovered.begin(), prepared->MidiRecovered.end(), false);
 	}
 
 	if (!io::JamFile::ValidSavedRouting(takeStruct.VstChain, takeStruct.MidiChannelRoutes)) return std::nullopt;
 	for (const auto& vstEntry : takeStruct.VstChain)
 	{
-		if (!take->LoadVstPluginSynchronously(vstEntry))
+		const auto load = [&](io::JamFile::VstEntry entry, bool retain) {
+			return take->LoadVstPluginSynchronously(std::move(entry), retain);
+		};
+		if (!(restoreVst ? restoreVst(vstEntry, takeStruct.Name, load) : load(vstEntry, true)))
 		{
 			std::cout << "Load: failed VST for take " << takeStruct.Name << "; preserved recoverable slot." << std::endl;
 		}
@@ -281,7 +298,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	take->RestoreMidiRouting(takeStruct.AllowedMidiChannels, takeStruct.MidiChannelRoutes);
 	// Preserve an intentionally empty take; retain the existing skip behavior
 	// when recorded content was declared but every asset failed to restore.
-	if (counts.AudioLoops == 0u && midiState.Streams.empty()
+	if (!(restoreVst && !takeStruct.VstChain.empty()) && counts.AudioLoops == 0u && midiState.Streams.empty()
 		&& (!takeStruct.Loops.empty() || !takeStruct.MidiStreams.empty()))
 	{
 		std::cout << "Load: skipped empty take " << takeStruct.Name << std::endl;
@@ -4556,9 +4573,9 @@ bool LoopTake::UnloadManagedVstPlugin(const std::string& identity)
 	return accepted;
 }
 
-bool LoopTake::LoadVstPluginSynchronously(io::JamFile::VstEntry saved)
+bool LoopTake::LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable)
 {
-	return _vstRack.LoadVstPluginSynchronously(std::move(saved), _VstRackFormat(), Id());
+	return _vstRack.LoadVstPluginSynchronously(std::move(saved), _VstRackFormat(), Id(), retainUnavailable);
 }
 
 void LoopTake::UnloadVstPlugin(std::size_t index)

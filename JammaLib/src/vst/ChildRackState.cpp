@@ -219,7 +219,7 @@ bool ChildRackState::InstallCapturedRack(const io::JamFile::MidiStreamRack& rack
 	return false;
 }
 
-bool ChildRackState::LoadVstPluginSynchronously(io::JamFile::VstEntry saved, Format format, const std::string& ownerId)
+bool ChildRackState::LoadVstPluginSynchronously(io::JamFile::VstEntry saved, Format format, const std::string& ownerId, bool retainUnavailable)
 {
 	// Startup still owns this rack exclusively.
 	const auto path = utils::DecodeUtf8(saved.Path);
@@ -244,6 +244,7 @@ bool ChildRackState::LoadVstPluginSynchronously(io::JamFile::VstEntry saved, For
 	}
 	saved.Id = plugin->StateId();
 	if (!loaded) { vst::QueueForUiThreadDestroy(std::move(plugin)); plugin.reset(); }
+	if (!loaded && !retainUnavailable) return false;
 
 	const auto chain = _vstChain.load();
 	auto replacement = std::make_shared<VstChain>();

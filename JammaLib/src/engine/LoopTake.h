@@ -102,6 +102,8 @@ namespace engine
 			// Keep descriptor indices even when a sidecar cannot be loaded.
 			std::vector<std::optional<std::vector<float>>> Audio;
 			std::vector<std::optional<io::NativeMidiSidecar::Stream>> Midi;
+			std::vector<bool> AudioRecovered;
+			std::vector<bool> MidiRecovered;
 		};
 
 		struct RestoredCounts
@@ -112,11 +114,15 @@ namespace engine
 		};
 
 		static std::optional<io::NativeMidiSidecar::Stream> ReadSavedMidi(
-			const io::JamFile::MidiStream& descriptor, const std::wstring& directory);
+			const io::JamFile::MidiStream& descriptor, const std::wstring& filename);
+		using VstRestorer = std::function<bool(const io::JamFile::VstEntry&, const std::string&,
+			const std::function<bool(io::JamFile::VstEntry, bool)>&)>;
+
 		static std::optional<std::shared_ptr<LoopTake>> FromFile(LoopTakeParams takeParams,
 			io::JamFile::LoopTake takeStruct,
 			std::wstring dir,
-			PreparedMedia* prepared = nullptr, RestoredCounts* restored = nullptr);
+			PreparedMedia* prepared = nullptr, RestoredCounts* restored = nullptr,
+			const VstRestorer& restoreVst = {});
 		static audio::AudioMixerParams GetMixerParams(utils::Size2d loopSize,
 			audio::BehaviourParams behaviour);
 
@@ -273,7 +279,7 @@ namespace engine
 		std::string LoadVstPlugin(std::wstring path,
 			std::vector<std::uint8_t> initialState = {});
 		// Startup-only synchronous counterpart used by JAM reconstruction.
-		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved);
+		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable = true);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		bool LoadManagedVstPlugin(std::wstring path, const std::string& identity = {});

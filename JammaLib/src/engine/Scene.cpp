@@ -283,7 +283,8 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	std::wstring dir,
 	std::function<bool(const io::RigFile&)> saveRig,
 	io::IoSessionLoader::PreparedMedia* preparedMedia,
-	io::IoSessionLoader::SkipCounts* skipped)
+	io::IoSessionLoader::SkipCounts* skipped, const io::IoSessionLoader::AssetResolver& resolveAsset,
+	io::IoSessionLoader::SkipCounts* recovered)
 {
 	std::cout << "[LOAD] Constructing scene for JAM '" << jamStruct.Name << "' with "
 		<< jamStruct.Stations.size() << " station descriptor(s) and " << rigStruct.Triggers.size()
@@ -301,8 +302,9 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	std::unique_lock candidateLifecycle(scene->_operation.LifecycleMutex());
 	scene->_operation.SetHardwarePreferenceSaver(std::move(saveRig));
 
-	auto loaded = IoSessionLoader::Reconstruct(jamStruct, rigStruct, dir, preparedMedia);
+	auto loaded = IoSessionLoader::Reconstruct(jamStruct, rigStruct, dir, preparedMedia, resolveAsset);
 	if (skipped) *skipped = loaded.Skipped;
+	if (recovered) *recovered = loaded.Recovered;
 	if (!scene->_rigCoordinator.BuildInitial(rigStruct,
 		loaded.StationDescriptors,
 		loaded.Stations,

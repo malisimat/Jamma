@@ -2547,13 +2547,32 @@ bool Station::_InstallStationRackGroup(const io::JamFile::VstRackGroup& group,
 	return true;
 }
 
-bool Station::RestoreStationRackGroup(std::vector<io::JamFile::VstEntry> entries)
+bool Station::CanRestoreRackGroup(const std::vector<io::JamFile::VstEntry>& entries,
+	bool requireInstrument, const std::string& ingress) const
+{
+	vst::RackGroupLoad load;
+	load.Configuration.Entries = entries;
+	load.TargetFormat = _RackGroupFormat();
+	if (!load.PrepareOnUiThread() || !_RackLatencyFeasible(*load.PreparedChain)) return false;
+	if (!requireInstrument) return true;
+	for (std::size_t index = 0u; index < entries.size(); ++index)
+	{
+		if (!ingress.empty() && entries[index].Id != ingress) continue;
+		const auto plugin = load.PreparedChain->GetPlugin(index);
+		if (plugin && plugin->Role() == vst::RenderRole::Instrument
+			&& plugin->MidiInput().Known && plugin->MidiInput().Notes) return true;
+	}
+	return false;
+}
+
+bool Station::RestoreStationRackGroup(std::vector<io::JamFile::VstEntry> entries, bool retainUnavailable)
 {
 	vst::RackGroupLoad load;
 	load.Configuration.Entries = std::move(entries);
 	load.TargetFormat = _RackGroupFormat();
 	load.PrepareOnUiThread();
 	const auto& chain = load.PreparedChain;
+	if (!retainUnavailable && (!chain || !_RackLatencyFeasible(*chain))) return false;
 	if (!_rackState.StageGroup(load.Configuration, chain, 0u)) return false;
 	_rackState.CommitChain();
 	load.Installed = !!chain;
@@ -2726,10 +2745,10 @@ bool Station::RecoverRack(std::uint64_t revision)
 	return accepted;
 }
 
-bool Station::LoadVstPluginSynchronously(io::JamFile::VstEntry saved)
+bool Station::LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable)
 {
 	return _rackState.LoadVstPluginSynchronously(std::move(saved), _RackFormat(), Name(),
-		[this] { _PublishAudioState(); });
+		[this] { _PublishAudioState(); }, retainUnavailable);
 }
 
 void Station::UnloadVstPlugin(size_t index)

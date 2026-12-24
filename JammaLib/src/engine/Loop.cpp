@@ -2,7 +2,6 @@
 #include "../vst/RackState.h"
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
 #include <new>
 
 void engine::Loop::SetPlaybackRateBlockAtAudioBoundary(const audio::PlaybackRateBlock& block,
@@ -347,16 +346,17 @@ Loop::Loop(LoopParams params,
 }
 
 std::optional<std::vector<float>> Loop::ReadSavedSamples(
-	const io::JamFile::Loop& descriptor, const std::wstring& directory)
+	const io::JamFile::Loop& descriptor, const std::wstring& filename,
+	std::optional<unsigned int> expectedSampleRate)
 {
-	if (!io::JamFile::IsSafeSidecarPath(descriptor.Name) || descriptor.Length == 0ul
+	if (descriptor.Length == 0ul
 		|| descriptor.BodyPlayIndex >= descriptor.Length)
 		return std::nullopt;
 
 	constexpr auto maxLoopBodySamps = constants::MaxLoopBufferSize - constants::MaxLoopFadeSamps;
-	const auto path = std::filesystem::path(directory) / utils::DecodeUtf8(descriptor.Name);
-	auto decoded = io::WavReadWriter().Read(path.wstring(), maxLoopBodySamps);
-	if (!decoded || descriptor.Length > std::get<0>(*decoded).size())
+	auto decoded = io::WavReadWriter().Read(filename, maxLoopBodySamps);
+	if (!decoded || descriptor.Length > std::get<0>(*decoded).size()
+		|| (expectedSampleRate && std::get<2>(*decoded) != *expectedSampleRate))
 		return std::nullopt;
 	return std::move(std::get<0>(*decoded));
 }
@@ -2014,9 +2014,9 @@ bool Loop::UnloadManagedVstPlugin(const std::string& identity)
 	return accepted;
 }
 
-bool Loop::LoadVstPluginSynchronously(io::JamFile::VstEntry saved)
+bool Loop::LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable)
 {
-	return _vstRack.LoadVstPluginSynchronously(std::move(saved), { _sampleRate, _blockSize, 1u, vst::HostedLayoutMode::MonoFlexible }, Id());
+	return _vstRack.LoadVstPluginSynchronously(std::move(saved), { _sampleRate, _blockSize, 1u, vst::HostedLayoutMode::MonoFlexible }, Id(), retainUnavailable);
 }
 
 void Loop::UnloadVstPlugin(std::size_t index)

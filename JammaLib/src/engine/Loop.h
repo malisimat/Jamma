@@ -99,7 +99,8 @@ namespace engine
 			std::wstring dir,
 			const std::vector<float>* preparedSamples = nullptr);
 		static std::optional<std::vector<float>> ReadSavedSamples(
-			const io::JamFile::Loop& descriptor, const std::wstring& directory);
+			const io::JamFile::Loop& descriptor, const std::wstring& filename,
+			std::optional<unsigned int> expectedSampleRate = {});
 		static audio::AudioMixerParams GetMixerParams(utils::Size2d loopSize,
 			audio::BehaviourParams behaviour);
 
@@ -315,7 +316,7 @@ namespace engine
 			std::vector<std::uint8_t> initialState = {});
 		// Startup-only: synchronously construct and publish one plugin before this
 		// loop can enter an audio snapshot.
-		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved);
+		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable = true);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		bool LoadManagedVstPlugin(std::wstring path, const std::string& identity = {});

@@ -3314,6 +3314,25 @@ TEST_F(SceneRoutingIntegrationTest, EmptyJamSaveDestinationFallbackCancellationF
     exclusion.unlock(); scene->Shutdown();
 }
 
+TEST_F(SceneRoutingIntegrationTest, SaveFirstFolderCancellationEndsLoadDecision)
+{
+    using Access = engine::SourceLossIntegrationTestAccess;
+    auto scene = FreshScene({Station("Empty")}, {});
+    ASSERT_TRUE(scene);
+    unsigned int picks = 0;
+    Access::PickDirectory(*scene, [&](const auto&) { ++picks; return std::wstring{}; });
+    ASSERT_TRUE(scene->Controls().BeginLoadDecision());
+    scene->Controls().FinishLoadDecision(false, false);
+    EXPECT_EQ(0u, picks);
+    ASSERT_TRUE(scene->Controls().BeginLoadDecision());
+    scene->Controls().FinishLoadDecision(true, false);
+    EXPECT_EQ(1u, picks);
+    EXPECT_FALSE(scene->Controls().ConsumeSavedLoadContinuation());
+    EXPECT_TRUE(Access::ControlIdle(*scene));
+    EXPECT_TRUE(Access::InputGateOpen(*scene));
+    scene->Shutdown();
+}
+
 class ResetPreservationPlugin final : public test::InertVstPlugin
 {
 public:

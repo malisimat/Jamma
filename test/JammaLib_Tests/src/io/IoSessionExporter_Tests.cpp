@@ -1389,3 +1389,58 @@ TEST(IoSessionExporter, PreparedLoadKeepsDecodedMediaAndCompactsMissingLoopRoute
 	ASSERT_EQ(1u, empty.Stations.size());
 	EXPECT_TRUE(empty.Stations.front()->GetLoopTakeSnapshot().empty());
 }
+
+TEST(IoSessionExporter, PreparedLoadRetriesInvalidLocateAndFindsExactMediaSiblings)
+{
+	ChosenMasterDirectory directory;
+	const auto located = directory.Path / "moved";
+	ASSERT_TRUE(std::filesystem::create_directory(located));
+	const auto wrongRate = directory.Path / "wrong-rate.wav";
+	const auto locatedWav = located / "renamed.wav";
+	const auto sibling = located / "sibling.jammidi";
+	const std::vector<float> samples(64u, 0.25f);
+	ASSERT_TRUE(io::WavReadWriter().Write(wrongRate.wstring(), samples, 64u, 44100u));
+	ASSERT_TRUE(io::WavReadWriter().Write(locatedWav.wstring(), samples, 64u, 48000u));
+	io::NativeMidiSidecar::Stream notes;
+	notes.LogicalLength = 64u;
+	{
+		std::ofstream file(sibling, std::ios::binary);
+		ASSERT_TRUE(io::NativeMidiSidecar::ToStream(notes, file));
+	}
+	io::JamFile jam;
+	auto& station = jam.Stations.emplace_back();
+	station.Name = "station";
+	auto& take = station.LoopTakes.emplace_back();
+	take.Name = "take";
+	auto& loop = take.Loops.emplace_back();
+	loop.Name = "original.wav";
+	loop.Length = 64u;
+	loop.Speed = 1.0;
+	loop.Level = 1.0;
+	take.MidiStreams.push_back({"sibling.jammidi", 0u, "test", 64u, 0u});
+	take.MidiStreams.push_back({"missing.jammidi", 1u, "test", 64u, 0u});
+	io::JamFile::VstEntry captured;
+	captured.Id = "captured-instrument";
+	captured.Path = "missing-captured.dll";
+	take.MidiStreams.back().Rack = io::JamFile::MidiStreamRack{{captured}, captured.Id};
+	std::vector<io::IoSessionLoader::AssetKind> prompts;
+	auto prepared = io::IoSessionLoader::PrepareMedia(jam, directory.Path.wstring(), {},
+		[&](const io::IoSessionLoader::AssetIssue& issue) -> std::optional<std::wstring> {
+			prompts.push_back(issue.Kind);
+			if (prompts.size() == 1u) return wrongRate.wstring();
+			if (prompts.size() == 2u) return locatedWav.wstring();
+			return std::nullopt;
+		}, 48000u);
+	using Kind = io::IoSessionLoader::AssetKind;
+	EXPECT_EQ((std::vector<Kind>{Kind::Wav, Kind::Wav, Kind::Midi}), prompts);
+	const auto restored = io::IoSessionLoader::Reconstruct(jam, {}, directory.Path.wstring(), &prepared,
+		[](const auto&) -> std::optional<std::wstring> {
+			ADD_FAILURE() << "A rack belonging to unavailable recorded media must not prompt.";
+			return std::nullopt;
+		});
+	EXPECT_EQ(1u, restored.Recovered.AudioLoops);
+	EXPECT_EQ(1u, restored.Recovered.MidiStreams);
+	EXPECT_EQ(1u, restored.Skipped.MidiStreams);
+	EXPECT_EQ(1u, restored.Skipped.VstPlugins);
+	EXPECT_EQ("original.wav", jam.Stations[0].LoopTakes[0].Loops[0].Name);
+}

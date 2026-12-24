@@ -587,6 +587,35 @@ void SessionControl::CompleteSessionSave(bool success, const std::wstring& path,
 	else ReportFileOutcome("Saved " + utils::EncodeUtf8(path));
 }
 
+bool SessionControl::BeginLoadDecision()
+{
+	if (Current() != None || HoldsWriter() || IsReplacing() || !_rig->EditsEnabled())
+	{
+		ReportFileOutcome("Another operation is busy");
+		return false;
+	}
+	if (_effects.CheckEligibility && _effects.CheckEligibility().CaptureBusy)
+	{
+		ReportFileOutcome("Load unavailable during capture or pending actions");
+		return false;
+	}
+	Begin(LoadPicking);
+	return true;
+}
+
+void SessionControl::FinishLoadDecision(bool saveFirst, bool loadAnyway)
+{
+	if (Current() != LoadPicking) return;
+	Begin(None);
+	if (IsReplacing()) return;
+	if (saveFirst)
+	{
+		RequestSave(false, false, _effects);
+		_loadAfterSave = Current() == Save;
+	}
+	else if (loadAnyway) PickSessionForLoad(_effects);
+}
+
 void SessionControl::PickSessionForLoad(const Effects& effects)
 {
 	if (Current() != SessionControl::None || !_rig->EditsEnabled()) { ReportFileOutcome("Another operation is busy"); return; }
@@ -1232,6 +1261,7 @@ void SessionControl::_FinishSave(SavePublicationResult publication, StationAcces
 {
 	using Clock = std::chrono::steady_clock;
 	const auto operation = Identity();
+	const bool continueLoad = std::exchange(_loadAfterSave, false) && publication.File.Success && !_resetAfterSave;
 	_RecordSaveOutcome(publication);
 	_savePublishing = false;
 	// A queued reset adopts the already stopped boundary. It can prepare the
@@ -1246,6 +1276,7 @@ void SessionControl::_FinishSave(SavePublicationResult publication, StationAcces
 	}
 	const auto restartStarted = Clock::now();
 	FinishOperation(nullptr, access, false);
+	_loadPickerAfterSave = continueLoad && !IsReplacing();
 	const auto finished = Clock::now();
 	const auto milliseconds = [](auto duration) { return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count(); };
 	if (_saveHoldStarted != Clock::time_point{})
