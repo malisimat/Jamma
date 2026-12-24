@@ -123,7 +123,6 @@ namespace engine
 		bool InitAudio(const std::shared_ptr<ninjam::NinjamController>& ninjam, const std::shared_ptr<utils::Timer>& clock,
 			bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection, StationAccess access, const Effects& effects,
 			audio::AudioHost::InitialPlayback playback = audio::AudioHost::InitialPlayback::Playing);
-		void InitMidi(bool generatedRig = false);
 		void CloseMidi();
 		void CloseAudio() override;
 		void ToggleAudioPause(StationAccess access, const Effects& effects);
@@ -204,6 +203,7 @@ namespace engine
 		void RequestBoundary(io::IoInputSubsystem& input, std::uint64_t revision);
 		bool TryAcquireBoundary(io::IoInputSubsystem& input);
 		bool PauseAudio(audio::AudioHost& audio, std::string& error);
+		bool _InitInputs(bool generatedRig, bool refreshMidiOnly = false);
 		bool _ResumePausedAudio(audio::AudioHost::QuiescenceState& state, StationAccess access, std::string& error);
 		AudioRestoration RestoreAudio(audio::AudioHost& audio, std::string& error);
 		bool PlaybackRequested() const noexcept

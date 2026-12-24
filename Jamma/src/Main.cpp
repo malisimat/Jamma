@@ -1324,7 +1324,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 					utils::GetParentDirectory(files.Path), saveRig, &*files.Media, &skipped,
 					[&](const auto& issue) {
 						return InteractiveLoadDialogs::Resolve(window.GetWindowHandle(), issue, [&] { return window.CloseRequested(); });
-					}, &recovered);
+					}, &recovered, scene.value()->GetAudioStreamParams().SampleRate);
 				if (!loaded) throw std::runtime_error("The session could not be reconstructed");
 				replacement = std::move(*loaded);
 				if (!window.CloseRequested() && scene.value()->AdmitPreparedSessionLoad(std::move(files.Path), accepted))
@@ -1368,9 +1368,10 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				scene.value()->Controls().SetSessionSaveFolder(utils::GetParentDirectory(pendingJamPath));
 				scene.value()->Controls().SetCurrentJamPath(pendingJamPath);
 				configureDefaultJamSave();
-				const bool activated = scene.value()->ActivatePreparedSession(playback, previousStream, teardownConfirmed,
+				const bool activated = window.ActivatePreparedSession(playback, previousStream, teardownConfirmed,
 					requestedPlayback);
-				if (activated && !window.CloseRequested()) scene.value()->InitGlobalKeyCapture();
+				if (window.CloseRequested()) break;
+				if (activated) scene.value()->InitGlobalKeyCapture();
 				using Playback = audio::AudioHost::InitialPlayback;
 				std::string status = "Loaded session";
 				if (recovered.AudioLoops || recovered.MidiStreams || recovered.VstPlugins)
@@ -1382,7 +1383,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				if (!activated) status += "; session worker unavailable, restart to recover audio";
 				else if (!teardownConfirmed) status += "; previous audio device could not close, restart to recover audio";
 				else if (scene.value()->PlaybackForSessionLoad() == Playback::Offline) status += "; audio stopped, retry available";
-				else if (playback == Playback::Paused) status += "; audio paused";
+				else if (scene.value()->PlaybackForSessionLoad() == Playback::Paused) status += "; audio paused";
 				scene.value()->Controls().ReportFileOutcome(status);
 			}
 		}

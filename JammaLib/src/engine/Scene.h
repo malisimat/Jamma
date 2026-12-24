@@ -115,7 +115,8 @@ namespace engine
 			io::IoSessionLoader::PreparedMedia* preparedMedia = nullptr,
 			io::IoSessionLoader::SkipCounts* skipped = nullptr,
 			const io::IoSessionLoader::AssetResolver& resolveAsset = {},
-			io::IoSessionLoader::SkipCounts* recovered = nullptr);
+			io::IoSessionLoader::SkipCounts* recovered = nullptr,
+			unsigned int runtimeSampleRate = 0u);
 		
 		virtual void Draw(base::DrawContext& ctx) override;
 		virtual void Draw3d(base::DrawContext& ctx, unsigned int numInstances, base::DrawPass pass) override;

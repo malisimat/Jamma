@@ -86,7 +86,7 @@ void SessionControl::_RefreshMidiIfNeeded(StationAccess access, const Effects& e
 		auto failed = std::make_shared<MidiState>(*previous); failed->Connection.Inventory.Error = inventory.Error;
 		_midiState.store(failed, std::memory_order_release); return;
 	}
-	if (!midi::MidiRefreshPolicy::ShouldRefresh(previous->Connection, inventory, requested))
+	if (previous->Connection.Accepted && !midi::MidiRefreshPolicy::ShouldRefresh(previous->Connection, inventory, requested))
 	{
 		if (!previous->Connection.Inventory.Error.empty())
 		{
@@ -232,20 +232,24 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 	if (inventory) _deviceInventory = *inventory;
 	_devicePageDirty = true;
 	const auto previousMidi = _midiState.load(std::memory_order_acquire);
-	// Setup audio engine which starts device
-	bool started = false;
 	{
 		std::scoped_lock lock(access.Mutex);
 		_audio->CloseCallbackAdmission();
 		_sourceLossRecoveryGateClosed = true;
-		started = _audio->InitWithBlockAdvancement(ninjam,
-			clock, generatedRig, inventory, exactSelection, playback);
-		if (!started && playback != audio::AudioHost::InitialPlayback::Offline)
-		{
-			const auto& report = _audio->GetAsioOpenReport();
-			_Notice("Audio device",report.Attempts.empty() ? "Audio device could not be started; retry in settings" : report.Attempts.back().Error);
-		}
-		if (_audio->GetAsioInventory().EnumerationError.empty()) _deviceInventory = _audio->GetAsioInventory();
+	}
+	// The lifecycle writer excludes the job during driver and plugin calls.
+	bool started = _audio->InitWithBlockAdvancement(ninjam,
+		clock, generatedRig, inventory, exactSelection, playback);
+	if (IsReplacing()) return false;
+	if (!started && playback != audio::AudioHost::InitialPlayback::Offline)
+	{
+		const auto& report = _audio->GetAsioOpenReport();
+		_Notice("Audio device",report.Attempts.empty() ? "Audio device could not be started; retry in settings" : report.Attempts.back().Error);
+	}
+	if (_audio->GetAsioInventory().EnumerationError.empty()) _deviceInventory = _audio->GetAsioInventory();
+	if (started) started = _InitInputs(generatedRig);
+	{
+		std::scoped_lock lock(access.Mutex);
 		if (!started && !_audio->LastInitReplacedStream())
 		{
 			// Stop failure is unknown availability, not a confirmed replacement.
@@ -271,15 +275,11 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 	}
 
 	if (IsReplacing()) return false;
-	if (started) {
-		InitMidi(generatedRig);
-
-	}
-	else
+	if (!started)
 	{
 		_midiInputInventory.reset();
 		CloseMidi();
-		_midiState.store( std::make_shared<const MidiState>(), std::memory_order_release);
+		_midiState.store(std::make_shared<const MidiState>(), std::memory_order_release);
 	}
 	const auto midiState = _midiState.load(std::memory_order_acquire);
 	const auto actualInputs = started ? _audio->GetStreamParams().NumInputChannels : 0u;
@@ -365,6 +365,7 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 
 bool SessionControl::_ResumePausedAudio(audio::AudioHost::QuiescenceState& state, StationAccess access, std::string& error)
 {
+	try
 	{
 		std::scoped_lock midiLifecycle(_midiLifecycleMutex);
 		// Discard events accumulated while callbacks were stopped before
@@ -376,6 +377,15 @@ bool SessionControl::_ResumePausedAudio(audio::AudioHost::QuiescenceState& state
 			state.AdmissionWasOpen = !_sourceLossRecoveryGateClosed;
 		}
 		_input->ResumeMidiDispatch();
+	}
+	catch (const std::exception& dispatchError)
+	{
+		error = "MIDI dispatch could not resume: " + std::string(dispatchError.what());
+		_playbackRequested.store(false, std::memory_order_release);
+		std::string restoreError;
+		if (!_audio->EndQuiescence(state, restoreError, [this] { return PlaybackRequested(); }))
+			error += ". " + restoreError;
+		return false;
 	}
 	state.WasRunning = true;
 	return _audio->EndQuiescence(state, error, [this] { return PlaybackRequested(); });
@@ -389,7 +399,7 @@ void SessionControl::StartPreparedSessionAudio(StationAccess access, const Effec
 	std::string error;
 	audio::AudioHost::QuiescenceState state;
 	if (_audio->BeginQuiescence(state, error) && _ResumePausedAudio(state, access, error)) return;
-	RequireExplicitAudioRecovery();
+	if (PlaybackRequested()) RequireExplicitAudioRecovery();
 	if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
 	_SetDeviceStatus(error);
 	_Notice("Audio", error);
@@ -1074,7 +1084,11 @@ void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual
 		const auto freshInventory = _audio->GetAsioInventory();
 		if (freshInventory.EnumerationError.empty()) _deviceInventory = freshInventory;
 		_devicePageDirty = true;
-		if (applied) _AcceptAudioCandidate(actual, access, effects, refresh);
+		if (applied)
+		{
+			_AcceptAudioCandidate(actual, access, effects, refresh);
+			if (!_audio->GetStreamParams().SampleRate) return;
+		}
 		else
 		{
 			if (!acceptedParams.SampleRate)
@@ -1094,6 +1108,16 @@ void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual
 
 void SessionControl::_AcceptAudioCandidate(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects, bool refresh)
 {
+	const auto previousMidi = _midiState.load(std::memory_order_acquire);
+	// A retry from offline also needs serial startup. Keep open ports on a format change.
+	if (!_InitInputs(false, actual.SampleRate != 0u))
+	{
+		CloseMidi();
+		_midiState.store(std::make_shared<const MidiState>(), std::memory_order_release);
+		_paused = false;
+		_ConfirmAudioUnavailable(access, effects);
+		return;
+	}
 	_explicitAudioRecovery.store(false, std::memory_order_release);
 	const bool preservePreferences = Current() == AudioRescan && actual.SampleRate != 0u;
 	// Rescan retains the previous running/paused state. A selected/recovered
@@ -1111,18 +1135,9 @@ void SessionControl::_AcceptAudioCandidate(const audio::AudioStreamParams& actua
 	if (const auto currentRig = _rig->Accepted())
 		for (const auto& runtime : currentRig->Triggers) if (runtime.Instance)
 			runtime.Instance->ConfirmAudioAvailabilityOnJob(_audioStreamEpoch, acceptedParams.Name, acceptedParams.NumInputChannels);
-	// Failed startup skips input initialization entirely, including serial ports.
-	// Later audio changes only reprepare MIDI mappings and retain open serial ports.
-	const auto refreshedMidi = actual.SampleRate == 0u
-		? _input->Init(_audio->GetMidiClockAnchor_Ref(), acceptedParams.SampleRate)
-		: _input->RefreshMidi(_audio->GetMidiClockAnchor_Ref(), acceptedParams.SampleRate, _input->InventoryMidiInputs());
-	const auto newMidiNames = refreshedMidi.ConnectedRegistryIds;
-	const auto serialIds = _input->ConnectedSerialDeviceIds();
-	ConfirmMidiConnectionChange(midiState->Connection, refreshedMidi, newMidiNames, access);
-	_midiState.store(std::make_shared<const MidiState>(MidiState{refreshedMidi, newMidiNames, serialIds}), std::memory_order_release);
-	_midiActive.store(true, std::memory_order_release);
+	ConfirmMidiConnectionChange(previousMidi->Connection, midiState->Connection, midiState->ConnectedIds, access);
 	const bool merged = _PublishAudioAvailability(access, effects,
-		{acceptedParams.NumInputChannels, newMidiNames, serialIds, true, false, true, oldRate},
+		{acceptedParams.NumInputChannels, midiState->ConnectedIds, midiState->ConnectedSerialIds, true, false, true, oldRate},
 		preservePreferences ? std::nullopt : std::optional{settings});
 	_SetDeviceStatus(preservePreferences ? "Audio devices rescanned; current audio restored" :
 		(!merged ? "Applied; rig update unavailable" : (acceptedParams.NumOutputChannels < actual.NumOutputChannels ? "Ready; unavailable output routes disconnected" : "Ready")));
@@ -1353,15 +1368,36 @@ void SessionControl::PumpOnJob(StationAccess access, const Effects& effects, boo
 	if (!AdmissionPending()) _RefreshMidiIfNeeded(access, effects, quitting);
 }
 
-void SessionControl::InitMidi(bool generatedRig)
+bool SessionControl::_InitInputs(bool generatedRig, bool refreshMidiOnly)
 {
-	std::scoped_lock midiLock(_midiLifecycleMutex);
-	auto result = _input->Init(_audio->GetMidiClockAnchor_Ref(), _audio->GetStreamParams().SampleRate,
-		_midiInputInventory ? &*_midiInputInventory : nullptr, generatedRig);
-	_midiInputInventory.reset();
-	const auto ids = result.ConnectedRegistryIds;
-	_midiState.store(std::make_shared<const MidiState>(MidiState{std::move(result), ids, _input->ConnectedSerialDeviceIds()}), std::memory_order_release);
-	_midiActive.store(true, std::memory_order_release);
+	try
+	{
+		std::scoped_lock midiLock(_midiLifecycleMutex);
+		auto& clock = _audio->GetMidiClockAnchor_Ref();
+		const auto rate = _audio->GetStreamParams().SampleRate;
+		auto result = refreshMidiOnly
+			? _input->RefreshMidi(clock, rate, _input->InventoryMidiInputs())
+			: _input->Init(clock, rate, _midiInputInventory ? &*_midiInputInventory : nullptr, generatedRig);
+		_midiInputInventory.reset();
+		// Reconciliation errors are retryable by the existing inventory pump.
+		if (!result.Accepted) _Notice("MIDI", result.Error.empty() ? result.Inventory.Error : result.Error);
+		const auto ids = result.ConnectedRegistryIds;
+		_midiState.store(std::make_shared<const MidiState>(MidiState{std::move(result), ids, _input->ConnectedSerialDeviceIds()}), std::memory_order_release);
+		_midiActive.store(true, std::memory_order_release);
+		return true;
+	}
+	catch (const std::exception& error)
+	{
+		// A partial startup needs full device recovery, including on repeated failure.
+		std::string detail;
+		_audio->SuspendResetStream(detail);
+		RequireExplicitAudioRecovery();
+		const auto message = std::string("Input startup failed: ") + error.what() +
+			(detail.empty() ? ". Retry audio in settings." : ". " + detail);
+		_SetDeviceStatus(message);
+		_Notice("MIDI", message);
+		return false;
+	}
 }
 
 void SessionControl::CloseMidi()

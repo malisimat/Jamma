@@ -95,6 +95,8 @@ namespace graphics
 		void Swap();
 		void Release();
 		void ReplaceScene(engine::Scene& scene);
+		bool ActivatePreparedSession(audio::AudioHost::InitialPlayback playback,
+			const audio::AudioStreamParams& previousStream, bool previousTeardownConfirmed, bool requestedPlayback);
 		// UI owner only: mirror the current Scene committed destination, never a pending save.
 		void UpdateSessionTitle();
 		bool ConsumeJamLoadRequest() noexcept;

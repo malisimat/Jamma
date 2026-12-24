@@ -982,6 +982,14 @@ void Window::ReplaceScene(Scene& scene)
 	UpdateSessionTitle();
 }
 
+bool Window::ActivatePreparedSession(audio::AudioHost::InitialPlayback playback,
+	const audio::AudioStreamParams& previousStream, bool previousTeardownConfirmed, bool requestedPlayback)
+{
+	SceneDispatchScope dispatch(*this);
+	return !_closeRequested && _scene &&
+		_scene->ActivatePreparedSession(playback, previousStream, previousTeardownConfirmed, requestedPlayback);
+}
+
 void Window::UpdateSessionTitle()
 {
 	if (_released || !_wnd || !_scene) return;

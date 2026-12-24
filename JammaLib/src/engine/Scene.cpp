@@ -284,7 +284,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	std::function<bool(const io::RigFile&)> saveRig,
 	io::IoSessionLoader::PreparedMedia* preparedMedia,
 	io::IoSessionLoader::SkipCounts* skipped, const io::IoSessionLoader::AssetResolver& resolveAsset,
-	io::IoSessionLoader::SkipCounts* recovered)
+	io::IoSessionLoader::SkipCounts* recovered, unsigned int runtimeSampleRate)
 {
 	std::cout << "[LOAD] Constructing scene for JAM '" << jamStruct.Name << "' with "
 		<< jamStruct.Stations.size() << " station descriptor(s) and " << rigStruct.Triggers.size()
@@ -298,7 +298,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 		bool Rejected;
 		~RejectCandidate() { if (Rejected) Candidate.Shutdown(); }
 	} reject{*scene, preparedMedia != nullptr};
-	// Candidate restoration excludes its already-started job owner through publication.
+	// Startup may already have a job thread. Interactive loads defer it until activation.
 	std::unique_lock candidateLifecycle(scene->_operation.LifecycleMutex());
 	scene->_operation.SetHardwarePreferenceSaver(std::move(saveRig));
 
@@ -386,7 +386,8 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	}
 	scene->_quantisation.SetGlobalPhaseOffsetSamps(jamStruct.GlobalPhaseOffsetSamps, scene->_stations);
 	scene->_quantisation.SetDefaultMidiQuantisationFraction(jamStruct.DefaultMidiQuantFraction, scene->_stations, false);
-	scene->_quantisation.RestoreChosenMasterReference(jamStruct.ChosenMaster,jamStruct.MasterAudioLoopId,scene->_stations,scene->_CurrentSampleRate());
+	scene->_quantisation.RestoreChosenMasterReference(jamStruct.ChosenMaster, jamStruct.MasterAudioLoopId,
+		scene->_stations, runtimeSampleRate ? runtimeSampleRate : scene->_CurrentSampleRate());
 	if (scene->_workspace->Settings().Subdivision())
 		scene->_workspace->Settings().Subdivision()->SetCurrentValue(
 			midi::MidiQuantisation::FractionDisplayIndex(jamStruct.DefaultMidiQuantFraction), true);
