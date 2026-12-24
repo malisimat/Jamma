@@ -137,6 +137,8 @@ if ((@([Environment]::GetEnvironmentVariables('Process').Keys |
 # Invoke the applicable task's absolute MSBuild executable directly here.
 ```
 
+- **`C1902` or `LNK1101` reports a PDB mismatch**: Check that MSBuild and the selected C++ toolset come from the expected Visual Studio installation. For a temporary Debug x64 workaround, build in a fresh PowerShell process with `$env:_CL_ = '/Z7'` and `$env:_LINK_ = '/DEBUG:NONE'`. For direct project builds, append `/p:IntDir=obj\pdb-fallback\` for fresh intermediates. Close that process afterward to restore normal debug settings.
+
 - **Silent test failures or crash on startup** can come from stale GoogleTest DLLs in the Debug output folder. Run the Debug x64 test build to refresh the runtime files. You can also copy the Debug DLLs from `vcpkg_installed`.
 
 ```powershell
