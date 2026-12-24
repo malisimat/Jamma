@@ -60,6 +60,11 @@ namespace gui
 			base::Action::Modifiers Modifiers;
 			std::optional<GuiVstRack::Command> RackCommand;
 		};
+		struct PendingLoad
+		{
+			Target Owner;
+			std::wstring Path;
+		};
 		struct TemplateLoad
 		{
 			std::weak_ptr<engine::Station> Station;
@@ -115,7 +120,7 @@ namespace gui
 		// UI thread only. An intent owns the exact hierarchy before any modal pump.
 		std::optional<Intent> _intent;
 		std::optional<Confirmation> _confirmation;
-		std::vector<Target> _loads;
+		std::vector<PendingLoad> _loads;
 		std::vector<TemplateLoad> _templateLoads;
 		std::bitset<9> _templateKeys;
 		std::shared_ptr<base::GuiElement> _stationViews = std::make_shared<base::GuiElement>(base::GuiElementParams{});

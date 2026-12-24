@@ -5,21 +5,26 @@
 #include "engine/SessionControl.h"
 #include "rtaudio/include/asio.h"
 #include <gtest/gtest.h>
+#include <stdexcept>
 #include <thread>
 
 namespace audio
 {
 	// Real owned adapter and upstream metadata, with no opened device/buffers.
-	// Only the native stop effect is injected; constructors initialize Windows COM
+	// Native stop and query effects are injected; constructors initialize Windows COM
 	// but never enumerate/probe/open hardware. All fake state is test-owned.
 	class AsioStreamTestAccess
 	{
 	public:
-		struct Calls { unsigned int Stops = 0u, Closes = 0u, Errors = 0u; long Result = ASE_OK; };
+		struct Calls
+		{
+			unsigned int Stops = 0u, Closes = 0u, Errors = 0u, LatencyQueries = 0u;
+			long Result = ASE_OK, QueryResult = ASE_OK, InputLatency = 0, OutputLatency = 0;
+		};
 		class FakeBackend : public AsioStream::Backend
 		{
 		public:
-			explicit FakeBackend(Calls& calls) : Backend(&StopDriver), _calls(calls)
+			explicit FakeBackend(Calls& calls) : Backend(&StopDriver, &QueryLatencies), _calls(calls)
 			{
 				_current = &calls;
 				stream_.state = STREAM_RUNNING;
@@ -34,19 +39,29 @@ namespace audio
 			bool NotifyOnStart = false;
 		private:
 			static long StopDriver() { ++_current->Stops; return _current->Result; }
+			static long QueryLatencies(long* input, long* output)
+			{
+				++_current->LatencyQueries;
+				*input = _current->InputLatency;
+				*output = _current->OutputLatency;
+				return _current->QueryResult;
+			}
 			static void OnError(RtAudioError::Type, const std::string&) { ++_current->Errors; }
 			static inline Calls* _current = nullptr;
 			Calls& _calls;
 		};
 		static std::unique_ptr<AudioDevice> Device(std::unique_ptr<FakeBackend> backend,
-			unsigned int sampleRate = 48000u, unsigned int blockSize = 128u)
+			unsigned int sampleRate = 48000u, unsigned int blockSize = 128u, std::string name = "Primary ASIO device")
 		{
-			AudioStreamParams params{"Primary ASIO device", sampleRate, 2u, blockSize, 0u, 0u, 2u, 2u};
+			AudioStreamParams params{std::move(name), sampleRate, 2u, blockSize, 0u, 0u, 2u, 2u};
+			params.StreamRevision = 99u;
 			return std::make_unique<AudioDevice>(params, std::unique_ptr<AsioStream>(new AsioStream(std::move(backend))));
 		}
 		static void Install(AudioHost& host, std::unique_ptr<AudioDevice> device)
 		{
-			host._publishedStreamParams.store(std::make_shared<const AudioStreamParams>(device->GetAudioStreamParams()));
+			const auto params = device->GetAudioStreamParams();
+			host._publishedStreamParams.store(std::make_shared<const AudioStreamParams>(params));
+			host._preparedStreamParams = params;
 			host._audioDevice = std::move(device);
 		}
 		static void Heartbeat(AudioHost& host) { host._audioCallbackHeartbeat.fetch_add(1u); }
@@ -76,6 +91,136 @@ namespace audio
 
 using Access = audio::AsioStreamTestAccess;
 
+TEST(AsioStreamRecovery, FreshSignedReportDistinguishesZeroFromInvalidAndFailedValues)
+{
+	Access::Calls calls;
+	auto device = Access::Device(std::make_unique<Access::FakeBackend>(calls));
+	calls.OutputLatency = -1;
+	auto report = device->ObserveLatencies(4u);
+	EXPECT_EQ(report.LatencyReport.Status, ASE_OK);
+	EXPECT_EQ(report.LatencyReport.InputSamples, 0u);
+	EXPECT_EQ(report.LatencyReport.RawOutputSamples, -1);
+	EXPECT_FALSE(report.LatencyReport.OutputSamples);
+	calls.InputLatency = 333;
+	calls.OutputLatency = 777;
+	calls.QueryResult = ASE_HWMalfunction;
+	report = device->ObserveLatencies(4u);
+	EXPECT_EQ(report.LatencyReport.Status, ASE_HWMalfunction);
+	EXPECT_EQ(report.LatencyReport.RawInputSamples, 333);
+	EXPECT_FALSE(report.LatencyReport.InputSamples);
+	EXPECT_FALSE(report.LatencyReport.OutputSamples);
+	EXPECT_EQ(calls.LatencyQueries, 2u);
+	device.reset();
+
+	Access::Calls secondCalls;
+	secondCalls.InputLatency = 637;
+	secondCalls.OutputLatency = 93;
+	auto second = Access::Device(std::make_unique<Access::FakeBackend>(secondCalls), 44100u, 256u, "Secondary ASIO device");
+	auto observed = second->ObserveLatencies(5u);
+	io::UserConfig::AudioSettings settings;
+	settings.ManualOutputLatency = 654;
+	std::string error;
+	ASSERT_TRUE(audio::AudioDevice::ResolveLatencies(observed, settings, error));
+	EXPECT_EQ(observed.Name, "Secondary ASIO device");
+	EXPECT_EQ(observed.SampleRate, 44100u);
+	EXPECT_EQ(observed.BufSize, 256u);
+	EXPECT_EQ(observed.InputLatency, 637u);
+	EXPECT_EQ(observed.OutputLatency, 654u);
+	EXPECT_EQ(secondCalls.LatencyQueries, 1u);
+}
+
+TEST(AsioStreamRecovery, ResolvedLatencyHonorsInactiveDirectionsAndBoundedHistory)
+{
+	Access::Calls calls;
+	auto device = Access::Device(std::make_unique<Access::FakeBackend>(calls));
+	calls.InputLatency = 432;
+	calls.OutputLatency = 654;
+	auto params = device->ObserveLatencies(1u);
+	io::UserConfig::AudioSettings config;
+	config.ManualInputLatency = 321;
+	std::string error;
+	ASSERT_TRUE(audio::AudioDevice::ResolveLatencies(params, config, error));
+	EXPECT_EQ(params.InputLatency, 321u);
+	EXPECT_EQ(params.OutputLatency, 654u);
+
+	params.NumInputChannels = 0u;
+	ASSERT_TRUE(audio::AudioDevice::ResolveLatencies(params, config, error));
+	EXPECT_EQ(params.InputLatency, 0u);
+	EXPECT_EQ(params.InputLatencySource, audio::LatencySource::Inactive);
+	EXPECT_EQ(config.ManualInputLatency, 321);
+
+	params.NumInputChannels = 2u;
+	config.ManualInputLatency = -1;
+	EXPECT_FALSE(audio::AudioDevice::ResolveLatencies(params, config, error));
+	config.ManualInputLatency = 200000;
+	EXPECT_FALSE(audio::AudioDevice::ResolveLatencies(params, config, error));
+}
+
+TEST(AsioStreamRecovery, LatencyEditUsesManualOrFreshAutoWithoutStoppingTheStream)
+{
+	Access::Calls calls;
+	io::UserConfig config;
+	config.Audio.Name = "Primary ASIO device";
+	config.Audio.SampleRate = 48000u;
+	config.Audio.BufSize = 128u;
+	config.Audio.NumBuffers = 2u;
+	config.Audio.NumChannelsIn = config.Audio.NumChannelsOut = 2u;
+	audio::AudioHost host(config);
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls)));
+	auto requested = config.Audio;
+	requested.ManualInputLatency = 321;
+	requested.ManualOutputLatency = 0;
+	calls.QueryResult = ASE_HWMalfunction;
+	std::string error;
+	ASSERT_EQ(host.ApplyLatencySettings(requested, 1u, error), audio::AudioHost::LatencyChange::Applied) << error;
+	const auto manual = host.GetStreamParams();
+	EXPECT_EQ(manual.InputLatency, 321u);
+	EXPECT_EQ(manual.OutputLatency, 0u);
+	EXPECT_EQ(manual.InputLatencySource, audio::LatencySource::Manual);
+	EXPECT_EQ(manual.OutputLatencySource, audio::LatencySource::Manual);
+
+	requested.ManualInputLatency.reset();
+	ASSERT_EQ(host.ApplyLatencySettings(requested, 2u, error), audio::AudioHost::LatencyChange::Failed);
+	EXPECT_EQ(host.GetUserConfig().Audio.ManualInputLatency, 321);
+	EXPECT_EQ(host.GetStreamParams().InputLatency, 321u);
+
+	calls.QueryResult = ASE_OK;
+	calls.InputLatency = 713;
+	calls.OutputLatency = 902;
+	ASSERT_EQ(host.ApplyLatencySettings(requested, 3u, error), audio::AudioHost::LatencyChange::Applied) << error;
+	const auto mixed = host.GetStreamParams();
+	EXPECT_EQ(mixed.SettingsRevision, 3u);
+	EXPECT_EQ(mixed.StreamRevision, manual.StreamRevision);
+	EXPECT_GT(mixed.LatencyRevision, manual.LatencyRevision);
+	EXPECT_EQ(mixed.InputLatency, 713u);
+	EXPECT_EQ(mixed.OutputLatency, 0u);
+	EXPECT_EQ(mixed.InputLatencySource, audio::LatencySource::Device);
+	EXPECT_EQ(mixed.LatencyReport.OutputSamples, 902u);
+	EXPECT_EQ(mixed.OutputLatencySource, audio::LatencySource::Manual);
+	EXPECT_EQ(calls.LatencyQueries, 4u);
+	EXPECT_EQ(calls.Stops, 0u);
+	EXPECT_EQ(calls.Closes, 0u);
+	EXPECT_TRUE(host.GetDevice()->IsRunning());
+}
+
+TEST(AsioStreamRecovery, UnavailableAutoStopsAdmissionAndClearsActiveStream)
+{
+	Access::Calls calls;
+	audio::AudioHost host(io::UserConfig{});
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls)));
+	auto requested = host.GetUserConfig().Audio;
+	requested.ManualOutputLatency = 810;
+	calls.QueryResult = ASE_HWMalfunction;
+	std::string error;
+	EXPECT_EQ(host.ApplyLatencySettings(requested, 1u, error), audio::AudioHost::LatencyChange::Failed);
+	EXPECT_EQ(calls.LatencyQueries, 2u);
+	EXPECT_EQ(calls.Stops, 1u);
+	EXPECT_EQ(calls.Closes, 0u);
+	EXPECT_EQ(host.GetStreamParams().SampleRate, 0u);
+	EXPECT_FALSE(host.ReopenCallbackAdmission());
+	EXPECT_FALSE(host.GetUserConfig().Audio.ManualOutputLatency);
+}
+
 TEST(OutputRecordingLifecycle, FailedSavePauseDisablesRecordingUntilCallbackRecovery)
 {
 	Access::Calls calls;
@@ -87,6 +232,19 @@ TEST(OutputRecordingLifecycle, FailedSavePauseDisablesRecordingUntilCallbackReco
 	host.CloseCallbackAdmission();
 	EXPECT_TRUE(Access::RecordingPresentation(control, host).RecordingEnabled);
 	ASSERT_TRUE(host.ReopenCallbackAdmission());
+
+	host.Recording().Start({48000u, 2u}, 128u, []() -> std::unique_ptr<io::OutputRecordingSink> {
+		throw std::runtime_error("No recording sink in this fixture");
+	});
+	ASSERT_EQ(host.Recording().Current(), audio::OutputRecorder::State::Starting);
+	auto requested = host.GetUserConfig().Audio;
+	requested.ManualOutputLatency = 810;
+	std::string latencyError;
+	EXPECT_EQ(host.ApplyLatencySettings(requested, 1u, latencyError), audio::AudioHost::LatencyChange::Deferred);
+	EXPECT_EQ(calls.LatencyQueries, 0u);
+	EXPECT_EQ(calls.Stops, 0u);
+	EXPECT_EQ(host.Recording().Current(), audio::OutputRecorder::State::Starting);
+	host.Recording().Join();
 
 	Access::Begin(control, engine::SessionControl::Save);
 	calls.Result = ASE_HWMalfunction;
@@ -431,7 +589,9 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	rigFile.User = config;
 	ASSERT_TRUE(rig.BuildInitial(rigFile, {}, stations, 2u, {}, {}, {}));
 	control.Bind(host, input, rig, config, 1u);
-	auto device = Access::Device(std::make_unique<Access::FakeBackend>(calls));
+	auto backend = std::make_unique<Access::FakeBackend>(calls);
+	auto* fake = backend.get();
+	auto device = Access::Device(std::move(backend));
 	auto* stream = device.get();
 	Access::Install(host, std::move(device));
 	bool structuralBusy = false;
@@ -455,13 +615,30 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	control.ToggleAudioPause({sceneMutex, stations}, effects);
 	EXPECT_FALSE(stream->IsRunning());
 	structuralBusy = false;
+	calls.InputLatency = 517;
 	control.ToggleAudioPause({sceneMutex, stations}, effects);
 	EXPECT_TRUE(stream->IsRunning());
 	EXPECT_EQ(1u, calls.Stops);
+	EXPECT_EQ(calls.LatencyQueries, 1u);
 	// Resume keeps the same prepared device and does not reopen hardware.
 	EXPECT_EQ(stream, host.GetDevice());
 	EXPECT_EQ(0u, calls.Closes);
 	const auto running = Access::PausePresentation(control, host);
+	ASSERT_TRUE(running.ActiveAudio);
+	EXPECT_EQ(running.ActiveAudio->InputLatency, 517u);
+	EXPECT_EQ(running.ActiveAudio->OutputLatency, 0u);
+	EXPECT_EQ(running.ActiveAudio->InputLatencySource, audio::LatencySource::Device);
 	EXPECT_FALSE(running.AudioPaused);
 	EXPECT_TRUE(running.AudioPauseEnabled);
+
+	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	ASSERT_FALSE(stream->IsRunning());
+	fake->stopStream(); // Driver notification before the window pump observes it.
+	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	EXPECT_FALSE(stream->IsRunning());
+	EXPECT_EQ(calls.LatencyQueries, 1u);
+	EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
+	EXPECT_TRUE(host.ObserveBackendReset());
+	std::string error;
+	EXPECT_TRUE(host.SuspendResetStream(error));
 }

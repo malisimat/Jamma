@@ -28,9 +28,9 @@ namespace vst
 
 		// Caller serializes staging and metadata; audio topology is never modified.
 		std::shared_ptr<VstChain> Stage(const std::shared_ptr<VstChain>& chain,
-			std::vector<io::JamFile::VstEntry>& entries, std::vector<std::wstring>& paths) const
+			std::vector<io::JamFile::VstEntry>& entries) const
 		{
-			if (Source >= entries.size() || Target >= entries.size() || Source == Target || paths.size() != entries.size() || (chain && chain->NumPlugins() != entries.size())) return {};
+			if (Source >= entries.size() || Target >= entries.size() || Source == Target || (chain && chain->NumPlugins() != entries.size())) return {};
 			auto replacement = std::make_shared<VstChain>();
 			for (std::size_t i = 0u; i < entries.size(); ++i)
 			{
@@ -38,18 +38,13 @@ namespace vst
 				if (i == Target) original = Source;
 				else if (Source < Target && i >= Source && i < Target) original = i + 1u;
 				else if (Target < Source && i > Target && i <= Source) original = i - 1u;
-				replacement->AddSlot(chain ? chain->GetPlugin(original) : nullptr);
+				replacement->AddSlot(chain ? chain->GetPlugin(original) : nullptr,
+					chain ? chain->SlotGroupId(original) : entries[original].GroupId);
 			}
 			if (Source < Target)
-			{
 				std::rotate(entries.begin() + Source, entries.begin() + Source + 1u, entries.begin() + Target + 1u);
-				std::rotate(paths.begin() + Source, paths.begin() + Source + 1u, paths.begin() + Target + 1u);
-			}
 			else
-			{
 				std::rotate(entries.begin() + Target, entries.begin() + Source, entries.begin() + Source + 1u);
-				std::rotate(paths.begin() + Target, paths.begin() + Source, paths.begin() + Source + 1u);
-			}
 			return replacement;
 		}
 	};

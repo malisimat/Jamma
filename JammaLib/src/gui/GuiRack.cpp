@@ -1,5 +1,6 @@
 #include "GuiToggle.h"
 #include "GuiRack.h"
+#include "../midi/MidiChannelList.h"
 #include "GuiVstRack.h"
 #include <algorithm>
 #include <cmath>
@@ -322,24 +323,17 @@ ActionResult GuiRack::OnAction(GuiAction action)
 
 				// Pre-notify receiver before state change so it can collapse
 				// other takes appropriately based on the new state.
-				if (_receiver)
+				const bool opensRouter = computedState == GuiRackParams::RACK_ROUTER &&
+					_rackState != GuiRackParams::RACK_ROUTER;
+				const bool opensChannels = computedState == GuiRackParams::RACK_CHANNELS &&
+					_rackState == GuiRackParams::RACK_MASTER;
+				if (_receiver && (opensRouter || opensChannels))
 				{
-					if (computedState == GuiRackParams::RACK_ROUTER && _rackState != GuiRackParams::RACK_ROUTER)
-					{
-						GuiAction preNotify;
-						preNotify.ElementType = GuiAction::ACTIONELEMENT_RACK;
-						preNotify.Index = RackStateNotificationIndex;
-						preNotify.Data = GuiAction::GuiInt{(int)GuiRackParams::RACK_ROUTER};
-						_receiver->OnAction(preNotify);
-					}
-					else if (computedState == GuiRackParams::RACK_CHANNELS && _rackState == GuiRackParams::RACK_MASTER)
-					{
-						GuiAction preNotify;
-						preNotify.ElementType = GuiAction::ACTIONELEMENT_RACK;
-						preNotify.Index = RackStateNotificationIndex;
-						preNotify.Data = GuiAction::GuiInt{(int)GuiRackParams::RACK_CHANNELS};
-						_receiver->OnAction(preNotify);
-					}
+					GuiAction preNotify;
+					preNotify.ElementType = GuiAction::ACTIONELEMENT_RACK;
+					preNotify.Index = RackStateNotificationIndex;
+					preNotify.Data = GuiAction::GuiInt{static_cast<int>(computedState)};
+					_receiver->OnAction(preNotify);
 				}
 
 				_rackState = computedState;
@@ -487,15 +481,6 @@ void GuiRack::_OnRackChange(unsigned int index, bool bypassUpdates)
 	}
 
 	SetMasterControlsVisible(_masterControlsVisible);
-
-	//if (_receiver && !bypassUpdates)
-	//{
-	//	GuiAction action;
-	//	action.ElementType = GuiAction::ACTIONELEMENT_RACK;
-	//	action.Index = _index;
-	//	action.Data = GuiAction::GuiInt(_rackState);
-	//	_receiver->OnAction(action);
-	//}
 }
 
 utils::Size2d GuiRack::_CalcSliderSize(utils::Size2d size)
@@ -671,17 +656,15 @@ unsigned int GuiRack::NumOutputChannels() const
 
 void GuiRack::SetNumInputChannels(unsigned int channels)
 {
-	auto current = (unsigned int)_channelSliders.size();
-
-	if (current > channels)
-		_channelSliders.erase(_channelSliders.begin() + channels, _channelSliders.end());
-	else if (current < channels)
+	while (_channelSliders.size() > channels)
 	{
-		for (auto i = current; i < channels; ++i)
-		{
-			_AddChannel(i+1, _rackParams.Size);
-		}
+		const auto& slider = _channelSliders.back();
+		_channelPanel->RemoveChild(slider);
+		slider->DetachGuiOwnershipForRetirement();
+		_channelSliders.pop_back();
 	}
+	for (auto i = static_cast<unsigned int>(_channelSliders.size()); i < channels; ++i)
+		_AddChannel(i + 1u, _rackParams.Size);
 
 	_rackParams.NumInputChannels = channels;
 	_router->SetNumInputs(channels);
@@ -705,36 +688,22 @@ void GuiRack::ClearRoutes()
 
 void GuiRack::SelectAllMidiChannels(bool select)
 {
-	std::vector<int> channels;
-	if (select)
-		for (int channel = 1; channel <= 16; ++channel) channels.push_back(channel);
-	SetAllowedMidiChannels(channels, false);
+	SetAllowedMidiChannels(select ? midi::AllMidiChannels : std::initializer_list<int>{}, false);
 }
 
 void GuiRack::SetAllowedMidiChannels(const std::vector<int>& channels, bool bypassUpdates)
 {
-	std::vector<int> filtered;
-	filtered.reserve(channels.size());
-	for (auto channel : channels)
-	{
-		if (channel < 1 || channel > 16)
-			continue;
-
-		if (std::find(filtered.begin(), filtered.end(), channel) == filtered.end())
-			filtered.push_back(channel);
-	}
-
-	std::sort(filtered.begin(), filtered.end());
-	_rackParams.AllowedMidiChannels = filtered;
+	midi::MidiChannelList filtered(channels);
+	std::sort(filtered.Channels.begin(), filtered.Channels.end());
+	_rackParams.AllowedMidiChannels = std::move(filtered.Channels);
 
 	for (auto channel = 0u; channel < _midiChannelToggles.size(); ++channel)
 	{
-		const auto channelNumber = static_cast<int>(channel + 1u);
-		const auto on = std::find(filtered.begin(), filtered.end(), channelNumber) != filtered.end();
+		const auto on = (filtered.Mask & (1u << channel)) != 0u;
 		_midiChannelToggles[channel]->SetToggleState(on ? GuiToggleParams::TOGGLE_ON : GuiToggleParams::TOGGLE_OFF,
 			true);
 	}
-	if (_vstRack) _vstRack->SetAllowedMidiChannels(filtered);
+	if (_vstRack) _vstRack->SetAllowedMidiChannels(_rackParams.AllowedMidiChannels);
 
 	if (!bypassUpdates && _rackParams.OnAllowedMidiChannelsChanged)
 		_rackParams.OnAllowedMidiChannelsChanged(_rackParams.AllowedMidiChannels);

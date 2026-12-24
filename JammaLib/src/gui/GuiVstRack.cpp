@@ -1,6 +1,5 @@
 #include "GuiVstRack.h"
-#include "../graphics/GlDeleteQueue.h"
-#include "../resources/ShaderResource.h"
+#include "../graphics/GlDrawContext.h"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -1147,21 +1146,13 @@ std::shared_ptr<base::GuiElement> GuiVstRack::FindTopmostDescendant(Position2d p
 void GuiVstRack::_InitResources(resources::ResourceLib& resources, bool force)
 {
 	GuiElement::_InitResources(resources, force);
-	if (const auto resource = resources.GetResource("cable"); resource)
-		_cableShader = std::dynamic_pointer_cast<resources::ShaderResource>(resource->lock());
-	glGenVertexArrays(1, &_vertexArray); glBindVertexArray(_vertexArray);
-	glGenBuffers(1, &_vertexBuffer); glBindBuffer(GL_ARRAY_BUFFER, _vertexBuffer);
-	glBufferData(GL_ARRAY_BUFFER, sizeof(float) * 2u, nullptr, GL_DYNAMIC_DRAW);
-	glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr); glEnableVertexAttribArray(0);
-	glBindBuffer(GL_ARRAY_BUFFER, 0); glBindVertexArray(0);
+	_cableRenderer.InitResources(resources);
 }
 
 void GuiVstRack::_ReleaseResources()
 {
 	GuiElement::_ReleaseResources();
-	graphics::GlDeleteQueue::DeleteBuffers(1, &_vertexBuffer);
-	graphics::GlDeleteQueue::DeleteVertexArrays(1, &_vertexArray);
-	_vertexBuffer = _vertexArray = 0u; _cableShader.reset();
+	_cableRenderer.ReleaseResources();
 }
 
 void GuiVstRack::Draw(base::DrawContext& context)
@@ -1182,10 +1173,10 @@ void GuiVstRack::Draw(base::DrawContext& context)
 	GuiElement::Draw(context);
 	auto& gl = dynamic_cast<graphics::GlDrawContext&>(context);
 	const auto p = Position(); gl.PushMvp(glm::translate(glm::mat4(1.0f), glm::vec3(p.X, p.Y, 0.0f)));
-	_DrawCables(context); _DrawSlotMove(context); gl.PopMvp();
+	_DrawCables(gl); _DrawSlotMove(gl); gl.PopMvp();
 }
 
-void GuiVstRack::_DrawCables(base::DrawContext& context)
+void GuiVstRack::_DrawCables(graphics::GlDrawContext& context)
 {
 	const auto now = std::chrono::steady_clock::now();
 	const auto elapsed = std::chrono::duration<float>(now - _lastCableFrame).count();
@@ -1197,9 +1188,31 @@ void GuiVstRack::_DrawCables(base::DrawContext& context)
 		_slowCableFade = false;
 		return;
 	}
-	const auto shader = _cableShader.lock(); if (!shader || !_vertexArray) return;
-	std::vector<CableInteraction::Endpoint> endpoints; std::vector<CableInteraction::Cable> cables; std::vector<Link> links;
+	if (!_cableRenderer.IsReady()) return;
+	std::vector<CableInteraction::Endpoint> endpoints;
+	std::vector<CableInteraction::Cable> cables;
+	std::vector<Link> links;
 	_Geometry(endpoints, cables, links);
+
+	_cableStrokes.clear();
+	const auto append = [&](Position2d start, Position2d finish, unsigned int channel, bool available, bool isTemplate)
+	{
+		const float hue = static_cast<float>((channel * 7u) % 16u) / 15.0f;
+		const bool enabled = _allowedChannels[channel] && !_model.Suspended;
+		const auto inner = enabled && available
+			? glm::vec4{ 0.3f + hue * 0.6f, 0.9f - hue * 0.4f, 1.0f - hue * 0.3f, 0.85f * _cableAlpha }
+			: glm::vec4{ 0.55f, 0.55f, 0.55f, 0.55f * _cableAlpha };
+		auto outerColor = isTemplate ? glm::vec4{ 0.63f, 0.63f, 0.63f, 0.9f }
+			: inner * glm::vec4{ 0.45f, 0.45f, 0.45f, 1.0f };
+		auto innerColor = isTemplate ? glm::vec4{ 0.24f, 0.24f, 0.24f, 1.0f } : inner;
+		outerColor.a *= context.Opacity();
+		innerColor.a *= context.Opacity();
+		_cableStrokes.push_back({
+			CableInteraction::CurveControls(CableInteraction::RouteKind::StationRack, start, finish), outerColor, innerColor });
+	};
+
+	for (std::size_t i = 0u; i < cables.size(); ++i)
+		append(cables[i].Start.Position, cables[i].Finish.Position, links[i].Channel, cables[i].Finish.Available, links[i].Template);
 	if (_drag)
 	{
 		const auto fixed = std::find_if(endpoints.begin(), endpoints.end(), [&](const auto& endpoint) {
@@ -1207,51 +1220,13 @@ void GuiVstRack::_DrawCables(base::DrawContext& context)
 		});
 		if (fixed != endpoints.end())
 		{
-			CableInteraction::Cable preview; preview.Route.Kind = CableInteraction::RouteKind::StationRack;
-			CableInteraction::Endpoint moving; moving.Position = _drag->Snap ? _drag->Snap->Position : _drag->Pointer;
-			preview.Start = _drag->MoveSource ? moving : *fixed; preview.Finish = _drag->MoveSource ? *fixed : moving;
+			const auto moving = _drag->Snap ? _drag->Snap->Position : _drag->Pointer;
 			const bool templateDrag = _drag->Template || (_drag->Snap && _drag->Snap->Kind == CableInteraction::EndpointKind::RackTemplate);
-			cables.push_back(std::move(preview)); links.push_back({_drag->Channel, _drag->Id, templateDrag});
+			append(_drag->MoveSource ? moving : fixed->Position, _drag->MoveSource ? fixed->Position : moving,
+				_drag->Channel, !_drag->MoveSource || fixed->Available, templateDrag);
 		}
 	}
-	auto& gl = dynamic_cast<graphics::GlDrawContext&>(context);
-	const auto program = shader->GetId(); glUseProgram(program); shader->SetUniforms(gl);
-	glUniform1i(glGetUniformLocation(program, "SegmentCount"), CableInteraction::CurveVertexCount);
-	glBindVertexArray(_vertexArray);
-	for (const auto width : {6.5f, 3.2f})
-	{
-		glLineWidth(width);
-		for (std::size_t first = 0u; first < cables.size(); first += 16u)
-		{
-			std::array<glm::vec4, 64> points{}; std::array<glm::vec4, 16> colors{};
-			const auto count = std::min(std::size_t{16u}, cables.size() - first);
-			for (std::size_t i = 0u; i < count; ++i)
-			{
-				const auto& cable = cables[first + i];
-				const auto curve = CableInteraction::CurveControls(CableInteraction::RouteKind::StationRack, cable.Start.Position, cable.Finish.Position);
-				for (auto point = 0u; point < 4u; ++point) points[i * 4u + point] = {curve[point].x, curve[point].y, 0.0f, 0.0f};
-				const auto channel = links[first + i].Channel;
-			const bool enabled = _allowedChannels[channel] && !_model.Suspended;
-				const float hue = static_cast<float>((channel * 7u) % 16u) / 15.0f;
-			colors[i] = enabled && cable.Finish.Available
-				? glm::vec4{0.3f + hue * 0.6f, 0.9f - hue * 0.4f, 1.0f - hue * 0.3f, 0.85f}
-				: glm::vec4{0.55f, 0.55f, 0.55f, 0.55f};
-				if (links[first + i].Template)
-					colors[i] = width > 4.0f ? glm::vec4{0.63f, 0.63f, 0.63f, 0.9f} : glm::vec4{0.24f, 0.24f, 0.24f, 1.0f};
-				else
-				{
-					if (width > 4.0f) colors[i] *= glm::vec4{0.45f, 0.45f, 0.45f, 1.0f};
-					colors[i].a *= _cableAlpha;
-				}
-				colors[i].a *= context.Opacity();
-			}
-			glUniform4fv(glGetUniformLocation(program, "CableControlPoints"), static_cast<GLsizei>(count * 4u), reinterpret_cast<const GLfloat*>(points.data()));
-			glUniform4fv(glGetUniformLocation(program, "CableColors"), static_cast<GLsizei>(count), reinterpret_cast<const GLfloat*>(colors.data()));
-			glUniform1i(glGetUniformLocation(program, "CableCount"), static_cast<int>(count));
-			glDrawArraysInstanced(GL_LINE_STRIP, 0, CableInteraction::CurveVertexCount, static_cast<GLsizei>(count));
-		}
-	}
-	glBindVertexArray(0); glUseProgram(0);
+	_cableRenderer.Draw(context, _cableStrokes);
 }
 
 bool GuiVstRack::_BeginSlotMove(const TouchAction& action)
@@ -1317,27 +1292,21 @@ void GuiVstRack::_FinishSlotMove(const TouchAction& action)
 	if (_submit) _submit(std::move(command));
 }
 
-void GuiVstRack::_DrawSlotMove(base::DrawContext& context)
+void GuiVstRack::_DrawSlotMove(graphics::GlDrawContext& context)
 {
-	if (!_slotMove || !_slotMove->Dragging) return;
-	const auto shader = _cableShader.lock(); if (!shader || !_vertexArray) return;
-	// Four straight segments per rectangle, using the existing cable shader and VAO.
-	std::array<glm::vec4, 32> points{};
-	std::array<glm::vec4, 8> colors{};
+	if (!_slotMove || !_slotMove->Dragging || !_cableRenderer.IsReady()) return;
+
+	std::array<graphics::CableRenderer::Line, 8> lines;
 	std::size_t count = 0u;
 	const auto outline = [&](Rect2d rect, glm::vec4 color)
 	{
 		if (rect.IsEmpty()) return;
-		const std::array<glm::vec4, 4> corners{{
-			{rect.Left, rect.Bottom, 0, 0}, {rect.Right, rect.Bottom, 0, 0},
-			{rect.Right, rect.Top, 0, 0}, {rect.Left, rect.Top, 0, 0}}};
+		const std::array<glm::vec2, 4> corners{{
+			{rect.Left, rect.Bottom}, {rect.Right, rect.Bottom},
+			{rect.Right, rect.Top}, {rect.Left, rect.Top}}};
 		color.a *= context.Opacity();
-		for (auto i = 0u; i < 4u; ++i)
-		{
-			points[count * 4u] = points[count * 4u + 1u] = corners[i];
-			points[count * 4u + 2u] = points[count * 4u + 3u] = corners[(i + 1u) % 4u];
-			colors[count++] = color;
-		}
+		for (std::size_t i = 0u; i < corners.size(); ++i)
+			lines[count++] = { corners[i], corners[(i + 1u) % corners.size()], color };
 	};
 	const auto origin = GlobalPosition();
 	const auto clip = _scroll->EffectiveContentRect({0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)})
@@ -1350,19 +1319,11 @@ void GuiVstRack::_DrawSlotMove(base::DrawContext& context)
 				const auto size = row.Buttons[0]->GetSize();
 				outline(Rect2d{p.X, p.Y, p.X + static_cast<int>(size.Width), p.Y + static_cast<int>(size.Height)}.Intersected(clip),
 					{1.0f, 0.9f, 0.35f, 1.0f});
+				break;
 			}
 	const auto p = _slotMove->Pointer - _slotMove->Offset;
 	const auto size = _slotMove->SourceButton->GetSize();
 	outline({p.X, p.Y, p.X + static_cast<int>(size.Width), p.Y + static_cast<int>(size.Height)},
 		_slotMove->Target ? glm::vec4{0.4f, 0.85f, 1.0f, 0.85f} : glm::vec4{1.0f, 0.3f, 0.25f, 0.85f});
-	auto& gl = dynamic_cast<graphics::GlDrawContext&>(context);
-	const auto program = shader->GetId(); glUseProgram(program); shader->SetUniforms(gl);
-	glUniform1i(glGetUniformLocation(program, "SegmentCount"), 2);
-	glUniform1i(glGetUniformLocation(program, "CableCount"), static_cast<int>(count));
-	glUniform4fv(glGetUniformLocation(program, "CableControlPoints"), static_cast<GLsizei>(count * 4u), reinterpret_cast<const GLfloat*>(points.data()));
-	glUniform4fv(glGetUniformLocation(program, "CableColors"), static_cast<GLsizei>(count), reinterpret_cast<const GLfloat*>(colors.data()));
-	GLfloat previousWidth; glGetFloatv(GL_LINE_WIDTH, &previousWidth);
-	glLineWidth(2.0f); glBindVertexArray(_vertexArray);
-	glDrawArraysInstanced(GL_LINES, 0, 2, static_cast<GLsizei>(count));
-	glBindVertexArray(0); glLineWidth(previousWidth); glUseProgram(0);
+	_cableRenderer.DrawLines(context, std::span(lines).first(count));
 }

@@ -8,11 +8,9 @@ using base::Tweakable;
 
 SceneSelector::SceneSelector(GuiSelectorParams guiParams) :
 	_isSelecting(false),
-	_selectionTool(SELECTION_PAINT),
 	_selectMode(SELECT_NONE),
 	_selectDepth(SelectDepth::DEPTH_LOOPTAKE),
 	_initPos({0,0}),
-	_currentPos({0,0}),
 	_currentHover({}),
 	_paintedPath({}),
 	_currentHoverSelected(false),
@@ -233,30 +231,8 @@ bool SceneSelector::IsHovering(std::vector<unsigned char> path) const
 void SceneSelector::StartPaintSelection(SelectMode mode, std::vector<unsigned char> selection)
 {
 	_isSelecting = true;
-	_selectionTool = SELECTION_PAINT;
 	_selectMode = mode;
 	_paintedPath = selection;
-}
-
-void SceneSelector::StartRectSelection(SelectMode mode, utils::Position2d pos)
-{
-	_isSelecting = true;
-	_selectionTool = SELECTION_RECT;
-	_selectMode = mode;
-
-	_initPos = pos;
-	_currentPos = pos;
-}
-
-void SceneSelector::UpdateRectSelection(utils::Position2d pos)
-{
-	if (!_isSelecting)
-		return;
-
-	if (SELECTION_RECT != _selectionTool)
-		return;
-
-	_currentPos = pos;
 }
 
 void SceneSelector::EndSelection()

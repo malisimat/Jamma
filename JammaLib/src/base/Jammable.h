@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <memory>
+#include <vector>
 #include "GuiElement.h"
 #include "Tweakable.h"
 #include "MultiAudioSource.h"
@@ -65,6 +67,27 @@ namespace base
 
 	protected:
 		virtual void _ArrangeChildren() {}
+
+		// The owner serializes changes and each child occurs once per list.
+		template <typename Child>
+		static bool _ReconfigureChildVstFormats(const std::vector<std::shared_ptr<Child>>& committed,
+			const std::vector<std::shared_ptr<Child>>& staged, float sampleRate, unsigned int blockSize)
+		{
+			for (const auto& child : committed)
+				if (child && !child->ReconfigureVstFormat(sampleRate, blockSize)) return false;
+
+			// A shared prefix has already been visited. Any remaining overlap
+			// must be in the unmatched suffixes.
+			const auto [committedSuffix, stagedSuffix] = std::mismatch(committed.begin(), committed.end(),
+				staged.begin(), staged.end());
+			for (auto it = stagedSuffix; it != staged.end(); ++it)
+			{
+				const auto& child = *it;
+				if (child && std::find(committedSuffix, committed.end(), child) == committed.end()
+					&& !child->ReconfigureVstFormat(sampleRate, blockSize)) return false;
+			}
+			return true;
+		}
 
 	protected:
 		SelectDepth _selectDepth;

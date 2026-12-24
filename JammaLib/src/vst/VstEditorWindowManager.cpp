@@ -2,6 +2,7 @@
 #include "VstEditorWindowManager.h"
 #include <algorithm>
 #include <iostream>
+#include <optional>
 #include "../utils/PathUtils.h"
 
 using namespace engine;
@@ -76,12 +77,12 @@ namespace vst
 			std::cout << "VST editor open: hovering=" << (hoverStation ? "Station '" + hoverStation->Name() + "'" : hovering ? "non-station" : "null") << ", depth=" << static_cast<int>(depth) << std::endl;
 		}
 
-		if (TryOpenVstEditorForHover(hovering, depth, 0u))
+		if (_TryOpenVstEditorForHover(hovering))
 			return EatAction();
 
 		for (const auto& station : stations)
 		{
-			if (TryOpenVstEditorForStation(station, 0u))
+			if (_TryOpenVstEditorForStation(station))
 				return EatAction();
 		}
 
@@ -184,23 +185,37 @@ namespace vst
 	bool VstEditorWindowManager::CloseVstEditorForPlugin(const std::shared_ptr<IVstPlugin>& plugin)
 	{
 		if (!plugin) return false;
+		const auto closed = _CloseEditorsIf([&](const IVstPlugin* candidate) { return candidate == plugin.get(); });
+		PruneClosedVstEditorWindows();
+		return closed;
+	}
+
+	bool VstEditorWindowManager::_CloseEditorsIf(const std::function<bool(const IVstPlugin*)>& matches)
+	{
 		std::vector<std::shared_ptr<graphics::VstEditorWindow>> closing;
-		bool pending = false;
+		bool cancelled = false;
 		{
 			std::scoped_lock lock(_vstEditorWindowsMutex);
-			pending = std::find(_pendingEditorOpens.begin(), _pendingEditorOpens.end(), plugin.get()) != _pendingEditorOpens.end();
-			if (pending) _cancelledEditorOpens.push_back(plugin.get());
+			for (const auto* plugin : _pendingEditorOpens)
+				if (plugin && matches(plugin))
+				{
+					_cancelledEditorOpens.push_back(plugin);
+					cancelled = true;
+				}
 			for (auto& window : _vstEditorWindows)
-				if (window && window->Plugin().get() == plugin.get())
+			{
+				const auto* plugin = window ? window->Plugin().get() : nullptr;
+				if (plugin && matches(plugin))
 				{
 					_closingEditorWindows.push_back(window);
 					closing.push_back(std::move(window));
 				}
+			}
 			std::erase_if(_vstEditorWindows, [](const auto& window) { return !window; });
 		}
+		// DestroyWindow/plugin close can reenter Scene focus handling synchronously.
 		for (const auto& window : closing) window->Destroy();
-		PruneClosedVstEditorWindows();
-		return pending || !closing.empty();
+		return cancelled || !closing.empty();
 	}
 
 	bool VstEditorWindowManager::ToggleVstEditorForPlugin(const std::shared_ptr<IVstPlugin>& plugin)
@@ -208,129 +223,69 @@ namespace vst
 		return IsVstEditorOpen(plugin) ? CloseVstEditorForPlugin(plugin) : OpenVstEditorForPlugin(plugin);
 	}
 
-	bool VstEditorWindowManager::TryOpenVstEditorForLoop(const std::shared_ptr<Loop>& loop, size_t pluginIndex)
+	bool VstEditorWindowManager::_TryOpenVstEditorForTakeLoops(const LoopTake& take)
 	{
-		if (!loop)
-			return false;
-
-		auto plugin = loop->GetVstPlugin(pluginIndex);
-		if (!plugin || !plugin->IsLoaded())
-			return false;
-
-		return OpenVstEditorForPlugin(plugin);
+		for (const auto& loop : take.GetLoops())
+			if (loop && OpenVstEditorForPlugin(loop->GetVstPlugin(0u))) return true;
+		return false;
 	}
 
-	bool VstEditorWindowManager::TryOpenVstEditorForStation(const std::shared_ptr<Station>& station, size_t pluginIndex)
+	bool VstEditorWindowManager::_TryOpenVstEditorForStation(const std::shared_ptr<Station>& station)
 	{
-		if (!station || station->IsRemote())
-			return false;
+		if (!station || station->IsRemote()) return false;
 
-		auto stationPlugin = station->GetVstPlugin(pluginIndex);
+		const auto stationPlugin = station->GetVstPlugin(0u);
 		if (stationPlugin && stationPlugin->IsLoaded())
 			return OpenVstEditorForPlugin(stationPlugin);
 
 		for (const auto& take : station->GetLoopTakes())
-		{
-			for (const auto& loop : take->GetLoops())
-			{
-				if (TryOpenVstEditorForLoop(loop, pluginIndex))
-					return true;
-			}
-		}
-
+			if (_TryOpenVstEditorForTakeLoops(*take)) return true;
 		return false;
 	}
 
-	bool VstEditorWindowManager::TryOpenVstEditorForHover(const std::shared_ptr<base::GuiElement>& hovering,
-		base::SelectDepth depth,
-		size_t pluginIndex)
+	bool VstEditorWindowManager::_TryOpenVstEditorForHover(const std::shared_ptr<base::GuiElement>& hovering)
 	{
-		if (!hovering)
-			return false;
-		(void)depth;
-
 		for (auto current = hovering; current; current = current->Parent())
 		{
-			if (auto loop = std::dynamic_pointer_cast<Loop>(current))
+			if (const auto loop = std::dynamic_pointer_cast<Loop>(current))
 			{
-				if (TryOpenVstEditorForLoop(loop, pluginIndex))
-					return true;
-				continue;
+				if (OpenVstEditorForPlugin(loop->GetVstPlugin(0u))) return true;
 			}
-
-			if (auto take = std::dynamic_pointer_cast<LoopTake>(current))
+			else if (const auto take = std::dynamic_pointer_cast<LoopTake>(current))
 			{
-				for (const auto& loop : take->GetLoops())
-				{
-					if (TryOpenVstEditorForLoop(loop, pluginIndex))
-						return true;
-				}
-				continue;
+				if (_TryOpenVstEditorForTakeLoops(*take)) return true;
 			}
-
-			if (auto station = std::dynamic_pointer_cast<Station>(current))
+			else if (const auto station = std::dynamic_pointer_cast<Station>(current))
 			{
-				if (TryOpenVstEditorForStation(station, pluginIndex))
-					return true;
+				if (_TryOpenVstEditorForStation(station)) return true;
 			}
 		}
-
 		return false;
 	}
-}
 
-void vst::VstEditorWindowManager::CloseVstEditorsForStation(const std::shared_ptr<engine::Station>& station)
-{
-	if (!station) return;
-	const auto owns = [&](const vst::IVstPlugin* plugin) {
-		if (!plugin) return false;
-		if (station->OwnsPlugin(plugin)) return true;
-		for (const auto& take : station->GetLoopTakeSnapshot())
-		{
-			if (take->OwnsPlugin(plugin)) return true;
-			for (const auto& loop : take->GetLoops())
-				if (loop->OwnsPlugin(plugin)) return true;
-		}
-		return false;
-	};
-	std::vector<std::shared_ptr<graphics::VstEditorWindow>> closing;
+	bool VstEditorWindowManager::_TakeOwnsPlugin(const LoopTake& take, const IVstPlugin* plugin)
 	{
-		std::scoped_lock lock(_vstEditorWindowsMutex);
-		for (const auto* plugin : _pendingEditorOpens)
-			if (owns(plugin)) _cancelledEditorOpens.push_back(plugin);
-		for (auto it = _vstEditorWindows.begin(); it != _vstEditorWindows.end();)
-		{
-			if (*it && owns((*it)->Plugin().get()))
-			{ _closingEditorWindows.push_back(*it); closing.push_back(std::move(*it)); it = _vstEditorWindows.erase(it); }
-			else ++it;
-		}
-	}
-	// DestroyWindow/plugin close can reenter Scene focus handling synchronously.
-	for (const auto& window : closing) window->Destroy();
-}
-
-void vst::VstEditorWindowManager::CloseVstEditorsForTake(const std::shared_ptr<engine::LoopTake>& take)
-{
-	if (!take) return;
-	const auto owns = [&](const vst::IVstPlugin* plugin) {
-		if (!plugin) return false;
-		if (take->OwnsPlugin(plugin)) return true;
-		for (const auto& loop : take->GetLoops())
+		if (take.OwnsPlugin(plugin)) return true;
+		for (const auto& loop : take.GetLoops())
 			if (loop->OwnsPlugin(plugin)) return true;
 		return false;
-	};
-	std::vector<std::shared_ptr<graphics::VstEditorWindow>> closing;
-	{
-		std::scoped_lock lock(_vstEditorWindowsMutex);
-		for (const auto* plugin : _pendingEditorOpens)
-			if (owns(plugin)) _cancelledEditorOpens.push_back(plugin);
-		for (auto it = _vstEditorWindows.begin(); it != _vstEditorWindows.end();)
-		{
-			if (*it && owns((*it)->Plugin().get()))
-			{ _closingEditorWindows.push_back(*it); closing.push_back(std::move(*it)); it = _vstEditorWindows.erase(it); }
-			else ++it;
-		}
 	}
-	// DestroyWindow/plugin close can reenter Scene focus handling synchronously.
-	for (const auto& window : closing) window->Destroy();
+
+	void VstEditorWindowManager::CloseVstEditorsForStation(const std::shared_ptr<Station>& station)
+	{
+		if (!station) return;
+		std::optional<std::vector<std::shared_ptr<LoopTake>>> takes;
+		_CloseEditorsIf([&](const IVstPlugin* plugin) {
+			if (station->OwnsPlugin(plugin)) return true;
+			if (!takes) takes = station->GetLoopTakeSnapshot();
+			for (const auto& take : *takes)
+				if (_TakeOwnsPlugin(*take, plugin)) return true;
+			return false;
+		});
+	}
+
+	void VstEditorWindowManager::CloseVstEditorsForTake(const std::shared_ptr<LoopTake>& take)
+	{
+		if (take) _CloseEditorsIf([&](const IVstPlugin* plugin) { return _TakeOwnsPlugin(*take, plugin); });
+	}
 }

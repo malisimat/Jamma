@@ -1,4 +1,5 @@
 #include "GuiElement.h"
+#include "../actions/JobAction.h"
 #include "glm/glm.hpp"
 #include "glm/ext.hpp"
 #include <typeinfo>
@@ -27,7 +28,6 @@ GuiElement::GuiElement(GuiElementParams params) :
 	_overTexture(ImageParams(DrawableParams{ params.OverTexture }, SizeableParams{ params.Size,params.MinSize }, params.TextureShader, params.Rot90, params.FlipH, params.FlipV, params.TextureOpacity)),
 	_downTexture(ImageParams(DrawableParams{ params.DownTexture }, SizeableParams{ params.Size,params.MinSize }, params.TextureShader, params.Rot90, params.FlipH, params.FlipV, params.TextureOpacity)),
 	_outTexture(ImageParams(DrawableParams{ params.OutTexture }, SizeableParams{ params.Size,params.MinSize }, params.TextureShader, params.Rot90, params.FlipH, params.FlipV, params.TextureOpacity)),
-	_gestureState(),
 	_children({})
 {
 }
@@ -42,34 +42,6 @@ void GuiElement::_ApplyTextureTint(GlDrawContext& ctx) const
 		ctx.SetUniform("CornerRadius", _guiParams.CornerRadius);
 		ctx.SetUniform("RectSize", glm::vec3(GetSize().Width, GetSize().Height, 0.0f));
 	}
-}
-
-void GuiElement::_BeginGesture(GestureKind kind, Position2d startPosition, int startValue) noexcept
-{
-	_gestureState.Kind = kind;
-	_gestureState.Active = true;
-	_gestureState.Moved = false;
-	_gestureState.StartPosition = startPosition;
-	_gestureState.StartValue = startValue;
-}
-
-void GuiElement::_MarkGestureMoved() noexcept
-{
-	_gestureState.Moved = true;
-}
-
-void GuiElement::_EndGesture() noexcept
-{
-	_gestureState.Kind = GestureKind::None;
-	_gestureState.Active = false;
-	_gestureState.Moved = false;
-	_gestureState.StartPosition = { 0, 0 };
-	_gestureState.StartValue = 0;
-}
-
-bool GuiElement::_IsGestureActive(GestureKind kind) const noexcept
-{
-	return _gestureState.Active && _gestureState.Kind == kind;
 }
 
 void GuiElement::Init()
@@ -197,25 +169,6 @@ bool GuiElement::RouteHitTest(Position2d localPos)
 	return _HitTest(localPos) || _ChildRectHitTest(localPos);
 }
 
-std::shared_ptr<GuiElement> GuiElement::FindTopmostImmediateChild(Position2d localPos,
-	Position2d& childLocalPos)
-{
-	for (auto child = _children.rbegin(); child != _children.rend(); ++child)
-	{
-		if (!*child)
-			continue;
-
-		auto local = (*child)->ParentToLocal(localPos);
-		if (!(*child)->RouteHitTest(local))
-			continue;
-
-		childLocalPos = local;
-		return *child;
-	}
-
-	return nullptr;
-}
-
 std::shared_ptr<GuiElement> GuiElement::FindTopmostDescendant(Position2d localPos)
 {
 	if (!RouteHitTest(localPos))
@@ -289,25 +242,23 @@ void GuiElement::FinalizeEdits()
 
 std::vector<JobAction> GuiElement::CommitChanges()
 {
-	std::vector<JobAction> jobList = {};
+	std::vector<JobAction> jobs;
+	_CommitSubtree(jobs);
+	return jobs;
+}
+
+void GuiElement::_CommitSubtree(std::vector<JobAction>& jobs)
+{
 	if (_changesMade.exchange(false, std::memory_order_acq_rel))
 	{
 		_committingChanges.store(true, std::memory_order_release);
-		auto jobs = _CommitChanges();
+		_CommitChanges(jobs);
 		_committingChanges.store(false, std::memory_order_release);
-		if (!jobs.empty())
-			jobList.insert(jobList.end(), jobs.begin(), jobs.end());
 	}
 
 	for (auto& child : _children)
-	{
-		auto jobs = child->CommitChanges();
-		if (!jobs.empty())
-			jobList.insert(jobList.end(), jobs.begin(), jobs.end());
-	}
-
+		child->_CommitSubtree(jobs);
 	_AfterChildrenCommit();
-	return jobList;
 }
 
 graphics::Image& GuiElement::_ResolveStateTexture(GuiElementState state, graphics::Image& normal,
@@ -670,11 +621,6 @@ void GuiElement::_ReleaseResources()
 	_overTexture.ReleaseResources();
 	_downTexture.ReleaseResources();
 	_outTexture.ReleaseResources();
-}
-
-std::vector<JobAction> GuiElement::_CommitChanges()
-{
-	return {};
 }
 
 bool GuiElement::_ChildRectHitTest(Position2d localPos) const

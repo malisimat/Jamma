@@ -1,8 +1,10 @@
 #include "SceneSettingsControls.h"
+#include "../audio/AudioDevice.h"
 #include "../audio/OutputRecorder.h"
 #include "../ninjam/NinjamTimingCoordinator.h"
 #include "../io/RigFile.h"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -10,6 +12,15 @@
 
 using namespace gui;
 using actions::GuiAction;
+
+class SceneSettingsControls::LatencySamplesInput final : public GuiTextBox
+{
+public:
+	using GuiTextBox::GuiTextBox;
+protected:
+	// A latency candidate is emitted by the inherited commit handler only.
+	void _OnTextChanged() override { _SyncLabel(); }
+};
 
 GuiRadioParams GuiMidiChannelOverride::_Params(std::uint8_t channel)
 {
@@ -210,6 +221,7 @@ SceneSettingsControls::SceneSettingsControls(std::uint8_t channel, double offset
 
 	_deviceStatus = _StatusLabel("Ready", 66u);
 	_activeAudioStatus = _StatusLabel("Audio stopped", 44u);
+	_activeLatencyStatus = _StatusLabel("No active latency", 44u);
 	_fileStatus = _StatusLabel("Choose a folder on first Save", 44u);
 	_saveButton = _SessionButton("Save");
 	_saveDefaultJamButton = _SessionButton("Set as Default");
@@ -387,6 +399,15 @@ std::shared_ptr<GuiLabel> SceneSettingsControls::_StatusLabel(const std::string&
 
 void SceneSettingsControls::SetDeviceStatus(const std::string& text)
 {
+	_deviceStatusText = text;
+	_RefreshDeviceStatus();
+}
+
+void SceneSettingsControls::_RefreshDeviceStatus()
+{
+	const bool invalid = std::ranges::any_of(_latencyRows, &LatencyRow::InvalidSamples);
+	const std::string text = invalid ? "Enter a nonnegative whole number of latency samples" :
+		!AudioDraftComplete() ? "Enter a sample count to apply Manual latency" : _deviceStatusText;
 	_deviceStatus->SetString(text);
 	// Empty feedback must not reserve three lines above Rescan; errors retain
 	// their original capacity, including validation errors set by the inputs.
@@ -462,6 +483,23 @@ std::optional<SceneSettingsControls::DeviceChange> SceneSettingsControls::Decode
 			return AudioValueChange{ AudioField::SampleRate, _audioRateChoices[value->Value] };
 		return std::nullopt;
 	default: break;
+	}
+	if (action.Index >= AudioLatencyModeControlIndex && action.Index < AudioLatencyModeControlIndex + _latencyRows.size())
+	{
+		const auto value = std::get_if<GuiAction::GuiInt>(&action.Data);
+		if (value && (value->Value == 0 || value->Value == 1))
+			return AudioLatencyModeChange{ action.Index != AudioLatencyModeControlIndex, value->Value == 1 };
+		return std::nullopt;
+	}
+	if (action.Index >= AudioLatencySamplesControlIndex && action.Index < AudioLatencySamplesControlIndex + _latencyRows.size())
+	{
+		const auto value = std::get_if<GuiAction::GuiString>(&action.Data);
+		if (!value) return std::nullopt;
+		const auto* end = value->Value.data() + value->Value.size();
+		int samples = 0;
+		const auto parsed = std::from_chars(value->Value.data(), end, samples);
+		return AudioLatencySamplesChange{ action.Index != AudioLatencySamplesControlIndex,
+			parsed.ec == std::errc{} && parsed.ptr == end && samples >= 0 ? std::optional{samples} : std::nullopt };
 	}
 	if (action.Index >= AudioInputControlIndex && action.Index < AudioInputControlIndex + _audioInputs.size())
 	{
@@ -574,8 +612,36 @@ SceneSettingsControls::DevicePages SceneSettingsControls::BuildDevicePages(
 		if (i < 2u && (selected == inventory.Devices.end() || !selected->Probed)) _audioInputs[i]->SetEnabled(false);
 		entries.push_back({SettingsPage::Audio, labels[i], _audioInputs[i], AudioInputControlIndex+i, true});
 	}
+	for (unsigned int index = 0u; index < _latencyRows.size(); ++index)
+	{
+		auto& latency = _latencyRows[index];
+		auto mode = settingsDropdown(94u);
+		mode.Items = { "Auto", "Manual" };
+		latency.Mode = std::make_shared<GuiDropDown>(mode);
+		latency.Mode->SetPopupManager(&popupManager);
+		latency.ModeBinding = std::make_shared<GuiCommandReceiver>(AudioLatencyModeControlIndex + index, receiver);
+		latency.Mode->SetReceiver(latency.ModeBinding);
+
+		auto samples = GuiTextBoxParams::PanelInput(105u);
+		samples.HorizontalPadding = GuiStyle::LeftAlignedTextPadding;
+		if (latency.InvalidSamples && latency.Samples) samples.Text = latency.Samples->Text();
+		latency.Samples = std::make_shared<LatencySamplesInput>(samples);
+		latency.SamplesBinding = std::make_shared<GuiCommandReceiver>(AudioLatencySamplesControlIndex + index, receiver);
+		latency.Samples->SetReceiver(latency.SamplesBinding);
+
+		auto ms = GuiLabelParams::PanelHeader("", 110u, GuiStyle::ControlHeight);
+		ms.FontSize = graphics::FontOptions::FONT_SMALL;
+		latency.Milliseconds = std::make_shared<GuiLabel>(ms);
+		auto row = std::make_shared<GuiStackPanel>(GuiStackPanelParams::PanelHorizontalRow(325u, GuiStyle::ControlHeight));
+		row->AddChild(latency.Mode);
+		row->AddChild(latency.Samples);
+		row->AddChild(latency.Milliseconds);
+		entries.push_back({SettingsPage::Audio, index == 0u ? "Input latency (samples)" : "Output latency (samples)", row, 0u});
+	}
+	_RefreshLatencyDraft(audioDraft, true);
 	entries.push_back({SettingsPage::Audio, "", _StatusLabel(formatHint, 44u), 0u});
 	entries.push_back({SettingsPage::Audio, "Active stream / status", _activeAudioStatus, 0u});
+	entries.push_back({SettingsPage::Audio, "", _activeLatencyStatus, 0u});
 	entries.push_back({SettingsPage::Audio, "", _deviceStatus, 0u});
 	auto button = [&](const std::string& text, unsigned int command){ auto params = GuiButtonParams::PanelButton(240u); params.Text = text; params.DispatchCommand = true; params.Size.Height = GuiButtonParams::DefaultHeight; params.MinSize.Height = GuiButtonParams::DefaultHeight; params.TextFontSize = graphics::FontOptions::FONT_SMALL; entries.push_back({SettingsPage::Audio,"",std::make_shared<GuiButton>(params),command}); };
 	button("Rescan audio devices", RefreshAudioControlIndex);
@@ -648,6 +714,7 @@ SceneSettingsControls::DraftChange SceneSettingsControls::EditDeviceDraft(const 
 					? found->PreferredSampleRate : found->SampleRates.front();
 		}
 		++_audioDraftRevision;
+		_RefreshLatencyDraft(_audioDraft, false);
 		return DraftChange::Device;
 	}
 	if (std::holds_alternative<AudioValueChange>(command))
@@ -665,7 +732,49 @@ SceneSettingsControls::DraftChange SceneSettingsControls::EditDeviceDraft(const 
 		if (change.Field == Field::SampleRate) _audioDraft.SampleRate = change.Value;
 		if (change.Field == Field::BufferSize) _audioDraft.BufSize = change.Value;
 		++_audioDraftRevision;
+		_RefreshLatencyDraft(_audioDraft, false);
 		return change.Field == AudioField::Inputs || change.Field == AudioField::Outputs ? DraftChange::Channels : DraftChange::Format;
+	}
+	if (const auto mode = std::get_if<AudioLatencyModeChange>(&command))
+	{
+		auto& row = _latencyRows[mode->Output];
+		auto& samples = mode->Output ? _audioDraft.ManualOutputLatency : _audioDraft.ManualInputLatency;
+		if (mode->Manual == (samples.has_value() || row.AwaitingSamples)) return DraftChange::None;
+		if (mode->Manual && _activeAudio)
+		{
+			const auto& report = mode->Output ? _activeAudio->LatencyReport.OutputSamples : _activeAudio->LatencyReport.InputSamples;
+			if (report && *report <= static_cast<unsigned int>((std::numeric_limits<int>::max)()))
+				samples = static_cast<int>(*report);
+		}
+		if (!mode->Manual) samples.reset();
+		row.AwaitingSamples = mode->Manual && !samples;
+		row.InvalidSamples = false;
+		++_audioDraftRevision;
+		if (row.Samples) row.Samples->SetText(samples ? std::to_string(*samples) : "");
+		_RefreshLatencyDraft(_audioDraft, false);
+		_RefreshDeviceStatus();
+		return DraftChange::Latency;
+	}
+	if (const auto edit = std::get_if<AudioLatencySamplesChange>(&command))
+	{
+		auto& row = _latencyRows[edit->Output];
+		auto& samples = edit->Output ? _audioDraft.ManualOutputLatency : _audioDraft.ManualInputLatency;
+		if (!samples && !row.AwaitingSamples) return DraftChange::None;
+		row.InvalidSamples = !edit->Samples || *edit->Samples < 0;
+		if (row.InvalidSamples)
+		{
+			_RefreshDeviceStatus();
+			return DraftChange::None;
+		}
+		row.AwaitingSamples = false;
+		const bool changed = samples != edit->Samples;
+		samples = edit->Samples;
+		if (row.Samples) row.Samples->SetText(std::to_string(*samples));
+		_RefreshLatencyDraft(_audioDraft, false);
+		_RefreshDeviceStatus();
+		if (!changed) return DraftChange::None;
+		++_audioDraftRevision;
+		return DraftChange::Latency;
 	}
 	if (std::holds_alternative<MidiDeviceChange>(command))
 	{
@@ -692,6 +801,68 @@ SceneSettingsControls::DraftChange SceneSettingsControls::EditDeviceDraft(const 
 		return DraftChange::Midi;
 	}
 	return DraftChange::None;
+}
+
+bool SceneSettingsControls::AudioDraftComplete() const noexcept
+{
+	return std::ranges::none_of(_latencyRows, &LatencyRow::AwaitingSamples);
+}
+
+void SceneSettingsControls::SetActiveAudio(std::optional<audio::AudioStreamParams> params)
+{
+	_activeAudio = std::move(params);
+	if (!_activeAudio || !_activeAudio->SampleRate)
+		_activeLatencyStatus->SetString("No active latency");
+	else
+	{
+		const auto& stream = *_activeAudio;
+		const auto line = [&stream](const char* direction, unsigned int samples, audio::LatencySource source)
+		{
+			const char* name = source == audio::LatencySource::Manual ? "Manual" :
+				source == audio::LatencySource::Device ? "Device" : "No channels";
+			char text[96];
+			std::snprintf(text, sizeof(text), "%s %u samples / %.2f ms (%s)", direction, samples,
+				1000.0 * samples / stream.SampleRate, name);
+			return std::string(text);
+		};
+		_activeLatencyStatus->SetString(line("Input", stream.InputLatency, stream.InputLatencySource) + "\n" +
+			line("Output", stream.OutputLatency, stream.OutputLatencySource));
+	}
+	_RefreshLatencyDraft(_audioDraft, false);
+}
+
+void SceneSettingsControls::_RefreshLatencyDraft(const io::UserConfig::AudioSettings& draft, bool updateManualText)
+{
+	const bool matchingStream = _activeAudio && draft.Name == _activeAudio->Name &&
+		draft.SampleRate == _activeAudio->SampleRate && draft.BufSize == _activeAudio->BufSize &&
+		draft.NumChannelsIn == _activeAudio->NumInputChannels && draft.NumChannelsOut == _activeAudio->NumOutputChannels;
+	for (unsigned int index = 0u; index < _latencyRows.size(); ++index)
+	{
+		const auto& row = _latencyRows[index];
+		if (!row.Mode) continue;
+		const auto& manualSamples = index == 0u ? draft.ManualInputLatency : draft.ManualOutputLatency;
+		const bool manual = manualSamples.has_value() || row.AwaitingSamples;
+		const int mode = manual ? 1 : 0;
+		if (row.Mode->SelectedIndex() != mode) row.Mode->SetSelectedIndex(mode);
+		if (row.Samples->IsEnabled() != manual) row.Samples->SetEnabled(manual);
+
+		const auto channels = index == 0u ? draft.NumChannelsIn : draft.NumChannelsOut;
+		std::optional<unsigned int> samples;
+		if (manualSamples) samples = static_cast<unsigned int>(*manualSamples);
+		else if (!manual && channels == 0u) samples = 0u;
+		else if (!manual && matchingStream)
+			samples = index == 0u ? _activeAudio->LatencyReport.InputSamples : _activeAudio->LatencyReport.OutputSamples;
+
+		if (!manual || (updateManualText && !row.InvalidSamples))
+		{
+			const auto text = samples ? std::to_string(*samples) : manual ? "" : "--";
+			if (row.Samples->Text() != text) row.Samples->SetText(text);
+		}
+		char time[32] = "-- ms";
+		if (samples && draft.SampleRate)
+			std::snprintf(time, sizeof(time), "%.2f ms", 1000.0 * *samples / draft.SampleRate);
+		row.Milliseconds->SetString(time);
+	}
 }
 
 void SceneSettingsControls::SetAudioDraftFromStream(const audio::AudioStreamParams& params)

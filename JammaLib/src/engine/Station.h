@@ -51,34 +51,19 @@ namespace engine
 		public base::JammableParams
 	{
 	public:
-		StationParams() :
-			base::JammableParams(
-				base::GuiElementParams(0, DrawableParams{ "" },
-					MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-					SizeableParams{ 1,1 },
-					"",
-					"",
-					"",
-					{})
-				),
-			Name(""),
-			FadeSamps(constants::DefaultFadeSamps),
-			NumBusChannels(0),
-			StationLevelFallRate(0.01f)
-		{
-		}
+		StationParams() = default;
+
 	public:
 		std::string Name;
 		std::string Id;
-		unsigned int FadeSamps;
+		unsigned int FadeSamps = constants::DefaultFadeSamps;
 		float SampleRate = static_cast<float>(constants::DefaultSampleRate);
 		unsigned int MidiSeamMergeWindowMs = constants::DefaultMidiSeamMergeWindowMs;
-		unsigned int NumBusChannels;
-		float StationLevelFallRate;
+		unsigned int NumBusChannels = 0u;
+		float StationLevelFallRate = 0.01f;
 	};
 	
 	class Station :
-		public base::Tickable,
 		public base::Jammable,
 		public base::MultiAudioSink
 	{
@@ -186,10 +171,6 @@ namespace engine
 		virtual actions::ActionResult OnAction(actions::KeyAction action) override;
 		virtual actions::ActionResult OnAction(actions::GuiAction action) override;
 		virtual actions::ActionResult OnAction(actions::TriggerAction action) override;
-		virtual void OnTick(Time curTime,
-			unsigned int samps,
-			const std::optional<io::UserConfig>& cfg,
-			const std::optional<audio::AudioStreamParams>& params) override;
 		virtual void Reset() override;
 		// Job/UI presentation query; never called from the audio callback.
 		StationVisualState GetVisualState() const noexcept;
@@ -270,9 +251,10 @@ namespace engine
 		void OnBounce(unsigned int numSamps,
 			const io::UserConfig& config,
 			const std::optional<audio::AudioStreamParams>& params = std::nullopt);
-		// Let the UI/job thread reclaim old snapshots after callback work, keeping LoopTake destruction off audio.
+		// Callback only. Allows reclamation for the generation used by normal playback.
+		void AcknowledgeRenderedAudioBoundary() noexcept;
+		// With callback admission closed and readers stopped, acknowledge the latest publication.
 		void AcknowledgeAudioBoundary() noexcept;
-		// Job owner only; lets a gate-proven stopped reader acknowledge publication.
 		bool HasUnacknowledgedAudioState() const noexcept;
 		void ReleaseRetiredAudioStates();
 		std::size_t RetiredAudioStateCount() const noexcept { return _retiredAudioStates.size(); }
@@ -281,8 +263,6 @@ namespace engine
 		bool LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d viewport);
 		std::shared_ptr<gui::GuiRack> GetGuiRack() const { return _guiRack; }
 		std::vector<io::JamFile::VstEntry> VstEntries(const vst::SavedStateLookup* savedState = nullptr) const;
-		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
-		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);
 		bool AcceptsLiveMidiChannel(std::uint8_t channel) const noexcept;
 		void SetAllowedMidiChannels(const std::vector<int>& channels);
 		const std::vector<int>& AllowedMidiChannels() const noexcept { return _allowedMidiChannels; }
@@ -334,9 +314,7 @@ namespace engine
 		void LoadVstPlugin(std::wstring path,
 			std::vector<std::uint8_t> initialState = {});
 		// Startup-only synchronous counterpart used before Scene::InitAudio().
-		bool LoadVstPluginSynchronously(const std::wstring& path,
-			const std::vector<std::uint8_t>& initialState = {},
-			bool bypass = false, const std::string& stateId = {}, bool audioEnabled = true, bool midiEnabled = true);
+		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		static constexpr std::size_t MaxRackPlugins = vst::RackState::MaxRackPlugins;
@@ -352,7 +330,7 @@ namespace engine
 		bool SetMidiChannelRoutes(std::array<midi::MidiChannelRoute, 16> routes, std::uint64_t revision);
 		void RefreshRackLatency(); // Existing non-RT latency pump, serialized by Scene.
 		bool LoadManagedVstSlot(std::wstring path, const std::string& retryIdentity = {}, bool discardOnFailure = false);
-		std::optional<std::wstring> TakeFailedInteractiveVstLoad(const std::string& identity);
+		bool TakeFailedInteractiveVstLoad(const std::string& identity);
 		bool SetMidiChannelRoute(unsigned int channel, midi::MidiChannelRoute route, std::uint64_t revision);
 		const std::array<midi::MidiChannelRoute, 16>& MidiChannelRoutes() const noexcept { return _rackState.ChannelRoutes(); }
 		std::uint64_t RackRevision() const noexcept { return _rackState.Revision(); }
@@ -387,17 +365,8 @@ namespace engine
 		// wiring changes or a recording is released.
 		void RebuildAutomationDispatch();
 
-		// Resolve the MIDI loop that should host editor-driven automation for a
-		// plugin hosted by this station (station-level or take-level chain).
-		// Returns the owner's last recorded MIDI loop, or nullptr when this
-		// station does not host the plugin or has no recorded MIDI loop yet.
-		// Non-audio (MIDI pump) thread only.
-		std::shared_ptr<midi::MidiLoop> ResolveEditorAutomationLoop(const vst::IVstPlugin* plugin) const;
-
-		// Resolve the MIDI anchor correction for any loop owned by this station.
-		// Finds the owning take and returns its _midiAnchorCorrection value.
-		// Non-audio thread only (iterates take snapshot).
-		std::int32_t ResolveMidiAnchorCorrectionFor(const midi::MidiLoop* loop) const noexcept;
+		// Non-audio MIDI pump selection of a recorded loop and its owning take.
+		midi::AutomationPlayback::EditorTarget ResolveEditorAutomationTarget(const vst::IVstPlugin* plugin) const;
 
 		// Called on the job thread to actually perform the load / unload.
 		virtual actions::ActionResult OnAction(actions::JobAction action) override;
@@ -413,16 +382,11 @@ namespace engine
 		
 		static unsigned int _ResolveSampleRate(std::optional<io::UserConfig> cfg,
 			std::optional<audio::AudioStreamParams> params);
-		void _TrySeedClockFromFirstLoop(const std::shared_ptr<utils::Timer>& clock,
-			unsigned long loopLengthSamps,
-			std::optional<io::UserConfig> cfg,
-			std::optional<audio::AudioStreamParams> params,
-			const std::string& takeId);
 
 		virtual void _InitReceivers() override;
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
 		virtual void _ReleaseResources() override;
-		virtual std::vector<actions::JobAction> _CommitChanges() override;
+		void _CommitChanges(std::vector<actions::JobAction>& jobs) override;
 		void _AfterChildrenCommit() override;
 		virtual const std::shared_ptr<base::AudioSink> _InputChannel(unsigned int channel,
 			Audible::AudioSourceType source) override;
@@ -527,9 +491,6 @@ namespace engine
 		std::weak_ptr<CameraRecordingPublisher> _cameraRecordingPublisher;
 		std::shared_ptr<gui::GuiRack> _guiRack;
 		std::shared_ptr<audio::AudioMixer> _masterMixer;
-		std::shared_ptr<gui::GuiToggle> _mixerToggle;
-		std::shared_ptr<gui::GuiToggle> _routerToggle;
-		std::shared_ptr<gui::GuiRouter> _router;
 		std::vector<std::shared_ptr<LoopTake>> _loopTakes;
 		std::vector<std::shared_ptr<LoopTake>> _backLoopTakes;
 		std::atomic<std::shared_ptr<const LoopTakeSnapshot>> _loopTakeSnapshot;
@@ -565,6 +526,7 @@ namespace engine
 		// Structural owner publishes before the graph; ingress uses this only when
 		// its bounded snapshot borrow fails, deferring input past older callbacks.
 		std::atomic<std::uint64_t> _liveMidiAdmissionGeneration{0u};
+		std::uint64_t _audioRenderedStateGeneration = 0u; // Callback-owned receipt from WriteBlock.
 		std::atomic<std::uint64_t> _audioCompletedStateGeneration{ 0u };
 		std::atomic<double> _transportOffsetLoopFrac{ 0.0 };
 		midi::AutomationPlayback _automationPlayback;
@@ -616,8 +578,6 @@ namespace engine
 		unsigned int _midiSeamMergeWindowMs;
 		float _sampleRate;
 		unsigned int _blockSize = 512u;
-		std::vector<float> _vstBlockScratch;
-		std::vector<float*> _vstBlockPtrs;
 		io::JamFile::GlobalMidiQuantState _globalMidiQuantState = io::JamFile::GlobalMidiQuantState::Off;
 		// Structural owner only, serialized with AddTake by Scene/Trigger ownership.
 		// Callback reads each take's existing atomic grid publication, never these
@@ -634,5 +594,8 @@ namespace engine
 		midi::MidiQuantisationFraction _defaultMidiQuantisationFraction = midi::MidiQuantisationFraction::Quarter;
 		std::int32_t _globalPhaseOffsetSamps = 0;
 		std::int32_t _stationPhaseOffsetSamps = 0;
+
+	private:
+		class TriggerOperation;
 	};
 }

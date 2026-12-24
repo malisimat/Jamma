@@ -4,10 +4,12 @@
 #include <string>
 #include <any>
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <functional>
 #include <vector>
+#include "AudioStreamParams.h"
 #include "../base/AudioSource.h"
 #include "../io/UserConfig.h"
 #include "rtaudio/RtAudio.h"
@@ -15,19 +17,6 @@
 namespace audio
 {
 	class AsioStream;
-	struct AudioStreamParams
-	{
-		std::string Name; // The actual name of the device
-		unsigned int SampleRate; // The actual sample rate of the stream, in Hz
-		unsigned int NumBuffers; // The buffer size used by the device
-		unsigned int BufSize; // The buffer size used by the device
-		unsigned int InputLatency; // The input latency reported by the device, in samples
-		unsigned int OutputLatency; // The output latency reported by the device, in samples
-		unsigned int NumInputChannels; // The number of input channels for the stream
-		unsigned int NumOutputChannels; // The number of output channels for the stream
-
-		void PrintParams();
-	};
 
 	struct AsioDeviceInfo
 	{
@@ -107,12 +96,22 @@ namespace audio
 		bool IsOpen() const;
 		bool ResetRequested() const;
 		AudioStreamParams GetAudioStreamParams();
+		AudioStreamParams ObserveLatencies(std::uint64_t settingsRevision);
+		void SetResolvedLatencies(const AudioStreamParams& params) noexcept;
+		static bool ValidateLatencyIntent(const io::UserConfig::AudioSettings& settings, std::string& error);
+		static bool ResolveLatencies(AudioStreamParams& params,
+			const io::UserConfig::AudioSettings& settings, std::string& error);
+		static void LogLatencies(const char* reason, const AudioStreamParams& params,
+			const io::UserConfig::AudioSettings& settings, const std::string& error = {}) noexcept;
+		static void LogLatencyRejection(const char* reason, const io::UserConfig::AudioSettings& settings,
+			std::uint64_t settingsRevision, const std::string& error) noexcept;
 
 	private:
 		static void ReportBackendError(RtAudioError::Type type, const std::string& message) noexcept;
 		AudioStreamParams _audioStreamParams;
 		std::unique_ptr<AsioStream> _stream;
 		StreamState _streamState;
+		static inline std::atomic<std::uint64_t> _nextLatencyRevision{0u};
 
 	public:
 		static std::optional<std::unique_ptr<AudioDevice>> Open(
@@ -124,7 +123,8 @@ namespace audio
 			const AsioInventory* inventory = nullptr,
 			AsioOpenReport* report = nullptr,
 			const std::function<void(const AudioStreamParams&)>& prepareForStart = {},
-			bool exactSelection = false);
+			bool exactSelection = false, std::uint64_t settingsRevision = 0u,
+			const char* reason = "open");
 		static std::optional<unsigned int> ValidateExactSelection(const AsioInventory& inventory,
 			const io::UserConfig::AudioSettings& settings, std::string& error);
 		static AsioInventory DiscoverAsio();

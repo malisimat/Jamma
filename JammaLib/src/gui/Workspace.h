@@ -2,6 +2,8 @@
 
 #include <map>
 #include "SceneSelector.h"
+#include "MuteMarquee.h"
+#include "QuantiserController.h"
 #include "../io/IoInputSubsystem.h"
 #include "../engine/HierarchySelection.h"
 #include "../engine/SessionControl.h"
@@ -17,7 +19,6 @@
 #include "../graphics/Compositor.h"
 #include "../graphics/CtrlHandleOverlay.h"
 #include "../engine/PerformanceGroupController.h"
-#include "../engine/Quantiser.h"
 #include "../midi/LoopGridEditor.h"
 
 namespace gui
@@ -27,7 +28,8 @@ namespace gui
 	class Workspace
 	{
 	public:
-		explicit Workspace(utils::Size2d size, std::uint64_t sceneIdentity);
+		Workspace(utils::Size2d size, std::uint64_t sceneIdentity, engine::Quantiser& quantiser,
+			const std::vector<std::shared_ptr<engine::Station>>& stations);
 		void Initialize(GuiHudParams hud, std::uint8_t channel, double offset,
 			io::JamFile::GlobalMidiQuantState quantisation,
 			std::function<void(const std::shared_ptr<base::GuiElement>&)> beforeHide,
@@ -35,7 +37,6 @@ namespace gui
 		struct OverlayPresentation
 		{
 			bool RigSaveEnabled = false;
-			std::string QuantisationFeedback;
 			std::uint8_t ForcedChannel = 0u;
 			audio::AudioStreamParams Stream;
 			std::vector<float> AudioPeaks, MidiPeaks;
@@ -43,7 +44,7 @@ namespace gui
 		};
 		struct WorldPresentation
 		{
-			bool HasSelection, BackgroundPreview, BackgroundSelectionPreview, EditControlsSuppressed;
+			bool HasSelection, QuantisationResetRequested;
 		};
 		struct AnimationPresentation
 		{
@@ -56,10 +57,10 @@ namespace gui
 		bool AdvancePresentationLocked(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const engine::PerformanceGroups& groups, const AnimationPresentation& presentation);
 		void DrawOverlayLocked(base::DrawContext& ctx, const std::vector<std::shared_ptr<engine::Station>>& stations,
-			engine::QuantiserController& quantisation, const OverlayPresentation& presentation);
+			const OverlayPresentation& presentation);
 		void DrawWorldLocked(base::DrawContext& ctx, base::DrawPass pass,
 			const std::vector<std::shared_ptr<engine::Station>>& stations,
-			engine::QuantiserController& quantisation, const engine::PerformanceGroups& groups, WorldPresentation presentation);
+			const engine::PerformanceGroups& groups, WorldPresentation presentation);
 		graphics::Camera::Presentation ObserveCameraLocked(const std::vector<std::shared_ptr<engine::Station>>& stations, bool diagnosticDue);
 		void DrawBackground(base::DrawContext& ctx);
 		void InitResourcesLocked(resources::ResourceLib& resources, bool forceInit,
@@ -83,11 +84,7 @@ namespace gui
 		const gui::GuiPopupManager& Popups() const noexcept { return _popupManager; }
 		gui::RuntimeDialogs& Notices() noexcept { return _runtimeDialogs; }
 		const gui::RuntimeDialogs& Notices() const noexcept { return _runtimeDialogs; }
-		graphics::CtrlHandleOverlay& CtrlOverlay() noexcept { return _ctrlHandleOverlay; }
-		const graphics::CtrlHandleOverlay& CtrlOverlay() const noexcept { return _ctrlHandleOverlay; }
-
 		void SetFeedback(std::string text) { _quantisationFeedback = std::move(text); }
-		const std::string& QuantisationFeedback() const noexcept { return _quantisationFeedback; }
 
 		struct StationAccess
 		{
@@ -99,7 +96,7 @@ namespace gui
 		struct InputPresentation
 		{
 			const io::UserConfig& Config;
-			audio::AudioStreamParams Stream;
+			unsigned int SampleRate;
 			bool Quitting, WriterHeld, RigSaveDialogOpen, QuantisationResetRequested;
             std::function<bool()> MasterChangeAllowedLocked;
             bool Verbose;
@@ -116,7 +113,7 @@ namespace gui
 		midi::LoopGridEditor& Editor() noexcept { return *_editor; }
 		const midi::LoopGridEditor& Editor() const noexcept { return *_editor; }
 		actions::ActionUndoHistory& Undo() noexcept { return _undoHistory; }
-		engine::QuantisationInteractionContext InteractionContextLocked(StationAccess access, const InputPresentation& presentation) const;
+		QuantisationInteractionContext InteractionContextLocked(unsigned int sampleRate) const;
 		enum class KeyboardCommand { TapTempo, ObserveTriggerLearnKey, ApplyKey };
 		using KeyboardHandler = std::function<std::optional<actions::ActionResult>(KeyboardCommand, const actions::KeyAction&, bool)>;
 		actions::ActionResult OnKeyboard(actions::KeyAction action, StationAccess access, const InputPresentation& presentation,
@@ -149,8 +146,9 @@ namespace gui
 		bool NeedsOverdubSourceReleasePick() const noexcept { return _overdubSourceDrag && !_overdubSourceDrag->Clear; }
 		bool OverdubSourceDragActive() const noexcept { return _overdubSourceDrag.has_value(); }
 		bool HasPointerCapture() const noexcept { return _pointer.HasCapture(); }
+		bool QuantisationOwnsPointer() const noexcept { return _interaction.OwnsPointer(); }
 		void CommitFocus() { _focusManager.ClearFocus(); }
-		void CancelBackgroundClick() { _selector->ClearBackgroundClick(); }
+		void CancelBackgroundClick(StationAccess access);
 		base::SelectDepth PresentationMode() const { return _viewMode; }
 		base::SelectDepth SelectionDepth() const { return _selector->CurrentSelectDepth(); }
 		std::vector<unsigned char> CurrentHover() const { return _selector->CurrentHover(); }
@@ -176,7 +174,7 @@ namespace gui
 		void SynchronizeTempoPrompt(const std::optional<ninjam::NinjamTempoProposal>& prompt) { _tempoPrompt.Synchronize(prompt, _popupManager, _size); }
 		glm::mat4 ViewProjection() const noexcept { return _viewProj; }
 		bool RequestFocus(const std::shared_ptr<base::GuiElement>& editor) { return _focusManager.RequestFocus(editor); }
-		void OpenPopup(std::shared_ptr<base::GuiElement> popup) { _muteMarqueeCancelRequested = _muteMarqueeActive; _CancelOverdubSourceDrag(); if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({}); if (_editor) _editor->CancelInput(); _popupManager.Open(std::move(popup)); }
+		void OpenPopup(std::shared_ptr<base::GuiElement> popup) { _muteMarquee.RequestCancel(); _CancelOverdubSourceDrag(); if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({}); if (_editor) _editor->CancelInput(); _popupManager.Open(std::move(popup)); }
 		void ClosePopups() { _popupManager.CloseAll(); }
 		void CloseTopPopup() { _popupManager.Close(); }
 		bool IsSelectionMutePressed() const { return _selector->IsMutePressed(); }
@@ -184,7 +182,6 @@ namespace gui
 		bool OwnsBackgroundClick() const { return _selector->OwnsBackgroundClick(); }
 		const std::shared_ptr<GuiPopup>& StationRemovalConfirmation() const { return _stationDeleteDialog; }
 		void ApplyControlPresentation(engine::SessionControl::Presentation presentation, const std::shared_ptr<base::ActionReceiver>& receiver);
-		void BindQuantisation(engine::Quantiser& quantiser, engine::QuantiserController& interaction);
 		InputCommands TakeInputCommands() { return std::exchange(_inputCommands, {}); }
 		actions::ActionResult OnTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
 		actions::ActionResult OnMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
@@ -193,10 +190,6 @@ namespace gui
 
         void UseMaster(StationAccess access,const InputPresentation& presentation);
 		void OnSettingsHidden(const std::shared_ptr<base::GuiElement>& subtree);
-
-		bool BackgroundPreviewActive(StationAccess access, const InputPresentation& presentation) const;
-
-		bool BackgroundSelectionPreviewActive(StationAccess access, const InputPresentation& presentation) const;
 
 		void UpdateSelection(actions::ActionResultType res, StationAccess access, const InputPresentation& presentation);
 
@@ -237,15 +230,16 @@ namespace gui
         MasterCandidate _MasterCandidateLocked(const std::vector<std::shared_ptr<engine::Station>>& stations) const;
 		bool _TrySetMasterFromHover(bool confirm, StationAccess access, const InputPresentation& presentation);
 
-		actions::ActionResult _UpdateBackgroundDrag(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
+		actions::ActionResult _UpdateBackgroundDrag(actions::TouchMoveAction action);
 
-		actions::ActionResult _BeginBackgroundDrag(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
+		actions::ActionResult _BeginBackgroundDrag(actions::TouchAction action);
 
-		void _ResolveHoverPath2d(std::vector<std::weak_ptr<base::GuiElement>>& outPath, StationAccess access, const InputPresentation& presentation);
+		void _ResolveHoverPath2d(std::vector<std::weak_ptr<base::GuiElement>>& outPath, StationAccess access);
 
-		void _SelectAllLocalLocked(StationAccess access, const InputPresentation& presentation);
+		std::optional<SceneSelector::BackgroundCommand> _VisibleBackgroundCommand(bool suppressed) const;
+		void _SelectAllLocalLocked(StationAccess access);
 
-		std::optional<actions::ActionResult> _RouteSettingsTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
+		std::optional<actions::ActionResult> _RouteSettingsTouch(actions::TouchAction action);
 
 		actions::ActionResult _OnPointerMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
 
@@ -254,11 +248,9 @@ namespace gui
 		static std::shared_ptr<base::GuiElement> _ChildFromPathLocked(const std::vector<unsigned char>& path, StationAccess access);
 		static std::shared_ptr<base::GuiElement> _ChildFromPath(const std::vector<unsigned char>& path, StationAccess access);
 		bool _HasSelection(StationAccess access) const;
-		engine::QuantisationInteractionContext _InteractionContext(StationAccess access, const InputPresentation& presentation) const;
+		QuantisationInteractionContext _InteractionContext(StationAccess access, unsigned int sampleRate) const;
 		static bool _HasSelectionLocked(StationAccess access);
 
-		engine::Quantiser* _quantiser = nullptr; // Scene-owned services; bound before input/resources.
-		engine::QuantiserController* _interaction = nullptr;
 		actions::ActionUndoHistory _undoHistory;
 		InputCommands _inputCommands;
 		TakeDitchTarget _takeDitchTarget;
@@ -288,17 +280,8 @@ namespace gui
 		void _CancelOverdubSourceDrag();
 		bool _OverdubSourceDragCurrentLocked(const std::vector<std::shared_ptr<engine::Station>>& stations) const;
 		std::optional<actions::ActionResult> _RouteOverdubSourceTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
-		bool _muteMarqueeActive = false, _muteMarqueeRelease = false, _muteMarqueeCancelRequested = false;
-		std::uint64_t _muteMarqueeRigRevision = 0u;
-		std::vector<const base::GuiElement*> _muteMarqueeMembership;
-		std::vector<engine::GroupTargetId> _muteMarqueeHits;
-		std::array<std::shared_ptr<GuiPanel>, 4u> _muteMarqueeOutline;
-		std::vector<const base::GuiElement*> _MuteMarqueeMembershipLocked(const std::vector<std::shared_ptr<engine::Station>>& stations) const;
-		void _CancelMuteMarqueeLocked(const std::vector<std::shared_ptr<engine::Station>>& stations);
-        std::vector<engine::GroupTargetId> _MuteMarqueeTargetsLocked(const std::vector<std::shared_ptr<engine::Station>>& stations,
-            utils::Rect2d rectangle, base::SelectDepth depth) const;
-		void _UpdateMuteMarqueeLocked(const std::vector<std::shared_ptr<engine::Station>>& stations);
-		std::optional<actions::ActionResult> _RouteMuteMarqueeTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
+		MuteMarquee _muteMarquee;
+		MuteMarquee::Context _MarqueeContext(const MuteMarquee::Stations& stations) const;
 		engine::PerformanceGroupController* _muteController = nullptr; // Scene lifetime; only borrowed under its mutex.
 		engine::PerformanceGroupController::Publish _publishMute;
 		base::Tweakable::TweakState _DesiredTweakStateLocked(const std::vector<unsigned char>& path, const std::vector<std::shared_ptr<engine::Station>>& stations) const;
@@ -322,6 +305,8 @@ namespace gui
 		gui::NinjamTempoPrompt _tempoPrompt;
 		gui::GuiStationControls _stationControls;
 		graphics::CtrlHandleOverlay _ctrlHandleOverlay;
+		engine::Quantiser& _quantiser;
+		QuantiserController _interaction;
 		std::function<bool(int, utils::Position2d)> _beginRelativePointer;
 		std::function<void(int)> _endRelativePointer;
 		std::function<float()> _logicalPixelScale;

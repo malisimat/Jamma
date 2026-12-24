@@ -6,8 +6,6 @@
 ///////////////////////////////////////////////////////////
 
 #include "Vst3Plugin.h"
-#include "ReservedMidiEvents.h"
-#include "../midi/MidiBlockTiming.h"
 #include "../midi/MidiQueue.h"
 #include "Vst2Plugin.h"
 #include "Vst3MidiMapping.h"
@@ -18,24 +16,23 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <cwctype>
 #include <iostream>
 #include <filesystem>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #ifdef JAMMA_VST3_ENABLED
-#include "vst3sdk/pluginterfaces/base/ibstream.h"
+#include "Vst3ProcessBuffers.h"
+#include "Vst3SdkObjects.h"
 #include "vst3sdk/pluginterfaces/base/ipluginbase.h"
 #include "vst3sdk/pluginterfaces/vst/ivstmessage.h"
 #include "vst3sdk/pluginterfaces/vst/ivstaudioprocessor.h"
-#include "vst3sdk/pluginterfaces/vst/ivstparameterchanges.h"
 #include "vst3sdk/pluginterfaces/vst/ivsteditcontroller.h"
-#include "vst3sdk/pluginterfaces/vst/ivstevents.h"
 #include "vst3sdk/pluginterfaces/vst/ivstmidicontrollers.h"
 #include "vst3sdk/pluginterfaces/gui/iplugview.h"
 #include "vst3sdk/public.sdk/source/vst/hosting/hostclasses.h"
@@ -47,601 +44,11 @@ using namespace vst;
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 
-class HostPlugFrame final : public IPlugFrame
-{
-public:
-	HostPlugFrame() :
-		_hostWindow(nullptr),
-		_frameWindow(nullptr)
-	{
-		FUNKNOWN_CTOR
-	}
-
-	~HostPlugFrame() noexcept { FUNKNOWN_DTOR }
-
-	void SetHostWindow(HWND hostWindow) noexcept
-	{
-		_hostWindow = hostWindow;
-		_frameWindow = hostWindow ? GetAncestor(hostWindow, GA_ROOT) : nullptr;
-		if (!_frameWindow)
-			_frameWindow = hostWindow;
-	}
-
-	tresult PLUGIN_API resizeView(IPlugView* view, ViewRect* newSize) override
-	{
-		if (!view || !newSize || !_hostWindow)
-			return kInvalidArgument;
-
-		const auto width = std::max<int32>(0, newSize->getWidth());
-		const auto height = std::max<int32>(0, newSize->getHeight());
-
-		if (_frameWindow)
-		{
-			RECT frameRect{ 0, 0, width, height };
-			const auto style = static_cast<DWORD>(GetWindowLongPtr(_frameWindow, GWL_STYLE));
-			const auto exStyle = static_cast<DWORD>(GetWindowLongPtr(_frameWindow, GWL_EXSTYLE));
-			AdjustWindowRectEx(&frameRect, style, FALSE, exStyle);
-
-			SetWindowPos(_frameWindow,
-				nullptr,
-				0,
-				0,
-				frameRect.right - frameRect.left,
-				frameRect.bottom - frameRect.top,
-				SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-		}
-
-		if (_hostWindow != _frameWindow)
-		{
-			SetWindowPos(_hostWindow,
-				nullptr,
-				0,
-				0,
-				width,
-				height,
-				SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-		}
-
-		const auto onSizeResult = view->onSize(newSize);
-		return onSizeResult;
-	}
-
-	DECLARE_FUNKNOWN_METHODS
-
-private:
-	HWND _hostWindow;
-	HWND _frameWindow;
-};
-
-IMPLEMENT_FUNKNOWN_METHODS(HostPlugFrame, IPlugFrame, IPlugFrame::iid)
-
-class HostComponentHandler final : public IComponentHandler
-{
-public:
-	HostComponentHandler() :
-		_owner(nullptr)
-	{
-		FUNKNOWN_CTOR
-	}
-
-	~HostComponentHandler() noexcept { FUNKNOWN_DTOR }
-
-	void SetOwner(Vst3Plugin* owner) noexcept
-	{
-		_owner = owner;
-	}
-
-	tresult PLUGIN_API beginEdit(ParamID id) override
-	{
-		if (_owner)
-			_owner->OnBeginEdit(static_cast<std::uint32_t>(id));
-		return kResultOk;
-	}
-
-	tresult PLUGIN_API performEdit(ParamID id, ParamValue valueNormalized) override
-	{
-		if (_owner)
-			_owner->OnControllerEdit(static_cast<std::uint32_t>(id), static_cast<float>(valueNormalized));
-		return kResultOk;
-	}
-
-	tresult PLUGIN_API endEdit(ParamID id) override
-	{
-		if (_owner)
-			_owner->OnEndEdit(static_cast<std::uint32_t>(id));
-		return kResultOk;
-	}
-
-	tresult PLUGIN_API restartComponent(int32 flags) override
-	{
-		if (_owner)
-			_owner->OnRestartComponent(static_cast<std::int32_t>(flags));
-		return kResultOk;
-	}
-
-	private:
-	Vst3Plugin* _owner;
-
-	public:
-	DECLARE_FUNKNOWN_METHODS
-};
-
-IMPLEMENT_FUNKNOWN_METHODS(HostComponentHandler, IComponentHandler, IComponentHandler::iid)
-
-// Result of classifying a MIDI event's sample offset against the current
-// process block window. Shared by FixedEventList::AddMidiEvent (native VST3
-// events) and Vst3Plugin::SendMidiEvent (mapped controller parameter points)
-// so the two paths cannot drift apart.
-struct MidiBlockPlacement
-{
-	bool Accepted = false; // false => drop entirely (late arrival, non-realtime)
-	int32 SampleOffset = 0;
-};
-
-class FixedEventList final : public IEventList
-{
-public:
-	static constexpr int32 MaxEvents = 256;
-
-	FixedEventList() :
-		_blockStartSample(0u),
-		_blockNumSamples(0u),
-		_events{}
-	{
-		FUNKNOWN_CTOR
-	}
-
-	~FixedEventList() noexcept { FUNKNOWN_DTOR }
-
-	void BeginBlock(std::uint32_t blockStartSample, std::uint32_t numSamples) noexcept
-	{
-		_blockStartSample = blockStartSample;
-		_blockNumSamples = numSamples;
-		ClearEvents();
-	}
-
-	std::uint32_t BlockStartSample() const noexcept { return _blockStartSample; }
-	std::uint32_t BlockNumSamples() const noexcept { return _blockNumSamples; }
-
-	// Classifies midiEvent's sample offset against [blockStartSample,
-	// blockStartSample + blockNumSamples). Static so both the native-event path
-	// (below) and the mapped-parameter path in Vst3Plugin::SendMidiEvent reuse
-	// the exact same rule.
-	static MidiBlockPlacement ComputeBlockPlacement(const midi::MidiEvent& midiEvent,
-		std::uint32_t blockStartSample, std::uint32_t blockNumSamples, bool isRealtime) noexcept
-	{
-		MidiBlockPlacement placement;
-		if (blockNumSamples == 0u)
-			return placement;
-
-		const auto position = midi::ClassifyMidiSampleInBlock(midiEvent.sampleOffset,
-			blockStartSample, blockNumSamples);
-		const bool inWindow = position == midi::MidiBlockSamplePosition::Due;
-		if (!inWindow && !isRealtime)
-			return placement;
-
-		placement.Accepted = true;
-		placement.SampleOffset = inWindow
-			? static_cast<int32>(midi::MidiSampleDelta(midiEvent.sampleOffset, blockStartSample))
-			: 0;
-		return placement;
-	}
-
-	bool AddMidiEvent(const midi::MidiEvent& midiEvent, bool isRealtime, bool panic = false) noexcept
-	{
-		const auto placement = ComputeBlockPlacement(midiEvent, _blockStartSample, _blockNumSamples, isRealtime);
-		if (!placement.Accepted) return false;
-		// Reserve release slots without displacing an accepted attack.
-		constexpr int32 ReservedReleases = 64;
-		if (!panic && (_events.NormalCount() >= MaxEvents || (!midiEvent.IsNoteOff() && _events.NormalCount() >= MaxEvents - ReservedReleases)))
-			return false;
-
-		Event event{};
-		event.busIndex = 0;
-		event.sampleOffset = placement.SampleOffset;
-		event.ppqPosition = 0.0;
-		event.flags = isRealtime ? Event::kIsLive : 0;
-
-		if (midiEvent.IsNoteOn())
-		{
-			event.type = Event::kNoteOnEvent;
-			event.noteOn.channel = midiEvent.Channel();
-			event.noteOn.pitch = midiEvent.data1;
-			event.noteOn.tuning = 0.0f;
-			event.noteOn.velocity = static_cast<float>(midiEvent.data2) / 127.0f;
-			event.noteOn.length = 0;
-			event.noteOn.noteId = -1;
-		}
-		else if (midiEvent.IsNoteOff())
-		{
-			event.type = Event::kNoteOffEvent;
-			event.noteOff.channel = midiEvent.Channel();
-			event.noteOff.pitch = midiEvent.data1;
-			event.noteOff.tuning = 0.0f;
-			event.noteOff.velocity = static_cast<float>(midiEvent.data2) / 127.0f;
-			event.noteOff.noteId = -1;
-		}
-		else if (midiEvent.MessageType() == 0xA0) // Polyphonic Key Pressure
-		{
-			event.type = Event::kPolyPressureEvent;
-			event.polyPressure.channel = midiEvent.Channel();
-			event.polyPressure.pitch = midiEvent.data1;
-			event.polyPressure.pressure = static_cast<float>(midiEvent.data2) / 127.0f;
-			event.polyPressure.noteId = -1;
-		}
-		else if (midiEvent.MessageType() == 0xB0) // Control Change
-		{
-			event.type = Event::kLegacyMIDICCOutEvent;
-			event.midiCCOut.controlNumber = midiEvent.data1;
-			event.midiCCOut.channel = static_cast<int8>(midiEvent.Channel());
-			event.midiCCOut.value = static_cast<int8>(midiEvent.data2);
-			event.midiCCOut.value2 = 0;
-		}
-		else if (midiEvent.MessageType() == 0xC0) // Program Change
-		{
-			event.type = Event::kLegacyMIDICCOutEvent;
-			event.midiCCOut.controlNumber = static_cast<uint8>(kCtrlProgramChange);
-			event.midiCCOut.channel = static_cast<int8>(midiEvent.Channel());
-			event.midiCCOut.value = static_cast<int8>(midiEvent.data1);
-			event.midiCCOut.value2 = 0;
-		}
-		else if (midiEvent.MessageType() == 0xD0) // Channel Pressure
-		{
-			event.type = Event::kLegacyMIDICCOutEvent;
-			event.midiCCOut.controlNumber = static_cast<uint8>(kAfterTouch);
-			event.midiCCOut.channel = static_cast<int8>(midiEvent.Channel());
-			event.midiCCOut.value = static_cast<int8>(midiEvent.data1);
-			event.midiCCOut.value2 = 0;
-		}
-		else if (midiEvent.MessageType() == 0xE0) // Pitch Bend
-		{
-			event.type = Event::kLegacyMIDICCOutEvent;
-			event.midiCCOut.controlNumber = static_cast<uint8>(kPitchBend);
-			event.midiCCOut.channel = static_cast<int8>(midiEvent.Channel());
-			event.midiCCOut.value = static_cast<int8>(midiEvent.data1);
-			event.midiCCOut.value2 = static_cast<int8>(midiEvent.data2);
-		}
-		else
-		{
-			return false;
-		}
-
-		return _events.Append(event, panic);
-	}
-
-	void SortByOffset() noexcept { _events.SortByOffset([](const Event& event) { return event.sampleOffset; }); }
-	void ClearEvents() noexcept { _events.Clear(); _overflow = false; }
-	bool Overflowed() const noexcept { return _overflow; }
-	int32 PLUGIN_API getEventCount() override { return static_cast<int32>(_events.Count()); }
-
-	tresult PLUGIN_API getEvent(int32 index, Event& e) override
-	{
-		if (index < 0 || static_cast<std::size_t>(index) >= _events.Count())
-			return kInvalidArgument;
-
-		e = _events.At(static_cast<size_t>(index));
-		return kResultOk;
-	}
-
-	tresult PLUGIN_API addEvent(Event& e) override
-	{
-		if (_events.Append(e)) return kResultOk;
-		_overflow = true;
-		return kOutOfMemory;
-	}
-
-	DECLARE_FUNKNOWN_METHODS
-
-private:
-	std::uint32_t _blockStartSample;
-	std::uint32_t _blockNumSamples;
-	vst::ReservedMidiEvents<Event, MaxEvents> _events;
-	bool _overflow = false;
-};
-
-IMPLEMENT_FUNKNOWN_METHODS(FixedEventList, IEventList, IEventList::iid)
-
-class FixedParamValueQueue final : public IParamValueQueue
-{
-public:
-	static constexpr int32 MaxPoints = 32;
-
-	FixedParamValueQueue() :
-		_paramId(0),
-		_count(0),
-		_offsets{},
-		_values{}
-	{
-		FUNKNOWN_CTOR
-	}
-
-	~FixedParamValueQueue() noexcept { FUNKNOWN_DTOR }
-
-	void Begin(ParamID paramId) noexcept
-	{
-		_paramId = paramId;
-		_count = 0;
-	}
-
-	void Clear() noexcept
-	{
-		_count = 0;
-	}
-
-	void SortByOffset() noexcept
-	{
-		for (int32 index = 1; index < _count; ++index)
-		{
-			auto position = index;
-			const auto offset = _offsets[index];
-			const auto value = _values[index];
-			while (position > 0 && offset < _offsets[position - 1])
-			{
-				_offsets[position] = _offsets[position - 1];
-				_values[position] = _values[position - 1];
-				--position;
-			}
-			_offsets[position] = offset;
-			_values[position] = value;
-		}
-	}
-
-	ParamID PLUGIN_API getParameterId() override
-	{
-		return _paramId;
-	}
-
-	int32 PLUGIN_API getPointCount() override
-	{
-		return _count;
-	}
-
-	tresult PLUGIN_API getPoint(int32 index, int32& sampleOffset, ParamValue& value) override
-	{
-		if (index < 0 || index >= _count)
-			return kInvalidArgument;
-
-		sampleOffset = _offsets[static_cast<size_t>(index)];
-		value = _values[static_cast<size_t>(index)];
-		return kResultOk;
-	}
-
-	tresult PLUGIN_API addPoint(int32 sampleOffset, ParamValue value, int32& index) override
-	{
-		if (_count >= MaxPoints)
-		{
-			index = _count - 1;
-			if (index >= 0)
-			{
-				_offsets[static_cast<size_t>(index)] = sampleOffset;
-				_values[static_cast<size_t>(index)] = value;
-				return kResultOk;
-			}
-			return kOutOfMemory;
-		}
-
-		index = _count;
-		_offsets[static_cast<size_t>(_count)] = sampleOffset;
-		_values[static_cast<size_t>(_count)] = value;
-		++_count;
-		return kResultOk;
-	}
-
-	DECLARE_FUNKNOWN_METHODS
-
-private:
-	ParamID _paramId;
-	int32 _count;
-	std::array<int32, MaxPoints> _offsets;
-	std::array<ParamValue, MaxPoints> _values;
-};
-
-IMPLEMENT_FUNKNOWN_METHODS(FixedParamValueQueue, IParamValueQueue, IParamValueQueue::iid)
-
-class FixedParameterChanges final : public IParameterChanges
-{
-public:
-	static constexpr int32 MaxQueues = 256;
-
-	FixedParameterChanges() :
-		_count(0),
-		_queues{}
-	{
-		FUNKNOWN_CTOR
-	}
-
-	~FixedParameterChanges() noexcept { FUNKNOWN_DTOR }
-
-	void BeginBlock() noexcept
-	{
-		_count = 0;
-	}
-
-	void SortByOffset() noexcept
-	{
-		for (int32 index = 0; index < _count; ++index)
-			_queues[index].SortByOffset();
-	}
-
-	int32 PLUGIN_API getParameterCount() override
-	{
-		return _count;
-	}
-
-	IParamValueQueue* PLUGIN_API getParameterData(int32 index) override
-	{
-		if (index < 0 || index >= _count)
-			return nullptr;
-		return &_queues[static_cast<size_t>(index)];
-	}
-
-	IParamValueQueue* PLUGIN_API addParameterData(const ParamID& id, int32& index) override
-	{
-		for (int32 i = 0; i < _count; ++i)
-		{
-			auto& queue = _queues[static_cast<size_t>(i)];
-			if (queue.getParameterId() == id)
-			{
-				index = i;
-				return &queue;
-			}
-		}
-
-		if (_count >= MaxQueues)
-		{
-			index = _count - 1;
-			return nullptr;
-		}
-
-		auto& queue = _queues[static_cast<size_t>(_count)];
-		queue.Begin(id);
-		index = _count;
-		++_count;
-		return &queue;
-	}
-
-	DECLARE_FUNKNOWN_METHODS
-
-private:
-	int32 _count;
-	std::array<FixedParamValueQueue, MaxQueues> _queues;
-};
-
-IMPLEMENT_FUNKNOWN_METHODS(FixedParameterChanges, IParameterChanges, IParameterChanges::iid)
-
-// Minimal IBStream adapter over an owned std::vector<std::uint8_t>. Used for
-// both directions of Vst3Plugin::GetState/SetState: constructed empty and
-// grown by write() when capturing IComponent/IEditController state, or
-// constructed as a fixed-size view over existing bytes and read by
-// IComponent::setState / IEditController::setComponentState / ::setState
-// when restoring. Not RT-safe; only ever used from GetState/SetState, which
-// are non-RT-only entry points. Deliberately local to this translation unit
-// rather than reusing the SDK's own MemoryStream, to avoid pulling another
-// SDK implementation source into JammaLib.
-class MemoryIBStream final : public Steinberg::IBStream
-{
-public:
-	MemoryIBStream() noexcept : _data(), _position(0)
-	{
-		FUNKNOWN_CTOR
-	}
-
-	MemoryIBStream(const std::uint8_t* data, std::size_t size) : _data(), _position(0)
-	{
-		FUNKNOWN_CTOR
-		if (data && size > 0)
-			_data.assign(data, data + size);
-	}
-
-	~MemoryIBStream() noexcept { FUNKNOWN_DTOR }
-
-	MemoryIBStream(const MemoryIBStream&) = delete;
-	MemoryIBStream& operator=(const MemoryIBStream&) = delete;
-
-	const std::vector<std::uint8_t>& Data() const noexcept { return _data; }
-
-	tresult PLUGIN_API read(void* buffer, int32 numBytes, int32* numBytesRead) override
-	{
-		if (numBytesRead)
-			*numBytesRead = 0;
-
-		if (numBytes < 0 || (numBytes > 0 && !buffer) || _position < 0)
-			return kInvalidArgument;
-
-		if (numBytes == 0)
-			return kResultOk;
-
-		const auto pos = static_cast<std::size_t>(_position);
-		if (pos >= _data.size())
-			return kResultOk; // At/past EOF: zero bytes read is a valid short read.
-
-		const auto available = _data.size() - pos;
-		const auto toRead = (std::min)(static_cast<std::size_t>(numBytes), available);
-		std::memcpy(buffer, _data.data() + pos, toRead);
-		_position += static_cast<int64>(toRead);
-		if (numBytesRead)
-			*numBytesRead = static_cast<int32>(toRead);
-		return kResultOk;
-	}
-
-	tresult PLUGIN_API write(void* buffer, int32 numBytes, int32* numBytesWritten) override
-	{
-		if (numBytesWritten)
-			*numBytesWritten = 0;
-
-		if (numBytes < 0 || (numBytes > 0 && !buffer) || _position < 0)
-			return kInvalidArgument;
-
-		if (numBytes == 0)
-			return kResultOk;
-
-		const auto pos = static_cast<std::size_t>(_position);
-		const auto count = static_cast<std::size_t>(numBytes);
-		if (pos > (std::numeric_limits<std::size_t>::max)() - count)
-			return kInvalidArgument; // Checked-add overflow guard.
-
-		const auto required = pos + count;
-		if (_data.size() < required)
-			_data.resize(required);
-
-		std::memcpy(_data.data() + pos, buffer, count);
-		_position += static_cast<int64>(count);
-		if (numBytesWritten)
-			*numBytesWritten = numBytes;
-		return kResultOk;
-	}
-
-	tresult PLUGIN_API seek(int64 pos, int32 mode, int64* result) override
-	{
-		int64 newPos = 0;
-		switch (mode)
-		{
-		case IBStream::kIBSeekSet:
-			newPos = pos;
-			break;
-		case IBStream::kIBSeekCur:
-			if ((pos > 0 && _position > (std::numeric_limits<int64>::max)() - pos)
-				|| (pos < 0 && _position < (std::numeric_limits<int64>::min)() - pos))
-				return kInvalidArgument; // Checked-add overflow guard.
-			newPos = _position + pos;
-			break;
-		case IBStream::kIBSeekEnd:
-		{
-			const auto size = static_cast<int64>(_data.size());
-			if (pos > 0 && size > (std::numeric_limits<int64>::max)() - pos)
-				return kInvalidArgument;
-			newPos = size + pos;
-			break;
-		}
-		default:
-			return kInvalidArgument;
-		}
-
-		if (newPos < 0)
-			return kInvalidArgument;
-
-		_position = newPos;
-		if (result)
-			*result = _position;
-		return kResultOk;
-	}
-
-	tresult PLUGIN_API tell(int64* pos) override
-	{
-		if (!pos)
-			return kInvalidArgument;
-		*pos = _position;
-		return kResultOk;
-	}
-
-	DECLARE_FUNKNOWN_METHODS
-
-private:
-	std::vector<std::uint8_t> _data;
-	int64 _position;
-};
-
-IMPLEMENT_FUNKNOWN_METHODS(MemoryIBStream, IBStream, IBStream::iid)
+using vst3::FixedEventList;
+using vst3::FixedParameterChanges;
+using vst3::HostComponentHandler;
+using vst3::HostPlugFrame;
+using vst3::MemoryIBStream;
 
 class Vst3Plugin::Impl
 {
@@ -649,6 +56,8 @@ public:
 	// Pre-init state: populated by PreInit() on the main thread.
 	Steinberg::IPtr<Steinberg::IPluginFactory> factory;
 	bool moduleInitialized = false; // true if InitDll() was called
+	static IPtr<IPluginFactory> GetModuleFactory(const Vst3Plugin& plugin, const char* stage);
+	static std::optional<FUID> FindEffectClass(const IPtr<IPluginFactory>& factory, std::string& name, RenderRole& role);
 
 	Steinberg::IPtr<Steinberg::Vst::HostApplication> hostApplication;
 	Steinberg::IPtr<Steinberg::Vst::IComponent> component;
@@ -917,6 +326,8 @@ public:
 	{
 	}
 };
+#else
+class Vst3Plugin::Impl {};
 #endif
 
 Vst3Plugin::Vst3Plugin() :
@@ -978,14 +389,106 @@ bool Vst3Plugin::LoadModule(const std::wstring& path, const char* stage)
 		return false;
 	}
 	_moduleHandle = LoadLibraryW(_resolvedModulePath.c_str());
-	if (_moduleHandle) return true;
-	const auto windowsError = GetLastError();
-	std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(path)
-		<< "' resolved='" << utils::EncodeUtf8(_resolvedModulePath)
-		<< "' stage=" << stage << "/LoadLibraryW windows-error=" << windowsError
-		<< " message=" << std::system_category().message(windowsError) << "; plugin skipped" << std::endl;
-	return false;
+	if (!_moduleHandle)
+	{
+		const auto windowsError = GetLastError();
+		std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(path)
+			<< "' resolved='" << utils::EncodeUtf8(_resolvedModulePath)
+			<< "' stage=" << stage << "/LoadLibraryW windows-error=" << windowsError
+			<< " message=" << std::system_category().message(windowsError) << "; plugin skipped" << std::endl;
+		return false;
+	}
+
+#ifdef JAMMA_VST3_ENABLED
+	// Pair this optional module initialization with ExitDll() in ReleaseModule().
+	using InitModuleFunc = bool (PLUGIN_API*)();
+	if (const auto initDll = reinterpret_cast<InitModuleFunc>(GetProcAddress(_moduleHandle, "InitDll")))
+	{
+		initDll();
+		_impl->moduleInitialized = true;
+	}
+#endif
+	return true;
 }
+
+#ifdef JAMMA_VST3_ENABLED
+IPtr<IPluginFactory> Vst3Plugin::Impl::GetModuleFactory(const Vst3Plugin& plugin, const char* stage)
+{
+	using GetFactoryProc = IPluginFactory* (PLUGIN_API*)();
+	const auto getFactory = reinterpret_cast<GetFactoryProc>(GetProcAddress(plugin._moduleHandle, "GetPluginFactory"));
+	if (!getFactory)
+	{
+		const auto windowsError = GetLastError();
+		std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(plugin._requestedModulePath)
+			<< "' resolved='" << utils::EncodeUtf8(plugin._resolvedModulePath)
+			<< "' stage=" << stage << "/GetPluginFactory windows-error=" << windowsError << "; export missing, plugin skipped" << std::endl;
+		return {};
+	}
+
+	auto* rawFactory = getFactory();
+	if (!rawFactory)
+	{
+		std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(plugin._requestedModulePath)
+			<< "' resolved='" << utils::EncodeUtf8(plugin._resolvedModulePath)
+			<< "' stage=" << stage << "/GetPluginFactory; returned null" << std::endl;
+		return {};
+	}
+	return IPtr<IPluginFactory>(rawFactory, false);
+}
+
+std::optional<FUID> Vst3Plugin::Impl::FindEffectClass(const IPtr<IPluginFactory>& factory, std::string& name, RenderRole& role)
+{
+	PFactoryInfo factoryInfo;
+	factory->getFactoryInfo(&factoryInfo);
+	name = factoryInfo.vendor;
+
+	const auto numClasses = factory->countClasses();
+	for (int32 i = 0; i < numClasses; ++i)
+	{
+		PClassInfo classInfo;
+		factory->getClassInfo(i, &classInfo);
+		if (std::string(classInfo.category) != kVstAudioEffectClass)
+			continue;
+
+		const auto componentCid = FUID::fromTUID(classInfo.cid);
+		name = classInfo.name;
+		IPluginFactory2* rawFactory2 = nullptr;
+		if (factory->queryInterface(IPluginFactory2::iid, (void**)&rawFactory2) == kResultOk && rawFactory2)
+		{
+			IPtr<IPluginFactory2> factory2(rawFactory2, false);
+			PClassInfo2 details{};
+			if (factory2->getClassInfo2(i, &details) == kResultOk)
+			{
+				const std::string categories(details.subCategories);
+				const bool instrument = categories.find("Instrument") != std::string::npos;
+				const bool effect = categories.find("Fx") != std::string::npos;
+				role = instrument == effect ? RenderRole::Unknown : instrument ? RenderRole::Instrument : RenderRole::Effect;
+			}
+		}
+		return componentCid;
+	}
+	return std::nullopt;
+}
+
+void Vst3Plugin::ReleaseModule()
+{
+	// The caller releases the other plugin interfaces before the factory and DLL.
+	if (_impl)
+		_impl->factory = nullptr;
+	if (!_moduleHandle)
+		return;
+
+	if (_impl && _impl->moduleInitialized)
+	{
+		using ExitModuleFunc = bool (PLUGIN_API*)();
+		if (const auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll")))
+			exitDll();
+		_impl->moduleInitialized = false;
+	}
+	FreeLibrary(_moduleHandle);
+	_moduleHandle = nullptr;
+}
+#endif
 
 bool Vst3Plugin::PreInit(const std::wstring& path)
 {
@@ -1005,126 +508,34 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 
 	if (!LoadModule(path, "PreInit")) return false;
 
-	// Call InitDll() if exported (VST3 spec says hosts SHOULD call it).
-	// This is paired with ExitDll() in Unload().
-	using InitModuleFunc = bool (PLUGIN_API*)();
-	auto initDll = reinterpret_cast<InitModuleFunc>(GetProcAddress(_moduleHandle, "InitDll"));
-	if (initDll)
-	{
-		initDll();
-		_impl->moduleInitialized = true;
+	if (_impl->moduleInitialized)
 		std::cout << "[Vst3Plugin] PreInit: InitDll() called" << std::endl;
-	}
 
 	// Call GetPluginFactory() on the UI thread so thread-affine GUI state binds
 	// there before attached() runs on the same thread.
-	using GetFactoryProc = IPluginFactory* (PLUGIN_API*)();
-	auto getFactory = reinterpret_cast<GetFactoryProc>(GetProcAddress(_moduleHandle, "GetPluginFactory"));
-	if (!getFactory)
+	_impl->factory = Impl::GetModuleFactory(*this, "PreInit");
+	if (!_impl->factory)
 	{
-		const auto windowsError = GetLastError();
-		std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(_requestedModulePath)
-			<< "' resolved='" << utils::EncodeUtf8(_resolvedModulePath)
-			<< "' stage=PreInit/GetPluginFactory windows-error=" << windowsError << "; export missing, plugin skipped" << std::endl;
-		if (_impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll) exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
+		ReleaseModule();
 		return false;
 	}
 
-	IPluginFactory* rawFactory = getFactory();
-	if (!rawFactory)
-	{
-		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: GetPluginFactory() returned null" << std::endl;
-		if (_impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll) exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
-		return false;
-	}
-
-	_impl->factory = IPtr<IPluginFactory>(rawFactory, false);
-
-	// Find the first kVstAudioEffectClass component CID.
-	PFactoryInfo factoryInfo;
-	_impl->factory->getFactoryInfo(&factoryInfo);
-	_name = factoryInfo.vendor;
-
-	int32 numClasses = _impl->factory->countClasses();
-	FUID componentCid;
-	bool found = false;
-
-	for (int32 i = 0; i < numClasses; i++)
-	{
-		PClassInfo classInfo;
-		_impl->factory->getClassInfo(i, &classInfo);
-
-		if (std::string(classInfo.category) == kVstAudioEffectClass)
-		{
-			componentCid = FUID::fromTUID(classInfo.cid);
-			_name = classInfo.name;
-			IPluginFactory2* rawFactory2 = nullptr;
-			if (_impl->factory->queryInterface(IPluginFactory2::iid, (void**)&rawFactory2) == kResultOk && rawFactory2)
-			{
-				IPtr<IPluginFactory2> factory2(rawFactory2, false);
-				PClassInfo2 details{};
-				if (factory2->getClassInfo2(i, &details) == kResultOk)
-				{
-					const std::string categories(details.subCategories);
-					_role = categories.find("Instrument") != std::string::npos && categories.find("Fx") != std::string::npos ? RenderRole::Unknown
-					: categories.find("Instrument") != std::string::npos ? RenderRole::Instrument
-						: categories.find("Fx") != std::string::npos ? RenderRole::Effect : RenderRole::Unknown;
-				}
-			}
-			found = true;
-			break;
-		}
-	}
-
-	if (!found)
+	const auto componentCid = Impl::FindEffectClass(_impl->factory, _name, _role);
+	if (!componentCid)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: no audio effect class found in plugin" << std::endl;
-		_impl->factory = nullptr;
-		if (_impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll) exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
+		ReleaseModule();
 		return false;
 	}
 
 	// Create and initialize on the UI thread so later editor attach work does
 	// not depend on a job-thread message pump.
 	IComponent* rawComponent = nullptr;
-	if (_impl->factory->createInstance(componentCid, IComponent::iid, (void**)&rawComponent) != kResultOk
+	if (_impl->factory->createInstance(*componentCid, IComponent::iid, (void**)&rawComponent) != kResultOk
 		|| !rawComponent)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: createInstance(IComponent) failed" << std::endl;
-		_impl->factory = nullptr;
-		if (_impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll) exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
+		ReleaseModule();
 		return false;
 	}
 	_impl->component = IPtr<IComponent>(rawComponent, false);
@@ -1133,16 +544,7 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: IComponent::initialize() failed" << std::endl;
 		_impl->component = nullptr;
-		_impl->factory = nullptr;
-		if (_impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll) exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
+		ReleaseModule();
 		return false;
 	}
 	_impl->componentInitialized = true;
@@ -1186,15 +588,6 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	if (!_moduleHandle)
 	{
 		if (!LoadModule(path, "Load")) return false;
-
-		// Call InitDll() if exported and we didn't already do so in PreInit().
-		using InitModuleFunc = bool (PLUGIN_API*)();
-		auto initDll = reinterpret_cast<InitModuleFunc>(GetProcAddress(_moduleHandle, "InitDll"));
-		if (initDll)
-		{
-			initDll();
-			_impl->moduleInitialized = true;
-		}
 	}
 	else
 	{
@@ -1205,28 +598,13 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	IPtr<IPluginFactory> factory = _impl->factory;
 	if (!factory)
 	{
-		typedef IPluginFactory* (PLUGIN_API* GetFactoryProc)();
-		auto getFactory = reinterpret_cast<GetFactoryProc>(
-			GetProcAddress(_moduleHandle, "GetPluginFactory"));
-		if (!getFactory)
+		factory = Impl::GetModuleFactory(*this, "Load");
+		if (!factory)
 		{
-			const auto windowsError = GetLastError();
-			std::cerr << "[ERROR][VST3] requested='" << utils::EncodeUtf8(_requestedModulePath)
-				<< "' resolved='" << utils::EncodeUtf8(_resolvedModulePath)
-				<< "' stage=Load/GetPluginFactory windows-error=" << windowsError << "; export missing, plugin skipped" << std::endl;
 			Unload();
 			return false;
 		}
 
-		IPluginFactory* rawFactory = getFactory();
-		if (!rawFactory)
-		{
-			std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] GetPluginFactory() returned null" << std::endl;
-			Unload();
-			return false;
-		}
-
-		factory = IPtr<IPluginFactory>(rawFactory, false);
 		_impl->factory = factory; // cache for later
 	}
 	else
@@ -1246,42 +624,8 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	//    the component and name)
 	if (!_impl->component)
 	{
-		PFactoryInfo factoryInfo;
-		factory->getFactoryInfo(&factoryInfo);
-		_name = factoryInfo.vendor;
-
-		int32 numClasses = factory->countClasses();
-		FUID componentCid;
-		bool found = false;
-
-		for (int32 i = 0; i < numClasses; i++)
-		{
-			PClassInfo classInfo;
-			factory->getClassInfo(i, &classInfo);
-
-			if (std::string(classInfo.category) == kVstAudioEffectClass)
-			{
-				componentCid = FUID::fromTUID(classInfo.cid);
-				_name = classInfo.name;
-			IPluginFactory2* rawFactory2 = nullptr;
-			if (factory->queryInterface(IPluginFactory2::iid, (void**)&rawFactory2) == kResultOk && rawFactory2)
-			{
-				IPtr<IPluginFactory2> factory2(rawFactory2, false);
-				PClassInfo2 details{};
-				if (factory2->getClassInfo2(i, &details) == kResultOk)
-				{
-					const std::string categories(details.subCategories);
-					_role = categories.find("Instrument") != std::string::npos && categories.find("Fx") != std::string::npos ? RenderRole::Unknown
-					: categories.find("Instrument") != std::string::npos ? RenderRole::Instrument
-						: categories.find("Fx") != std::string::npos ? RenderRole::Effect : RenderRole::Unknown;
-				}
-			}
-				found = true;
-				break;
-			}
-		}
-
-		if (!found)
+		const auto componentCid = Impl::FindEffectClass(factory, _name, _role);
+		if (!componentCid)
 		{
 			std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] No audio effect class found in plugin" << std::endl;
 			return cleanupFailedLoad();
@@ -1295,7 +639,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 		// case where a caller invokes Load() directly from the UI thread.
 		VstGlContextScope componentGlScope;
 		IComponent* rawComponent = nullptr;
-		if (factory->createInstance(componentCid, IComponent::iid, (void**)&rawComponent) != kResultOk
+		if (factory->createInstance(*componentCid, IComponent::iid, (void**)&rawComponent) != kResultOk
 			|| !rawComponent)
 		{
 			std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] createInstance(IComponent) failed" << std::endl;
@@ -1655,28 +999,8 @@ void Vst3Plugin::Unload()
 	std::lock_guard<std::mutex> pollLock(_controllerPollMutex);
 
 	if (_impl)
-	{
 		ResetLoadedObjects(true);
-
-		// Release factory before FreeLibrary: factory COM vtable lives inside
-		// the DLL; releasing after FreeLibrary would call into unloaded code.
-		_impl->factory = nullptr;
-	}
-
-	if (_moduleHandle)
-	{
-		// Pair the InitDll() call made in PreInit() or Load() with ExitDll().
-		if (_impl && _impl->moduleInitialized)
-		{
-			using ExitModuleFunc = bool (PLUGIN_API*)();
-			auto exitDll = reinterpret_cast<ExitModuleFunc>(GetProcAddress(_moduleHandle, "ExitDll"));
-			if (exitDll)
-				exitDll();
-			_impl->moduleInitialized = false;
-		}
-		FreeLibrary(_moduleHandle);
-		_moduleHandle = nullptr;
-	}
+	ReleaseModule();
 #endif
 
 	_isLoaded = false;
@@ -1774,6 +1098,7 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 	_impl->outputChannelPtrs.clear();
 	_impl->inputScratchStorage.clear();
 	_impl->outputScratchStorage.clear();
+	_latencyRefreshRequested.store(false, std::memory_order_relaxed);
 #else
 	(void)terminateComponent;
 #endif
@@ -1781,56 +1106,23 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 
 void Vst3Plugin::ProcessBlock(float* monoBuf, int32_t numSamples) noexcept
 {
-	_lastMidiBlockProcessed = false;
-	PluginCallGuard stateCall(*this, true);
-	if (!stateCall) return;
-	FlushPendingMidiPanic();
-#ifdef JAMMA_VST3_ENABLED
-	if (!_impl)
-		return;
-
-	if (!_isLoaded || !_isActivated.load(std::memory_order_acquire)
-		|| _isBypassed.load(std::memory_order_relaxed)
-		|| _editorOpening.load(std::memory_order_acquire))
-		return;
-
-	if (numSamples <= 0 || static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
-		return;
-
-	if (_midiOnly)
-	{
-		if (numSamples > 0 && static_cast<unsigned int>(numSamples) <= constants::MaxBlockSize)
-			ProcessCurrentBlock(numSamples);
-		return;
-	}
-
-	if (_impl->inputChannelPtrs.empty() || _impl->outputChannelPtrs.empty())
-		return;
-
-	CopyMonoToInputBuffers(monoBuf, numSamples, _impl->inputChannels, _impl->inputChannelPtrs.data());
-
-	ProcessCurrentBlock(numSamples);
-	if (!_lastMidiBlockProcessed) return;
-
-	FoldOutputToMono(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, monoBuf);
-#else
-	(void)monoBuf; (void)numSamples;
-#endif
+	_ProcessMonoOrStereo(monoBuf, nullptr, numSamples, false);
 }
 
 void Vst3Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t numSamples) noexcept
+{
+	_ProcessMonoOrStereo(leftBuf, rightBuf, numSamples, true);
+}
+
+void Vst3Plugin::_ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t numSamples, bool stereo) noexcept
 {
 	_lastMidiBlockProcessed = false;
 	PluginCallGuard stateCall(*this, true);
 	if (!stateCall) return;
 	FlushPendingMidiPanic();
 #ifdef JAMMA_VST3_ENABLED
-	if (!_impl)
-		return;
-
-	if (!_isLoaded || !_isActivated.load(std::memory_order_acquire)
-		|| _isBypassed.load(std::memory_order_relaxed)
-		|| _editorOpening.load(std::memory_order_acquire))
+	if (!_impl || !_isLoaded || !_isActivated.load(std::memory_order_acquire)
+		|| _isBypassed.load(std::memory_order_relaxed) || _editorOpening.load(std::memory_order_acquire))
 		return;
 
 	if (numSamples <= 0 || static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
@@ -1838,36 +1130,36 @@ void Vst3Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t num
 
 	if (_midiOnly)
 	{
-		if (numSamples > 0 && static_cast<unsigned int>(numSamples) <= constants::MaxBlockSize)
-			ProcessCurrentBlock(numSamples);
+		ProcessCurrentBlock(numSamples);
 		return;
 	}
 
 	if (_impl->inputChannelPtrs.empty() || _impl->outputChannelPtrs.empty())
 		return;
 
-	if ((_impl->inputChannels != 2) || (_impl->outputChannels != 2))
+	if (stereo && (_impl->inputChannels != 2 || _impl->outputChannels != 2))
 	{
-		// Plugin is not natively stereo.  Process once using the left channel
-		// (downmix-to-mono path) and copy the result to the right channel.
-		// Calling ProcessBlock twice would let the second pass observe state
-		// advanced by the first, causing unintended cross-channel interaction
-		// in stateful effects such as delay or reverb.
+		// Process the left input once so a stateful effect only advances one block.
 		ProcessBlock(leftBuf, numSamples);
-		std::copy(leftBuf, leftBuf + static_cast<std::ptrdiff_t>(numSamples), rightBuf);
+		std::copy(leftBuf, leftBuf + numSamples, rightBuf);
 		return;
 	}
 
-	float* inputChannels[] = { leftBuf, rightBuf };
-	CopyMultiToInputBuffers(inputChannels, 2, numSamples, _impl->inputChannelPtrs.data(), _impl->inputChannels);
+	float* buffers[] = { leftBuf, rightBuf };
+	if (stereo)
+		CopyMultiToInputBuffers(buffers, 2, numSamples, _impl->inputChannelPtrs.data(), _impl->inputChannels);
+	else
+		CopyMonoToInputBuffers(leftBuf, numSamples, _impl->inputChannels, _impl->inputChannelPtrs.data());
 
 	ProcessCurrentBlock(numSamples);
 	if (!_lastMidiBlockProcessed) return;
 
-	float* outputChannels[] = { leftBuf, rightBuf };
-	CopyOutputToMulti(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, outputChannels, 2);
+	if (stereo)
+		CopyOutputToMulti(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, buffers, 2);
+	else
+		FoldOutputToMono(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, leftBuf);
 #else
-	(void)leftBuf; (void)rightBuf; (void)numSamples;
+	(void)leftBuf; (void)rightBuf; (void)numSamples; (void)stereo;
 #endif
 }
 
@@ -2368,7 +1660,8 @@ void Vst3Plugin::PollPendingControllerChanges() const noexcept
 	{
 		PluginCallGuard probe(*this);
 		if (!probe || !_impl) return;
-		if (!_impl->midiMapRebuildRequested.load(std::memory_order_acquire)
+		if (!_latencyRefreshRequested.load(std::memory_order_acquire)
+			&& !_impl->midiMapRebuildRequested.load(std::memory_order_acquire)
 			&& !_impl->paramTitlesRebuildRequested.load(std::memory_order_acquire)
 			&& !_impl->paramValuesRefreshRequested.load(std::memory_order_acquire)) return;
 	}

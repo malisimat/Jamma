@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "../vst/InertVstPlugin.h"
 
 #include <algorithm>
 #include <array>
@@ -157,14 +158,13 @@ TEST(RecordedPlaybackLatency, RoutineDisciplineCorrectionPreservesQueuedImpulse)
 	EXPECT_TRUE(std::any_of(heard.begin(), heard.end(), [](float sample) { return sample > 0.0f; }));
 }
 
-class RecordedLatencyImpulsePlugin final : public vst::IVstPlugin
+class RecordedLatencyImpulsePlugin final : public test::InertVstPlugin
 {
 public:
 	RecordedLatencyImpulsePlugin(vst::RenderRole role = vst::RenderRole::Effect,
 		unsigned int delay = LatencySamps, bool acceptsMidi = true)
 		: ReportedLatencySamps(static_cast<int>(delay)), _role(role), _delay(delay), _acceptsMidi(acceptsMidi) {}
 
-	bool PreInit(const std::wstring&) override { return true; }
 	bool Load(const std::wstring&, float, unsigned int, unsigned int,
 		vst::HostedLayoutMode = vst::HostedLayoutMode::Exact) override
 	{
@@ -228,11 +228,6 @@ public:
 		return true;
 	}
 	bool MidiBlockWasProcessed() const noexcept override { return _processed; }
-	void SetParameter(unsigned int, float) noexcept override {}
-	float GetParameter(unsigned int) const noexcept override { return 0.0f; }
-	bool OpenEditor(HWND) override { return false; }
-	void CloseEditor() override {}
-	utils::Size2d GetEditorSize() const noexcept override { return { 0u, 0u }; }
 	bool IsLoaded() const noexcept override { return _loaded; }
 	const std::string& Name() const noexcept override { return _name; }
 	vst::RenderRole Role() const noexcept override { return _role; }
@@ -465,7 +460,6 @@ static void VerifyRecordedCaptureOriginWithHardwareRuler(bool returningOutput,
 	EXPECT_EQ(static_cast<unsigned int>(static_cast<int>(constants::MaxLoopFadeSamps
 		+ preDelay + (returningOutput ? outputLatency : 0u)) + quantisationError),
 		audioPlayIndex + loopLength);
-	take->SetTriggerCaptureStop(loopLength + quantisationError);
 	take->Play(audioPlayIndex, loopLength, 0u, quantisationError, false, returningOutput ? outputLatency : 0u);
 	take->CompleteMidiIngressPump(playbackBoundary);
 	take->EndRecording();
@@ -778,7 +772,6 @@ TEST(RecordedPlaybackLatency, ProductionCaptureCompletesAtExclusivePhysicalDeadl
 		};
 		advance(stop);
 		take->BeginCaptureAudioBoundary(stop,stop,stop);
-		take->SetTriggerCaptureStop(stop);
 		take->Play(constants::MaxLoopFadeSamps,length,0u,error);
 		advance(deadline-1u);
 		EXPECT_FALSE(loop->TriggerCaptureComplete());
@@ -871,7 +864,6 @@ static RecordedPredelayCapacityResult CaptureWithInjectedHistoryCapacity(unsigne
 		if (q>=trigger) take->BeginCaptureAudioBoundary(q,q,q);
 		if (q==trigger+length)
 		{
-			take->SetTriggerCaptureStop(q);
 			take->Play(constants::MaxLoopFadeSamps,length,0u);
 		}
 		std::array<float,block> input{};
@@ -1044,7 +1036,7 @@ TEST(RecordedPlaybackLatency, TemporaryOriginalPassMatchesRecordedAcrossHandover
             take->BeginCaptureAudioBoundary(device,device,device);
             if (elapsed==length && !stopped)
             {
-                take->SetTriggerCaptureStop(trigger+length);take->Play(constants::MaxLoopFadeSamps,length,0,0,false,7);
+                take->Play(constants::MaxLoopFadeSamps,length,0,0,false,7);
                 stopped=true;
             }
             std::array<float,block*2> input{};

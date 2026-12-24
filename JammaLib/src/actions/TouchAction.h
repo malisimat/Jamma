@@ -9,8 +9,7 @@ namespace actions
 		public base::Action
 	{
 	public:
-		TouchAction();
-		~TouchAction();
+		TouchAction() = default;
 
 	public:
 		enum TouchState
@@ -26,12 +25,12 @@ namespace actions
 		};
 
 	public:
-		TouchState State;
-		TouchType Touch;
-		int Index;
-		unsigned int MouseButtonsDown;
-		int Value;
-		utils::Position2d Position;
-		Modifiers Modifiers;
+		TouchState State = TOUCH_DOWN;
+		TouchType Touch = TOUCH_MOUSE;
+		int Index = 0;
+		unsigned int MouseButtonsDown = 0u;
+		int Value = 0;
+		utils::Position2d Position{};
+		Modifiers Modifiers = base::Action::MODIFIER_NONE;
 	};
 }

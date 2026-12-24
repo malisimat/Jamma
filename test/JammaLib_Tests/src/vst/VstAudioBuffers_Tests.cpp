@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "InertVstPlugin.h"
 #include "vst/VstAudioBuffers.h"
 
 TEST(VstAudioBuffers, ResolveHostedBusLayoutPrefersStereoWhenPluginReportsStereoBus)
@@ -104,26 +105,14 @@ TEST(VstAudioBuffers, CopyMultiToInputBuffersCopiesEveryChannel)
 #include "vst/VstChain.h"
 #include <limits>
 
-class LatencyTestPlugin final : public vst::IVstPlugin
+class LatencyTestPlugin final : public test::InertVstPlugin
 {
 public:
 	int Latency = 0;
 	bool Loaded = true;
 	bool Bypassed = false;
 	mutable unsigned int PollCount = 0u;
-	bool PreInit(const std::wstring&) override { return true; }
-	bool Load(const std::wstring&, float, unsigned int, unsigned int, vst::HostedLayoutMode) override { return true; }
 	void Unload() override { Loaded = false; }
-	void ProcessBlock(float*, int32_t) noexcept override {}
-	void ProcessBlockStereo(float*, float*, int32_t) noexcept override {}
-	void ProcessBlockMulti(float* const*, int32_t, int32_t) noexcept override {}
-	void SetParameter(unsigned int, float) noexcept override {}
-	float GetParameter(unsigned int) const noexcept override { return 0.0f; }
-	void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override {}
-	void SendMidiEvent(const midi::MidiEvent&, bool) noexcept override {}
-	bool OpenEditor(HWND) override { return false; }
-	void CloseEditor() override {}
-	utils::Size2d GetEditorSize() const noexcept override { return { 0u, 0u }; }
 	bool IsLoaded() const noexcept override { return Loaded; }
 	const std::string& Name() const noexcept override { return PluginName; }
 	void SetBypassed(bool bypassed) noexcept override { Bypassed = bypassed; }

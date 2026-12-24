@@ -230,6 +230,18 @@ OutputRecorder::~OutputRecorder()
 	Join();
 }
 
+bool OutputRecorder::CanBuffer(unsigned int sampleRate, unsigned int blockFrames, unsigned int outputChannels,
+	unsigned int inputChannels, std::uint64_t delayFrames) noexcept
+{
+	if (!outputChannels || !sampleRate || !blockFrames) return false;
+	constexpr std::uint64_t maxSamples = 64ull * 1024 * 1024 / sizeof(float);
+	const auto capacity = (std::max)(static_cast<std::uint64_t>(sampleRate) / 2, static_cast<std::uint64_t>(blockFrames));
+	const auto bufferedChannels = static_cast<std::uint64_t>(outputChannels) + inputChannels;
+	const auto delay = inputChannels ? delayFrames : 0u;
+	return capacity <= maxSamples / bufferedChannels &&
+		delay <= (maxSamples - capacity * bufferedChannels) / outputChannels;
+}
+
 void OutputRecorder::Start(io::FloatWaveFormat format, unsigned int blockFrames, MakeSink makeSink,
 	OutputRecordingInputs inputs)
 {
@@ -237,17 +249,14 @@ void OutputRecorder::Start(io::FloatWaveFormat format, unsigned int blockFrames,
 	_result = {};
 	const auto capacity = (std::max)(static_cast<std::uint64_t>(format.SampleRate) / 2,
 		static_cast<std::uint64_t>(blockFrames));
-	constexpr std::uint64_t maxSamples = 64ull * 1024 * 1024 / sizeof(float);
 	const bool stereo = inputs.Mode == OutputRecordingMode::StereoPerformance;
 	if (stereo) inputs.Channels = 2u;
 	if (!inputs.DeviceOutputChannels) inputs.DeviceOutputChannels = format.Channels;
 	const bool validOutput = stereo ? format.Channels == 2u && inputs.DeviceOutputChannels >= 2u
 		: inputs.DeviceOutputChannels == format.Channels;
-	const auto bufferedChannels = static_cast<std::uint64_t>(format.Channels) + inputs.Channels;
 	if (!inputs.Channels) inputs.OutputDelayFrames = 0;
-	if (!format.IsValid() || !validOutput || !blockFrames ||
-		capacity > maxSamples / bufferedChannels ||
-		inputs.OutputDelayFrames > (maxSamples - capacity * bufferedChannels) / format.Channels)
+	if (!format.IsValid() || !validOutput ||
+		!CanBuffer(format.SampleRate, blockFrames, format.Channels, inputs.Channels, inputs.OutputDelayFrames))
 	{
 		_result.Error = "Unsupported recording stream format";
 		return;

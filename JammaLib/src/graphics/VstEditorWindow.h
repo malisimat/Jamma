@@ -82,7 +82,6 @@ namespace graphics
 		HWND _pluginChildWnd;
 		std::shared_ptr<vst::IVstPlugin> _plugin;
 
-		static BOOL CALLBACK _EnumChildrenProc(HWND hWnd, LPARAM lParam) noexcept;
 		void _CaptureChildWindows(std::vector<HWND>& outChildren) const;
 		void _RefreshTrackedPluginChild() noexcept;
 		void _ResizeFrameToClient(unsigned int clientWidth, unsigned int clientHeight) noexcept;

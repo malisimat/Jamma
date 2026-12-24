@@ -3,44 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include "glm/ext.hpp"
-#include "GlDrawContext.h"
 #include "QuantisationModel.h"
 #include "../midi/MidiQuantisation.h"
 #include "../../include/Constants.h"
 
 using namespace engine;
-using namespace utils;
-
-void QuantisationDivisionModel::AppendPartUvs(std::vector<float>* uvs, float partKind)
-{
-	if (!uvs)
-		return;
-
-	for (auto i = 0u; i < 6u; ++i)
-	{
-		uvs->push_back(partKind);
-		uvs->push_back(0.0f);
-	}
-}
-
-void QuantisationDivisionModel::AppendQuad(std::vector<float>& verts,
-	std::vector<float>* uvs,
-	float partKind,
-	const glm::vec3& a,
-	const glm::vec3& b,
-	const glm::vec3& c,
-	const glm::vec3& d)
-{
-	verts.push_back(a.x); verts.push_back(a.y); verts.push_back(a.z);
-	verts.push_back(b.x); verts.push_back(b.y); verts.push_back(b.z);
-	verts.push_back(c.x); verts.push_back(c.y); verts.push_back(c.z);
-
-	verts.push_back(a.x); verts.push_back(a.y); verts.push_back(a.z);
-	verts.push_back(c.x); verts.push_back(c.y); verts.push_back(c.z);
-	verts.push_back(d.x); verts.push_back(d.y); verts.push_back(d.z);
-
-	AppendPartUvs(uvs, partKind);
-}
 
 void QuantisationDivisionModel::BuildDivisionMesh(std::vector<float>& verts, std::vector<float>& uvs)
 {
@@ -84,70 +51,12 @@ void QuantisationDivisionModel::BuildDivisionMesh(std::vector<float>& verts, std
 }
 
 QuantisationDivisionModel::QuantisationDivisionModel() :
-	GuiModel(gui::GuiModelParams()),
-	_overlayVisible(false),
-	_overlayAlpha(0.0f),
-	_confirmedAt(Timer::GetZero())
+	QuantisationOverlayModel("quantisation_division")
 {
-	_modelParams.ModelShaders = { "quantisation_division" };
 	std::vector<float> verts;
 	std::vector<float> uvs;
 	BuildDivisionMesh(verts, uvs);
 	SetGeometry(std::move(verts), std::move(uvs));
-	SetVisible(false);
-}
-
-void QuantisationDivisionModel::Draw3d(base::DrawContext& ctx,
-	unsigned int numInstances,
-	base::DrawPass pass)
-{
-	(void)numInstances;
-
-	if (!_overlayVisible || (_overlayAlpha <= 0.001f) || (base::PASS_SCENE != pass))
-		return;
-
-	if (!SyncInstanceAttributes())
-		_resourcesNeedInitialising = true;
-
-	auto& glCtx = dynamic_cast<graphics::GlDrawContext&>(ctx);
-	auto pos = ModelPosition();
-	auto scale = ModelScale();
-
-	glCtx.PushMvp(glm::translate(glm::mat4(1.0), glm::vec3(pos.X, pos.Y, pos.Z)));
-	glCtx.PushMvp(glm::scale(glm::mat4(1.0), glm::vec3(scale, scale, scale)));
-
-	auto shaderWeak = GetShader();
-	auto shader = shaderWeak.lock();
-	if (!shader || (0u == _vertexArray) || (0u == _numTris) || (0u == InstanceCount()))
-	{
-		glCtx.PopMvp();
-		glCtx.PopMvp();
-		return;
-	}
-
-	auto highlight = 0.25f;
-	if (!Timer::IsZero(_confirmedAt))
-	{
-		const auto elapsed = Timer::GetElapsedSeconds(_confirmedAt, Timer::GetTime());
-		if (elapsed < 1.0)
-			highlight = 1.0f - static_cast<float>(elapsed * 0.75);
-		else
-			_confirmedAt = Timer::GetZero();
-	}
-
-	glCtx.SetUniform("Highlight", highlight);
-	glCtx.SetUniform("OverlayAlpha", _overlayAlpha);
-	glUseProgram(shader->GetId());
-	shader->SetUniforms(glCtx);
-
-	glBindVertexArray(_vertexArray);
-	glDrawArraysInstanced(GL_TRIANGLES, 0, _numTris * 3, InstanceCount());
-
-	glBindVertexArray(0);
-	glUseProgram(0);
-
-	glCtx.PopMvp();
-	glCtx.PopMvp();
 }
 
 void QuantisationDivisionModel::SetLoopTakeVisuals(const std::vector<engine::QuantisationLoopTakeVisual>& visuals)
@@ -215,23 +124,4 @@ void QuantisationDivisionModel::SetLoopTakeVisuals(const std::vector<engine::Qua
 		{ 5u, 1u, std::move(fillHalfWidths) },
 		{ 6u, 1u, std::move(midiColours) }
 	}, instanceCount);
-}
-
-void QuantisationDivisionModel::SetOverlayVisible(bool visible, bool confirm)
-{
-	_overlayVisible = visible;
-	SetVisible(visible && (_overlayAlpha > 0.001f));
-	if (confirm)
-		_confirmedAt = Timer::GetTime();
-}
-
-void QuantisationDivisionModel::SetOverlayAlpha(float alpha) noexcept
-{
-	_overlayAlpha = std::clamp(alpha, 0.0f, 1.0f);
-	SetVisible(_overlayVisible && (_overlayAlpha > 0.001f));
-}
-
-bool QuantisationDivisionModel::OverlayVisible() const noexcept
-{
-	return _overlayVisible;
 }

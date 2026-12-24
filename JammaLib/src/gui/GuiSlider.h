@@ -27,46 +27,12 @@ namespace gui
 		static constexpr double RackMinDecibels = -48.0;
 		static constexpr double RackMaxDecibels = 20.0;
 
-		GuiSliderParams() :
-			base::GuiElementParams(0, DrawableParams{ "" },
-				MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-				SizeableParams{ 1,1 },
-				"",
-				"",
-				"",
-				{}),
-			Orientation(SLIDER_VERTICAL),
-			Min(0.0),
-			Max(1.0),
-			Steps(0),
-			InitValue(0.0),
-			DragTexture(""),
-			DragOverTexture(""),
-			DragDownTexture(""),
-			DragOutTexture(""),
-			DragControlOffset({ 0,0 }),
-			DragControlSize({ 1,1 }),
-			DragGap({ 0,0 }),
-			ScaleMarksEnabled(false)
+		GuiSliderParams() : GuiSliderParams(base::GuiElementParams{})
 		{
-			GuiPassThrough = false;
 		}
 
 		GuiSliderParams(GuiElementParams params) :
-			base::GuiElementParams(params),
-			Orientation(SLIDER_VERTICAL),
-			Min(0.0),
-			Max(1.0),
-			Steps(0),
-			InitValue(0.0),
-			DragTexture(""),
-			DragOverTexture(""),
-			DragDownTexture(""),
-			DragOutTexture(""),
-			DragControlOffset({ 0,0 }),
-			DragControlSize({ 1,1 }),
-			DragGap({ 0,0 }),
-			ScaleMarksEnabled(false)
+			base::GuiElementParams(params)
 		{
 			GuiPassThrough = false;
 		}
@@ -112,22 +78,22 @@ namespace gui
 		double FractionToValue(double fraction) const;
 
 	public:
-		SliderOrientation Orientation;
-		double Min;
-		double Max;
+		SliderOrientation Orientation = SLIDER_VERTICAL;
+		double Min = 0.0;
+		double Max = 1.0;
 		SliderScale Scale = SliderScale::Linear;
 		// Decibel faders reserve fraction zero for Min (normally silence).
 		double MinDecibels = -60.0;
-		unsigned int Steps;
-		double InitValue;
+		unsigned int Steps = 0u;
+		double InitValue = 0.0;
 		std::string DragTexture;
 		std::string DragOverTexture;
 		std::string DragDownTexture;
 		std::string DragOutTexture;
-		utils::Position2d DragControlOffset;
-		utils::Size2d DragControlSize;
-		utils::Size2d DragGap;
-		bool ScaleMarksEnabled;
+		utils::Position2d DragControlOffset{ 0, 0 };
+		utils::Size2d DragControlSize{ 1u, 1u };
+		utils::Size2d DragGap{ 0u, 0u };
+		bool ScaleMarksEnabled = false;
 		// Semantic default is independent of the restored initial value.
 		// Missing, non-finite or out-of-range defaults disable double-click reset.
 		// Reset uses the exact value; Steps quantises pointer travel only.

@@ -12,6 +12,18 @@
     <ClInclude Include="include\Main.h">
       <Filter>include</Filter>
     </ClInclude>
+    <ClInclude Include="src\ConsoleCapture.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="src\CrtCapture.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="src\JobFailureNotice.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="src\StartupLog.h">
+      <Filter>src</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <Filter Include="include">

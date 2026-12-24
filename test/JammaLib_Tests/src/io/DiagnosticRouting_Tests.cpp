@@ -43,6 +43,30 @@ protected:
 		return std::string(std::istreambuf_iterator<char>(file), {});
 	}
 };
+TEST_F(DiagnosticFiles, AtomicTextPublicationPreservesOtherFilesAndHonorsCreateOnly)
+{
+	using TextFile = io::TextReadWriter;
+	const auto destination = (Directory / L"defaults-\u97f3.json").wstring();
+	const auto oldStagingPath = destination + L".tmp";
+	const auto occupiedPath = destination + L".tmp-" + std::to_wstring(GetCurrentProcessId()) + L"-0";
+	{ std::ofstream file(oldStagingPath); file << "old staging"; }
+	{ std::ofstream file(occupiedPath); file << "other writer"; }
+
+	const auto read = [](const std::wstring& path) {
+		std::ifstream file(path, std::ios::binary);
+		return std::string(std::istreambuf_iterator<char>(file), {});
+	};
+	ASSERT_TRUE(TextFile::WriteAtomically(destination, "created", TextFile::PublishMode::CreateOnly));
+	EXPECT_FALSE(TextFile::WriteAtomically(destination, "clobber", TextFile::PublishMode::CreateOnly));
+	EXPECT_EQ(read(destination), "created");
+	ASSERT_TRUE(TextFile::WriteAtomically(destination, "replaced", TextFile::PublishMode::ReplaceExisting));
+	EXPECT_EQ(read(destination), "replaced");
+	EXPECT_EQ(read(oldStagingPath), "old staging");
+	EXPECT_EQ(read(occupiedPath), "other writer");
+	EXPECT_EQ(std::distance(std::filesystem::directory_iterator(Directory),
+		std::filesystem::directory_iterator{}), 3);
+}
+
 TEST_F(DiagnosticFiles, MissingSerialEndpointReportsDisconnectedStatus)
 {
 	console::LineRing ring;

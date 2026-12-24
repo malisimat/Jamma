@@ -1,12 +1,14 @@
 #include "../../../../Jamma/src/ConsoleWindow.h"
 #include "../../../../console/CommandMailbox.h"
 #include "../../../../console/Help.h"
+#include "../../../../console/LineRing.h"
 #include <Richedit.h>
 #include <gtest/gtest.h>
 #include <array>
 #include <vector>
 #include <objbase.h>
 #include <sstream>
+#include <stdexcept>
 
 namespace console
 {
@@ -87,6 +89,52 @@ protected:
 	}
 	void Enter() { SendMessageW(Access::Input(View), WM_CHAR, L'\r', 0); }
 };
+
+TEST_F(NativeConsoleWindow, FramesRetainOrderedCommandOutputAndDeferTheNextSubmission)
+{
+	console::LineRing lines;
+	const auto transcript = Access::Transcript(View);
+	ASSERT_TRUE(Commands.Submit("/first"));
+	ASSERT_TRUE(Commands.Submit("/second"));
+	for (std::size_t i = 0; i < console::ConsoleWindow::MaxAppendEntries; ++i)
+		ASSERT_TRUE(lines.Publish("before first command"));
+	std::vector<std::string> calls;
+	const console::ConsoleWindow::ExecuteCommand execute = [&](const std::string& command) -> std::string {
+		calls.push_back(command);
+		if (command == "/second") throw std::runtime_error("test failure");
+		EXPECT_TRUE(lines.Publish("during first command"));
+		EXPECT_FALSE(lines.Publish(std::string(console::LineRing::MaxLineBytes + 1, 'x')));
+		return "first result";
+	};
+
+	View.PumpFrame(lines, execute);
+	EXPECT_EQ(calls, (std::vector<std::string>{"/first"}));
+	EXPECT_EQ(Text(transcript).find(L"[CONSOLE] > /first"), std::wstring::npos);
+	View.PumpFrame(lines, execute);
+	EXPECT_EQ(calls, (std::vector<std::string>{"/first"}));
+	const auto first = Text(transcript);
+	const auto echo = first.find(L"[CONSOLE] > /first");
+	const auto loss = first.find(L"[CONSOLE] Lost 1 log entries (capture overflow)");
+	const auto output = first.find(L"during first command");
+	const auto result = first.find(L"[CONSOLE] first result");
+	ASSERT_NE(result, std::wstring::npos);
+	EXPECT_LT(echo, loss);
+	EXPECT_LT(loss, output);
+	EXPECT_LT(output, result);
+
+	for (std::size_t i = 0; i < console::ConsoleWindow::MaxAppendEntries; ++i)
+		ASSERT_TRUE(lines.Publish("before second command"));
+	View.PumpFrame(lines, execute);
+	EXPECT_EQ(calls, (std::vector<std::string>{"/first", "/second"}));
+	EXPECT_EQ(Text(transcript).find(L"[CONSOLE] > /second"), std::wstring::npos);
+	ASSERT_TRUE(lines.Publish("exit tail"));
+	View.RetainOutputForExit(lines);
+	const auto final = Text(transcript);
+	const auto finalLine = final.find(L"exit tail");
+	ASSERT_NE(finalLine, std::wstring::npos);
+	EXPECT_LT(final.find(L"[CONSOLE] > /second"), final.find(L"[CONSOLE] Command failed: test failure"));
+	EXPECT_LT(final.find(L"[CONSOLE] Command failed: test failure"), finalLine);
+}
 
 TEST_F(NativeConsoleWindow, UnicodeSelectionAndViewportStayStableWhileOutputArrives)
 {

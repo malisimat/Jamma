@@ -1,5 +1,5 @@
 #pragma once
-#include "../vst/VstRackSlot.h"
+#include "../vst/ChildRackState.h"
 #include "../audio/InputHistory.h"
 #include "../audio/PlaybackRate.h"
 
@@ -19,7 +19,7 @@
 #include "../ninjam/NinjamLoopAlignment.h"
 #include "CameraRecordingObservation.h"
 #include "../graphics/CameraBounds.h"
-#include "../graphics/StationModel.h"
+#include "../graphics/TakePresentation.h"
 #include "../engine/Quantiser.h"
 #include "../midi/MidiLoop.h"
 #include "../midi/MidiOverdub.h"
@@ -42,34 +42,18 @@ namespace engine
 		public base::JammableParams
 	{
 	public:
-		LoopTakeParams() :
-			base::JammableParams(
-				base::GuiElementParams(0, DrawableParams{ "" },
-					MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-					SizeableParams{ 1,1 },
-					"",
-					"",
-					"",
-					{})
-				),
-			Id(""),
-			FadeSamps(constants::DefaultFadeSamps),
-			Loops({})
-		{
-		}
+		LoopTakeParams() = default;
 
 		LoopTakeParams(base::JammableParams params,
 			std::vector<LoopParams> loops) :
 			base::JammableParams(params),
-			Id(""),
-			FadeSamps(constants::DefaultFadeSamps),
 			Loops(loops)
 		{
 		}
 
 	public:
 		std::string Id;
-		unsigned int FadeSamps;
+		unsigned int FadeSamps = constants::DefaultFadeSamps;
 		float SampleRate = static_cast<float>(constants::DefaultSampleRate);
 		unsigned int MidiSeamMergeWindowMs = constants::DefaultMidiSeamMergeWindowMs;
 		std::vector<LoopParams> Loops;
@@ -83,13 +67,6 @@ namespace engine
 	public:
 		struct AudioState;
 		struct RenderState;
-		enum LoopTakeSource
-		{
-			SOURCE_ADC,
-			SOURCE_STATION,
-			SOURCE_LOOPTAKE
-		};
-
 		enum LoopTakeState
 		{
 			STATE_INACTIVE,
@@ -160,9 +137,7 @@ namespace engine
 			bool updateIndex,
 			Audible::AudioSourceType source) override;
 		virtual void SetSelectDepth(base::SelectDepth depth) override;
-		actions::ActionResult BeginMidiQuantisationGesture(actions::TouchAction action);
-		virtual actions::ActionResult OnAction(actions::TouchAction action) override;
-		virtual actions::ActionResult OnAction(actions::TouchMoveAction action) override;
+		using Jammable::OnAction;
 		virtual actions::ActionResult OnAction(actions::GuiAction action) override;
 		virtual actions::ActionResult OnAction(actions::JobAction action) override;
 		virtual bool Select() override;
@@ -186,7 +161,6 @@ namespace engine
 
 		std::string Id() const;
 		std::string SourceId() const;
-		LoopTakeSource TakeSourceType() const;
 		const std::vector<std::shared_ptr<Loop>>& GetLoops() const { return _loops; }
 		// Owner/job-side restore lookup includes material awaiting ordinary publication.
         std::shared_ptr<Loop> FindStagedAudioLoopById(const std::string& id) const;
@@ -249,8 +223,6 @@ namespace engine
 		// Accumulated signed transport correction for MIDI loop phase anchors.
 		std::int32_t MidiAnchorCorrection() const noexcept
 			{ return _midiAnchorCorrection.load(std::memory_order_relaxed); }
-		const std::atomic<std::int32_t>* MidiAnchorCorrectionPtr() const noexcept
-			{ return &_midiAnchorCorrection; }
 		double LoopIndexFrac() const noexcept;
 		// Callback-only: resolve a promoted master from the published audio loops,
 		// falling back to this take's MIDI cursor when it has no audio loop.
@@ -283,9 +255,7 @@ namespace engine
 		std::string LoadVstPlugin(std::wstring path,
 			std::vector<std::uint8_t> initialState = {});
 		// Startup-only synchronous counterpart used by JAM reconstruction.
-		bool LoadVstPluginSynchronously(const std::wstring& path,
-			const std::vector<std::uint8_t>& initialState = {},
-			bool bypass = false, const std::string& stateId = {}, bool audioEnabled = true, bool midiEnabled = true);
+		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		bool LoadManagedVstPlugin(std::wstring path, const std::string& identity = {});
@@ -298,37 +268,35 @@ namespace engine
 		unsigned int GetLastBufSize() const noexcept { return _lastBufSize; }
 		std::shared_ptr<vst::IVstPlugin> GetVstPlugin(size_t index) const;
 		std::vector<vst::VstRackSlot> GetVstRackSlots(std::size_t offset = 0u) const;
-		std::uint64_t RackRevision() const noexcept { return _rackRevision.load(std::memory_order_acquire); }
+		std::uint64_t RackRevision() const noexcept { return _vstRack.Revision(); }
 		bool MoveVstSlot(const vst::RackMove& move);
 		void SetAllowedMidiChannels(const std::vector<int>& channels);
 		bool InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
 			std::string streamId, const std::shared_ptr<vst::VstChain>& chain, const std::function<bool()>& publish);
 		void ReleaseReturnedRack(const std::shared_ptr<vst::VstChain>& chain);
-		const std::string& CapturedMidiStreamId() const noexcept { return _capturedMidiStreamId; }
-		const std::vector<int>& AllowedMidiChannels() const noexcept { return _allowedMidiChannels; }
-		std::uint16_t AllowedMidiChannelMask() const noexcept { return _allowedMidiChannelMask; }
-		const std::array<midi::MidiChannelRoute,16>& MidiChannelRoutes() const noexcept { return _midiChannelRoutes; }
+		const std::string& CapturedMidiStreamId() const noexcept { return _vstRack.CapturedMidiStreamId(); }
+		const std::vector<int>& AllowedMidiChannels() const noexcept { return _vstRack.AllowedMidiChannels(); }
+		std::uint16_t AllowedMidiChannelMask() const noexcept { return _vstRack.AllowedMidiChannelMask(); }
+		const std::array<midi::MidiChannelRoute,16>& MidiChannelRoutes() const noexcept { return _vstRack.ChannelRoutes(); }
 		bool SetMidiChannelRoutes(std::array<midi::MidiChannelRoute,16> routes, std::uint64_t revision);
 		bool RestoreMidiRouting(const std::vector<int>& channels, std::array<midi::MidiChannelRoute,16> routes);
-		std::shared_ptr<vst::VstChain> PreparedVstChain() const { return _vstChain.load(); }
+		std::shared_ptr<vst::VstChain> PreparedVstChain() const { return _vstRack.ActiveChain(); }
 
 		void SetAutomationTopologyChangedCallback(std::function<void()> changed);
 		std::shared_ptr<vst::IVstPlugin> FindVstPlugin(const vst::IVstPlugin* observer,
 			const std::string& identity, std::size_t& index) const
 		{
-			const auto chain = _vstChain.load(std::memory_order_acquire);
+			const auto chain = _vstRack.ActiveChain();
 			return chain ? chain->FindPlugin(observer, identity, index) : nullptr;
 		}
 		std::vector<io::JamFile::VstEntry> VstEntries(const vst::SavedStateLookup* savedState = nullptr) const;
-		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
-		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);
 
 		// True if plugin is hosted by this take's VST chain. Identity comparison
 		// only; non-RT (reads the published chain). Used to resolve the owner of
 		// an editor-driven automation event.
 		bool OwnsPlugin(const vst::IVstPlugin* plugin) const noexcept
 		{
-			auto chain = _vstChain.load(std::memory_order_acquire);
+			auto chain = _vstRack.ActiveChain();
 			return chain && chain->ContainsPlugin(plugin);
 		}
 
@@ -342,7 +310,7 @@ namespace engine
 			unsigned int stationLatencySamps, const RenderState* prepared = nullptr);
 		int CurrentVstLatencySamps() const noexcept
 		{
-			auto chain = _vstChain.borrow();
+			auto chain = _vstRack.BorrowChain();
 			return chain ? chain->GetLatencySamples() : 0;
 		}
 
@@ -360,7 +328,6 @@ namespace engine
 			return _midiRecordStartSample;
 		}
         bool AdmitTriggerCaptureLength(unsigned long length) const noexcept;
-        void SetTriggerCaptureStop(std::uint32_t stop) noexcept { _triggerCaptureStop = stop; }
         void CompleteMidiIngressPump(std::uint32_t deviceSample);
         bool MidiTriggerCapturePending() const noexcept { return _midiTriggerCapturePending.load(std::memory_order_acquire); }
 		void Play(unsigned long index,
@@ -529,17 +496,6 @@ namespace engine
 			std::uint32_t BaseDivisions = 0u;
 			std::uint64_t QuantisationTransportStartSamps = 0u;
 		};
-		struct PendingAutomationBinding
-		{
-			std::size_t MidiStreamIndex = 0u;
-			std::size_t LaneIndex = 0u;
-			std::string TargetScope;
-			unsigned int TargetPluginIndex = 0u;
-			unsigned int TargetLoopIndex = 0u;
-		};
-		const std::vector<PendingAutomationBinding>& PendingAutomationBindings() const noexcept
-			{ return _pendingAutomationBindings; }
-		void ClearPendingAutomationBindings() noexcept { _pendingAutomationBindings.clear(); }
 		static constexpr std::size_t MaxMidiStreamsForRestore = io::JamFile::MaxMidiStreamsPerTake;
 		// Non-RT transfer at the exporter's already-paused, scene-locked boundary.
 		// The per-loop origin is exported with this take's anchor correction folded
@@ -568,13 +524,10 @@ namespace engine
 		midi::MidiQuantisationSettings SnapshotMidiLoopQuantisation(const std::shared_ptr<midi::MidiLoop>& loop) const;
 		void SetGlobalMidiQuantState(io::JamFile::GlobalMidiQuantState state) noexcept;
 		void SetMidiQuantisationInheritedPhaseOffset(std::int32_t offsetSamps) noexcept;
-		void SetMidiQuantisationTransportStartSamps(std::uint64_t startSamps) noexcept;
 		// Called at the first captured audio block so MIDI's local sample zero has
 		// the same transport origin as the recorded sample counter.
 		void CaptureMidiTransportStartAtAudioBoundary(std::uint64_t startSamps) noexcept;
 		std::uint64_t MidiQuantisationTransportStartSamps() const noexcept;
-		void CaptureFirstRecordBlockSceneAtAudioBoundary(std::uint64_t sceneSamps) noexcept;
-		std::uint64_t FirstRecordBlockSceneSamps() const noexcept;
 		bool SetMidiLoopQuantisationOverride(const std::shared_ptr<midi::MidiLoop>& loop, const midi::MidiLoop::QuantisationOverride& value);
 		void SetMidiBaseGrid(std::uint32_t interval, std::uint32_t divisions) noexcept;
 		void SetTransportMidiBaseGrid(std::uint32_t interval, std::uint32_t divisions, double masterRecordingRate) noexcept;
@@ -588,14 +541,14 @@ namespace engine
 		void CollapseRouterToChannels();
 
 	protected:
-		void _PrepareSceneGeometry();
+		graphics::TakePresentation::Material _PresentationMaterial() const noexcept;
 		static unsigned int _CalcLoopHeight(unsigned int takeHeight, unsigned int numLoops);
 		static std::int32_t _ClampPhaseOffset(std::int64_t offsetSamps) noexcept;
 
 		virtual void _InitReceivers() override;
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
 		void _ReleaseResources() override;
-		virtual std::vector<actions::JobAction> _CommitChanges() override;
+		void _CommitChanges(std::vector<actions::JobAction>& jobs) override;
 		virtual const std::shared_ptr<base::AudioSink> _InputChannel(unsigned int channel,
 			base::AudioSource::AudioSourceType source) override;
 		virtual void _ArrangeChildren() override;
@@ -607,7 +560,6 @@ namespace engine
 			std::vector<std::shared_ptr<Loop>> Loops;
 			std::vector<unsigned int> RecordInputChannels;
             bool OrdinaryAudioCapture = false;
-			std::vector<std::shared_ptr<audio::AudioMixer>> AudioMixers;
 			std::vector<std::shared_ptr<audio::AudioBuffer>> AudioBuffers;
 			std::vector<std::shared_ptr<audio::AudioMixer>> OutputMixers;
 			std::vector<float> VstBlockScratch;
@@ -659,7 +611,6 @@ namespace engine
 		std::optional<bool> _ForcedMidiQuantisationEnabled() const noexcept;
 		void _UpdateLoops();
 		void _UpdateMidiModels(bool force = false);
-		void _UpdateMidiModelRotation();
 		double _MidiLoopIndexFrac() const noexcept;
 		void _RemoveMidiModelChildren();
 		void _WireVuSliders();
@@ -677,23 +628,11 @@ namespace engine
 
 	private:
 		void _ApplyAudioPhaseOffset() noexcept;
-		static bool _HasMidiQuantisationGestureModifiers(base::Action::Modifiers modifiers) noexcept;
 		static unsigned long _NormalizeLoopIndex(long long index, unsigned long loopLength) noexcept;
-		static std::uint32_t _NormalizeMidiLoopOffset(std::uint32_t offset,
-			std::uint32_t loopLength) noexcept;
 		static unsigned long _InitialMidiPlayIndex(unsigned long loopLength,
 			int midiQuantisationErrorSamps) noexcept;
-		static bool _AppendMidiEvent(const midi::MidiEvent& event,
-			midi::MidiEvent* outEvents,
-			std::size_t outCapacity,
-			std::size_t& outCount) noexcept;
-		static std::size_t _BuildRebasedMidiOverdubSourceEvents(const midi::MidiOverdubLoopState& state,
-			midi::MidiEvent* outEvents,
-			std::size_t outCapacity) noexcept;
-		static void _DrainVstChain(std::shared_ptr<vst::VstChain> chain);
 
 	protected:
-		void _ResizeVstScratch(unsigned int channelCount);
 		bool _ShiftDirectPlaybackCursors(long long deltaSamps) noexcept;
 		void _RequestMidiRelocationChase() noexcept;
 		void _ClearRelocatedRecordedPlaybackDelay(long long deltaSamps) noexcept;
@@ -702,39 +641,17 @@ namespace engine
 		void _LogMidiQuantisationFractionChange(midi::MidiQuantisationFraction previous,
 			midi::MidiQuantisationFraction updated,
 			const char* source) const;
-		void _ResetMidiOverdubSession() noexcept;
+		void _ResetCaptureForRecording(std::optional<std::uint32_t> startSample,
+			std::uint64_t transportStartSamps, bool hasMidi);
+		void _CreateMidiCaptureLoops(const std::vector<unsigned int>& midiChannels,
+			std::vector<std::string>& midiDevices);
 		void _InitMidiOverdubSession(std::shared_ptr<LoopTake> sourceTake);
-		std::size_t _BuildMidiOverdubMergedEvents(std::size_t loopIndex,
-			std::uint32_t targetLoopLength,
-			bool includeOpenPunchWindow) noexcept;
+		std::span<const midi::MidiEvent> _MergeMidiOverdub(std::size_t loopIndex,
+			std::uint32_t targetLoopLength, bool includeOpenPunchWindow) noexcept;
 		void _RefreshMidiOverdubPreview(std::uint32_t displayLength) noexcept;
-		void _OpenMidiPunchWindow(std::uint32_t punchSample) noexcept;
-		void _CloseMidiPunchWindow(std::uint32_t punchSample, bool synthNoteOffs) noexcept;
-		bool _AppendMidiOverdubLiveEvent(std::size_t loopIndex, const midi::MidiEvent& ev) noexcept;
 		void _FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t targetLoopLength);
-		void _ApplyMidiQuantisationGesture(midi::MidiQuantisationGesture gesture,
-			midi::MidiQuantisationFraction fraction,
-			const char* source) noexcept;
-		midi::MidiQuantisationGrainCandidates _MidiQuantisationGrainCandidates() const noexcept;
-		midi::MidiNoteSnapshot _SnapshotSourceMidiAtSample(std::size_t loopIndex, std::uint32_t targetSample) const noexcept;
-		midi::MidiNoteSnapshot _SnapshotLiveMidiState(std::size_t loopIndex) const noexcept;
-		void _SnapshotPunchBoundaryMidi(std::uint32_t punchSample,
-			midi::MidiNoteSnapshot& sourceSnapshot,
-			midi::MidiNoteSnapshot& liveSnapshot) const noexcept;
-		std::vector<midi::MidiEvent> _BuildMidiLiveTransitionEvents(std::uint32_t punchSample,
-			bool isPunchInTransition) const;
-		std::size_t _PruneSharedPunchStartTransitions(std::size_t loopIndex,
-			const std::array<midi::MidiPunchWindow, 128u>& windows,
-			std::size_t windowCount,
-			std::uint32_t targetLoopLength,
-			midi::MidiEvent* events,
-			std::size_t eventCount) const noexcept;
 
 	protected:
-		static const utils::Size2d _Gap;
-		static const utils::Size2d _ToggleSize;
-		static const utils::Size2d _ToggleGap;
-
 		bool _flipLoopBuffer;
 		std::atomic<bool> _loopsNeedUpdating;
 		std::atomic<std::uint64_t> _captureGeneration{ 1u };
@@ -785,7 +702,6 @@ namespace engine
 		std::string _sourceId;
 		unsigned int _lastBufSize;
 		unsigned int _fadeSamps;
-		LoopTakeSource _sourceType;
 		std::atomic<unsigned long> _recordedSampCount;
 		std::atomic<unsigned int> _endRecordSampCount;
 		std::atomic<unsigned int> _endRecordSamps;
@@ -824,7 +740,6 @@ namespace engine
 		std::atomic<double> _recordingPlaybackRate{ 1.0 };
 		std::atomic_bool _recordingPlaybackRatePending{ false };
 		audio::PlaybackRateBlock _playbackRateBlock;
-		double _playbackRateBaseline = 1.0;
 		// Callback-only readers share the exact recurrence result for their query edge.
 		mutable std::optional<unsigned int> _midiProgressFrame;
 		mutable double _midiProgress = 0.0;
@@ -833,7 +748,6 @@ namespace engine
 		std::int64_t _midiSourceWhole = 0;
 		bool _midiSourceOriginInitialised = false;
 		bool _hasPlaybackRateBlock = false;
-		const audio::PlaybackRateHistory* _playbackRateHistory = nullptr; // Callback-only borrowed owner.
 		const audio::PlaybackRateHistory* _masterRateHistory = nullptr;
 		std::uint64_t _playbackDeviceStart = 0u;
 		audio::SourcePosition _captureRateOrigin;
@@ -848,13 +762,14 @@ namespace engine
 		std::atomic_bool _captureRateOriginReady{ false };
 		std::atomic<std::uint64_t> _captureRateDeviceAnchor{ 0u };
 		std::atomic<const audio::PlaybackRateHistory*> _captureRateHistory{ nullptr };
-		audio::PlaybackRateHistory _sourceRateHistory{ 1u };
+		audio::PlaybackRateHistory _sourceRateHistory{ 1u, audio::PlaybackRateHistory::Ruler::SourceOnly };
 		std::uint64_t _sourceRateHistoryWindow = 0u;
 		bool _sourceRateHistoryStarted = false;
 		std::shared_ptr<LoopTake> _captureRateParent; // Set before publication; callback borrows without ownership changes.
 		bool _SeedSourceRateHistory(const audio::PlaybackRateHistory& history, std::uint64_t first,
 			std::uint64_t end, bool sourceRuler) noexcept;
-		static void _ApplyRecordingRate(audio::PlaybackRateBlock& block, double recordingRate) noexcept;
+		void _ApplySourceRate(audio::PlaybackRateBlock& block, bool followingRemote, double remoteFallback,
+			const ninjam::SyncPhaseMap* fallbackMap = nullptr) const noexcept;
 		std::atomic<std::uint64_t> _midiRateHistoryConsumedThrough{ 0u };
 		bool _captureUsesRateMapping = false; // Callback-owned; once enabled it remains on through completion.
 		double _sourceVelocity = 1.0;
@@ -870,14 +785,13 @@ namespace engine
 		std::atomic<bool> _isPunchInActive;
 		std::atomic<bool> _isMidiPunchInActive;
 		std::shared_ptr<gui::GuiRack> _guiRack;
-		std::shared_ptr<graphics::TakeCoreModel> _takeCore;
+		graphics::TakePresentation _takeVisuals;
 		std::shared_ptr<audio::AudioMixer> _masterMixer;
 		std::shared_ptr<const std::atomic<bool>> _stationMuteControl;
 		std::shared_ptr<audio::CaptureSourceMuteControl> _captureSourceMuteControl =
 			std::make_shared<audio::CaptureSourceMuteControl>();
 		std::shared_ptr<audio::CaptureSourceMuteControl> _replacementSourceMuteControl;
 		void _ReleaseReplacementSourceMute() noexcept;
-		float _parentVisualScale = 1.0f;
 		std::vector<std::shared_ptr<Loop>> _loops;
 		std::vector<std::shared_ptr<Loop>> _backLoops;
         bool _restoredCompletedMaterial=false; // Serialized file construction; never admits a fresh inactive take.
@@ -885,19 +799,18 @@ namespace engine
 		std::vector<std::shared_ptr<midi::MidiLoop>> _midiLoops;
 		std::vector<unsigned int> _midiLoopChannels;
 		std::vector<std::string> _midiLoopDevices;
-		std::vector<midi::MidiNoteSnapshot> _midiRecordHeld;
 		// Capture owner only, under _midiCaptureMutex; reset with recording state.
-		std::vector<std::bitset<midi::MidiNote::TotalNoteSlots>> _midiRecordSeededHeld;
+		std::vector<midi::MidiLoop::SeededCaptureNotes> _midiRecordSeededHeld;
 		// Job-thread-owned sample origin for an unseeded first MIDI take.
 		std::optional<std::uint32_t> _midiRecordStartSample;
         // Capture mutex/job owner owns provisional events and close intent. Callback
         // observes only the pending scalar; cancellation uses existing take lifetime.
         std::atomic<bool> _midiTriggerCapturePending{ false };
         bool _midiCaptureCloseRequested = false;
-        std::uint32_t _triggerCaptureStop = 0u;
         unsigned long _midiCaptureFinalLength = 0ul;
         unsigned long _midiCaptureFinalIndex = 0ul;
         LoopTakeState _midiCaptureFinalState = STATE_RECORDING;
+        std::int64_t _MidiCaptureRotation() const noexcept;
         void _FinalizeMidiCapture(unsigned long length, unsigned long index, LoopTakeState& state);
 
 		midi::MidiOverdubSession _midiOverdubSession;
@@ -915,7 +828,6 @@ namespace engine
 		std::int32_t _appliedSharedPlaybackOffset = 0;
 		std::atomic_bool _sharedPlaybackTrajectoryActive{ false };
 		std::atomic<std::uint64_t> _midiTransportStartSamps{ 0u };
-		std::atomic<std::uint64_t> _firstRecordBlockSceneSamps{ 0u };
 		// Audio callback publishes the captured start; the record-end job reads it.
 		std::atomic_bool _midiTransportStartFromAudio{ false };
 		// Seqlock-style publication avoids torn remote-grid reads without placing a
@@ -935,36 +847,13 @@ namespace engine
 		std::vector<std::shared_ptr<audio::AudioBuffer>> _backAudioBuffers;
 		base::PublishedAudioSnapshot<const AudioState> _audioState;
 		const AudioState* _renderAudioState = nullptr; // Scoped synchronous leaf-to-Take routing only.
-		// Live VST chain published atomically for lock-free audio-thread reads.
-		base::PublishedAudioSnapshot<vst::VstChain> _vstChain;
-		std::shared_ptr<vst::VstChain> _backVstChain;
-		std::atomic<bool> _flipVstChain{ false };
-		// Non-audio membership/commit only; propagated to child loops. Weak
-		// Station capture avoids retaining a removed hierarchy or touching audio.
+		vst::ChildRackState::Format _VstRackFormat() const;
+		vst::ChildRackState _vstRack;
+		// Scene-serialized topology notification only. Audio uses the prepared snapshot.
 		std::function<void()> _automationTopologyChanged;
-		std::vector<actions::JobAction> _pendingVstLoads;
-		std::vector<actions::JobAction> _pendingVstUnloads;
 		unsigned int _midiSeamMergeWindowMs;
 		float _sampleRate;
-		// _vstPluginPaths: written on job thread (OnAction), read on main thread (VstEntries).
-		// Access is guarded by _vstPathsMutex in both directions.
-		mutable std::mutex _vstPathsMutex;
-		std::vector<std::wstring> _vstPluginPaths;
-		std::vector<io::JamFile::VstEntry> _vstSavedEntries;
-		std::vector<std::string> _pendingDeletedVstRouteIds; // Job staging, applied on serialized commit.
-		// UI stages requests, job completes them. Audio never reads this counter.
-		std::atomic<unsigned int> _vstJobsPending{ 0u };
-		std::atomic<std::uint64_t> _rackRevision{1u};
-		std::vector<int> _allowedMidiChannels{1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
-		std::uint16_t _allowedMidiChannelMask = 0xffffu;
-		std::array<midi::MidiChannelRoute,16> _midiChannelRoutes{};
-		std::string _capturedMidiStreamId;
+		bool _MidiRoutingChanged(bool accepted = true);
 		std::vector<std::shared_ptr<audio::AudioMixer>> _generatorMixers;
-
-		// Startup-only metadata. Runtime lane pointers are installed by Station only
-		// after every chain named by these references has been constructed.
-		std::vector<PendingAutomationBinding> _pendingAutomationBindings;
-		std::vector<float> _vstBlockScratch;
-		std::vector<float*> _vstBlockPtrs;
 	};
 }

@@ -20,26 +20,8 @@ namespace resources
 		CubemapResource(const CubemapResource&) = delete;
 		CubemapResource& operator=(const CubemapResource&) = delete;
 
-		// Move
-		CubemapResource(CubemapResource&& other) :
-			Resource(other._name),
-			_texture(other._texture)
-		{
-			other._name = "";
-			other._texture = 0;
-		}
-
-		CubemapResource& operator=(CubemapResource&& other)
-		{
-			if (this != &other)
-			{
-				Release();
-				std::swap(_name, other._name);
-				std::swap(_texture, other._texture);
-			}
-
-			return *this;
-		}
+		CubemapResource(CubemapResource&&) = delete;
+		CubemapResource& operator=(CubemapResource&&) = delete;
 
 		virtual Type GetType() const override { return CUBEMAP; }
 		virtual GLuint GetId() const override { return _texture; }

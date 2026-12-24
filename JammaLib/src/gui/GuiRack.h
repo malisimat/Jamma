@@ -26,16 +26,7 @@ namespace gui
 		};
 
 	public:
-		GuiRackParams() :
-			GuiElementParams(),
-			NumInputChannels(0),
-			NumOutputChannels(0),
-			InitLevel(1.0),
-			InitState(RACK_MASTER),
-			Receiver(std::weak_ptr<base::ActionReceiver>()),
-			AllowedMidiChannels(),
-			OnAllowedMidiChannelsChanged()
-		{}
+		GuiRackParams() = default;
 
 		GuiRackParams(base::GuiElementParams params,
 			unsigned int numInputs,
@@ -44,18 +35,14 @@ namespace gui
 			GuiElementParams(params),
 			NumInputChannels(numInputs),
 			NumOutputChannels(numOutputs),
-			InitLevel(1.0),
-			InitState(RACK_MASTER),
-			Receiver(receiver),
-			AllowedMidiChannels(),
-			OnAllowedMidiChannelsChanged()
+			Receiver(receiver)
 		{}
 
 	public:
-		unsigned int NumInputChannels;
-		unsigned int NumOutputChannels;
-		double InitLevel;
-		RackState InitState;
+		unsigned int NumInputChannels = 0u;
+		unsigned int NumOutputChannels = 0u;
+		double InitLevel = 1.0;
+		RackState InitState = RACK_MASTER;
 		std::weak_ptr<base::ActionReceiver> Receiver;
 		std::vector<int> AllowedMidiChannels;
 		std::function<void(const std::vector<int>&)> OnAllowedMidiChannelsChanged;

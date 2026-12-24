@@ -395,118 +395,23 @@ void Vst2Plugin::Unload()
 
 void Vst2Plugin::ProcessBlock(float* monoBuf, int32_t numSamples) noexcept
 {
-	_lastMidiBlockProcessed = false;
-	PluginCallGuard stateCall(*this, true);
-	if (!stateCall) return;
-	FlushPendingMidiPanic();
-#ifdef JAMMA_VST2_ENABLED
-	_audioThreadId.store(GetCurrentThreadId(), std::memory_order_relaxed);
-
-	if (!_isLoaded
-		|| !_isActivated.load(std::memory_order_acquire)
-		|| IsBypassed()
-		|| !_effect
-		|| !_effect->processReplacing)
-		return;
-
-	if (numSamples <= 0
-		|| static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
-		return;
-
-	if (_inputChannelPtrs.empty() || _outputChannelPtrs.empty())
-		return;
-
-	CopyMonoToInputBuffers(monoBuf, numSamples, _inputChannels,
-		_inputChannelPtrs.data());
-
-
-	for (int32_t channel = 0; channel < _outputChannels; ++channel)
-		std::fill(_outputChannelPtrs[static_cast<size_t>(channel)],
-			_outputChannelPtrs[static_cast<size_t>(channel)] + numSamples,
-			0.0f);
-
-	_clearfp();
-
-	ProcessReplacing(numSamples);
-	_lastMidiBlockProcessed = true;
-	_midiEvents.Clear();
-	_midiEventBlock.numEvents = 0;
-
-	_sampleFramePosition.fetch_add(numSamples, std::memory_order_relaxed);
-
-	if (_midiOnly) return;
-	FoldOutputToMono(_outputChannelPtrs.data(), _outputChannels,
-		numSamples, monoBuf);
-#else
-	(void)monoBuf; (void)numSamples;
-#endif
+	float* buffers[] = { monoBuf };
+	_ProcessAudioBlock(buffers, 1, numSamples, BlockLayout::Mono);
 }
 
 void Vst2Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t numSamples) noexcept
 {
-	_lastMidiBlockProcessed = false;
-	PluginCallGuard stateCall(*this, true);
-	if (!stateCall) return;
-	FlushPendingMidiPanic();
-#ifdef JAMMA_VST2_ENABLED
-	_audioThreadId.store(GetCurrentThreadId(), std::memory_order_relaxed);
-
-	if (!_isLoaded
-		|| !_isActivated.load(std::memory_order_acquire)
-		|| IsBypassed()
-		|| !_effect
-		|| !_effect->processReplacing)
-		return;
-
-	if (numSamples <= 0
-		|| static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
-		return;
-
-	if (_inputChannelPtrs.empty() || _outputChannelPtrs.empty())
-		return;
-
-	if (_midiOnly)
-	{
-		ProcessBlock(leftBuf, numSamples);
-		return;
-	}
-
-	if (_inputChannels != 2 || _outputChannels != 2)
-	{
-		// Not a native stereo plugin — fold to mono and copy to both channels.
-		ProcessBlock(leftBuf, numSamples);
-		std::copy(leftBuf, leftBuf + static_cast<std::ptrdiff_t>(numSamples), rightBuf);
-		return;
-	}
-
-	float* inputChans[] = { leftBuf, rightBuf };
-	CopyMultiToInputBuffers(inputChans, 2, numSamples,
-		_inputChannelPtrs.data(), _inputChannels);
-
-
-	for (int32_t channel = 0; channel < _outputChannels; ++channel)
-		std::fill(_outputChannelPtrs[static_cast<size_t>(channel)],
-			_outputChannelPtrs[static_cast<size_t>(channel)] + numSamples,
-			0.0f);
-
-	_clearfp();
-
-	ProcessReplacing(numSamples);
-	_lastMidiBlockProcessed = true;
-	_midiEvents.Clear();
-	_midiEventBlock.numEvents = 0;
-
-	_sampleFramePosition.fetch_add(numSamples, std::memory_order_relaxed);
-
-	float* outputChans[] = { leftBuf, rightBuf };
-	CopyOutputToMulti(_outputChannelPtrs.data(), _outputChannels,
-		numSamples, outputChans, 2);
-#else
-	(void)leftBuf; (void)rightBuf; (void)numSamples;
-#endif
+	float* buffers[] = { leftBuf, rightBuf };
+	_ProcessAudioBlock(buffers, 2, numSamples, BlockLayout::Stereo);
 }
 
 void Vst2Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannels, int32_t numSamples) noexcept
+{
+	_ProcessAudioBlock(channelBufs, numChannels, numSamples, BlockLayout::Multi);
+}
+
+void Vst2Plugin::_ProcessAudioBlock(float* const* buffers, int32_t channels,
+	int32_t samples, BlockLayout layout) noexcept
 {
 	_lastMidiBlockProcessed = false;
 	PluginCallGuard stateCall(*this, true);
@@ -515,46 +420,50 @@ void Vst2Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannel
 #ifdef JAMMA_VST2_ENABLED
 	_audioThreadId.store(GetCurrentThreadId(), std::memory_order_relaxed);
 
-	if (!_isLoaded
-		|| !_isActivated.load(std::memory_order_acquire)
-		|| IsBypassed()
-		|| !_effect
-		|| !_effect->processReplacing
-		|| !channelBufs)
+	if (!_isLoaded || !_isActivated.load(std::memory_order_acquire)
+		|| IsBypassed() || !_effect || !_effect->processReplacing || !buffers)
 		return;
 
-	if (numChannels <= 0
-		|| numChannels < _requestedChannels
-		|| numSamples <= 0
-		|| static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
+	if (samples <= 0 || static_cast<unsigned int>(samples) > constants::MaxBlockSize)
 		return;
-
+	if (layout == BlockLayout::Multi && (channels <= 0 || channels < _requestedChannels))
+		return;
 	if (_inputChannelPtrs.empty() || _outputChannelPtrs.empty())
 		return;
 
-	CopyMultiToInputBuffers(channelBufs, numChannels, numSamples,
-		_inputChannelPtrs.data(), _inputChannels);
+	if (layout == BlockLayout::Stereo && (_midiOnly || _inputChannels != 2 || _outputChannels != 2))
+	{
+		// The fallback uses the left input once. A MIDI-only processor leaves both audio channels intact.
+		const bool copyToRight = !_midiOnly;
+		ProcessBlock(buffers[0], samples);
+		if (copyToRight)
+			std::copy(buffers[0], buffers[0] + samples, buffers[1]);
+		return;
+	}
 
+	const bool mono = layout == BlockLayout::Mono;
+	if (mono)
+		CopyMonoToInputBuffers(buffers[0], samples, _inputChannels, _inputChannelPtrs.data());
+	else
+		CopyMultiToInputBuffers(buffers, channels, samples, _inputChannelPtrs.data(), _inputChannels);
 
 	for (int32_t channel = 0; channel < _outputChannels; ++channel)
-		std::fill(_outputChannelPtrs[static_cast<size_t>(channel)],
-			_outputChannelPtrs[static_cast<size_t>(channel)] + numSamples,
-			0.0f);
+		std::fill_n(_outputChannelPtrs[static_cast<std::size_t>(channel)], samples, 0.0f);
 
 	_clearfp();
-
-	ProcessReplacing(numSamples);
+	ProcessReplacing(samples);
 	_lastMidiBlockProcessed = true;
 	_midiEvents.Clear();
 	_midiEventBlock.numEvents = 0;
-
-	_sampleFramePosition.fetch_add(numSamples, std::memory_order_relaxed);
+	_sampleFramePosition.fetch_add(samples, std::memory_order_relaxed);
 
 	if (_midiOnly) return;
-	CopyOutputToMulti(_outputChannelPtrs.data(), _outputChannels,
-		numSamples, channelBufs, numChannels);
+	if (mono)
+		FoldOutputToMono(_outputChannelPtrs.data(), _outputChannels, samples, buffers[0]);
+	else
+		CopyOutputToMulti(_outputChannelPtrs.data(), _outputChannels, samples, buffers, channels);
 #else
-	(void)channelBufs; (void)numChannels; (void)numSamples;
+	(void)buffers; (void)channels; (void)samples; (void)layout;
 #endif
 }
 

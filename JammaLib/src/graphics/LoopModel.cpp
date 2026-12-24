@@ -14,9 +14,7 @@ using graphics::GlDrawContext;
 using audio::BufferBank;
 using actions::ActionResult;
 using gui::GuiModel;
-using utils::Size2d;
 
-const Size2d LoopModel::_LedGap = { 6, 6 };
 const float LoopModel::_MinHeight = 1.0f;
 const float LoopModel::_RadialThicknessFrac = 1.0f / 20.0f;
 const float LoopModel::_HeightScale = 200.0f;
@@ -208,24 +206,6 @@ void LoopModel::SetLoopState(LoopModelState state)
 void LoopModel::SetWaveformColorScale(float scale) noexcept
 {
 	_waveformColorScale = std::max(0.0f, scale);
-}
-
-unsigned int LoopModel::TotalNumLeds(unsigned int vuHeight,
-	unsigned int ledHeight)
-{
-	if ((vuHeight % ledHeight) == 0)
-		return vuHeight / ledHeight;
-
-	return (vuHeight / ledHeight) + 1;
-}
-
-unsigned int LoopModel::CurrentNumLeds(unsigned int vuHeight,
-	unsigned int ledHeight,
-	double value)
-{
-	auto numLeds = TotalNumLeds(vuHeight, ledHeight);
-
-	return (unsigned int)std::ceil(value * numLeds);
 }
 
 std::weak_ptr<resources::ShaderResource> LoopModel::GetShader()
