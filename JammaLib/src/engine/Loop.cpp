@@ -1,4 +1,5 @@
 #include "Loop.h"
+#include <filesystem>
 #include "../vst/RackState.h"
 #include <algorithm>
 #include <cmath>
@@ -396,7 +397,7 @@ std::optional<std::shared_ptr<Loop>> Loop::FromFile(LoopParams loopParams, io::J
 	auto mixerParams = GetMixerParams(loopParams.Size,
 		behaviour);
 
-	loopParams.Wav = utils::EncodeUtf8(dir) + "/" + loopStruct.Name;
+	loopParams.Wav = utils::EncodeUtf8((std::filesystem::path(dir) / utils::DecodeUtf8(loopStruct.Name)).make_preferred().wstring());
 	loopParams.Id = loopStruct.Id.empty() ? utils::GetGuid() : loopStruct.Id;
 	loopParams.Channel = loopStruct.Channel;
 	auto loop = std::make_shared<Loop>(loopParams, mixerParams);

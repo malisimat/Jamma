@@ -20,6 +20,7 @@
 #include "io/JamFile.h"
 #include "io/NativeMidiSidecar.h"
 #include "io/WavReadWriter.h"
+#include "utils/PathUtils.h"
 #include "vst/RackMove.h"
 
 using base::AudioWriteRequest;
@@ -596,6 +597,78 @@ TEST(IoSessionExporter, NumberedVersionsReuseOnlyEqualEncodedMaterial)
     EXPECT_NE(wav(*editedMidiJam), wav(*repairedJam));
     EXPECT_NE(midi(*editedMidiJam), midi(*repairedJam));
     verify(repaired.Path, *repairedJam, 17u, 0.53f, 0.75);
+}
+
+TEST(IoSessionExporter, NumberedSaveReopensWhenOnlyTheSidecarsCrossMaxPath)
+{
+	struct DirectoryCleanup
+	{
+		std::filesystem::path Path = IoSessionExporterTest::MakeDirectory();
+		~DirectoryCleanup()
+		{
+			std::error_code error;
+			std::filesystem::remove_all(utils::ToVerbatimPath(Path.wstring()), error);
+		}
+	} root;
+	constexpr std::size_t directoryLength = MAX_PATH - 19u;
+	if (root.Path.native().size() + 1u >= directoryLength)
+		GTEST_SKIP() << "Fixture root is too long for a manifest below MAX_PATH";
+	const auto dir = root.Path / std::wstring(directoryLength - root.Path.native().size() - 1u, L'a');
+	ASSERT_TRUE(std::filesystem::create_directory(dir));
+
+	auto station = IoSessionExporterTest::MakeStation("long path");
+	auto take = IoSessionExporterTest::MakeTake("long-path-take");
+	take->AddLoop(IoSessionExporterTest::MakeAudioLoop(43u, 0u, 13u, 0.01f));
+	take->CommitChanges();
+	station->AddTake(take);
+	station->CommitChanges();
+	Quantiser quantiser;
+	quantiser.SetClock(std::make_shared<utils::Timer>());
+	quantiser.ApplyTiming({ 16u, 128ul, 8u, 120.0f, 4u }, "long path fixture");
+	audio::AudioStreamParams stream{};
+	stream.SampleRate = 48000u;
+	stream.NumOutputChannels = 2u;
+	std::mutex sceneMutex;
+	const auto save = [&] {
+		return io::IoSessionExporter::ExportSessionVersionToDirectory({ station }, {}, quantiser,
+			io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, stream, nullptr, sceneMutex, nullptr, dir.wstring());
+	};
+	const auto result = save();
+	ASSERT_TRUE(result.Success) << result.Error;
+	const auto ordinaryManifest = dir / "session-0001.jam";
+	ASSERT_LT(ordinaryManifest.native().size(), MAX_PATH);
+	ASSERT_TRUE(result.Path.starts_with(L"\\\\?\\"));
+	ASSERT_EQ(result.Path, utils::ToVerbatimPath(ordinaryManifest.wstring()));
+	auto jam = IoSessionExporterTest::ReadManifest(result.Path);
+	ASSERT_TRUE(jam);
+	{
+		const auto& loop = jam->Stations.at(0).LoopTakes.at(0).Loops.at(0);
+		EXPECT_GE((dir / loop.Name).native().size(), MAX_PATH);
+		const auto parent = utils::GetParentDirectory(result.Path);
+		const auto restored = Loop::FromFile({}, loop, parent);
+		ASSERT_TRUE(restored);
+		EXPECT_EQ(13u, (*restored)->BodyPlayIndex());
+		const auto media = io::IoSessionLoader::PrepareMedia(*jam, parent);
+		EXPECT_TRUE(media.Stations.at(0).at(0).Audio.at(0));
+	}
+
+	// A manifest authored under the verbatim namespace may name an ordinary
+	// file whose leaf is a DOS device in a portable copy of the session.
+	auto& loop = jam->Stations.at(0).LoopTakes.at(0).Loops.at(0);
+	const auto verbatimDir = std::filesystem::path(utils::GetParentDirectory(result.Path));
+	ASSERT_TRUE(MoveFileExW((verbatimDir / loop.Name).c_str(), (verbatimDir / L"NUL.wav").c_str(), 0));
+	loop.Name = "NUL.wav";
+	std::stringstream changedManifest;
+	ASSERT_TRUE(io::JamFile::ToStream(*jam, changedManifest));
+	{
+		std::ofstream manifest(std::filesystem::path(result.Path), std::ios::trunc);
+		ASSERT_TRUE(manifest << changedManifest.str());
+	}
+	const auto next = save();
+	ASSERT_TRUE(next.Success) << next.Error;
+	const auto nextJam = IoSessionExporterTest::ReadManifest(next.Path);
+	ASSERT_TRUE(nextJam);
+	EXPECT_NE("NUL.wav", nextJam->Stations.at(0).LoopTakes.at(0).Loops.at(0).Name);
 }
 
 TEST(IoSessionExporter, NumberingSkipsGapsAndFailedExportPreservesExistingVersion)

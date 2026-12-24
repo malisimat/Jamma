@@ -229,7 +229,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 		const bool recovered = prepared && prepared->MidiRecovered[index];
 		if (prepared) prepared->MidiRecovered[index] = false;
 		const auto decoded = prepared ? std::nullopt : ReadSavedMidi(streamStruct,
-			(std::filesystem::path(dir) / utils::DecodeUtf8(streamStruct.SidecarPath)).wstring());
+			(std::filesystem::path(dir) / utils::DecodeUtf8(streamStruct.SidecarPath)).make_preferred().wstring());
 		const auto& sidecar = prepared ? prepared->Midi[index] : decoded;
 		if (!sidecar) continue;
 		if (midiState.LoopLengthSamps == 0ul)

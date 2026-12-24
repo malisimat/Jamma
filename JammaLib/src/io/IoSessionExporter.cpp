@@ -1,10 +1,14 @@
 #include "stdafx.h"
 #include "IoSessionExporter.h"
+#include "../utils/PathUtils.h"
 #include <unordered_map>
 #include <algorithm>
+#include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
+#include <new>
 #include <random>
 #include <sstream>
 #include <string_view>
@@ -133,7 +137,7 @@ namespace io
 				|| std::ranges::any_of(name, [](unsigned char ch) { return ch < 32; }))
 				return {};
 			const auto filename = utils::DecodeUtf8(name);
-			if (filename.empty() || utils::EncodeUtf8(filename) != name) return {};
+			if (filename.empty() || utils::EncodeUtf8(filename) != name || IsDosDeviceName(filename)) return {};
 			auto file = OpenOrdinaryFile(directory / filename);
 			LARGE_INTEGER length{};
 			if (!file || !GetFileSizeEx(file.get(), &length)
@@ -153,6 +157,22 @@ namespace io
 			return file;
 		}
 		catch (const std::exception&) { return {}; }
+
+	private:
+		static bool IsDosDeviceName(std::wstring_view filename)
+		{
+			auto stem = filename.substr(0, filename.find(L'.'));
+			while (!stem.empty() && stem.back() == L' ') stem.remove_suffix(1);
+			const auto equals = [](std::wstring_view left, std::wstring_view right)
+			{
+				return CompareStringOrdinal(left.data(), static_cast<int>(left.size()),
+					right.data(), static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
+			};
+			for (const auto device : {L"CON", L"PRN", L"AUX", L"NUL", L"CONIN$", L"CONOUT$"})
+				if (equals(stem, device)) return true;
+			return stem.size() == 4 && (equals(stem.substr(0, 3), L"COM") || equals(stem.substr(0, 3), L"LPT"))
+				&& std::wstring_view(L"123456789\u00B9\u00B2\u00B3").find(stem.back()) != std::wstring_view::npos;
+		}
 	};
 
 	class IoSessionExporter::VstSaveState
@@ -536,7 +556,7 @@ namespace io
     public:
         SavedSidecarSource::ReadHandle DirectoryHandle;
         std::filesystem::path Directory;
-        std::filesystem::path ResultDirectory;
+        std::filesystem::path PlainDirectory;
         std::filesystem::path PreviousManifest;
         std::string ManifestStem;
         std::string AssetPrefix;
@@ -555,10 +575,10 @@ namespace io
 		if (exportDir.empty()) { result.Cancelled = true; return {}; }
 
         std::error_code directoryError;
-        if (!std::filesystem::is_directory(exportDir, directoryError) || directoryError)
+        std::filesystem::path directory(utils::ToVerbatimPath(std::filesystem::absolute(exportDir).wstring()));
+        if (!std::filesystem::is_directory(directory, directoryError) || directoryError)
         { appendError("Save folder is unavailable"); return {}; }
-        std::filesystem::path directory(exportDir);
-        auto resultDirectory = directory;
+        std::filesystem::path plainDirectory;
         // Use the resolved directory for both selection and publication. A
         // redirected folder picked by the user can otherwise change targets
         // while the selected sidecar handles are still locked in the old one.
@@ -568,21 +588,16 @@ namespace io
             directoryHandle = SavedSidecarSource::OpenDirectory(directory);
             if (directoryHandle)
                 resolvedDirectory = SavedSidecarSource::NormalizedPath(directoryHandle.get());
-            if (!resolvedDirectory.empty())
+            if (resolvedDirectory.empty())
+            { appendError("Cannot resolve save folder"); return {}; }
+            directory = resolvedDirectory;
+            const auto& path = directory.native();
+            if (path.starts_with(L"\\\\?\\") && path.size() >= 7u && path[5] == L':' && path[6] == L'\\')
             {
-                directory = resolvedDirectory;
-                resultDirectory = directory;
-                // Prefer a plain drive path for callers that pass it to the
-                // loader or file picker. Verify that removing the verbatim
-                // prefix still addresses the pinned directory.
-                const auto& path = resolvedDirectory.native();
-                if (path.starts_with(L"\\\\?\\") && path.size() >= 7u && path[5] == L':' && path[6] == L'\\')
-                {
-                    const std::filesystem::path normalPath(path.substr(4));
-                    const auto normalHandle = SavedSidecarSource::OpenDirectory(normalPath);
-                    if (normalHandle && SavedSidecarSource::NormalizedPath(normalHandle.get()) == directory)
-                        resultDirectory = normalPath;
-                }
+                std::filesystem::path plainPath(path.substr(4));
+                const auto normalHandle = SavedSidecarSource::OpenDirectory(plainPath);
+                if (normalHandle && SavedSidecarSource::NormalizedPath(normalHandle.get()) == directory)
+                    plainDirectory = std::move(plainPath);
             }
         }
         std::vector<wchar_t> volumePath(32768, L'\0');
@@ -630,8 +645,8 @@ namespace io
         const auto assetPrefix = token.str() + "-";
 
         return std::make_shared<PreparedDestination>(PreparedDestination{
-            std::move(directoryHandle), std::move(directory), std::move(resultDirectory),
-            !ambiguousVersion && !resolvedDirectory.empty() ? std::move(previousManifest) : std::filesystem::path{},
+            std::move(directoryHandle), std::move(directory), std::move(plainDirectory),
+            !ambiguousVersion ? std::move(previousManifest) : std::filesystem::path{},
             manifestStem, assetPrefix, numbered});
     }
     catch (const std::exception& error)
@@ -1032,22 +1047,25 @@ namespace io
         };
         struct AttemptFiles
         {
-            std::vector<std::wstring> Paths;
+            std::vector<SavedSidecarSource::ReadHandle> Handles;
             bool Committed = false;
             ~AttemptFiles()
             {
                 if (!Committed)
-                    for (const auto& path : Paths) DeleteFileW(path.c_str());
+                {
+                    FILE_DISPOSITION_INFO disposition{ TRUE };
+                    for (const auto& file : Handles)
+                        SetFileInformationByHandle(file.get(), FileDispositionInfo, &disposition, sizeof(disposition));
+                }
             }
             bool Write(const std::wstring& path, const std::string& bytes)
             {
-                const auto handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                const auto handle = CreateFileW(path.c_str(), GENERIC_WRITE | DELETE, 0, nullptr,
                     CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
                 if (handle == INVALID_HANDLE_VALUE) return false;
-                // Capacity is reserved before creating any files. Add ownership
-                // immediately after exclusive creation, never for somebody else's file.
-                try { Paths.push_back(path); }
-                catch (...) { CloseHandle(handle); DeleteFileW(path.c_str()); throw; }
+                // Capacity is reserved before creation. Keep the exclusive
+                // handle through rename, manifest commit and any rollback.
+                Handles.emplace_back(handle);
                 bool success = true;
                 std::size_t offset = 0;
                 while (offset < bytes.size())
@@ -1059,28 +1077,44 @@ namespace io
                     offset += written;
                 }
                 if (!FlushFileBuffers(handle)) success = false;
-                if (!CloseHandle(handle)) success = false;
                 return success;
+            }
+
+            bool Rename(std::size_t index, const std::wstring& path) const
+            {
+                const auto nameBytes = path.size() * sizeof(wchar_t);
+                std::vector<std::byte> storage(sizeof(FILE_RENAME_INFO) + nameBytes);
+                auto& rename = *new (storage.data()) FILE_RENAME_INFO{};
+                rename.ReplaceIfExists = FALSE;
+                rename.RootDirectory = nullptr;
+                rename.FileNameLength = static_cast<DWORD>(nameBytes);
+                std::memcpy(storage.data() + offsetof(FILE_RENAME_INFO, FileName), path.c_str(),
+                    nameBytes + sizeof(wchar_t));
+                return SetFileInformationByHandle(Handles[index].get(), FileRenameInfo, &rename,
+                    static_cast<DWORD>(storage.size())) != FALSE;
             }
         };
         std::vector<SavedSidecarSource::ReadHandle> reusedFiles;
         AttemptFiles files;
         const auto& destination = *capture.Destination;
         const auto& directory = destination.Directory;
-        const auto& resultDirectory = destination.ResultDirectory;
         const auto& assetPrefix = destination.AssetPrefix;
         const auto& manifestStem = destination.ManifestStem;
+        const auto& plainDirectory = destination.PlainDirectory;
         const auto sampleRate = capture.SampleRate;
         auto& jam = capture.Jam;
         const auto& loops = capture.Loops;
         const auto& midiStreams = capture.MidiStreams;
         try
         {
+        const auto manifestLeaf = utils::DecodeUtf8(manifestStem + ".jam");
+        const auto plainManifest = plainDirectory / manifestLeaf;
+        bool reportPlain = !plainDirectory.empty() && plainManifest.native().size() < MAX_PATH;
         // Media snapshots follow manifest traversal order. Match against the
         // saved IDs, then update only the media reference in the new capture.
         const auto previous = SavedSidecarSource::ReadManifest(destination.PreviousManifest);
         reusedFiles.reserve(loops.size() + midiStreams.size());
-        files.Paths.reserve(loops.size() + midiStreams.size() + 1);
+        files.Handles.reserve(loops.size() + midiStreams.size() + 1);
         std::vector<const std::wstring*> finalPaths;
         finalPaths.reserve(loops.size() + midiStreams.size());
         const auto stageSidecar = [&](auto& name, const auto* oldEntry, auto pathField,
@@ -1092,11 +1126,13 @@ namespace io
                 if (auto file = SavedSidecarSource::Verify(directory, oldName, bytes))
                 {
                     name = oldName;
+                    reportPlain = reportPlain && (plainDirectory / utils::DecodeUtf8(name)).native().size() < MAX_PATH;
                     reusedFiles.push_back(std::move(file));
                     return true;
                 }
             }
             if (!files.Write(snapshot.TemporaryPath, bytes)) return false;
+            reportPlain = reportPlain && (plainDirectory / utils::DecodeUtf8(name)).native().size() < MAX_PATH;
             finalPaths.push_back(&snapshot.FinalPath);
             return true;
         };
@@ -1152,23 +1188,23 @@ namespace io
         std::stringstream validation(jamStream.str());
         if (!JamFile::FromStream(std::move(validation)))
         { appendError("Serialized session failed validation"); return result; }
-        const auto jamPath = (directory / utils::DecodeUtf8(manifestStem + ".jam")).wstring();
+        const auto jamPath = (directory / manifestLeaf).wstring();
+        // Use a single spelling for the manifest and its media. A short manifest
+        // can still need a verbatim parent when one of its sidecars is longer.
+        auto reportedPath = reportPlain ? plainManifest.wstring() : jamPath;
         const auto temporaryJamPath = (directory / utils::DecodeUtf8(assetPrefix + "manifest.tmp")).wstring();
         if (!files.Write(temporaryJamPath, jamStream.str()))
         { appendError("Failed writing session manifest"); return result; }
         for (std::size_t index = 0; index < finalPaths.size(); ++index)
         {
-            auto finalPath = *finalPaths[index];
-            if (!MoveFileExW(files.Paths[index].c_str(), finalPath.c_str(), MOVEFILE_WRITE_THROUGH))
+            if (!files.Rename(index, *finalPaths[index]))
             { appendError("Failed publishing session asset"); return result; }
-            files.Paths[index] = std::move(finalPath);
         }
-        result.Path = (resultDirectory / utils::DecodeUtf8(manifestStem + ".jam")).wstring();
-        // Same-directory move, without REPLACE_EXISTING or COPY_ALLOWED: a
-        // competing saver cannot replace an existing numbered version.
-        if (!MoveFileExW(temporaryJamPath.c_str(), jamPath.c_str(), MOVEFILE_WRITE_THROUGH))
+        // Publish the manifest last via the same no-replace same-directory rename.
+        if (!files.Rename(finalPaths.size(), jamPath))
         { appendError("Manifest commit failed (possible version collision); retry Save"); return result; }
         files.Committed = true;
+        result.Path = std::move(reportedPath);
         result.Success = true;
         return result;
         }

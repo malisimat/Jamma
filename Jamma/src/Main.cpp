@@ -246,40 +246,13 @@ std::optional<io::InitFile> LoadIni(const std::wstring& initPath)
 	return InitFile::Read(initPath);
 }
 
-std::optional<io::JamFile> LoadJam(io::InitFile& ini, bool& readable)
+std::optional<io::JamFile> LoadJamFile(const std::wstring& path, bool* readable = nullptr)
 {
-	io::TextReadWriter txtFile;
-
-	if (ini.Jam.empty())
-	{
-		readable = false;
-		return std::nullopt;
-	}
-	std::cout << "[BOOT] Loading JAM from defaults path: " << EncodeUtf8(ini.Jam) << std::endl;
-	auto res = txtFile.Read(ini.Jam, MAX_JSON_CHARS);
-	readable = res.has_value();
-	if (!res.has_value())
-	{
-		return std::nullopt;
-	}
-	auto [jamJson, numChars, unused] = std::move(res.value());
-
-	std::stringstream ss(jamJson);
-	auto parsed = JamFile::FromStream(std::move(ss));
-	if (parsed.has_value() && !io::StartupConfig::ValidateJam(*parsed))
-		parsed.reset();
-	if (!parsed.has_value())
-		std::cerr << "[BOOT] JAM is unreadable; starting with an empty session: " << EncodeUtf8(ini.Jam) << std::endl;
-	else
-		std::cout << "[BOOT] Parsed JAM '" << parsed->Name << "' from " << EncodeUtf8(ini.Jam)
-			<< " with " << parsed->Stations.size() << " station descriptor(s)." << std::endl;
-	return parsed;
-}
-
-std::optional<io::JamFile> LoadJamFile(const std::wstring& path)
-{
+	if (readable) *readable = false;
+	if (path.empty()) return std::nullopt;
 	io::TextReadWriter reader;
-	auto contents = reader.Read(path, MAX_JSON_CHARS);
+	auto contents = reader.Read(utils::ToVerbatimPath(path), MAX_JSON_CHARS);
+	if (readable) *readable = contents.has_value();
 	if (!contents.has_value())
 	{
 		std::cerr << "[LOAD] Could not read JAM: " << EncodeUtf8(path) << std::endl;
@@ -685,9 +658,10 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		}
 		else try
 		{
-			const bool jamExists = GetFileAttributesW(defaults->Jam.c_str()) != INVALID_FILE_ATTRIBUTES;
+			const bool jamExists = GetFileAttributesW(utils::ToVerbatimPath(defaults->Jam).c_str()) != INVALID_FILE_ATTRIBUTES;
 			bool jamReadable = false;
-			auto jamOpt = LoadJam(defaults.value(), jamReadable);
+			auto jamOpt = LoadJamFile(defaults->Jam, &jamReadable);
+			if (jamOpt && !io::StartupConfig::ValidateJam(*jamOpt)) jamOpt.reset();
 			const auto jamDecision = io::StartupConfig::Decide(
 				io::StartupConfig::Classify(jamExists, jamReadable, jamOpt.has_value()), defaults->JamOrigin);
 			jamGenerated = jamDecision.Generate;
@@ -780,7 +754,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	{
 		try
 		{
-			return Scene::FromFile(sceneParams, std::move(source), rig, jamDirectory, saveRig);
+			return Scene::FromFile(sceneParams, std::move(source), rig, utils::ToVerbatimPath(jamDirectory), saveRig);
 		}
 		catch (const std::exception& error)
 		{

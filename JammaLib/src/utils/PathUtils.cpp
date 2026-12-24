@@ -10,6 +10,7 @@
 #include <wrl/client.h>
 #include <memory>
 #include <span>
+#include <vector>
 #include "PathUtils.h"
 #include "VstFileDialogEvents.h"
 
@@ -81,6 +82,21 @@ std::wstring utils::GetParentDirectory(std::wstring dir)
 {
 	std::filesystem::path p(dir);
 	return p.parent_path();
+}
+
+std::wstring utils::ToVerbatimPath(const std::wstring& path)
+{
+	if (path.starts_with(L"\\\\?\\") || path.starts_with(L"\\\\.\\")
+		|| path.find(L'\0') != std::wstring::npos || !std::filesystem::path(path).is_absolute())
+		return path;
+	const auto length = GetFullPathNameW(path.c_str(), 0, nullptr, nullptr);
+	if (!length) return path;
+	std::vector<wchar_t> buffer(length);
+	const auto size = GetFullPathNameW(path.c_str(), length, buffer.data(), nullptr);
+	if (!size || size >= length) return path;
+	const std::wstring fullPath(buffer.data(), size);
+	if (fullPath.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + fullPath.substr(2);
+	return L"\\\\?\\" + fullPath;
 }
 
 bool utils::IsUsableDialogDirectory(const std::wstring& directory)

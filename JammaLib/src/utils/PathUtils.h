@@ -22,6 +22,8 @@ namespace utils
 
 	std::wstring GetPath(PathType pathType);
 	std::wstring GetParentDirectory(std::wstring dir);
+	// Keeps an absolute drive or UNC path usable even when a child crosses MAX_PATH.
+	std::wstring ToVerbatimPath(const std::wstring& path);
 	// Relative/invalid/unavailable directories leave the dialog's normal location intact.
 	bool IsUsableDialogDirectory(const std::wstring& directory);
 	// Shows a native folder-picker dialog.
