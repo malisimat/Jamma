@@ -233,12 +233,6 @@ std::optional<ResourceLib::FontSelection> ResourceLib::SelectClosestFont(unsigne
 	return FontSelection{ size, Font::GetPixelHeightForSize(size) };
 }
 
-std::optional<ResourceLib::FontSelection> ResourceLib::SelectClosestFontForControlBox(unsigned int controlHeight,
-	unsigned int padding) const
-{
-	return SelectClosestFont(ResolveTextPixelHeightFromControlBox(controlHeight, padding));
-}
-
 std::optional<std::weak_ptr<Font>> ResourceLib::GetClosestFont(unsigned int desiredPixelHeight,
 	FontSelection* selection)
 {
@@ -254,11 +248,4 @@ std::optional<std::weak_ptr<Font>> ResourceLib::GetClosestFont(unsigned int desi
 		*selection = selected.value();
 
 	return fontOpt;
-}
-
-std::optional<std::weak_ptr<Font>> ResourceLib::GetClosestFontForControlBox(unsigned int controlHeight,
-	unsigned int padding,
-	FontSelection* selection)
-{
-	return GetClosestFont(ResolveTextPixelHeightFromControlBox(controlHeight, padding), selection);
 }

@@ -845,26 +845,27 @@ void MidiModel::_DrawAutomation(GlDrawContext& glCtx)
 		{ 0.70f, 0.55f, 1.00f }, { 1.00f, 0.90f, 0.30f }, { 0.30f, 0.95f, 0.80f }, { 0.95f, 0.45f, 0.40f }
 	} };
 
-	std::array<std::pair<float, float>, midi::AutomationLane::MaxPoints> pts;
 	std::array<float, midi::AutomationLane::MaxPoints * 2u> flat;
 
-	for (std::size_t lane = 0u; lane < midi::MidiLoop::MaxAutomationLanes; ++lane)
+	for (std::size_t laneIdx = 0u; laneIdx < midi::MidiLoop::MaxAutomationLanes; ++laneIdx)
 	{
-		const bool active = _automationSource->IsAutomationLaneActive(lane);
-		const auto count = _automationSource->SnapshotAutomationLanePoints(lane, pts.data(), pts.size());
+		const auto& lane = _automationSource->GetLane(laneIdx);
+		const bool active = lane.Mapping.IsActive();
+		const auto points = lane.PublishedPoints.load();
+		const auto count = points ? (std::min)(points->PointCount, points->Points.size()) : 0u;
 		if (!active && 0u == count)
 			continue;
 
-		for (std::uint16_t i = 0u; i < count; ++i)
+		for (std::size_t i = 0u; i < count; ++i)
 		{
-			flat[i * 2u] = pts[i].first;
-			flat[i * 2u + 1u] = pts[i].second;
+			flat[i * 2u] = points->Points[i].first;
+			flat[i * 2u + 1u] = points->Points[i].second;
 		}
 
-		const float laneRadius = baseRadius * 1.5f * (1.05f + static_cast<float>(lane) * 0.045f);
-		const auto& col = palette[lane % palette.size()];
+		const float laneRadius = baseRadius * 1.5f * (1.05f + static_cast<float>(laneIdx) * 0.045f);
+		const auto& col = palette[laneIdx % palette.size()];
 
-		glUniform2fv(locPoints, count, flat.data());
+		glUniform2fv(locPoints, static_cast<GLsizei>(count), flat.data());
 		glUniform1i(locCount, static_cast<GLint>(count));
 		glUniform1f(locRadius, laneRadius);
 		glUniform1f(locHeight, laneHeight);

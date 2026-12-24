@@ -1,9 +1,13 @@
 #include "ConsoleWindow.h"
+#include "JobFailureNotice.h"
 #include "../../console/CommandMailbox.h"
+#include "../../console/LineRing.h"
 #include <CommCtrl.h>
 #include <Richedit.h>
 #include <dwmapi.h>
 #include <algorithm>
+#include <array>
+#include <exception>
 #pragma comment(lib, "dwmapi.lib")
 
 namespace console
@@ -194,6 +198,61 @@ namespace console
 		{ Status(L"Paste would exceed 4096 UTF-8 bytes; draft retained"); return; }
 		SendMessageW(_input, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(std::wstring(pasted).c_str()));
 	}
+	void ConsoleWindow::CaptureLines(LineRing& lines)
+	{
+		if (const auto lost = lines.ConsumeDropped())
+			_pendingOutput.push_back("[CONSOLE] Lost " + std::to_string(lost) + " log entries (capture overflow)");
+		for (std::size_t count = 0; count < LineRing::Capacity; ++count)
+		{
+			auto line = lines.Take();
+			if (!line) break;
+			_pendingOutput.push_back(std::move(*line));
+		}
+	}
+
+	void ConsoleWindow::PumpFrame(LineRing& lines, const ExecuteCommand& execute)
+	{
+		if (!Created()) return;
+		// Admit one command once the preceding output has reached the view.
+		if (_pendingOutput.empty())
+		{
+			CaptureLines(lines);
+			if (auto submission = _commands.Take())
+			{
+				_pendingOutput.push_back("[CONSOLE] > " + submission->Text);
+				std::string result;
+				try { result = execute(submission->Text); }
+				catch (const std::exception& error) { result = std::string("Command failed: ") + error.what(); }
+				catch (...) { result = "Command failed"; }
+				// Keep the result behind the command's captured output, even if the ring overflowed.
+				CaptureLines(lines);
+				if (result.size() > CommandMailbox::MaxTextBytes)
+				{
+					auto end = CommandMailbox::MaxTextBytes;
+					while (end && (static_cast<unsigned char>(result[end]) & 0xc0) == 0x80) --end;
+					result.resize(end);
+				}
+				_pendingOutput.push_back("[CONSOLE] " + result);
+			}
+		}
+		if (_pendingOutput.empty()) return;
+		std::array<std::string, MaxAppendEntries> batch;
+		const auto ready = std::span(batch).first((std::min)(_pendingOutput.size(), batch.size()));
+		for (auto& line : ready)
+		{
+			line = std::move(_pendingOutput.front());
+			_pendingOutput.pop_front();
+		}
+		Append(ready);
+	}
+
+	void ConsoleWindow::RetainOutputForExit(LineRing& lines) noexcept
+	{
+		if (Created()) JobFailureNotice::Drain(lines, _pendingOutput, [this](const std::string& line) {
+			Append(std::span<const std::string>(&line, 1));
+		});
+	}
+
 	void ConsoleWindow::Append(std::span<const std::string> lines)
 	{
 		if (!_transcript || lines.empty()) return;

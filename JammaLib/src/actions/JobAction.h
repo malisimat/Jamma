@@ -16,9 +16,6 @@ namespace actions
 		public base::Action
 	{
 	public:
-		JobAction();
-		~JobAction();
-
 		bool operator==(const JobAction& other) const {
 			if (other.JobActionType != JobActionType)
 				return false;
@@ -47,7 +44,7 @@ namespace actions
 			JOB_LOADVSTRACK
 		};
 
-		JobType JobActionType;
+		JobType JobActionType = JOB_UPDATELOOPS;
 		std::uint64_t CaptureGeneration = 0u;
 		bool StartupDiagnostic = false; // Origin metadata; excluded from action identity.
 		std::string SourceId;

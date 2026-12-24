@@ -13,8 +13,6 @@
 #include <functional>
 #include <utility>
 
-namespace resources { class ShaderResource; }
-
 namespace gui
 {
 	// Window-owned presentation and gestures only. Commands are applied by
@@ -193,11 +191,11 @@ namespace gui
 		bool _BeginSlotMove(const actions::TouchAction& action);
 		void _UpdateSlotMove(utils::Position2d point);
 		void _FinishSlotMove(const actions::TouchAction& action);
-		void _DrawSlotMove(base::DrawContext& context);
+		void _DrawSlotMove(graphics::GlDrawContext& context);
 		void _UpdateDrag(utils::Position2d point);
 		void _FinishDrag();
 		void _RemoveLink(Routes& routes, const Link& link) const;
-		void _DrawCables(base::DrawContext& context);
+		void _DrawCables(graphics::GlDrawContext& context);
 		void _RefreshChannelToggles();
 		actions::ActionResult _Captured();
 		Model _model;
@@ -233,7 +231,7 @@ namespace gui
 		std::optional<ChannelPress> _channelPress;
 		std::string _feedback;
 		std::shared_ptr<int> _lifetime = std::make_shared<int>(0);
-		std::weak_ptr<resources::ShaderResource> _cableShader;
-		unsigned int _vertexArray = 0u, _vertexBuffer = 0u;
+		std::vector<graphics::CableRenderer::Stroke> _cableStrokes;
+		graphics::CableRenderer _cableRenderer;
 	};
 }

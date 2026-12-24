@@ -35,7 +35,6 @@
 #include "../actions/KeyAction.h"
 #include "../actions/TouchAction.h"
 #include "../actions/TouchMoveAction.h"
-#include "../actions/CursorAction.h"
 #include "../actions/WindowAction.h"
 #include "ImageFullscreen.h"
 
@@ -67,6 +66,7 @@ namespace graphics
 	public:
 		void SetWindowHandle(HWND wnd);
 		HWND GetWindowHandle() const noexcept { return _wnd; }
+		bool CloseRequested() const noexcept { return _closeRequested; } // UI thread only.
 		void ShowMessage(LPCWSTR message);
 		// Optional large/small icon resources belong to the application instance; Window owns presentation.
 		int Create(HINSTANCE hInstance, int nCmdShow, unsigned int largeIconResourceId = 0u, unsigned int smallIconResourceId = 0u);
@@ -142,6 +142,9 @@ namespace graphics
 		std::size_t _deferredNativeMessageCount = 0u;
 		bool _deferredNativeOverflow = false;
 		bool _nativeDestroyPending = false;
+		bool _closeRequested = false;
+		void _RequestClose() noexcept;
+		void _FinishClose() noexcept;
 		void _InstallRelativePointerHost();
 		void _UpdateCameraEligibility();
 		void _UpdatePointerCursor();
@@ -157,6 +160,7 @@ namespace graphics
 		void _DrainRawInput();
 		void LoadResources();
 		void InitScene();
+		LPCWSTR _CreateRenderingContext(HINSTANCE instance, utils::Position2d position, utils::Size2d size);
 		void ApplyPendingResize();
 		void ReleaseGlResources();
 
@@ -164,7 +168,8 @@ namespace graphics
 		static void APIENTRY MessageCallback(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* message, const void* userParam);
 
 	private:
-		LPTSTR _windowClass;	// Window Class
+		LPCWSTR _windowClass = nullptr; // Registered class atom, valid while the native window exists.
+		HINSTANCE _windowInstance = nullptr;
 		HGLRC _rc;			// Rendering Context
 		HDC	_dc;				// Device Context
 		HWND _wnd;			// Window
@@ -173,6 +178,7 @@ namespace graphics
 		bool _resizing;
 		bool _trackingMouse;
 		bool _released;
+		bool _glInitialized = false;
 		unsigned int _buttonsDown;
 		// Window owner only; cleared by existing focus/capture-loss messages.
 		std::bitset<256u> _heldKeys;

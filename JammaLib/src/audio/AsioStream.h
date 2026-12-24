@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rtaudio/RtAudio.h"
+#include "AudioStreamParams.h"
 #include <atomic>
 #include <memory>
 #include <thread>
@@ -18,7 +19,10 @@ namespace audio
 		{
 		public:
 			using DriverStop = long (*)();
-			explicit Backend(DriverStop stop = &StopDriver) : _stopDriver(stop), _owner(std::this_thread::get_id()) {}
+			using DriverQueryLatencies = long (*)(long*, long*);
+			explicit Backend(DriverStop stop = &StopDriver, DriverQueryLatencies query = &QueryDriverLatencies)
+				: _stopDriver(stop), _queryDriverLatencies(query), _owner(std::this_thread::get_id()) {}
+			AsioLatencyReport QueryLatenciesFromOwner() noexcept;
 			// Upstream's driver notifications call these virtual entry points.
 			// They may arrive on the owner thread too, while a driver call is active.
 			void stopStream() override { _resetRequested.store(true, std::memory_order_release); }
@@ -30,7 +34,9 @@ namespace audio
 			bool IsActive() const noexcept { return stream_.state != STREAM_CLOSED && stream_.state != STREAM_STOPPED; }
 		private:
 			static long StopDriver();
+			static long QueryDriverLatencies(long* input, long* output);
 			DriverStop _stopDriver;
+			DriverQueryLatencies _queryDriverLatencies;
 			const std::thread::id _owner;
 			std::atomic<bool> _resetRequested{false};
 			bool _firstStart = true; // Lifecycle owner only.
@@ -43,6 +49,7 @@ namespace audio
 		void abortStream() { stopStream(); }
 		bool ResetRequested() const noexcept { return static_cast<const Backend*>(rtapi_)->ResetRequested(); }
 		bool IsActive() const noexcept { return static_cast<const Backend*>(rtapi_)->IsActive(); }
+		AsioLatencyReport QueryLatencies() noexcept { return static_cast<Backend*>(rtapi_)->QueryLatenciesFromOwner(); }
 	private:
 		friend class AsioStreamTestAccess;
 		explicit AsioStream(std::unique_ptr<Backend> backend);

@@ -11,6 +11,8 @@
 #include <stack>
 #include <map>
 #include <optional>
+#include <string>
+#include <utility>
 #include <variant>
 #include <iostream>
 #include <sstream>
@@ -22,7 +24,9 @@ namespace io
 	public:
 		struct JsonArray;
 		struct JsonPart;
-		typedef std::variant<bool, long, unsigned long, double, std::string, JsonArray, JsonPart, std::monostate> JsonValue;
+		struct RecoveredObjectArray;
+		typedef std::variant<bool, long, unsigned long, double, std::string, JsonArray, JsonPart, std::monostate,
+			RecoveredObjectArray> JsonValue;
 		typedef std::variant<bool, long, unsigned long, double, std::string, std::monostate> JsonScalar;
 		typedef std::variant<std::vector<bool>, std::vector<long>, std::vector<unsigned long>, std::vector<double>, std::vector<std::string>, std::vector<JsonPart>, std::vector<std::monostate>> JsonArrayType;
 
@@ -39,52 +43,60 @@ namespace io
 			std::vector<std::string> KeyOrder;
 		};
 
-		static std::optional<JsonValue> FromStream(std::stringstream ss);
+		// A mixed array cannot satisfy the ordinary typed array readers.
+		struct RecoveredObjectArray
+		{
+			std::vector<JsonPart> Objects;
+		};
+		enum class ObjectArrayRecovery { Disabled, LeadingObject };
+
+		// Type-exact lookups borrow fields from the parsed object.
+		static const JsonValue* Field(const JsonPart& json, const std::string& key)
+		{
+			const auto found = json.KeyValues.find(key);
+			return found == json.KeyValues.end() ? nullptr : &found->second;
+		}
+
+		template<typename T>
+		static const T* Get(const JsonPart& json, const std::string& key)
+		{
+			return std::get_if<T>(Field(json, key));
+		}
+
+		template<typename T>
+		static T Value(const JsonPart& json, const std::string& key, T fallback = {})
+		{
+			const auto value = Get<T>(json, key);
+			return value ? *value : std::move(fallback);
+		}
+
+		template<typename T>
+		static const std::vector<T>* Array(const JsonValue* field)
+		{
+			const auto array = std::get_if<JsonArray>(field);
+			return array ? std::get_if<std::vector<T>>(&array->Array) : nullptr;
+		}
+
+		template<typename T>
+		static const std::vector<T>* ArrayOrEmpty(const JsonValue* field)
+		{
+			if (const auto values = Array<T>(field)) return values;
+			// Some JSON input paths store [] as an empty bool vector.
+			static const std::vector<T> empty;
+			const auto flags = Array<bool>(field);
+			return flags && flags->empty() ? &empty : nullptr;
+		}
+
+		static std::optional<JsonValue> FromStream(std::stringstream ss,
+			ObjectArrayRecovery recovery = ObjectArrayRecovery::Disabled);
 		static std::optional<JsonValue> FromStrictStream(std::stringstream ss);
 		static bool ToStream(JsonValue json, std::stringstream& ss);
 
-		static bool IsAllDigits(std::string str, bool includePeriod);
-		static bool IsTrue(std::string str);
 		static std::optional<std::string> GetString(const JsonPart& json, const std::string& key);
 		static std::optional<unsigned int> GetUnsigned(const JsonPart& json, const std::string& key);
-		static std::string NormaliseStringArrayValue(std::string value);
 
 	protected:
-		class StrictReader;
-		enum JsonScalarType
-		{
-			JSON_UNKNOWN,
-			JSON_BOOL,
-			JSON_LONG,
-			JSON_ULONG,
-			JSON_DOUBLE,
-			JSON_STRING,
-			JSON_STRUCT
-		};
-
-		struct KeyResult
-		{
-			std::stringstream Stream;
-			std::optional<std::string> Key;
-		};
-
-		struct ValueResult
-		{
-			std::stringstream Stream;
-			std::optional<JsonValue> Value;
-
-		};
-
-		struct PartResult
-		{
-			std::stringstream Stream;
-			std::optional<JsonPart> Part;
-		};
-
-		static KeyResult ParseKey(std::stringstream ss);
-		static ValueResult ParseValue(std::stringstream ss);
-		static PartResult ParseJsonPart(std::stringstream ss);
-		static JsonArray ParseJsonArray(std::vector<std::string> values);
+		class Reader;
 		static bool WriteValue(const JsonValue& json, std::stringstream& ss);
 		static bool WriteString(const std::string& value, std::stringstream& ss);
 	};

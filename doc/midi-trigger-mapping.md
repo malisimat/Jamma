@@ -6,10 +6,10 @@ Rig files support multiple configured MIDI input devices. MIDI activation and di
 
 ```json
 {
-  "version": "2.0",
+  "version": "2.1",
   "name": "rig",
   "devices": {
-    "audio": { "name": "HDMI", "samplerate": 44100, "bufsize": 255, "inlatency": 414, "outlatency": 414, "numbuffers": 4, "numchannelsin": 0, "numchannelsout": 10 },
+    "audio": { "name": "HDMI", "samplerate": 44100, "bufsize": 255, "numbuffers": 4, "numchannelsin": 0, "numchannelsout": 10 },
     "midi": [
       { "id": "trigger-pad", "name": "TriggerPad", "enabled": true },
       { "id": "keys-a", "name": "Keys A", "enabled": true },
@@ -43,7 +43,8 @@ Rig files support multiple configured MIDI input devices. MIDI activation and di
 
 ## Behavior and Configuration Reference
 
-- **`devices.midi`**: The supported registry of MIDI device IDs, hardware names and enabled states. The application accepts only canonical rig version `2.0`.
+- **`devices.audio`** holds device settings and optional `inputlatencyoverride` and `outputlatencyoverride` sample counts. Omit a field for Auto. A count of zero selects Manual. Version `2.0` rigs load with Auto latency and save as `2.1` on the next explicit save.
+- **`devices.midi`** is the registry of MIDI device IDs, hardware names and enabled states.
 - **Enabled Devices**: Each enabled device gets its own MIDI callback endpoint and ingress queue.
 - **`controls.activate[].device` / `controls.ditch[].device`**: Select the registry ID of the input device for each binding.
 - **MIDI Channel Selection**: Recording channels follow each station's active MIDI channel toggles (`allowedmidichannels` in jam state).

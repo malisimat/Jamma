@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <tuple>
@@ -52,18 +53,7 @@ namespace base
 	{
 	public:
 		GuiElementParams() :
-			DrawableParams{ "" },
-			MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-			SizeableParams{ 1,1 },
-			Rot90(false),
-			FlipH(false),
-			FlipV(false),
-			GuiPassThrough(true),
-			Index(0u),
-			OverTexture(""),
-			DownTexture(""),
-			OutTexture(""),
-			TintColor(glm::vec3(1.0f, 0.7f, 0.2f))
+			SizeableParams{ { 1u, 1u }, { 0u, 0u } }
 		{
 		}
 
@@ -78,31 +68,26 @@ namespace base
 			DrawableParams(drawParams),
 			MoveableParams(moveParams),
 			SizeableParams(sizeParams),
-			Rot90(false),
-			FlipH(false),
-			FlipV(false),
-			GuiPassThrough(true),
 			Index(index),
 			OverTexture(overTexture),
 			DownTexture(downTexture),
-			OutTexture(outTexture),
-			TintColor(glm::vec3(1.0f, 0.7f, 0.2f))
+			OutTexture(outTexture)
 		{
 		}
 
 	public:
-		bool Rot90;
-		bool FlipH;
-		bool FlipV;
-		bool GuiPassThrough;
-		unsigned int Index;
+		bool Rot90 = false;
+		bool FlipH = false;
+		bool FlipV = false;
+		bool GuiPassThrough = true;
+		unsigned int Index = 0u;
 		std::string OverTexture;
 		std::string DownTexture;
 		std::string OutTexture;
 		std::string TextureShader = "texture";
 		float TextureOpacity = 1.0f;
 		float CornerRadius = 0.0f;
-		glm::vec3 TintColor;
+		glm::vec3 TintColor{ 1.0f, 0.7f, 0.2f };
 		LayoutSizing HorizSizing = LayoutSizing::Fixed;
 		LayoutSizing VertSizing  = LayoutSizing::Fixed;
 	};
@@ -130,21 +115,6 @@ namespace base
 		{
 			EDIT_SELECT,
 			EDIT_MUTE
-		};
-
-		enum class GestureKind : std::uint8_t
-		{
-			None,
-			MidiQuantisation
-		};
-
-		struct GestureState
-		{
-			GestureKind Kind = GestureKind::None;
-			bool Active = false;
-			bool Moved = false;
-			utils::Position2d StartPosition = { 0, 0 };
-			int StartValue = 0;
 		};
 
 	public:
@@ -196,8 +166,6 @@ namespace base
 		utils::Position2d GlobalPosition() const;
 		bool HitTest(utils::Position2d localPos);
 		virtual bool RouteHitTest(utils::Position2d localPos);
-		virtual std::shared_ptr<GuiElement> FindTopmostImmediateChild(utils::Position2d localPos,
-			utils::Position2d& childLocalPos);
 		virtual std::shared_ptr<GuiElement> FindTopmostDescendant(utils::Position2d localPos);
 		virtual void ApplyHoverPoint(utils::Position2d localPos);
 		virtual void ApplyHoverState(bool inside);
@@ -233,16 +201,41 @@ namespace base
 			graphics::Image& over, graphics::Image& down, graphics::Image& out);
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
 		virtual void _ReleaseResources() override;
-		virtual std::vector<actions::JobAction> _CommitChanges();
+		virtual void _CommitChanges(std::vector<actions::JobAction>&) {}
+
+		template<typename Child>
+		void _CommitStagedChildren(std::vector<std::shared_ptr<Child>>& committed,
+			const std::vector<std::shared_ptr<Child>>& staged)
+		{
+			// Compute both change lists before a child's Init can re-enter its owner.
+			std::vector<std::shared_ptr<Child>> toAdd;
+			std::vector<std::shared_ptr<Child>> toRemove;
+			for (const auto& child : staged)
+				if (std::ranges::find(committed, child) == committed.end()) toAdd.push_back(child);
+			for (const auto& child : committed)
+				if (std::ranges::find(staged, child) == staged.end()) toRemove.push_back(child);
+
+			for (const auto& child : toAdd)
+			{
+				child->SetParent(GuiElement::shared_from_this());
+				child->Init();
+				_children.push_back(child);
+			}
+			for (const auto& child : toRemove)
+			{
+				if (const auto found = std::find(_children.begin(), _children.end(), child); found != _children.end())
+					_children.erase(found);
+			}
+
+			for (unsigned int i = 0u; i < _children.size(); ++i)
+				_children[i]->SetIndex(i);
+			committed = staged;
+		}
+
 		// Owners that publish child render state finish after every child commit.
 		virtual void _AfterChildrenCommit() {}
 		virtual bool _HitTest(utils::Position2d localPos);
 		bool _ChildRectHitTest(utils::Position2d localPos) const;
-		void _BeginGesture(GestureKind kind, utils::Position2d startPosition, int startValue = 0) noexcept;
-		void _MarkGestureMoved() noexcept;
-		void _EndGesture() noexcept;
-		bool _IsGestureActive(GestureKind kind) const noexcept;
-		const GestureState& _GestureState() const noexcept { return _gestureState; }
 
 	protected:
 		std::atomic<bool> _changesMade;
@@ -265,8 +258,10 @@ namespace base
 		graphics::Image _overTexture;
 		graphics::Image _downTexture;
 		graphics::Image _outTexture;
-		GestureState _gestureState;
 		std::shared_ptr<GuiElement> _parent;
 		std::vector<std::shared_ptr<GuiElement>> _children;
+
+	private:
+		void _CommitSubtree(std::vector<actions::JobAction>& jobs);
 	};
 }

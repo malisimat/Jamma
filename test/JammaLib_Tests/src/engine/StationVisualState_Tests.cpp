@@ -184,11 +184,7 @@ TEST(StationVisualState, MidiOnlyStopKeepsOtherAudioAndMixedRecordingTailsVisibl
 		EXPECT_EQ(engine::LoopTake::STATE_PLAYING, midiTake->TakeState());
 		EXPECT_EQ(engine::LoopTake::STATE_PLAYINGRECORDING, audioTake->TakeState());
 		EXPECT_EQ(StationVisualState::STATIONSTATE_ENDRECORDING, station->GetVisualState());
-
-		station->OnTick(utils::Timer::GetTime(), 0u, std::nullopt, std::nullopt);
-		EXPECT_EQ(StationVisualState::STATIONSTATE_ENDRECORDING, station->GetVisualState());
 		audioTake->EndRecording();
-		station->OnTick(utils::Timer::GetTime(), 0u, std::nullopt, std::nullopt);
 		EXPECT_EQ(StationVisualState::STATIONSTATE_DEFAULT, station->GetVisualState());
 	}
 }
@@ -197,9 +193,6 @@ TEST(StationVisualState, AbsentTargetEndDoesNotInventARecordingTail)
 {
 	auto station = MakeStation("station");
 	station->OnAction(MakeTriggerAction(TriggerAction::TRIGGER_REC_END, 64u));
-	EXPECT_EQ(StationVisualState::STATIONSTATE_DEFAULT, station->GetVisualState());
-
-	station->OnTick(utils::Timer::GetTime(), 0u, std::nullopt, std::nullopt);
 	EXPECT_EQ(StationVisualState::STATIONSTATE_DEFAULT, station->GetVisualState());
 }
 

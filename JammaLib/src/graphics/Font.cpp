@@ -2,6 +2,7 @@
 #include "Font.h"
 #include "GlDeleteQueue.h"
 #include "../resources/ResourcePaths.h"
+#include "../utils/GlUtils.h"
 #include "../utils/StringUtils.h"
 #include <iterator>
 #include <limits>
@@ -61,25 +62,6 @@ std::optional<std::unique_ptr<Font>> Font::Load(FontOptions::FontSize size,
 		return std::nullopt;
 
 	return font;
-}
-
-std::string Font::GetFontName(FontOptions::FontSize size)
-{
-	switch (size)
-	{
-	case FontOptions::FONT_COMPACT:
-		return "font_compact";
-	case FontOptions::FONT_TINY:
-		return "font_tiny";
-	case FontOptions::FONT_SMALL:
-		return "font_small";
-	case FontOptions::FONT_MEDIUM:
-		return "font_medium";
-	case FontOptions::FONT_LARGE:
-		return "font_large";
-	}
-
-	return "";
 }
 
 std::string Font::GetFontFilename()
@@ -373,11 +355,6 @@ Font::VerticalMetrics Font::Metrics() const
 	if (_fontAscent > _fontDescent) return { _fontAscent, _fontDescent, _fontLineGap };
 	// Fonts constructed from legacy width tables have no TTF metrics.
 	return { GetHeight(), 0.0f, 0.0f };
-}
-
-int Font::GetCharNum(char c) const
-{
-	return static_cast<int>(c) - 32;
 }
 
 Font::GlyphMetrics Font::_GetGlyph(unsigned int codepoint) const

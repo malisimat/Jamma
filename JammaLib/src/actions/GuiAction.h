@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 #include "Action.h"
 #include "../base/ActionSender.h"
@@ -46,14 +49,13 @@ namespace actions
 	public:
 		using GuiData = std::variant<GuiInt, GuiDouble, GuiString, GuiIntArray, GuiConnections>;
 
-		GuiAction();
-		~GuiAction();
+		GuiAction() = default;
 
 	public:
 		base::Action::Modifiers InputModifiers = base::Action::MODIFIER_NONE;
-		unsigned int Index;
-		ActionElementType ElementType;
-		GuiData Data;
+		unsigned int Index = ~0u;
+		ActionElementType ElementType = ACTIONELEMENT_BUTTON;
+		GuiData Data{GuiInt{}};
 	};
 
 
@@ -61,9 +63,8 @@ namespace actions
 		public base::ActionUndo
 	{
 	public:
-		GuiActionUndo(double value,
-			std::weak_ptr<base::ActionSender> sender);
-		~GuiActionUndo();
+		GuiActionUndo(double value, std::weak_ptr<base::ActionSender> sender)
+			: base::ActionUndo(std::move(sender)), _value(value) {}
 
 	public:
 		virtual base::UndoType UndoType() const override
@@ -71,7 +72,7 @@ namespace actions
 			return base::UNDO_DOUBLE;
 		}
 
-		double Value() const;
+		double Value() const { return _value; }
 
 	public:
 		double _value;

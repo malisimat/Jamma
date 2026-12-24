@@ -26,33 +26,6 @@ MidiQuantisationFraction MidiQuantisation::ResolveDragFraction(MidiQuantisationF
 	return ClampFractionDisplayIndex(startIndex + DragSteps(deltaY));
 }
 
-MidiQuantisationSettings MidiQuantisation::ApplyGesture(const MidiQuantisationSettings& current,
-	MidiQuantisationGesture gesture,
-	MidiQuantisationFraction fraction,
-	std::uint32_t resolvedGrainSamps) noexcept
-{
-	MidiQuantisationSettings updated = current;
-	updated.Enabled = (MidiQuantisationGesture::Toggle == gesture) ? !current.Enabled : true;
-	updated.Fraction = fraction;
-
-	if (updated.Enabled && 0u == updated.GrainSamps && resolvedGrainSamps > 0u)
-		updated.GrainSamps = resolvedGrainSamps;
-
-	return updated;
-}
-
-std::uint32_t MidiQuantisation::ResolveGestureGrain(const MidiQuantisationGrainCandidates& candidates) noexcept
-{
-	if (candidates.ResolvedTakeGrainSamps > 0u)
-		return candidates.ResolvedTakeGrainSamps;
-	if (candidates.PublishedSceneGrainSamps > 0u)
-		return candidates.PublishedSceneGrainSamps;
-	if (candidates.SingleGrainLoopSamps > 0u)
-		return candidates.SingleGrainLoopSamps;
-
-	return candidates.RecordedSamps;
-}
-
 MidiQuantisationSettings MidiQuantisation::ApplyGuiPayload(const MidiQuantisationSettings& current,
 	const int* values,
 	std::size_t valueCount) noexcept

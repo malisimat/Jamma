@@ -33,7 +33,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
-#include <deque>
 #include <iostream>
 #include <iomanip>
 #include <memory>
@@ -217,31 +216,7 @@ static bool IsWindowPlacementVisible(const utils::Position2d& position, const ut
 
 static bool UpdateIni(const std::wstring& finalPath, const std::string& data)
 {
-	std::error_code directoryError;
-	std::filesystem::create_directories(std::filesystem::path(finalPath).parent_path(), directoryError);
-	if (directoryError) return false;
-	const std::wstring tempPath = finalPath + L".tmp";
-	const HANDLE file = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-		FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (file == INVALID_HANDLE_VALUE)
-		return false;
-	DWORD written = 0;
-	const bool flushed = WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr)
-		&& written == data.size() && FlushFileBuffers(file);
-	CloseHandle(file);
-	if (!flushed)
-	{
-		DeleteFileW(tempPath.c_str());
-		return false;
-	}
-
-	if (!MoveFileExW(tempPath.c_str(), finalPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-	{
-		DeleteFileW(tempPath.c_str());
-		return false;
-	}
-
-	return true;
+	return io::TextReadWriter::WriteAtomically(finalPath, data, io::TextReadWriter::PublishMode::ReplaceExisting);
 }
 
 static bool SaveRigAtomic(const std::wstring& finalPath, const io::RigFile& rig)
@@ -252,9 +227,10 @@ static bool SaveRigAtomic(const std::wstring& finalPath, const io::RigFile& rig)
 		return false;
 	// Validate the exact bytes before opening the staging file. A malformed
 	// candidate must never replace a curated rig, including invalid UTF-8.
-	const auto parsed = io::RigFile::FromStream(std::stringstream(json.str()));
+	const auto data = json.str();
+	const auto parsed = io::RigFile::FromStream(std::stringstream(data));
 	if (!parsed || *parsed != *normalized) return false;
-	return UpdateIni(finalPath, json.str());
+	return io::TextReadWriter::WriteAtomically(finalPath, data, io::TextReadWriter::PublishMode::ReplaceExisting);
 }
 
 std::optional<io::InitFile> LoadIni(const std::wstring& initPath)
@@ -416,53 +392,29 @@ static std::optional<std::wstring> NewGeneratedPath(const std::wstring& director
 	return std::nullopt;
 }
 
-// Generated files are never allowed to replace a pre-existing target.
-static bool PublishNewFile(const std::wstring& finalPath, const std::string& data)
+static bool PublishNewFile(const std::wstring& path, std::string_view data)
 {
-	std::error_code directoryError;
-	std::filesystem::create_directories(std::filesystem::path(finalPath).parent_path(), directoryError);
-	if (directoryError) return false;
-	for (unsigned int suffix = 0; suffix < 100u; ++suffix)
-	{
-		const auto temp = finalPath + L".tmp-" + std::to_wstring(GetCurrentProcessId())
-			+ L"-" + std::to_wstring(suffix);
-		const HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-			FILE_ATTRIBUTE_NORMAL, nullptr);
-		if (file == INVALID_HANDLE_VALUE)
-		{
-			if (GetLastError() == ERROR_FILE_EXISTS) continue;
-			return false;
-		}
-		DWORD written = 0;
-		const bool flushed = WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr)
-			&& written == data.size() && FlushFileBuffers(file);
-		CloseHandle(file);
-		if (!flushed || !MoveFileExW(temp.c_str(), finalPath.c_str(), MOVEFILE_WRITE_THROUGH))
-		{
-			DeleteFileW(temp.c_str());
-			return false;
-		}
-		return true;
-	}
-	return false;
+	return io::TextReadWriter::WriteAtomically(path, data, io::TextReadWriter::PublishMode::CreateOnly);
 }
 
 static bool SaveGeneratedRig(const std::wstring& path, const io::RigFile& rig)
 {
 	std::stringstream stream;
 	if (!io::RigFile::ToJsonStream(rig, stream)) return false;
-	const auto parsed = io::RigFile::FromStream(std::stringstream(stream.str()));
+	const auto data = stream.str();
+	const auto parsed = io::RigFile::FromStream(std::stringstream(data));
 	return parsed && io::StartupConfig::ValidateRig(*parsed)
-		&& PublishNewFile(path, stream.str());
+		&& PublishNewFile(path, data);
 }
 
 static bool SaveGeneratedJam(const std::wstring& path, const io::JamFile& jam)
 {
 	std::stringstream stream;
 	if (!io::JamFile::ToStream(jam, stream)) return false;
-	const auto parsed = io::JamFile::FromStream(std::stringstream(stream.str()));
+	const auto data = stream.str();
+	const auto parsed = io::JamFile::FromStream(std::stringstream(data));
 	return parsed && io::StartupConfig::ValidateJam(*parsed)
-		&& PublishNewFile(path, stream.str());
+		&& PublishNewFile(path, data);
 }
 
 int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmdLine, int nCmdShow)
@@ -693,6 +645,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		std::cout << failure << std::endl;
 	}
 
+	std::string generatedStationTarget = rigGenerated && !jamGenerated ? jam.Stations.front().Name : "Station1";
 	if (rigGenerated)
 	{
 		std::vector<std::string> midiNames;
@@ -711,24 +664,13 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			rig.User.Audio.NumChannelsOut = preferred->OutputChannels;
 		}
 		rig = io::StartupConfig::GeneratedRig(rig, preferred ? preferred->InputChannels : 0u,
-			midiNames, jamGenerated ? "Station1" : jam.Stations.front().Name);
+			midiNames, generatedStationTarget);
 	}
 
-	std::function<bool(const io::RigFile&)> publishInitialRig;
 	const auto generatedDirectory = utils::GetParentDirectory(initPath);
 	// A temporary Jam may need a rig tailored to its Stations. Leave the saved default rig alone.
 	const auto generatedRigPath = rigGenerated && !startupJam ?
 		NewGeneratedPath(generatedDirectory, L"default", L".rig") : std::nullopt;
-	const auto generatedRigPublished = std::make_shared<std::atomic<bool>>(false);
-	if (generatedRigPath)
-	{
-		const auto path = *generatedRigPath;
-		publishInitialRig = [path, generatedRigPublished](const io::RigFile& candidate) {
-			const bool saved = !generatedRigPublished->load(std::memory_order_acquire) && SaveGeneratedRig(path, candidate);
-			if (saved) generatedRigPublished->store(true, std::memory_order_release);
-			return saved;
-		};
-	}
 
 	// UI publishes the selected saved default to lifecycle callers, including
 	// the MIDI job owner. Readers retain an immutable target through disk work.
@@ -767,9 +709,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		return std::nullopt;
 	};
 
-	const JamFile jamForPublication = jam;
 	auto scene = createScene(std::move(jam));
-	bool jamSceneFallback = false;
 
 	if (!scene.has_value())
 	{
@@ -781,7 +721,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		}
 		std::cout << "[BOOT] Could not restore JAM; starting with an empty session." << std::endl;
 		jamGenerated = true;
-		jamSceneFallback = true;
+		generatedStationTarget = "Station1";
 		scene = createScene(RecoveryJam(rig, !rigGenerated));
 	}
 	if (!scene.has_value())
@@ -802,8 +742,39 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	ResourceLib resourceLib;
 	Window window(*(scene.value()), resourceLib);
 
-	if (window.Create(hInstance, nCmdShow, IDI_JAMMA, IDI_JAMMA_SMALL) != 0)
-		PostQuitMessage(1);
+	JobFailureNotice jobFailureNotice;
+	const auto reportJobFailure = [&]() noexcept {
+		jobFailureNotice.Report(scene.value()->JobThreadFailureDetail(),
+			[&](std::string_view detail) { return JobFailureNotice::Show(window.GetWindowHandle(), detail); },
+			[&](std::string_view detail) {
+				const auto path = JobFailureNotice::FallbackPath(initPath);
+				return JobFailureNotice::Persist(path.c_str(), detail);
+			},
+			JobFailureNotice::Debug);
+	};
+	const auto releaseSceneAndWindow = [&] {
+		window.Release();
+		vst::DrainUiThreadDestroyQueue();
+
+		// Join Scene and directory workers before restoring global stream buffers.
+		ninjam::NinjamSession::ShutdownPublicServerDirectory();
+		scene.reset();
+		vst::DrainUiThreadDestroyQueue();
+
+		if (uiComInitialized) CoUninitialize();
+		drainBackendDiagnostics();
+		crtCapture.Stop();
+		capture.Stop();
+	};
+	if (const auto result = window.Create(hInstance, nCmdShow, IDI_JAMMA, IDI_JAMMA_SMALL); result != 0)
+	{
+		startupLog.Write("[BOOT] Renderer startup failed. Exiting before starting audio or publishing defaults.");
+		consoleCommands.Close();
+		scene.value()->Shutdown();
+		reportJobFailure();
+		releaseSceneAndWindow();
+		return result;
+	}
 
 	scene.value()->InitGlobalKeyCapture();
 
@@ -888,22 +859,25 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 					"' status=" + MidiStatusText(attempt.Status) + "; selected file retained");
 	}
 
+	bool generatedRigPublished = false;
 	if (rigGenerated && asioReport.StartedParams)
 	{
+		const auto publishGeneratedRig = [&](const io::RigFile& candidate) {
+			if (generatedRigPath && !generatedRigPublished)
+				generatedRigPublished = SaveGeneratedRig(*generatedRigPath, candidate);
+		};
 		const auto& actual = *asioReport.StartedParams;
 		const auto connection = scene.value()->Controls().GetMidiConnectionResult();
 		const auto acceptedBeforeFinalisation = scene.value()->AcceptedRigSnapshot();
 		const auto& openedRig = acceptedBeforeFinalisation ? acceptedBeforeFinalisation->Rig : rig;
 		auto finalRig = io::StartupConfig::WithOpenedInputs(openedRig, actual.NumInputChannels,
-			connection.ConnectedRegistryIds, jamGenerated ? "Station1" : jamForPublication.Stations.front().Name);
+			connection.ConnectedRegistryIds, generatedStationTarget);
 
 		std::stringstream initialStream, finalStream;
 		RigFile::ToJsonStream(openedRig, initialStream);
 		RigFile::ToJsonStream(finalRig, finalStream);
 		if (initialStream.str() == finalStream.str())
-		{
-			if (publishInitialRig) publishInitialRig(finalRig);
-		}
+			publishGeneratedRig(finalRig);
 		else
 		{
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
@@ -932,9 +906,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		std::stringstream acceptedStream;
 		if (accepted) RigFile::ToJsonStream(accepted->Rig, acceptedStream);
 		// First-run publication is explicit and independent of runtime transition acceptance.
-		if (accepted && acceptedStream.str() == finalStream.str() && publishInitialRig) publishInitialRig(accepted->Rig);
-		if (generatedRigPath && generatedRigPublished->load(std::memory_order_acquire) &&
-			acceptedStream.str() == finalStream.str())
+		if (accepted && acceptedStream.str() == finalStream.str()) publishGeneratedRig(accepted->Rig);
+		if (generatedRigPath && generatedRigPublished && acceptedStream.str() == finalStream.str())
 		{
 			defaults->Rig = *generatedRigPath;
 			defaults->RigOrigin = std::string(io::StartupConfig::GeneratedOrigin);
@@ -962,7 +935,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	if (jamGenerated)
 	{
 		const auto jamPath = NewGeneratedPath(generatedDirectory, L"default", L".jam");
-		const auto candidate = jamSceneFallback ? RecoveryJam(rig, !rigGenerated) : jamForPublication;
+		// Only a selected rig contributes station names to the built-in recovery JAM.
+		const auto candidate = RecoveryJam(rig, !rigGenerated);
 		if (jamPath && SaveGeneratedJam(*jamPath, candidate))
 		{
 			generatedJamPublished = true;
@@ -979,7 +953,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		}
 	}
 	bool rigReadyForDefaults = !rigGenerated ||
-		(generatedRigPath && defaults->Rig == *generatedRigPath && generatedRigPublished->load(std::memory_order_acquire));
+		(generatedRigPath && defaults->Rig == *generatedRigPath && generatedRigPublished);
 	const bool jamReadyForDefaults = !jamGenerated || generatedJamPublished;
 	if (!rigReadyForDefaults)
 		startupLog.Write("[BOOT] defaults publication deferred: no validated rig file");
@@ -1081,23 +1055,20 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	bool consoleCreationAttempted = false;
 	bool pendingConsoleToggle = false;
 	bool explicitConsoleAction = false;
-	std::deque<std::string> pendingConsoleOutput;
-	std::size_t pendingCaptureLoss = 0;
-	JobFailureNotice jobFailureNotice;
-	const auto workerFailurePath = JobFailureNotice::FallbackPath(initPath);
-	const auto retainExitConsole = [&] {
-		if (consoleWindow.Created()) JobFailureNotice::Drain(*consoleLines, pendingConsoleOutput, [&](const std::string& line) {
-			consoleWindow.Append(std::span<const std::string>(&line, 1));
-		});
+	const console::ConsoleWindow::ExecuteCommand executeConsoleCommand = [&](const std::string& text) {
+		if (HandleSlashCommand(text, scene.value().get())) return "Command handled";
+		return scene.value()->SendNinjamChat(text) ? "Chat sent" : "Chat not sent";
 	};
-	while (active)
+	while (active && !window.CloseRequested())
 	{
-		if (scene.value()->JobThreadFailed()) { retainExitConsole(); break; } // UI owns orderly stop and join below.
+		if (scene.value()->JobThreadFailed()) { consoleWindow.RetainOutputForExit(*consoleLines); break; } // UI owns orderly stop and join below.
 		// Dispatch one message before checking the budget so queued work always progresses.
 		constexpr auto messagePumpBudget = std::chrono::milliseconds(2);
 		const auto messagePumpStart = std::chrono::steady_clock::now();
-		while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+		while (!window.CloseRequested() && PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
 		{
+			// PeekMessage can deliver a sent WM_CLOSE before returning a queued message.
+			if (window.CloseRequested() && msg.message != WM_QUIT) break;
 			if (msg.message == WM_DEVICECHANGE && msg.wParam == DBT_DEVNODES_CHANGED)
 			{
 				scene.value()->Controls().RequestMidiRefresh();
@@ -1105,10 +1076,6 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			}
 			if (msg.message == WM_QUIT)
 			{
-				consoleCommands.Close();
-				consoleWindow.Destroy();
-				scene.value()->Shutdown();
-				vst::DrainUiThreadDestroyQueue();
 				active = false;
 				break;
 			}
@@ -1131,11 +1098,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				break;
 		}
 
-		if (!active)
+		if (!active || window.CloseRequested())
 			break;
-		// Only admit another command after its ordered output has reached the view.
-		// At most two ring snapshots, one echo/result and a loss notice are pending;
-		// results cannot be lost when a command generates more output than the ring.
 		drainBackendDiagnostics();
 		if (!startupCaptureFinished)
 		{
@@ -1150,63 +1114,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				startupCaptureFinished = true;
 			}
 		}
-		std::size_t drainedThisFrame = 0;
-		auto captureConsoleLines = [&] {
-			pendingCaptureLoss += consoleLines->ConsumeDropped();
-			if (pendingCaptureLoss)
-			{
-				pendingConsoleOutput.push_back("[CONSOLE] Lost " + std::to_string(pendingCaptureLoss) + " log entries (capture overflow)");
-				pendingCaptureLoss = 0;
-			}
-			for (unsigned captured = 0; captured < console::LineRing::Capacity; ++captured)
-			{
-				auto line = consoleLines->Take();
-				if (!line) break;
-				pendingConsoleOutput.push_back(std::move(*line));
-			}
-		};
-		auto drainConsoleLines = [&] {
-			std::vector<std::string> batch;
-			batch.reserve(console::ConsoleWindow::MaxAppendEntries);
-			while (!pendingConsoleOutput.empty() && drainedThisFrame < console::ConsoleWindow::MaxAppendEntries)
-			{
-				batch.push_back(std::move(pendingConsoleOutput.front()));
-				pendingConsoleOutput.pop_front();
-				++drainedThisFrame;
-			}
-			consoleWindow.Append(batch);
-		};
-		if (consoleWindow.Created())
-		{
-			if (pendingConsoleOutput.empty())
-			{
-				captureConsoleLines();
-				// A command uses the current Scene and its result remains behind all
-				// accepted synchronous log output. One command per frame also bounds work.
-				if (auto submission = consoleCommands.Take())
-				{
-					pendingConsoleOutput.push_back("[CONSOLE] > " + submission->Text);
-					std::string result = "Command handled";
-					try
-					{
-						if (!HandleSlashCommand(submission->Text, scene.value().get()))
-							result = scene.value()->SendNinjamChat(submission->Text) ? "Chat sent" : "Chat not sent";
-					}
-					catch (const std::exception& error) { result = std::string("Command failed: ") + error.what(); }
-					catch (...) { result = "Command failed"; }
-					captureConsoleLines();
-					if (result.size() > console::CommandMailbox::MaxTextBytes)
-					{
-						auto end = console::CommandMailbox::MaxTextBytes;
-						// Keep the last accepted UTF-8 character complete when bounding errors.
-						while (end && (static_cast<unsigned char>(result[end]) & 0xc0) == 0x80) --end;
-						result.resize(end);
-					}
-					pendingConsoleOutput.push_back("[CONSOLE] " + result);
-				}
-			}
-			drainConsoleLines();
-		}
+		consoleWindow.PumpFrame(*consoleLines, executeConsoleCommand);
 		consoleWindow.UpdateStatus(scene.value()->NinjamConnected());
 
 		actions::KeyAction globalKeyAction;
@@ -1326,14 +1234,11 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	// releases their plugins, while this main thread's COM STA is still valid.
 	consoleCommands.Close();
 	scene.value()->Shutdown();
-	retainExitConsole();
+	consoleWindow.RetainOutputForExit(*consoleLines);
 	consoleWindow.Destroy();
 
 	const bool jobThreadFailed = scene.value()->JobThreadFailed();
-	jobFailureNotice.Report(scene.value()->JobThreadFailureDetail(),
-		[&](std::string_view detail) { return JobFailureNotice::Show(window.GetWindowHandle(), detail); },
-		[&](std::string_view detail) { return JobFailureNotice::Persist(workerFailurePath.c_str(), detail); },
-		JobFailureNotice::Debug);
+	reportJobFailure();
 	if (!jobThreadFailed && rigDefaultSave.Poll(*scene.value(), window.GetWindowHandle(), *defaults, false)) { rigReadyForDefaults = true; defaultsValid = true; hardwareDefaults->store(std::make_shared<const io::InitFile>(*defaults), std::memory_order_release); }
 	if (!jobThreadFailed && defaultsValid && rigReadyForDefaults && jamReadyForDefaults)
 	{
@@ -1348,25 +1253,10 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			std::cerr << "[BOOT] Failed to save defaults atomically: " << EncodeUtf8(initPath) << std::endl;
 	}
 
-	window.Release();
+	releaseSceneAndWindow();
 
-	// Final drain for any plugins queued after the last render iteration.
-	vst::DrainUiThreadDestroyQueue();
-
-	// Join Scene and directory workers before restoring global stream buffers.
-	ninjam::NinjamSession::ShutdownPublicServerDirectory();
-	scene.reset();
-
-	// Drain once more for any failed-load plugins queued late during Scene teardown.
-	vst::DrainUiThreadDestroyQueue();
-
-	if (uiComInitialized)
-		CoUninitialize();
-	drainBackendDiagnostics();
-	crtCapture.Stop();
-	capture.Stop();
-
-	return jobThreadFailed ? 1 : (int)msg.wParam;
+	const auto exitCode = active ? 0 : static_cast<int>(msg.wParam);
+	return jobThreadFailed ? 1 : exitCode;
 	}
 	catch (const std::exception& error)
 	{

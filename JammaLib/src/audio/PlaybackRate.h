@@ -82,6 +82,8 @@ namespace audio
 		double MasterRecordingRate = 1.0;
 		std::uint32_t MasterLength = 0u;
 		PlaybackRateCursor Cursor() const noexcept;
+		// Advance the cursor through the requested frames, including beyond the block edge.
+		PlaybackRateCursor CursorAfter(unsigned int frames) const noexcept;
 		double Advance(unsigned int frames, double recordingRate = 1.0) const noexcept;
 		double RateAt(unsigned int frame) const noexcept;
 		bool IsConstant() const noexcept { return InitialRate == TargetRate && !HasSourceTransition; }
@@ -144,8 +146,10 @@ namespace audio
 	public:
 		static_assert(std::atomic<double>::is_always_lock_free);
 		static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
-		explicit PlaybackRateHistory(std::size_t capacity);
+		enum class Ruler { SourceOnly, SourceAndMaster };
+		explicit PlaybackRateHistory(std::size_t capacity, Ruler ruler = Ruler::SourceAndMaster);
 		// Quiescent lifecycle only: no audio OR job reader may retain this history.
+		static bool CanPrepareCaptureHistory(std::uint64_t frames) noexcept;
 		void Prepare(std::size_t capacity);
 		void Clear() noexcept;
 		void RetainFrom(std::uint64_t deviceFrame) noexcept { _retainFrom = deviceFrame; }
@@ -168,20 +172,23 @@ namespace audio
 		};
 		struct Segment
 		{
-			std::atomic<std::uint64_t> Start{ 0u }, Revision{ 0u };
-			std::atomic<unsigned int> Frames{ 0u };
+			std::atomic<std::uint64_t> Start{ 0u }, Revision{ 0u }, RemoteInterval{ 0u };
+			std::atomic<std::int64_t> Whole{ 0 };
 			std::atomic<double> InitialRate{ 1.0 }, TargetRate{ 1.0 }, Damping{ 1.0 }, Fraction{ 0.0 };
 			std::atomic<double> SourceScale{ 1.0 }, SourceVelocity{ 1.0 }, SourcePhaseError{ 0.0 };
-			std::atomic<std::uint64_t> RemoteInterval{ 0u };
-			std::atomic<unsigned int> RemoteBpi{ 0u };
-			std::atomic<std::uint64_t> MasterWhole{ 0u };
-			std::atomic<double> MasterFraction{ 0.0 }, MasterRecordingRate{ 1.0 };
-			std::atomic<std::uint32_t> MasterLength{ 0u };
+			std::atomic<unsigned int> Frames{ 0u }, RemoteBpi{ 0u };
 			std::atomic<bool> HasSourceTransition{ false };
-			std::atomic<std::int64_t> Whole{ 0 };
 			SegmentValue Read() const noexcept;
 			void Write(const SegmentValue& value) noexcept;
 		};
+		struct MusicalSegment
+		{
+			std::atomic<std::uint64_t> Whole{ 0u };
+			std::atomic<double> Fraction{ 0.0 }, RecordingRate{ 1.0 };
+			std::atomic<std::uint32_t> Length{ 0u };
+		};
+		SegmentValue ReadSegment(std::size_t index) const noexcept;
+		void WriteSegment(std::size_t index, const SegmentValue& value) noexcept;
 		std::optional<SegmentValue> Find(std::uint64_t deviceFrame, bool terminalEdge,
 			std::size_t first, std::size_t count) const noexcept;
 		static std::optional<PlaybackRateHistoryPoint> Point(const SegmentValue& segment,
@@ -190,7 +197,10 @@ namespace audio
 		void UpdateWriterEndpoint(const SegmentValue& segment, unsigned int appendedFrames, bool continuing) noexcept;
 		static std::optional<PlaybackMusicalHistoryPoint> MusicalPoint(const SegmentValue& segment,
 			std::uint64_t deviceFrame) noexcept;
+		const Ruler _ruler;
 		std::vector<Segment> _segments;
+		// Holds the matching musical coordinates under the same publication sequence.
+		std::vector<MusicalSegment> _musicalSegments;
 		std::atomic<std::uint64_t> _sequence{ 0u };
 		std::atomic<std::size_t> _publishedFirst{ 0u }, _publishedCount{ 0u };
 		std::size_t _first = 0u;

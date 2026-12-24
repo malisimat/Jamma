@@ -220,6 +220,34 @@ TEST(PlaybackRate, HistoryCoalescesSteadyBlocksWithoutConsumingPinnedCapacity)
 	EXPECT_FALSE(history.Append(10000u, { 0.5, 2.0, 480.0, 1u, 2u }));
 }
 
+TEST(PlaybackRate, SourceOnlyHistoryRetainsRemoteSourceAndResetsAtSameCapacity)
+{
+	audio::PlaybackRateHistory history(1u, audio::PlaybackRateHistory::Ruler::SourceOnly);
+	audio::PlaybackRateBlock block{ 0.5, 0.5, 480.0, 4u, 1u };
+	block.RemoteIntervalLengthSamps = 12000u;
+	block.RemoteBpi = 4u;
+	block.MasterLength = 10000u;
+	ASSERT_TRUE(history.Append(0u, block));
+
+	block.MasterLength = 20000u;
+	ASSERT_TRUE(history.CanAppend(4u, block));
+	ASSERT_TRUE(history.Append(4u, block));
+	const auto slice = history.DescribeAt(2u);
+	ASSERT_TRUE(slice);
+	EXPECT_EQ(slice->Frames, 6u);
+	EXPECT_EQ(slice->RemoteIntervalLengthSamps, 12000u);
+	EXPECT_EQ(slice->RemoteBpi, 4u);
+	EXPECT_EQ(history.QueryDifference(0u, 8u), 4.0);
+	EXPECT_FALSE(history.QueryMusicalPosition(2u));
+
+	++block.Revision;
+	EXPECT_FALSE(history.Append(8u, block));
+	history.Prepare(1u);
+	EXPECT_EQ(history.Capacity(), 1u);
+	EXPECT_FALSE(history.Query(8u));
+	EXPECT_TRUE(history.Append(8u, block));
+}
+
 TEST(PlaybackRate, ConcurrentHistoryReadersObserveOneCompleteSegment)
 {
 	audio::PlaybackRateHistory history(16u);

@@ -236,21 +236,21 @@
     <ClInclude Include="src\base\LoggingConfig.h" />
     <ClInclude Include="src\audio\FallingValue.h" />
     <ClInclude Include="src\audio\Hanning.h" />
-    <ClInclude Include="src\actions\DelayedAction.h" />
     <ClInclude Include="src\actions\GuiAction.h" />
     <ClInclude Include="src\gui\GuiButton.h" />
     <ClInclude Include="src\gui\GuiToggle.h" />
     <ClInclude Include="src\gui\GuiRouter.h" />
     <ClInclude Include="src\graphics\ImageFullscreen.h" />
     <ClInclude Include="src\graphics\LoopModel.h" />
-    <ClInclude Include="src\engine\MidiRouter.h" />
     <ClInclude Include="src\engine\Quantiser.h" />
     <ClInclude Include="src\engine\QuantisationTiming.h" />
     <ClInclude Include="src\ninjam\NinjamTimingTracker.h" />
     
+    <ClInclude Include="src\graphics\QuantisationOverlayModel.h" />
     <ClInclude Include="src\graphics\QuantisationModel.h" />
     <ClInclude Include="src\graphics\QuantisationDivisionModel.h" />
     <ClInclude Include="src\graphics\StationModel.h" />
+    <ClInclude Include="src\graphics\TakePresentation.h" />
     <ClInclude Include="src\base\Tweakable.h" />
     <ClInclude Include="src\graphics\VU.h" />
     <ClInclude Include="src\base\MultiAudible.h" />
@@ -270,6 +270,8 @@
     <ClInclude Include="src\graphics\Camera.h" />
     <ClInclude Include="include\Constants.h" />
     <ClInclude Include="src\gui\PointerInteraction.h" />
+    <ClInclude Include="src\gui\MuteMarquee.h" />
+    <ClInclude Include="src\gui\QuantiserController.h" />
     <ClInclude Include="src\gui\SceneSelector.h" />
     <ClInclude Include="src\gui\GuiRadio.h" />
     <ClInclude Include="src\gui\GuiPerformanceGroupRow.h" />
@@ -284,7 +286,6 @@
     <ClInclude Include="src\utils\VecUtils.h" />
     <ClInclude Include="src\utils\MathUtils.h" />
     <ClInclude Include="src\io\UserConfig.h" />
-    <ClInclude Include="src\utils\ArrayUtils.h" />
     <ClInclude Include="src\io\InitFile.h" />
     <ClInclude Include="src\io\NetworkSession.h" />
     <ClInclude Include="src\io\RigFile.h" />
@@ -310,6 +311,7 @@
     <ClInclude Include="lib\rtaudio\include\soundcard.h" />
     <ClInclude Include="src\base\ResourceUser.h" />
     <ClInclude Include="src\audio\AudioDevice.h" />
+    <ClInclude Include="src\audio\AudioStreamParams.h" />
     <ClInclude Include="src\audio\AsioStream.h" />
     <ClInclude Include="src\midi\MidiDevice.h" />
     <ClInclude Include="src\io\SerialDevice.h" />
@@ -323,7 +325,6 @@
     <ClInclude Include="src\io\TextReadWriter.h" />
     <ClInclude Include="src\utils\PathUtils.h" />
     <ClInclude Include="src\utils\CommonTypes.h" />
-    <ClInclude Include="src\actions\CursorAction.h" />
     <ClInclude Include="src\actions\KeyAction.h" />
     <ClInclude Include="src\actions\TouchAction.h" />
     <ClInclude Include="src\actions\TouchMoveAction.h" />
@@ -338,6 +339,8 @@
     <ClInclude Include="src\gui\GuiDropDown.h" />
     <ClInclude Include="src\gui\GuiMainPanel.h" />
     <ClInclude Include="src\gui\GuiHud.h" />
+    <ClInclude Include="src\gui\GuiHudControls.h" />
+    <ClInclude Include="src\gui\GuiHudTriggerCard.h" />
     <ClInclude Include="src\gui\CableMonitorControls.h" />
 	<ClInclude Include="src\gui\CableInteraction.h" />
     <ClInclude Include="src\gui\GuiScrollBar.h" />
@@ -346,12 +349,12 @@
     <ClInclude Include="src\utils\ImageUtils.h" />
     <ClInclude Include="src\gui\GuiLabel.h" />
     <ClInclude Include="src\gui\GuiPanelHeader.h" />
-    <ClInclude Include="src\utils\FunctionUtils.h" />
     <ClInclude Include="src\resources\ShaderResource.h" />
     <ClInclude Include="src\resources\Resource.h" />
     <ClInclude Include="src\resources\ResourceLib.h" />
     <ClInclude Include="src\graphics\Font.h" />
     <ClInclude Include="src\utils\GlUtils.h" />
+    <ClInclude Include="src\graphics\CableRenderer.h" />
     <ClInclude Include="src\graphics\GlDrawContext.h" />
     <ClInclude Include="src\base\DrawContext.h" />
     <ClInclude Include="lib\opengl\gl\eglew.h" />
@@ -386,7 +389,6 @@
     <ClInclude Include="src\ninjam\NinjamTimingCoordinator.h" />
     <ClInclude Include="src\ninjam\NinjamTimingDiagnosticPresenter.h" />
 	<ClInclude Include="src\utils\MusicalTransport.h" />
-    <ClInclude Include="src\graphics\Shader.h" />
     <ClInclude Include="src\graphics\Image.h" />
     <ClInclude Include="src\graphics\NinePatchImage.h" />
     <ClInclude Include="src\graphics\CtrlHandleOverlay.h" />
@@ -403,6 +405,7 @@
     <ClInclude Include="include\targetver.h" />
     <ClInclude Include="src\utils\StringUtils.h" />
     <ClInclude Include="src\engine\Station.h" />
+    <ClInclude Include="src\engine\RackAudioRoutes.h" />
     <ClInclude Include="src\engine\StationLiveRacks.h" />
     <ClInclude Include="src\engine\StationRemote.h" />
 	<ClInclude Include="src\engine\RigSnapshot.h" />
@@ -414,20 +417,22 @@
 
     <ClInclude Include="src\io\NativeMidiSidecar.h" />
     <ClInclude Include="src\vst\Vst.h" />
-    <ClInclude Include="src\vst\VstDebug.h" />
-    <ClInclude Include="src\vst\VstDiagnostics.h" />
     <ClInclude Include="src\vst\IVstPlugin.h" />
     <ClInclude Include="src\vst\Vst3Plugin.h" />
+    <ClInclude Include="src\vst\Vst3ProcessBuffers.h" />
+    <ClInclude Include="src\vst\Vst3SdkObjects.h" />
     <ClInclude Include="src\vst\Vst2Plugin.h" />
     <ClInclude Include="src\vst\Vst3StateBlob.h" />
     <ClInclude Include="src\vst\Vst3MidiMapping.h" />
     <ClInclude Include="src\vst\VstGlContextScope.h" />
     <ClInclude Include="src\vst\RackState.h" />
+    <ClInclude Include="src\vst\ChildRackState.h" />
     <ClInclude Include="src\vst\VstChain.h" />
     <ClInclude Include="src\vst\ReservedMidiEvents.h" />
 
     <ClInclude Include="src\graphics\VstEditorWindow.h" />
     <ClInclude Include="src\engine\Trigger.h" />
+    <ClInclude Include="src\engine\TriggerInputQueue.h" />
     <ClInclude Include="src\engine\ContextualKeyboardInput.h" />
     <ClInclude Include="src\actions\ActionUndoHistory.h" />
     <ClInclude Include="src\io\WavReadWriter.h" />
@@ -435,6 +440,7 @@
     <ClInclude Include="src\actions\WindowAction.h" />
     <ClInclude Include="src\resources\WavResource.h" />
     <ClInclude Include="src\utils\Timer.h" />
+    <ClInclude Include="src\utils\SteadyTime.h" />
     <ClInclude Include="src\midi\MidiEvent.h" />
     <ClInclude Include="src\midi\MidiQueue.h" />
     <ClInclude Include="src\base\Tickable.h" />
@@ -448,7 +454,30 @@
     <ClInclude Include="src\midi\MidiQuantisation.h" />
     <ClInclude Include="src\midi\MidiTimestampMapper.h" />
     <ClInclude Include="src\graphics\MidiModel.h" />
-    <ClInclude Include="src\base\Tickable.h" />
+    <ClInclude Include="src\base\BounceWriter.h" />
+    <ClInclude Include="src\base\TriggerPunchTarget.h" />
+    <ClInclude Include="src\engine\RigTriggerInputGate.h" />
+    <ClInclude Include="src\engine\TriggerCaptureTiming.h" />
+    <ClInclude Include="src\graphics\GlDeleteQueue.h" />
+    <ClInclude Include="src\graphics\LoopGridProjection.h" />
+    <ClInclude Include="src\graphics\Skybox.h" />
+    <ClInclude Include="src\io\StartupConfig.h" />
+    <ClInclude Include="src\midi\LoopGridGeometry.h" />
+    <ClInclude Include="src\midi\MidiBlockTiming.h" />
+    <ClInclude Include="src\midi\MidiChannelList.h" />
+    <ClInclude Include="src\midi\MidiChannelRoute.h" />
+    <ClInclude Include="src\midi\MidiClockAnchor.h" />
+    <ClInclude Include="src\midi\MidiEditOperations.h" />
+    <ClInclude Include="src\midi\MidiGridGesture.h" />
+    <ClInclude Include="src\midi\MidiGridTargets.h" />
+    <ClInclude Include="src\midi\MidiIndexedOutputSink.h" />
+    <ClInclude Include="src\midi\MidiLoopEditUndo.h" />
+    <ClInclude Include="src\midi\MidiRouter.h" />
+    <ClInclude Include="src\ninjam\NinjamLoopAlignment.h" />
+    <ClInclude Include="src\resources\CubemapResource.h" />
+    <ClInclude Include="src\utils\VstFileDialogEvents.h" />
+    <ClInclude Include="src\vst\RackMove.h" />
+    <ClInclude Include="src\vst\VstAudioBuffers.h" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="lib\glew\glew.h" />
@@ -464,12 +493,8 @@
     <ClCompile Include="src\gui\NinjamTempoPrompt.cpp" />
     <ClCompile Include="src\audio\BufferBank.cpp" />
     <ClCompile Include="src\audio\ChannelMixer.cpp" />
-    <ClCompile Include="src\actions\TriggerAction.cpp" />
-    <ClCompile Include="src\actions\JobAction.cpp" />
     <ClCompile Include="src\audio\FallingValue.cpp" />
     <ClCompile Include="src\audio\Hanning.cpp" />
-    <ClCompile Include="src\actions\DelayedAction.cpp" />
-    <ClCompile Include="src\actions\GuiAction.cpp" />
     <ClCompile Include="src\gui\GuiButton.cpp" />
     <ClCompile Include="src\gui\GuiToggle.cpp" />
     <ClCompile Include="src\gui\GuiRouter.cpp" />
@@ -479,13 +504,17 @@
     <ClCompile Include="src\engine\Quantiser.cpp" />
     <ClCompile Include="src\ninjam\NinjamTimingTracker.cpp" />
     
+    <ClCompile Include="src\graphics\QuantisationOverlayModel.cpp" />
     <ClCompile Include="src\graphics\QuantisationModel.cpp" />
     <ClCompile Include="src\graphics\QuantisationDivisionModel.cpp" />
     <ClCompile Include="src\graphics\StationModel.cpp" />
+    <ClCompile Include="src\graphics\TakePresentation.cpp" />
     <ClCompile Include="src\graphics\VU.cpp" />
     <ClCompile Include="src\graphics\Compositor.cpp" />
     <ClCompile Include="src\graphics\Camera.cpp" />
     <ClCompile Include="src\gui\PointerInteraction.cpp" />
+    <ClCompile Include="src\gui\MuteMarquee.cpp" />
+    <ClCompile Include="src\gui\QuantiserController.cpp" />
     <ClCompile Include="src\gui\SceneSelector.cpp" />
     <ClCompile Include="src\gui\GuiRadio.cpp" />
     <ClCompile Include="src\gui\GuiPerformanceGroupRow.cpp" />
@@ -526,6 +555,7 @@
     <ClCompile Include="src\gui\GuiDropDown.cpp" />
     <ClCompile Include="src\gui\GuiMainPanel.cpp" />
     <ClCompile Include="src\gui\GuiHud.cpp" />
+    <ClCompile Include="src\gui\GuiHudTriggerCard.cpp" />
     <ClCompile Include="src\gui\CableMonitorControls.cpp" />
 	<ClCompile Include="src\gui\CableInteraction.cpp" />
     <ClCompile Include="src\gui\GuiScrollBar.cpp" />
@@ -533,11 +563,7 @@
     <ClCompile Include="src\gui\GuiLabel.cpp" />
     <ClCompile Include="src\gui\GuiPanel.cpp" />
     <ClCompile Include="src\gui\GuiModel.cpp" />
-    <ClCompile Include="src\actions\CursorAction.cpp" />
-    <ClCompile Include="src\actions\KeyAction.cpp" />
-    <ClCompile Include="src\actions\TouchAction.cpp" />
-    <ClCompile Include="src\actions\TouchMoveAction.cpp" />
-    <ClCompile Include="src\actions\WindowAction.cpp" />
+    <ClCompile Include="src\base\ActionReceiver.cpp" />
     <ClCompile Include="src\base\GuiElement.cpp" />
     <ClCompile Include="src\io\SerialDevice.cpp" />
     <ClCompile Include="src\io\TextReadWriter.cpp" />
@@ -550,6 +576,7 @@
     <ClCompile Include="src\resources\ResourceLib.cpp" />
     <ClCompile Include="src\graphics\Font.cpp" />
     <ClCompile Include="src\utils\GlUtils.cpp" />
+    <ClCompile Include="src\graphics\CableRenderer.cpp" />
     <ClCompile Include="src\graphics\GlDrawContext.cpp" />
         <ClCompile Include="src\gui\Workspace.cpp" />
         <ClCompile Include="src\engine\Scene.cpp" />
@@ -570,9 +597,9 @@
     <ClCompile Include="src\ninjam\NinjamTimingDiagnosticPresenter.cpp" />
     <ClCompile Include="src\io\IoSessionExporter.cpp" />
     <ClCompile Include="src\engine\Station.cpp" />
+    <ClCompile Include="src\engine\StationTriggerActions.cpp" />
     <ClCompile Include="src\engine\StationLiveRacks.cpp" />
     <ClCompile Include="src\engine\Loop.cpp" />
-    <ClCompile Include="src\graphics\Shader.cpp" />
     <ClCompile Include="src\graphics\Image.cpp" />
     <ClCompile Include="src\graphics\NinePatchImage.cpp" />
     <ClCompile Include="src\graphics\CtrlHandleOverlay.cpp" />
@@ -589,13 +616,16 @@
     <ClCompile Include="src\io\NativeMidiSidecar.cpp" />
     <ClCompile Include="src\vst\Vst.cpp" />
     <ClCompile Include="src\vst\Vst3Plugin.cpp" />
+    <ClCompile Include="src\vst\Vst3SdkObjects.cpp" />
     <ClCompile Include="src\vst\Vst2Plugin.cpp" />
     <ClCompile Include="src\vst\Vst3StateBlob.cpp" />
     <ClCompile Include="src\vst\Vst3MidiMapping.cpp" />
     <ClCompile Include="src\vst\RackState.cpp" />
+    <ClCompile Include="src\vst\ChildRackState.cpp" />
     <ClCompile Include="src\vst\VstChain.cpp" />
     <ClCompile Include="src\graphics\VstEditorWindow.cpp" />
     <ClCompile Include="src\engine\Trigger.cpp" />
+    <ClCompile Include="src\engine\TriggerInputQueue.cpp" />
     <ClCompile Include="src\utils\Timer.cpp" />
 	<ClCompile Include="src\utils\MusicalTransport.cpp" />
     <ClCompile Include="src\actions\ActionUndoHistory.cpp" />

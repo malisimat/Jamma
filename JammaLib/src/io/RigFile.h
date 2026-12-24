@@ -13,7 +13,7 @@ namespace io
 {
 	struct RigFile
 	{
-		static constexpr const char* CurrentVersion = "2.0";
+		static constexpr const char* CurrentVersion = "2.1";
 		static constexpr const char* KeyboardDevice = "keyboard";
 		static constexpr std::size_t MaxControlBindings = 64u;
 		static constexpr std::size_t MaxTriggers = 256u;

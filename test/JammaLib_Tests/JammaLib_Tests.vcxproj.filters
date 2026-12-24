@@ -79,7 +79,22 @@
     <ClCompile Include="src\engine\StationMidiInstrument_Tests.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
+    <ClCompile Include="src\engine\StationMidiChildRacks_Tests.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\StationMidiPlayback_Tests.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
     <ClCompile Include="src\engine\Trigger_Tests.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\SceneInteraction_Tests.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\graphics\CameraView_Tests.cpp">
+      <Filter>src\graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\ManualTriggerRouting_Tests.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
 	<ClCompile Include="src\engine\RigSnapshot_Tests.cpp">
@@ -152,6 +167,24 @@
       <Filter>src\midi</Filter>
     </ClCompile>
     <ClCompile Include="src\midi\MidiLoop_Tests.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\MidiLoopTiming_Tests.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\MidiLoopCapture_Tests.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\MidiLoopEdit_Tests.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\MidiLoopSeam_Tests.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\MidiLoopQuantisation_Tests.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\MidiPointerEditor_Tests.cpp">
       <Filter>src\midi</Filter>
     </ClCompile>
     <ClCompile Include="src\midi\MidiRouterChannelOverride_Tests.cpp">
@@ -238,10 +271,75 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="src\audio\AudioDeviceNegotiation_Tests.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\RigTriggerInputGate_Tests.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\SceneRoutingIntegration_Tests.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\graphics\MidiModel_Tests.cpp">
+      <Filter>src\graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\CableInteraction_Tests.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\GuiLayout_Tests.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\io\ConsoleSession_Tests.cpp">
+      <Filter>src\io</Filter>
+    </ClCompile>
+    <ClCompile Include="src\io\DiagnosticRouting_Tests.cpp">
+      <Filter>src\io</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\LoopGridGeometry_Tests.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\MidiAutomationLaneResolution_Tests.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\MidiGridGesture_Tests.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\vst\Vst3ModulePath_Tests.cpp">
+      <Filter>src\vst</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
-    <ClInclude Include="src\gui\GuiHudTestAccess.h" />
+    <ClInclude Include="src\midi\MidiTestSinks.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\StationMidiInstrumentTestSupport.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\EngineTestBuilders.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\SceneTestFixture.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\TriggerTestReceivers.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\audio\AudioCaptureSink.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\InertVstPlugin.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\GuiHudTestAccess.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\LoopGridEditorTestAccess.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\WorkspaceTestAccess.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <Filter Include="src">

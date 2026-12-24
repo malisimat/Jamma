@@ -2,8 +2,10 @@
 
 #include <string>
 #include <iostream>
+#include <map>
 #include <optional>
-#include "../graphics/Shader.h"
+#include <vector>
+#include "../graphics/GlDrawContext.h"
 #include "Resource.h"
 
 namespace resources
@@ -18,30 +20,8 @@ namespace resources
 		ShaderResource(const ShaderResource&) = delete;
 		ShaderResource& operator=(const ShaderResource&) = delete;
 
-		ShaderResource(ShaderResource&& other) :
-			Resource(other._name),
-			_shaderProgram(other._shaderProgram),
-			_uniforms(other._uniforms)
-		{
-			other._name = "";
-			other._shaderProgram = 0;
-			other._uniforms = {};
-
-		}
-
-		ShaderResource& operator=(ShaderResource&& other)
-		{
-			if (this != &other)
-			{
-
-				Release();
-				std::swap(_name, other._name);
-				std::swap(_shaderProgram, other._shaderProgram);
-				std::swap(_uniforms, other._uniforms);
-			}
-
-			return *this;
-		}
+		ShaderResource(ShaderResource&&) = delete;
+		ShaderResource& operator=(ShaderResource&&) = delete;
 
 		virtual Type GetType() const override { return SHADER; }
 		virtual GLuint GetId() const override { return _shaderProgram; }

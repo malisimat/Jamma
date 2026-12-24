@@ -19,32 +19,8 @@ namespace resources
 		WavResource(const WavResource&) = delete;
 		WavResource& operator=(const WavResource&) = delete;
 
-		WavResource(WavResource&& other) :
-			Resource(other._name),
-			_numSamps(other._numSamps),
-			_sampleRate(other._sampleRate),
-			_audioBuf(std::move(other._audioBuf))
-		{
-			other._numSamps = 0;
-			other._numSamps = 0;
-			other._audioBuf = {};
-
-		}
-
-		WavResource& operator=(WavResource&& other)
-		{
-			if (this != &other)
-			{
-
-				Release();
-				std::swap(_name, other._name);
-				std::swap(_numSamps, other._numSamps);
-				std::swap(_sampleRate, other._sampleRate);
-				std::swap(_audioBuf, other._audioBuf);
-			}
-
-			return *this;
-		}
+		WavResource(WavResource&&) = delete;
+		WavResource& operator=(WavResource&&) = delete;
 
 	public:
 		virtual Type GetType() const override { return WAV; }

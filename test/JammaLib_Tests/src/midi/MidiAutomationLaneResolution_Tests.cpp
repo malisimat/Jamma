@@ -124,15 +124,17 @@ TEST(MidiAutomationLaneResolution, ClearPointsPreservesLaneMapping)
 	loop.SetAutomationValueAtFrac(*lane, 0.25, 0.2f);
 	loop.SetAutomationValueAtFrac(*lane, 0.75, 0.8f);
 
-	std::array<std::pair<float, float>, midi::AutomationLane::MaxPoints> points{};
-	ASSERT_GT(loop.SnapshotAutomationLanePoints(*lane, points.data(), points.size()), 0u);
+	auto& wiredLane = loop.GetLane(*lane);
+	const auto points = wiredLane.PublishedPoints.load();
+	ASSERT_TRUE(points);
+	ASSERT_GT(points->PointCount, 0u);
 
-	loop.ClearAutomationLanePoints(*lane);
+	ASSERT_TRUE(wiredLane.ClearPoints());
 
-	EXPECT_TRUE(loop.GetLane(*lane).Mapping.IsActive());
-	EXPECT_EQ(plugin, loop.GetLane(*lane).Mapping.TargetPlugin);
-	EXPECT_EQ(9u, loop.GetLane(*lane).Mapping.TargetParameterIndex);
-	EXPECT_EQ(0u, loop.SnapshotAutomationLanePoints(*lane, points.data(), points.size()));
+	EXPECT_TRUE(wiredLane.Mapping.IsActive());
+	EXPECT_EQ(plugin, wiredLane.Mapping.TargetPlugin);
+	EXPECT_EQ(9u, wiredLane.Mapping.TargetParameterIndex);
+	EXPECT_FALSE(wiredLane.PublishedPoints.load());
 }
 
 TEST(MidiAutomationLaneResolution, ClearThenReplayFullyReplacesPriorCurve)
@@ -150,12 +152,14 @@ TEST(MidiAutomationLaneResolution, ClearThenReplayFullyReplacesPriorCurve)
 	loop.SetAutomationValueAtFrac(*lane, 0.90, 0.9f);
 
 	// Editor overwrite session rebuilds from only its newly captured points.
-	loop.ClearAutomationLanePoints(*lane);
+	ASSERT_TRUE(loop.GetLane(*lane).ClearPoints());
 	loop.SetAutomationValueAtFrac(*lane, 0.20, 0.2f);
 	loop.SetAutomationValueAtFrac(*lane, 0.30, 0.3f);
 
-	std::array<std::pair<float, float>, midi::AutomationLane::MaxPoints> points{};
-	const auto count = loop.SnapshotAutomationLanePoints(*lane, points.data(), points.size());
+	const auto curve = loop.GetLane(*lane).PublishedPoints.load();
+	ASSERT_TRUE(curve);
+	const auto& points = curve->Points;
+	const auto count = curve->PointCount;
 	ASSERT_EQ(2u, count);
 	EXPECT_NEAR(0.20f, points[0].first, 1.0e-6f);
 	EXPECT_NEAR(0.2f, points[0].second, 1.0e-6f);
@@ -276,8 +280,10 @@ TEST(MidiAutomationGlobalSampleOrigin, RepeatWriteAtSameFracReplacesValue)
 	loop.SetAutomationValueAtFrac(*lane, 0.5, 0.3f);  // first write
 	loop.SetAutomationValueAtFrac(*lane, 0.5, 0.7f);  // second write (same frac)
 
-	std::array<std::pair<float, float>, midi::AutomationLane::MaxPoints> points{};
-	const auto count = loop.SnapshotAutomationLanePoints(*lane, points.data(), points.size());
+	const auto curve = loop.GetLane(*lane).PublishedPoints.load();
+	ASSERT_TRUE(curve);
+	const auto& points = curve->Points;
+	const auto count = curve->PointCount;
 
 	// There must be exactly one point at frac 0.5, holding the latest value.
 	ASSERT_EQ(1u, count);
@@ -302,8 +308,10 @@ TEST(MidiAutomationGlobalSampleOrigin, DistinctFracsFillLaneThenReplaceInPlace)
 	loop.SetAutomationValueAtFrac(*lane, 0.50, 0.3f);
 	loop.SetAutomationValueAtFrac(*lane, 0.75, 0.4f);
 
-	std::array<std::pair<float, float>, midi::AutomationLane::MaxPoints> points{};
-	const auto count = loop.SnapshotAutomationLanePoints(*lane, points.data(), points.size());
+	const auto curve = loop.GetLane(*lane).PublishedPoints.load();
+	ASSERT_TRUE(curve);
+	const auto& points = curve->Points;
+	const auto count = curve->PointCount;
 	ASSERT_EQ(4u, count);
 
 	// Points are sorted by frac.
@@ -316,14 +324,15 @@ TEST(MidiAutomationGlobalSampleOrigin, DistinctFracsFillLaneThenReplaceInPlace)
 	loop.SetAutomationValueAtFrac(*lane, 0.50, 0.7f);
 	loop.SetAutomationValueAtFrac(*lane, 0.75, 0.6f);
 
-	const auto count2 = loop.SnapshotAutomationLanePoints(*lane, points.data(), points.size());
+	const auto updated = loop.GetLane(*lane).PublishedPoints.load();
+	ASSERT_TRUE(updated);
 
 	// Count must not grow — writes at existing fracs replace, not append.
-	EXPECT_EQ(count, count2);
-	EXPECT_NEAR(0.9f, points[0].second, 1.0e-5f);
-	EXPECT_NEAR(0.8f, points[1].second, 1.0e-5f);
-	EXPECT_NEAR(0.7f, points[2].second, 1.0e-5f);
-	EXPECT_NEAR(0.6f, points[3].second, 1.0e-5f);
+	ASSERT_EQ(count, updated->PointCount);
+	EXPECT_NEAR(0.9f, updated->Points[0].second, 1.0e-5f);
+	EXPECT_NEAR(0.8f, updated->Points[1].second, 1.0e-5f);
+	EXPECT_NEAR(0.7f, updated->Points[2].second, 1.0e-5f);
+	EXPECT_NEAR(0.6f, updated->Points[3].second, 1.0e-5f);
 }
 
 TEST(MidiAutomationGlobalSampleOrigin, OverflowEvictsOldestPoint)
@@ -342,8 +351,10 @@ TEST(MidiAutomationGlobalSampleOrigin, OverflowEvictsOldestPoint)
 		loop.SetAutomationValueAtFrac(*lane, frac, frac);
 	}
 
-	std::array<std::pair<float, float>, midi::AutomationLane::MaxPoints> points{};
-	const auto count = loop.SnapshotAutomationLanePoints(*lane, points.data(), points.size());
+	const auto curve = loop.GetLane(*lane).PublishedPoints.load();
+	ASSERT_TRUE(curve);
+	const auto& points = curve->Points;
+	const auto count = curve->PointCount;
 	ASSERT_EQ(midi::AutomationLane::MaxPoints, count);
 	EXPECT_NEAR(1.0f / static_cast<float>(totalPoints), points[0].first, 1.0e-6f);
 	EXPECT_NEAR(1.0f / static_cast<float>(totalPoints), points[0].second, 1.0e-6f);
@@ -353,6 +364,29 @@ TEST(MidiAutomationGlobalSampleOrigin, OverflowEvictsOldestPoint)
 	EXPECT_NEAR(static_cast<float>(totalPoints - 1u) / static_cast<float>(totalPoints),
 		points[count - 1u].second,
 		1.0e-6f);
+}
+
+TEST(MidiAutomationGlobalSampleOrigin, FullCurveEvictsBehindWhenAheadIsProtected)
+{
+	MidiLoop loop(1000.0f);
+	loop.EndRecord(100000u, 0u);
+
+	constexpr auto capacity = midi::AutomationLane::MaxPoints;
+	constexpr auto step = 1.0f / static_cast<float>(capacity);
+	for (std::size_t i = 0u; i < capacity; ++i)
+		loop.SetAutomationValueAtFrac(0u, static_cast<float>(i) * step, 0.2f);
+
+	// The only ahead point is inside the hold region, and neither neighbor is
+	// close enough to merge. Eviction must move the insertion index back one.
+	constexpr auto frac = 1.0f - 1.5f * step;
+	loop.SetAutomationValueAtFrac(0u, frac, 0.8f);
+
+	const auto curve = loop.GetLane(0u).PublishedPoints.load();
+	ASSERT_TRUE(curve);
+	ASSERT_EQ(capacity, curve->PointCount);
+	EXPECT_FLOAT_EQ(static_cast<float>(capacity - 3u) * step, curve->Points[capacity - 3u].first);
+	EXPECT_EQ(std::make_pair(frac, 0.8f), curve->Points[capacity - 2u]);
+	EXPECT_FLOAT_EQ(static_cast<float>(capacity - 1u) * step, curve->Points.back().first);
 }
 
 TEST(MidiAutomationGlobalSampleOrigin, OverwriteWindowReplacesTouchedFutureRange)
@@ -374,8 +408,10 @@ TEST(MidiAutomationGlobalSampleOrigin, OverwriteWindowReplacesTouchedFutureRange
 	// Replace everything from sample 200 through sample 600 with a held value.
 	loop.OverwriteAutomationWindow(*lane, 200u, 400u, 0.7f);
 
-	std::array<std::pair<float, float>, midi::AutomationLane::MaxPoints> points{};
-	const auto count = loop.SnapshotAutomationLanePoints(*lane, points.data(), points.size());
+	const auto curve = loop.GetLane(*lane).PublishedPoints.load();
+	ASSERT_TRUE(curve);
+	const auto& points = curve->Points;
+	const auto count = curve->PointCount;
 	ASSERT_EQ(2u, count);
 	EXPECT_NEAR(0.10f, points[0].first, 1.0e-6f);
 	EXPECT_NEAR(0.7f, points[0].second, 1.0e-6f);
@@ -402,8 +438,10 @@ TEST(MidiAutomationGlobalSampleOrigin, OverwriteWindowWrapsAcrossLoopBoundary)
 	// Window [900, 1200) wraps and should replace [0.90, 1.0) plus [0.0, 0.20).
 	loop.OverwriteAutomationWindow(*lane, 900u, 300u, 0.6f);
 
-	std::array<std::pair<float, float>, midi::AutomationLane::MaxPoints> points{};
-	const auto count = loop.SnapshotAutomationLanePoints(*lane, points.data(), points.size());
+	const auto curve = loop.GetLane(*lane).PublishedPoints.load();
+	ASSERT_TRUE(curve);
+	const auto& points = curve->Points;
+	const auto count = curve->PointCount;
 	ASSERT_EQ(2u, count);
 	EXPECT_NEAR(0.20f, points[0].first, 1.0e-6f);
 	EXPECT_NEAR(0.6f, points[0].second, 1.0e-6f);
@@ -431,8 +469,10 @@ TEST(MidiAutomationGlobalSampleOrigin, ShortLoopOverwriteRemainsSortedAndBounded
 		loop.OverwriteAutomationWindow(*lane, start, duration, value);
 	}
 
-	std::array<std::pair<float, float>, midi::AutomationLane::MaxPoints> points{};
-	const auto count = loop.SnapshotAutomationLanePoints(*lane, points.data(), points.size());
+	const auto curve = loop.GetLane(*lane).PublishedPoints.load();
+	ASSERT_TRUE(curve);
+	const auto& points = curve->Points;
+	const auto count = curve->PointCount;
 	ASSERT_LE(count, midi::AutomationLane::MaxPoints);
 
 	for (std::size_t i = 1u; i < count; ++i)

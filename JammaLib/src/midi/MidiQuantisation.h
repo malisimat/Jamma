@@ -31,14 +31,7 @@ namespace midi
 	static constexpr std::uint8_t MidiQuantisationFractionCount = 9u;
 	static constexpr int MidiQuantisationDragPixelsPerStep = 32;
 
-	enum class MidiQuantisationGesture : std::uint8_t
-	{
-		Toggle,
-		DragFraction
-	};
-
 	struct MidiQuantisationSettings;
-	struct MidiQuantisationGrainCandidates;
 
 	struct MidiQuantisation
 	{
@@ -143,11 +136,6 @@ namespace midi
 		static std::int64_t BoundarySampleAt(std::int64_t index,
 			std::uint64_t intervalSamps, std::uint64_t divisions) noexcept;
 
-		static MidiQuantisationSettings ApplyGesture(const MidiQuantisationSettings& current,
-			MidiQuantisationGesture gesture,
-			MidiQuantisationFraction fraction,
-			std::uint32_t resolvedGrainSamps) noexcept;
-		static std::uint32_t ResolveGestureGrain(const MidiQuantisationGrainCandidates& candidates) noexcept;
 		static MidiQuantisationSettings ApplyGuiPayload(const MidiQuantisationSettings& current,
 			const int* values,
 			std::size_t valueCount) noexcept;
@@ -272,14 +260,6 @@ namespace midi
 		{
 			return !(*this == o);
 		}
-	};
-
-	struct MidiQuantisationGrainCandidates
-	{
-		std::uint32_t ResolvedTakeGrainSamps = 0u;
-		std::uint32_t PublishedSceneGrainSamps = 0u;
-		std::uint32_t SingleGrainLoopSamps = 0u;
-		std::uint32_t RecordedSamps = 0u;
 	};
 
 	constexpr std::uint32_t MidiQuantisation::StepSamps(const MidiQuantisationSettings& settings) noexcept

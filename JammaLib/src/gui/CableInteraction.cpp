@@ -75,19 +75,19 @@ glm::dvec2 CableInteraction::FannedPoint(glm::dvec2 point, double offset, bool h
 		: glm::dvec2{ offset * turn, offset * spread });
 }
 
+int CableInteraction::SpreadPoint(int first, int last, size_t index, size_t count)
+{
+	if (count < 2u)
+		return first + (last - first) / 2;
+	return first + static_cast<int>((static_cast<long long>(last - first) * index) / (count - 1u));
+}
+
 std::vector<int> CableInteraction::Spread(int first, int last, size_t count)
 {
 	std::vector<int> values;
 	values.reserve(count);
-	if (count == 0u)
-		return values;
-	if (count == 1u)
-	{
-		values.push_back(first + (last - first) / 2);
-		return values;
-	}
 	for (size_t i = 0u; i < count; ++i)
-		values.push_back(first + static_cast<int>((static_cast<long long>(last - first) * i) / (count - 1u)));
+		values.push_back(SpreadPoint(first, last, i, count));
 	return values;
 }
 
@@ -104,7 +104,7 @@ bool CableInteraction::HitTest(const Endpoint& endpoint, utils::Position2d point
 		_DistanceSquared(endpoint.Position, point) <= radius * radius;
 }
 
-std::optional<size_t> CableInteraction::HitEndpoint(const std::vector<Endpoint>& endpoints,
+std::optional<size_t> CableInteraction::HitEndpoint(std::span<const Endpoint> endpoints,
 	utils::Position2d point,
 	float radius)
 {
@@ -130,14 +130,16 @@ CableInteraction::End CableInteraction::ClosestEnd(const Cable& cable, utils::Po
 		? End::Start : End::Finish;
 }
 
-std::optional<size_t> CableInteraction::HitCable(const std::vector<Cable>& cables,
+std::optional<size_t> CableInteraction::HitCable(std::span<const Cable> cables,
 	utils::Position2d point,
-	float radius)
+	float radius, const CableFilter& filter)
 {
 	std::optional<size_t> nearest;
 	float nearestDistance = radius * radius;
 	for (size_t i = 0u; i < cables.size(); ++i)
 	{
+		if (filter && !filter(cables[i], point))
+			continue;
 		const auto curve = CurveControls(cables[i].Route.Kind, cables[i].Start.Position, cables[i].Finish.Position);
 		const glm::vec2 pointer{ point.X, point.Y };
 		float distance = radius * radius + 1.0f;
@@ -164,12 +166,14 @@ std::optional<size_t> CableInteraction::HitCable(const std::vector<Cable>& cable
 }
 
 std::optional<std::pair<size_t, CableInteraction::End>> CableInteraction::HitCableEnd(
-	const std::vector<Cable>& cables, utils::Position2d point, float radius)
+	std::span<const Cable> cables, utils::Position2d point, float radius, const CableFilter& filter)
 {
 	std::optional<std::pair<size_t, End>> nearest;
 	float nearestDistance = radius * radius;
 	for (size_t i = 0u; i < cables.size(); ++i)
 	{
+		if (filter && !filter(cables[i], point))
+			continue;
 		for (const auto end : { End::Start, End::Finish })
 		{
 			const auto& endpoint = end == End::Start ? cables[i].Start : cables[i].Finish;
@@ -186,6 +190,12 @@ std::optional<std::pair<size_t, CableInteraction::End>> CableInteraction::HitCab
 	return nearest;
 }
 
+bool CableInteraction::SameSocket(const Endpoint& lhs, const Endpoint& rhs)
+{
+	return lhs.Kind == rhs.Kind && lhs.TriggerIndex == rhs.TriggerIndex && lhs.StationIndex == rhs.StationIndex &&
+		lhs.Source.has_value() == rhs.Source.has_value() && (!lhs.Source || SameSource(*lhs.Source, *rhs.Source));
+}
+
 bool CableInteraction::Related(const Cable& cable, const Endpoint& endpoint)
 {
 	switch (endpoint.Kind)
@@ -193,7 +203,7 @@ bool CableInteraction::Related(const Cable& cable, const Endpoint& endpoint)
 	case EndpointKind::AdcSource:
 	case EndpointKind::MidiSource:
 		return cable.Start.Source.has_value() && endpoint.Source.has_value() &&
-			_SameSource(cable.Start.Source.value(), endpoint.Source.value());
+			SameSource(cable.Start.Source.value(), endpoint.Source.value());
 	case EndpointKind::TriggerInput:
 		return cable.Route.Kind == RouteKind::Capture &&
 			cable.Finish.TriggerIndex == endpoint.TriggerIndex;
@@ -208,7 +218,7 @@ bool CableInteraction::Related(const Cable& cable, const Endpoint& endpoint)
 	return false;
 }
 
-bool CableInteraction::_SameSource(const io::RigFileRouting::Source& lhs,
+bool CableInteraction::SameSource(const io::RigFileRouting::Source& lhs,
 	const io::RigFileRouting::Source& rhs)
 {
 	return lhs.Kind == rhs.Kind && lhs.AdcChannel == rhs.AdcChannel && lhs.MidiDevice == rhs.MidiDevice;
@@ -240,9 +250,9 @@ bool CableInteraction::Compatible(const Drag& drag, const Endpoint& candidate, c
 			const auto& source = candidate.Source.value();
 			if (source.Kind == io::RigFileRouting::SourceKind::Adc)
 				return std::ranges::find(trigger.CaptureInputs.Audio, source.AdcChannel, &io::RigFile::AudioInput::Channel) == trigger.CaptureInputs.Audio.end() ||
-					(drag.OriginalSource.has_value() && _SameSource(drag.OriginalSource.value(), source));
+					(drag.OriginalSource.has_value() && SameSource(drag.OriginalSource.value(), source));
 			return std::find(trigger.CaptureInputs.Midi.begin(), trigger.CaptureInputs.Midi.end(), source.MidiDevice) == trigger.CaptureInputs.Midi.end() ||
-				(drag.OriginalSource.has_value() && _SameSource(drag.OriginalSource.value(), source));
+				(drag.OriginalSource.has_value() && SameSource(drag.OriginalSource.value(), source));
 		}
 		if (candidate.Kind != EndpointKind::TriggerInput || !candidate.TriggerIndex.has_value())
 			return false;
@@ -262,13 +272,14 @@ bool CableInteraction::Compatible(const Drag& drag, const Endpoint& candidate, c
 std::optional<size_t> CableInteraction::NearestViable(const Drag& drag,
 	const std::vector<Endpoint>& endpoints,
 	const io::RigFile& rig,
-	float radius)
+	float radius, const EndpointFilter& filter)
 {
 	std::optional<size_t> nearest;
 	float nearestDistance = radius * radius;
 	for (size_t i = 0u; i < endpoints.size(); ++i)
 	{
-		if (!Compatible(drag, endpoints[i], rig) || !HitTest(endpoints[i], drag.Pointer, radius))
+		if ((filter && !filter(endpoints[i])) || !Compatible(drag, endpoints[i], rig) ||
+			!HitTest(endpoints[i], drag.Pointer, radius))
 			continue;
 		const auto distance = _DistanceSquared(endpoints[i].Position, drag.Pointer);
 		if (distance <= nearestDistance)
@@ -285,18 +296,15 @@ void CableInteraction::Update(Drag& drag,
 	const std::vector<Endpoint>& endpoints,
 	const io::RigFile& rig,
 	float radius,
-	float hysteresis)
+	float hysteresis, const EndpointFilter& filter)
 {
 	drag.Pointer = pointer;
 	if (drag.Snap)
 	{
-		const auto current = std::find_if(endpoints.begin(), endpoints.end(), [&drag](const auto& endpoint)
+		const auto current = std::find_if(endpoints.begin(), endpoints.end(), [&drag, &filter](const auto& endpoint)
 		{
-			const auto& saved = *drag.Snap;
-			return endpoint.Kind == saved.Kind && endpoint.TriggerIndex == saved.TriggerIndex &&
-				endpoint.StationIndex == saved.StationIndex && endpoint.StationName == saved.StationName &&
-				endpoint.Source.has_value() == saved.Source.has_value() &&
-				(!endpoint.Source || _SameSource(*endpoint.Source, *saved.Source));
+			return SameSocket(endpoint, *drag.Snap) && endpoint.StationName == drag.Snap->StationName &&
+				(!filter || filter(endpoint));
 		});
 		// Scrolling/resizing may move or hide the socket during a captured drag.
 		// Hysteresis applies to the current real socket, never the saved geometry.
@@ -307,8 +315,10 @@ void CableInteraction::Update(Drag& drag,
 			return;
 		}
 	}
-	const auto nearest = NearestViable(drag, endpoints, rig, radius);
-	drag.Snap = nearest.has_value() ? std::optional<Endpoint>(endpoints[nearest.value()]) : std::nullopt;
+	if (const auto nearest = NearestViable(drag, endpoints, rig, radius, filter))
+		drag.Snap = endpoints[*nearest];
+	else
+		drag.Snap.reset();
 }
 
 std::pair<utils::Position2d, utils::Position2d> CableInteraction::Preview(const Drag& drag)
@@ -385,7 +395,7 @@ CableInteraction::Release CableInteraction::ReleaseToCandidate(const Drag& drag,
 	if (!original.has_value())
 		return {};
 	const auto replacement = drag.Snap ? drag.Snap->Source : std::nullopt;
-	if (drag.Snap && (!replacement || _SameSource(*original, *replacement))) return { rig, false };
+	if (drag.Snap && (!replacement || SameSource(*original, *replacement))) return { rig, false };
 	if (replacement && original->Kind == io::RigFileRouting::SourceKind::Adc &&
 		replacement->Kind == io::RigFileRouting::SourceKind::Adc)
 		return { io::RigFileRouting::WithReplacedAdcInput(rig, drag.Route.TriggerIndex,

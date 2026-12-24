@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
-#include <array>
+#include <functional>
+#include <span>
+#include "../graphics/CableRenderer.h"
 #include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
 #include <optional>
@@ -24,6 +26,12 @@ namespace gui
 			size_t TriggerIndex = 0u;
 			RouteKind Kind = RouteKind::Capture;
 			size_t RouteIndex = 0u;
+
+			bool operator==(const Handle&) const = default;
+			bool SameRoute(const Handle& other) const noexcept
+			{
+				return TriggerIndex == other.TriggerIndex && Kind == other.Kind && RouteIndex == other.RouteIndex;
+			}
 		};
 
 		struct Endpoint
@@ -67,9 +75,13 @@ namespace gui
 			bool Changed = false;
 		};
 
+		using CableFilter = std::function<bool(const Cable&, utils::Position2d)>;
+		using EndpointFilter = std::function<bool(const Endpoint&)>;
+
+		static int SpreadPoint(int first, int last, size_t index, size_t count);
 		static std::vector<int> Spread(int first, int last, size_t count);
-		static constexpr int CurveVertexCount = 24;
-		using Curve = std::array<glm::vec2, 4>;
+		static constexpr int CurveVertexCount = graphics::CableRenderer::CurveVertexCount;
+		using Curve = graphics::CableRenderer::Curve;
 		static Curve CurveControls(RouteKind kind, utils::Position2d start, utils::Position2d finish);
 		static glm::vec2 EvaluateCurve(const Curve& curve, float t);
 		struct BoundaryPoint
@@ -83,16 +95,18 @@ namespace gui
 		static std::optional<BoundaryPoint> ResolveBoundary(glm::dvec2 point, utils::Rect2d bounds);
 		static glm::dvec2 FannedPoint(glm::dvec2 point, double offset, bool horizontal, utils::Rect2d bounds);
 		static bool HitTest(const Endpoint& endpoint, utils::Position2d point, float radius);
-		static std::optional<size_t> HitEndpoint(const std::vector<Endpoint>& endpoints,
+		static std::optional<size_t> HitEndpoint(std::span<const Endpoint> endpoints,
 			utils::Position2d point,
 			float radius);
 		static End ClosestEnd(const Cable& cable, utils::Position2d point);
-		static std::optional<size_t> HitCable(const std::vector<Cable>& cables,
+		static std::optional<size_t> HitCable(std::span<const Cable> cables,
 			utils::Position2d point,
-			float radius);
-		static std::optional<std::pair<size_t, End>> HitCableEnd(const std::vector<Cable>& cables,
+			float radius, const CableFilter& filter = {});
+		static std::optional<std::pair<size_t, End>> HitCableEnd(std::span<const Cable> cables,
 			utils::Position2d point,
-			float radius);
+			float radius, const CableFilter& filter = {});
+		static bool SameSource(const io::RigFileRouting::Source& lhs, const io::RigFileRouting::Source& rhs);
+		static bool SameSocket(const Endpoint& lhs, const Endpoint& rhs);
 		static bool Related(const Cable& cable, const Endpoint& endpoint);
 		static float FadeAlpha(float alpha, bool revealed, float elapsedSeconds, bool slow);
 		static bool Revealed(const Cable& cable, bool revealHeld, bool dragging,
@@ -102,20 +116,18 @@ namespace gui
 		static std::optional<size_t> NearestViable(const Drag& drag,
 			const std::vector<Endpoint>& endpoints,
 			const io::RigFile& rig,
-			float radius);
+			float radius, const EndpointFilter& filter = {});
 		static void Update(Drag& drag,
 			utils::Position2d pointer,
 			const std::vector<Endpoint>& endpoints,
 			const io::RigFile& rig,
 			float radius,
-			float hysteresis);
+			float hysteresis, const EndpointFilter& filter = {});
 		static std::pair<utils::Position2d, utils::Position2d> Preview(const Drag& drag);
 		static void Cancel(std::optional<Drag>& drag);
 		static Release ReleaseToCandidate(const Drag& drag, const io::RigFile& rig);
 
 	private:
 		static float _DistanceSquared(utils::Position2d lhs, utils::Position2d rhs);
-		static bool _SameSource(const io::RigFileRouting::Source& lhs,
-			const io::RigFileRouting::Source& rhs);
 	};
 }

@@ -1,5 +1,5 @@
 #include "Workspace.h"
-#include <tuple>
+#include "../engine/Quantiser.h"
 #include "../utils/Timer.h"
 #include <iostream>
 #include "../graphics/GlDrawContext.h"
@@ -15,16 +15,21 @@ using namespace midi;
 using namespace resources;
 using namespace utils;
 
-Workspace::Workspace(utils::Size2d size, std::uint64_t sceneIdentity) : _sceneIdentity(sceneIdentity), _size(size),
+Workspace::Workspace(utils::Size2d size, std::uint64_t sceneIdentity, Quantiser& quantiser,
+	const std::vector<std::shared_ptr<Station>>& stations) :
+	_sceneIdentity(sceneIdentity), _size(size),
+	_quantiser(quantiser), _interaction(_ctrlHandleOverlay, quantiser, stations),
 	_camera(CameraParams(MoveableParams({0, 0}, {0, 0, 420}, 1.0), 0))
-{}
+{
+	_interaction.SetFeedbackSink([this](const std::string& text) { _quantisationFeedback = text; });
+}
 
 base::PointerCursor Workspace::CursorHint() const
 {
 	using Cursor = base::PointerCursor;
-	if (!_editor || !_interaction) return Cursor::Arrow;
-	const auto button = _interaction->OwnsPointer() ? _ctrlHandleOverlay.ActiveButton()
-		: _ctrlHeld && _interaction->EditModeActive() && !_editor->IsEngaged() && !PopupOpen() ? _ctrlHandleOverlay.HitTestButton(_cursorPos) : -1;
+	if (!_editor) return Cursor::Arrow;
+	const auto button = _interaction.OwnsPointer() ? _ctrlHandleOverlay.ActiveButton()
+		: _ctrlHeld && _interaction.EditModeActive() && !_editor->IsEngaged() && !PopupOpen() ? _ctrlHandleOverlay.HitTestButton(_cursorPos) : -1;
 	if (button >= 0) return button == 0 ? Cursor::Horizontal : Cursor::Vertical;
 	const auto captured = _pointer.Captured();
 	const auto control = captured ? captured
@@ -64,11 +69,7 @@ void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset
 		if (acquire) _focusManager.RequestFocus(editor);
 		else if (_focusManager.CurrentFocus() == editor) _focusManager.ClearFocus();
 	};
-	for (auto& edge : _muteMarqueeOutline)
-	{
-		edge = std::make_shared<GuiPanel>(GuiPopupParams::FlatRect(1u,1u,{0.30f,0.75f,1.0f},0.95f));
-		edge->SetVisible(false); AddChild(edge);
-	}
+	for (const auto& edge : _muteMarquee.Outline()) AddChild(edge);
 	_hudPanel = std::make_shared<GuiHud>(hud);
 	AddChild(_hudPanel);
 	GuiSelectorParams selector;
@@ -92,7 +93,7 @@ void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset
 }
 
 void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::shared_ptr<Station>>& stations,
-	QuantiserController& quantisation, const OverlayPresentation& presentation)
+	const OverlayPresentation& presentation)
 {
 	const bool loopEditorEngaged = _editor->IsEngaged();
 	_mainPanel->SetRigSaveEnabled(presentation.RigSaveEnabled);
@@ -101,8 +102,8 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	{
 		_hudPanel->SetLoopEditorMode(loopEditorEngaged);
 		_hudPanel->PrepareOverdubSourcesLocked(_overdubSourceDrag ? _overdubSourceDrag->Output.Trigger.lock() : nullptr);
-		_hudPanel->SetQuantisationFeedback(presentation.QuantisationFeedback);
-		_hudPanel->SetEditModeAlpha(quantisation.PanelAlpha());
+		_hudPanel->SetQuantisationFeedback(_quantisationFeedback);
+		_hudPanel->SetEditModeAlpha(_interaction.PanelAlpha());
 	}
 
 	auto& glCtx = dynamic_cast<GlDrawContext&>(ctx);
@@ -121,7 +122,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 
 	if (!loopEditorEngaged)
 	{
-		auto opacity = ctx.WithOpacity(1.0f - quantisation.PanelAlpha());
+		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		for (auto& station : stations)
 			station->Draw(ctx);
 	}
@@ -138,7 +139,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 
 
 	{
-		auto opacity = ctx.WithOpacity(1.0f - quantisation.PanelAlpha());
+		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		for (auto& child : _guiChildren)
 			if (child && child != _mainPanel && child != _selectionPanel && child != _hudPanel)
 				child->Draw(ctx);
@@ -148,7 +149,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	_editor->DrawFeedback(ctx);
 	if (!_popupManager.HasDialog()) _editor->Draw(ctx);
 	{
-		auto opacity = ctx.WithOpacity(1.0f - quantisation.PanelAlpha());
+		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		_mainPanel->Draw(ctx);
 		_selectionPanel->Draw(ctx);
 	}
@@ -158,12 +159,15 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 }
 
 void Workspace::DrawWorldLocked(DrawContext& ctx, DrawPass pass, const std::vector<std::shared_ptr<Station>>& stations,
-	QuantiserController& quantisation, const PerformanceGroups& groups, WorldPresentation presentation)
+	const PerformanceGroups& groups, WorldPresentation presentation)
 {
+	// Quantisation ticking can change suppression partway through this draw.
+	const bool editControlsSuppressed = EditControlsSuppressed();
+	const auto backgroundCommand = _VisibleBackgroundCommand(editControlsSuppressed || presentation.QuantisationResetRequested);
 
-	if ((_muteMarqueeActive || _muteMarqueeCancelRequested) &&
+	if (_muteMarquee.HandlesInput() &&
 		(_popupManager.IsOpen() || _editor->IsEngaged() || !_muteController || !_muteController->MuteMarqueeActive()))
-		_CancelMuteMarqueeLocked(stations);
+		_muteMarquee.CancelLocked(_MarqueeContext(stations));
 	if (_overdubSourceDrag && (_popupManager.IsOpen() || _editor->IsEngaged() || !_OverdubSourceDragCurrentLocked(stations)))
 		_CancelOverdubSourceDrag();
 	auto& glCtx = dynamic_cast<GlDrawContext&>(ctx);
@@ -178,7 +182,7 @@ void Workspace::DrawWorldLocked(DrawContext& ctx, DrawPass pass, const std::vect
 	if (PASS_SCENE == pass)
 	{
 		const auto now = Timer::GetTime();
-		quantisation.Tick(now);
+		_interaction.Tick(now);
 	}
 
 	const bool probeBound = _compositor.SetWorldPresentation(glCtx,
@@ -187,16 +191,16 @@ void Workspace::DrawWorldLocked(DrawContext& ctx, DrawPass pass, const std::vect
 			PASS_SCENE == pass && _editor->IsEngaged() ? _editor->ProbeEyeLocal() : glm::vec3{} });
 	_editor->ApplyToModels();
 	if (_selectionPanel && (!_selectionPanel->IsVisible() || !_selectionPanel->IsEnabled()
-		|| _popupManager.IsOpen() || _editor->IsEngaged() || presentation.EditControlsSuppressed))
+		|| _popupManager.IsOpen() || _editor->IsEngaged() || editControlsSuppressed))
 		_selectionPanel->ClearPerformanceGroupPointerState();
 	const bool sourcePreview = PASS_SCENE == pass && _overdubSourceDrag && !_overdubSourceDrag->Clear;
-	const bool marqueePreview = PASS_SCENE == pass && _muteMarqueeActive && _selector->MuteMarqueeRectangle().has_value();
+	auto marqueePreview = PASS_SCENE == pass ? _muteMarquee.PreviewLocked(stations, *_selector) : std::nullopt;
 	const auto hoveredGroup = PASS_SCENE == pass && _selectionPanel && !_popupManager.IsOpen()
-		&& !_editor->IsEngaged() && !presentation.EditControlsSuppressed
+		&& !_editor->IsEngaged() && !editControlsSuppressed
 		? _selectionPanel->HoveredPerformanceGroup() : std::nullopt;
 	const auto mutePreview = hoveredGroup && !hoveredGroup->first ? groups.Mute.Get(hoveredGroup->second) : nullptr;
 	const auto selectionPreview = hoveredGroup && hoveredGroup->first ? groups.Selection.Get(hoveredGroup->second) : nullptr;
-	const bool backgroundPreview = PASS_SCENE == pass && presentation.BackgroundPreview && !marqueePreview;
+	const bool backgroundPreview = PASS_SCENE == pass && backgroundCommand.has_value() && !marqueePreview;
 	std::vector<GroupTargetId> livePreviewTargets;
 	if (mutePreview || selectionPreview)
 		for (const auto& station : stations)
@@ -236,30 +240,12 @@ void Workspace::DrawWorldLocked(DrawContext& ctx, DrawPass pass, const std::vect
 							: member({ GroupTargetKind::MidiLoop, station->Id(), take->Id(), loop->Id() }));
 			}
 		}
-	if (marqueePreview)
-	{
-		previewMembers.clear();
-		const auto hit = [&](const auto& station, const auto& take, const std::string& loopId) {
-			return std::any_of(_muteMarqueeHits.begin(),_muteMarqueeHits.end(),[&](const auto& id) {
-				return id.StationId == station->Id() && (id.Kind == GroupTargetKind::Station ||
-					(take && id.TakeId == take->Id() && (id.Kind == GroupTargetKind::Take || id.EntityId == loopId)));
-			});
-		};
-		for (const auto& station : stations)
-		{
-			previewMembers[station->GlobalId()] = hit(station,std::shared_ptr<LoopTake>{},{});
-			for (const auto& take : station->GetLoopTakes())
-			{
-				previewMembers[take->GlobalId()] = hit(station,take,{});
-				for (const auto& loop : take->GetLoops()) if (loop->Model()) previewMembers[loop->Model()->GlobalId()] = hit(station,take,loop->Id());
-				for (const auto& loop : take->GetMidiLoops()) if (loop->Model()) previewMembers[loop->Model()->GlobalId()] = hit(station,take,{});
-			}
-		}
-	}
+	if (marqueePreview) previewMembers = std::move(*marqueePreview);
 	if (sourcePreview) previewMembers = _OverdubSourcePreviewMembersLocked(stations);
 
-	const bool selectionTint = backgroundPreview ? presentation.BackgroundSelectionPreview : selectionPreview != nullptr;
-	glCtx.SetGroupPreview(sourcePreview || marqueePreview || backgroundPreview || mutePreview || selectionPreview,
+	const bool selectionTint = backgroundPreview
+		? backgroundCommand == SceneSelector::BackgroundCommand::SelectAll : selectionPreview != nullptr;
+	glCtx.SetGroupPreview(sourcePreview || marqueePreview.has_value() || backgroundPreview || mutePreview || selectionPreview,
 		selectionTint ? glm::vec3(1.0f, 0.875f, 0.208f) : glm::vec3(0.259f, 0.588f, 1.0f), std::move(previewMembers), sourcePreview || !backgroundPreview);
 	for (auto& station : stations)
 	{
@@ -270,7 +256,7 @@ void Workspace::DrawWorldLocked(DrawContext& ctx, DrawPass pass, const std::vect
 
 void Workspace::ResizeLocked(utils::Size2d size, const std::vector<std::shared_ptr<Station>>& stations)
 {
-	_CancelMuteMarqueeLocked(stations);
+	_muteMarquee.CancelLocked(_MarqueeContext(stations));
 	_CancelOverdubSourceDrag();
 	_size = size;
 	_editor->SetSize(_size);
@@ -596,10 +582,10 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	{
 		auto masterCandidate = _MasterCandidateLocked(stations);
 		if (masterCandidate.Target && presentation.MasterConfig)
-			masterCandidate.Name = _quantiser->DescribeMasterTarget(masterCandidate.Target, masterCandidate.Depth,
+			masterCandidate.Name = _quantiser.DescribeMasterTarget(masterCandidate.Target, masterCandidate.Depth,
 				stations, presentation.MasterSampleRate, *presentation.MasterConfig);
-		_settingsControls->RefreshMasterPresentation(masterCandidate.Name, _quantiser->MasterStatus(),
-			_quantiser->CurrentMasterDescription());
+		_settingsControls->RefreshMasterPresentation(masterCandidate.Name, _quantiser.MasterStatus(),
+			_quantiser.CurrentMasterDescription());
 	}
 	if (_selectionPanel) _selectionPanel->RefreshPerformanceGroups(groups);
 	if (_hudPanel)
@@ -609,174 +595,31 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 		if (_mainPanel) _mainPanel->SetOccupiedTopBounds(
 			_selectionPanel ? _selectionPanel->TopPanelLayout().PresentedBounds : Rect2d{}, _hudPanel->OccupiedTopStripBounds());
 	}
-	if (_muteMarqueeActive || _muteMarqueeCancelRequested)
+	if (_muteMarquee.HandlesInput())
 	{
-		if (_popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting || presentation.RigSaveInProgress) _CancelMuteMarqueeLocked(stations);
-		else _UpdateMuteMarqueeLocked(stations);
+		const auto context = _MarqueeContext(stations);
+		if (_popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting || presentation.RigSaveInProgress)
+			_muteMarquee.CancelLocked(context);
+		else
+			_muteMarquee.UpdateLocked(context);
 	}
 	return stationsMoved || cameraMoved;
 }
 
-std::vector<const base::GuiElement*> Workspace::_MuteMarqueeMembershipLocked(const std::vector<std::shared_ptr<Station>>& stations) const
+void Workspace::CancelBackgroundClick(StationAccess access)
 {
-    std::vector<const base::GuiElement*> members;
-    for (const auto& station : stations)
-    {
-        if (!station) continue; members.push_back(station.get());
-        for (const auto& take : station->GetLoopTakes())
-        {
-            members.push_back(take.get());
-            for (const auto& loop : take->GetLoops()) members.push_back(loop.get());
-            for (const auto& loop : take->GetMidiLoops()) if (loop->Model()) members.push_back(loop->Model().get());
-        }
-    }
-    return members;
+	if (_muteMarquee.HandlesInput())
+	{
+		std::scoped_lock lock(access.Mutex);
+		_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
+	}
+	else _selector->ClearBackgroundClick();
 }
 
-void Workspace::_CancelMuteMarqueeLocked(const std::vector<std::shared_ptr<Station>>& stations)
+MuteMarquee::Context Workspace::_MarqueeContext(const MuteMarquee::Stations& stations) const
 {
-    if (!_muteMarqueeActive && !_muteMarqueeCancelRequested) return;
-    _muteMarqueeRelease |= _muteMarqueeActive;
-    _muteMarqueeActive = false;
-    _selector->ClearBackgroundClick();
-    _muteMarqueeHits.clear(); _muteMarqueeMembership.clear();
-    for (auto& edge : _muteMarqueeOutline) if (edge) edge->SetVisible(false);
-    _muteMarqueeCancelRequested = _muteController && _muteController->MuteMarqueeActive()
-        && !_muteController->CancelMuteMarquee(stations,_publishMute);
-}
-
-std::vector<GroupTargetId> Workspace::_MuteMarqueeTargetsLocked(const std::vector<std::shared_ptr<Station>>& stations,
-    utils::Rect2d rectangle, base::SelectDepth depth) const
-{
-    std::vector<GroupTargetId> hits;
-    if (!_size.Width || !_size.Height) return hits;
-    const auto view = _camera.ViewMatrix();
-    const glm::vec3 right{view[0][0],view[1][0],view[2][0]}, up{view[0][1],view[1][1],view[2][1]};
-    const auto project = [&](glm::vec3 point) -> std::optional<Position2d>
-    {
-        const auto clip = _viewProj * glm::vec4(point,1.0f);
-        if (!(clip.w > 0.000001f) || clip.z < -clip.w || clip.z > clip.w) return {};
-        const auto x = (clip.x / clip.w + 1.0f) * 0.5f * static_cast<float>(_size.Width);
-        const auto y = (clip.y / clip.w + 1.0f) * 0.5f * static_cast<float>(_size.Height);
-        if (!std::isfinite(x) || !std::isfinite(y)) return {};
-        return Position2d{static_cast<int>(std::clamp(x,-1000000.0f,1000000.0f)),
-            static_cast<int>(std::clamp(y,-1000000.0f,1000000.0f))};
-    };
-    struct Column { std::shared_ptr<Station> Owner; glm::vec3 Centre; Position2d Pixel; int HalfWidth; int HalfHeight; };
-    std::vector<Column> columns;
-    for (const auto& station : stations)
-    {
-        if (!station || !station->IsVisible() || station->MembershipRemoving()) continue;
-        const auto position = station->PresentationModelPosition();
-        const glm::vec3 centre{position.X,position.Y,position.Z};
-        const auto pixel = project(centre);
-        const auto edge = project(centre + right * (300.0f * std::abs(static_cast<float>(station->ModelScale()))));
-        const auto top = project(centre + up * std::abs(station->TopCapModelPosition().Y - position.Y));
-        if (!pixel || !edge || !top) continue;
-        columns.push_back({station,centre,*pixel,(std::max)(1,std::abs(edge->X-pixel->X)),(std::max)(1,std::abs(top->Y-pixel->Y))});
-    }
-    std::sort(columns.begin(),columns.end(),[](const auto& a,const auto& b) { return a.Pixel.X < b.Pixel.X; });
-    constexpr int gap = 4;
-    const auto intersects = [&](utils::Rect2d bounds)
-    {
-        bounds.Left = (std::max)(bounds.Left,0); bounds.Right = (std::min)(bounds.Right,static_cast<int>(_size.Width));
-        bounds.Bottom = (std::max)(bounds.Bottom,GuiStyle::StatusBarHeight); bounds.Top = (std::min)(bounds.Top,static_cast<int>(_size.Height));
-        return bounds.Left <= bounds.Right && bounds.Bottom <= bounds.Top &&
-            rectangle.Left <= bounds.Right && rectangle.Right >= bounds.Left && rectangle.Bottom <= bounds.Top && rectangle.Top >= bounds.Bottom;
-    };
-    for (std::size_t i = 0u; i < columns.size(); ++i)
-    {
-        const auto& column = columns[i];
-        const auto leftHalf = i ? (column.Pixel.X-columns[i-1u].Pixel.X)/2 : columns.size()>1u ? (columns[1u].Pixel.X-column.Pixel.X)/2 : column.HalfWidth;
-        const auto rightHalf = i+1u<columns.size() ? (columns[i+1u].Pixel.X-column.Pixel.X)/2 : i ? leftHalf : column.HalfWidth;
-        const auto left = column.Pixel.X-(std::max)(1,leftHalf-gap), rightEdge = column.Pixel.X+(std::max)(1,rightHalf-gap);
-        if (depth == base::DEPTH_STATION)
-        {
-            if (intersects({left,column.Pixel.Y-column.HalfHeight,rightEdge,column.Pixel.Y+column.HalfHeight}))
-                hits.push_back({GroupTargetKind::Station,column.Owner->Id(),{},{}});
-            continue;
-        }
-        const auto scale = static_cast<float>(column.Owner->ModelScale());
-        for (const auto& take : column.Owner->GetLoopTakes())
-        {
-            if (!take || !take->IsVisible() || take->IsCaptureCancelled()) continue;
-            const auto position = take->ModelPosition();
-            const auto centre = column.Centre + glm::vec3{position.X,position.Y,position.Z} * scale;
-            const auto pixel = project(centre);
-            const auto top = project(centre + up * (static_cast<float>(take->GetSize().Height) * std::abs(scale * static_cast<float>(take->ModelScale())) * 0.5f));
-            if (!pixel || !top) continue;
-            const auto halfHeight = (std::max)(1,std::abs(top->Y-pixel->Y));
-            // Loop depth deliberately shares the take band and whole-take mute fanout.
-            if (intersects({left,pixel->Y-halfHeight,rightEdge,pixel->Y+halfHeight}))
-                hits.push_back({GroupTargetKind::Take,column.Owner->Id(),take->Id(),{}});
-        }
-    }
-    return hits;
-}
-
-void Workspace::_UpdateMuteMarqueeLocked(const std::vector<std::shared_ptr<Station>>& stations)
-{
-    if (!_muteMarqueeActive) return;
-    if (!_muteController || !_muteController->MuteMarqueeActive() || _muteMarqueeCancelRequested ||
-        (_hudPanel && _muteMarqueeRigRevision != _hudPanel->CurrentRigRevision()) ||
-        _MuteMarqueeMembershipLocked(stations) != _muteMarqueeMembership)
-    { _CancelMuteMarqueeLocked(stations); return; }
-    const auto rectangle = _selector->MuteMarqueeRectangle();
-    if (!rectangle) return;
-    auto hits = _MuteMarqueeTargetsLocked(stations,*rectangle,_selector->CurrentSelectDepth());
-    const auto less = [](const auto& a, const auto& b) { return std::tie(a.Kind,a.StationId,a.TakeId,a.EntityId) < std::tie(b.Kind,b.StationId,b.TakeId,b.EntityId); };
-    std::sort(hits.begin(),hits.end(),less); hits.erase(std::unique(hits.begin(),hits.end()),hits.end());
-    if (hits != _muteMarqueeHits)
-    {
-        if (!_muteController->PreviewMuteMarquee(hits,stations,_publishMute)) { _CancelMuteMarqueeLocked(stations); return; }
-        _muteMarqueeHits = std::move(hits);
-    }
-    const auto width = static_cast<unsigned int>((std::max)(1,rectangle->Right - rectangle->Left));
-    const auto height = static_cast<unsigned int>((std::max)(1,rectangle->Top - rectangle->Bottom));
-    const std::array<Position2d,4u> positions{{{rectangle->Left,rectangle->Bottom},{rectangle->Left,rectangle->Top},{rectangle->Left,rectangle->Bottom},{rectangle->Right,rectangle->Bottom}}};
-    for (std::size_t i = 0u; i < _muteMarqueeOutline.size(); ++i)
-    {
-        _muteMarqueeOutline[i]->SetPosition(positions[i]); _muteMarqueeOutline[i]->SetSize(i < 2u ? Size2d{width,1u} : Size2d{1u,height});
-        _muteMarqueeOutline[i]->SetVisible(true);
-    }
-}
-
-std::optional<ActionResult> Workspace::_RouteMuteMarqueeTouch(TouchAction action, StationAccess access, const InputPresentation& presentation)
-{
-    const bool mouse = action.Touch == TouchAction::TOUCH_MOUSE, down = action.State == TouchAction::TOUCH_DOWN;
-    if (mouse && down && action.Index == 1) _muteMarqueeRelease = false;
-    if (mouse && !down && action.Index == 1 && _muteMarqueeRelease)
-    { _muteMarqueeRelease = false; return ActionResult{true}; }
-    if (!_muteMarqueeActive && !_muteMarqueeCancelRequested) return std::nullopt;
-    std::scoped_lock lock(access.Mutex);
-    if (!_muteController || !_muteController->MuteMarqueeActive() ||
-        (_hudPanel && _muteMarqueeRigRevision != _hudPanel->CurrentRigRevision()) ||
-        _MuteMarqueeMembershipLocked(access.Stations) != _muteMarqueeMembership ||
-        _muteMarqueeCancelRequested || presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen ||
-        presentation.QuantisationResetRequested || _popupManager.IsOpen() || _editor->IsEngaged() || EditControlsSuppressed() ||
-        (mouse && down && action.Index != 4))
-    {
-        _CancelMuteMarqueeLocked(access.Stations);
-        if (mouse && down && action.Index == 1) _muteMarqueeRelease = false;
-        if (mouse && !down && action.Index == 1) { _muteMarqueeRelease = false; return ActionResult{true}; }
-        return std::nullopt;
-    }
-    if (!mouse || down || action.Index != 1) return ActionResult{true};
-    const bool moved = action.Position != _selector->BackgroundPressPosition() || _selector->MuteMarqueeRectangle().has_value();
-    if (moved)
-    {
-        actions::TouchMoveAction finalMove; finalMove.Touch = TouchAction::TOUCH_MOUSE; finalMove.Position = action.Position; finalMove.MouseButtonsDown = 2u;
-        _selector->MoveBackgroundClick(finalMove,true); _UpdateMuteMarqueeLocked(access.Stations);
-    }
-    if (_muteMarqueeActive)
-    {
-        _muteController->CommitMuteMarquee(); _selector->ClearBackgroundClick(); _muteMarqueeActive = false;
-        _muteMarqueeHits.clear(); _muteMarqueeMembership.clear();
-        for (auto& edge : _muteMarqueeOutline) edge->SetVisible(false);
-        if (!moved) _inputCommands.MuteAll = false;
-    }
-    _muteMarqueeRelease = false;
-    return ActionResult{true};
+	return { stations, *_selector, _muteController, _publishMute,
+		_hudPanel ? std::optional{ _hudPanel->CurrentRigRevision() } : std::nullopt, _camera, _viewProj, _size };
 }
 
 std::map<std::vector<unsigned int>, bool> Workspace::_OverdubSourcePreviewMembersLocked(const std::vector<std::shared_ptr<Station>>& stations) const
@@ -852,7 +695,7 @@ std::optional<ActionResult> Workspace::_RouteOverdubSourceTouch(TouchAction acti
 	}
 	if (blocked || !mouse || !down || (action.Index != 0 && action.Index != 2) ||
 		!(action.Modifiers & Action::MODIFIER_SHIFT) || (action.Modifiers & (Action::MODIFIER_CTRL | Action::MODIFIER_ALT)) ||
-		_pointer.Captured() || _camera.IsBackgroundDragging() || _isSceneTouching || _interaction->OwnsPointer() ||
+		_pointer.Captured() || _camera.IsBackgroundDragging() || _isSceneTouching || _interaction.OwnsPointer() ||
 		!_hudPanel || _hudPanel->HasCableDrag()) return std::nullopt;
 	std::scoped_lock lock(access.Mutex);
 	const auto output = _hudPanel->OverdubOutputAt(_hudPanel->GlobalToLocal(action.Position));
@@ -873,7 +716,16 @@ std::optional<ActionResult> Workspace::_RouteOverdubSourceTouch(TouchAction acti
 
 actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
 {
-	if (auto result = _RouteMuteMarqueeTouch(action, access, presentation)) return *result;
+	if (_muteMarquee.HandlesInput())
+	{
+		std::scoped_lock lock(access.Mutex);
+		const bool blocked = presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen ||
+			presentation.QuantisationResetRequested || _popupManager.IsOpen() || _editor->IsEngaged() || EditControlsSuppressed();
+		const auto result = _muteMarquee.TouchLocked(action, _MarqueeContext(access.Stations), blocked);
+		if (result == MuteMarquee::TouchResult::UnmuteAll) _inputCommands.MuteAll = false;
+		if (result != MuteMarquee::TouchResult::Ignored) return {true};
+	}
+	if (_muteMarquee.ConsumePendingRelease(action)) return {true};
 	if (auto result = _RouteOverdubSourceTouch(action, access, presentation)) return *result;
 	if (presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen || _popupManager.IsOpen() || EditControlsSuppressed())
 		_editor->CancelInput();
@@ -892,15 +744,13 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 
 actions::ActionResult Workspace::OnMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
 {
-	if (_muteMarqueeActive || _muteMarqueeCancelRequested)
+	if (_muteMarquee.HandlesInput())
 	{
 		if (action.Touch != TouchAction::TOUCH_MOUSE) return {true};
 		std::scoped_lock lock(access.Mutex); _cursorPos = action.Position;
-		if (_muteMarqueeCancelRequested || presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen ||
-			presentation.QuantisationResetRequested || _popupManager.IsOpen() || _editor->IsEngaged() || EditControlsSuppressed() ||
-			action.MouseButtonsDown != 2u || action.Modifiers != Action::MODIFIER_NONE) _CancelMuteMarqueeLocked(access.Stations);
-		// Presentation samples the latest rectangle once per frame; release still applies its final position.
-		else _selector->MoveBackgroundClick(action,true);
+		const bool blocked = presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen ||
+			presentation.QuantisationResetRequested || _popupManager.IsOpen() || _editor->IsEngaged() || EditControlsSuppressed();
+		_muteMarquee.MoveLocked(action, _MarqueeContext(access.Stations), blocked);
 		return {true};
 	}
     if (!_overdubSourceDrag && _hudPanel)
@@ -938,7 +788,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 	{
 		// File controls remain reachable; their owner performs operation admission.
 		if (!_popupManager.IsOpen() && !presentation.RigSaveDialogOpen)
-			if (auto result = _RouteSettingsTouch(action, access, presentation)) return *result;
+			if (auto result = _RouteSettingsTouch(action)) return *result;
 		return ActionResult::NoAction();
 	}
 	ActionResult res;
@@ -968,7 +818,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 		{
 			{
 				std::scoped_lock lock(access.Mutex);
-				if (*command == SceneSelector::BackgroundCommand::SelectAll) _SelectAllLocalLocked(access, presentation);
+				if (*command == SceneSelector::BackgroundCommand::SelectAll) _SelectAllLocalLocked(access);
 				else
 				{
 					_inputCommands.MuteAll = *command == SceneSelector::BackgroundCommand::MuteAll;
@@ -1014,15 +864,15 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 	}
 	// Existing captures and drafts keep their gesture. Fresh panel/HUD hits
 	// precede projected station overlays, which may lie behind these controls.
-	if (!EditControlsSuppressed() && !_interaction->OwnsPointer())
-		if (auto settingsResult = _RouteSettingsTouch(action, access, presentation)) return *settingsResult;
+	if (!EditControlsSuppressed() && !_interaction.OwnsPointer())
+		if (auto settingsResult = _RouteSettingsTouch(action)) return *settingsResult;
 	if (_pointer.IsCapturedBy(PointerInteraction::Owner::Hud))
 	{
 		std::scoped_lock lock(access.Mutex);
 		return _pointer.DispatchCapture(action, PointerInteraction::Release::AnyUp, true);
 	}
 	if (!EditControlsSuppressed() && !_pointer.Captured() && !_camera.IsBackgroundDragging() && !_isSceneTouching &&
-		!_editor->OwnsPointer() && !_editor->IsOrbitDragging() && !_interaction->OwnsPointer() && _hudPanel &&
+		!_editor->OwnsPointer() && !_editor->IsOrbitDragging() && !_interaction.OwnsPointer() && _hudPanel &&
 		(_hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(action.Position)) || _hudPanel->HasCableDrag()))
 	{
 		// Routing callbacks require scene serialization; focus follows after unlock.
@@ -1040,14 +890,14 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 			return result;
 		}
 	}
-	if (_ctrlHeld && !_editor->IsEngaged() && !_pointer.Captured() && !_interaction->OwnsPointer()
+	if (_ctrlHeld && !_editor->IsEngaged() && !_pointer.Captured() && !_interaction.OwnsPointer()
 		&& !_camera.IsBackgroundDragging() && !_isSceneTouching && !_focusManager.IsEditingText())
 	{
 		std::scoped_lock lock(access.Mutex);
 		if (auto rack = _UpdateVstCtrlHoverLocked(access.Stations, true))
 		{
-			_interaction->OnCtrlModifierChanged(false, action.GetActionTime(),
-				InteractionContextLocked(access, presentation), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
+			_interaction.OnCtrlModifierChanged(false, action.GetActionTime(),
+				InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 			_stationControls.CancelBinPress();
 			auto result = rack->OnAction(rack->GlobalToLocal(action));
 			if (pointerPress)
@@ -1064,12 +914,12 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 			if (auto label = station->GetGuiRack()->StationLabel(); label && station->GetGuiRack()->IsInView(_size))
 				if (label->Touch(label->GlobalToLocal(action))) return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
-	if (!_editor->IsEngaged() && !_interaction->OwnsPointer() &&
+	if (!_editor->IsEngaged() && !_interaction.OwnsPointer() &&
 		_stationControls.Touch(action, [this, &access, &presentation](auto intent) {
 			_inputCommands.StationControl = std::move(intent);
 		}))
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
-	if (_interaction->OwnsPointer() || (EditControlsSuppressed() && !_editor->IsEngaged()))
+	if (_interaction.OwnsPointer() || (EditControlsSuppressed() && !_editor->IsEngaged()))
 	{
 		if (auto overlay = _RouteQuantisationTouch(action, access, presentation))
 			return *overlay;
@@ -1201,16 +1051,14 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 	{
 		// Resolve actual targets: the pass-through HUD spans the viewport but
 		// must not claim its empty space as a control.
-		_ResolveHoverPath2d(_pointer.HoverScratch(), access, presentation); // Includes station racks and controls.
+		_ResolveHoverPath2d(_pointer.HoverScratch(), access); // Includes station racks and controls.
 		// Chords retain camera/selection meaning; only a single-button empty hit starts a click.
 		if (_pointer.HoverScratch().empty() && _selector->CurrentHover().empty() && _hoverPath3d.empty() && _selector->BeginBackgroundClick(action))
 		{
 			if (_selector->OwnsPlainMiddleBackground() && _muteController)
 			{
 				std::scoped_lock lock(access.Mutex);
-				_muteMarqueeActive = _muteController->BeginMuteMarquee(access.Stations);
-				if (!_muteMarqueeActive) { _selector->ClearBackgroundClick(); _muteMarqueeRelease = true; }
-				else { _muteMarqueeMembership = _MuteMarqueeMembershipLocked(access.Stations); _muteMarqueeRigRevision = _hudPanel ? _hudPanel->CurrentRigRevision() : 0u; }
+				_muteMarquee.BeginLocked(_MarqueeContext(access.Stations));
 			}
 			_camera.CancelBackgroundCoast();
 			_cameraPointerPreservesIdle = true;
@@ -1218,7 +1066,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 		}
 	}
 
-	return _BeginBackgroundDrag(action, access, presentation);
+	return _BeginBackgroundDrag(action);
 }
 
 actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
@@ -1241,7 +1089,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 	}
 	if (!_popupManager.IsOpen() && !EditControlsSuppressed() && !_pointer.Captured() &&
         !_camera.IsBackgroundDragging() && !_isSceneTouching && !_editor->OwnsPointer() && !_editor->IsOrbitDragging() &&
-        !_interaction->OwnsPointer() && _hudPanel)
+        !_interaction.OwnsPointer() && _hudPanel)
     {
         std::scoped_lock lock(access.Mutex);
         const auto point=_hudPanel->GlobalToLocal(action.Position);
@@ -1269,18 +1117,18 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 		std::scoped_lock lock(access.Mutex);
 		const bool enabled = _ctrlHeld && !_popupManager.IsOpen() && !_editor->IsEngaged()
 			&& !presentation.RigSaveDialogOpen && !_focusManager.IsEditingText() && !_pointer.Captured()
-			&& !_interaction->OwnsPointer() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
+			&& !_interaction.OwnsPointer() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
 		const bool rackHovered = _UpdateVstCtrlHoverLocked(access.Stations, enabled) != nullptr;
-		if (rackHovered || (enabled && !_interaction->EditModeActive()))
-			_interaction->OnCtrlModifierChanged(!rackHovered, action.GetActionTime(),
-				InteractionContextLocked(access, presentation), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
+		if (rackHovered || (enabled && !_interaction.EditModeActive()))
+			_interaction.OnCtrlModifierChanged(!rackHovered, action.GetActionTime(),
+				InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 		if (rackHovered)
 		{
 			_stationControls.CancelBinPress();
 			return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 		}
 	}
-	if (!_popupManager.IsOpen() && !_editor->IsEngaged() && !_interaction->OwnsPointer())
+	if (!_popupManager.IsOpen() && !_editor->IsEngaged() && !_interaction.OwnsPointer())
 	{
 		for (const auto& station : access.Snapshot())
 		{
@@ -1294,10 +1142,10 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 	}
 	if (!_popupManager.IsOpen() && !_editor->IsEngaged() && _stationControls.Move(action))
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
-	if (_interaction->OwnsPointer())
+	if (_interaction.OwnsPointer())
 	{
 		if (action.MouseButtonsDown == 0u)
-			_interaction->CancelInteraction();
+			_interaction.CancelInteraction();
 		else if (auto overlay = _RouteQuantisationMove(action, access, presentation))
 			return *overlay;
 		return ActionResult::NoAction();
@@ -1312,7 +1160,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 	const std::array<std::shared_ptr<GuiElement>, 2> panels{ _selectionPanel, _mainPanel };
 	if (auto panelResult = _pointer.RoutePanels(action, panels,
 		EditControlsSuppressed() || _camera.IsBackgroundDragging() || _isSceneTouching
-			|| _editor->OwnsPointer() || _editor->IsOrbitDragging() || _interaction->OwnsPointer()))
+			|| _editor->OwnsPointer() || _editor->IsOrbitDragging() || _interaction.OwnsPointer()))
 		return *panelResult;
 	if (!EditControlsSuppressed() && _editor->IsEngaged() && !_editor->OwnsPointer() && !_editor->IsOrbitDragging() && _hudPanel)
 	{
@@ -1330,7 +1178,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 	}
 
 	if (_camera.IsBackgroundDragging() && (0u != action.MouseButtonsDown))
-		return _UpdateBackgroundDrag(action, access, presentation);
+		return _UpdateBackgroundDrag(action);
 
 	if (auto active = _pointer.Captured())
 	{
@@ -1343,7 +1191,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 	}
 
 	if (_isSceneTouching)
-		return _UpdateBackgroundDrag(action, access, presentation);
+		return _UpdateBackgroundDrag(action);
 	{
 		auto selectionMove = _selector->OnAction(_selector->ParentToLocal(action));
 		if (selectionMove.IsEaten)
@@ -1367,27 +1215,22 @@ void Workspace::OnSettingsHidden(const std::shared_ptr<base::GuiElement>& subtre
 	_pointer.OnSubtreeHidden(subtree, _focusManager);
 }
 
-std::optional<actions::ActionResult> Workspace::_RouteSettingsTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
+std::optional<actions::ActionResult> Workspace::_RouteSettingsTouch(actions::TouchAction action)
 {
 	const std::array<std::shared_ptr<GuiElement>, 2> panels{ _selectionPanel, _mainPanel };
 	return _pointer.RoutePanels(action, panels, _focusManager,
 		_camera.IsBackgroundDragging() || _isSceneTouching || _editor->OwnsPointer()
-			|| _editor->IsOrbitDragging() || _interaction->OwnsPointer());
+			|| _editor->IsOrbitDragging() || _interaction.OwnsPointer());
 }
 
-bool Workspace::BackgroundPreviewActive(StationAccess access, const InputPresentation& presentation) const
+std::optional<SceneSelector::BackgroundCommand> Workspace::_VisibleBackgroundCommand(bool suppressed) const
 {
-	return _selector->BackgroundPreview().has_value() && !_popupManager.IsOpen()
-		&& !EditControlsSuppressed() && !_editor->IsEngaged()
-		&& !presentation.QuantisationResetRequested;
+	const auto command = _selector->BackgroundPreview();
+	return command && !suppressed && !_popupManager.IsOpen() && !_editor->IsEngaged()
+		? command : std::nullopt;
 }
 
-bool Workspace::BackgroundSelectionPreviewActive(StationAccess access, const InputPresentation& presentation) const
-{
-	return BackgroundPreviewActive(access, presentation) && _selector->BackgroundPreview() == SceneSelector::BackgroundCommand::SelectAll;
-}
-
-void Workspace::_SelectAllLocalLocked(StationAccess access, const InputPresentation& presentation)
+void Workspace::_SelectAllLocalLocked(StationAccess access)
 {
 	CollapseRacksLocked(access.Stations);
 	_editor->SelectionCommittedLocked({}); // Prune before aggregate selection can reselect old identities.
@@ -1405,7 +1248,7 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 	}
 	// Resolve GUI ownership before taking the scene lock: station snapshots also lock it.
 	std::vector<std::weak_ptr<base::GuiElement>> guiPath;
-	_ResolveHoverPath2d(guiPath, access, presentation);
+	_ResolveHoverPath2d(guiPath, access);
 	std::unique_lock lock(access.Mutex);
 	bool isSelected = false;
 	auto tweakState = base::Tweakable::TweakState::TWEAKSTATE_NONE;
@@ -1487,8 +1330,8 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 		modifiers,
 		isSelected,
 		tweakState);
-	_interaction->RefreshOverlay(InteractionContextLocked(access, presentation),
-		[this, &access, &presentation](const std::vector<unsigned char>& path) { return _ChildFromPathLocked(path, access); });
+	_interaction.RefreshOverlay(InteractionContextLocked(presentation.SampleRate),
+		[this, &access](const std::vector<unsigned char>& path) { return _ChildFromPathLocked(path, access); });
 
 	lock.unlock();
 	UpdateSelection(ACTIONRESULT_DEFAULT, access, presentation);
@@ -1523,7 +1366,7 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 		return;
 
 	_pointer.HoverScratch().clear();
-	_ResolveHoverPath2d(_pointer.HoverScratch(), access, presentation);
+	_ResolveHoverPath2d(_pointer.HoverScratch(), access);
 	auto& nextPath = _pointer.HoverScratch();
 	ApplyHoverPath2d(nextPath);
 
@@ -1593,7 +1436,7 @@ void Workspace::InvalidateHover2d()
 	_pointer.InvalidateHover();
 }
 
-void Workspace::_ResolveHoverPath2d(std::vector<std::weak_ptr<base::GuiElement>>& outPath, StationAccess access, const InputPresentation& presentation)
+void Workspace::_ResolveHoverPath2d(std::vector<std::weak_ptr<base::GuiElement>>& outPath, StationAccess access)
 {
 	if (EditControlsSuppressed() && !_editor->IsEngaged()) { outPath.clear(); return; }
 	if (PointerInteraction::ResolveHoverPath(_guiChildren, true, _cursorPos, outPath)) return;
@@ -1651,11 +1494,11 @@ void Workspace::UpdateSelection(actions::ActionResultType res, StationAccess acc
 			Action::MODIFIER_NONE, hovered->IsSelected(), tweakState);
 	}
 
-	_interaction->RefreshOverlay(InteractionContextLocked(access, presentation),
-		[this, &access, &presentation](const std::vector<unsigned char>& path) { return _ChildFromPathLocked(path, access); });
+	_interaction.RefreshOverlay(InteractionContextLocked(presentation.SampleRate),
+		[this, &access](const std::vector<unsigned char>& path) { return _ChildFromPathLocked(path, access); });
 }
 
-actions::ActionResult Workspace::_BeginBackgroundDrag(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
+actions::ActionResult Workspace::_BeginBackgroundDrag(actions::TouchAction action)
 {
 	// A background click only deselects. Activity begins when it actually pans.
 	_cameraPointerPreservesIdle = true;
@@ -1664,7 +1507,7 @@ actions::ActionResult Workspace::_BeginBackgroundDrag(actions::TouchAction actio
 	return res;
 }
 
-actions::ActionResult Workspace::_UpdateBackgroundDrag(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
+actions::ActionResult Workspace::_UpdateBackgroundDrag(actions::TouchMoveAction action)
 {
 	auto res = _camera.UpdateBackgroundDrag(action);
 	if (_camera.BackgroundDragWasDragged()) _cameraPointerPreservesIdle = false;
@@ -1685,7 +1528,7 @@ bool Workspace::_TrySetMasterFromHover(bool confirm, StationAccess access, const
     const auto target=_ChildFromPathLocked(_selector->CurrentHover(),access);
     if (!target) return false;
     const bool allowed=!presentation.MasterChangeAllowedLocked || presentation.MasterChangeAllowedLocked();
-    _quantiser->SetMasterFromTarget(target,_selector->CurrentSelectDepth(),access.Stations,presentation.Stream.SampleRate,presentation.Config,confirm,
+    _quantiser.SetMasterFromTarget(target,_selector->CurrentSelectDepth(),access.Stations,presentation.SampleRate,presentation.Config,confirm,
         std::chrono::steady_clock::now(),allowed);
     return true;
 }
@@ -1702,7 +1545,7 @@ Workspace::MasterCandidate Workspace::_MasterCandidateLocked(const std::vector<s
         const bool leaf=loop && _selector->CurrentSelectDepth()==base::DEPTH_LOOP;
         target=leaf ? std::static_pointer_cast<GuiElement>(loop) : std::static_pointer_cast<GuiElement>(take);
         const auto depth=leaf ? base::DEPTH_LOOP : base::DEPTH_LOOPTAKE;
-        if(!_quantiser->CanUseMasterTarget(target,depth,stations)) return {};
+        if(!_quantiser.CanUseMasterTarget(target,depth,stations)) return {};
         for(const auto& station:stations) if(station)
         {
             const auto& takes=station->GetLoopTakes(); const auto found=std::find(takes.begin(),takes.end(),take);
@@ -1743,40 +1586,33 @@ void Workspace::UseMaster(StationAccess access,const InputPresentation& presenta
     const bool allowed=(!presentation.MasterChangeAllowedLocked || presentation.MasterChangeAllowedLocked()) &&
         !_popupManager.IsOpen() && !_editor->IsEngaged();
     const auto candidate=_MasterCandidateLocked(access.Stations);
-    if(!candidate.Target) { _quantiser->SetMasterFailure("Choose a completed local take or loop"); return; }
-    _quantiser->SetMasterFromTarget(candidate.Target,candidate.Depth,access.Stations,presentation.Stream.SampleRate,presentation.Config,true,
+    if(!candidate.Target) { _quantiser.SetMasterFailure("Choose a completed local take or loop"); return; }
+    _quantiser.SetMasterFromTarget(candidate.Target,candidate.Depth,access.Stations,presentation.SampleRate,presentation.Config,true,
         std::chrono::steady_clock::now(),allowed);
 }
 
 void Workspace::_UpdateStationQuantisation(std::shared_ptr<base::GuiElement> candidate, base::SelectDepth depth, bool confirmCandidate, StationAccess access)
 {
 	std::scoped_lock lock(access.Mutex);
-	_quantiser->UpdateStationHints(candidate, depth, confirmCandidate, access.Stations);
+	_quantiser.UpdateStationHints(candidate, depth, confirmCandidate, access.Stations);
 }
 
 bool Workspace::EditControlsSuppressed() const
 {
-	return _interaction->EditModeActive() || _interaction->PanelAlpha() > 0.001f;
+	return _interaction.EditModeActive() || _interaction.PanelAlpha() > 0.001f;
 }
 
 std::optional<actions::ActionResult> Workspace::_RouteQuantisationTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
 {
 	std::scoped_lock lock(access.Mutex);
-	return _interaction->TryHandleTouchAction(action, presentation.Stream.SampleRate,
-		_ctrlHeld, InteractionContextLocked(access, presentation), [this, &access, &presentation](const auto& path) { return _ChildFromPathLocked(path, access); });
+	return _interaction.TryHandleTouchAction(action, presentation.SampleRate,
+		_ctrlHeld, InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 }
 
 std::optional<actions::ActionResult> Workspace::_RouteQuantisationMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
 {
 	std::scoped_lock lock(access.Mutex);
-	return _interaction->TryHandleTouchMove(action, presentation.Stream.SampleRate);
-}
-
-void Workspace::BindQuantisation(Quantiser& quantiser, QuantiserController& interaction)
-{
-	_quantiser = &quantiser;
-	_interaction = &interaction;
-	interaction.SetFeedbackSink([this](const std::string& text) { _quantisationFeedback = text; });
+	return _interaction.TryHandleTouchMove(action, presentation.SampleRate);
 }
 
 std::shared_ptr<GuiElement> Workspace::_ChildFromPathLocked(const std::vector<unsigned char>& path, StationAccess access)
@@ -1810,16 +1646,16 @@ void Workspace::InitializeEditor(std::mutex& mutex, const std::vector<std::share
 		std::move(onOpened),
 		[this](int button, Position2d anchor) { return _beginRelativePointer && _beginRelativePointer(button, anchor); },
 		[this](int button) { if (_endRelativePointer) _endRelativePointer(button); },
-		[this] { const auto clock = _quantiser->Clock(); return clock ? clock->SeedSourceLength() : 0ul; },
+		[this] { const auto clock = _quantiser.Clock(); return clock ? clock->SeedSourceLength() : 0ul; },
 		[this] { return _selector ? _selector->CurrentSelectDepth() : base::DEPTH_LOOP; },
 		[this] { return _logicalPixelScale ? _logicalPixelScale() : 1.0f; } }, _size);
 }
 
 
-QuantisationInteractionContext Workspace::InteractionContextLocked(StationAccess access, const InputPresentation& presentation) const
+QuantisationInteractionContext Workspace::InteractionContextLocked(unsigned int sampleRate) const
 {
-	return _interaction->InteractionContextLocked(_cursorPos, _size, _selector->CurrentSelectDepth(),
-		_selector->CurrentHover(), _hoverPath3d, presentation.Stream.SampleRate);
+	return _interaction.InteractionContextLocked(_cursorPos, _size, _selector->CurrentSelectDepth(),
+		_selector->CurrentHover(), _hoverPath3d, sampleRate);
 }
 
 actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess access, const InputPresentation& presentation,
@@ -1834,11 +1670,11 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 			_CancelOverdubSourceDrag();
 		return {true}; // Modifier release never leaks into master/cable/editor/trigger actions.
 	}
-	if (_muteMarqueeActive && action.KeyActionType == KeyAction::KEY_DOWN &&
+	if (_muteMarquee.Active() && action.KeyActionType == KeyAction::KEY_DOWN &&
 		(action.KeyChar == 27u || action.KeyChar == 16u || action.KeyChar == 17u || action.KeyChar == 18u ||
 		 action.KeyChar == 8u || (action.KeyChar >= 112u && action.KeyChar <= 120u)))
 	{
-		{ std::scoped_lock lock(access.Mutex); _CancelMuteMarqueeLocked(access.Stations); }
+		{ std::scoped_lock lock(access.Mutex); _muteMarquee.CancelLocked(_MarqueeContext(access.Stations)); }
 		if (action.KeyChar == 27u) return {true};
 	}
 	// Physical modifier transitions must survive contextual editor consumption.
@@ -1855,10 +1691,10 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 		{
 			std::scoped_lock lock(access.Mutex);
 			const bool rackCtrl = _ctrlHeld && !contextualText && !_editor->IsEngaged() &&
-				!_interaction->OwnsPointer() && !_pointer.Captured() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
+				!_interaction.OwnsPointer() && !_pointer.Captured() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
 			_UpdateVstCtrlHoverLocked(access.Stations, rackCtrl);
-			_interaction->OnCtrlModifierChanged(_ctrlHeld && !contextualText && !_vstCtrlHover && !hudCapture, action.GetActionTime(),
-				InteractionContextLocked(access, presentation), [this, &access, &presentation](const auto& path) { return _ChildFromPathLocked(path, access); });
+			_interaction.OnCtrlModifierChanged(_ctrlHeld && !contextualText && !_vstCtrlHover && !hudCapture, action.GetActionTime(),
+				InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 		}
 		if (_ctrlHeld && !wasCtrlHeld && !contextualText && !(*_editor).IsEngaged() && !_vstCtrlHover && !hudCapture)
 		{
@@ -1888,14 +1724,14 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 		if (actions::KeyAction::KEY_UP == action.KeyActionType)
 		{
 			_spaceHeld = false;
-			_quantiser->SetOverlayHeld(false);
+			_quantiser.SetOverlayHeld(false);
 		}
 		else if (!_spaceHeld)
 		{
 			_spaceHeld = true;
 			if (!_popupManager.IsOpen() && !_focusManager.IsEditingText() && !(*_editor).IsEditingText())
 			{
-				_quantiser->SetOverlayHeld(true);
+				_quantiser.SetOverlayHeld(true);
 				handleKeyboard(KeyboardCommand::TapTempo, action, false);
 			}
 		}
@@ -1906,9 +1742,9 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 	}
 	if (presentation.WriterHeld) return ActionResult::NoAction();
 	if (suppressedKey && !contextual) return ActionResult::NoAction();
-	if (27u == action.KeyChar && _interaction->OwnsPointer())
+	if (27u == action.KeyChar && _interaction.OwnsPointer())
 	{
-		_interaction->CancelInteraction();
+		_interaction.CancelInteraction();
 		return ActionResult::NoAction();
 	}
 
@@ -2064,15 +1900,15 @@ void Workspace::ReleaseQuantisationInput(StationAccess access, const InputPresen
 void Workspace::ReleaseQuantisationInputLocked(StationAccess access, const InputPresentation& presentation)
 {
     if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({});
-	_CancelMuteMarqueeLocked(access.Stations);
+	_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
 	_CancelOverdubSourceDrag();
 	_selector->ClearBackgroundClick();
 	_spaceHeld = _ctrlHeld = false;
 	_UpdateVstCtrlHoverLocked(access.Stations, false);
-	_quantiser->SetOverlayHeld(false);
-	_interaction->CancelInteraction(true);
-	_interaction->OnCtrlModifierChanged(false, Timer::GetTime(),
-		InteractionContextLocked(access, presentation), [this, &access, &presentation](const auto& path) { return _ChildFromPathLocked(path, access); });
+	_quantiser.SetOverlayHeld(false);
+	_interaction.CancelInteraction(true);
+	_interaction.OnCtrlModifierChanged(false, Timer::GetTime(),
+		InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 }
 
 void Workspace::OnLoopGridEditorOpened(StationAccess access, const InputPresentation& presentation)
@@ -2088,8 +1924,8 @@ void Workspace::OnLoopGridEditorOpened(StationAccess access, const InputPresenta
 	_pointer.ReleaseCapture();
 	_pointer.ClearConsumedRelease();
 	EndBackgroundDrag();
-	_interaction->OnCtrlModifierChanged(false, Timer::GetTime(),
-		_InteractionContext(access, presentation), [this, &access, &presentation](const std::vector<unsigned char>& path) { return _ChildFromPath(path, access); });
+	_interaction.OnCtrlModifierChanged(false, Timer::GetTime(),
+		_InteractionContext(access, presentation.SampleRate), [this, &access](const std::vector<unsigned char>& path) { return _ChildFromPath(path, access); });
 }
 
 void Workspace::ApplyCameraSelectDepthChange(graphics::Camera::SelectDepthChange change, StationAccess access, const InputPresentation& presentation)
@@ -2144,10 +1980,10 @@ void Workspace::SetRelativePointerHost(std::function<bool(int, utils::Position2d
 	_logicalPixelScale = std::move(logicalPixelScale);
 }
 
-QuantisationInteractionContext Workspace::_InteractionContext(StationAccess access, const InputPresentation& presentation) const
+QuantisationInteractionContext Workspace::_InteractionContext(StationAccess access, unsigned int sampleRate) const
 {
 	std::scoped_lock lock(access.Mutex);
-	return InteractionContextLocked(access, presentation);
+	return InteractionContextLocked(sampleRate);
 }
 
 void Workspace::AttachStationLabel(const std::shared_ptr<Station>& station,
@@ -2191,7 +2027,7 @@ void Workspace::OpenStationRemoval(const std::string& name, const std::shared_pt
 void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shared_ptr<Station>>& stations,
 	const std::shared_ptr<Station>& removed, const std::shared_ptr<Station>& added, std::size_t affectedBindings)
 {
-	_CancelMuteMarqueeLocked(stations);
+	_muteMarquee.CancelLocked(_MarqueeContext(stations));
 	_CancelOverdubSourceDrag();
 	_selector->ClearBackgroundClick();
 	if (removed)
@@ -2215,7 +2051,7 @@ void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shar
 	_hoverPath3d.clear(); _pointer.ClearHoverPath();
 	_selector->ClearPointerState();
 	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);
-	_interaction->CancelInteraction(true);
+	_interaction.CancelInteraction(true);
 	_stationControls.Cancel();
 	if (added) _camera.RevealPosition(added->ModelPosition(), _size, StationCentre(stations), 80);
 	_quantisationFeedback = removed ? "Station deleted; " + std::to_string(affectedBindings) + " binding(s) unbound." : "Station added.";
@@ -2264,7 +2100,7 @@ void Workspace::ResetKeyboardObservation()
 void Workspace::OnFocusLostLocked(StationAccess access, const InputPresentation& presentation)
 {
 	if (_racks) _racks->ResetTemplateKeys();
-	_CancelMuteMarqueeLocked(access.Stations);
+	_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
 	_CancelOverdubSourceDrag();
 	if (auto popup = _popupManager.Top()) popup->ClearPointerState();
 	_stationControls.Cancel();
@@ -2327,6 +2163,7 @@ void Workspace::ApplyControlPresentation(SessionControl::Presentation presentati
 		presentation.RecordingAdcChannels, presentation.RecordingDacChannels, presentation.RecordingStatus);
 	_settingsControls->SetDeviceStatus(presentation.DeviceStatus);
 	_settingsControls->SetActiveAudioStatus(presentation.ActiveAudioStatus);
+	_settingsControls->SetActiveAudio(std::move(presentation.ActiveAudio));
 	_settingsControls->SetFileStatus(presentation.FileStatus);
 	if (presentation.PagesChanged && presentation.Midi)
 	{

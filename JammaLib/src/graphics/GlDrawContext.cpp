@@ -344,16 +344,22 @@ GlDrawContext::ScissorRect GlDrawContext::_IntersectScissorRect(const ScissorRec
 	};
 }
 
+glm::mat4 GlDrawContext::ModelViewProjection() const noexcept
+{
+	return ComposeMatrices(_mvp);
+}
+
+glm::mat4 GlDrawContext::ComposeMatrices(std::span<const glm::mat4> matrices) noexcept
+{
+	auto collapsed = glm::mat4(1.0f);
+	for (const auto& matrix : matrices)
+		collapsed *= matrix;
+	return collapsed;
+}
+
 Position2d GlDrawContext::ProjectScreen(utils::Position3d pos)
 {
-	auto p = glm::vec3(pos.X, pos.Y, pos.Z);
-	auto collapsed = glm::mat4(1.0);
-	for (auto m : _mvp)
-	{
-		collapsed *= m;
-	}
-
-	auto screenPosHom = collapsed * glm::vec4{ pos.X, pos.Y, pos.Z, 1.0 };
+	auto screenPosHom = ModelViewProjection() * glm::vec4{ pos.X, pos.Y, pos.Z, 1.0 };
 	auto screenPosNorm = glm::vec3{ screenPosHom.x / screenPosHom.w,
 		screenPosHom.y / screenPosHom.w,
 		screenPosHom.z / screenPosHom.w };
@@ -372,13 +378,5 @@ unsigned int GlDrawContext::_CreateFrameBuffer(Size2d size, ContextTarget target
 
 	unsigned int fbo;
 	glGenFramebuffers(1, &fbo);
-	/*glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-
-	unsigned int rb;
-	glGenRenderbuffers(1, &rb);
-	glBindRenderbuffer(GL_RENDERBUFFER, rb);
-	glRenderbufferStorage(GL_FRAMEBUFFER, GL_DEPTH_COMPONENT16, size.Width, size.Height);
-	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb);*/
-
 	return fbo;
 }

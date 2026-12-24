@@ -66,18 +66,41 @@
     <Filter Include="lib\rtmidi">
       <UniqueIdentifier>{f2ecbe9b-e5ba-4d09-8250-0f4f27f5c4df}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\ninjam">
+      <UniqueIdentifier>{51f61fc8-6264-56e5-a002-c7c2bb6e3768}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="src\io\IoSessionLoader.h" />
-    <ClInclude Include="src\midi\MidiRefreshPolicy.h" />
-    <ClInclude Include="src\engine\HierarchySelection.h" />
-    <ClInclude Include="src\engine\SessionControls.h" />
-    <ClInclude Include="src\engine\SessionControl.h" />
-    <ClInclude Include="src\engine\LocalTiming.h" />
-    <ClInclude Include="src\gui\SceneSettingsControls.h" />
-    <ClInclude Include="src\gui\NinjamTempoPrompt.h" />
-    <ClInclude Include="src\ninjam\NinjamTempoProposal.h" />
-    <ClInclude Include="src\ninjam\NinjamTimingDiagnosticPresenter.h" />
+    <ClInclude Include="src\io\IoSessionLoader.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\MidiRefreshPolicy.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\HierarchySelection.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\SessionControls.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\SessionControl.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\LocalTiming.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\SceneSettingsControls.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\NinjamTempoPrompt.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ninjam\NinjamTempoProposal.h">
+      <Filter>src\ninjam</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ninjam\NinjamTimingDiagnosticPresenter.h">
+      <Filter>src\ninjam</Filter>
+    </ClInclude>
     <ClInclude Include="src\engine\StationManagement.h"><Filter>src\engine</Filter></ClInclude>
     <ClInclude Include="src\gui\GuiStationControls.h"><Filter>src\gui</Filter></ClInclude>
     <ClInclude Include="include\stdafx.h">
@@ -95,23 +118,23 @@
     <ClInclude Include="src\vst\Vst.h">
       <Filter>src\vst</Filter>
     </ClInclude>
-    <ClInclude Include="src\vst\VstDebug.h">
-      <Filter>src\vst</Filter>
-    </ClInclude>
-    <ClInclude Include="src\vst\VstDiagnostics.h">
-      <Filter>src\vst</Filter>
-    </ClInclude>
     <ClInclude Include="src\vst\ReservedMidiEvents.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\Vst3ProcessBuffers.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\Vst3SdkObjects.h">
       <Filter>src\vst</Filter>
     </ClInclude>
     <ClInclude Include="src\vst\RackState.h">
       <Filter>src\vst</Filter>
     </ClInclude>
-    <ClInclude Include="src\vst\VstChain.h">
+    <ClInclude Include="src\vst\ChildRackState.h">
       <Filter>src\vst</Filter>
     </ClInclude>
-    <ClInclude Include="src\engine\UndoHistory.h">
-      <Filter>src\engine</Filter>
+    <ClInclude Include="src\vst\VstChain.h">
+      <Filter>src\vst</Filter>
     </ClInclude>
     <ClInclude Include="src\engine\ContextualKeyboardInput.h">
       <Filter>src\engine</Filter>
@@ -119,10 +142,16 @@
     <ClInclude Include="src\engine\Trigger.h">
       <Filter>src\engine</Filter>
     </ClInclude>
+    <ClInclude Include="src\engine\TriggerInputQueue.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
     <ClInclude Include="src\utils\StringUtils.h">
       <Filter>src\utils</Filter>
     </ClInclude>
     <ClInclude Include="src\engine\Station.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\RackAudioRoutes.h">
       <Filter>src\engine</Filter>
     </ClInclude>
     <ClInclude Include="src\engine\StationLiveRacks.h">
@@ -147,11 +176,8 @@
     <ClInclude Include="src\engine\Loop.h">
       <Filter>src\engine</Filter>
     </ClInclude>
-    <ClInclude Include="src\engine\Quantisation.h">
-      <Filter>src\engine</Filter>
-    </ClInclude>
-    <ClInclude Include="src\engine\QuantisationInteractionController.h">
-      <Filter>src\engine</Filter>
+    <ClInclude Include="src\graphics\QuantisationOverlayModel.h">
+      <Filter>src\graphics</Filter>
     </ClInclude>
     <ClInclude Include="src\graphics\QuantisationModel.h">
       <Filter>src\graphics</Filter>
@@ -160,6 +186,9 @@
       <Filter>src\graphics</Filter>
     </ClInclude>
     <ClInclude Include="src\graphics\StationModel.h">
+      <Filter>src\graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\graphics\TakePresentation.h">
       <Filter>src\graphics</Filter>
     </ClInclude>
     <ClInclude Include="src\gui\GuiModel.h">
@@ -201,6 +230,9 @@
     <ClInclude Include="src\base\DrawContext.h">
       <Filter>src\base</Filter>
     </ClInclude>
+    <ClInclude Include="src\graphics\CableRenderer.h">
+      <Filter>src\graphics</Filter>
+    </ClInclude>
     <ClInclude Include="src\graphics\GlDrawContext.h">
       <Filter>src\graphics</Filter>
     </ClInclude>
@@ -231,14 +263,8 @@
     <ClInclude Include="src\resources\ResourcePaths.h">
       <Filter>src\resources</Filter>
     </ClInclude>
-    <ClInclude Include="src\utils\FunctionUtils.h">
-      <Filter>src\utils</Filter>
-    </ClInclude>
     <ClInclude Include="src\utils\ImageUtils.h">
       <Filter>src\utils</Filter>
-    </ClInclude>
-    <ClInclude Include="src\graphics\Shader.h">
-      <Filter>src\resources</Filter>
     </ClInclude>
     <ClInclude Include="src\engine\PerformanceGroups.h">
       <Filter>src\engine</Filter>
@@ -255,21 +281,6 @@
     <ClInclude Include="src\engine\Scene.h">
       <Filter>src\engine</Filter>
     </ClInclude>
-    <ClInclude Include="src\engine\AudioEngine.h">
-      <Filter>src\engine</Filter>
-    </ClInclude>
-    <ClInclude Include="src\engine\InputSubsystem.h">
-      <Filter>src\engine</Filter>
-    </ClInclude>
-    <ClInclude Include="src\engine\WindowSubsystem.h">
-      <Filter>src\engine</Filter>
-    </ClInclude>
-    <ClInclude Include="src\engine\NetworkService.h">
-      <Filter>src\engine</Filter>
-    </ClInclude>
-    <ClInclude Include="src\engine\SessionExportService.h">
-      <Filter>src\engine</Filter>
-    </ClInclude>
     <ClInclude Include="src\ninjam\NinjamSession.h">
       <Filter>src\ninjam</Filter>
     </ClInclude>
@@ -278,9 +289,6 @@
     </ClInclude>
     <ClInclude Include="src\base\AudioSource.h">
       <Filter>src\base</Filter>
-    </ClInclude>
-    <ClInclude Include="src\actions\CursorAction.h">
-      <Filter>src\actions</Filter>
     </ClInclude>
     <ClInclude Include="src\actions\TouchAction.h">
       <Filter>src\actions</Filter>
@@ -310,6 +318,9 @@
       <Filter>src\audio</Filter>
     </ClInclude>
     <ClInclude Include="src\audio\AudioDevice.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\audio\AudioStreamParams.h">
       <Filter>src\audio</Filter>
     </ClInclude>
     <ClInclude Include="src\audio\AsioStream.h">
@@ -396,6 +407,12 @@
     <ClInclude Include="src\gui\GuiHud.h">
       <Filter>src\gui</Filter>
     </ClInclude>
+    <ClInclude Include="src\gui\GuiHudControls.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\GuiHudTriggerCard.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
     <ClInclude Include="src\gui\GuiScrollBar.h">
       <Filter>src\gui</Filter>
     </ClInclude>
@@ -415,7 +432,7 @@
       <Filter>src\actions</Filter>
     </ClInclude>
     <ClInclude Include="src\base\ActionUndo.h">
-      <Filter>src\actions</Filter>
+      <Filter>src\base</Filter>
     </ClInclude>
     <ClInclude Include="src\resources\WavResource.h">
       <Filter>src\resources</Filter>
@@ -428,9 +445,6 @@
     </ClInclude>
     <ClInclude Include="src\utils\CommonTypes.h">
       <Filter>src\utils</Filter>
-    </ClInclude>
-    <ClInclude Include="src\engine\Timer.h">
-      <Filter>src\engine</Filter>
     </ClInclude>
     <ClInclude Include="src\midi\MidiEvent.h">
       <Filter>src\midi</Filter>
@@ -466,6 +480,9 @@
       <Filter>src\midi</Filter>
     </ClInclude>
     <ClInclude Include="src\midi\MidiIndexedOutputSink.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\MidiChannelList.h">
       <Filter>src\midi</Filter>
     </ClInclude>
     <ClInclude Include="src\midi\MidiChannelRoute.h">
@@ -517,10 +534,7 @@
       <Filter>lib\rtaudio\include</Filter>
     </ClInclude>
     <ClInclude Include="src\io\WavReadWriter.h">
-      <Filter>src\audio</Filter>
-    </ClInclude>
-    <ClInclude Include="src\utils\ArrayUtils.h">
-      <Filter>src\utils</Filter>
+      <Filter>src\io</Filter>
     </ClInclude>
     <ClInclude Include="src\base\Audible.h">
       <Filter>src\base</Filter>
@@ -538,7 +552,7 @@
       <Filter>src\graphics</Filter>
     </ClInclude>
     <ClInclude Include="src\graphics\Camera.h">
-      <Filter>src\engine</Filter>
+      <Filter>src\graphics</Filter>
     </ClInclude>
     <ClInclude Include="src\io\FileReadWriter.h">
       <Filter>src\io</Filter>
@@ -624,10 +638,13 @@
     <ClInclude Include="src\base\MultiAudioSource.h">
       <Filter>src\base</Filter>
     </ClInclude>
-    <ClInclude Include="src\actions\DelayedAction.h">
-      <Filter>src\actions</Filter>
-    </ClInclude>
     <ClInclude Include="src\gui\PointerInteraction.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\MuteMarquee.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\QuantiserController.h">
       <Filter>src\gui</Filter>
     </ClInclude>
     <ClInclude Include="src\gui\SceneSelector.h">
@@ -681,7 +698,7 @@
     <ClInclude Include="src\gui\GuiRack.h">
       <Filter>src\gui</Filter>
     </ClInclude>
-    <ClInclude Include="src\gui\GuiVstRack.h"><Filter>gui</Filter></ClInclude>
+    <ClInclude Include="src\gui\GuiVstRack.h"><Filter>src\gui</Filter></ClInclude>
     <ClInclude Include="src\gui\GuiStationLabel.h">
       <Filter>src\gui</Filter>
     </ClInclude>
@@ -693,16 +710,167 @@
     <ClInclude Include="src\gui\VstRackControls.h">
       <Filter>src\gui</Filter>
     </ClInclude>
-    <ClInclude Include="src\vst\VstRackSlot.h" />
+    <ClInclude Include="src\vst\VstRackSlot.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\actions\ActionUndoHistory.h">
+      <Filter>src\actions</Filter>
+    </ClInclude>
+    <ClInclude Include="src\audio\AudioHost.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\base\BounceWriter.h">
+      <Filter>src\base</Filter>
+    </ClInclude>
+    <ClInclude Include="src\base\TriggerPunchTarget.h">
+      <Filter>src\base</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\Quantiser.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\RigTriggerInputGate.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\engine\TriggerCaptureTiming.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
+    <ClInclude Include="src\graphics\CtrlHandleOverlay.h">
+      <Filter>src\graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\graphics\GlDeleteQueue.h">
+      <Filter>src\graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\graphics\LoopGridProjection.h">
+      <Filter>src\graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\graphics\NinePatchImage.h">
+      <Filter>src\graphics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\CableInteraction.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\IoInputSubsystem.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\IoSessionExporter.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\SerialDevice.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\SerialTriggerProtocol.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\StartupConfig.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\LoopGridGeometry.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\MidiBlockTiming.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\MidiClockAnchor.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\MidiEditOperations.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\MidiGridGesture.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\MidiGridTargets.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\MidiLoopEditUndo.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\MidiPitchViewGesture.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\MidiRouter.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ninjam\NinjamAudioTimingCommand.h">
+      <Filter>src\ninjam</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ninjam\NinjamController.h">
+      <Filter>src\ninjam</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ninjam\NinjamLoopAlignment.h">
+      <Filter>src\ninjam</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ninjam\NinjamNetworkService.h">
+      <Filter>src\ninjam</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ninjam\NinjamTimingCoordinator.h">
+      <Filter>src\ninjam</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ninjam\NinjamTimingTracker.h">
+      <Filter>src\ninjam</Filter>
+    </ClInclude>
+    <ClInclude Include="src\utils\MusicalTransport.h">
+      <Filter>src\utils</Filter>
+    </ClInclude>
+    <ClInclude Include="src\utils\Timer.h">
+      <Filter>src\utils</Filter>
+    </ClInclude>
+    <ClInclude Include="src\utils\SteadyTime.h">
+      <Filter>src\utils</Filter>
+    </ClInclude>
+    <ClInclude Include="src\utils\VstFileDialogEvents.h">
+      <Filter>src\utils</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\IVstPlugin.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\RackMove.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\Vst2Plugin.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\Vst3MidiMapping.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\Vst3Plugin.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\Vst3StateBlob.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\VstAudioBuffers.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\VstEditorWindowManager.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\VstGlContextScope.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="src\io\IoSessionLoader.cpp" />
-    <ClCompile Include="src\engine\HierarchySelection.cpp" />
-    <ClCompile Include="src\engine\SessionControl.cpp" />
-    <ClCompile Include="src\engine\LocalTiming.cpp" />
-    <ClCompile Include="src\gui\SceneSettingsControls.cpp" />
-    <ClCompile Include="src\gui\NinjamTempoPrompt.cpp" />
-    <ClCompile Include="src\ninjam\NinjamTimingDiagnosticPresenter.cpp" />
+    <ClCompile Include="src\io\IoSessionLoader.cpp">
+      <Filter>src\io</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\HierarchySelection.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\SessionControl.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\LocalTiming.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\SceneSettingsControls.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\NinjamTempoPrompt.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ninjam\NinjamTimingDiagnosticPresenter.cpp">
+      <Filter>src\ninjam</Filter>
+    </ClCompile>
     <ClCompile Include="lib\glew\glew.c">
       <Filter>lib\glew</Filter>
     </ClCompile>
@@ -715,10 +883,16 @@
     <ClCompile Include="src\vst\RackState.cpp">
       <Filter>src\vst</Filter>
     </ClCompile>
+    <ClCompile Include="src\vst\ChildRackState.cpp">
+      <Filter>src\vst</Filter>
+    </ClCompile>
     <ClCompile Include="src\vst\VstChain.cpp">
       <Filter>src\vst</Filter>
     </ClCompile>
     <ClCompile Include="src\vst\Vst3Plugin.cpp">
+      <Filter>src\vst</Filter>
+    </ClCompile>
+    <ClCompile Include="src\vst\Vst3SdkObjects.cpp">
       <Filter>src\vst</Filter>
     </ClCompile>
     <ClCompile Include="src\vst\Vst2Plugin.cpp">
@@ -734,6 +908,9 @@
       <Filter>src\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\engine\Station.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\StationTriggerActions.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
     <ClCompile Include="src\engine\StationLiveRacks.cpp">
@@ -760,7 +937,7 @@
     <ClCompile Include="src\engine\Trigger.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
-    <ClCompile Include="src\engine\UndoHistory.cpp">
+    <ClCompile Include="src\engine\TriggerInputQueue.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
     <ClCompile Include="src\graphics\Window.cpp">
@@ -770,6 +947,9 @@
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\graphics\Image.cpp">
+      <Filter>src\graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="src\graphics\CableRenderer.cpp">
       <Filter>src\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\graphics\GlDrawContext.cpp">
@@ -802,9 +982,6 @@
     <ClCompile Include="src\utils\ImageUtils.cpp">
       <Filter>src\utils</Filter>
     </ClCompile>
-    <ClCompile Include="src\graphics\Shader.cpp">
-      <Filter>src\graphics</Filter>
-    </ClCompile>
     <ClCompile Include="src\engine\PerformanceGroupService.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
@@ -817,44 +994,11 @@
     <ClCompile Include="src\engine\Scene.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
-    <ClCompile Include="src\engine\AudioEngine.cpp">
-      <Filter>src\engine</Filter>
-    </ClCompile>
-    <ClCompile Include="src\engine\InputSubsystem.cpp">
-      <Filter>src\engine</Filter>
-    </ClCompile>
-    <ClCompile Include="src\engine\WindowSubsystem.cpp">
-      <Filter>src\engine</Filter>
-    </ClCompile>
-    <ClCompile Include="src\engine\NetworkService.cpp">
-      <Filter>src\engine</Filter>
-    </ClCompile>
-    <ClCompile Include="src\engine\SessionExportService.cpp">
-      <Filter>src\engine</Filter>
-    </ClCompile>
     <ClCompile Include="src\ninjam\NinjamSession.cpp">
       <Filter>src\ninjam</Filter>
     </ClCompile>
     <ClCompile Include="src\audio\InterpolatedValue.cpp">
       <Filter>src\audio</Filter>
-    </ClCompile>
-    <ClCompile Include="src\actions\WindowAction.cpp">
-      <Filter>src\actions</Filter>
-    </ClCompile>
-    <ClCompile Include="src\actions\TriggerAction.cpp">
-      <Filter>src\actions</Filter>
-    </ClCompile>
-    <ClCompile Include="src\actions\TouchAction.cpp">
-      <Filter>src\actions</Filter>
-    </ClCompile>
-    <ClCompile Include="src\actions\TouchMoveAction.cpp">
-      <Filter>src\actions</Filter>
-    </ClCompile>
-    <ClCompile Include="src\actions\KeyAction.cpp">
-      <Filter>src\actions</Filter>
-    </ClCompile>
-    <ClCompile Include="src\actions\CursorAction.cpp">
-      <Filter>src\actions</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\GuiGrid.cpp">
       <Filter>src\gui</Filter>
@@ -884,6 +1028,9 @@
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\GuiHud.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\GuiHudTriggerCard.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\GuiScrollBar.cpp">
@@ -949,9 +1096,6 @@
     <ClCompile Include="src\engine\LoopRemote.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
-    <ClCompile Include="src\engine\Timer.cpp">
-      <Filter>src\engine</Filter>
-    </ClCompile>
     <ClCompile Include="src\midi\LoopGridEditor.cpp">
       <Filter>src\midi</Filter>
     </ClCompile>
@@ -1001,10 +1145,7 @@
       <Filter>src</Filter>
     </ClCompile>
     <ClCompile Include="src\io\WavReadWriter.cpp">
-      <Filter>src\audio</Filter>
-    </ClCompile>
-    <ClCompile Include="src\actions\JobAction.cpp">
-      <Filter>src\actions</Filter>
+      <Filter>src\io</Filter>
     </ClCompile>
     <ClCompile Include="src\io\PerformanceGroupPersistence.cpp">
       <Filter>src\io</Filter>
@@ -1063,11 +1204,8 @@
     <ClCompile Include="src\graphics\LoopModel.cpp">
       <Filter>src\graphics</Filter>
     </ClCompile>
-    <ClCompile Include="src\engine\Quantisation.cpp">
-      <Filter>src\engine</Filter>
-    </ClCompile>
-    <ClCompile Include="src\engine\QuantisationInteractionController.cpp">
-      <Filter>src\engine</Filter>
+    <ClCompile Include="src\graphics\QuantisationOverlayModel.cpp">
+      <Filter>src\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\graphics\QuantisationModel.cpp">
       <Filter>src\graphics</Filter>
@@ -1076,6 +1214,9 @@
       <Filter>src\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\graphics\StationModel.cpp">
+      <Filter>src\graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="src\graphics\TakePresentation.cpp">
       <Filter>src\graphics</Filter>
     </ClCompile>
     <ClCompile Include="src\utils\MathUtils.cpp">
@@ -1090,13 +1231,16 @@
     <ClCompile Include="src\audio\FallingValue.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>
-    <ClCompile Include="src\actions\DelayedAction.cpp">
-      <Filter>src\actions</Filter>
-    </ClCompile>
     <ClCompile Include="src\utils\VecUtils.cpp">
       <Filter>src\utils</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\PointerInteraction.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\MuteMarquee.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\QuantiserController.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\SceneSelector.cpp">
@@ -1114,9 +1258,6 @@
     <ClCompile Include="src\graphics\Skybox.cpp">
       <Filter>src\graphics</Filter>
     </ClCompile>
-    <ClCompile Include="src\actions\GuiAction.cpp">
-      <Filter>src\actions</Filter>
-    </ClCompile>
     <ClCompile Include="src\gui\GuiToggle.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
@@ -1129,19 +1270,73 @@
     <ClCompile Include="src\gui\GuiPerformanceGroupRow.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
+    <ClCompile Include="src\base\ActionReceiver.cpp">
+      <Filter>src\base</Filter>
+    </ClCompile>
     <ClCompile Include="src\base\GuiElement.cpp">
       <Filter>src\base</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\GuiRack.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
-    <ClCompile Include="src\gui\GuiVstRack.cpp"><Filter>gui</Filter></ClCompile>
+    <ClCompile Include="src\gui\GuiVstRack.cpp"><Filter>src\gui</Filter></ClCompile>
     <ClCompile Include="src\gui\VstRackControls.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClInclude Include="src\engine\QuantisationTiming.h">
       <Filter>src\engine</Filter>
     </ClInclude>
+    <ClCompile Include="src\actions\ActionUndoHistory.cpp">
+      <Filter>src\actions</Filter>
+    </ClCompile>
+    <ClCompile Include="src\audio\AudioHost.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\Quantiser.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\graphics\CtrlHandleOverlay.cpp">
+      <Filter>src\graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="src\graphics\NinePatchImage.cpp">
+      <Filter>src\graphics</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\CableInteraction.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\io\IoInputSubsystem.cpp">
+      <Filter>src\io</Filter>
+    </ClCompile>
+    <ClCompile Include="src\io\IoSessionExporter.cpp">
+      <Filter>src\io</Filter>
+    </ClCompile>
+    <ClCompile Include="src\io\SerialDevice.cpp">
+      <Filter>src\io</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\MidiRouter.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ninjam\NinjamController.cpp">
+      <Filter>src\ninjam</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ninjam\NinjamNetworkService.cpp">
+      <Filter>src\ninjam</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ninjam\NinjamTimingCoordinator.cpp">
+      <Filter>src\ninjam</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ninjam\NinjamTimingTracker.cpp">
+      <Filter>src\ninjam</Filter>
+    </ClCompile>
+    <ClCompile Include="src\utils\MusicalTransport.cpp">
+      <Filter>src\utils</Filter>
+    </ClCompile>
+    <ClCompile Include="src\utils\Timer.cpp">
+      <Filter>src\utils</Filter>
+    </ClCompile>
+    <ClCompile Include="src\vst\VstEditorWindowManager.cpp">
+      <Filter>src\vst</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <Filter Include="src\spectral">

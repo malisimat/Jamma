@@ -90,7 +90,7 @@ namespace vst
 		VstRackSlot GetVstRackSlot() const;
 		std::vector<VstRackSlot> GetVstRackSlots(std::size_t offset = 0u, std::size_t count = MaxRackPlugins) const;
 		bool LoadManagedVstSlot(std::wstring path, const std::string& retryIdentity, bool discardOnFailure, std::size_t retiredDestinations);
-		std::optional<std::wstring> TakeFailedInteractiveVstLoad(const std::string& identity);
+		bool TakeFailedInteractiveVstLoad(const std::string& identity);
 		bool UnloadManagedVstPlugin(const std::string& identity);
 		void UnloadVstPlugin(std::size_t index);
 		std::shared_ptr<IVstPlugin> GetVstPlugin(std::size_t index) const;
@@ -114,10 +114,17 @@ namespace vst
 		bool RemoveInactiveRackSlot(std::size_t ordinal, std::uint64_t revision);
 		bool ClearInactiveRackRoutes(std::uint64_t revision);
 		bool RecoverRack(std::uint64_t revision, std::size_t retiredDestinations);
-		bool LoadVstPluginSynchronously(const std::wstring& path, const std::vector<std::uint8_t>& initialState,
-			bool bypass, const std::string& stateId, const Format& format, const std::string& ownerName,
-			const std::function<void()>& chainReady, bool audioEnabled = true, bool midiEnabled = true);
+		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, const Format& format,
+			const std::string& ownerName, const std::function<void()>& chainReady);
+		// A nonempty serialized state can fail to decode. Only unpublished processors
+		// use this path. nullptr means there was no failure.
+		static const char* RestoreUnpublishedState(IVstPlugin& plugin,
+			const std::vector<std::uint8_t>& state, bool stateExpected);
 		std::vector<io::JamFile::VstEntry> VstEntries(const SavedStateLookup* savedState = nullptr) const;
+		// The caller snapshots the entries and chain together, then releases its
+		// metadata lock before invoking plugin state APIs.
+		static std::vector<io::JamFile::VstEntry> SaveEntries(const VstChain* chain,
+			std::vector<io::JamFile::VstEntry> entries, const SavedStateLookup* savedState);
 		enum class StateCapture { UiThread, ReadersStopped, RackCopy };
 		static bool CaptureEntries(const VstChain& chain, std::vector<io::JamFile::VstEntry>& entries,
 			StateCapture capture = StateCapture::UiThread, const SavedStateLookup* savedState = nullptr);
@@ -126,8 +133,6 @@ namespace vst
 		bool StageGroup(const io::JamFile::VstRackGroup& group, const std::shared_ptr<VstChain>& chain,
 			std::size_t retiredDestinations, const GroupPublication& publish = {});
 		static void AssignGroupIdentities(std::vector<io::JamFile::VstEntry>& entries);
-		bool TryGroupVstEntries(std::vector<io::JamFile::VstEntry>& output) const;
-		bool TryRestoreGroupVstEntry(const io::JamFile::VstEntry& entry);
 		actions::ActionResult OnAction(actions::JobAction action, const Format& format, const std::string& ownerName,
 			std::size_t retiredDestinations);
 		void RestoreSaved(const std::vector<io::JamFile::VstEntry>& entries, std::array<midi::MidiChannelRoute,16> routes, bool inactive);
@@ -155,20 +160,18 @@ namespace vst
 		// Each entry carries the plugin path and an optional VST2 initial-state blob.
 		std::vector<actions::JobAction> _pendingVstLoads;
 		std::vector<actions::JobAction> _pendingVstUnloads;
-		// _vstPluginPaths: written on job thread (OnAction), read on main thread (VstEntries).
-		// Access is guarded by _vstPathsMutex in both directions.
-		mutable std::mutex _vstPathsMutex;
-		std::vector<std::wstring> _vstPluginPaths;
+		// Access is guarded by _slotsMutex in both directions.
+		mutable std::mutex _slotsMutex;
 		std::vector<io::JamFile::VstEntry> _vstSavedEntries;
 		// Job-side removals are applied to live cables by CommitChanges before
 		// publishing the matching replacement chain and MIDI destinations.
-		std::vector<std::string> _pendingDeletedVstRouteIds; // _vstPathsMutex.
+		std::vector<std::string> _pendingDeletedVstRouteIds; // _slotsMutex.
 		// Serialized structural owner writes; UI/export reads under Scene's owner
 		// lock. Audio sees only prepared lists/policy in its immutable snapshot.
 		std::array<midi::MidiChannelRoute, 16> _midiChannelRoutes{};
 		std::atomic<std::uint64_t> _rackRevision{1u}; // UI/job metadata publication; audio never reads.
-		std::vector<std::string> _pendingRackIds; // _vstPathsMutex; completion clears by identity.
-		std::vector<std::pair<std::string, std::wstring>> _failedInteractiveVstLoads; // Bounded UI notices, _vstPathsMutex.
+		std::vector<std::string> _pendingRackIds; // _slotsMutex; completion clears by identity.
+		std::vector<std::string> _failedInteractiveVstLoads; // Bounded UI notices, _slotsMutex.
 		bool _rackInactive = false; // Reconstruction/structural owner; raw saved entries remain exportable.
 		bool _rackLatencySuspended = false; // Structural owner; callback sees prepared empty delivery.
 		std::string _rackDiagnostic; // Structural owner/UI under existing Scene lock.

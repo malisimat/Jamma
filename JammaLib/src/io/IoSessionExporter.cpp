@@ -2,13 +2,13 @@
 #include "IoSessionExporter.h"
 #include <unordered_map>
 #include <algorithm>
-#include <cmath>
-#include <climits>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
 #include <random>
 #include <sstream>
+#include <string_view>
+#include <tuple>
 #include <fstream>
 #include <utility>
 #include <vector>
@@ -17,7 +17,6 @@
 #include "../io/WavReadWriter.h"
 #include "../io/NativeMidiSidecar.h"
 #include "../midi/MidiQuantisation.h"
-#include "../utils/PathUtils.h"
 
 using namespace engine;
 
@@ -51,18 +50,27 @@ namespace io
 			});
 		}
 
+		static void ForEachRackSlot(const auto& owner, const auto& visit,
+			std::size_t limit = (std::numeric_limits<std::size_t>::max)())
+		{
+			for (std::size_t index = 0; index < limit;)
+			{
+				auto page = owner.GetVstRackSlots(index);
+				if (page.empty()) break;
+				const auto count = std::min(page.size(), limit - index);
+				for (std::size_t i = 0; i < count; ++i)
+					visit(index++, page[i]);
+			}
+		}
+
 		static std::vector<Rack> Topology(const std::vector<std::shared_ptr<Station>>& stations)
 		{
 			std::vector<Rack> topology;
 			const auto addOwner = [&](Rack::Scope scope, const auto& owner) {
 				Rack rack{scope, owner.Id(), owner.RackRevision(), {}};
-				for (std::size_t offset = 0u;;)
-				{
-					const auto page = owner.GetVstRackSlots(offset);
-					if (page.empty()) break;
-					for (const auto& slot : page) rack.Slots.push_back({slot.Identity, slot.Plugin});
-					offset += page.size();
-				}
+				ForEachRackSlot(owner, [&](std::size_t, auto& slot) {
+					rack.Slots.push_back({std::move(slot.Identity), std::move(slot.Plugin)});
+				});
 				topology.push_back(std::move(rack));
 			};
 			const auto addGroup = [&](Rack::Scope scope, std::string id, unsigned int channel,
@@ -100,6 +108,116 @@ namespace io
 		std::unordered_map<const vst::IVstPlugin*, std::vector<std::uint8_t>> States;
 	};
 
+	class ExportAutomationTargets
+	{
+	public:
+		template<typename Owner>
+		void AddRack(const Owner& owner, const std::vector<JamFile::VstEntry>& entries, std::string_view scope,
+			unsigned int runtimeLoop = 0u, std::optional<unsigned int> emittedLoop = 0u)
+		{
+			// Read the same staged slot order used to capture the manifest. A
+			// rack move can be saved before the audio chain publishes that order.
+			const auto limit = emittedLoop ? entries.size() : (std::numeric_limits<std::size_t>::max)();
+			IoSessionExporter::VstSaveState::ForEachRackSlot(owner, [&](std::size_t index, auto& slot)
+			{
+				const auto& identity = emittedLoop ? entries[index].Id
+					: slot.Plugin ? slot.Plugin->StateId() : slot.Identity;
+				if (slot.Plugin && slot.Plugin->StateId() != identity) slot.Plugin.reset();
+				_targets.push_back({scope, identity, std::move(slot.Plugin),
+					static_cast<unsigned int>(index), runtimeLoop, emittedLoop});
+			}, limit);
+		}
+
+		void AddTake(const LoopTake& take, const JamFile::LoopTake& manifest, const std::vector<std::size_t>& emittedIndices)
+		{
+			AddRack(take, manifest.VstChain, "take");
+			const auto& loops = take.GetLoops();
+			std::size_t emitted = 0;
+			for (std::size_t index = 0; index < loops.size(); ++index)
+			{
+				if (!loops[index]) continue;
+				const auto runtime = static_cast<unsigned int>(index);
+				if (emitted < emittedIndices.size() && emittedIndices[emitted] == index)
+				{
+					AddRack(*loops[index], manifest.Loops[emitted].VstChain, "loop", runtime, static_cast<unsigned int>(emitted));
+					++emitted;
+				}
+				else
+					AddRack(*loops[index], {}, "loop", runtime, std::nullopt);
+			}
+		}
+
+		bool Resolve(const midi::MidiLoop::AutomationLaneExport& lane, const ExportAutomationTargets& station,
+			JamFile::AutomationLane& output) const
+		{
+			auto [slot, duplicate] = station.Find(lane);
+			if (!slot && !duplicate)
+				std::tie(slot, duplicate) = Find(lane);
+			if (slot)
+			{
+				output.TargetScope = slot->Scope;
+				const auto collision = !slot->EmittedLoop && std::ranges::any_of(_targets, [&](const auto& other)
+				{
+					return other.EmittedLoop && other.Scope == slot->Scope && other.Identity == slot->Identity;
+				});
+				output.TargetPluginId = PersistedIdentity(collision ? std::string{} : slot->Identity);
+				output.TargetPluginIndex = slot->PluginIndex;
+				output.TargetLoopIndex = slot->EmittedLoop.value_or((std::numeric_limits<unsigned int>::max)());
+				return true;
+			}
+			// Retain missing or removed targets by ID so the index cannot bind a
+			// different processor on reload.
+			const auto& saved = lane.SavedTarget;
+			if (saved.Scope.empty()) return false;
+			output.TargetScope = saved.Scope;
+			output.TargetPluginId = PersistedIdentity(duplicate ? std::string{} : saved.PluginId);
+			output.TargetPluginIndex = saved.PluginIndex;
+			output.TargetLoopIndex = saved.LoopIndex;
+			return true;
+		}
+
+	private:
+		struct Slot
+		{
+			std::string_view Scope;
+			std::string Identity;
+			std::shared_ptr<vst::IVstPlugin> Plugin;
+			unsigned int PluginIndex;
+			unsigned int RuntimeLoop;
+			std::optional<unsigned int> EmittedLoop;
+		};
+
+		static std::string PersistedIdentity(const std::string& identity)
+		{
+			return !identity.empty() && NativeMidiSidecar::ValidatePluginIdentity(identity)
+				? identity : "unavailable:" + utils::GetGuid();
+		}
+
+		std::pair<const Slot*, bool> Find(const midi::MidiLoop::AutomationLaneExport& lane) const
+		{
+			const auto& saved = lane.SavedTarget;
+			const Slot* byPointer = nullptr;
+			const Slot* byIdentity = nullptr;
+			const Slot* byOwner = nullptr;
+			bool duplicate = false;
+			for (const auto& slot : _targets)
+			{
+				if (!saved.Scope.empty() && saved.Scope != slot.Scope) continue;
+				if (!saved.PluginId.empty() && saved.PluginId != slot.Identity) continue;
+				if (!byPointer && slot.Plugin && slot.Plugin.get() == lane.TargetPlugin) byPointer = &slot;
+				if (saved.PluginId.empty()) continue;
+				if (byIdentity) duplicate = true;
+				else byIdentity = &slot;
+				if (!byOwner && saved.Scope == "loop" && slot.RuntimeLoop == saved.LoopIndex) byOwner = &slot;
+			}
+			if (byPointer) return {byPointer, duplicate};
+			if (byOwner) return {byOwner, duplicate};
+			return {duplicate ? nullptr : byIdentity, duplicate};
+		}
+
+		std::vector<Slot> _targets;
+	};
+
 	std::shared_ptr<const IoSessionExporter::VstSaveState> IoSessionExporter::CaptureVstStateOnUiThread(
 		const std::vector<std::shared_ptr<Station>>& stations, std::mutex& sceneMutex)
 	{
@@ -120,37 +238,6 @@ namespace io
 				saved->States.emplace(slot.Plugin.get(), std::move(state));
 			}
 		return saved;
-	}
-
-	actions::ActionResult IoSessionExporter::ExportSession(const std::vector<std::shared_ptr<Station>>& stations,
-		const std::shared_ptr<const engine::RigSnapshot>& rigSnapshot,
-		const engine::Quantiser& quantisation,
-		io::JamFile::GlobalMidiQuantState globalMidiQuantState,
-		double transportOffsetLoopFrac,
-		const io::UserConfig& userConfig,
-		const audio::AudioStreamParams& streamParams,
-		audio::AudioDevice* device,
-		std::mutex& sceneMutex,
-		const std::shared_ptr<ninjam::NinjamController>& ninjamController,
-		const engine::PerformanceGroups* groups)
-	{
-		const auto exportDir = utils::PickDirectory(L"Choose export directory");
-		if (exportDir.empty())
-			return actions::ActionResult::NoAction();
-
-		ExportSessionToDirectory(stations,
-			rigSnapshot,
-			quantisation,
-			globalMidiQuantState,
-			transportOffsetLoopFrac,
-			userConfig,
-			streamParams,
-			device,
-			sceneMutex,
-			ninjamController,
-			exportDir,
-			groups);
-		return actions::ActionResult::NoAction();
 	}
 
 	bool IoSessionExporter::ExportSessionToDirectory(const std::vector<std::shared_ptr<Station>>& stations,
@@ -281,24 +368,8 @@ namespace io
             }
             bool WriteWav(const std::wstring& path, const std::vector<float>& samples, unsigned int sampleRate)
             {
-                if (!sampleRate || sampleRate > static_cast<unsigned int>(LONG_MAX / 2) ||
-                    samples.empty() || samples.size() > static_cast<std::size_t>((LONG_MAX - 44) / 2)) return false;
-                SoundHeader header = { { 'R','I','F','F' }, 0, { 'W','A','V','E' },
-                    { 'f','m','t',' ' }, 16, 1, 1, 0, 0, 2, 16, { 'd','a','t','a' }, 0 };
-                header.dlength = static_cast<long>(samples.size() * 2);
-                header.flength = header.dlength + 36;
-                header.srate = static_cast<long>(sampleRate);
-                header.bytes_per_sec = header.srate * 2;
-                static_assert(sizeof(SoundHeader) == 44);
-                std::string bytes(reinterpret_cast<const char*>(&header), sizeof(header));
-                bytes.reserve(sizeof(header) + samples.size() * 2);
-                for (const auto value : samples)
-                {
-                    const auto pcm = static_cast<int>(std::clamp(std::isfinite(value) ? value : 0.0f, -1.0f, 1.0f) * 32767.0f);
-                    bytes.push_back(static_cast<char>(pcm & 0xff));
-                    bytes.push_back(static_cast<char>((pcm >> 8) & 0xff));
-                }
-                return Write(path, bytes);
+                const auto bytes = WavReadWriter::EncodePcm16(samples, sampleRate);
+                return bytes && Write(path, *bytes);
             }
         };
         AttemptFiles files;
@@ -543,7 +614,9 @@ namespace io
                 if (numbered) for (auto& routes : jamStation.AudioRoutes)
                     std::erase_if(routes, [&](auto channel) { return channel >= streamParams.NumOutputChannels; });
 
-				const auto takes = station->GetLoopTakes();
+				std::optional<ExportAutomationTargets> stationTargets;
+
+				const auto& takes = station->GetLoopTakes();
 				for (std::size_t takeIndex = 0u; takeIndex < takes.size(); ++takeIndex)
 				{
 					const auto& take = takes[takeIndex];
@@ -557,7 +630,7 @@ namespace io
 					jamTake.RecordingPlaybackRate = take->RecordingPlaybackRate();
 					jamTake.RecordingBeatsPerInterval = recordingGeometry.Bpi;
 					jamTake.MasterLevel = take->MasterLevelForExport();
-					jamTake.BusLevels = take->BusLevelsForExport();
+					auto busLevels = take->BusLevelsForExport();
 					jamTake.VstChain = take->VstEntries(savedState);
 					jamTake.CapturedMidiStreamId = take->CapturedMidiStreamId();
 					jamTake.AllowedMidiChannels = take->AllowedMidiChannels();
@@ -565,12 +638,12 @@ namespace io
 					jamTake.MidiQuantEnabled = take->MidiQuantisation().Enabled;
 					jamTake.MidiQuantFraction = midi::MidiQuantisation::FractionIndex(take->MidiQuantisation().Fraction);
 					jamTake.TakePhaseOffsetSamps = take->MidiQuantisation().PhaseOffsetSamps;
-					jamTake.AudioRoutes = take->SnapshotAudioRoutesForExport();
+					auto audioRoutes = take->SnapshotAudioRoutesForExport();
 					jamTake.HasAudioRoutes = true;
-                    if (numbered) for (auto& routes : jamTake.AudioRoutes)
-                        std::erase_if(routes, [&](auto channel) { return channel >= station->NumBusChannels(); });
 
-					const auto audioLoops = take->GetLoops();
+					std::vector<std::size_t> emittedLoopIndices;
+
+					const auto& audioLoops = take->GetLoops();
 					for (std::size_t loopIndex = 0u; loopIndex < audioLoops.size(); ++loopIndex)
 					{
 						const auto& loop = audioLoops[loopIndex];
@@ -581,23 +654,30 @@ namespace io
 						const auto wavFilename = stem + ".wav";
 
 						auto samples = loop->ExportSamples(true);
-						if (samples.empty())
-							continue;
-
+						if (samples.empty()) continue;
 						auto jamLoop = loop->ToJamFile(wavFilename, savedState);
 						if (loop->LoopLength()) jamLoop.BodyPlayIndex = static_cast<unsigned long>(ninjam::PositiveModulo(
 							static_cast<std::int64_t>(jamLoop.BodyPlayIndex) + take->SavedSharedPlaybackOffset(), loop->LoopLength()));
 						jamTake.Loops.push_back(std::move(jamLoop));
+						emittedLoopIndices.push_back(loopIndex);
+						// Route rows and audio mixer levels follow emitted loop ordinals.
+						if (loopIndex < audioRoutes.size())
+						{
+							auto& routes = audioRoutes[loopIndex];
+							if (numbered)
+								std::erase_if(routes, [&](auto channel) { return channel >= station->NumBusChannels(); });
+							jamTake.AudioRoutes.push_back(std::move(routes));
+						}
+						if (loopIndex < busLevels.size()) jamTake.BusLevels.push_back(busLevels[loopIndex]);
 
 						LoopSnapshot snap;
 						snap.FinalPath = exportDir + L"\\" + utils::DecodeUtf8(wavFilename);
-						// WavReadWriter validates the filename extension, so keep .wav on
-						// the staged path while still making it distinct from the final asset.
 						snap.TemporaryPath = snap.FinalPath + L".tmp.wav";
 						snap.Samples = std::move(samples);
 						loops.push_back(std::move(snap));
 					}
 
+					if (audioLoops.empty()) jamTake.BusLevels = std::move(busLevels);
 					LoopTake::MidiExportState midiExport;
 					if (!take->SnapshotMidiForExport(midiExport, savedState))
 					{
@@ -614,68 +694,7 @@ namespace io
 						jamTake.BaseDivisions = midiExport.BaseDivisions;
 					}
 
-					auto resolveAutomationTarget = [&](const midi::MidiLoop::AutomationLaneExport& exported,
-						io::JamFile::AutomationLane& lane) -> bool
-					{
-						const auto* target = exported.TargetPlugin;
-						const auto& saved = exported.SavedTarget;
-						const auto matches = [&](const std::shared_ptr<vst::IVstPlugin>& plugin, const char* scope) {
-							return plugin && (saved.Scope.empty() || saved.Scope == scope)
-								&& (saved.PluginId.empty() ? plugin.get() == target : plugin->StateId() == saved.PluginId);
-						};
-						for (std::size_t pluginIndex = 0u; pluginIndex < jamStation.VstChain.size(); ++pluginIndex)
-						{
-							auto plugin = station->GetVstPlugin(pluginIndex);
-							if (matches(plugin, "station"))
-							{
-								lane.TargetScope = "station";
-								lane.TargetPluginId = plugin->StateId();
-								lane.TargetPluginIndex = static_cast<unsigned int>(pluginIndex);
-								return true;
-							}
-						}
-						for (std::size_t pluginIndex = 0u; pluginIndex < jamTake.VstChain.size(); ++pluginIndex)
-						{
-							auto plugin = take->GetVstPlugin(pluginIndex);
-							if (matches(plugin, "take"))
-							{
-								lane.TargetScope = "take";
-								lane.TargetPluginId = plugin->StateId();
-								lane.TargetPluginIndex = static_cast<unsigned int>(pluginIndex);
-								return true;
-							}
-						}
-						for (std::size_t loopIndex = 0u; loopIndex < audioLoops.size(); ++loopIndex)
-						{
-							if (!audioLoops[loopIndex])
-								continue;
-							const auto loopVstEntryCount = audioLoops[loopIndex]->ToJamFile("unused.wav", savedState).VstChain.size();
-							for (std::size_t pluginIndex = 0u; pluginIndex < loopVstEntryCount; ++pluginIndex)
-							{
-								auto plugin = audioLoops[loopIndex]->GetVstPlugin(pluginIndex);
-								if (matches(plugin, "loop"))
-								{
-									lane.TargetScope = "loop";
-									lane.TargetPluginId = plugin->StateId();
-									lane.TargetLoopIndex = static_cast<unsigned int>(loopIndex);
-									lane.TargetPluginIndex = static_cast<unsigned int>(pluginIndex);
-									return true;
-								}
-							}
-						}
-						// Missing/inactive/removed targets retain their exact identity and
-						// curve. ID-aware import cannot bind a survivor at the old index.
-						if (!saved.Scope.empty())
-						{
-							lane.TargetScope = saved.Scope;
-							lane.TargetPluginId = !saved.PluginId.empty() && io::NativeMidiSidecar::ValidatePluginIdentity(saved.PluginId)
-								? saved.PluginId : "unavailable:" + utils::GetGuid();
-							lane.TargetPluginIndex = saved.PluginIndex;
-							lane.TargetLoopIndex = saved.LoopIndex;
-							return true;
-						}
-						return false;
-					};
+					std::optional<ExportAutomationTargets> childTargets;
 					for (std::size_t streamIndex = 0u; streamIndex < midiExport.Streams.size(); ++streamIndex)
 					{
 						const auto& stream = midiExport.Streams[streamIndex];
@@ -702,7 +721,13 @@ namespace io
 							lane.Channel = static_cast<std::uint8_t>((exportedLane.MatchKey >> 8u) & 0xffu);
 							lane.Controller = static_cast<std::uint8_t>(exportedLane.MatchKey & 0xffu);
 							lane.TargetParameterIndex = exportedLane.TargetParameterIndex;
-							if (!resolveAutomationTarget(exportedLane, lane))
+							if (!childTargets)
+							{
+								if (!stationTargets)
+									stationTargets.emplace().AddRack(*station, jamStation.VstChain, "station");
+								childTargets.emplace().AddTake(*take, jamTake, emittedLoopIndices);
+							}
+							if (!childTargets->Resolve(exportedLane, *stationTargets, lane))
 							{
 								std::cout << "Export: unresolved automation target in take " << take->Id() << std::endl;
 					            result.Error = "Session capture failed"; return false;

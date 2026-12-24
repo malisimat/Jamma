@@ -28,6 +28,22 @@ protected:
 		ExecutableDirectory = std::filesystem::path(executable.data()).parent_path();
 	}
 
+	// Canonical mono PCM16 at 48000 Hz, with the old writer's RIFF size of 48 (should be 40).
+	static constexpr std::array<unsigned char, 48> LegacyPcm16{
+		'R', 'I', 'F', 'F', 48, 0, 0, 0, 'W', 'A', 'V', 'E',
+		'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0, 0x80, 0xbb, 0, 0,
+		0, 0x77, 1, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 4, 0, 0, 0,
+		0, 0x80, 0xff, 0x7f
+	};
+
+	void WriteWave(const std::filesystem::path& path, std::span<const unsigned char> bytes)
+	{
+		std::ofstream output(path, std::ios::binary);
+		output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+		output.close();
+		ASSERT_TRUE(output);
+	}
+
 	void TearDown() override
 	{
 		std::error_code error;
@@ -86,4 +102,46 @@ TEST_F(ResourcePathFiles, WavReaderAndWriterRoundTripUnicodePaths)
 	ASSERT_EQ(std::get<0>(*loaded).size(), samples.size());
 	for (std::size_t index = 0; index < samples.size(); ++index)
 		EXPECT_NEAR(std::get<0>(*loaded)[index], samples[index], 1.0f / 32767.0f);
+}
+
+TEST_F(ResourcePathFiles, WavReaderRecoversCompleteLegacyPcm16AndAcceptsPaddedMetadata)
+{
+	const auto path = Directory / "samples.wav";
+	WriteWave(path, LegacyPcm16);
+	const auto legacy = io::WavReadWriter().Read(path.wstring(), 2u);
+	ASSERT_TRUE(legacy);
+	const auto& [samples, count, rate] = *legacy;
+	EXPECT_EQ(count, 2u);
+	EXPECT_EQ(rate, 48000u);
+	EXPECT_EQ(samples, (std::vector<float>{ -1.0f, 32767.0f / 32768.0f }));
+
+	std::vector<unsigned char> padded(LegacyPcm16.begin(), LegacyPcm16.end());
+	padded.insert(padded.begin() + 36, { 'J', 'U', 'N', 'K', 1, 0, 0, 0, 42, 0 });
+	padded[4] = 50;
+	WriteWave(path, padded);
+	const auto withMetadata = io::WavReadWriter().Read(path.wstring(), 2u);
+	ASSERT_TRUE(withMetadata);
+	EXPECT_EQ(*withMetadata, *legacy);
+}
+
+TEST_F(ResourcePathFiles, WavReaderRejectsTruncatedUnsupportedAndOverLimitMaterial)
+{
+	const auto path = Directory / "invalid.wav";
+	const io::WavReadWriter reader;
+	WriteWave(path, std::span{ LegacyPcm16 }.first(13));
+	EXPECT_FALSE(reader.Read(path.wstring(), 2u));
+	WriteWave(path, std::span{ LegacyPcm16 }.first(46));
+	EXPECT_FALSE(reader.Read(path.wstring(), 2u));
+	WriteWave(path, LegacyPcm16);
+	EXPECT_FALSE(reader.Read(path.wstring(), 1u));
+
+	for (const auto field : { 20u, 22u, 32u, 34u, 40u })
+	{
+		SCOPED_TRACE(field);
+		auto malformed = LegacyPcm16;
+		malformed[4] = 40;
+		malformed[field] = 3;
+		WriteWave(path, malformed);
+		EXPECT_FALSE(reader.Read(path.wstring(), 2u));
+	}
 }

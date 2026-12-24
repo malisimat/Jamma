@@ -1,16 +1,13 @@
 #pragma once
 
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <iosfwd>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
-#include "MidiQueue.h"
 
 namespace rt { namespace midi { class RtMidiIn; } }
 
@@ -98,28 +95,22 @@ namespace midi
 			const std::vector<unsigned int>& claimedIds, size_t requestIndex,
 			bool generatedRig, bool& ambiguous) noexcept;
 		bool OpenPort(const MidiInputDeviceInfo& port, MidiMessageCallback callback,
-			std::string& error, bool loggingVerbose = false);
+			std::string& error);
 
 		// Opens an exact named input; empty and missing names never fall back.
-		// loggingVerbose: capture bounded packet details for the MIDI pump to print.
 		bool Open(const std::string& preferredDeviceName,
-			MidiMessageCallback callback,
-			bool loggingVerbose = false);
+			MidiMessageCallback callback);
 		void Close();
 		// Lifecycle owner only: stop callback writes and drain admitted callbacks.
 		// Retains the backend connection for resumable session writer exclusion.
 		void SuspendCallbacks() noexcept;
 		void ResumeCallbacks() noexcept;
-		// Single consumer: call from the MIDI pump, never from the device callback.
-		void DrainVerbosePackets(const std::string& configuredName);
 
 		bool IsOpen() const noexcept { return _isOpen && !_closeFailed; }
 		const std::string& DeviceName() const noexcept { return _deviceName; }
 		unsigned int DeviceId() const noexcept { return _deviceId; }
 
 	private:
-		static void _LogMidiMessageDetail(std::ostream& out,
-			const unsigned char* message, std::size_t size);
 		static void _RtMidiCallback(double deltatime,
 			std::vector<unsigned char>* message,
 			void* userData);
@@ -132,7 +123,6 @@ namespace midi
 		bool _closeFailed = false;
 		std::string _deviceName;
 		unsigned int _deviceId;
-		bool _loggingVerbose;
 		MidiMessageCallback _callback;
 		// Lifecycle owner closes admission before backend stop. Callback readers
 		// drain before callback state is cleared; destruction follows backend close.
@@ -144,14 +134,5 @@ namespace midi
 		static constexpr std::uint32_t CallbackClosed = 2u;
 		static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 		std::atomic<std::uint32_t> _callbackState{ CallbackClosed };
-		struct VerbosePacket
-		{
-			std::array<unsigned char, 256> Bytes{};
-			std::size_t Size = 0u;
-			bool Truncated = false;
-		};
-		// The WinMM callback is the sole producer; PumpMidi is the sole consumer.
-		MidiQueue<64, VerbosePacket> _verbosePackets;
-		std::uint64_t _lastVerboseDroppedCount = 0u;
 	};
 }

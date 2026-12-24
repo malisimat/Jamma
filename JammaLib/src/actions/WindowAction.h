@@ -9,8 +9,7 @@ namespace actions
 		public base::Action
 	{
 	public:
-		WindowAction();
-		~WindowAction();
+		WindowAction() = default;
 
 	public:
 		enum WindowEventType
@@ -23,8 +22,7 @@ namespace actions
 			DESTROY,
 		};
 
-		WindowEventType WindowEventType;
-		utils::Position2d Position;
-		utils::Size2d Size;
+		WindowEventType WindowEventType = SIZE;
+		utils::Size2d Size{};
 	};
 }

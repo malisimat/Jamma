@@ -249,15 +249,8 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 		const auto actual = _audio->GetStreamParams();
 		if (started)
 		{
-			auto settings = _submittedAudio.Value;
-			settings.Name = actual.Name;
-			settings.SampleRate = actual.SampleRate;
-			settings.BufSize = actual.BufSize;
-			settings.NumBuffers = actual.NumBuffers;
-			settings.NumChannelsIn = actual.NumInputChannels;
-			settings.NumChannelsOut = actual.NumOutputChannels;
-			_submittedAudio.Value = settings;
-			_presentation.AudioAccepted = Candidate<io::UserConfig::AudioSettings>{std::move(settings), _submittedAudio.Revision};
+			_submittedAudio.Value = _audio->GetUserConfig().Audio;
+			_presentation.AudioAccepted = _submittedAudio;
 		}
 		++_audioStreamEpoch;
 		if (const auto accepted = _rig->Accepted())
@@ -288,8 +281,6 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 		settings.SampleRate = actual.SampleRate;
 		settings.BufSize = actual.BufSize;
 		settings.NumBuffers = actual.NumBuffers;
-		settings.LatencyIn = actual.InputLatency;
-		settings.LatencyOut = actual.OutputLatency;
 		settings.NumChannelsIn = actual.NumInputChannels;
 		settings.NumChannelsOut = actual.NumOutputChannels;
 		confirmedGeneratedAudio = std::move(settings);
@@ -312,7 +303,7 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 	std::unique_lock lifecycle(_lifecycleMutex, std::try_to_lock);
 	if (!lifecycle.owns_lock() || !_rig->EditsEnabled() || effects.CheckEligibility().StructuralBusy) return;
 	auto* device = _audio ? _audio->GetDevice() : nullptr;
-	if (!device || !device->IsOpen()) return;
+	if (!device || !device->IsOpen() || _audio->IsCallbackRecoveryBlocked()) return;
 	// Stop the device on the window owner; no Scene lock is held while the
 	// backend waits for the final callback. No pause state is saved in the jam.
 	const bool running = device->IsRunning();
@@ -330,8 +321,29 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 		}
 		_input->ResumeMidiDispatch();
 	}
-	const bool success = running ? device->Pause() : device->Resume();
-	if (!success) _Notice("Audio", "Audio could not pause or resume");
+	if (running)
+	{
+		if (!device->Pause()) _Notice("Audio", "Audio could not pause");
+		return;
+	}
+
+	std::string error;
+	audio::AudioHost::QuiescenceState state;
+	bool resumed = false;
+	{
+		std::scoped_lock lock(access.Mutex);
+		if (_audio->BeginQuiescence(state, error))
+		{
+			state.WasRunning = true;
+			resumed = _audio->EndQuiescence(state, error);
+		}
+	}
+	if (!resumed)
+	{
+		if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
+		_SetDeviceStatus(error);
+		_Notice("Audio", error);
+	}
 }
 
 bool SessionControl::_RecordingStartAllowed(const audio::AudioStreamParams& actual) const
@@ -376,10 +388,7 @@ void SessionControl::SetOutputRecording(bool start)
 			: "Recording is unavailable while audio is stopped or changing");
 		return;
 	}
-	const auto& config = _audio->GetUserConfig().Audio;
-	const auto inputLatency = actual.InputLatency ? actual.InputLatency : config.LatencyIn;
-	const auto outputLatency = actual.OutputLatency ? actual.OutputLatency : config.LatencyOut;
-	const auto roundTrip = static_cast<std::uint64_t>(inputLatency) + outputLatency;
+	const auto roundTrip = static_cast<std::uint64_t>(actual.InputLatency) + actual.OutputLatency;
 	_presentation.RecordingAdcChannels = actual.NumInputChannels;
 	_presentation.RecordingDacChannels = actual.NumOutputChannels;
 	recorder.Start({actual.SampleRate, stereo ? 2u : actual.NumOutputChannels}, actual.BufSize, [] {
@@ -395,7 +404,8 @@ void SessionControl::_PumpOutputRecording(const audio::AudioStreamParams& actual
 	const auto operation = Current();
 	if (_audioResetPending || IsReplacing() || _audio->IsCallbackRecoveryBlocked() ||
 		!device || !device->IsRunning() ||
-		(operation != None && operation != Midi && operation != AudioRefresh))
+		(operation != None && operation != Midi && operation != AudioRefresh &&
+			!(operation == Audio && _audio->IsLatencyOnlyChange(_submittedAudio.Value))))
 		recorder.Stop();
 	const auto previous = recorder.Current();
 	recorder.Pump();
@@ -437,6 +447,7 @@ void SessionControl::_PumpOutputRecording(const audio::AudioStreamParams& actual
 
 bool SessionControl::_ValidateAudioDraft(std::string& error, const Effects& effects) const
 {
+	if (!audio::AudioDevice::ValidateLatencyIntent(_submittedAudio.Value, error)) return false;
 	const auto found = std::find_if(_deviceInventory.Devices.begin(), _deviceInventory.Devices.end(),
 		[this](const auto& device) { return device.Name == _submittedAudio.Value.Name; });
 	// Missing/unprobed entries can be stale after a device powers on. The exact
@@ -535,6 +546,8 @@ bool SessionControl::FinishOperation(std::string* restorationError, StationAcces
 	{
 		if (restorationError) *restorationError = error;
 		_SetDeviceStatus("Stopped: " + error); ReportFileOutcome("Audio restoration failed: " + error);
+		if (_rig && _effects.ApplyRuntimeAvailabilityLocked && !_audio->GetStreamParams().SampleRate)
+			_ConfirmAudioUnavailable(access, _effects);
 	}
 	if (audioRestore.AdmissionRestored)
 	{
@@ -589,16 +602,27 @@ void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, 
 	if (_AdmitBoundary(access, now)) _ApplyAdmittedOperation(actual, now, access, effects);
 }
 
+void SessionControl::HoldIncompleteAudioDraft(std::uint64_t revision)
+{
+	_audioDraftComplete = false;
+	_submittedAudio.Revision = revision;
+	_audioSchedule.Changed(DeviceSelectionSchedule::Edit::Format);
+	_audioSchedule.AttemptedRevision = _audioSchedule.Revision;
+	_SetDeviceStatus("Enter a sample count for Manual latency");
+}
+
 void SessionControl::_UpdateWindowPresentation(const audio::AudioStreamParams& actual, bool inventoryBusy)
 {
 	auto* device = _audio->GetDevice();
-	_presentation.AudioPaused = device && device->IsOpen() && !device->IsRunning();
-	_presentation.AudioPauseEnabled = device && device->IsOpen() && !inventoryBusy
+	const bool usable = device && device->IsOpen() && actual.SampleRate && !_audio->IsCallbackRecoveryBlocked();
+	_presentation.AudioPaused = usable && !device->IsRunning();
+	_presentation.AudioPauseEnabled = usable && !inventoryBusy
 		&& Current() == None && !_rigSaveInProgress && !_rigSaveDialogOpen && _rig->EditsEnabled();
 	const bool filesEnabled = !inventoryBusy && Current() == SessionControl::None && _rig->EditsEnabled();
 	_SetSessionEnabled(filesEnabled, filesEnabled && !_defaultJamPath.empty() && static_cast<bool>(_defaultJamSaver));
 	if (actual.BufSize && !_acceptedBufferSizes.contains(actual.Name)) { _acceptedBufferSizes[actual.Name] = {actual.BufSize}; _devicePageDirty = true; }
 	if (_devicePageDirty || _displayedMidiState != _midiState.load(std::memory_order_acquire)) _RefreshPresentation();
+	if (!usable) { _SetActiveAudioStatus("Audio unavailable"); return; }
 	std::ostringstream text;
 	text << actual.Name << " | " << actual.SampleRate << " Hz | " << actual.NumInputChannels << " in / " << actual.NumOutputChannels << " out | buffer " << actual.BufSize;
 	_SetActiveAudioStatus(text.str());
@@ -622,15 +646,29 @@ bool SessionControl::_ScheduleWindowOperation(DeviceSelectionSchedule::Clock::ti
 		else if (_audioSchedule.Revision != _audioSchedule.AttemptedRevision && now >= _audioSchedule.NextChange)
 		{
 			if (now < _audioSchedule.EditDeadline) { _SetDeviceStatus("Settling audio settings (3 seconds)"); return false; }
-			if (effects.CheckEligibility().CaptureBusy) { _SetDeviceStatus("Waiting for recording/pending capture"); return false; }
-			if (_audio->HasMatchingRunningStream(_submittedAudio.Value))
+			if (_audio->HasMatchingStream(_submittedAudio.Value))
 			{
 				_audioSchedule.AttemptedRevision = _audioSchedule.Revision;
 				_SetDeviceStatus("Audio device ready");
 				return false;
 			}
+			if (effects.CheckEligibility().CaptureBusy) { _SetDeviceStatus("Waiting for recording/pending capture"); return false; }
+			const bool latencyOnly = _audio->IsLatencyOnlyChange(_submittedAudio.Value);
 			std::string error;
-			if (!_ValidateAudioDraft(error, effects)) { _SetDeviceStatus(error); _Notice("Audio device",error); _audioSchedule.AttemptedRevision = _audioSchedule.Revision; return false; }
+			if (!latencyOnly && !_ValidateAudioDraft(error, effects))
+			{
+				audio::AudioDevice::LogLatencyRejection("draft-rejected", _submittedAudio.Value, _submittedAudio.Revision, error);
+				_SetDeviceStatus(error);
+				_Notice("Audio device", error);
+				_audioSchedule.AttemptedRevision = _audioSchedule.Revision;
+				return false;
+			}
+			if (latencyOnly &&
+				_audio->Recording().Current() != OutputRecorder::State::Idle)
+			{
+				_SetDeviceStatus("Waiting for output recording to finish");
+				return false;
+			}
 			Begin(SessionControl::Audio);
 		}
 		else if (_audioRefreshRequested.load(std::memory_order_acquire))
@@ -681,7 +719,8 @@ void SessionControl::_CompleteMidiRequest()
 bool SessionControl::_AdmitBoundary(StationAccess access, DeviceSelectionSchedule::Clock::time_point now)
 {
 	if (LoadReady()) return false;
-	if (Current() == SessionControl::Audio && now < _audioSchedule.EditDeadline) { FinishOperation(nullptr, access); return false; }
+	if (Current() == SessionControl::Audio && (!_audioDraftComplete || now < _audioSchedule.EditDeadline))
+	{ FinishOperation(nullptr, access); return false; }
 	if (!InputClosed())
 	{
 		const auto accepted = _rig->Accepted();
@@ -746,6 +785,12 @@ void SessionControl::_ApplyAdmittedOperation(const audio::AudioStreamParams& act
 			_SetDeviceStatus("Device change detected; Rescan audio devices to refresh the list");
 			FinishOperation(nullptr, access); return;
 		}
+		if (Current() == SessionControl::Audio && _audio->IsLatencyOnlyChange(_submittedAudio.Value))
+		{
+			_ApplyLatencyCandidate(now, access, effects);
+			FinishOperation(nullptr, access);
+			return;
+		}
 		if (!PauseAudio(*_audio, error))
 		{
 			_SetDeviceStatus("Stopped/error: " + error); ReportFileOutcome(error);
@@ -784,6 +829,54 @@ void SessionControl::_ApplyAdmittedOperation(const audio::AudioStreamParams& act
 
 }
 
+void SessionControl::_ConfirmAudioUnavailable(StationAccess access, const Effects& effects)
+{
+	std::scoped_lock lock(access.Mutex);
+	_sourceLossRecoveryGateClosed = true;
+	++_audioStreamEpoch;
+	if (const auto rig = _rig->Accepted())
+		for (const auto& runtime : rig->Triggers)
+			if (runtime.Instance) runtime.Instance->ConfirmAudioAvailabilityOnJob(_audioStreamEpoch, {}, 0u);
+	const auto midi = MidiSnapshot();
+	effects.ApplyRuntimeAvailabilityLocked({0u, midi->ConnectedIds, midi->ConnectedSerialIds, true, false, true});
+}
+
+void SessionControl::_ApplyLatencyCandidate(DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects)
+{
+	std::string error;
+	if (effects.CheckEligibility().CaptureBusy)
+	{
+		_SetDeviceStatus("Waiting for recording or pending capture");
+		return;
+	}
+	_admittedAudio = _submittedAudio;
+	const auto revision = _audioSchedule.Revision;
+	audio::AudioHost::LatencyChange result;
+	{
+		std::scoped_lock lock(access.Mutex);
+		result = _audio->ApplyLatencySettings(_admittedAudio.Value, _admittedAudio.Revision, error);
+	}
+	if (result == audio::AudioHost::LatencyChange::Deferred)
+	{
+		_SetDeviceStatus(error);
+		return;
+	}
+	_audioSchedule.Attempted(revision, now);
+	if (result == audio::AudioHost::LatencyChange::Applied)
+	{
+		_config->Audio = _admittedAudio.Value;
+		const bool merged = _rig->MergeHardwarePreferences(_config->Audio, std::nullopt);
+		_SetDeviceStatus(merged ? "Audio latency applied" : "Audio latency applied; rig update unavailable");
+		_AcceptAudioDraft(_config->Audio, false, false);
+	}
+	else
+	{
+		if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
+		_SetDeviceStatus(error);
+		_Notice("Audio latency", error);
+	}
+}
+
 void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual, DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects, std::string& error)
 {
 	const auto admittedRevision = _audioSchedule.Revision;
@@ -806,17 +899,31 @@ void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual
 	if (!refresh) _audioSchedule.Attempted(admittedRevision, now);
 	// Recovery opens the configured device against fresh discovery in Reconfigure;
 	// startup inventory may still describe the powered-off device as unavailable.
-	if (!refresh && !_ValidateAudioDraft(error, effects)) { _SetDeviceStatus(error); _Notice("Audio device",error); }
+	if (!refresh && !_ValidateAudioDraft(error, effects))
+	{
+		audio::AudioDevice::LogLatencyRejection("draft-rejected", requested, _admittedAudio.Revision, error);
+		_SetDeviceStatus(error);
+		_Notice("Audio device", error);
+	}
 	else
 	{
 		_SetDeviceStatus("Changing audio device");
-		const bool applied = _audio->Reconfigure(requested, error);
+		const bool applied = _audio->Reconfigure(requested, error, _admittedAudio.Revision);
 		const auto acceptedParams = _audio->GetStreamParams();
 		const auto freshInventory = _audio->GetAsioInventory();
 		if (freshInventory.EnumerationError.empty()) _deviceInventory = freshInventory;
 		_devicePageDirty = true;
 		if (applied) _AcceptAudioCandidate(actual, access, effects, refresh);
-		else { _SetDeviceStatus(error); _Notice("Audio device",error); }
+		else
+		{
+			if (!acceptedParams.SampleRate)
+			{
+				_paused = false;
+				_ConfirmAudioUnavailable(access, effects);
+			}
+			_SetDeviceStatus(error);
+			_Notice("Audio device", error);
+		}
 		std::cout << "[DEVICES scene=" << _sceneIdentity << " operation=" << Identity() << "] audio " << (applied ? "applied " : "failed ")
 			<< "requested='" << requested.Name << "' in=" << requested.NumChannelsIn << " out=" << requested.NumChannelsOut << " rate=" << requested.SampleRate << " buffer=" << requested.BufSize
 			<< " actual='" << acceptedParams.Name << "' in=" << acceptedParams.NumInputChannels << " out=" << acceptedParams.NumOutputChannels << " rate=" << acceptedParams.SampleRate << " buffer=" << acceptedParams.BufSize << " " << error << std::endl;
@@ -852,8 +959,9 @@ void SessionControl::_AcceptAudioCandidate(const audio::AudioStreamParams& actua
 	ConfirmMidiConnectionChange(midiState->Connection, refreshedMidi, newMidiNames, access);
 	_midiState.store(std::make_shared<const MidiState>(MidiState{refreshedMidi, newMidiNames, serialIds}), std::memory_order_release);
 	_midiActive.store(true, std::memory_order_release);
-	{ std::scoped_lock lock(access.Mutex); effects.ApplyRuntimeAvailabilityLocked({acceptedParams.NumInputChannels, newMidiNames, serialIds, true, false, true, oldRate}); }
-	const bool merged = preservePreferences || _rig->MergeHardwarePreferences(settings, std::nullopt);
+	const bool merged = _PublishAudioAvailability(access, effects,
+		{acceptedParams.NumInputChannels, newMidiNames, serialIds, true, false, true, oldRate},
+		preservePreferences ? std::nullopt : std::optional{settings});
 	_SetDeviceStatus(preservePreferences ? "Audio devices rescanned; current audio restored" :
 		(!merged ? "Applied; rig update unavailable" : (acceptedParams.NumOutputChannels < actual.NumOutputChannels ? "Ready; unavailable output routes disconnected" : "Ready")));
 	_Notice("Audio device", !merged ? "Audio device ready, but the rig could not be updated" :
@@ -862,10 +970,21 @@ void SessionControl::_AcceptAudioCandidate(const audio::AudioStreamParams& actua
 	_devicePageDirty = true;
 }
 
+bool SessionControl::_PublishAudioAvailability(StationAccess access, const Effects& effects,
+	const RuntimeAvailability& availability, const std::optional<io::UserConfig::AudioSettings>& settings)
+{
+	std::scoped_lock lock(access.Mutex);
+	// HUD edits copy these rig preferences, so merge them before publishing the routing snapshot.
+	const bool merged = !settings || _rig->MergeHardwarePreferences(settings, std::nullopt);
+	effects.ApplyRuntimeAvailabilityLocked(availability);
+	return merged;
+}
+
 void SessionControl::_AcceptAudioDraft(const io::UserConfig::AudioSettings& settings, bool refresh, bool preservePreferences)
 {
 	// A successful explicit rescan restores the current stream, so discard the
 	// old device draft too. Saved hardware preferences remain unchanged.
+	if (!_audioDraftComplete) return;
 	if (_submittedAudio.Revision == _admittedAudio.Revision && (preservePreferences || !refresh || _submittedAudio.Value == _admittedAudio.Value)) _submittedAudio.Value = settings;
 	if (preservePreferences || !refresh || _submittedAudio.Value == settings)
 		_presentation.AudioAccepted = Candidate<io::UserConfig::AudioSettings>{settings, _admittedAudio.Revision};
@@ -1002,6 +1121,8 @@ SessionControl::Presentation SessionControl::TakePresentation()
 {
 	Presentation result;
 	result.AudioPaused = _presentation.AudioPaused; result.AudioPauseEnabled = _presentation.AudioPauseEnabled;
+	if (_audio && !_audio->IsCallbackRecoveryBlocked())
+		if (auto actual = _audio->GetStreamParams(); actual.SampleRate) result.ActiveAudio = std::move(actual);
 	result.RecordingCanStop = _presentation.RecordingCanStop;
 	result.RecordingEnabled = _presentation.RecordingEnabled;
 	result.RecordingModeEditable = _presentation.RecordingModeEditable;

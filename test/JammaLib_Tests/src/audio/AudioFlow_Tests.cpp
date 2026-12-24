@@ -7,6 +7,8 @@
 #include <string_view>
 #include <thread>
 #include "gtest/gtest.h"
+#include "AudioCaptureSink.h"
+#include "../vst/InertVstPlugin.h"
 #include "resources/ResourceLib.h"
 #include "utils/StringUtils.h"
 #include "engine/Station.h"
@@ -158,8 +160,7 @@ static void SetRackRoutes(base::ActionReceiver& receiver,
 	receiver.OnAction(action);
 }
 
-static void WriteLoopSamples(const std::shared_ptr<Loop>& loop,
-	const std::vector<float>& samples)
+static AudioWriteRequest MakeLoopWriteRequest(const std::vector<float>& samples)
 {
 	AudioWriteRequest writeReq;
 	writeReq.samples = samples.data();
@@ -168,8 +169,27 @@ static void WriteLoopSamples(const std::shared_ptr<Loop>& loop,
 	writeReq.fadeCurrent = 0.0f;
 	writeReq.fadeNew = 1.0f;
 	writeReq.source = Audible::AUDIOSOURCE_ADC;
-	loop->OnBlockWrite(writeReq, 0);
-	loop->EndWrite(static_cast<unsigned int>(samples.size()), true);
+	return writeReq;
+}
+
+static void WriteLoopSamples(Loop& loop, const std::vector<float>& samples)
+{
+	const auto writeReq = MakeLoopWriteRequest(samples);
+	loop.OnBlockWrite(writeReq, 0);
+	loop.EndWrite(writeReq.numSamps, true);
+}
+
+static void WriteLoopSamples(const std::shared_ptr<Loop>& loop, const std::vector<float>& samples)
+{
+	WriteLoopSamples(*loop, samples);
+}
+
+static std::vector<float> MakeLoopRamp(unsigned long loopLength, float step)
+{
+	std::vector<float> samples(constants::MaxLoopFadeSamps + loopLength, 0.0f);
+	for (unsigned long i = 0; i < loopLength; ++i)
+		samples[constants::MaxLoopFadeSamps + i] = static_cast<float>(i + 1u) * step;
+	return samples;
 }
 
 static bool HasNonZero(const float* buf, unsigned int count)
@@ -186,88 +206,6 @@ static bool IsAllZero(const float* buf, unsigned int count)
 {
 	return !HasNonZero(buf, count);
 }
-
-// Capturing single-channel AudioSink for per-sample verification.
-class AudioFlowCaptureSink :
-	public base::AudioSink
-{
-public:
-	AudioFlowCaptureSink(unsigned int bufSize) : Samples(bufSize, 0.0f) {}
-
-	virtual void OnBlockWrite(const AudioWriteRequest& request, int writeOffset) override
-	{
-		for (auto i = 0u; i < request.numSamps; i++)
-		{
-			auto bufferIndex = _writeIndex + writeOffset + i;
-			if (bufferIndex < Samples.size())
-			{
-				auto samp = request.samples[i * request.stride];
-				Samples[bufferIndex] = (request.fadeNew * samp) + (request.fadeCurrent * Samples[bufferIndex]);
-			}
-		}
-	}
-	virtual void EndWrite(unsigned int numSamps, bool updateIndex) override
-	{
-		if (updateIndex) _writeIndex += numSamps;
-	}
-
-	std::vector<float> Samples;
-};
-
-// Capturing single-channel MultiAudioSink wrapping an AudioFlowCaptureSink.
-class AudioFlowCaptureMultiSink :
-	public base::MultiAudioSink
-{
-public:
-	AudioFlowCaptureMultiSink(unsigned int bufSize)
-		: _sink(std::make_shared<AudioFlowCaptureSink>(bufSize)) {}
-
-	virtual unsigned int NumInputChannels(
-		base::Audible::AudioSourceType source) const override { return 1; }
-	std::shared_ptr<AudioFlowCaptureSink> GetSink() const { return _sink; }
-
-protected:
-	virtual const std::shared_ptr<base::AudioSink> _InputChannel(
-		unsigned int channel, base::Audible::AudioSourceType source) override
-	{
-		return (channel == 0) ? _sink : nullptr;
-	}
-
-private:
-	std::shared_ptr<AudioFlowCaptureSink> _sink;
-};
-
-class AudioFlowCaptureStereoSink :
-	public base::MultiAudioSink
-{
-public:
-	explicit AudioFlowCaptureStereoSink(unsigned int bufSize) :
-		_sinks{
-			std::make_shared<AudioFlowCaptureSink>(bufSize),
-			std::make_shared<AudioFlowCaptureSink>(bufSize)
-		}
-	{}
-
-	virtual unsigned int NumInputChannels(base::Audible::AudioSourceType) const override
-	{
-		return 2u;
-	}
-
-	std::shared_ptr<AudioFlowCaptureSink> GetSink(unsigned int index) const
-	{
-		return _sinks.at(index);
-	}
-
-protected:
-	virtual const std::shared_ptr<base::AudioSink> _InputChannel(unsigned int channel,
-		base::Audible::AudioSourceType) override
-	{
-		return channel < _sinks.size() ? _sinks[channel] : nullptr;
-	}
-
-private:
-	std::vector<std::shared_ptr<AudioFlowCaptureSink>> _sinks;
-};
 
 // ===========================================================================
 // Write-path tests
@@ -401,14 +339,14 @@ TEST(AudioFlow, TriggerBounceRoutesSourceLoopsToMatchingTargetChannels)
 	targetTake->EndMultiWrite(blockSize, true, Audible::AUDIOSOURCE_BOUNCE);
 	targetTake->Play(constants::MaxLoopFadeSamps, loopLength, 0u);
 
-	auto sink = std::make_shared<AudioFlowCaptureStereoSink>(blockSize);
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(2u, blockSize);
 	targetTake->WriteBlock(sink, nullptr, 0, blockSize);
 	targetTake->EndMultiPlay(blockSize);
 
 	for (unsigned int s = 0u; s < blockSize; ++s)
 	{
-		ASSERT_FLOAT_EQ(sink->GetSink(0u)->Samples[s], static_cast<float>(s + 1u) * 0.01f);
-		ASSERT_FLOAT_EQ(sink->GetSink(1u)->Samples[s], static_cast<float>(s + 1u) * 0.02f);
+		ASSERT_FLOAT_EQ(sink->Samples(0u)[s], static_cast<float>(s + 1u) * 0.01f);
+		ASSERT_FLOAT_EQ(sink->Samples(1u)[s], static_cast<float>(s + 1u) * 0.02f);
 	}
 }
 
@@ -498,8 +436,8 @@ TEST(AudioFlow, RetainedEmptyStationCapturesAudioAndAdvancesPlaybackButFirstComp
 	std::array<float,block> output{}; const auto before=loop->BodyPlayIndex(); ReadBlock(mixer,station,output.data(),1u,block);
 	EXPECT_TRUE(std::all_of(output.begin(),output.end(),[](float value){return value==0.0f;}));
 	EXPECT_EQ((before+block)%length,loop->BodyPlayIndex());
-	auto bounced=std::make_shared<AudioFlowCaptureMultiSink>(block); take->WriteBlock(bounced,std::make_shared<AudioFlowAdditiveBounceWriter>(),0,block);
-	EXPECT_TRUE(HasNonZero(bounced->GetSink()->Samples.data(),block)); // Parent gate does not alter captured/bounce source samples.
+	auto bounced=std::make_shared<test::MultiChannelCaptureSink>(block); take->WriteBlock(bounced,std::make_shared<AudioFlowAdditiveBounceWriter>(),0,block);
+	EXPECT_TRUE(HasNonZero(bounced->Samples().data(),block)); // Parent gate does not alter captured/bounce source samples.
 	for (auto frame=0u; frame<8u; ++frame)
 	{ output.fill(0.0f); ReadBlock(mixer,station,output.data(),1u,block); EXPECT_FALSE(HasNonZero(output.data(),block)); }
 	station->UnMute(); ASSERT_FALSE(take->IsMuted()); ASSERT_FALSE(loop->IsMuted()); bool audible=false;
@@ -577,9 +515,9 @@ public:
 			EXPECT_EQ(1u, secondSourceLoop->LoopChannel());
 			EXPECT_TRUE(HasNonZero(secondBefore.data(), static_cast<unsigned int>(secondBefore.size())))
 				<< "Completed source A right channel must contain authored material before trigger admission";
-			auto probe = std::make_shared<AudioFlowCaptureStereoSink>(block);
+			auto probe = std::make_shared<test::MultiChannelCaptureSink>(2u, block);
 			source->WriteBlock(probe, std::make_shared<AudioFlowAdditiveBounceWriter>(), 0, block);
-			EXPECT_TRUE(HasNonZero(probe->GetSink(1u)->Samples.data(), block))
+			EXPECT_TRUE(HasNonZero(probe->Samples(1u).data(), block))
 				<< "Source A must actually bounce its right slot before delayed mixed capture";
 		}
 		std::shared_ptr<LoopTake> target;
@@ -614,8 +552,6 @@ public:
 		}
 		station->SetVisible(true); station->SetEnabled(true); station->CommitChanges();
 		auto mixer = MakeChannelMixer(channels, age + 2u * block);
-		config.Audio.LatencyIn = inputLatency;
-		config.Audio.LatencyOut = outputLatency;
 		audio::AudioStreamParams stream;
 		stream.SampleRate = 48000u; stream.InputLatency = inputLatency; stream.OutputLatency = outputLatency;
 		engine::DualBinding activate, ditch;
@@ -667,7 +603,6 @@ public:
 			if (start == punchEnd + age) result.DelayedPunchClosed = !target->IsPunchInActive();
 			if (!productionTrigger && start == trigger + length)
 			{
-				target->SetTriggerCaptureStop(start);
 				target->Play(constants::MaxLoopFadeSamps, length, 0u, 0, false, outputLatency);
 			}
 			std::array<float, block * 2u> input{};
@@ -814,7 +749,6 @@ TEST(AudioFlow, BounceCannotBorrowTemporarySamplesFromOrdinaryAdcSourceStillCapt
 			source->EndMultiWrite(128u, true, Audible::AUDIOSOURCE_ADC);
 		}
 		source->BeginCaptureAudioBoundary(trigger + length, trigger + length, trigger + length);
-		source->SetTriggerCaptureStop(trigger + length);
 		source->Play(constants::MaxLoopFadeSamps, length, 0u);
 		source->BeginCaptureAudioBoundary(trigger + length, trigger + length, trigger + length);
 		source->GetLoops().front()->SetBodyPlayIndex(length - 32u);
@@ -832,10 +766,10 @@ TEST(AudioFlow, BounceCannotBorrowTemporarySamplesFromOrdinaryAdcSourceStillCapt
 		EXPECT_EQ(0u, historyReads);
 		EXPECT_FALSE(source->AudioCaptureReady(count));
 		EXPECT_FALSE(source->GetLoops().front()->TriggerCaptureComplete());
-		auto capture = std::make_shared<AudioFlowCaptureMultiSink>(count);
+		auto capture = std::make_shared<test::MultiChannelCaptureSink>(count);
 		source->Zero(count, Audible::AUDIOSOURCE_LOOPS);
 		source->WriteBlock(capture, nullptr, 0, count, temporary ? &dac : nullptr);
-		EXPECT_EQ(temporary, HasNonZero(capture->GetSink()->Samples.data(), count));
+		EXPECT_EQ(temporary, HasNonZero(capture->Samples().data(), count));
 		EXPECT_EQ(temporary ? count : 0u, historyReads);
 		target->Play(constants::MaxLoopFadeSamps, length, 0u);
 		target->EndRecording();
@@ -862,7 +796,6 @@ TEST(AudioFlow, Delly9FirstMasterUsesOriginalStereoPassBeforeDelayedCaptureArriv
 		SCOPED_TRACE(enabled);
 		io::UserConfig config;
 		config.Audio.SampleRate = rate; config.Audio.BufSize = block;
-		config.Audio.LatencyIn = inputLatency; config.Audio.LatencyOut = 177u;
 		config.Audio.NumChannelsIn = 8u; config.Audio.NumChannelsOut = 8u;
 		config.Loop.FadeSamps = 800u; config.Loop.SeedGrainMinMs = 300u;
 		config.Loop.SeedGrainTargetMaxMs = 3000u; config.Loop.SeedBpmMin = 80u;
@@ -1097,15 +1030,7 @@ TEST(AudioFlow, SingleChannel_LoopPlaybackProducesOutput)
 	for (unsigned long i = 0; i < totalRecord; i++)
 		recordData[i] = TestSample(static_cast<unsigned int>(i));
 
-	AudioWriteRequest writeReq;
-	writeReq.samples = recordData.data();
-	writeReq.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq.stride = 1;
-	writeReq.fadeCurrent = 0.0f;
-	writeReq.fadeNew = 1.0f;
-	writeReq.source = Audible::AUDIOSOURCE_ADC;
-	loop0->OnBlockWrite(writeReq, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	WriteLoopSamples(loop0, recordData);
 
 	// Transition to playing.
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0);
@@ -1147,25 +1072,8 @@ TEST(AudioFlow, TwoChannel_LoopPlaybackProducesOutput)
 		recordData1[i] = TestSample(static_cast<unsigned int>(i), 13);
 	}
 
-	AudioWriteRequest writeReq0;
-	writeReq0.samples = recordData0.data();
-	writeReq0.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq0.stride = 1;
-	writeReq0.fadeCurrent = 0.0f;
-	writeReq0.fadeNew = 1.0f;
-	writeReq0.source = Audible::AUDIOSOURCE_ADC;
-	loop0->OnBlockWrite(writeReq0, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
-
-	AudioWriteRequest writeReq1;
-	writeReq1.samples = recordData1.data();
-	writeReq1.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq1.stride = 1;
-	writeReq1.fadeCurrent = 0.0f;
-	writeReq1.fadeNew = 1.0f;
-	writeReq1.source = Audible::AUDIOSOURCE_ADC;
-	loop1->OnBlockWrite(writeReq1, 0);
-	loop1->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	WriteLoopSamples(loop0, recordData0);
+	WriteLoopSamples(loop1, recordData1);
 
 	// Transition to playing.
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0);
@@ -1192,7 +1100,6 @@ TEST(AudioFlow, LoopPlaybackUsesSequentialLoopSlots)
 	const unsigned int numChans = 2;
 	const unsigned int blockSize = 32;
 	const unsigned long loopLength = 64ul;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	auto take = MakeTake();
 	take->SetNumBusChannels(numChans);
@@ -1207,51 +1114,20 @@ TEST(AudioFlow, LoopPlaybackUsesSequentialLoopSlots)
 	auto loop0 = loops[0];
 	auto loop1 = loops[1];
 
-	std::vector<float> recordData0(totalRecord, 0.0f);
-	std::vector<float> recordData1(totalRecord, 0.0f);
-	for (unsigned long i = constants::MaxLoopFadeSamps; i < totalRecord; ++i)
-	{
-		recordData0[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f;
-		recordData1[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.02f;
-	}
-
+	const auto recordData0 = MakeLoopRamp(loopLength, 0.01f);
+	const auto recordData1 = MakeLoopRamp(loopLength, 0.02f);
 	WriteLoopSamples(loop0, recordData0);
 	WriteLoopSamples(loop1, recordData1);
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0u);
 
-	class CaptureStereoSink : public base::MultiAudioSink
-	{
-	public:
-		explicit CaptureStereoSink(unsigned int bufSize) :
-			_sinks{
-				std::make_shared<AudioFlowCaptureSink>(bufSize),
-				std::make_shared<AudioFlowCaptureSink>(bufSize)
-			}
-		{}
-
-		virtual unsigned int NumInputChannels(base::Audible::AudioSourceType) const override { return 2u; }
-
-		std::shared_ptr<AudioFlowCaptureSink> GetSink(unsigned int index) const { return _sinks.at(index); }
-
-	protected:
-		virtual const std::shared_ptr<base::AudioSink> _InputChannel(unsigned int channel,
-			base::Audible::AudioSourceType) override
-		{
-			return channel < _sinks.size() ? _sinks[channel] : nullptr;
-		}
-
-	private:
-		std::vector<std::shared_ptr<AudioFlowCaptureSink>> _sinks;
-	};
-
-	auto sink = std::make_shared<CaptureStereoSink>(blockSize);
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(2u, blockSize);
 	take->WriteBlock(sink, nullptr, 0, blockSize);
 	take->EndMultiPlay(blockSize);
 
 	for (unsigned int sample = 0; sample < blockSize; ++sample)
 	{
-		ASSERT_FLOAT_EQ(sink->GetSink(0u)->Samples[sample], static_cast<float>(sample + 1u) * 0.01f);
-		ASSERT_FLOAT_EQ(sink->GetSink(1u)->Samples[sample], static_cast<float>(sample + 1u) * 0.02f);
+		ASSERT_FLOAT_EQ(sink->Samples(0u)[sample], static_cast<float>(sample + 1u) * 0.01f);
+		ASSERT_FLOAT_EQ(sink->Samples(1u)[sample], static_cast<float>(sample + 1u) * 0.02f);
 	}
 }
 
@@ -1487,7 +1363,6 @@ TEST(AudioFlow, WriteToLoop_ReadBackExactValues)
 {
 	const unsigned int loopLength = 64;
 	const unsigned int blockSize = 32;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	// Create a loop with WireMixBehaviour routing to channel 0.
 	WireMixBehaviourParams wireBehaviour;
@@ -1502,34 +1377,20 @@ TEST(AudioFlow, WriteToLoop_ReadBackExactValues)
 	loop.Record();
 
 	// Write a known ascending sequence using block API.
-	std::vector<float> recordData(totalRecord);
-	for (unsigned long i = 0; i < totalRecord; i++)
-	{
-		recordData[i] = (i >= constants::MaxLoopFadeSamps)
-			? static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f
-			: 0.0f;
-	}
-	AudioWriteRequest writeReq;
-	writeReq.samples = recordData.data();
-	writeReq.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq.stride = 1;
-	writeReq.fadeCurrent = 0.0f;
-	writeReq.fadeNew = 1.0f;
-	writeReq.source = Audible::AUDIOSOURCE_ADC;
-	loop.OnBlockWrite(writeReq, 0);
-	loop.EndWrite(static_cast<unsigned int>(totalRecord), true);
+	const auto recordData = MakeLoopRamp(loopLength, 0.01f);
+	WriteLoopSamples(loop, recordData);
 
 	// Transition to playing: _playIndex = MaxLoopFadeSamps.
 	loop.Play(constants::MaxLoopFadeSamps, loopLength, false);
 
 	// Read one block via Loop::WriteBlock into a capturing mock sink.
-	auto sink = std::make_shared<AudioFlowCaptureMultiSink>(blockSize);
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(blockSize);
 	loop.WriteBlock(sink, nullptr, 0, blockSize);
 	loop.EndMultiPlay(blockSize);
 
 	// Verify exact per-sample values. The mixer fade is 1.0 (Jump +
 	// SetTarget in Record/Reset), so samples pass through unchanged.
-	const auto& captured = sink->GetSink()->Samples;
+	const auto& captured = sink->Samples();
 	for (unsigned int s = 0; s < blockSize; s++)
 	{
 		float expected = static_cast<float>(s + 1) * 0.01f;
@@ -1584,7 +1445,7 @@ TEST(AudioFlow, WriteViaStation_PerSampleVerification)
 
 	// Read one block directly from the loop into a capturing mock sink.
 	const unsigned int readBlock = 32;
-	auto sink = std::make_shared<AudioFlowCaptureMultiSink>(readBlock);
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(readBlock);
 	loop0->WriteBlock(sink, nullptr, 0, readBlock);
 	loop0->EndMultiPlay(readBlock);
 
@@ -1592,7 +1453,7 @@ TEST(AudioFlow, WriteViaStation_PerSampleVerification)
 	// pipeline unchanged: FromAdc writes with fade(0,1), AudioBuffer
 	// reads with fade(1,1) into Loop whose buffer bank starts at 0,
 	// and all mixer fades are exactly 1.0.
-	const auto& captured = sink->GetSink()->Samples;
+	const auto& captured = sink->Samples();
 	for (unsigned int s = 0; s < readBlock; s++)
 	{
 		float expected = static_cast<float>(s + 1) * 0.01f;
@@ -1608,7 +1469,6 @@ TEST(AudioFlow, ReadViaStation_PerSampleVerification)
 	const unsigned int numChans = 1;
 	const unsigned int loopLength = 64;
 	const unsigned int blockSize = 32;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	auto station = MakeStation(numChans);
 	auto take = MakeTake();
@@ -1622,22 +1482,8 @@ TEST(AudioFlow, ReadViaStation_PerSampleVerification)
 	// Write a known ascending sequence directly to the loop using block API.
 	// The loop region starts at MaxLoopFadeSamps; we write (k+1)*0.01f
 	// for position k within the loop region; the fade-in region is zero.
-	std::vector<float> recordData(totalRecord);
-	for (unsigned long i = 0; i < totalRecord; i++)
-	{
-		recordData[i] = (i >= constants::MaxLoopFadeSamps)
-			? static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f
-			: 0.0f;
-	}
-	AudioWriteRequest writeReq;
-	writeReq.samples = recordData.data();
-	writeReq.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq.stride = 1;
-	writeReq.fadeCurrent = 0.0f;
-	writeReq.fadeNew = 1.0f;
-	writeReq.source = Audible::AUDIOSOURCE_ADC;
-	loop0->OnBlockWrite(writeReq, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	const auto recordData = MakeLoopRamp(loopLength, 0.01f);
+	WriteLoopSamples(loop0, recordData);
 
 	// Transition take (and its loops) to playing.
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0);
@@ -1662,7 +1508,6 @@ TEST(AudioFlow, LoopTakeRouterReRoutesLoopOutputs)
 	const unsigned int numChans = 2;
 	const unsigned int blockSize = 32;
 	const unsigned long loopLength = 64;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	auto take = MakeTake();
 	take->SetNumBusChannels(numChans);
@@ -1673,60 +1518,18 @@ TEST(AudioFlow, LoopTakeRouterReRoutesLoopOutputs)
 	loop1->Record();
 	take->CommitChanges();
 
-	std::vector<float> recordData0(totalRecord, 0.0f);
-	std::vector<float> recordData1(totalRecord, 0.0f);
-	for (unsigned long i = constants::MaxLoopFadeSamps; i < totalRecord; i++)
-	{
-		recordData0[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f;
-		recordData1[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.02f;
-	}
-
-	AudioWriteRequest writeReq0;
-	writeReq0.samples = recordData0.data();
-	writeReq0.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq0.stride = 1;
-	writeReq0.fadeCurrent = 0.0f;
-	writeReq0.fadeNew = 1.0f;
-	writeReq0.source = Audible::AUDIOSOURCE_ADC;
-	AudioWriteRequest writeReq1;
-	writeReq1.samples = recordData1.data();
-	writeReq1.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq1.stride = 1;
-	writeReq1.fadeCurrent = 0.0f;
-	writeReq1.fadeNew = 1.0f;
-	writeReq1.source = Audible::AUDIOSOURCE_ADC;
+	const auto recordData0 = MakeLoopRamp(loopLength, 0.01f);
+	const auto recordData1 = MakeLoopRamp(loopLength, 0.02f);
+	const auto writeReq0 = MakeLoopWriteRequest(recordData0);
+	const auto writeReq1 = MakeLoopWriteRequest(recordData1);
 	loop0->OnBlockWrite(writeReq0, 0);
 	loop1->OnBlockWrite(writeReq1, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
-	loop1->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	loop0->EndWrite(writeReq0.numSamps, true);
+	loop1->EndWrite(writeReq1.numSamps, true);
 	loop0->Play(constants::MaxLoopFadeSamps, loopLength, false);
 	loop1->Play(constants::MaxLoopFadeSamps, loopLength, false);
 
-	class CaptureStereoSink : public base::MultiAudioSink
-	{
-	public:
-		explicit CaptureStereoSink(unsigned int bufSize) :
-			_sinks{
-				std::make_shared<AudioFlowCaptureSink>(bufSize),
-				std::make_shared<AudioFlowCaptureSink>(bufSize)
-			}
-		{}
-
-		virtual unsigned int NumInputChannels(base::Audible::AudioSourceType) const override { return 2; }
-
-		std::shared_ptr<AudioFlowCaptureSink> GetSink(unsigned int index) const { return _sinks.at(index); }
-
-	protected:
-		virtual const std::shared_ptr<base::AudioSink> _InputChannel(unsigned int channel, base::Audible::AudioSourceType) override
-		{
-			return channel < _sinks.size() ? _sinks[channel] : nullptr;
-		}
-
-	private:
-		std::vector<std::shared_ptr<AudioFlowCaptureSink>> _sinks;
-	};
-
-	auto sink = std::make_shared<CaptureStereoSink>(blockSize);
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(2u, blockSize);
 
 	SetRackRoutes(*take, { {0, 1}, {1, 0} });
 
@@ -1735,8 +1538,8 @@ TEST(AudioFlow, LoopTakeRouterReRoutesLoopOutputs)
 
 	for (unsigned int s = 0; s < blockSize; s++)
 	{
-		ASSERT_FLOAT_EQ(sink->GetSink(0)->Samples[s], static_cast<float>(s + 1) * 0.02f);
-		ASSERT_FLOAT_EQ(sink->GetSink(1)->Samples[s], static_cast<float>(s + 1) * 0.01f);
+		ASSERT_FLOAT_EQ(sink->Samples(0)[s], static_cast<float>(s + 1) * 0.02f);
+		ASSERT_FLOAT_EQ(sink->Samples(1)[s], static_cast<float>(s + 1) * 0.01f);
 	}
 }
 
@@ -1745,7 +1548,6 @@ TEST(AudioFlow, StationRouterReRoutesBusOutputsToDac)
 	const unsigned int numChans = 2;
 	const unsigned int blockSize = 32;
 	const unsigned long loopLength = 64;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	auto station = MakeStation(numChans);
 	auto take = MakeTake();
@@ -1757,32 +1559,14 @@ TEST(AudioFlow, StationRouterReRoutesBusOutputsToDac)
 	loop1->Record();
 	station->CommitChanges();
 
-	std::vector<float> recordData0(totalRecord, 0.0f);
-	std::vector<float> recordData1(totalRecord, 0.0f);
-	for (unsigned long i = constants::MaxLoopFadeSamps; i < totalRecord; i++)
-	{
-		recordData0[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f;
-		recordData1[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.02f;
-	}
-
-	AudioWriteRequest writeReq0;
-	writeReq0.samples = recordData0.data();
-	writeReq0.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq0.stride = 1;
-	writeReq0.fadeCurrent = 0.0f;
-	writeReq0.fadeNew = 1.0f;
-	writeReq0.source = Audible::AUDIOSOURCE_ADC;
-	AudioWriteRequest writeReq1;
-	writeReq1.samples = recordData1.data();
-	writeReq1.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq1.stride = 1;
-	writeReq1.fadeCurrent = 0.0f;
-	writeReq1.fadeNew = 1.0f;
-	writeReq1.source = Audible::AUDIOSOURCE_ADC;
+	const auto recordData0 = MakeLoopRamp(loopLength, 0.01f);
+	const auto recordData1 = MakeLoopRamp(loopLength, 0.02f);
+	const auto writeReq0 = MakeLoopWriteRequest(recordData0);
+	const auto writeReq1 = MakeLoopWriteRequest(recordData1);
 	loop0->OnBlockWrite(writeReq0, 0);
 	loop1->OnBlockWrite(writeReq1, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
-	loop1->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	loop0->EndWrite(writeReq0.numSamps, true);
+	loop1->EndWrite(writeReq1.numSamps, true);
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0);
 
 	SetRackRoutes(*station, { {0, 1}, {1, 0} });
@@ -1803,7 +1587,6 @@ TEST(AudioFlow, StationMasterRackLevelReducesOverallOutput)
 	const unsigned int numChans = 1;
 	const unsigned int blockSize = 256;
 	const unsigned long loopLength = 512;
-	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
 
 	auto station = MakeStation(numChans);
 	auto take = MakeTake();
@@ -1813,19 +1596,8 @@ TEST(AudioFlow, StationMasterRackLevelReducesOverallOutput)
 	loop0->Record();
 	station->CommitChanges();
 
-	std::vector<float> recordData(totalRecord, 0.0f);
-	for (unsigned long i = constants::MaxLoopFadeSamps; i < totalRecord; i++)
-		recordData[i] = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1) * 0.01f;
-
-	AudioWriteRequest writeReq;
-	writeReq.samples = recordData.data();
-	writeReq.numSamps = static_cast<unsigned int>(totalRecord);
-	writeReq.stride = 1;
-	writeReq.fadeCurrent = 0.0f;
-	writeReq.fadeNew = 1.0f;
-	writeReq.source = Audible::AUDIOSOURCE_ADC;
-	loop0->OnBlockWrite(writeReq, 0);
-	loop0->EndWrite(static_cast<unsigned int>(totalRecord), true);
+	const auto recordData = MakeLoopRamp(loopLength, 0.01f);
+	WriteLoopSamples(loop0, recordData);
 	take->Play(constants::MaxLoopFadeSamps, loopLength, 0);
 
 	auto chanMixer = MakeChannelMixer(numChans, constants::MaxBlockSize);
@@ -1879,6 +1651,14 @@ namespace audio
 			host.SetStations(std::move(stations));
 		}
 
+		static void PrepareDuplexCapture(AudioHost& host,
+			std::shared_ptr<const std::vector<std::shared_ptr<Station>>> stations,
+			const AudioStreamParams& params)
+		{
+			Prepare(host, std::move(stations), params);
+			host.PrepareStream(params);
+		}
+
         static void PrepareRateClock(AudioHost& host, const std::shared_ptr<utils::Timer>& clock,
             unsigned int sampleRate)
         {
@@ -1886,10 +1666,15 @@ namespace audio
             host._playbackRateHistory.Prepare(1024u);
             host._rateHistoryWindow = 512u;
             host.SetTimingClock(clock);
-            host._tickCallback = [&host, clock](Time time, unsigned int frames,
-                const std::optional<io::UserConfig>& config, const std::optional<AudioStreamParams>& params)
-            { host.AdvanceBlock(clock.get(), time, frames, config, params); };
+            host._tickCallback = [clock](Time, unsigned int frames,
+                const std::optional<io::UserConfig>&, const std::optional<AudioStreamParams>&)
+            { AudioHost::AdvanceBlock(clock.get(), frames); };
         }
+
+		static void SetTickCallback(AudioHost& host, AudioHost::TickCallback tick)
+		{
+			host._tickCallback = std::move(tick);
+		}
 
         static void LimitRateHistory(AudioHost& host, std::size_t segments)
         { host._playbackRateHistory.Prepare(segments); }
@@ -2161,8 +1946,6 @@ TEST(AudioCallbackRealtime, PreparedCallbackDoesNotAllocateOrFree)
 	config.Audio.Name = std::string(192u, 'c');
 	config.Audio.SampleRate = 48000u;
 	config.Audio.BufSize = 128u;
-	config.Audio.LatencyIn = 0u;
-	config.Audio.LatencyOut = 0u;
 	config.Audio.NumBuffers = 2u;
 	config.Audio.NumChannelsIn = 1u;
 	config.Audio.NumChannelsOut = 1u;
@@ -2497,10 +2280,9 @@ TEST(AudioCallbackRealtime, AllocationProbeDetectsHeapAllocationAndFree)
 
 // The functional MIDI fake grows vectors; this measured-callback fake retains
 // only bounded events/counters and does no assertions or formatting in dispatch.
-class CallbackMidiFixedPlugin final : public vst::IVstPlugin
+class CallbackMidiFixedPlugin final : public test::InertVstPlugin
 {
 public:
-	bool PreInit(const std::wstring&) override { return true; }
 	bool Load(const std::wstring&, float, unsigned int, unsigned int channels, vst::HostedLayoutMode) override
 	{ _loaded = true; _channels = channels; return true; }
 	void Unload() override { _loaded = false; }
@@ -2526,11 +2308,6 @@ public:
 		return true;
 	}
 	bool MidiBlockWasProcessed() const noexcept override { return _processed; }
-	void SetParameter(unsigned int, float) noexcept override {}
-	float GetParameter(unsigned int) const noexcept override { return 0.0f; }
-	bool OpenEditor(HWND) override { return false; }
-	void CloseEditor() override {}
-	utils::Size2d GetEditorSize() const noexcept override { return {}; }
 	bool IsLoaded() const noexcept override { return _loaded; }
 	const std::string& Name() const noexcept override { return _name; }
 	void SetBypassed(bool bypassed) noexcept override { _bypassed = bypassed; }
@@ -2743,6 +2520,49 @@ TEST(AudioHostOutputRecording, CapturesRawInputsWithLiveVstiAndLoopWithoutChangi
 	EXPECT_EQ(captured, expected);
 }
 
+TEST(AudioCallbackStationState, PublicationAfterRenderAwaitsTheNextCallback)
+{
+	constexpr auto blockFrames = 128u;
+	const audio::AudioStreamParams params{ "test", 48000u, 2u, blockFrames, 0u, 0u, 0u, 1u };
+	audio::AudioHost host(io::UserConfig{});
+	auto station = MakeStation(1u);
+	auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{ station });
+	audio::AudioHostRealtimeTestAccess::Prepare(host, stations, params);
+	std::array<float, blockFrames> output{};
+	const auto render = [&] {
+		return audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, blockFrames);
+	};
+	ASSERT_EQ(render(), 0);
+	ASSERT_FALSE(station->HasUnacknowledgedAudioState());
+
+	auto plugin = std::make_shared<CallbackMidiFixedPlugin>();
+	actions::JobAction job;
+	job.JobActionType = actions::JobAction::JOB_LOADVST;
+	job.VstPath = L"fixed-late-publication.dll";
+	job.PreInitPlugin = plugin;
+	ASSERT_TRUE(station->StageVstJob(job));
+	ASSERT_TRUE(station->OnAction(job).IsEaten);
+	ASSERT_FALSE(station->HasUnacknowledgedAudioState());
+
+	bool didPublish = false;
+	bool pendingAtPublication = false;
+	audio::AudioHostRealtimeTestAccess::SetTickCallback(host, [&](auto, auto, const auto&, const auto&) {
+		if (didPublish) return;
+		didPublish = true;
+		// Model the owner publishing while the callback is paused after rendering.
+		station->CommitChanges();
+		pendingAtPublication = station->HasUnacknowledgedAudioState();
+	});
+	ASSERT_EQ(render(), 0);
+	ASSERT_TRUE(pendingAtPublication);
+	EXPECT_EQ(plugin->ProcessCalls, 0u);
+	EXPECT_TRUE(station->HasUnacknowledgedAudioState());
+
+	ASSERT_EQ(render(), 0);
+	EXPECT_GT(plugin->ProcessCalls, 0u);
+	EXPECT_FALSE(station->HasUnacknowledgedAudioState());
+}
+
 TEST(AudioCallbackRealtime, OrdinaryMidiDeliveryQueueReconciliationAndDrainDoNotUseHeap)
 {
 	using midi::MidiEvent;
@@ -2885,8 +2705,6 @@ TEST(AudioCallbackRealtime, PreparedCallbackWithSceneTickDoesNotAllocate)
 	config.Audio.Name = "test-device";
 	config.Audio.SampleRate = 48000u;
 	config.Audio.BufSize = 128u;
-	config.Audio.LatencyIn = 0u;
-	config.Audio.LatencyOut = 0u;
 	config.Audio.NumBuffers = 2u;
 	config.Audio.NumChannelsIn = 1u;
 	config.Audio.NumChannelsOut = 1u;
@@ -3078,14 +2896,12 @@ TEST(AudioCallbackRealtime, LocalMasterActivationAndCancellationDoNotAllocateRea
 }
 #endif
 
-class AudioFlowRateGainPlugin final : public vst::IVstPlugin
+class AudioFlowRateGainPlugin final : public test::InertVstPlugin
 {
 public:
-    bool PreInit(const std::wstring&) override { return true; }
-    bool Load(const std::wstring&, float, unsigned int, unsigned int, vst::HostedLayoutMode) override { return true; }
-    void Unload() override {}
     void ProcessBlock(float* samples, int32_t count) noexcept override
     {
+        ++ProcessCalls;
         Count = static_cast<unsigned int>(count);
         for (int32_t i = 0; i < count; ++i) { Input[i] = samples[i]; samples[i] *= 2.0f; }
     }
@@ -3093,24 +2909,102 @@ public:
     { ProcessBlock(left, count); for (int32_t i = 0; i < count; ++i) right[i] *= 2.0f; }
     void ProcessBlockMulti(float* const* channels, int32_t count, int32_t frames) noexcept override
     { for (int32_t i = 0; i < count; ++i) ProcessBlock(channels[i], frames); }
-    void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override {}
-    void SendMidiEvent(const midi::MidiEvent&, bool) noexcept override {}
-    void SetParameter(unsigned int, float) noexcept override {}
-    float GetParameter(unsigned int) const noexcept override { return 0.0f; }
-    bool OpenEditor(HWND) override { return false; }
-    void CloseEditor() override {}
-    utils::Size2d GetEditorSize() const noexcept override { return {}; }
-    bool IsLoaded() const noexcept override { return true; }
     const std::string& Name() const noexcept override { return _name; }
     void SetBypassed(bool bypassed) noexcept override { _bypassed = bypassed; }
     bool IsBypassed() const noexcept override { return _bypassed; }
     vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
     std::array<float, constants::MaxBlockSize> Input{};
+    unsigned int ProcessCalls = 0u;
     unsigned int Count = 0u;
 private:
     std::string _name = "rate-gain";
     bool _bypassed = false;
 };
+
+#ifdef _DEBUG
+TEST(AudioCallbackRealtime, DuplexCallbackBouncesActiveOverdubOncePerBlock)
+{
+	constexpr auto sampleRate = 48000u;
+	constexpr auto sourceLength = 1024u;
+	constexpr auto captureLength = 128u;
+	constexpr auto dry = 0.25f;
+	io::UserConfig config;
+	const auto age = config.TriggerLoopAlignmentSamps(sampleRate);
+	for (const auto blockSize : {32u, 64u})
+	{
+		SCOPED_TRACE(blockSize);
+		const audio::AudioStreamParams params{ "Test", sampleRate, 2u, blockSize, 0u, 0u, 1u, 1u };
+		audio::AudioHost host(config);
+		auto station = MakeStation(1u);
+		auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{station});
+		audio::AudioHostRealtimeTestAccess::PrepareDuplexCapture(host, stations, params);
+		auto source = station->AddTake();
+		source->Record({0u}, "source");
+		station->CommitChanges();
+		auto sourceLoop = source->GetLoops().front();
+		WriteLoopSamples(sourceLoop, std::vector<float>(constants::MaxLoopFadeSamps + sourceLength, dry));
+		source->Play(constants::MaxLoopFadeSamps, sourceLength, 0u);
+		auto plugin = std::make_shared<AudioFlowRateGainPlugin>();
+		actions::JobAction load;
+		load.JobActionType = actions::JobAction::JOB_LOADVST;
+		load.VstPath = L"rate-gain.dll";
+		load.PreInitPlugin = plugin;
+		ASSERT_TRUE(sourceLoop->OnAction(load).IsEaten);
+		station->CommitChanges();
+
+		std::array<float, 64u> input{}, output{};
+		// Start the target when the delayed input reaches its trigger sample.
+		const auto firstBounce = ((age + 256u + blockSize - 1u) / blockSize) * blockSize;
+		for (auto frame = 0u; frame < firstBounce; frame += blockSize)
+			ASSERT_EQ(0, audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockSize));
+		ASSERT_FLOAT_EQ(2.0f * dry, output.front());
+
+		auto target = station->AddTake();
+		target->ConfigureTriggerCapture({firstBounce - age, 0, captureLength, age, 0u});
+		target->Overdub({}, "target", {}, {}, source);
+		auto bounceMixer = std::make_shared<audio::AudioMixer>(Trigger::GetOverdubMixerParams({0u}));
+		target->SetActiveBounce(source, Trigger::CreateBounceWriter(bounceMixer));
+		station->CommitChanges();
+		const auto targetLoop = target->GetLoops().front();
+
+		unsigned int completionJobs = 0u;
+		for (auto frame = 0u; frame < captureLength; frame += blockSize)
+		{
+			SCOPED_TRACE(frame);
+			plugin->ProcessCalls = 0u;
+			int callbackResult;
+			AudioCallbackAllocationProbe::Counts counts;
+			{
+				AudioCallbackAllocationProbe::Scope probe;
+				callbackResult = audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockSize);
+				counts = probe.GetCounts();
+			}
+			ASSERT_EQ(0, callbackResult);
+			EXPECT_EQ(2u, plugin->ProcessCalls); // One capture and one playback on the source.
+			EXPECT_EQ(0u, counts.Allocations);
+			EXPECT_EQ(0u, counts.Reallocations);
+			EXPECT_EQ(0u, counts.Frees);
+			ASSERT_TRUE(targetLoop->TriggerCaptureCoverageValid());
+
+			if (frame == 0u)
+				target->Play(constants::MaxLoopFadeSamps, captureLength, 0u);
+			for (const auto& job : target->CommitChanges())
+			{
+				if (job.JobActionType == actions::JobAction::JOB_ENDRECORDING)
+					++completionJobs;
+				target->OnAction(job);
+			}
+		}
+		EXPECT_EQ(1u, completionJobs);
+		EXPECT_TRUE(targetLoop->TriggerCaptureComplete());
+		EXPECT_EQ(LoopTake::STATE_PLAYING, target->TakeState());
+		const auto captured = targetLoop->ExportSamples();
+		ASSERT_EQ(captureLength, captured.size());
+		for (const auto sample : captured)
+			EXPECT_FLOAT_EQ(2.0f * dry, sample);
+	}
+}
+#endif
 
 TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShift)
 {

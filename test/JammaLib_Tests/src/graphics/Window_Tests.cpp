@@ -696,8 +696,13 @@ public:
 		if (action.KeyChar == 49u)
 		{
 			InsidePluginCall = true;
-			if (Destroy)
+			if (CloseMessageDuringDispatch)
+			{
+				Window::WindowProcedure(Host, CloseMessageDuringDispatch, 0, 0);
+				EXPECT_TRUE(Owner->CloseRequested());
+				EXPECT_EQ(0u, CancelCalls);
 				Window::WindowProcedure(Host, WM_DESTROY, 0, 0);
+			}
 			else if (Overflow)
 			{
 				for (unsigned int index = 0u; index < 300u; ++index)
@@ -732,7 +737,7 @@ public:
 	Window* Owner = nullptr;
 	bool InsidePluginCall = false;
 	bool Overflow = false;
-	bool Destroy = false;
+	UINT CloseMessageDuringDispatch = 0u;
 	unsigned int CancelCalls = 0u;
 	unsigned int KeyCalls = 0u;
 };
@@ -812,12 +817,13 @@ public:
 		}
 		return Window::OnAction(action);
 	}
+	static void VerifyDeferredClose(UINT firstMessage);
 	unsigned int DestroyCalls = 0u;
 private:
 	NativeReentryScene& _scene;
 };
 
-TEST(Window, PluginPumpedNativeDestroyCancelsCaptureAfterSceneDispatchReturns)
+void NativeDestroyWindow::VerifyDeferredClose(UINT firstMessage)
 {
 	NativeReentryScene scene;
 	ResourceLib resources;
@@ -828,7 +834,7 @@ TEST(Window, PluginPumpedNativeDestroyCancelsCaptureAfterSceneDispatchReturns)
 	SetWindowLongPtrW(host, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&window));
 	scene.Host = host;
 	scene.Owner = &window;
-	scene.Destroy = true;
+	scene.CloseMessageDuringDispatch = firstMessage;
 	actions::TouchAction touch;
 	touch.State = actions::TouchAction::TOUCH_DOWN;
 	window.OnAction(touch);
@@ -837,14 +843,30 @@ TEST(Window, PluginPumpedNativeDestroyCancelsCaptureAfterSceneDispatchReturns)
 	key.KeyActionType = actions::KeyAction::KEY_DOWN;
 	window.OnAction(key);
 	EXPECT_EQ(1u, scene.CancelCalls);
-	EXPECT_EQ(1u, window.DestroyCalls);
+	EXPECT_TRUE(window.CloseRequested());
+	Window::WindowProcedure(host, WM_CLOSE, 0, 0);
+	EXPECT_TRUE(IsWindow(host));
+	Window::WindowProcedure(host, WM_KEYDOWN, 50u, 0);
+	Window::WindowProcedure(host, WM_LBUTTONDOWN, 0, MAKELPARAM(320, 240));
+	EXPECT_EQ(1u, scene.KeyCalls);
 	EXPECT_FALSE(window.CancelMouseCapture());
+	EXPECT_EQ(1u, window.DestroyCalls);
 	MSG quit{};
 	// PostQuitMessage is a lazy thread-queue notification, so it need not be
 	// visible while unrelated messages remain. The action/cancellation above
 	// directly verify the deferred teardown contract.
 	PeekMessageW(&quit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE);
 	DestroyWindow(host);
+}
+
+TEST(Window, PluginPumpedNativeDestroyCancelsCaptureAfterSceneDispatchReturns)
+{
+	NativeDestroyWindow::VerifyDeferredClose(WM_DESTROY);
+}
+
+TEST(Window, PluginPumpedNativeCloseRejectsInputAndCancelsAfterSceneDispatchReturns)
+{
+	NativeDestroyWindow::VerifyDeferredClose(WM_CLOSE);
 }
 
 class WindowTitleScene final : public Scene

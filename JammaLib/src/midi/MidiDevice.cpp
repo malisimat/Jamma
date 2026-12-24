@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <chrono>
 #include <exception>
-#include <iomanip>
 #include <iostream>
 #include <thread>
 
@@ -75,54 +74,11 @@ std::vector<std::string> MidiDevice::LostConnectedInputNames(
 	return lost;
 }
 
-void MidiDevice::_LogMidiMessageDetail(std::ostream& out,
-	const unsigned char* message, std::size_t size)
-{
-	if (size == 0u)
-		return;
-
-	constexpr std::uint8_t StatusMask    = 0xF0;
-	constexpr std::uint8_t ChannelMask   = 0x0F;
-	constexpr std::uint8_t NoteOff       = 0x80;
-	constexpr std::uint8_t NoteOn        = 0x90;
-	constexpr std::uint8_t CC            = 0xB0;
-	constexpr std::uint8_t ProgramChange = 0xC0;
-
-	const auto status = static_cast<std::uint8_t>(message[0]);
-	const auto data1  = static_cast<std::uint8_t>(size > 1 ? message[1] : 0u);
-	const auto data2  = static_cast<std::uint8_t>(size > 2 ? message[2] : 0u);
-	const int  chan   = (status & ChannelMask) + 1;
-
-	out << "  (chan " << chan << ", ";
-
-	switch (status & StatusMask)
-	{
-	case NoteOn:
-		out << (data2 != 0 ? "noteon" : "noteoff") << ": " << static_cast<int>(data1);
-		break;
-	case NoteOff:
-		out << "noteoff: " << static_cast<int>(data1);
-		break;
-	case CC:
-		out << "cc " << static_cast<int>(data1) << ": " << static_cast<int>(data2);
-		break;
-	case ProgramChange:
-		out << "pc: " << static_cast<int>(data1);
-		break;
-	default:
-		out << "0x" << std::hex << std::uppercase << static_cast<int>(status) << std::dec;
-		break;
-	}
-
-	out << ")";
-}
-
 MidiDevice::MidiDevice()
 	: _midiIn(nullptr),
 	  _isOpen(false),
 	  _deviceName(""),
 	  _deviceId(0u),
-	  _loggingVerbose(false),
 	  _callback()
 {
 }
@@ -258,7 +214,7 @@ const MidiInputDeviceInfo* MidiDevice::SelectStartupInput(
 }
 
 bool MidiDevice::OpenPort(const MidiInputDeviceInfo& port, MidiMessageCallback callback,
-	std::string& error, bool loggingVerbose)
+	std::string& error)
 {
 	Close();
 	if (_midiIn)
@@ -266,10 +222,7 @@ bool MidiDevice::OpenPort(const MidiInputDeviceInfo& port, MidiMessageCallback c
 		error = "Previous MIDI backend did not close safely";
 		return false;
 	}
-	_verbosePackets.Clear();
-	_lastVerboseDroppedCount = 0u;
 	_callback = std::move(callback);
-	_loggingVerbose = loggingVerbose;
 	error.clear();
 
 	try
@@ -312,7 +265,7 @@ bool MidiDevice::OpenPort(const MidiInputDeviceInfo& port, MidiMessageCallback c
 }
 
 bool MidiDevice::Open(const std::string& preferredDeviceName,
-	MidiMessageCallback callback, bool loggingVerbose)
+	MidiMessageCallback callback)
 {
 	const auto inventory = InventoryInputDevices();
 	const auto* port = FindExactInput(inventory.Devices, preferredDeviceName);
@@ -324,7 +277,7 @@ bool MidiDevice::Open(const std::string& preferredDeviceName,
 		return false;
 	}
 	std::string error;
-	const auto opened = OpenPort(*port, std::move(callback), error, loggingVerbose);
+	const auto opened = OpenPort(*port, std::move(callback), error);
 	if (!opened)
 		std::cout << "[MIDI] Failed to open input device #" << port->DeviceId
 			<< " (" << port->Name << "): " << error << std::endl;
@@ -408,34 +361,6 @@ void MidiDevice::_RtMidiCallback(double deltaSeconds,
 	self->LeaveCallback();
 }
 
-void MidiDevice::DrainVerbosePackets(const std::string& configuredName)
-{
-	VerbosePacket packet;
-	while (_verbosePackets.Pop(packet))
-	{
-		std::cout << "[MIDI] Device \"" << configuredName << "\" packet: ";
-		for (std::size_t i = 0; i < packet.Size; ++i)
-		{
-			if (i > 0u) std::cout << ' ';
-			std::cout << std::hex << std::setfill('0') << std::setw(2)
-				<< static_cast<unsigned int>(packet.Bytes[i]);
-		}
-		std::cout << std::dec;
-		if (packet.Truncated)
-			std::cout << " ... (truncated)";
-		_LogMidiMessageDetail(std::cout, packet.Bytes.data(), packet.Size);
-		std::cout << '\n';
-	}
-	const auto dropped = _verbosePackets.DroppedCount();
-	if (dropped != _lastVerboseDroppedCount)
-	{
-		std::cout << "[MIDI] Verbose packet queue dropped "
-			<< (dropped - _lastVerboseDroppedCount) << " packets for device \""
-			<< configuredName << "\"\n";
-		_lastVerboseDroppedCount = dropped;
-	}
-}
-
 void MidiDevice::_OnMidiData(const std::vector<unsigned char>& message,
 	double deltaSeconds,
 	std::int64_t callbackArrivalMicros) noexcept
@@ -449,14 +374,6 @@ void MidiDevice::_OnMidiData(const std::vector<unsigned char>& message,
 	const auto data1 = static_cast<std::uint8_t>(message.size() > 1 ? message[1] : 0u);
 	const auto data2 = static_cast<std::uint8_t>(message.size() > 2 ? message[2] : 0u);
 	_callback(status, data1, data2, deltaSeconds, callbackArrivalMicros);
-	if (_loggingVerbose)
-	{
-		VerbosePacket packet;
-		packet.Size = std::min(message.size(), packet.Bytes.size());
-		packet.Truncated = message.size() > packet.Size;
-		std::copy_n(message.begin(), packet.Size, packet.Bytes.begin());
-		_verbosePackets.Push(packet);
-	}
 }
 
 bool MidiDevice::TryEnterCallback() noexcept

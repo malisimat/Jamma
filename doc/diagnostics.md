@@ -127,3 +127,24 @@ initial remembered folder is ignored by this policy, and cancelling returns no
 selection. The hint in the picker describes both choices. This uses the shell's
 [folder navigation event](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialogevents-onfolderchanging)
 and [Close callback behavior](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-close).
+
+## Audio latency selection
+
+The Audio page shows accepted input/output latency separately from its draft
+Auto/Manual editors. Manual values are whole samples and remain fixed across
+sample-rate, buffer and device changes; milliseconds use the accepted rate.
+Absent per-direction rig overrides mean Auto. Legacy numeric latencies do not
+create Manual overrides, and loading an older rig does not rewrite it.
+
+`[ASIO latency]` lines run off the callback. They include the operation reason,
+stream/settings/latency revisions, accepted geometry, native query result and
+signed raw samples, selected modes, effective samples/source and milliseconds.
+`query=0` is ASIO success; a successful zero report is valid. An `error=` suffix
+marks a rejected attempt. Use `startup-applied`, `reconfigure-applied`,
+`rollback-applied`, `resume-applied`, or a successful `latency-edit` to establish
+that the engine used the pair; a raw driver observation alone is insufficient.
+
+For isolated testing, set `JAMMA_DEFAULTS_PATH` to a fresh disposable defaults
+path before launching the exact worktree binary. Its `run.log` is written beside
+that defaults file. Keep the binary/commit identity with the logs, and finish in
+Auto. Logs establish selection/application, not physical loopback accuracy.

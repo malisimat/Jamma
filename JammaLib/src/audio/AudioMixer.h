@@ -178,18 +178,7 @@ namespace audio
 		public base::TweakableParams
 	{
 	public:
-		AudioMixerParams() :
-			base::GuiElementParams(0, DrawableParams{ "" },
-				MoveableParams(utils::Position2d{ 0, 0 }, utils::Position3d{ 0, 0, 0 }, 1.0),
-				SizeableParams{ 1,1 },
-				"",
-				"",
-				"",
-				{}),
-			base::TweakableParams(),
-			Behaviour(MixBehaviourParams())
-		{
-		}
+		AudioMixerParams() = default;
 
 		AudioMixerParams(base::GuiElementParams params,
 			base::TweakableParams tweakParams,
@@ -202,7 +191,7 @@ namespace audio
 		}
 
 	public:
-		BehaviourParams Behaviour;
+		BehaviourParams Behaviour = MixBehaviourParams{};
 	};
 	
 	struct MixerBehaviourFactory
@@ -265,6 +254,10 @@ namespace audio
 			LiveInputMonitor* monitor = nullptr);
 		void Offset(unsigned int numSamps);
 		void SetChannels(std::vector<unsigned int> channels);
+		// Owner-side readback of wire and merge output routing.
+		std::vector<unsigned int> RoutedOutputs() const;
+		static std::vector<std::vector<unsigned long>> SaveOutputRoutes(std::span<const std::shared_ptr<AudioMixer>> mixers);
+		static std::vector<double> SaveBusLevels(std::span<const std::shared_ptr<AudioMixer>> mixers);
 		void SetMaxChannels(unsigned int channels);
 		void SetBehaviour(std::unique_ptr<MixBehaviour> behaviour);
 		void ExchangeBehaviour(std::unique_ptr<MixBehaviour>& behaviour) noexcept;

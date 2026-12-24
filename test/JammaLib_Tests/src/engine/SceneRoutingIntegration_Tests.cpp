@@ -2,6 +2,8 @@
 #include "../gui/WorkspaceTestAccess.h"
 #include "../gui/LoopGridEditorTestAccess.h"
 #include "gtest/gtest.h"
+#include "SceneTestFixture.h"
+#include "../vst/InertVstPlugin.h"
 #include "../../TestPaths.h"
 #include <algorithm>
 #include <bitset>
@@ -87,7 +89,7 @@ namespace engine
 		static unsigned int InteractionSampleRate(Scene& scene)
 		{
 			std::scoped_lock lock(scene._sceneMutex);
-			return scene._workspace->InteractionContextLocked({ scene._sceneMutex, scene._stations }, scene._WorkspaceInputPresentation()).SampleRate;
+			return scene._workspace->InteractionContextLocked(scene._WorkspaceInputPresentation().SampleRate).SampleRate;
 		}
 		static std::shared_ptr<base::GuiElement> SelectionHandle(Scene& scene) { return scene._workspace->SelectionPanel()->TryGetChild(1u); }
         static std::shared_ptr<gui::GuiMainPanel> SettingsPanel(Scene& scene) { return scene._workspace->MainPanel(); }
@@ -229,7 +231,8 @@ namespace engine
 			// RtAudio object. Exercise request choice/failure scheduling hermetically.
 			scene._audioEngine->_backendLifetimeUncertain = true;
 			std::string error;
-			scene._operation._ApplyAudioCandidate(actual, std::chrono::steady_clock::now(), {scene._sceneMutex, scene._stations}, {}, error);
+			scene._operation._ApplyAudioCandidate(actual, std::chrono::steady_clock::now(),
+				{scene._sceneMutex, scene._stations}, scene._operation._effects, error);
 			EXPECT_FALSE(error.empty());
 			scene._audioEngine->_backendLifetimeUncertain = false;
 			return scene._operation._admittedAudio.Value;
@@ -279,7 +282,13 @@ namespace engine
             std::scoped_lock lock(scene._sceneMutex);
             scene._stations.push_back(station);
         }
-        static bool SelectionPreviewActive(const Scene& scene) { return scene._workspace->BackgroundSelectionPreviewActive({ scene._sceneMutex, scene._stations }, scene._WorkspaceInputPresentation()); }
+        static auto BackgroundPreview(const Scene& scene)
+        {
+            return gui::WorkspaceTestAccess::BackgroundPreview(*scene._workspace,
+                scene._quantisationInputResetRequested.load(std::memory_order_acquire));
+        }
+        static bool SelectionPreviewActive(const Scene& scene)
+        { return BackgroundPreview(scene) == gui::SceneSelector::BackgroundCommand::SelectAll; }
         static void SelectTakeDepth(Scene& scene) { scene._workspace->UpdateSelectDepth(Scene::VIEW_LOOPTAKE, { scene._sceneMutex, scene._stations }, scene._WorkspaceInputPresentation()); }
         static void RefreshRackVisibility(Scene& scene)
         {
@@ -289,7 +298,7 @@ namespace engine
         }
         static bool ItemMutePressed(const Scene& scene) { return scene._workspace->IsSelectionMutePressed(); }
         static bool ItemMutePainting(const Scene& scene) { return scene._workspace->IsPaintingMute(); }
-        static bool BackgroundPreviewActive(const Scene& scene) { return scene._workspace->BackgroundPreviewActive({ scene._sceneMutex, scene._stations }, scene._WorkspaceInputPresentation()); }
+        static bool BackgroundPreviewActive(const Scene& scene) { return BackgroundPreview(scene).has_value(); }
         static graphics::Camera::Pose CameraPose(const Scene& scene) { return gui::WorkspaceTestAccess::Camera(*scene._workspace).CurrentPose(); }
         static bool BackgroundOwned(const Scene& scene) { return scene._workspace->OwnsBackgroundClick(); }
         static bool CameraBackgroundActive(const Scene& scene) { return gui::WorkspaceTestAccess::Camera(*scene._workspace).IsBackgroundDragging(); }
@@ -548,6 +557,24 @@ namespace engine
         }
 		static void AudioHeartbeat(Scene& scene)
 		{ scene._audioEngine->_audioCallbackHeartbeat.fetch_add(1u); }
+		static void PublishRecoveredAudio(Scene& scene, const io::UserConfig::AudioSettings& settings)
+		{
+			auto lifecycle = ExcludeJob(scene);
+			scene._audioEngine->CloseCallbackAdmission();
+			const auto accepted = scene._rigCoordinator.Accepted();
+			ASSERT_TRUE(scene._inputSubsystem->RequestCloseRigTriggerInputFromUi(accepted->Revision));
+			ASSERT_TRUE(scene._operation._PublishAudioAvailability({scene._sceneMutex, scene._stations},
+				scene._ControlEffects(), {settings.NumChannelsIn, {}, {}, true, false, true}, settings));
+			ASSERT_TRUE(scene._inputSubsystem->OpenRigTriggerInput(scene._rigCoordinator.Accepted()->Revision));
+			std::scoped_lock lock(scene._sceneMutex);
+			ASSERT_TRUE(scene._workspace->Hud()->ApplyPendingRoutingConfig());
+			AudioHeartbeat(scene);
+		}
+		static void AddHudTrigger(Scene& scene)
+		{
+			std::scoped_lock lock(scene._sceneMutex);
+			gui::GuiHudTestAccess::AddTrigger(*scene._workspace->Hud());
+		}
 		static gui::RoutingEditAvailability RoutingAvailability(Scene& scene)
 		{ std::scoped_lock lock(scene._sceneMutex); return scene._RoutingEditAvailability(); }
 		static void AudioBoundary(Scene& scene)
@@ -677,6 +704,39 @@ protected:
 		}
 		return result;
 	}
+
+    static void CancelBackgroundPress(engine::Scene& scene, const actions::TouchAction& press,
+        int cancellation, int chordButton)
+    {
+        switch (cancellation)
+        {
+        case 0:
+            scene.OnAction(test::MakeSceneTouchMove({}, 0u));
+            break;
+        case 1:
+            scene.OnInputFocusLost();
+            break;
+        case 2:
+        {
+            actions::KeyAction escape;
+            escape.KeyChar = 27u;
+            escape.KeyActionType = actions::KeyAction::KEY_DOWN;
+            scene.OnAction(escape);
+            break;
+        }
+        case 3:
+            scene.Reset();
+            break;
+        case 4:
+        {
+            auto chord = press;
+            chord.Index = chordButton;
+            chord.MouseButtonsDown = 3u;
+            scene.OnAction(chord);
+            break;
+        }
+        }
+    }
 };
 
 TEST_F(SceneRoutingIntegrationTest, StartedAudioSelectionShowsResolvedDeviceAndNegotiatedGeometry)
@@ -1441,6 +1501,36 @@ TEST_F(SceneRoutingIntegrationTest, RoutingEditLivenessExpiresAndRecoversOnNewHe
     scene->Shutdown();
 }
 
+TEST_F(SceneRoutingIntegrationTest, TriggerAddUsesRecoveredAudioPreferences)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	using Result = engine::RigCoordinator::EditResult;
+	std::optional<Result> submission;
+	auto scene = FreshScene({Station("Mic"), Station("Station2")}, {Trigger("Trig1", "Station1")});
+	ASSERT_TRUE(scene);
+	EXPECT_EQ(gui::RoutingEditAvailability::AudioCallbackInactive, Access::RoutingAvailability(*scene));
+	auto recovered = scene->AcceptedRigSnapshot()->Rig.User.Audio;
+	recovered.Name = "Recovered ASIO";
+	recovered.BufSize = 512u;
+	recovered.NumChannelsIn = recovered.NumChannelsOut = 2u;
+	ASSERT_NO_FATAL_FAILURE(Access::PublishRecoveredAudio(*scene, recovered));
+	Access::ObserveHudRigSubmission(*scene, submission);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+	do
+	{
+		Access::AddHudTrigger(*scene);
+		if (submission != Result::EditsDisabled) break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	} while (std::chrono::steady_clock::now() < deadline);
+	ASSERT_EQ(Result::Pending, submission);
+	Settle(scene);
+	const auto accepted = scene->AcceptedRigSnapshot();
+	ASSERT_EQ(2u, accepted->Rig.Triggers.size());
+	EXPECT_FALSE(accepted->Rig.Triggers.back().StationTarget);
+	EXPECT_EQ(recovered, accepted->Rig.User.Audio);
+	scene->Shutdown();
+}
+
 TEST_F(SceneRoutingIntegrationTest, StoppedStreamMembershipPreservesSelectionAndRouteIdentity)
 {
  using Access = engine::SourceLossIntegrationTestAccess;
@@ -1579,7 +1669,7 @@ TEST_F(SceneRoutingIntegrationTest, DeletedStationOrphanReconnectsThroughLockedS
      submission.reset();
      std::vector<gui::CableInteraction::Endpoint> endpoints;
      std::vector<gui::CableInteraction::Cable> cables;
-     hud->BuildInteractionGeometry(endpoints, cables);
+     gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
      const auto source = std::find_if(endpoints.begin(), endpoints.end(), [](const auto& e) { return e.Kind == gui::CableInteraction::EndpointKind::TriggerOutput; });
      const auto target = std::find_if(endpoints.begin(), endpoints.end(), [](const auto& e) { return e.Kind == gui::CableInteraction::EndpointKind::Station && e.StationIndex == 1u; });
      ASSERT_NE(endpoints.end(), source); ASSERT_NE(endpoints.end(), target);
@@ -1929,12 +2019,9 @@ TEST_F(SceneRoutingIntegrationTest, InWindowItemMiddlePaintUsesSelectionThreshol
         const auto audioPath = pickPath(audioLoop);
         const auto midiPath = pickPath(midiModel);
         scene->SetHover3d(audioPath, base::Action::MODIFIER_NONE);
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene); // Valid client point; the picker reports this actual loop.
-        click.Index = 1;
-        click.MouseButtonsDown = 2u;
-        click.State = actions::TouchAction::TOUCH_DOWN;
+        // Valid client point; the picker reports this actual loop.
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 2u);
         ASSERT_TRUE(scene->OnAction(click).IsEaten);
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::ItemMutePressed(*scene));
         EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::ItemMutePainting(*scene));
@@ -1944,10 +2031,7 @@ TEST_F(SceneRoutingIntegrationTest, InWindowItemMiddlePaintUsesSelectionThreshol
         EXPECT_EQ(initiallyMuted, midiTake->IsMuted());
         EXPECT_TRUE(audioTake->IsPicking3d());
         EXPECT_FALSE(midiTake->IsPicking3d());
-        actions::TouchMoveAction move;
-        move.Touch = actions::TouchAction::TOUCH_MOUSE;
-        move.Position = click.Position;
-        move.MouseButtonsDown = 2u;
+        auto move = test::MakeSceneTouchMove(click.Position, 2u);
         scene->OnAction(move);
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::ItemMutePressed(*scene));
         move.Position.X += 5;
@@ -2022,12 +2106,8 @@ TEST_F(SceneRoutingIntegrationTest, RawStationPickBelowSelectionDepthDoesNotBeco
     std::vector<unsigned char> stationPath;
     for (const auto index : station->GlobalId()) stationPath.push_back(static_cast<unsigned char>(index + 1u));
     scene->SetHover3d(stationPath, base::Action::MODIFIER_NONE);
-    actions::TouchAction click;
-    click.Touch = actions::TouchAction::TOUCH_MOUSE;
-    click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-    click.Index = 1;
-    click.MouseButtonsDown = 2u;
-    click.State = actions::TouchAction::TOUCH_DOWN;
+    auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+        engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 2u);
     scene->OnAction(click);
     EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
     EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundPreviewActive(*scene));
@@ -2102,21 +2182,15 @@ TEST_F(SceneRoutingIntegrationTest, WindowFreshPressPickWinsOverStaleBackgroundA
         for (const auto index : take->GetLoops().front()->GlobalId())
             window.PressPath.push_back(static_cast<unsigned char>(index + 1u));
         scene->SetHover3d({}, base::Action::MODIFIER_NONE); // Previous rendered hover was background.
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-        click.Index = 1;
-        click.State = actions::TouchAction::TOUCH_DOWN;
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 0u);
         EXPECT_TRUE(window.OnAction(click).IsEaten);
         EXPECT_EQ(1u, window.PickCount);
         EXPECT_EQ(click.Position, window.PickPosition);
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::ItemMutePressed(*scene));
         EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
         EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundPreviewActive(*scene));
-        actions::TouchMoveAction move;
-        move.Touch = actions::TouchAction::TOUCH_MOUSE;
-        move.Position = click.Position + utils::Position2d{5, 0};
-        move.MouseButtonsDown = 2u;
+        auto move = test::MakeSceneTouchMove(click.Position + utils::Position2d{5, 0}, 2u);
         window.OnAction(move);
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::ItemMutePainting(*scene));
         EXPECT_EQ(initiallyMuted,take->IsMuted());
@@ -2165,21 +2239,15 @@ TEST_F(SceneRoutingIntegrationTest, InWindowBackgroundGesturesPreviewAndApplyOnl
             loop->SetGroupMutedAudio(!mute);
             scene->SetHover3d({}, base::Action::MODIFIER_NONE);
             const auto pose = engine::SourceLossIntegrationTestAccess::CameraPose(*scene);
-            actions::TouchAction click;
-            click.Touch = actions::TouchAction::TOUCH_MOUSE;
-            click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene); // Empty space inside the pass-through HUD.
-            click.Index = 1;
+            // Empty space inside the pass-through HUD.
+            auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+                engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 2u);
             click.Modifiers = mute ? base::Action::MODIFIER_ALT : base::Action::MODIFIER_NONE;
-            click.MouseButtonsDown = 2u;
-            click.State = actions::TouchAction::TOUCH_DOWN;
             ASSERT_TRUE(scene->OnAction(click).IsEaten);
             ASSERT_TRUE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
             EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::BackgroundPreviewActive(*scene));
             EXPECT_EQ(!mute, take->IsMuted());
-            actions::TouchMoveAction move;
-            move.Touch = actions::TouchAction::TOUCH_MOUSE;
-            move.Position = click.Position;
-            move.MouseButtonsDown = click.MouseButtonsDown;
+            auto move = test::MakeSceneTouchMove(click.Position, click.MouseButtonsDown);
             scene->OnAction(move); // A duplicate position is not movement.
             EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::BackgroundPreviewActive(*scene));
             if (movement == 1 || movement == 2)
@@ -2386,13 +2454,9 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllUsesCurrentDepthAndPreser
         rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
         const auto grid = rack->VstRack(); ASSERT_TRUE(grid); grid->SetChannelsCollapsed(false);
         scene->SetHover3d({}, base::Action::MODIFIER_NONE);
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-        click.Index = 0;
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 0, 1u);
         click.Modifiers = base::Action::MODIFIER_ALT;
-        click.MouseButtonsDown = 1u;
-        click.State = actions::TouchAction::TOUCH_DOWN;
         ASSERT_TRUE(scene->OnAction(click).IsEaten);
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::SelectionPreviewActive(*scene));
         EXPECT_FALSE(audioTake->IsSelected());
@@ -2437,18 +2501,11 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllMovementKeepsPreviewButDo
     {
         scene->SetHover3d({}, base::Action::MODIFIER_NONE);
         const auto pose = engine::SourceLossIntegrationTestAccess::CameraPose(*scene);
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-        click.Index = 0;
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 0, 1u);
         click.Modifiers = base::Action::MODIFIER_ALT;
-        click.MouseButtonsDown = 1u;
-        click.State = actions::TouchAction::TOUCH_DOWN;
         scene->OnAction(click);
-        actions::TouchMoveAction move;
-        move.Touch = actions::TouchAction::TOUCH_MOUSE;
-        move.Position = click.Position + utils::Position2d{1, 0};
-        move.MouseButtonsDown = 1u;
+        auto move = test::MakeSceneTouchMove(click.Position + utils::Position2d{1, 0}, 1u);
         scene->OnAction(move);
         if (returnToOrigin) { move.Position = click.Position; scene->OnAction(move); }
         EXPECT_TRUE(engine::SourceLossIntegrationTestAccess::SelectionPreviewActive(*scene));
@@ -2468,44 +2525,19 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllCancelsOnLossEscapeResetA
 {
     for (int cancellation = 0; cancellation < 5; ++cancellation)
     {
+        SCOPED_TRACE(cancellation);
         auto scene = FreshScene({ Station("Local") }, {});
         ASSERT_TRUE(scene);
         scene->SetSize({ 800, 600 });
         auto take = scene->SnapshotStations().front()->AddTake();
         scene->CommitChanges();
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-        click.Index = 0;
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 0, 1u);
         click.Modifiers = base::Action::MODIFIER_ALT;
-        click.MouseButtonsDown = 1u;
-        click.State = actions::TouchAction::TOUCH_DOWN;
         scene->SetHover3d({}, base::Action::MODIFIER_NONE);
         scene->OnAction(click);
         ASSERT_TRUE(engine::SourceLossIntegrationTestAccess::SelectionPreviewActive(*scene));
-        if (cancellation == 0)
-        {
-            actions::TouchMoveAction lost;
-            lost.Touch = actions::TouchAction::TOUCH_MOUSE;
-            lost.MouseButtonsDown = 0u;
-            scene->OnAction(lost);
-        }
-        else if (cancellation == 1) scene->OnInputFocusLost();
-        else if (cancellation == 2)
-        {
-            actions::KeyAction escape;
-            escape.KeyChar = 27u;
-            escape.KeyActionType = actions::KeyAction::KEY_DOWN;
-            scene->OnAction(escape);
-        }
-        else if (cancellation == 3) scene->Reset();
-        else
-        {
-            auto chord = click;
-            chord.Index = 1;
-            chord.MouseButtonsDown = 3u;
-            scene->OnAction(chord);
-        }
+        CancelBackgroundPress(*scene, click, cancellation, 1);
         EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::SelectionPreviewActive(*scene));
         click.State = actions::TouchAction::TOUCH_UP;
         click.MouseButtonsDown = 0u;
@@ -2532,12 +2564,9 @@ TEST_F(SceneRoutingIntegrationTest, AltLeftItemSelectsOnlyItsPressedTarget)
     engine::SourceLossIntegrationTestAccess::SelectTakeDepth(*scene);
     for (const auto index : take->GetLoops().front()->GlobalId())
         window.PressPath.push_back(static_cast<unsigned char>(index + 1u));
-    actions::TouchAction click;
-    click.Touch = actions::TouchAction::TOUCH_MOUSE;
-    click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-    click.Index = 0;
+    auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+        engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 0, 0u);
     click.Modifiers = base::Action::MODIFIER_ALT;
-    click.State = actions::TouchAction::TOUCH_DOWN;
     window.OnAction(click);
     EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
     click.State = actions::TouchAction::TOUCH_UP;
@@ -2556,39 +2585,14 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundUnmuteCancelsOnCaptureLossFocusLos
     scene->CommitChanges();
     for (int cancellation = 0; cancellation < 5; ++cancellation)
     {
+        SCOPED_TRACE(cancellation);
         take->SetGroupMutedAudio(true);
         scene->SetHover3d({}, base::Action::MODIFIER_NONE);
-        actions::TouchAction click;
-        click.Touch = actions::TouchAction::TOUCH_MOUSE;
-        click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-        click.Index = 1;
-        click.MouseButtonsDown = 2u;
-        click.State = actions::TouchAction::TOUCH_DOWN;
+        auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+            engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 2u);
         scene->OnAction(click);
         ASSERT_TRUE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
-        if (cancellation == 0)
-        {
-            actions::TouchMoveAction lost;
-            lost.Touch = actions::TouchAction::TOUCH_MOUSE;
-            lost.MouseButtonsDown = 0u;
-            scene->OnAction(lost);
-        }
-        else if (cancellation == 1) scene->OnInputFocusLost();
-        else if (cancellation == 2)
-        {
-            actions::KeyAction escape;
-            escape.KeyChar = 27u;
-            escape.KeyActionType = actions::KeyAction::KEY_DOWN;
-            scene->OnAction(escape);
-        }
-        else if (cancellation == 3) scene->Reset();
-        else
-        {
-            auto chord = click;
-            chord.Index = 0;
-            chord.MouseButtonsDown = 3u;
-            scene->OnAction(chord);
-        }
+        CancelBackgroundPress(*scene, click, cancellation, 0);
         click.State = actions::TouchAction::TOUCH_UP;
         click.MouseButtonsDown = 0u;
         scene->OnAction(click);
@@ -2612,12 +2616,8 @@ TEST_F(SceneRoutingIntegrationTest, MiddlePressOnItemAndHudDoesNotAcquireGlobalU
     std::vector<unsigned char> itemPath;
     for (auto index : take->GlobalId()) itemPath.push_back(static_cast<unsigned char>(index + 1u));
     scene->SetHover3d(itemPath, base::Action::MODIFIER_NONE);
-    actions::TouchAction click;
-    click.Touch = actions::TouchAction::TOUCH_MOUSE;
-    click.Position = engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene);
-    click.Index = 1;
-    click.MouseButtonsDown = 2u;
-    click.State = actions::TouchAction::TOUCH_DOWN;
+    auto click = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN,
+        engine::SourceLossIntegrationTestAccess::CanvasPoint(*scene), 1, 2u);
     scene->OnAction(click);
     EXPECT_FALSE(engine::SourceLossIntegrationTestAccess::BackgroundOwned(*scene));
     click.State = actions::TouchAction::TOUCH_UP;
@@ -3169,31 +3169,17 @@ TEST_F(SceneRoutingIntegrationTest, EmptyJamSaveDestinationFallbackCancellationF
     exclusion.unlock(); scene->Shutdown();
 }
 
-class ResetPreservationPlugin final : public vst::IVstPlugin
+class ResetPreservationPlugin final : public test::InertVstPlugin
 {
 public:
     float Parameter = 0.73f;
     vst::RenderRole RenderRole = vst::RenderRole::Effect;
     unsigned int Unloads = 0u;
-    bool PreInit(const std::wstring&) override { return true; }
-    bool Load(const std::wstring&, float, unsigned int, unsigned int, vst::HostedLayoutMode) override { return true; }
     void Unload() override { ++Unloads; }
-    void ProcessBlock(float*, int32_t) noexcept override {}
-    void ProcessBlockStereo(float*, float*, int32_t) noexcept override {}
-    void ProcessBlockMulti(float* const*, int32_t, int32_t) noexcept override {}
     void SetParameter(unsigned int, float value) noexcept override { Parameter = value; }
     float GetParameter(unsigned int) const noexcept override { return Parameter; }
-    void BeginMidiBlock(std::uint32_t, std::uint32_t) noexcept override {}
-    void SendMidiEvent(const midi::MidiEvent&, bool) noexcept override {}
-    bool OpenEditor(HWND) override { return false; }
-    void CloseEditor() override {}
-    utils::Size2d GetEditorSize() const noexcept override { return {}; }
-    bool IsLoaded() const noexcept override { return true; }
-    const std::string& Name() const noexcept override { return StateId(); }
     vst::RenderRole Role() const noexcept override { return RenderRole; }
     vst::MidiInputCapabilities MidiInput() const noexcept override { return {true, true, true}; }
-    void SetBypassed(bool) noexcept override {}
-    bool IsBypassed() const noexcept override { return false; }
     std::vector<std::uint8_t> GetState() const override { return {7u, 3u}; }
     void SetState(const std::vector<std::uint8_t>&) override {}
 };
@@ -3629,7 +3615,7 @@ static std::vector<unsigned char> SourceChoicePickPath(const std::shared_ptr<eng
 static std::optional<utils::Position2d> SourceChoiceOutputPoint(const std::shared_ptr<gui::GuiHud>& hud)
 {
 	std::vector<gui::CableInteraction::Endpoint> endpoints; std::vector<gui::CableInteraction::Cable> cables;
-	hud->BuildInteractionGeometry(endpoints, cables);
+	gui::GuiHudTestAccess::ReadCableGeometry(*hud, endpoints, cables);
 	for (const auto& endpoint : endpoints)
 		if (endpoint.Kind == gui::CableInteraction::EndpointKind::TriggerOutput && endpoint.TriggerIndex == 0u)
 			return endpoint.Position + hud->GlobalPosition();
@@ -3899,6 +3885,29 @@ TEST_F(SceneRoutingIntegrationTest, MiddleMarqueeRectanglesRestoreOnShrinkAndCon
     move.Position=press.Position+utils::Position2d{1,1}; scene->OnAction(move); scene->AdvanceUiAnimations(); ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
     EXPECT_FALSE(station->RetainedMuted()); EXPECT_FALSE(take->IsMuted());
     move.Position={400,800}; scene->OnAction(move); scene->AdvanceUiAnimations(); ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+    ASSERT_TRUE(station->RetainedMuted());
+
+    actions::KeyAction escape;
+    escape.KeyChar = VK_ESCAPE;
+    escape.KeyActionType = actions::KeyAction::KEY_DOWN;
+    EXPECT_TRUE(scene->OnAction(escape).IsEaten);
+    EXPECT_FALSE(Access::BackgroundOwned(*scene));
+    ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+    EXPECT_FALSE(station->RetainedMuted());
+    EXPECT_FALSE(take->IsMuted());
+
+    auto release = press;
+    release.State = actions::TouchAction::TOUCH_UP;
+    release.MouseButtonsDown = 0u;
+    release.Position = move.Position;
+    EXPECT_TRUE(scene->OnAction(release).IsEaten); // No frame or movement between Esc and release.
+    ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+    EXPECT_FALSE(station->RetainedMuted());
+    EXPECT_FALSE(take->IsMuted());
+
+    scene->OnAction(press);
+    ASSERT_TRUE(Access::BackgroundOwned(*scene));
+    scene->OnAction(move); scene->AdvanceUiAnimations(); ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
     ASSERT_TRUE(station->RetainedMuted());
     Access::MoveCameraAway(*scene); scene->AdvanceUiAnimations();
     ASSERT_TRUE(Access::ApplyMuteBoundary(*scene)); EXPECT_FALSE(station->RetainedMuted());
