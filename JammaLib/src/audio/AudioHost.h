@@ -189,6 +189,7 @@ namespace audio
             bool ControlPending = false;
             bool Settled() const noexcept { return !ControlPending && Target == Applied; }
         };
+        bool LocalTimingSettledAfterReadersStopped() const noexcept;
         std::optional<PlaybackRateReceipt> ObservePlaybackRate() const noexcept;
         const PlaybackRateHistory& RateHistory() const noexcept { return _playbackRateHistory; }
         void InitialisePlaybackRate(double rate) noexcept; // Callback quiescent.
@@ -256,6 +257,7 @@ namespace audio
 		public:
 			void Publish(double normalizedLoopFrac) noexcept;
 			std::optional<double> ConsumeLatest() noexcept;
+			bool Pending() const noexcept { return _consumedSequence != _sequence.load(std::memory_order_acquire); }
 
 		private:
 			static constexpr unsigned int _MaxReadAttempts = 4u;

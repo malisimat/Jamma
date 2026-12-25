@@ -107,6 +107,11 @@ namespace vst
 		bool ClearChannelRoutes(std::uint16_t removedMask);
 		const std::array<midi::MidiChannelRoute,16>& ChannelRoutes() const { return _midiChannelRoutes; }
 		std::uint64_t Revision() const noexcept { return _rackRevision.load(); }
+		bool PendingForProject() const
+		{
+			std::scoped_lock lock(_slotsMutex);
+			return !_requests.empty() || _vstJobsPending.load() || _flipVstChain.load();
+		}
 		bool Inactive() const noexcept { return _rackInactive; }
 		bool LatencySuspended() const noexcept { return _rackLatencySuspended; }
 		static bool LatencyFeasible(const VstChain& chain, std::uint64_t maxChildLatency) noexcept;

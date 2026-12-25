@@ -1,4 +1,5 @@
 #include "MidiLoop.h"
+#include <stdexcept>
 #include <limits>
 
 #include <algorithm>
@@ -546,6 +547,44 @@ bool MidiLoop::TryGetPlaybackEvent(std::size_t index, MidiEvent& ev) const noexc
 		return found;
 	}
 	return TryGetEvent(index, ev);
+}
+
+std::vector<MidiEvent> MidiLoop::ProjectPlaybackEvents() const
+{
+	std::vector<MidiEvent> events;
+	events.reserve(2 * DefaultCapacity + 2 * TotalNoteSlots);
+	const auto* snapshot = AcquirePlaybackSnapshot();
+	if (!snapshot) throw std::runtime_error("MIDI playback is not ready for export");
+	const bool active = snapshot->PlaybackViewActive;
+	const auto count = active ? snapshot->PlaybackEventCount : snapshot->EventCount;
+	const auto& kinds = active ? snapshot->QuantisedUnmatchedStarts : snapshot->RawUnmatchedStarts;
+	auto state = active ? snapshot->QuantisedChaseHead : snapshot->RawChaseHead;
+	const auto length = snapshot->LoopLengthSamps;
+	for (std::size_t slot = 0; slot < TotalNoteSlots; ++slot)
+		if (state.Held.test(slot))
+			events.push_back(MidiEvent::MakeNoteOn(0, static_cast<std::uint8_t>(slot / 128),
+				static_cast<std::uint8_t>(slot % 128), state.Velocity[slot]));
+	for (std::size_t i = 0; i < count; ++i)
+	{
+		const auto& ev = active ? snapshot->Quantised[i] : snapshot->Raw[i];
+		// Hidden merge endpoints and quantised recording tails are not played.
+		if (ev.sampleOffset >= length) continue;
+		const auto root = active ? snapshot->QuantisedContinuationRoots[i] : std::uint16_t{};
+		const auto owner = active ? snapshot->PlaybackOwners[i] : snapshot->RawOwners[i];
+		const auto slot = NoteSlot(ev.Channel(), ev.data1);
+		if (ev.IsNoteOn() && ShouldSuppressContinuedAttack(state.Continuing.test(slot),
+			state.MergedContinuing.test(slot), kinds[i], state.ContinuationRoot[slot], root)) continue;
+		if (ev.IsNoteOff() && (!state.Held.test(slot) || (state.Owner[slot] != owner
+			&& !(owner && snapshot->Owners[owner].Ambiguous)))) continue;
+		events.push_back(ev);
+		AdvanceChaseState(state, ev, kinds[i], root, owner);
+	}
+	ReleasePlaybackSnapshot();
+	for (std::size_t slot = 0; slot < TotalNoteSlots; ++slot)
+		if (state.Held.test(slot))
+			events.push_back(MidiEvent::MakeNoteOff(length, static_cast<std::uint8_t>(slot / 128),
+				static_cast<std::uint8_t>(slot % 128)));
+	return events;
 }
 
 bool MidiLoop::SnapshotForEdit(EditState& state) const noexcept

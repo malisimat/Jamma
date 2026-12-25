@@ -19,7 +19,7 @@ namespace io
 	public:
 		class VstSaveState;
 		static std::shared_ptr<const VstSaveState> CaptureVstStateOnUiThread(
-			const std::vector<std::shared_ptr<engine::Station>>& stations, std::mutex& sceneMutex);
+			const std::vector<std::shared_ptr<engine::Station>>& stations, std::mutex& sceneMutex, bool playbackOnly = false);
         struct ExportResult
         {
             bool Success = false;

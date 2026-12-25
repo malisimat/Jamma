@@ -326,6 +326,7 @@ namespace engine
 		// Non-RT accessor to retrieve a loaded plugin instance (or nullptr).
 		std::shared_ptr<vst::IVstPlugin> GetVstPlugin(size_t index) const;
 		std::vector<vst::VstRackSlot> GetVstRackSlots(std::size_t offset = 0u) const;
+		bool PendingRackChanges() const { return _vstRack.PendingForProject(); }
 		std::uint64_t RackRevision() const noexcept { return _vstRack.Revision(); }
 		bool MoveVstSlot(const vst::RackMove& move);
 		void SetAllowedMidiChannels(const std::vector<int>& channels);

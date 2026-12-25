@@ -175,6 +175,7 @@ namespace engine
 		// Job/UI presentation query; never called from the audio callback.
 		StationVisualState GetVisualState() const noexcept;
 		
+		bool PendingProjectChanges() const { return _flipTakeBuffer || _flipAudioBuffer || _rackState.PendingForProject(); }
 		const std::vector<std::shared_ptr<LoopTake>>& GetLoopTakes() const
 		{
 			return (_HasUncommittedChanges() && _flipTakeBuffer) ? _backLoopTakes : _loopTakes;

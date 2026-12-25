@@ -1338,7 +1338,7 @@ TEST(GuiMainPanel, RetainedPagesKeepCommandIdentityAfterTreeInitialization) {
 	EXPECT_NO_THROW(numeric->SetValue(0.6, true));
 }
 
-TEST(GuiMainPanel, BothSessionResetButtonsAreAttachedAndDispatchTheirOwnCommand) {
+TEST(GuiMainPanel, SessionResetAndReaperButtonsAreAttachedAndDispatchTheirOwnCommand) {
     gui::SceneSettingsControls controls(0u, 0.0, io::JamFile::GlobalMidiQuantState::Mixed);
     gui::GuiMainPanelParams params;
     params.Size = {1200u, 900u};
@@ -1348,7 +1348,7 @@ TEST(GuiMainPanel, BothSessionResetButtonsAreAttachedAndDispatchTheirOwnCommand)
     panel->Init();
     panel->SetCommandOwner(owner);
     panel->SetPage(gui::SettingsPage::Session);
-    for (const auto command : {7214u, 7215u}) {
+    for (const auto command : {7214u, 7215u, 7216u}) {
         SCOPED_TRACE(command);
         const auto entry = std::find_if(params.Settings.begin(), params.Settings.end(),
             [command](const auto& value) { return value.Command == command; });
@@ -1364,6 +1364,13 @@ TEST(GuiMainPanel, BothSessionResetButtonsAreAttachedAndDispatchTheirOwnCommand)
         ASSERT_EQ(before + 1, owner->ActionCount);
         ASSERT_TRUE(owner->LastAction);
         EXPECT_EQ(command, owner->LastAction->Index);
+        if (command == 7216u)
+        {
+            const auto change = controls.DecodeDeviceChange(*owner->LastAction);
+            ASSERT_TRUE(change);
+            EXPECT_TRUE(std::holds_alternative<gui::SceneSettingsControls::ExportReaper>(*change));
+            continue;
+        }
         const auto decoded = controls.Decode(*owner->LastAction, 0.0);
         ASSERT_TRUE(decoded);
         const auto* reset = std::get_if<gui::SceneSettingsControls::ResetAll>(&*decoded);

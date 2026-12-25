@@ -2,6 +2,7 @@
 // Scene wires job/UI concerns and off-callback presentation; it does not reconstruct
 // NINJAM timing authority or mutate Timer/loop timing at the audio boundary.
 #include "Scene.h"
+#include "../io/ProjectCapture.h"
 #include "../audio/PlaybackDelay.h"
 #include <algorithm>
 #include <cassert>
@@ -501,6 +502,8 @@ ActionResult Scene::OnAction(GuiAction action)
 	{
 		if (const auto save = std::get_if<SceneSettingsControls::SaveSession>(&*deviceChange))
 		{ _operation.RequestSave(save->ChooseFolder, save->AsDefault, _ControlEffects()); return ActionResult::NoAction(); }
+		if (std::holds_alternative<SceneSettingsControls::ExportReaper>(*deviceChange))
+		{ _operation.RequestReaperExport(_ControlEffects()); return ActionResult::NoAction(); }
 		if (std::holds_alternative<SceneSettingsControls::LoadSession>(*deviceChange))
 		{ _operation.RequestPanelLoad(); return ActionResult::NoAction(); }
 		if (std::holds_alternative<SceneSettingsControls::RefreshMidi>(*deviceChange))
@@ -2440,7 +2443,8 @@ SessionControl::Effects Scene::_ControlEffects()
 				return station && !station->IsRemote() && station->LiveRacks().HasPendingRackWorkForSave();
 			});
 			return SessionControl::Eligibility{captureBusy, hasTakes,
-				_stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen(), saveRackBusy};
+				_stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen(), saveRackBusy,
+				_performanceGroups.MuteMarqueeActive()};
 		},
 		[this](const SessionControl::RuntimeAvailability& update) { _ApplyRuntimeAvailabilityLocked(update); },
 		[this](const std::wstring& folder, const audio::AudioStreamParams& actual, const SessionControl::Restore& restore, const SessionControl::Restore& eligible) {
@@ -2461,7 +2465,23 @@ SessionControl::Effects Scene::_ControlEffects()
 				_globalMidiQuantState, _transportOffsetLoopFrac, _userConfig, actual, _audioEngine.get(), _sceneMutex,
 				_networkService->GetController(), folder, restore, eligible, &_performanceGroups.Groups());
 		},
-		[this](SessionResetMode mode) { _ResetSessionWhileQuiescent(mode); }
+		[this](SessionResetMode mode) { _ResetSessionWhileQuiescent(mode); },
+		[this](unsigned int frequency) {
+			return io::ProjectCapture::Capture(_stations, _sceneMutex, _quantisation, *_audioEngine, frequency ? frequency : _userConfig.Audio.SampleRate,
+				[this] {
+					if (_CaptureIsBusyLocked() || _performanceGroups.MuteMarqueeActive()) return true;
+					std::scoped_lock jobs(_jobMutex);
+					return !_jobList.empty();
+				});
+		},
+		[this] {
+			std::scoped_lock lock(_sceneMutex);
+			for (const auto& station : _stations)
+				if (station && !station->IsRemote())
+					for (const auto& take : station->GetLoopTakes())
+						if (take && take->HasCompletedTimingMaterial()) return true;
+			return false;
+		}
 	};
 }
 

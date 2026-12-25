@@ -62,6 +62,25 @@ OutputRecordingResult FloatWaveWriter::Open(FloatWaveFormat format)
 	_incompleteFilename = _filename;
 	_incompleteFilename += L".incomplete.wav";
 	_filename += L".wav";
+	return OpenTemporary();
+}
+
+OutputRecordingResult FloatWaveWriter::WriteMono(const std::filesystem::path& path, unsigned int sampleRate,
+	std::span<const float> samples)
+{
+	FloatWaveWriter writer(path.parent_path());
+	writer._format = {sampleRate, 1u};
+	if (!writer._format.IsValid()) return {{}, "Invalid mono sample rate"};
+	writer._filename = path;
+	writer._temporary = path;
+	writer._temporary += L".part";
+	if (auto open = writer.OpenTemporary(); !open.Error.empty()) return open;
+	if (!writer.Write(samples)) return writer.Close(false, false, "Cannot write mono WAV data");
+	return writer.Close(true, false, {});
+}
+
+OutputRecordingResult FloatWaveWriter::OpenTemporary()
+{
 	const auto file = CreateFileW(_temporary.c_str(), GENERIC_WRITE, 0, nullptr,
 		CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file == INVALID_HANDLE_VALUE)

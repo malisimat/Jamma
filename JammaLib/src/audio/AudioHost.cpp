@@ -100,6 +100,17 @@ namespace audio
         _rateReceiptSequence.fetch_add(1u, std::memory_order_seq_cst);
     }
 
+    bool AudioHost::LocalTimingSettledAfterReadersStopped() const noexcept
+    {
+        const auto rate = ObservePlaybackRate();
+        if (!rate || !rate->Settled() || rate->Following || rate->Aligning || rate->UnsupportedRemoteRate
+            || _localTransportOffsetLoopFracMailbox.Pending()) return false;
+        const auto desired = _ninjamDesiredTimingMailbox.ReadLatest();
+        return !desired || !desired->Version || (desired->Intent == ninjam::NinjamDesiredTimingIntent::NoSync
+            && desired->PlaybackRate == rate->Applied && desired->PlaybackRateRevision == rate->Revision
+            && desired->Version == rate->AuthorityVersion && desired->SessionEpoch == rate->SessionEpoch);
+    }
+
     std::optional<AudioHost::PlaybackRateReceipt> AudioHost::ObservePlaybackRate() const noexcept
     {
         for (unsigned int attempt = 0u; attempt < 4u; ++attempt)

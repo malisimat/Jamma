@@ -530,6 +530,9 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 
 	// Create and initialize on the UI thread so later editor attach work does
 	// not depend on a job-thread message pump.
+	char id[33]{};
+	componentCid->toString(id);
+	_componentId = id;
 	IComponent* rawComponent = nullptr;
 	if (_impl->factory->createInstance(*componentCid, IComponent::iid, (void**)&rawComponent) != kResultOk
 		|| !rawComponent)
@@ -638,6 +641,9 @@ bool Vst3Plugin::Load(const std::wstring& path,
 		// the scope is a harmless no-op there, but it still protects the
 		// case where a caller invokes Load() directly from the UI thread.
 		VstGlContextScope componentGlScope;
+		char id[33]{};
+		componentCid->toString(id);
+		_componentId = id;
 		IComponent* rawComponent = nullptr;
 		if (factory->createInstance(*componentCid, IComponent::iid, (void**)&rawComponent) != kResultOk
 			|| !rawComponent)

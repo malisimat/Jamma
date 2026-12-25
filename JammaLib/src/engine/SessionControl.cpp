@@ -1,4 +1,5 @@
 #include "SessionControl.h"
+#include "../io/ReaperProjectExporter.h"
 #include "../io/IoInputSubsystem.h"
 #include "../utils/PathUtils.h"
 #include <iostream>
@@ -37,7 +38,9 @@ bool SessionControl::PauseAudio(audio::AudioHost& audio, std::string& error)
 
 SessionControl::AudioRestoration SessionControl::RestoreAudio(audio::AudioHost& audio, std::string& error)
 {
-	const bool success = !_paused || audio.EndQuiescence(_pause, error);
+	bool success = !_paused;
+	try { if (_paused) success = audio.EndQuiescence(_pause, error); }
+	catch (...) { error = "Audio restart threw an exception"; }
 	const bool admissionRestored = _paused && success && _pause.AdmissionWasOpen;
 	_paused = false;
 	return {success, admissionRestored};
@@ -471,6 +474,106 @@ void SessionControl::RequestReset(const Effects& effects,SessionResetMode mode)
 	ReportFileStatus("Waiting to reset session");
 }
 
+std::string SessionControl::_ProjectBlocker(const Effects& effects) const
+{
+	const auto eligibility = effects.CheckEligibility();
+	if (eligibility.StructuralBusy || eligibility.SaveRackBusy || !_rig->EditsEnabled())
+		return "Wait for session and rack changes to finish";
+	if (eligibility.CaptureBusy || _audio->Recording().Current() != OutputRecorder::State::Idle)
+		return "Finish recording and pending actions before exporting";
+	if (eligibility.MutePreview) return "Finish the mute preview before exporting";
+	if (!eligibility.HasTakes || !effects.HasCompletedLocal()) return "Record a local Loop before exporting";
+	const auto rate = _audio->ObservePlaybackRate();
+	if (!rate || rate->Following || !rate->Settled() || rate->Aligning)
+		return "Select Stay local and wait for playback rate and phase to settle";
+	return {};
+}
+
+void SessionControl::RequestReaperExport(const Effects& effects)
+{
+	if (Current() != None || IsReplacing() || HoldsWriter()) { ReportFileOutcome("Another operation is busy"); return; }
+	Begin(SavePreparing);
+	try
+	{
+		if (const auto error = _ProjectBlocker(effects); !error.empty())
+		{ Begin(None); ReportFileOutcome(error); return; }
+		auto initial = utils::GetParentDirectory(_currentJamPath);
+		if (!utils::IsUsableDialogDirectory(initial)) initial = _sessionSaveFolder;
+		if (!utils::IsUsableDialogDirectory(initial)) initial = std::filesystem::current_path().wstring();
+		auto folder = _pickSessionDirectory ? _pickSessionDirectory(initial)
+			: utils::PickDirectory(L"Export to REAPER", initial);
+		if (folder.empty()) { Begin(None); return; }
+		if (const auto error = _ProjectBlocker(effects); !error.empty())
+		{ Begin(None); ReportFileOutcome(error); return; }
+		_pendingSaveFolder = std::move(folder);
+		Begin(ExportReaper);
+		ReportFileStatus("Waiting to capture REAPER project");
+	}
+	catch (...) { Begin(None); ReportFileOutcome("Could not select a REAPER export directory"); }
+}
+
+bool SessionControl::_PrepareCapture(StationAccess access, const Effects& effects, std::string& error)
+{
+	// Adopt pending mute commands after callbacks drain, including offline.
+	if (!_audio->ApplyPendingRigWhileQuiescent()) { error = "Audio state is not ready for session capture"; return false; }
+	_input->SuspendMidiDispatch();
+	for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
+	if (effects.CheckEligibility().CaptureBusy) { error = "File operation unavailable during capture or pending actions"; return false; }
+	return true;
+}
+
+void SessionControl::_ExportReaper(const AudioStreamParams& actual, StationAccess access, const Effects& effects)
+{
+	const auto folder = std::move(_pendingSaveFolder);
+	ProjectSnapshot snapshot;
+	std::string error, restoration;
+	try
+	{
+		error = _ProjectBlocker(effects);
+		if (error.empty())
+		{
+			if (!PauseAudio(*_audio, error) || !_PrepareCapture(access, effects, error))
+			{
+				if (error.empty()) error = "Could not stop session readers";
+			}
+			else
+			{
+				error = _ProjectBlocker(effects);
+				if (error.empty()) snapshot = effects.CaptureProject(actual.SampleRate);
+			}
+		}
+	}
+	catch (const std::exception& e) { error = e.what(); }
+	catch (...) { error = "Unexpected error during REAPER capture"; }
+
+	// Finish releases the lifecycle writer and opens input. Keep the UI gate
+	// closed across modal warnings and publication, even if restoration failed.
+	const bool restored = FinishOperation(&restoration, access);
+	Begin(PublishingReaper);
+	try
+	{
+		if (error.empty())
+		{
+			snapshot.Name = std::filesystem::path(_currentJamPath).stem().wstring();
+			const ReaperProjectExporter exporter([](const auto& omissions) {
+				std::string message = "Export with these omissions?\n";
+				for (const auto& detail : omissions) message += "\n" + detail;
+				return MessageBoxW(GetActiveWindow(), utils::DecodeUtf8(message).c_str(), L"Export to REAPER",
+					MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+			});
+			const auto result = exporter.Export(snapshot, folder);
+			for (const auto& warning : result.Warnings) std::clog << "[REAPER] " << warning << '\n';
+			if (result.Cancelled) ReportFileStatus("REAPER export cancelled");
+			else if (result.Path.empty()) error = result.Error;
+			else ReportFileOutcome("Exported " + utils::EncodeUtf8(result.Path.wstring()));
+		}
+		if (!error.empty()) ReportFileOutcome("REAPER export failed. " + error);
+		if (!restored) ReportFileOutcome("REAPER capture restoration failed. " + restoration);
+	}
+	catch (...) { Begin(None); throw; }
+	Begin(None);
+}
+
 void SessionControl::RequestSave(bool chooseFolder, bool asDefault, const Effects& effects)
 {
 	if (Current() != SessionControl::None || !_rig->EditsEnabled()) { ReportFileOutcome("Another operation is busy"); return; }
@@ -562,6 +665,11 @@ bool SessionControl::FinishOperation(std::string* restorationError, StationAcces
 		_SetDeviceStatus("MIDI dispatch stopped: " + std::string(dispatchError.what()));
 		_Notice("MIDI", "MIDI dispatch stopped: " + std::string(dispatchError.what()));
 	}
+	catch (...)
+	{
+		restored = false;
+		if (restorationError) *restorationError += " MIDI dispatch could not resume";
+	}
 	std::optional<std::uint64_t> acceptedRevision;
 	if (InputClosed())
 		if (const auto accepted = _rig->Accepted()) acceptedRevision = accepted->Revision;
@@ -582,7 +690,8 @@ void SessionControl::FinishSessionLoad(bool replaced, const std::string& error, 
 void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, bool quitting)
 {
 	// VST state calls may pump native messages while Save holds the boundary.
-	if (quitting || Current() == SavePreparing || (Current() == Save && HoldsWriter())) return;
+	if (quitting || Current() == SavePreparing || Current() == PublishingReaper
+		|| ((Current() == Save || Current() == ExportReaper) && HoldsWriter())) return;
 	const bool deviceChange = _audioChangeHintRequested.exchange(false, std::memory_order_acq_rel) && !_manualAudioRefresh;
 	if (_audio->ObserveBackendReset(deviceChange))
 	{
@@ -779,6 +888,7 @@ void SessionControl::_ApplyAdmittedOperation(const audio::AudioStreamParams& act
 			_devicePageDirty = true;
 			return;
 		}
+		if (Current() == ExportReaper) { _ExportReaper(actual, access, effects); return; }
 		if (Current() == SessionControl::Save) { _CaptureSession(actual, access, effects); return; }
 		if (Current() == AudioRefresh && _audio->HasOpenStream())
 		{
@@ -998,13 +1108,7 @@ void SessionControl::_CaptureSession(const audio::AudioStreamParams& actual, Sta
 	const auto result = effects.CaptureSession(folder, actual,
 		[this, &access](std::string& restoreError) { return FinishOperation(&restoreError, access); },
 		[this, &access, &effects](std::string& eligibilityError) {
-			// Export has acknowledged callback quiescence. Adopt the same pending
-			// UI mute command stream before raw JAM flags are captured, even offline.
-			if (!_audio->ApplyPendingRigWhileQuiescent()) { eligibilityError = "Audio state is not ready for session capture"; return false; }
-			_input->SuspendMidiDispatch();
-			for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
-			if (effects.CheckEligibility().CaptureBusy) { eligibilityError = "Save unavailable during capture or pending actions"; return false; }
-			return true;
+			return _PrepareCapture(access, effects, eligibilityError);
 		});
 	CompleteSessionSave(result.Success, result.Path, result.Error, folder, asDefault);
 	if (!result.AudioResumed) ReportFileOutcome("Save outcome: " + utils::EncodeUtf8(result.Path) + "; audio restoration failed: " + result.Error);

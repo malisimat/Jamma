@@ -137,8 +137,9 @@ namespace vst
 			if (!IsLoaded() || IsBypassed()) return;
 			if (_pendingMidiPanic.exchange(false, std::memory_order_acq_rel)) SendMidiPanicImmediately();
 		}
-	protected:
+		// Metadata only. Never call the SDK from a topology check.
 		virtual bool HasPendingEditorEdits() const noexcept { return false; }
+	protected:
 		virtual bool AcceptsEmptyState() const noexcept { return true; }
 		// Raw export/import callers still require audio quiescence. Track their
 		// SDK activity independently of live exclusive entry so pumped editor

@@ -167,6 +167,8 @@ namespace engine
         // Serialized import may precede the first child presentation commit.
         std::pair<std::shared_ptr<Loop>,unsigned long> TimingMaterialForRestore() const;
         bool HasCompletedTimingMaterial() const;
+		bool ReadyForProjectAfterReadersStopped() const noexcept;
+		double MidiPhaseAfterReadersStopped(unsigned long length) const noexcept;
 		// Owner/job-side restoration admission, before staged audio publication.
 		bool HasRestorableLoopMaterial() const noexcept { return !_backLoops.empty() || !_midiLoops.empty(); }
 		std::vector<std::vector<unsigned long>> SnapshotAudioRoutesForExport() const;
@@ -268,6 +270,7 @@ namespace engine
 		unsigned int GetLastBufSize() const noexcept { return _lastBufSize; }
 		std::shared_ptr<vst::IVstPlugin> GetVstPlugin(size_t index) const;
 		std::vector<vst::VstRackSlot> GetVstRackSlots(std::size_t offset = 0u) const;
+		bool PendingRackChanges() const { return _vstRack.PendingForProject(); }
 		std::uint64_t RackRevision() const noexcept { return _vstRack.Revision(); }
 		bool MoveVstSlot(const vst::RackMove& move);
 		void SetAllowedMidiChannels(const std::vector<int>& channels);

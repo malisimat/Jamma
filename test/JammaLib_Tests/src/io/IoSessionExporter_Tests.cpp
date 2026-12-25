@@ -16,10 +16,15 @@
 #include "engine/Station.h"
 #include "engine/Trigger.h"
 #include "io/IoSessionExporter.h"
+#include "io/ReaperProjectExporter.h"
+#include "io/ReaperTimeline.h"
+#include "io/ProjectCapture.h"
 #include "io/IoSessionLoader.h"
 #include "io/JamFile.h"
 #include "io/NativeMidiSidecar.h"
 #include "vst/RackMove.h"
+#include "vst/Vst3StateBlob.h"
+#include "utils/StringUtils.h"
 
 using base::AudioWriteRequest;
 using base::Audible;
@@ -91,10 +96,8 @@ public:
 
 	static std::filesystem::path MakeDirectory()
 	{
-		static unsigned int serial = 0u;
-		const auto dir = TestPaths::FixtureDirectory() /
-			("jamma-export-roundtrip-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++serial));
-		std::filesystem::create_directory(dir);
+		const auto dir = TestPaths::FixtureDirectory() / ("jamma-export-roundtrip-" + utils::GetGuid());
+		if (!std::filesystem::create_directory(dir)) throw std::runtime_error("Cannot reserve an export test directory");
 		return dir;
 	}
 
@@ -141,6 +144,296 @@ public:
 		return snapshot;
 	}
 };
+
+class ReaperExportTest : public testing::Test
+{
+protected:
+	io::ProjectSnapshot Project;
+	std::filesystem::path Directory;
+
+	void SetUp() override
+	{
+		Directory = IoSessionExporterTest::MakeDirectory();
+		Project.Name = L"CON";
+		Project.SampleRate = 48000;
+		Project.MasterLength = 96000;
+		Project.Beats = 4;
+		Project.Rate = Project.MasterRecordingRate = 0.5;
+		Project.MasterPhase = 100.25;
+		auto& station = Project.Stations.emplace_back();
+		station.Name = "Keys\"\n<TRACK";
+		station.Sends = {{0, 0}, {1, 1}};
+		auto& take = station.Takes.emplace_back();
+		take.Name = "First";
+		take.RecordingRate = 0.5;
+		take.Sends = {{0, 0, 0.5}, {1, 1}};
+		auto& audio = take.Leaves.emplace_back();
+		audio.Name = "Left";
+		audio.Length = Project.MasterLength;
+		audio.Phase = 24100.25;
+		audio.Sends = {{0, 0, 0.5}};
+		audio.Samples.resize(audio.Length);
+		audio.Samples[36000] = 0.5f;
+	}
+
+	void TearDown() override { std::filesystem::remove_all(Directory); }
+
+	void AddMidi()
+	{
+		auto& stream = Project.Stations[0].Takes[0].Leaves.emplace_back();
+		stream.Midi = true;
+		stream.Name = "Controller";
+		stream.Length = 144000;
+		stream.Phase = 12100.25;
+		stream.Events = { MidiEvent::MakeNoteOn(0, 2, 60, 83), MidiEvent::MakeNoteOff(6000, 2, 60, 8),
+			{12000, 0xb2, 11, 92}, MidiEvent::MakeNoteOn(72000, 2, 60, 83), MidiEvent::MakeNoteOff(144000, 2, 60) };
+	}
+
+	static std::string Read(const std::filesystem::path& path)
+	{
+		std::ifstream file(path);
+		return {std::istreambuf_iterator<char>(file), {}};
+	}
+};
+
+TEST_F(ReaperExportTest, DryHalfRateProjectUsesLogicalBodyAndRelativeMedia)
+{
+	const auto exported = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(exported.Path.empty()) << exported.Error;
+	EXPECT_EQ(L"_CON.rpp", exported.Path.filename().wstring());
+	const auto rpp = Read(exported.Path);
+	EXPECT_NE(rpp.find("PLAYRATE 0.5 0"), std::string::npos);
+	EXPECT_NE(rpp.find("PLAYRATE 2 0 0"), std::string::npos);
+	EXPECT_NE(rpp.find("TEMPO 240 4 4"), std::string::npos);
+	EXPECT_NE(rpp.find("SOFFS 0.5\n"), std::string::npos);
+	EXPECT_NE(rpp.find("LENGTH 30\n"), std::string::npos);
+	EXPECT_NE(rpp.find("FILE \"Media/Loop-1.wav\""), std::string::npos);
+	EXPECT_NE(rpp.find("Keys' <TRACK"), std::string::npos);
+	EXPECT_EQ(std::filesystem::file_size(exported.Path.parent_path() / "Media/Loop-1.wav"), 94 + 96000 * sizeof(float));
+}
+
+TEST_F(ReaperExportTest, UnequalMutedSiblingsRetainFractionalPhaseAndMixedRateCycle)
+{
+	auto& take = Project.Stations.front().Takes.front();
+	auto right = take.Leaves.front();
+	right.Muted = true;
+	right.Length = 64000;
+	right.Samples.resize(right.Length);
+	right.Phase = 99.75;
+	take.Leaves.push_back(std::move(right));
+	AddMidi();
+	auto time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_DOUBLE_EQ(6, time.Cycle);
+	EXPECT_DOUBLE_EQ(63999.5 / 48000, time.Items[1].Offset);
+	EXPECT_DOUBLE_EQ(0.125, time.Items[2].Offset);
+	Project.Stations.front().Takes.push_back(take);
+	Project.Stations.front().Takes.back().RecordingRate = 0.75;
+	time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_DOUBLE_EQ(18, time.Cycle);
+	EXPECT_DOUBLE_EQ(1 / 0.75, time.Items[3].Rate);
+	Project.Stations.front().Takes.back().RecordingRate = 0.7500000001;
+	time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_TRUE(time.Approximate);
+	EXPECT_DOUBLE_EQ(1 / 0.7500000001, time.Items[3].Rate);
+	Project.Stations.front().Takes.back().RecordingRate = std::sqrt(2.0);
+	EXPECT_THROW(io::ReaperTimeline::Calculate(Project), std::runtime_error);
+}
+
+TEST_F(ReaperExportTest, EditableSeamWithSingleFallbackAndCollision)
+{
+	AddMidi();
+	auto& take = Project.Stations.front().Takes.front();
+	auto extra = take.Leaves.front();
+	extra.Muted = true;
+	extra.Sends = {{0, 22, 0.25}, {0, 23, 0.25}};
+	take.Leaves.push_back(std::move(extra));
+	std::filesystem::create_directory(Directory / "_CON 1");
+	std::ofstream(Directory / "_CON 1/keep") << "prior";
+	const auto exported = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(exported.Path.empty()) << exported.Error;
+	EXPECT_EQ("prior", Read(Directory / "_CON 1/keep"));
+	EXPECT_EQ(Directory / "_CON 2/_CON.rpp", exported.Path);
+	ASSERT_EQ(1u, exported.Warnings.size());
+	const auto rpp = Read(exported.Path);
+	EXPECT_NE(rpp.find("ISBUS 2 -2"), std::string::npos);
+	EXPECT_NE(rpp.find("MUTESOLO 1"), std::string::npos);
+	EXPECT_NE(rpp.find("E 0 92 3c 53\nE 240 82 3c 08\nE 240 b2 0b 5c"), std::string::npos);
+	EXPECT_NE(rpp.find("E 2880 82 3c 00\nE 0 b0 7b 00"), std::string::npos);
+	const auto receive = rpp.find("AUXRECV 5 0 0.25");
+	ASSERT_NE(receive, std::string::npos);
+	EXPECT_EQ(rpp.find("AUXRECV 5 ", receive + 1), std::string::npos);
+}
+
+TEST_F(ReaperExportTest, ShortNotesTrailingSilenceAndUnverifiedEffects)
+{
+	AddMidi();
+	auto& station = Project.Stations.front();
+	auto& events = station.Takes.front().Leaves.back().Events;
+	events.resize(3);
+	events[1].sampleOffset = 1;
+	auto& fx = station.Effects.emplace_back();
+	fx.Name = "Unverified";
+	fx.Module = "mock.dll";
+	fx.UniqueId = 123;
+	fx.State = {1, 0, 1, 0, 0, 0, 1};
+	Project.Warnings.emplace_back("Custom MIDI routing");
+	EXPECT_TRUE(io::ReaperProjectExporter{}.Export(Project, Directory).Cancelled);
+	EXPECT_TRUE(std::filesystem::is_empty(Directory));
+	unsigned prompts = 0;
+	io::ReaperProjectExporter writer([&](const auto& omissions) {
+		++prompts;
+		EXPECT_EQ(1u, omissions.size());
+		EXPECT_TRUE(std::filesystem::is_empty(Directory));
+		return true;
+	});
+	const auto result = writer.Export(Project, Directory);
+	ASSERT_FALSE(result.Path.empty()) << result.Error;
+	EXPECT_EQ(1u, prompts);
+	EXPECT_EQ(2u, result.Warnings.size());
+	const auto rpp = Read(result.Path);
+	EXPECT_EQ(rpp.find("<VST "), std::string::npos);
+	EXPECT_NE(rpp.find("HASDATA 1 24000 QN"), std::string::npos);
+	EXPECT_NE(rpp.find("E 1 82 3c 08\nE 11999 b2 0b 5c\nE 132000 b0 7b 00"), std::string::npos);
+}
+
+TEST_F(ReaperExportTest, SupportedSerialEffectsKeepIdentityStateOrderAndBypass)
+{
+	auto& effects = Project.Stations.front().Effects;
+	auto& first = effects.emplace_back();
+	first.Name = "Chunk";
+	first.Module = "fixture.dll";
+	first.UniqueId = 123;
+	first.State = {1, 1, 3, 0, 0, 0, 1, 2, 3};
+	auto& next = effects.emplace_back();
+	next.Name = "Component";
+	next.Module = "fixture.vst3";
+	next.UniqueId = 456;
+	next.ClassId = "0123456789ABCDEF0123456789ABCDEF";
+	next.Bypass = true;
+	next.State = vst::Vst3StateBlob::Frame({4, 5, 6}, {});
+	const auto result = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(result.Path.empty()) << result.Error;
+	const auto text = Read(result.Path);
+	const auto chunk = text.find("BYPASS 0 0 0\n<VST \"VST: Chunk\" \"fixture.dll\" 0 \"\" 123");
+	const auto component = text.find("BYPASS 1 0 0\n<VST \"VST3: Component\" \"fixture.vst3\" 0 \"\" 456{" + next.ClassId + "}");
+	ASSERT_NE(component, std::string::npos);
+	EXPECT_LT(chunk, component);
+	EXPECT_LT(text.find("\nAQID\n", chunk), component);
+	EXPECT_NE(text.find("\nAwAAAAEAAAAEBQYAAAAAAAAAAA==\n", component), std::string::npos);
+}
+
+TEST_F(ReaperExportTest, WaveFailureRemovesOnlyItsOwnStagingDirectory)
+{
+	const auto prior = Directory / ".jamma-export-prior";
+	std::filesystem::create_directory(prior);
+	std::ofstream(prior / "keep") << "untouched";
+	Project.SampleRate = UINT32_MAX; // Byte rate cannot fit the WAV header.
+	Project.MasterLength = 24000000;
+	const auto result = io::ReaperProjectExporter{}.Export(Project, Directory);
+	EXPECT_NE(std::string::npos, result.Error.find("Loop-1.wav")) << result.Error;
+	EXPECT_EQ("untouched", Read(prior / "keep"));
+	EXPECT_EQ(1, std::distance(std::filesystem::directory_iterator(Directory), std::filesystem::directory_iterator{}));
+}
+
+TEST_F(ReaperExportTest, DeclinedOmissionsAndInvalidMaterialPublishNothing)
+{
+	Project.Omissions.emplace_back("Missing instrument");
+	EXPECT_TRUE(io::ReaperProjectExporter{}.Export(Project, Directory).Cancelled);
+	EXPECT_TRUE(std::filesystem::is_empty(Directory));
+	Project.Omissions.clear();
+	Project.Beats = 0;
+	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory).Error.empty());
+	Project.Beats = 4;
+	Project.Stations.front().Takes.front().Leaves.front().Samples.clear();
+	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory).Error.empty());
+	EXPECT_TRUE(std::filesystem::is_empty(Directory));
+	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory / "absent").Error.empty());
+}
+
+TEST(IoSessionExporter, ProjectCaptureKeepsTheNextFractionalSampleAndRejectsUnsettledEdits)
+{
+	auto station = IoSessionExporterTest::MakeStation("Recorded");
+	auto take = station->AddTake();
+	take->Record({0u}, station->Name(), {}, {});
+	take->CommitChanges();
+	ASSERT_EQ(take->GetLoops().size(), 1u);
+	const auto& loop = take->GetLoops().front();
+	std::vector<float> samples(constants::MaxLoopFadeSamps + 128u, 0.25f);
+	AudioWriteRequest request{};
+	request.samples = samples.data();
+	request.numSamps = static_cast<unsigned int>(samples.size());
+	request.fadeNew = 1;
+	loop->OnBlockWrite(request, 0);
+	loop->EndWrite(request.numSamps, true);
+	take->Play(constants::MaxLoopFadeSamps, 128, 0);
+	take->BeginCaptureAudioBoundary(0, 0, 0);
+	take->RestoreRecordingPlaybackRate(1);
+	station->CommitChanges();
+	take->CommitChanges();
+	loop->SetBodyPlayIndex(23);
+	loop->SetPlaybackOffsetSamps(4);
+	loop->SetInheritedPlaybackOffsetSamps(3);
+	loop->AdoptInheritedPlaybackOffsetAtAudioBoundary();
+	loop->SetPlaybackRateBlockAtAudioBoundary({0.5, 0.5, 1.0, 3, 1});
+	loop->EndMultiPlay(3);
+	station->SetRetainedMuted(true);
+
+	Quantiser quantiser;
+	auto timer = std::make_shared<utils::Timer>();
+	quantiser.SetClock(timer);
+	timer->SetSeedSourceLength(96000);
+	timer->SetMasterBeatsPerInterval(4);
+	timer->SetBlockMusicalAdvance(5.25, 0.5);
+	timer->Tick(3u, 0u);
+	audio::AudioHost host(io::UserConfig{});
+	host.InitialisePlaybackRate(0.5);
+	std::mutex mutex;
+	bool busy = false;
+	const auto capture = [&] {
+		return io::ProjectCapture::Capture({station}, mutex, quantiser, host, 48000, [&] { return busy; });
+	};
+	const auto project = capture();
+	ASSERT_EQ(1u, project.Stations.size());
+	EXPECT_TRUE(project.Stations[0].Muted);
+	const auto& leaf = project.Stations.at(0).Takes.at(0).Leaves.at(0);
+	EXPECT_EQ(128u, leaf.Samples.size());
+	EXPECT_DOUBLE_EQ(17.5, leaf.Phase);
+	EXPECT_DOUBLE_EQ(5.25, project.MasterPhase);
+	EXPECT_DOUBLE_EQ(12.25 / 48000, io::ReaperTimeline::Calculate(project).Items.front().Offset);
+	busy = true;
+	EXPECT_THROW(capture(), std::runtime_error);
+	busy = false;
+
+	class EditorProbe final : public test::InertVstPlugin
+	{
+	public:
+		mutable bool Pending = false;
+		mutable unsigned Reads = 0;
+		bool HasPendingEditorEdits() const noexcept override { return Pending; }
+		std::vector<std::uint8_t> GetState() const override
+		{
+			++Reads;
+			Pending = Reads == 1; // Simulate an editor message pumped by the SDK.
+			return {1, 2, 3};
+		}
+	};
+	auto plugin = std::make_shared<EditorProbe>();
+	plugin->SetStateId("editor");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(loop->InstallCapturedRack({{{"test.dll", false, {}, "editor"}}, "editor"},
+		0u, "input", chain, [] { return true; }));
+	EXPECT_THROW(capture(), std::runtime_error);
+	EXPECT_EQ(1u, plugin->Reads);
+	EXPECT_THROW(capture(), std::runtime_error);
+	EXPECT_EQ(1u, plugin->Reads);
+	plugin->Pending = false;
+	EXPECT_NO_THROW(capture());
+	loop->SetPlaybackOffsetSamps(1);
+	EXPECT_THROW(capture(), std::runtime_error);
+	host.PublishLocalTransportOffsetLoopFrac(0.5);
+	EXPECT_FALSE(host.LocalTimingSettledAfterReadersStopped());
+}
 
 TEST(IoSessionExporter, PersistsDistinctHistoryForEveryTrigger)
 {

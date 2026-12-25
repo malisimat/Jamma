@@ -411,6 +411,9 @@ namespace midi
 		bool PublishEdit(const EditState& state, EditState* accepted = nullptr, std::uint64_t* acceptedRevision = nullptr) noexcept;
 		// Job-side diagnostics: read the event currently published for playback.
 		bool TryGetPlaybackEvent(std::size_t index, MidiEvent& ev) const noexcept;
+		// Off callback, after capture readers stop. Includes the seam chase
+		// and explicit releases for an editable, bounded source.
+		std::vector<MidiEvent> ProjectPlaybackEvents() const;
 		void AttachModel(std::shared_ptr<MidiModel> model) noexcept;
 		std::shared_ptr<MidiModel> Model() const noexcept;
 		bool UpdateModelFromEvents(std::uint32_t displayLengthSamps = 0u, bool force = false);

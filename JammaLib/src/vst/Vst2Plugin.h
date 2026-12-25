@@ -119,6 +119,15 @@ namespace vst
 			return !_audioProcessingSupported || _isBypassed.load(std::memory_order_relaxed);
 		}
 
+		std::uint32_t UniqueId() const noexcept
+		{
+#ifdef JAMMA_VST2_ENABLED
+			return _isLoaded && _effect ? static_cast<std::uint32_t>(_effect->uniqueID) : 0;
+#else
+			return 0;
+#endif
+		}
+
 		// AEffect::initialDelay is only meaningful once the plugin is loaded;
 		// _effect is set up on the non-RT thread during Load() and never
 		// reassigned afterwards, so a plain read here is safe from the audio

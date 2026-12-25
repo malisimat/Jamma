@@ -10,6 +10,7 @@
 #include "RigCoordinator.h"
 #include "../io/IoInputSubsystem.h"
 #include "../io/IoSessionExporter.h"
+#include "../io/ProjectExporter.h"
 #include "../midi/MidiRefreshPolicy.h"
 #include <cstdint>
 #include <mutex>
@@ -27,7 +28,7 @@ namespace engine
 	class SessionControl : public SessionControls
 	{
 	public:
-		enum Kind { None, Audio, Midi, SavePreparing, Save, Load, ResetSession, AudioRefresh, AudioRescan, AudioReset };
+		enum Kind { None, Audio, Midi, SavePreparing, Save, ExportReaper, PublishingReaper, Load, ResetSession, AudioRefresh, AudioRescan, AudioReset };
 		struct AudioRestoration { bool Success; bool AdmissionRestored; };
 		Kind Current() const { return _kind; }
 		std::uint64_t Identity() const { return _identity; }
@@ -45,7 +46,7 @@ namespace engine
 			const std::vector<std::shared_ptr<Station>>& Stations;
 			std::vector<std::shared_ptr<Station>> Snapshot() const { std::scoped_lock lock(Mutex); return Stations; }
 		};
-		struct Eligibility { bool CaptureBusy, HasTakes, StructuralBusy; bool SaveRackBusy = false; };
+		struct Eligibility { bool CaptureBusy, HasTakes, StructuralBusy; bool SaveRackBusy = false, MutePreview = false; };
 		struct RuntimeAvailability
 		{
 			unsigned int Inputs;
@@ -63,6 +64,8 @@ namespace engine
 			std::function<void(const RuntimeAvailability&)> ApplyRuntimeAvailabilityLocked;
 			std::function<io::IoSessionExporter::ExportResult(const std::wstring&, const audio::AudioStreamParams&, const Restore&, const Restore&)> CaptureSession;
 			std::function<void(SessionResetMode)> ResetSessionWhileQuiescent;
+			std::function<io::ProjectSnapshot(unsigned int)> CaptureProject;
+			std::function<bool()> HasCompletedLocal;
 		};
 		template<class T> struct Candidate { T Value; std::uint64_t Revision = 0u; };
 		struct Notice { std::string Title, Message; };
@@ -124,6 +127,7 @@ namespace engine
 		bool SaveHardwarePreferences(const io::RigFile& rig) const { return _saveHardwarePreferences && _saveHardwarePreferences(rig); }
 		void RequestReset(const Effects& effects,SessionResetMode mode=SessionResetMode::PreserveStationVsts);
 		void ClearJamDestination() { _currentJamPath.clear(); _sessionSaveFolder.clear(); }
+		void RequestReaperExport(const Effects& effects);
 		void RequestSave(bool chooseFolder, bool asDefault, const Effects& effects);
 		void PickSessionForLoad(const Effects& effects);
 		void RequestSessionLoad(std::wstring path, const Effects& effects);
@@ -259,6 +263,9 @@ namespace engine
 		void _ApplyLatencyCandidate(DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects);
 		void _ConfirmAudioUnavailable(StationAccess access, const Effects& effects);
 		void _ApplyAudioCandidate(const audio::AudioStreamParams& actual, DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects, std::string& error);
+		bool _PrepareCapture(StationAccess access, const Effects& effects, std::string& error);
+		std::string _ProjectBlocker(const Effects& effects) const;
+		void _ExportReaper(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects);
 		void _CaptureSession(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects);
 		void _RefreshMidiIfNeeded(StationAccess access, const Effects& effects, bool quitting);
 		void _ReconcileMidiDeviceRequestOnJob(StationAccess access, const Effects& effects, bool quitting);

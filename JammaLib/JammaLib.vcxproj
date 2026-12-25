@@ -378,6 +378,11 @@
     <ClInclude Include="src\vst\VstEditorWindowManager.h" />
     <ClInclude Include="src\ninjam\NinjamNetworkService.h" />
     <ClInclude Include="src\io\IoSessionExporter.h" />
+    <ClInclude Include="src\io\ProjectCapture.h" />
+    <ClInclude Include="src\io\VstSaveState.h" />
+    <ClInclude Include="src\io\ProjectExporter.h" />
+    <ClInclude Include="src\io\ReaperProjectExporter.h" />
+    <ClInclude Include="src\io\ReaperTimeline.h" />
     <ClInclude Include="src\ninjam\NinjamController.h" />
     <ClInclude Include="src\ninjam\NinjamConnection.h" />
     <ClInclude Include="src\ninjam\NinjamSession.h" />
@@ -596,6 +601,9 @@
     <ClCompile Include="src\ninjam\NinjamTimingCoordinator.cpp" />
     <ClCompile Include="src\ninjam\NinjamTimingDiagnosticPresenter.cpp" />
     <ClCompile Include="src\io\IoSessionExporter.cpp" />
+    <ClCompile Include="src\io\ProjectCapture.cpp" />
+    <ClCompile Include="src\io\ReaperProjectExporter.cpp" />
+    <ClCompile Include="src\io\ReaperTimeline.cpp" />
     <ClCompile Include="src\engine\Station.cpp" />
     <ClCompile Include="src\engine\StationTriggerActions.cpp" />
     <ClCompile Include="src\engine\StationLiveRacks.cpp" />

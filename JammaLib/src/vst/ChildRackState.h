@@ -46,6 +46,11 @@ namespace vst
 		bool UnloadManagedVstPlugin(const std::string& identity);
 		bool OnAction(actions::JobAction action, Format format, const std::string& ownerId);
 		bool CommitChain();
+		bool PendingForProject() const
+		{
+			std::scoped_lock lock(_slotsMutex);
+			return _PendingChangesLocked();
+		}
 		void AppendPendingJobs(std::vector<actions::JobAction>& jobs, const std::string& ownerId,
 			base::ActionReceiver& receiver);
 

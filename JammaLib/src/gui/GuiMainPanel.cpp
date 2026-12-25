@@ -180,6 +180,7 @@ GuiMainPanel::GuiMainPanel(GuiMainPanelParams params) : GuiPanel(params),
 			page->AddChild(std::make_shared<GuiSettingsSectionHeader>(label));
 			auto row = std::make_shared<GuiStackPanel>(GuiStackPanelParams::PanelHorizontalRow(320u, GuiButtonParams::DefaultHeight));
 			std::shared_ptr<GuiButton> defaultButton;
+			std::shared_ptr<GuiStackPanel> exportRow;
 			for (const auto& [text, command] : controls)
 			{
 				std::shared_ptr<GuiButton> button;
@@ -196,6 +197,12 @@ GuiMainPanel::GuiMainPanel(GuiMainPanelParams params) : GuiPanel(params),
 				auto binding = std::make_shared<GuiCommandReceiver>(command);
 				button->SetReceiver(binding); _bindings.push_back(std::move(binding));
 				if (command == SaveRigDefaultControlIndex || command == 7212u) defaultButton = button;
+				else if (command == 7213u || command == 7216u)
+				{
+					if (!exportRow) exportRow = std::make_shared<GuiStackPanel>(
+						GuiStackPanelParams::PanelHorizontalRow(320u, GuiButtonParams::DefaultHeight));
+					exportRow->AddChild(button);
+				}
 				else row->AddChild(button);
 				if (command == SaveRigDefaultControlIndex) _saveRigButton = button;
 				else if (command == LoadRigControlIndex || command == SaveRigAsControlIndex) _additionalRigSaveButtons.push_back(button);
@@ -203,11 +210,16 @@ GuiMainPanel::GuiMainPanel(GuiMainPanelParams params) : GuiPanel(params),
 			}
 			page->AddChild(row);
 			_controlSizes.emplace_back(row, row->GetSize());
+			if (exportRow)
+			{
+				page->AddChild(exportRow);
+				_controlSizes.emplace_back(exportRow, exportRow->GetSize());
+			}
 			page->AddChild(defaultButton);
 			_controlSizes.emplace_back(defaultButton, defaultButton->GetSize());
 		};
-		addSection("Jam", std::array<std::pair<const char*, unsigned int>, 4>{{
-			{"Load", 7211u}, {"Save", 7210u}, {"Save As...", 7213u}, {"Set as Default", 7212u}}});
+		addSection("Jam", std::array<std::pair<const char*, unsigned int>, 5>{{
+			{"Load", 7211u}, {"Save", 7210u}, {"Save As...", 7213u}, {"Export to REAPER...", 7216u}, {"Set as Default", 7212u}}});
 		addSection("Rig", std::array<std::pair<const char*, unsigned int>, 4>{{
 			{"Load", LoadRigControlIndex}, {"Save", SaveRigControlIndex}, {"Save As...", SaveRigAsControlIndex}, {"Set as Default", SaveRigDefaultControlIndex}}});
 		for (const auto& setting : params.Settings)

@@ -4637,6 +4637,25 @@ bool LoopTake::MoveVstSlot(const vst::RackMove& move)
 	return accepted;
 }
 
+bool LoopTake::ReadyForProjectAfterReadersStopped() const noexcept
+{
+	return PlaybackRateAligned() && !FirstMasterActivationPending() && !_flipLoopBuffer
+		&& !_loopsNeedUpdating.load() && !_pendingCompletionGeneration.load()
+		&& !_midiQuantisationUpdatePending.load() && !_recordingPlaybackRatePending.load()
+		&& _desiredLocalTransportOffsetSamps.load() == _appliedLocalTransportOffsetSamps
+		&& _pendingTimingCorrectionSamps.load() == 0
+		&& (!_sharedPlaybackTrajectoryActive.load() || _desiredSharedPlaybackOffset.load() == _appliedSharedPlaybackOffset);
+}
+
+double LoopTake::MidiPhaseAfterReadersStopped(unsigned long length) const noexcept
+{
+	// The active trajectory already absorbed the shared phase. Before its
+	// first block, mirror the integer branch of ReadPreparedMidiBlock.
+	if (_hasPlaybackRateBlock)
+		return ninjam::PositiveModulo(_midiSourceWhole, length) + _midiSourceFraction;
+	return static_cast<double>(_midiVisualPlayIndex.load()) - ResolvedMidiQuantisation().PhaseOffsetSamps;
+}
+
 bool engine::LoopTake::HasCompletedTimingMaterial() const
 {
     const auto state=TakeState();

@@ -137,6 +137,7 @@ namespace vst
 		RenderRole Role() const noexcept override { return _role; }
 		MidiInputCapabilities MidiInput() const noexcept override { return _midiInput; }
 		bool HasMidiOutput() const noexcept override { return _midiOutput; }
+		const std::string& ComponentId() const noexcept { return _componentId; }
 		unsigned int HostedChannelCount() const noexcept override { return _hostedChannels; }
 		const std::string& Name() const noexcept override { return _name; }
 
@@ -176,6 +177,7 @@ namespace vst
 		bool _midiOnly = false;
 		void _ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t numSamples, bool stereo) noexcept;
 		void ProcessCurrentBlock(int32_t numSamples) noexcept;
+		std::string _componentId;
 		unsigned int _hostedChannels = 0u; // Load owner writes before publication; immutable while hosted.
 		friend struct Vst3PluginTestAccess;
 		static RenderRole InferRoleFromAudioBuses(RenderRole reportedRole, int audioInputBuses, int audioOutputChannels) noexcept;

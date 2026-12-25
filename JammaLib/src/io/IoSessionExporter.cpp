@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "IoSessionExporter.h"
+#include "VstSaveState.h"
 #include <unordered_map>
 #include <algorithm>
 #include <filesystem>
@@ -22,92 +23,6 @@ using namespace engine;
 
 namespace io
 {
-	class IoSessionExporter::VstSaveState
-	{
-	public:
-		struct Slot
-		{
-			std::string Identity;
-			std::shared_ptr<vst::IVstPlugin> Plugin;
-			bool operator==(const Slot&) const = default;
-		};
-		struct Rack
-		{
-			enum class Scope { Station, Take, Loop, ActiveTemplate, LiveTake, LiveLoop, MidiStream };
-			Scope Owner;
-			std::string Id;
-			std::uint64_t Revision;
-			std::vector<Slot> Slots;
-			bool operator==(const Rack&) const = default;
-		};
-
-		static constexpr auto PendingRackMessage = "Wait for VST rack changes to finish, then retry Save";
-
-		static bool HasPendingRackWork(const std::vector<std::shared_ptr<Station>>& stations)
-		{
-			return std::ranges::any_of(stations, [](const auto& station) {
-				return station && !station->IsRemote() && station->LiveRacks().HasPendingRackWorkForSave();
-			});
-		}
-
-		static void ForEachRackSlot(const auto& owner, const auto& visit,
-			std::size_t limit = (std::numeric_limits<std::size_t>::max)())
-		{
-			for (std::size_t index = 0; index < limit;)
-			{
-				auto page = owner.GetVstRackSlots(index);
-				if (page.empty()) break;
-				const auto count = std::min(page.size(), limit - index);
-				for (std::size_t i = 0; i < count; ++i)
-					visit(index++, page[i]);
-			}
-		}
-
-		static std::vector<Rack> Topology(const std::vector<std::shared_ptr<Station>>& stations)
-		{
-			std::vector<Rack> topology;
-			const auto addOwner = [&](Rack::Scope scope, const auto& owner) {
-				Rack rack{scope, owner.Id(), owner.RackRevision(), {}};
-				ForEachRackSlot(owner, [&](std::size_t, auto& slot) {
-					rack.Slots.push_back({std::move(slot.Identity), std::move(slot.Plugin)});
-				});
-				topology.push_back(std::move(rack));
-			};
-			const auto addGroup = [&](Rack::Scope scope, std::string id, unsigned int channel,
-				const auto& entries, const auto& chain) {
-				Rack rack{scope, std::move(id), channel, {}};
-				for (std::size_t index = 0u; index < entries.size(); ++index)
-					rack.Slots.push_back({entries[index].Id, chain ? chain->GetPlugin(index) : nullptr});
-				topology.push_back(std::move(rack));
-			};
-			for (const auto& station : stations)
-			{
-				if (!station || station->IsRemote()) continue;
-				addOwner(Rack::Scope::Station, *station);
-				if (const auto& active = station->LiveRacks().ActiveRackTemplate())
-					addGroup(Rack::Scope::ActiveTemplate, station->Id(), active->Configuration.Channel,
-						active->Configuration.Entries, active->Chain);
-				for (const auto depth : {base::DEPTH_LOOPTAKE, base::DEPTH_LOOP})
-					for (const auto& group : station->LiveRacks().LiveRackGroups(depth))
-						addGroup(depth == base::DEPTH_LOOPTAKE ? Rack::Scope::LiveTake : Rack::Scope::LiveLoop,
-							station->Id(), group.Configuration.Channel, group.Configuration.Entries, group.Chain);
-				for (const auto& take : station->GetLoopTakes())
-				{
-					if (!take) continue;
-					addOwner(Rack::Scope::Take, *take);
-					for (const auto& loop : take->GetLoops())
-						if (loop) addOwner(Rack::Scope::Loop, *loop);
-					for (const auto& rack : take->MidiStreamRacks())
-						addGroup(Rack::Scope::MidiStream, rack.Stream->Id(), rack.Channel, rack.Configuration.Entries, rack.Chain);
-				}
-			}
-			return topology;
-		}
-
-		std::vector<Rack> Racks;
-		std::unordered_map<const vst::IVstPlugin*, std::vector<std::uint8_t>> States;
-	};
-
 	class ExportAutomationTargets
 	{
 	public:
@@ -219,13 +134,13 @@ namespace io
 	};
 
 	std::shared_ptr<const IoSessionExporter::VstSaveState> IoSessionExporter::CaptureVstStateOnUiThread(
-		const std::vector<std::shared_ptr<Station>>& stations, std::mutex& sceneMutex)
+		const std::vector<std::shared_ptr<Station>>& stations, std::mutex& sceneMutex, bool playbackOnly)
 	{
 		auto saved = std::make_shared<VstSaveState>();
 		{
 			std::scoped_lock lock(sceneMutex);
 			if (VstSaveState::HasPendingRackWork(stations)) return {};
-			saved->Racks = VstSaveState::Topology(stations);
+			saved->Racks = VstSaveState::Topology(stations, playbackOnly);
 		}
 		// SDK calls may pump editor/window messages. Snapshot handles under the
 		// Scene lock and release it before the first editor-owned state read.

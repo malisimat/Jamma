@@ -34,6 +34,8 @@ namespace io
 	{
 	public:
 		explicit FloatWaveWriter(std::filesystem::path directory);
+		static OutputRecordingResult WriteMono(const std::filesystem::path& path, unsigned int sampleRate,
+			std::span<const float> samples);
 		~FloatWaveWriter() override;
 		FloatWaveWriter(const FloatWaveWriter&) = delete;
 		FloatWaveWriter& operator=(const FloatWaveWriter&) = delete;
@@ -50,6 +52,7 @@ namespace io
 			bool (*Close)(void*);
 		};
 		static const FileOperations Win32FileOperations;
+		OutputRecordingResult OpenTemporary();
 		bool WriteHeader();
 		bool WriteBytes(const void* data, std::size_t bytes);
 		std::filesystem::path _directory, _temporary, _filename, _incompleteFilename;

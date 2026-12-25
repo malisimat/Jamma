@@ -227,6 +227,7 @@ SceneSettingsControls::SceneSettingsControls(std::uint8_t channel, double offset
 	_saveDefaultJamButton = _SessionButton("Set as Default");
 	_loadButton = _SessionButton("Load");
 	_saveAsJamButton = _SessionButton("Save As...");
+	_exportReaperButton = _SessionButton("Export to REAPER...");
 	_reclockButton = _SessionButton("Reclock");
 	_audioPauseButton = _SessionButton("Pause");
 	_outputRecordingModeButton = _SessionButton("All device channels");
@@ -276,7 +277,8 @@ std::vector<GuiSettingEntry> SceneSettingsControls::SettingsEntries() const
 		{ SettingsPage::Session, "", _saveButton, SaveSessionControlIndex },
 		{ SettingsPage::Session, "", _saveDefaultJamButton, DefaultSessionControlIndex },
 		{ SettingsPage::Session, "", _loadButton, LoadSessionControlIndex },
-		{ SettingsPage::Session, "", _saveAsJamButton, SaveSessionAsControlIndex }
+		{ SettingsPage::Session, "", _saveAsJamButton, SaveSessionAsControlIndex },
+		{ SettingsPage::Session, "", _exportReaperButton, ExportReaperControlIndex }
 	};
 }
 
@@ -449,6 +451,7 @@ void SceneSettingsControls::SetSessionEnabled(bool enabled, bool defaultEnabled)
 {
 	_saveButton->SetEnabled(true);
 	_saveAsJamButton->SetEnabled(true);
+	_exportReaperButton->SetEnabled(enabled);
 	_loadButton->SetEnabled(enabled);
 	_saveDefaultJamButton->SetEnabled(defaultEnabled);
 }
@@ -463,6 +466,7 @@ std::optional<SceneSettingsControls::DeviceChange> SceneSettingsControls::Decode
 	switch (action.Index)
 	{
 	case SaveSessionControlIndex: return SaveSession{ (action.InputModifiers & base::Action::MODIFIER_ALT) != 0, false };
+	case ExportReaperControlIndex: return ExportReaper{};
 	case SaveSessionAsControlIndex: return SaveSession{ true, false };
 	case DefaultSessionControlIndex: return SaveSession{ false, true };
 	case LoadSessionControlIndex: return LoadSession{};
