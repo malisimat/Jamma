@@ -2,6 +2,7 @@
 
 #include "../base/PublishedAudioSnapshot.h"
 #include <span>
+namespace audio { struct PlaybackRateBlock; }
 
 namespace vst
 {
@@ -10,7 +11,7 @@ namespace vst
 	class RackFreeze
 	{
 	public:
-		enum class State { Live, Waiting, Capturing, Checking, Cancelled, Changed, Skipped, Discontinuity, Invalid };
+		enum class State { Live, Waiting, Capturing, Checking, Switching, Frozen, Cancelled, Changed, Skipped, Discontinuity, Invalid };
 		struct Format
 		{
 			unsigned int Length, Channels;
@@ -41,12 +42,19 @@ namespace vst
 		std::shared_ptr<Pass> Prepare(Format layout, std::uint64_t id, std::size_t available);
 		std::shared_ptr<Pass> Current() const noexcept { return _pass.load(); }
 		void Cancel();
+		bool Validate(std::uint64_t id);
+		bool Frozen() const noexcept;
+		bool Read(std::span<float* const> channels, unsigned int frames, double phase,
+			const audio::PlaybackRateBlock& rate, double baseline = 1.0) noexcept;
 		void Collect() { _pass.collect(); }
 		bool Active() const noexcept { return _pass.has_value(); }
 		// Audio writer only. A missing lease always leaves the original signal alone.
 		void Observe(Format layout, double phase, bool stable, bool processed,
 			std::span<float* const> channels, unsigned int frames) noexcept;
 	private:
+		static bool CleanSeam(const Pass& pass) noexcept;
+		static void Render(const Print& print, std::span<float* const> channels, unsigned int frames,
+			double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend) noexcept;
 		base::PublishedAudioSnapshot<Pass> _pass;
 	};
 }

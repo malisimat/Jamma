@@ -897,3 +897,63 @@ TEST(Loop, FreezeSplitsUnevenBlocksAtWrapAndKeepsReferenceWindows)
     EXPECT_EQ((std::vector<float>{0, 0.75f, 0, 0, 0, 0, 0}), pass->Audio.Samples);
     EXPECT_EQ(7u, pass->Following);
 }
+
+TEST(Loop, FreezeAdoptsAtCurrentPhaseAndRetainsOnlyAcknowledgedPrints)
+{
+    auto loop = MakeLoop();
+    RecordAndPlay(loop, 37u, false, 0.25f);
+    loop.SetBodyPlayIndex(11u);
+    auto sink = std::make_shared<MultiChannelCaptureSink>(4608u);
+    auto fx = std::make_shared<FreezeDelay>();
+    vst::VstChain chain;
+    chain.AddPlugin(fx);
+    auto& freeze = chain.Freeze();
+    auto pass = freeze.Prepare({37u, 1u, loop.AudioSourceGeneration()}, 42u, 4096u);
+    ASSERT_TRUE(pass);
+    auto play = [&](unsigned int frames) {
+        loop.WriteBlock(sink, nullptr, 0, frames, nullptr, 0u, 0, 0u, &chain, true);
+        loop.EndMultiPlay(frames);
+        sink->EndMultiWrite(frames, true, base::Audible::AUDIOSOURCE_ADC);
+    };
+    play(133u);
+    play(165u);
+    EXPECT_FALSE(freeze.Validate(41u));
+    ASSERT_TRUE(freeze.Validate(42u));
+    EXPECT_FALSE(freeze.Frozen());
+    play(17u);
+    ASSERT_TRUE(freeze.Frozen());
+    freeze.Cancel();
+    play(83u);
+    EXPECT_EQ(3u, fx->Calls);
+    EXPECT_EQ((11u + 133u + 165u + 17u + 83u) % 37u, loop.BodyPlayIndex());
+    EXPECT_FLOAT_EQ(0.25f, sink->Samples()[397u]);
+    loop.Mute();
+    play(4096u);
+    // Preserve the mixer's ordinary exponential mute ramp.
+    EXPECT_GT(sink->Samples()[398u], 0.0f);
+    EXPECT_NEAR(0.0f, sink->Samples()[4493u], 1e-7f);
+    EXPECT_EQ(3u, fx->Calls);
+}
+
+TEST(Loop, FreezePreservesAttacksAndRejectsAddedStepsAndNonfiniteSamples)
+{
+    using Freeze = vst::RackFreeze;
+    for (auto variant : {0, 1, 2})
+    {
+        Freeze freeze;
+        const Freeze::Format layout{8u, 1u, 1u};
+        auto pass = freeze.Prepare(layout, 9u, 4096u);
+        ASSERT_TRUE(pass);
+        std::array<float, 24> samples{};
+        if (variant == 0) samples[0] = samples[8] = samples[16] = 1.0f;
+        if (variant == 1) std::fill(samples.begin() + 12, samples.end(), 0.5f);
+        if (variant == 2) samples[11] = std::numeric_limits<float>::quiet_NaN();
+        float* channel[]{samples.data()};
+        freeze.Observe(layout, 0.0, true, true, channel, 24u);
+        EXPECT_EQ(variant == 0, freeze.Validate(9u));
+        if (variant) continue;
+        freeze.Observe(layout, 0.0, true, true, channel, 8u);
+        ASSERT_TRUE(freeze.Read(channel, 8u, 5.0, {}));
+        for (auto i = 0u; i < 8u; ++i) EXPECT_FLOAT_EQ(i == 3u ? 1.0f : 0.0f, samples[i]);
+    }
+}

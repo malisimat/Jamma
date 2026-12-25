@@ -1,4 +1,5 @@
 #include "RackFreeze.h"
+#include "../audio/PlaybackRate.h"
 #include <algorithm>
 #include <cmath>
 #include <new>
@@ -29,7 +30,10 @@ void RackFreeze::Cancel()
 {
 	if (const auto pass = Current())
 	{
-		pass->Status.store(State::Cancelled, std::memory_order_release);
+		// A boundary that wins this race keeps the adopted print.
+		auto state = pass->Status.load();
+		while (state != State::Frozen && !pass->Status.compare_exchange_weak(state, State::Cancelled)) {}
+		if (state == State::Frozen) return;
 		_pass.store({});
 	}
 }
@@ -41,7 +45,7 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 	if (!lease || !frames) return;
 	auto& pass = *lease;
 	auto state = pass.Status.load(std::memory_order_acquire);
-	if (state != State::Waiting && state != State::Capturing) return;
+	if (state != State::Waiting && state != State::Capturing && state != State::Checking && state != State::Switching) return;
 	const auto& target = pass.Audio.Layout;
 	const auto length = target.Length;
 	if (!stable || layout.Length != length || layout.Channels != target.Channels
@@ -57,6 +61,13 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 		return;
 	}
 	pass.Expected = std::fmod(phase + frames, length);
+	if (state == State::Checking) return;
+	if (state == State::Switching)
+	{
+		if (pass.Status.compare_exchange_strong(state, State::Frozen))
+			Render(pass.Audio, channels, frames, phase, {}, 1.0, true);
+		return;
+	}
 	const auto window = (std::min)(length, Pass::Window);
 	unsigned int start = 0u;
 	if (state == State::Waiting)
@@ -93,4 +104,86 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 	pass.Copied.store(copied + count, std::memory_order_release);
 	pass.Following += tail;
 	if (pass.Following == window) pass.Status.compare_exchange_strong(state, State::Checking);
+}
+
+bool RackFreeze::CleanSeam(const Pass& pass) noexcept
+{
+	const auto& print = pass.Audio;
+	const auto length = print.Layout.Length;
+	const auto window = (std::min)(length, Pass::Window);
+	if (pass.Copied.load() != length || pass.Following != window) return false;
+	for (const auto value : print.Samples) if (!std::isfinite(value)) return false;
+	for (auto channel = 0u; channel < print.Layout.Channels; ++channel)
+	{
+		const auto* data = print.Samples.data() + std::size_t{channel} * length;
+		const auto* before = pass.Before.data() + channel * Pass::Window;
+		const auto* after = pass.After.data() + channel * Pass::Window;
+		// An intentional attack occurs at the same boundary on the live passes.
+		// Reject a new step larger than both natural joins and nearby slopes.
+		float slope = 0.0f;
+		for (auto i = 0u; i < window; ++i)
+		{
+			if (!std::isfinite(before[i]) || !std::isfinite(after[i])) return false;
+			if (i) slope = (std::max)({slope, std::abs(before[i] - before[i-1]), std::abs(after[i] - after[i-1])});
+		}
+		const auto last = data[length - 1u];
+		const auto natural = (std::max)(std::abs(data[0] - before[window - 1u]), std::abs(after[0] - last));
+		if (std::abs(data[0] - last) > natural + 0.5f * slope + 0.001f) return false;
+	}
+	return true;
+}
+
+bool RackFreeze::Validate(std::uint64_t id)
+{
+	const auto pass = Current();
+	auto checking = State::Checking;
+	if (!pass || pass->Id != id || pass->Status.load(std::memory_order_acquire) != checking) return false;
+	const auto valid = CleanSeam(*pass);
+	return pass->Status.compare_exchange_strong(checking, valid ? State::Switching : State::Invalid) && valid;
+}
+
+bool RackFreeze::Frozen() const noexcept
+{
+	if (!Active()) return false;
+	auto lease = _pass.borrow();
+	return lease && lease->Status.load(std::memory_order_acquire) == State::Frozen;
+}
+
+void RackFreeze::Render(const Print& print, std::span<float* const> channels, unsigned int frames,
+	double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend) noexcept
+{
+	const auto length = print.Layout.Length;
+	auto position = std::fmod(phase - print.Origin, length);
+	if (position < 0.0) position += length;
+	auto cursor = rate.Cursor();
+	for (auto frame = 0u; frame < frames; ++frame)
+	{
+		if (position >= length) position = std::fmod(position, length);
+		const auto first = static_cast<unsigned int>(position);
+		const auto next = first + 1u < length ? first + 1u : 0u;
+		const auto fraction = static_cast<float>(position - first);
+		const auto gain = blend ? static_cast<float>(frame + 1u) / frames : 1.0f;
+		for (auto channel = 0u; channel < channels.size(); ++channel)
+		{
+			const auto* data = print.Samples.data() + std::size_t{channel} * length;
+			const auto sample = std::lerp(data[first], data[next], fraction);
+			auto& output = channels[channel][frame];
+			output = blend ? std::lerp(output, sample, gain) : sample;
+		}
+		position += cursor.Next() / baseline;
+	}
+}
+
+bool RackFreeze::Read(std::span<float* const> channels, unsigned int frames, double phase,
+	const audio::PlaybackRateBlock& rate, double baseline) noexcept
+{
+	auto lease = _pass.borrow();
+	if (!lease || lease->Status.load(std::memory_order_acquire) != State::Frozen) return false;
+	if (channels.size() != lease->Audio.Layout.Channels)
+	{
+		for (auto* channel : channels) std::fill_n(channel, frames, 0.0f);
+		return true;
+	}
+	Render(lease->Audio, channels, frames, phase, rate, baseline, false);
+	return true;
 }

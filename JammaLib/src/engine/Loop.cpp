@@ -920,9 +920,19 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	const auto loopLength = _loopLength.load(std::memory_order_relaxed);
 	if (_playState.load(std::memory_order_relaxed) == STATE_RECORDING) _mixer->Offset(count);
 	float tempBuf[constants::MaxBlockSize];
+	float* channels[]{tempBuf};
+	const bool printed = !bounceWriter && chain && chain->Freeze().Active() && loopLength
+		&& PlayState() == STATE_PLAYING && chain->Freeze().Read(channels, count, FractionalBodyPlayIndex(),
+			_playbackRateBlock, _recordingPlaybackRate);
 	auto rendered = 0u;
 	const bool sourceResidual = sourceTrajectory && bounceWriter;
-	if (sourceResidual && loopLength)
+	if (printed)
+	{
+		rendered = count;
+		_lastPeak = 0.0f;
+		for (auto i = 0u; i < count; ++i) _lastPeak = (std::max)(_lastPeak, std::abs(tempBuf[i]));
+	}
+	else if (sourceResidual && loopLength)
 	{
 		const auto state = _playState.load(std::memory_order_acquire);
 		if (state != STATE_PLAYING && state != STATE_PLAYINGRECORDING
@@ -950,20 +960,19 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	}
 	// Compensate the material before instrument injection. Generated audio uses
 	// only its destination MIDI delay, so it is never delayed twice.
-	if (!bounceWriter && _playbackDelay)
+	if (!printed && !bounceWriter && _playbackDelay)
 	{
 		if (IsMuted()) _playbackDelay->Clear();
 		else _playbackDelay->Process(tempBuf, rendered);
 	}
 	float drySource[constants::MaxBlockSize];
 	if (sourceResidual && bounceWriter) std::copy_n(tempBuf, rendered, drySource);
-	if (chain && chain->IsActive())
+	if (!printed && chain && chain->IsActive())
 	{
 		float instrumentScratch[constants::MaxBlockSize];
 		const auto complete = chain->ProcessRackMono(tempBuf, instrumentScratch, static_cast<int>(rendered), !bounceWriter);
 		if (!bounceWriter && chain->Freeze().Active())
 		{
-			float* channels[]{tempBuf};
 			chain->Freeze().Observe({loopLength, 1u, AudioSourceGeneration(), TotalPlaybackOffsetSamps(),
 				chain->GetLatencySamples()}, FractionalBodyPlayIndex(),
 				PlayState() == STATE_PLAYING && !IsMuted() && !sampOffset && _playbackOffsetRate == 0.0
