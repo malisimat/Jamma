@@ -133,6 +133,9 @@
     <ClInclude Include="src\vst\ChildRackState.h">
       <Filter>src\vst</Filter>
     </ClInclude>
+    <ClInclude Include="src\vst\RackFreeze.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
     <ClInclude Include="src\vst\VstChain.h">
       <Filter>src\vst</Filter>
     </ClInclude>
@@ -884,6 +887,9 @@
       <Filter>src\vst</Filter>
     </ClCompile>
     <ClCompile Include="src\vst\ChildRackState.cpp">
+      <Filter>src\vst</Filter>
+    </ClCompile>
+    <ClCompile Include="src\vst\RackFreeze.cpp">
       <Filter>src\vst</Filter>
     </ClCompile>
     <ClCompile Include="src\vst\VstChain.cpp">

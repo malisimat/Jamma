@@ -3,7 +3,7 @@
 #include "../../TestPaths.h"
 #include <atomic>
 #ifdef _DEBUG
-#include <crtdbg.h>
+#include "../CallbackAllocationProbe.h"
 #endif
 #include <cmath>
 #include <filesystem>
@@ -594,32 +594,6 @@ TEST(StationMidiInstrument, RecordedNoneResumeNoneRetainsDestinationReleaseLifec
 }
 
 #ifdef _DEBUG
-class ChildMidiAllocationProbe
-{
-public:
-	ChildMidiAllocationProbe()
-	{
-		Allocations=0u; Frees=0u;
-		Previous.store(_CrtSetAllocHook(&Hook),std::memory_order_release);
-		Armed=true;
-	}
-	~ChildMidiAllocationProbe() { Armed=false; _CrtSetAllocHook(Previous.load(std::memory_order_acquire)); }
-	static thread_local std::size_t Allocations, Frees;
-private:
-	static thread_local bool Armed;
-	static std::atomic<_CRT_ALLOC_HOOK> Previous;
-	static int Hook(int type,void* data,std::size_t size,int block,long request,const unsigned char* file,int line)
-	{
-		if(Armed) { if(type==_HOOK_ALLOC||type==_HOOK_REALLOC) ++Allocations; if(type==_HOOK_FREE) ++Frees; }
-		const auto previous=Previous.load(std::memory_order_acquire);
-		return previous?previous(type,data,size,block,request,file,line):TRUE;
-	}
-};
-thread_local bool ChildMidiAllocationProbe::Armed=false;
-thread_local std::size_t ChildMidiAllocationProbe::Allocations=0u;
-thread_local std::size_t ChildMidiAllocationProbe::Frees=0u;
-std::atomic<_CRT_ALLOC_HOOK> ChildMidiAllocationProbe::Previous{nullptr};
-
 TEST(StationMidiInstrument, OccupiedChildDeliveryAndRetirementDoNotAllocateOrDestroyOwnershipOnCallback)
 {
 	auto station=MakeStation("allocation-child-routing"); auto take=MakeMidiTake("allocation-child-take");
@@ -639,23 +613,23 @@ TEST(StationMidiInstrument, OccupiedChildDeliveryAndRetirementDoNotAllocateOrDes
 	station->TryEnqueueImmediateLiveMidi({1u,0xb1u,64u,127u});
 	std::size_t allocations=0u,frees=0u;
 	{
-		ChildMidiAllocationProbe probe;
+		CallbackAllocationProbe probe;
 		for(auto block:{0u,128u}) { station->Zero(128u,base::Audible::AUDIOSOURCE_LOOPS); station->WriteBlock(sink,nullptr,0,128u,block); station->EndMultiPlay(128u); }
-		allocations=ChildMidiAllocationProbe::Allocations; frees=ChildMidiAllocationProbe::Frees;
+		allocations=CallbackAllocationProbe::Allocations; frees=CallbackAllocationProbe::Frees;
 	}
 	EXPECT_EQ(0u,allocations); EXPECT_EQ(0u,frees);
 	child->MaxAcceptedPerBlock=0u; take->SetAllowedMidiChannels({}); station->CommitChanges();
 	{
-		ChildMidiAllocationProbe probe;
+		CallbackAllocationProbe probe;
 		station->Zero(128u,base::Audible::AUDIOSOURCE_LOOPS); station->WriteBlock(sink,nullptr,0,128u,256u); station->EndMultiPlay(128u);
-		allocations=ChildMidiAllocationProbe::Allocations; frees=ChildMidiAllocationProbe::Frees;
+		allocations=CallbackAllocationProbe::Allocations; frees=CallbackAllocationProbe::Frees;
 	}
 	EXPECT_EQ(0u,allocations); EXPECT_EQ(0u,frees);
 	child->MaxAcceptedPerBlock=64u;
 	{
-		ChildMidiAllocationProbe probe;
+		CallbackAllocationProbe probe;
 		station->Zero(128u,base::Audible::AUDIOSOURCE_LOOPS); station->WriteBlock(sink,nullptr,0,128u,384u); station->EndMultiPlay(128u);
-		allocations=ChildMidiAllocationProbe::Allocations; frees=ChildMidiAllocationProbe::Frees;
+		allocations=CallbackAllocationProbe::Allocations; frees=CallbackAllocationProbe::Frees;
 	}
 	EXPECT_EQ(0u,allocations); EXPECT_EQ(0u,frees);
 	EXPECT_TRUE(std::any_of(child->Events.begin(),child->Events.end(),[](const auto& event){return event.IsNoteOff();}));

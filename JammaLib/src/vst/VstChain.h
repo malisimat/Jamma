@@ -15,6 +15,7 @@
 
 namespace vst
 {
+	class RackFreeze;
 	// VstChain holds an ordered sequence of IVstPlugin instances (VST2 or VST3)
 	// and applies them to mono, stereo, or exact-match multichannel buffers.
 	//
@@ -27,12 +28,14 @@ namespace vst
 	public:
 		// Scratch is owned by the caller's
 		// callback state, so concurrent snapshot readers never share mutable buses.
-		void ProcessRack(float* const* channels, float* const* instrumentScratch,
+		// False when a required processor missed the block. The normal mix still runs.
+		bool ProcessRack(float* const* channels, float* const* instrumentScratch,
 			int numChannels, int numSamples, bool routeMidi = true) noexcept;
 		// Preserve the mono host adapter (including its established output folding).
-		void ProcessRackMono(float* channel, float* instrumentScratch, int numSamples, bool renderInstruments = true) noexcept;
+		bool ProcessRackMono(float* channel, float* instrumentScratch, int numSamples, bool renderInstruments = true) noexcept;
 		VstChain();
-		~VstChain() = default;
+		~VstChain();
+		RackFreeze& Freeze() noexcept { return *_freeze; }
 
 		// Not copyable
 		VstChain(const VstChain&) = delete;
@@ -136,7 +139,8 @@ namespace vst
 		void UpdateHostTime(const HostTimeState& state) noexcept;
 
 	private:
-		void ProcessRackImpl(float* const* channels, float* const* scratch,
+		std::unique_ptr<RackFreeze> _freeze;
+		bool ProcessRackImpl(float* const* channels, float* const* scratch,
 			int numChannels, int numSamples, bool mono, bool renderInstruments, bool routeMidi) noexcept;
 		void RouteGeneratedMidi(IVstPlugin& destination, std::size_t first, std::size_t end,
 			std::size_t sources, int numSamples) noexcept;

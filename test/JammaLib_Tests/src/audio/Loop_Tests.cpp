@@ -1,6 +1,9 @@
 
 #include "gtest/gtest.h"
 #include "AudioCaptureSink.h"
+#include "../CallbackAllocationProbe.h"
+#include "../vst/InertVstPlugin.h"
+#include "vst/RackFreeze.h"
 #include <array>
 #include <limits>
 #include "resources/ResourceLib.h"
@@ -792,4 +795,105 @@ TEST(Loop, ShortBodySignedReadOffsetsNeverAddressPoisonedFadePrefixOrAdvancePhas
 		for (auto i = 0u; i < seam.size(); ++i) EXPECT_FLOAT_EQ(expected(seamOffset, i), seam[i]);
 		EXPECT_EQ(phase, loop.BodyPlayIndex());
 	}
+}
+
+class FreezeDelay final : public test::InertVstPlugin
+{
+public:
+    void ProcessBlock(float* data, int frames) noexcept override
+    {
+        ++Calls;
+        for (auto i = 0; i < frames; ++i)
+        {
+            const auto input = data[i];
+            data[i] = Previous;
+            Previous = input;
+        }
+    }
+    bool MidiBlockWasProcessed() const noexcept override { return !Skip; }
+    float Previous = 0.0f;
+    unsigned int Calls = 0u;
+    bool Skip = false;
+};
+
+TEST(Loop, FreezeCapturesOnePostEffectLapWithoutChangingRenderOrAllocating)
+{
+    for (auto length : {1u, 3u, 31u, 127u})
+    {
+        SCOPED_TRACE(length);
+        auto loop = MakeLoop();
+        RecordAndPlay(loop, length, false, 0.5f);
+        loop.SetBodyPlayIndex(length / 2u);
+        auto sink = std::make_shared<MultiChannelCaptureSink>(1024u);
+        auto fx = std::make_shared<FreezeDelay>();
+        vst::VstChain chain;
+        chain.AddPlugin(fx);
+        auto& freeze = chain.Freeze();
+        const vst::RackFreeze::Format layout{length, 1u, loop.AudioSourceGeneration()};
+        ASSERT_FALSE(freeze.Prepare(layout, 1u, length * sizeof(float)));
+        const auto pass = freeze.Prepare(layout, 2u, 4096u);
+        ASSERT_TRUE(pass);
+        ASSERT_FALSE(freeze.Prepare(layout, 3u, 4096u));
+        auto total = 0u;
+        {
+#ifdef _DEBUG
+            CallbackAllocationProbe probe;
+#endif
+            for (auto block : {5u, 13u, 67u, 179u, 193u})
+            {
+                loop.WriteBlock(sink, nullptr, 0, block, nullptr, 0u, 0, 0u, &chain, true);
+                loop.EndMultiPlay(block);
+                sink->EndMultiWrite(block, true, base::Audible::AUDIOSOURCE_ADC);
+                total += block;
+            }
+        }
+#ifdef _DEBUG
+        EXPECT_EQ(0u, CallbackAllocationProbe::Allocations);
+        EXPECT_EQ(0u, CallbackAllocationProbe::Frees);
+#endif
+        EXPECT_EQ(5u, fx->Calls);
+        EXPECT_EQ((total + length / 2u) % length, loop.BodyPlayIndex());
+        ASSERT_EQ(vst::RackFreeze::State::Checking, pass->Status.load());
+        EXPECT_EQ(length, pass->Copied.load());
+        EXPECT_EQ(0.0, pass->Audio.Origin);
+        EXPECT_EQ(std::vector<float>(length, 0.5f), pass->Audio.Samples);
+        EXPECT_EQ(0.0f, sink->Samples().front());
+        EXPECT_FLOAT_EQ(0.5f, sink->Samples()[total - 1u]);
+        freeze.Cancel();
+        EXPECT_FALSE(freeze.Active());
+        EXPECT_EQ(vst::RackFreeze::State::Cancelled, pass->Status.load());
+        auto retry = freeze.Prepare(layout, 3u, 4096u);
+        ASSERT_TRUE(retry);
+        fx->Skip = true;
+        loop.WriteBlock(sink, nullptr, 0, 5u, nullptr, 0u, 0, 0u, &chain, true);
+        EXPECT_EQ(vst::RackFreeze::State::Skipped, retry->Status.load());
+        freeze.Cancel();
+        retry = freeze.Prepare(layout, 4u, 4096u);
+        ASSERT_TRUE(retry);
+        loop.Reset();
+        fx->Skip = false;
+        loop.WriteBlock(sink, nullptr, 0, 5u, nullptr, 0u, 0, 0u, &chain, true);
+        EXPECT_EQ(vst::RackFreeze::State::Changed, retry->Status.load());
+    }
+}
+
+TEST(Loop, FreezeSplitsUnevenBlocksAtWrapAndKeepsReferenceWindows)
+{
+    vst::RackFreeze freeze;
+    const vst::RackFreeze::Format layout{7u, 1u, 123u};
+    const auto pass = freeze.Prepare(layout, 1u, 4096u);
+    ASSERT_TRUE(pass);
+    std::array<float, 32> samples{};
+    samples[13] = 0.75f;
+    auto offset = 0u;
+    for (auto block : {3u, 8u, 4u, 17u})
+    {
+        float* channel[]{samples.data() + offset};
+        freeze.Observe(layout, std::fmod(2.25 + offset, 7.0), true, true, channel, block);
+        offset += block;
+    }
+    ASSERT_EQ(vst::RackFreeze::State::Checking, pass->Status.load());
+    EXPECT_EQ(0.25, pass->Audio.Origin);
+    EXPECT_EQ((std::vector<float>{0, 0.75f, 0, 0, 0, 0, 0}), pass->Audio.Samples);
+    EXPECT_EQ(7u, pass->Following);
 }

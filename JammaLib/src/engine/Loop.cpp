@@ -1,4 +1,5 @@
 #include "Loop.h"
+#include "../vst/RackFreeze.h"
 #include "../vst/RackState.h"
 #include <algorithm>
 #include <cmath>
@@ -959,7 +960,16 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	if (chain && chain->IsActive())
 	{
 		float instrumentScratch[constants::MaxBlockSize];
-		chain->ProcessRackMono(tempBuf, instrumentScratch, static_cast<int>(rendered), !bounceWriter);
+		const auto complete = chain->ProcessRackMono(tempBuf, instrumentScratch, static_cast<int>(rendered), !bounceWriter);
+		if (!bounceWriter && chain->Freeze().Active())
+		{
+			float* channels[]{tempBuf};
+			chain->Freeze().Observe({loopLength, 1u, AudioSourceGeneration(), TotalPlaybackOffsetSamps(),
+				chain->GetLatencySamples()}, FractionalBodyPlayIndex(),
+				PlayState() == STATE_PLAYING && !IsMuted() && !sampOffset && _playbackOffsetRate == 0.0
+				&& _playbackRateBlock.IsConstant() && _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == _recordingPlaybackRate,
+				complete, channels, rendered);
+		}
 	}
 	if (sourceResidual && bounceWriter)
 		for (unsigned int frame = 0; frame < rendered; ++frame) tempBuf[frame] -= drySource[frame];

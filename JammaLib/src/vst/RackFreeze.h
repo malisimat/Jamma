@@ -1,0 +1,52 @@
+#pragma once
+
+#include "../base/PublishedAudioSnapshot.h"
+#include <span>
+
+namespace vst
+{
+	// The chain owns the selection. An individual pass never moves to another
+	// chain, even if a replacement has the same saved plugin identities.
+	class RackFreeze
+	{
+	public:
+		enum class State { Live, Waiting, Capturing, Checking, Cancelled, Changed, Skipped, Discontinuity, Invalid };
+		struct Format
+		{
+			unsigned int Length, Channels;
+			std::uint64_t Source;
+			std::int64_t Offset = 0;
+			int Latency = 0;
+		};
+		struct Print
+		{
+			Format Layout{};
+			double Origin = 0.0;
+			std::vector<float> Samples; // Planar, exactly Length frames per channel.
+		};
+		struct Pass
+		{
+			static constexpr unsigned int Window = 16u;
+			Print Audio;
+			std::uint64_t Id = 0;
+			std::atomic<State> Status{State::Waiting};
+			std::atomic<unsigned int> Copied{0u};
+			// Single audio writer until release of Checking. No later writes.
+			std::vector<float> Before, After;
+			unsigned int History = 0u, Following = 0u;
+			double Expected = -1.0;
+		};
+
+		// Structural writer only. Cancellation never waits for a callback.
+		std::shared_ptr<Pass> Prepare(Format layout, std::uint64_t id, std::size_t available);
+		std::shared_ptr<Pass> Current() const noexcept { return _pass.load(); }
+		void Cancel();
+		void Collect() { _pass.collect(); }
+		bool Active() const noexcept { return _pass.has_value(); }
+		// Audio writer only. A missing lease always leaves the original signal alone.
+		void Observe(Format layout, double phase, bool stable, bool processed,
+			std::span<float* const> channels, unsigned int frames) noexcept;
+	private:
+		base::PublishedAudioSnapshot<Pass> _pass;
+	};
+}
