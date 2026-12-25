@@ -1192,8 +1192,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
             station->DeSelect();
             station->SetRetainedMuted(false);
             // Update only existing mixer values; rebuilding channels erases cables.
-			station->RestoreMixerLevels(audio::AudioMixer::DefaultLevel,
-				std::vector<double>(station->NumBusChannels(), audio::AudioMixer::DefaultLevel));
+			station->ResetMixerLevels();
 			auto jobs = station->CommitChanges();
             if(mode==SessionResetMode::RemoveStationVsts) station->ResetVstRackAfterReadersStopped();
 			retainedJobs.insert(retainedJobs.end(), std::make_move_iterator(jobs.begin()), std::make_move_iterator(jobs.end()));

@@ -187,6 +187,7 @@ namespace gui
 		using RouteEdit = std::function<std::optional<std::vector<std::pair<unsigned int, unsigned int>>>(
 			const std::vector<std::pair<unsigned int, unsigned int>>&, bool, unsigned int, unsigned int, bool)>;
 		void SetRouteEditHandler(RouteEdit handler);
+		bool InvalidDrop() const { return _invalidDrop; }
 	void SetStereoLinks(const audio::StereoLinks& links) { _stereoLinks = links; }
 
 	protected:
@@ -214,6 +215,7 @@ namespace gui
 		GLuint _vertexArray;
 		GLuint _vertexBuffer;
 		std::optional<utils::Position2d> _hoverPoint;
+		bool _invalidDrop = false;
 		bool _isDragging;
 		bool _isDraggingInput;
 		unsigned int _initDragChannel;

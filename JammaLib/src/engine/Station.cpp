@@ -116,6 +116,22 @@ std::vector<double> Station::BusLevelsForExport() const
 	return AudioMixer::SaveBusLevels(_audioMixers);
 }
 
+void Station::ResetMixerLevels()
+{
+	// Keep route rows and manual exclusions. A neutral balance makes equal
+	// channel gains valid even when the last take had been panned hard.
+	for (auto& link : _stereoLinks) link.Balance = 0.f;
+	const auto endGesture = [](const auto& slider) {
+		if (!slider) return;
+		slider->ClearPointerState();
+		slider->InvalidateUndoHistory();
+	};
+	endGesture(_guiRack->GetMasterSlider());
+	for (unsigned i = 0; i < _backAudioMixers.size(); ++i)
+		endGesture(_guiRack->GetChannelSlider(i));
+	RestoreMixerLevels(AudioMixer::DefaultLevel, std::vector<double>(_backAudioMixers.size(), AudioMixer::DefaultLevel));
+}
+
 bool Station::RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels)
 {
 	if (!std::isfinite(masterLevel) || std::any_of(busLevels.begin(), busLevels.end(),
@@ -1198,7 +1214,7 @@ bool Station::DitchTake(const std::shared_ptr<LoopTake>& take) noexcept
 	const auto found = std::find(_backLoopTakes.begin(), _backLoopTakes.end(), take);
 	if (found == _backLoopTakes.end()) return false;
 	auto target = *found;
-	_DitchLoopTake(target);
+	_DitchLoopTake(target, TakeRemoval::ExplicitDitch);
 	return true;
 }
 
@@ -2533,6 +2549,8 @@ void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason
 	if (match != _backLoopTakes.end())
 	{
 		_backLoopTakes.erase(match);
+		if (_backLoopTakes.empty() && (reason == TakeRemoval::PerformanceDitch || reason == TakeRemoval::ExplicitDitch))
+			ResetMixerLevels();
 		_ArrangeChildren();
 		_flipTakeBuffer = true;
 		_changesMade = true;
@@ -2879,8 +2897,10 @@ std::string Station::_LinkError(unsigned left) const
 	auto candidate = _stereoLinks;
 	if (!RackAudioRoutes::Propose(candidate, left, _ChannelLevels()))
 		return "Adjacent link or unsupported channel gain";
-	if (!_CanRoute(candidate, AudioMixer::SaveOutputRoutes(_backAudioMixers)))
-		return "Incompatible wiring or overlapping stereo destinations";
+	if (!StereoLayout::Compatible(candidate, AudioMixer::SaveOutputRoutes(_backAudioMixers), _guiRack->NumOutputChannels()))
+		return "Route buses " + std::to_string(left + 1) + "/" + std::to_string(left + 2) + " to consecutive DACs in L/R order";
+	if (!_BusLayoutValid(candidate, nullptr, {}, {}))
+		return "A take already uses an overlapping bus pair";
 	return {};
 }
 

@@ -4859,8 +4859,11 @@ std::string LoopTake::_LinkError(unsigned left) const
 			wire && wire->Channels.size() == 1 && wire->Channels.front() == i) continue;
 		return "Loop " + std::to_string(i + 1) + " must feed only its own lane";
 	}
-	if (!_CanRoute(candidate, AudioMixer::SaveOutputRoutes(_backAudioMixers)))
-		return "Incompatible wiring or overlapping stereo destinations";
+	const auto rows = AudioMixer::SaveOutputRoutes(_backAudioMixers);
+	if (!StereoLayout::Compatible(candidate, rows, _guiRack->NumOutputChannels()))
+		return "Route both channels to consecutive buses in L/R order";
+	if (const auto station = _routingStation.lock(); station && !station->AcceptsStereoSends(this, candidate, rows))
+		return "Bus pair overlaps a Station or take link";
 	return {};
 }
 
@@ -4933,7 +4936,12 @@ void LoopTake::StageCaptureLinks(const std::vector<unsigned>& slots)
 	};
 	for (auto left : slots) assign(left, left);
 	for (auto left : slots)
-		if (rows[left].empty() && !assign(left, 0))
+	{
+		if (!rows[left].empty()) continue;
+		// Only a 2/3 reservation can overlap the 1/2 fallback. Sharing that
+		// exact pair is legal, even if the Station controls were split later.
+		if (!assign(left, 0u) && !assign(left, 1u))
 			std::cout << "[Audio] No compatible stereo buses for Loop pair " << left + 1 << "/" << left + 2 << '\n';
+	}
 	if (RestoreAudioRoutes(rows) && RestoreStereoLinks(links)) _capturePairs = slots;
 }

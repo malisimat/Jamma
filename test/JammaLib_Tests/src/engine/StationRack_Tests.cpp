@@ -79,6 +79,126 @@ static void OpenChannelsOnTake(const std::shared_ptr<Station>& station,
 	take->ForceRackState(gui::GuiRackParams::RACK_CHANNELS);
 }
 
+TEST(StationRack, MonoCaptureDoesNotReserveBusesButReversedDacRoutesBlockLinking)
+{
+	auto station = MakeStation();
+	station->SetNumBusChannels(4);
+	station->SetNumDacChannels(2);
+	auto take = station->AddTake();
+	take->Record({0}, "mono");
+	station->CommitChanges();
+	const auto rack = station->GetGuiRack();
+	ASSERT_TRUE(rack);
+	rack->Init();
+	rack->SetVisible(true);
+	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	const auto bus = rack->GetChannelSlider(1);
+	const auto gap = bus->GlobalPosition() - rack->GlobalPosition() +
+		utils::Position2d{static_cast<int>(bus->GetSize().Width) + 4, 7};
+	const auto target = rack->FindTopmostDescendant(gap);
+	ASSERT_TRUE(target);
+	EXPECT_NE(rack->LinkFeedback(target.get()).find("DAC"), std::string::npos);
+	EXPECT_FALSE(station->ToggleStereoLink(1));
+	ASSERT_TRUE(station->RestoreAudioRoutes({{0}, {0}, {1}, {1}}));
+	EXPECT_TRUE(rack->LinkFeedback(target.get()).empty());
+	EXPECT_TRUE(station->ToggleStereoLink(1));
+}
+
+TEST(StationRack, TakeRouterRejectsOverlapInBothDirectionsUntilStationReleasesPair)
+{
+	auto station = MakeStation();
+	station->SetNumBusChannels(4);
+	station->SetNumDacChannels(4);
+	auto take = station->AddTake();
+	take->Record({0, 1}, "stereo");
+	take->StageCaptureLinks({0});
+	station->CommitChanges();
+	ASSERT_TRUE(station->ToggleStereoLink(0));
+	take->Init();
+	auto rack = take->GetGuiRack();
+	rack->SetVisible(true);
+	rack->SetRackState(gui::GuiRackParams::RACK_ROUTER, true);
+	std::shared_ptr<gui::GuiRouter> router;
+	const auto visit = [&](auto&& self, const std::shared_ptr<base::GuiElement>& node) -> void {
+		if (router) return;
+		router = std::dynamic_pointer_cast<gui::GuiRouter>(node);
+		for (unsigned i = 0; !router && i < 256; ++i)
+		{
+			auto child = node->TryGetChild(static_cast<unsigned char>(i));
+			if (!child) break;
+			self(self, child);
+		}
+	};
+	visit(visit, rack);
+	ASSERT_TRUE(router);
+	std::optional<utils::Position2d> source, destination;
+	for (unsigned char i = 0; const auto child = router->TryGetChild(i); ++i)
+	{
+		const auto socket = std::dynamic_pointer_cast<gui::GuiRouter::GuiRouterChannel>(child);
+		if (!socket) continue;
+		if (socket->Position().Y > 0 && socket->Channel() == 0) source = socket->SocketPosition();
+		if (socket->Position().Y == 0 && socket->Channel() == 1) destination = socket->SocketPosition();
+	}
+	ASSERT_TRUE(source && destination);
+	const auto drag = [&](utils::Position2d from, utils::Position2d to, bool invalid) {
+		actions::TouchAction press;
+		press.Touch = actions::TouchAction::TOUCH_MOUSE;
+		press.Index = 0;
+		press.State = actions::TouchAction::TOUCH_DOWN;
+		press.Position = from;
+		ASSERT_TRUE(router->OnAction(press).IsEaten);
+		actions::TouchMoveAction move;
+		move.Position = to;
+		router->OnAction(move);
+		EXPECT_EQ(router->InvalidDrop(), invalid);
+		press.Position = to;
+		press.State = actions::TouchAction::TOUCH_UP;
+		router->OnAction(press);
+		EXPECT_EQ(router->InvalidDrop(), invalid);
+	};
+	drag(*source, *destination, true);
+	EXPECT_EQ(take->SnapshotAudioRoutesForExport(), (audio::StereoRows{{0}, {1}}));
+	// With no take cables, the Station link alone must still block 2/3.
+	ASSERT_TRUE(take->RestoreAudioRoutes({{}, {}}));
+	drag(*source, *destination, true);
+	drag(*destination, *source, true);
+	EXPECT_TRUE(router->Routes().empty());
+	EXPECT_EQ(take->SnapshotAudioRoutesForExport(), audio::StereoRows(2));
+	ASSERT_TRUE(station->ToggleStereoLink(0));
+	drag(*source, *destination, false);
+	EXPECT_EQ(take->SnapshotAudioRoutesForExport(), (audio::StereoRows{{1}, {2}}));
+}
+
+TEST(StationRack, LastExplicitDitchResetsLevelsAndBalanceButKeepsRoutingTopology)
+{
+	auto station = MakeStation("last-ditch-level-reset");
+	station->SetNumBusChannels(4u);
+	station->CommitChanges();
+	const auto first = MakeTestLoopTake("last-ditch-first");
+	const auto second = MakeTestLoopTake("last-ditch-second");
+	station->AddTake(first);
+	station->AddTake(second);
+	station->CommitChanges();
+
+	ASSERT_TRUE(station->RestoreMixerLevels(3.0, { 0.5, 1.0, 2.0, 3.0 }));
+	ASSERT_TRUE(station->RestoreStereoLinks({ { 0u, 0.5f } }, { 2u }));
+	const auto routes = station->SnapshotAudioRoutesForExport();
+
+	ASSERT_TRUE(station->DitchTake(first));
+	EXPECT_DOUBLE_EQ(3.0, station->MasterLevelForExport());
+	EXPECT_EQ((std::vector<double>{ 0.5, 1.0, 2.0, 3.0 }), station->BusLevelsForExport());
+	ASSERT_EQ(1u, station->GetStereoLinks().size());
+	EXPECT_FLOAT_EQ(0.5f, station->GetStereoLinks().front().Balance);
+
+	ASSERT_TRUE(station->DitchTake(second));
+	EXPECT_DOUBLE_EQ(audio::AudioMixer::DefaultLevel, station->MasterLevelForExport());
+	EXPECT_EQ((std::vector<double>(4u, audio::AudioMixer::DefaultLevel)), station->BusLevelsForExport());
+	ASSERT_EQ(1u, station->GetStereoLinks().size());
+	EXPECT_FLOAT_EQ(0.0f, station->GetStereoLinks().front().Balance);
+	EXPECT_EQ((std::vector<unsigned>{ 2u }), station->GetDisabledAutoLinks());
+	EXPECT_EQ(routes, station->SnapshotAudioRoutesForExport());
+}
+
 TEST(StationRack, TakeRacksUseProjectedSpacingAndKeepSingleTakeHeight)
 {
 	auto station = MakeStation();

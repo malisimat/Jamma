@@ -1382,9 +1382,13 @@ void LoopGridEditor::ApplyToModels()
 		}
 }
 
-void LoopGridEditor::DrawFeedback(base::DrawContext& ctx)
+void LoopGridEditor::DrawFeedback(base::DrawContext& ctx, const std::string& hint)
 {
-	if (!_feedbackText.empty() || !_rackFeedback.empty()) _feedback->Draw(ctx);
+	// Pointer hints temporarily occupy the message column without losing its prior text.
+	const auto& text = !hint.empty() ? hint : !_feedbackText.empty() ? _feedbackText : _rackFeedback;
+	if (text.empty()) return;
+	_feedback->SetString(text);
+	_feedback->Draw(ctx);
 }
 
 void LoopGridEditor::Draw(base::DrawContext& ctx)

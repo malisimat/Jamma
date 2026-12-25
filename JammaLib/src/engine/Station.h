@@ -94,6 +94,7 @@ namespace engine
 		std::vector<std::vector<unsigned long>> SnapshotAudioRoutesForExport() const;
 		double MasterLevelForExport() const;
 		std::vector<double> BusLevelsForExport() const;
+		void ResetMixerLevels();
 		bool RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels);
 		const std::vector<unsigned>& GetDisabledAutoLinks() const { return _disabledAutoLinks; }
 		bool RestoreStereoLinks(audio::StereoLinks links, std::vector<unsigned> disabled = {});
@@ -482,7 +483,7 @@ namespace engine
 
 		// Cancel and remove without resetting resources borrowed by callback snapshots.
 		// Job/UI owners enqueue held NoteOffs; retirement releases resources off callback.
-		enum class TakeRemoval { Ordinary, PerformanceDitch, SourceLoss };
+		enum class TakeRemoval { Ordinary, ExplicitDitch, PerformanceDitch, SourceLoss };
 		void _DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason = TakeRemoval::Ordinary) noexcept;
 
 		bool _flipTakeBuffer;

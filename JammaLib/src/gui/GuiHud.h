@@ -120,6 +120,7 @@ namespace gui
 		void SetStationAnchors(std::vector<StationAnchor> anchors);
 		void SetLoopEditorMode(bool enabled);
 		void SetQuantisationFeedback(const std::string& text);
+		std::string StereoFeedback(utils::Position2d globalPoint) const;
 		void SetClockStatus(unsigned long masterLengthSamps, midi::MidiQuantisationFraction fraction);
 		void SetPerformanceGroupFeedback(const std::string& text);
 		utils::Rect2d OccupiedTopStripBounds() const;
@@ -300,7 +301,6 @@ namespace gui
 		std::string _overdubSourceFeedback;
 		std::vector<std::string> _overdubSourceHints;
 		std::string _clockStatusText = "Clock OFF | Subdiv --";
-		std::string _stereoLinkHoverFeedback;
 		std::string _performanceGroupFeedback; // UI/job owner under Scene serialization
 		float _editModeAlpha = 0.0f;
 		std::shared_ptr<GuiPopup> _deletePopup;

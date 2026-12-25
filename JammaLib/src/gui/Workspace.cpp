@@ -92,6 +92,30 @@ void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset
 	_selectionPanel->SetPerformanceGroupHandler(std::move(groupCommand));
 }
 
+std::string Workspace::_RoutingFeedback() const
+{
+	if (_popupManager.IsOpen()) return {};
+	const auto capture = _pointer.Captured();
+	const auto& path = _pointer.HoverPath2d();
+	auto target = capture ? capture : path.empty() ? nullptr : path.back().lock();
+	constexpr auto rejected = "Use a free or matching L/R pair";
+	if (const auto router = std::dynamic_pointer_cast<GuiRouter>(capture))
+		return router->InvalidDrop() ? rejected : "";
+	if (_hudPanel && _hudPanel->IsVisible() && (!capture || capture == _hudPanel))
+	{
+		auto hint = _hudPanel->StereoFeedback(_cursorPos);
+		if (!hint.empty()) return hint;
+	}
+	for (auto node = target; node; node = node->Parent())
+		if (const auto rack = std::dynamic_pointer_cast<GuiRack>(node))
+		{
+			auto reason = rack->LinkFeedback(target.get());
+			if (!reason.empty()) return reason;
+			break;
+		}
+	return !capture && std::chrono::steady_clock::now() < _rejectedRouteUntil ? rejected : "";
+}
+
 void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::shared_ptr<Station>>& stations,
 	const OverlayPresentation& presentation)
 {
@@ -146,7 +170,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	}
 	if (_hudPanel) _hudPanel->Draw(ctx);
 	_compositor.DrawStatus(ctx, _size, presentation.Tempo);
-	_editor->DrawFeedback(ctx);
+	_editor->DrawFeedback(ctx, _RoutingFeedback());
 	if (!_popupManager.HasDialog()) _editor->Draw(ctx);
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
@@ -970,6 +994,9 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 				res = _pointer.DispatchCapture(action, PointerInteraction::Release::Explicit, false);
 			}
 			else res = _pointer.DispatchCapture(action, PointerInteraction::Release::Explicit, false);
+			if (const auto router = std::dynamic_pointer_cast<GuiRouter>(activeElement))
+				_rejectedRouteUntil = router->InvalidDrop() ? std::chrono::steady_clock::now() +
+					std::chrono::seconds(2) : std::chrono::steady_clock::time_point{};
 
 			if (res.IsEaten)
 			{

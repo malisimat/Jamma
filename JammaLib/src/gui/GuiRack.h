@@ -61,7 +61,7 @@ namespace gui
 	{
 	public:
 		GuiRack(GuiRackParams params);
-		void Draw(base::DrawContext& ctx) override;
+		std::string LinkFeedback(const base::GuiElement* target) const;
 		struct StereoHooks
 		{
 			std::function<std::string(unsigned int)> LinkError;
@@ -173,7 +173,6 @@ namespace gui
 		std::shared_ptr<base::GuiElement> _channelPanel;
 		std::vector<std::shared_ptr<gui::GuiSlider>> _channelSliders;
 		std::vector<std::shared_ptr<gui::GuiToggle>> _stereoToggles;
-		std::shared_ptr<GuiLabel> _stereoTooltipLabel;
 		audio::StereoLinks _stereoLinks;
 		std::shared_ptr<gui::GuiToggle> _routerToggle;
 		std::shared_ptr<base::GuiElement> _routerPanel;

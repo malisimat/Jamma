@@ -89,6 +89,9 @@ void GuiRouter::_UpdateSocketHover(Position2d point)
 		channel->ApplyHoverState(channel == nearby || paired);
 	}
 	_currentDragPos = nearby && _isDragging ? nearby->SocketPosition() : point;
+	// The preview and the status message share the same candidate validation.
+	_invalidDrop = _isDragging && nearby && _routeEditHandler &&
+		!_routeEditHandler(_routes, false, input, output, _isDraggingInput);
 }
 
 const unsigned int GuiRouter::_MaxRoutes = 128;
@@ -370,7 +373,11 @@ ActionResult GuiRouter::OnAction(TouchAction action)
 				if (_routeEditHandler)
 				{
 					auto candidate = _routeEditHandler(_routes, sameEndpoint, inputChan, outputChan, _isDraggingInput);
-					if (!candidate) return res;
+					if (!candidate)
+					{
+						_invalidDrop = true;
+						return res;
+					}
 					_routes = std::move(*candidate);
 				}
 				else if (isValid)
@@ -428,6 +435,7 @@ ActionResult GuiRouter::OnAction(TouchAction action)
 			(TouchAction::TOUCH_DOWN == action.State) && 
 			((res.ResultType == ACTIONRESULT_ROUTERINPUT) || (res.ResultType == ACTIONRESULT_ROUTEROUTPUT)))
 		{
+			_invalidDrop = false;
 			_isDragging = true;
 			_isDraggingInput = ACTIONRESULT_ROUTERINPUT == res.ResultType;
 			_initDragChannel = StringToChan(res.SourceId);
@@ -665,8 +673,7 @@ void GuiRouter::_DrawLines(DrawContext& ctx) const
 		}
 		const auto* link = targetInput ? audio::StereoLayout::Member(_stereoLinks, *targetInput) : nullptr;
 		const bool stereoPreview = link && targetOutput.has_value();
-		const bool invalidPreview = targetInput && targetOutput && _routeEditHandler &&
-			!_routeEditHandler(_routes, false, *targetInput, *targetOutput, _isDraggingInput).has_value();
+		const bool invalidPreview = _invalidDrop;
 		if (targetInput && targetOutput)
 		{
 			const auto sideOffset = !link ? 0.0f : (*targetInput == link->Left ? -3.0f : 3.0f);
@@ -765,6 +772,7 @@ void GuiRouter::_DrawLines(DrawContext& ctx) const
 void GuiRouter::ClearPointerState()
 {
 	_hoverPoint.reset();
+	_invalidDrop = false;
 	_isDragging = false;
 	GuiElement::ClearPointerState();
 }

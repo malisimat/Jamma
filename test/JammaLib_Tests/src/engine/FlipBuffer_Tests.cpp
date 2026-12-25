@@ -649,6 +649,9 @@ TEST(StationFlipBuffer, DitchActionCommitRemovesTakeFromFront)
 {
 	auto station = MakeStation();
 	CommitInitial(station);
+	ASSERT_TRUE(station->ToggleStereoLink(0));
+	ASSERT_TRUE(station->SetChannelControl(1, -1.0));
+	ASSERT_TRUE(station->SetChannelControl(0, 0.0));
 
 	auto take = station->AddTake();
 	station->CommitChanges();
@@ -663,6 +666,9 @@ TEST(StationFlipBuffer, DitchActionCommitRemovesTakeFromFront)
 
 	// After commit: _loopTakes = _backLoopTakes = {}; NumTakes reads front.
 	EXPECT_EQ(0u, station->NumTakes());
+	ASSERT_EQ(station->GetStereoLinks(), (audio::StereoLinks{{0u, 0.f}}));
+	EXPECT_DOUBLE_EQ(station->GetGuiRack()->GetChannelSlider(0)->Value(), 1.);
+	EXPECT_DOUBLE_EQ(station->GetGuiRack()->GetChannelSlider(1)->Value(), 0.);
 }
 
 // Ditching one of two committed takes stages only that take's removal;
@@ -1255,20 +1261,45 @@ TEST(StereoMix, CapturePrefersOrdinalBeforeFallbackAndSharesReservationsAcrossTa
 	first->StageCaptureLinks({1, 3});
 	station->CommitChanges();
 	EXPECT_EQ(first->GetStereoLinks(), (audio::StereoLinks{{1, 0}, {3, 0}}));
-	EXPECT_EQ(first->SnapshotAudioRoutesForExport(), (audio::StereoRows{{0}, {1}, {2}, {}, {}}));
+	EXPECT_EQ(first->SnapshotAudioRoutesForExport(), (audio::StereoRows{{0}, {1}, {2}, {1}, {2}}));
 	EXPECT_FALSE(station->ToggleStereoLink(0));
 	ASSERT_TRUE(station->ToggleStereoLink(1));
 	auto second = station->AddTake();
 	second->Record({0, 1}, "two");
 	second->StageCaptureLinks({0});
 	station->CommitChanges();
-	EXPECT_EQ(second->SnapshotAudioRoutesForExport(), audio::StereoRows(2));
+	EXPECT_EQ(second->SnapshotAudioRoutesForExport(), (audio::StereoRows{{1}, {2}}));
 	EXPECT_FALSE(second->RestoreAudioRoutes({{0}, {1}}));
 	EXPECT_TRUE(second->RestoreAudioRoutes({{1}, {2}}));
 	ASSERT_TRUE(station->ToggleStereoLink(1));
 	EXPECT_FALSE(second->RestoreAudioRoutes({{2}, {3}}));
 	ASSERT_TRUE(first->RestoreAudioRoutes(audio::StereoRows(5)));
 	EXPECT_TRUE(second->RestoreAudioRoutes({{2}, {3}}));
+}
+
+TEST(StereoMix, RejectsOverlappingTakeRoutesAndReusesReservedCompatiblePair)
+{
+	auto station = MakeStation();
+	station->SetNumBusChannels(4);
+	station->SetNumDacChannels(4);
+	auto existing = station->AddTake();
+	existing->Record({7, 1, 2}, "existing");
+	existing->StageCaptureLinks({1}); // reserves the 2/3 stereo bus pair
+	station->CommitChanges();
+	ASSERT_EQ(existing->SnapshotAudioRoutesForExport(), (audio::StereoRows{{0}, {1}, {2}}));
+
+	ASSERT_TRUE(station->ToggleStereoLink(1));
+	ASSERT_TRUE(station->ToggleStereoLink(1));
+	auto candidate = station->AddTake();
+	candidate->Record({7, 1}, "candidate");
+	candidate->StageCaptureLinks({0}); // preferred pair 1/2 conflicts; reuse pair 2/3
+	station->CommitChanges();
+	EXPECT_EQ(candidate->SnapshotAudioRoutesForExport(), (audio::StereoRows{{1}, {2}}));
+	EXPECT_EQ(candidate->GetStereoLinks(), (audio::StereoLinks{{0, 0}}));
+	EXPECT_TRUE(station->GetStereoLinks().empty());
+	EXPECT_EQ(station->GetDisabledAutoLinks(), std::vector<unsigned>{1});
+	ASSERT_FALSE(candidate->RestoreAudioRoutes({{0}, {1}})); // pair 1/2 overlaps 2/3
+	EXPECT_EQ(candidate->SnapshotAudioRoutesForExport(), (audio::StereoRows{{1}, {2}}));
 }
 
 TEST(StereoMix, OverdubInheritsSilentBalanceAndExplicitEmptySends)

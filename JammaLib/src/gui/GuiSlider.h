@@ -172,7 +172,7 @@ namespace gui
 		static constexpr unsigned int BalanceDiameter = 36u;
 		static constexpr unsigned int BalanceHeight = BalanceDiameter + 20u;
 		void SetBalanceControl(bool enabled);
-		void SetBalanceFader(double gain);
+		std::string BalanceText() const;
 		void InvalidateUndoHistory() noexcept
 		{
 			// The owner has already accepted the old gesture. A normal pointer
@@ -244,7 +244,6 @@ namespace gui
 		bool _vuVisible = true; // UI owner only; never gates audio publication.
 		std::optional<StereoMeter> _stereoMeter;
 		bool _balanceControl = false;
-		double _balanceFader = 1.0;
 		std::shared_ptr<GuiLabel> _balanceReadout;
 		graphics::Image _balanceKnobImage;
 		std::uint64_t _undoEpoch = 0;

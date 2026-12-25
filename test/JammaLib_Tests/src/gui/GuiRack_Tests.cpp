@@ -69,6 +69,13 @@ TEST(GuiRack, StereoLinkRefreshUsesLeftFaderAndRightBalanceThenRestoresMonoLevel
 	ASSERT_NE(nullptr, rack.GetChannelSlider(1));
 	EXPECT_DOUBLE_EQ(0.75, rack.GetChannelSlider(0)->Value());
 	EXPECT_DOUBLE_EQ(-0.5, rack.GetChannelSlider(1)->Value());
+	EXPECT_EQ("L100 R50", rack.GetChannelSlider(1)->BalanceText());
+	rack.SetStereoLinks({{0u, -0.5f}}, {0., 0.});
+	EXPECT_EQ("L100 R50", rack.GetChannelSlider(1)->BalanceText());
+	rack.SetStereoLinks({{0u, 1.f}}, {0., 2.});
+	EXPECT_EQ("L0 R100", rack.GetChannelSlider(1)->BalanceText());
+	rack.SetStereoLinks({{0u, 0.f}}, {2., 2.});
+	EXPECT_EQ("L100 R100", rack.GetChannelSlider(1)->BalanceText());
 
 	rack.SetStereoLinks({}, { 0.75, 0.375 });
 	EXPECT_DOUBLE_EQ(0.75, rack.GetChannelSlider(0)->Value());

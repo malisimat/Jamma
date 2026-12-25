@@ -1328,7 +1328,7 @@ void GuiHud::_UpdateRoutingEditPresentation()
 	}
 
 	if (!_routingStatusLabel || !_overdubSourceFeedback.empty() || !_performanceGroupFeedback.empty() ||
-		!_quantisationFeedback.empty() || !_stereoLinkHoverFeedback.empty() || _lastRoutingEditAvailability == availability)
+		!_quantisationFeedback.empty() || _lastRoutingEditAvailability == availability)
 		return;
 	_lastRoutingEditAvailability = availability;
 	switch (availability)
@@ -1550,26 +1550,18 @@ actions::ActionResult GuiHud::OnAction(actions::TouchAction action)
 	return { true, {}, {}, actions::ACTIONRESULT_DEFAULT, nullptr, {} };
 }
 
+std::string GuiHud::StereoFeedback(Position2d globalPoint) const
+{
+	if (_cableDrag) return _cableDrag->InvalidDrop ? "Incompatible cable target" : "";
+	if (!_topAudioScroll || !_ContentClip(_topAudioScroll).Contains(globalPoint)) return {};
+	for (const auto& widget : _stereoLinkWidgets)
+		if (widget.Button->HitTest(widget.Button->GlobalToLocal(globalPoint)))
+			return _StereoLinkHoverText(widget.LeftAdc);
+	return {};
+}
+
 actions::ActionResult GuiHud::OnAction(actions::TouchMoveAction action)
 {
-	std::string stereoFeedback;
-	for (const auto& widget : _stereoLinkWidgets)
-		if (widget.Button->HitTest(action.Position))
-		{
-			stereoFeedback = _StereoLinkHoverText(widget.LeftAdc);
-			break;
-		}
-	if (_stereoLinkHoverFeedback != stereoFeedback)
-	{
-		_stereoLinkHoverFeedback = std::move(stereoFeedback);
-		if (!_stereoLinkHoverFeedback.empty() && _routingStatusLabel)
-			_routingStatusLabel->SetString(_stereoLinkHoverFeedback);
-		else
-		{
-			_lastRoutingEditAvailability.reset();
-			_UpdateRoutingEditPresentation();
-		}
-	}
 	if (_cableMonitors.Move(action))
 		return {true, {}, {}, actions::ACTIONRESULT_DEFAULT, nullptr, shared_from_this()};
 	if (_labelPress)

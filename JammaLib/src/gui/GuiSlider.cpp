@@ -281,9 +281,7 @@ void GuiSlider::Draw(DrawContext & ctx)
 	}
 	if (_balanceControl && _balanceReadout)
 	{
-		const auto left = static_cast<int>(std::lround(_balanceFader * (1.0 - std::max(0.0, Value())) * 100.0));
-		const auto right = static_cast<int>(std::lround(_balanceFader * (1.0 + std::min(0.0, Value())) * 100.0));
-		_balanceReadout->SetString("L" + std::to_string(left) + " R" + std::to_string(right));
+		_balanceReadout->SetString(BalanceText());
 		_balanceReadout->SetPosition({0, 0});
 		_balanceReadout->SetSize({GetSize().Width, 16u});
 		_balanceReadout->SetVisible(true);
@@ -890,9 +888,10 @@ void GuiSlider::SetBalanceControl(bool enabled)
 	SetValue(enabled ? 0.0 : 1.0, true);
 }
 
-void GuiSlider::SetBalanceFader(double gain)
+std::string GuiSlider::BalanceText() const
 {
-	_balanceFader = gain;
+	const auto pan = static_cast<int>(std::lround(std::clamp(Value(), -1.0, 1.0) * 100.0));
+	return "L" + std::to_string(100 - std::max(0, pan)) + " R" + std::to_string(100 + std::min(0, pan));
 }
 
 double GuiSlider::CalcValueOffset(GuiSliderParams params,

@@ -117,15 +117,6 @@ GuiRack::GuiRack(GuiRackParams params) :
 	_routerToggle = std::make_shared<gui::GuiToggle>(_GetToggleParams(GuiRackParams::RACK_ROUTER, params.Size));
 	_routerPanel = std::make_shared<base::GuiElement>(_GetPanelParams(GuiRackParams::RACK_ROUTER, params.Size));
 	_midiChannelPanel = std::make_shared<base::GuiElement>(base::GuiElementParams());
-	GuiLabelParams stereoTooltip;
-	stereoTooltip.Size = stereoTooltip.MinSize = { 320u, GuiLabelParams::DefaultHeight };
-	stereoTooltip.String = "";
-	stereoTooltip.UseDarkFlatBackground(0.95f);
-	stereoTooltip.FontSize = graphics::FontOptions::FONT_SMALL;
-	_stereoTooltipLabel = std::make_shared<GuiLabel>(stereoTooltip);
-	_stereoTooltipLabel->SetVisible(false);
-
-
 	_router = std::make_shared<gui::GuiRouter>(_GetRouterParams(params.Size),
 		params.NumInputChannels,
 		params.NumOutputChannels);
@@ -163,7 +154,6 @@ GuiRack::GuiRack(GuiRackParams params) :
 	}
 
 	_children.push_back(_masterPanel);
-	_children.push_back(_stereoTooltipLabel);
 	_masterPanel->AddChild(_masterSlider);
 	if (params.EnableStationLabel)
 	{
@@ -836,7 +826,6 @@ void GuiRack::SetStereoLinks(const audio::StereoLinks& links, const std::vector<
 			{
 				const auto fader = std::max(levels[link->Left], levels[link->Left + 1u]);
 				_channelSliders[link->Left]->SynchronizeValueFromOwner(fader);
-				_channelSliders[i]->SetBalanceFader(fader);
 			}
 		}
 		else
@@ -847,26 +836,12 @@ void GuiRack::SetStereoLinks(const audio::StereoLinks& links, const std::vector<
 	}
 }
 
-void GuiRack::Draw(base::DrawContext& ctx)
+std::string GuiRack::LinkFeedback(const base::GuiElement* target) const
 {
-	GuiElement::Draw(ctx);
-	if (!IsVisible() || !_channelPanel->IsVisible() || !_stereoTooltipLabel || !Stereo.LinkError) return;
-	for (auto left = 0u; left < _stereoToggles.size(); ++left)
-	{
-		if (_stereoToggles[left]->GetState() != GuiElement::STATE_OVER) continue;
-		const auto reason = Stereo.LinkError(left);
-		if (reason.empty()) continue;
-		auto& glCtx = dynamic_cast<graphics::GlDrawContext&>(ctx);
-		_stereoTooltipLabel->SetString(reason);
-		_stereoTooltipLabel->SetSize({ std::min(320u, GetSize().Width), GuiLabelParams::DefaultHeight });
-		_stereoTooltipLabel->SetPosition({ 0, 0 });
-		glCtx.PushMvp(glm::translate(glm::mat4(1.0f), glm::vec3(Position().X, Position().Y, 0.0f)));
-		_stereoTooltipLabel->SetVisible(true);
-		_stereoTooltipLabel->Draw(ctx);
-		_stereoTooltipLabel->SetVisible(false);
-		glCtx.PopMvp();
-		break;
-	}
+	if (!IsVisible() || !_channelPanel->IsVisible() || !Stereo.LinkError) return {};
+	for (unsigned left = 0; left < _stereoToggles.size(); ++left)
+		if (_stereoToggles[left].get() == target) return Stereo.LinkError(left);
+	return {};
 }
 
 void GuiRack::RefreshStereoAvailability()
