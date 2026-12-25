@@ -192,6 +192,7 @@
     <ClCompile Include="src\engine\StationRack_Tests.cpp" />
     <ClCompile Include="src\engine\StationMidiInstrument_Tests.cpp" />
     <ClCompile Include="src\engine\StationMidiChildRacks_Tests.cpp" />
+    <ClCompile Include="src\engine\RackFreeze_Tests.cpp" />
     <ClCompile Include="src\engine\StationMidiPlayback_Tests.cpp" />
     <ClCompile Include="src\engine\StationVisualState_Tests.cpp" />
     <ClCompile Include="src\engine\Trigger_Tests.cpp" />
