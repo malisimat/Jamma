@@ -21,7 +21,7 @@ namespace audio
 	{
 		static std::pair<double, double> Gains(double gain, float balance)
 		{
-			return {gain * (1.0 - std::max(0.f, balance)), gain * (1.0 + std::min(0.f, balance))};
+			return {gain * (1.0 - (std::max)(0.f, balance)), gain * (1.0 + (std::min)(0.f, balance))};
 		}
 
 		static bool Valid(const StereoLinks& links, size_t width)
@@ -42,7 +42,7 @@ namespace audio
 			for (const auto& [left, balance] : links)
 			{
 				const auto l = levels[left], r = levels[left + 1];
-				const auto gain = std::max(l, r);
+				const auto gain = (std::max)(l, r);
 				auto [a, b] = StereoLayout::Gains(gain, balance);
 				if (!std::isfinite(l) || !std::isfinite(r) || l < 0 || r < 0 || gain > 10.0 ||
 					std::abs(a - l) > 1e-6 || std::abs(b - r) > 1e-6) return false;
@@ -55,7 +55,7 @@ namespace audio
 			for (auto other : gaps)
 			{
 				if (other == left) return true;
-				if (std::max(other, left) - std::min(other, left) == 1) return false;
+				if ((std::max)(other, left) - (std::min)(other, left) == 1) return false;
 			}
 			gaps.push_back(left);
 			return true;
