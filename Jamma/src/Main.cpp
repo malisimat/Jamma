@@ -280,7 +280,7 @@ public:
 		using Kind = io::IoSessionLoader::AssetKind;
 		const auto message = issue.Reason + "\n\nSaved asset: " + issue.Name + "\nUsed by: " + issue.Owner;
 		const auto owner = window.GetWindowHandle();
-		auto module = issue.SuggestedModule;
+		std::wstring module;
 		while (!window.CloseRequested())
 		{
 			if (!module.empty())

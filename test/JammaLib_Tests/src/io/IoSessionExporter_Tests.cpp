@@ -1501,6 +1501,28 @@ TEST(IoSessionExporter, PreparedLoadSharesOneBudgetAcrossWavAndMidi)
 	ASSERT_TRUE(media.Midi.at(0));
 }
 
+TEST(IoSessionExporter, VstRecoveryOnlyPromptsForManualAndFailedMatches)
+{
+	using Loader = io::IoSessionLoader;
+	Loader::VstRecovery recovery;
+	int prompts = 0;
+	const auto resolve = [&](const Loader::AssetIssue&) -> std::optional<std::wstring> {
+		if (++prompts == 1) return L"moved/renamed.dll";
+		return std::nullopt;
+	};
+	const auto restore = [&](const char* name) {
+		return recovery.TryRestore({Loader::AssetKind::Vst, "rack", name, "missing"}, resolve,
+			[](const std::filesystem::path& path) {
+				return path == L"moved/renamed.dll" || path == L"moved/synth.vst3";
+			});
+	};
+	ASSERT_TRUE(restore("old/first.dll"));
+	EXPECT_TRUE(restore("old/synth.vst3"));
+	EXPECT_EQ(1, prompts);
+	EXPECT_FALSE(restore("old/synth.dll"));
+	EXPECT_EQ(2, prompts);
+}
+
 TEST(IoSessionExporter, PreparedLoadRetriesInvalidLocateAndFindsExactMediaSiblings)
 {
 	ChosenMasterDirectory directory;

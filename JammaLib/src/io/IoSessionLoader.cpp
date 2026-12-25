@@ -441,6 +441,31 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 	return station;
 }
 
+bool IoSessionLoader::VstRecovery::TryRestore(AssetIssue issue, const AssetResolver& resolve,
+	const std::function<bool(const std::filesystem::path&)>& attempt)
+{
+	const auto filename = std::filesystem::path(utils::DecodeUtf8(issue.Name)).filename();
+	for (auto it = _directories.rbegin(); it != _directories.rend(); ++it)
+	{
+		if (!attempt(*it / filename)) continue;
+		std::rotate(it.base() - 1, it.base(), _directories.end());
+		return true;
+	}
+	while (const auto located = resolve(issue))
+	{
+		const std::filesystem::path path(*located);
+		if (attempt(path))
+		{
+			const auto parent = path.parent_path();
+			std::erase(_directories, parent);
+			_directories.push_back(parent);
+			return true;
+		}
+		issue.Reason = "The selected VST could not open or restore the saved plugin state.";
+	}
+	return false;
+}
+
 IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile& jam,
 	const RigFile& rig, const std::wstring& directory, PreparedMedia* prepared, const AssetResolver& resolve)
 {
@@ -448,7 +473,7 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 	if (prepared && prepared->Stations.size() != jam.Stations.size())
 		return result;
 	auto media = prepared ? std::exchange(*prepared, PreparedMedia{}) : PreparedMedia{};
-	std::vector<std::filesystem::path> recoveredVstDirectories;
+	VstRecovery vstRecovery;
 	LoopTake::VstRestorer restoreVst;
 	RackRestorer restoreRack;
 	const auto extension = [](const std::filesystem::path& path) {
@@ -479,29 +504,8 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 				++result.Recovered.VstPlugins;
 				return true;
 			};
-			// Legacy slots carry routing identity, not the processor's identity.
-			// Show a matching sibling before loading its code or applying state.
-			AssetIssue issue{AssetKind::Vst, owner, saved.Path, "The original VST module is missing."};
-			for (const auto& dir : recoveredVstDirectories | std::views::reverse)
-			{
-				const auto sibling = dir / original.filename();
-				std::error_code error;
-				if (!std::filesystem::exists(sibling, error)) continue;
-				issue.SuggestedModule = sibling.wstring();
-				break;
-			}
-			while (const auto located = resolve(issue))
-			{
-				if (attempt(*located))
-				{
-					const auto parent = std::filesystem::path(*located).parent_path();
-					std::erase(recoveredVstDirectories, parent);
-					recoveredVstDirectories.push_back(parent);
-					return true;
-				}
-				issue.SuggestedModule.clear();
-				issue.Reason = "The selected VST could not open or restore the saved plugin state.";
-			}
+			if (vstRecovery.TryRestore({AssetKind::Vst, owner, saved.Path, "The original VST module is missing."},
+				resolve, attempt)) return true;
 			return load(saved, true);
 		};
 		restoreRack = [&](auto& entries, const auto& owner, const auto& probe, const auto& finish, bool deferred)
@@ -521,7 +525,7 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 			}
 
 			auto candidate = entries;
-			auto priorDirectories = recoveredVstDirectories;
+			auto priorRecovery = vstRecovery;
 			const auto priorCount = result.Recovered.VstPlugins;
 			for (const auto index : missing)
 			{
@@ -532,7 +536,7 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 					return probe(std::vector<JamFile::VstEntry>{candidate[index]});
 				};
 				if (restoreVst(entries[index], owner + " (Skip leaves this rack unavailable)", attempt)) continue;
-				recoveredVstDirectories = std::move(priorDirectories);
+				vstRecovery = std::move(priorRecovery);
 				result.Recovered.VstPlugins = priorCount;
 				if (deferred) result.Skipped.VstPlugins += entries.size();
 				return false;
@@ -580,14 +584,14 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 		LoopTake::RestoredCounts counts;
 		const auto priorVstCount = result.Recovered.VstPlugins;
 		const auto priorVstSkips = result.Skipped.VstPlugins;
-		const auto priorDirectories = recoveredVstDirectories;
+		const auto priorRecovery = vstRecovery;
 		auto station = ReconstructStation(stationParams, mixerParams, stationStruct, directory, stationMedia, &counts,
 			restoreVst, restoreRack);
 		if (!station)
 		{
 			result.Recovered.VstPlugins = priorVstCount;
 			result.Skipped.VstPlugins = priorVstSkips;
-			recoveredVstDirectories = priorDirectories;
+			vstRecovery = priorRecovery;
 		}
 		result.Skipped.VstPlugins += stationStruct.VstChain.size();
 		for (const auto& take : stationStruct.LoopTakes)

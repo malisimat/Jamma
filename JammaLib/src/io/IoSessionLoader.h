@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <functional>
 #include <stdexcept>
 #include <stop_token>
@@ -19,9 +20,16 @@ namespace io
 		{
 			AssetKind Kind;
 			std::string Owner, Name, Reason;
-			std::wstring SuggestedModule;
 		};
 		using AssetResolver = std::function<std::optional<std::wstring>(const AssetIssue&)>;
+		class VstRecovery
+		{
+		public:
+			bool TryRestore(AssetIssue issue, const AssetResolver& resolve,
+				const std::function<bool(const std::filesystem::path&)>& attempt);
+		private:
+			std::vector<std::filesystem::path> _directories;
+		};
 		using SkipCounts = engine::LoopTake::RestoredCounts;
 
 		struct PreparedMedia
