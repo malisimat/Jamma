@@ -1,6 +1,7 @@
 #include "ReaperProjectExporter.h"
 #include "ReaperTimeline.h"
 #include "FloatWaveWriter.h"
+#include "../midi/MidiChannelList.h"
 #include "../utils/StringUtils.h"
 #include "../vst/Vst3StateBlob.h"
 #include <Windows.h>
@@ -41,6 +42,7 @@ class ReaperBundle
 	std::ostringstream _text;
 	std::vector<std::pair<std::string, const Leaf*>> _media;
 	Channel _output;
+	bool _needsMidiFilter = false;
 
 	static std::string Text(std::string value)
 	{
@@ -114,26 +116,30 @@ class ReaperBundle
 		unsigned int ordinal = 0;
 		for (const auto& station : _project.Stations)
 		{
-			if (station.Takes.empty()) continue;
-			const unsigned colour = colours[ordinal++ % std::size(colours)] | 0x1000000;
+			const unsigned colour = colours[ordinal % std::size(colours)] | 0x1000000;
 			const auto s = _tracks.size();
-			_tracks.push_back({&station, 1, colour});
-			Connect(s, 0, false);
 			for (const auto& take : station.Takes)
 			{
-				if (take.Leaves.empty()) throw std::runtime_error("Empty take in project snapshot");
+				auto sources = ReaperTimeline::Sources(take);
+				if (sources.empty()) continue;
+				if (_tracks.size() == s)
+				{
+					_tracks.push_back({&station, 1, colour});
+					Connect(s, 0, false);
+					++ordinal;
+				}
 				const auto t = _tracks.size();
 				_tracks.push_back({&take, 1, colour});
-				const bool midi = std::ranges::any_of(take.Leaves, &Leaf::Midi);
+				const bool midi = std::ranges::any_of(sources, &Leaf::Midi);
 				Connect(t, s, midi);
-				for (const auto& leaf : take.Leaves)
+				for (const auto& leaf : sources)
 				{
 					_tracks.push_back({&leaf, 0, colour, &leaf});
 					Connect(_tracks.size() - 1, t, leaf.Midi);
 				}
 				_tracks.back().Depth = -1;
 			}
-			_tracks.back().Depth = -2;
+			if (_tracks.size() > s) _tracks.back().Depth = -2;
 		}
 	}
 
@@ -149,10 +155,30 @@ class ReaperBundle
 			_text << encoded.substr(offset, 128) << '\n';
 	}
 
-	bool Effect(const ProjectSnapshot::Effect& fx)
+	// Keep one copy of the running bus. Each parallel branch receives the
+	// same MIDI but starts with silence, as in VstChain::ProcessRack.
+	void StartBranch(unsigned width, const std::string& name, bool& mixing)
+	{
+		if (!mixing)
+		{
+			_text << "BYPASS 0 0 0\n<CONTAINER Container \"Bus\"\nCONTAINER_CFG "
+				<< width << ' ' << width << ' ' << width << " 0\n>\nWAK 0 0\n";
+			mixing = true;
+		}
+		_text << "BYPASS 0 0 0\n<CONTAINER Container " << Text(name) << "\nCONTAINER_CFG "
+			<< width << " 0 " << width << " 0\n";
+	}
+
+	void EndBranch()
+	{
+		_text << ">\nWAK 0 0\nPARALLEL 1\n";
+	}
+
+	bool Effect(const ProjectSnapshot::Effect& fx, unsigned width, bool& mixing)
 	{
 		const bool vst3 = !fx.ClassId.empty();
 		if (!fx.UniqueId || fx.Module.empty() || fx.State.size() < 7 || fx.State[0] != 1) return false;
+		const bool parameters = !vst3 && fx.State[1] == 0;
 		Bytes state;
 		if (vst3)
 		{
@@ -170,9 +196,27 @@ class ReaperBundle
 		{
 			std::uint32_t size;
 			std::memcpy(&size, fx.State.data() + 2, sizeof(size));
-			if (fx.State[1] != 1 || size != fx.State.size() - 6) return false;
-			state.assign(fx.State.begin() + 6, fx.State.end());
+			if (size != fx.State.size() - 6 || fx.State[1] > 1) return false;
+			if (parameters)
+			{
+				// REAPER prefixes VST2 float parameters with two marker words.
+				if (size % sizeof(float)) return false;
+				Word(state, 0xdeadbeef);
+				Word(state, 0xdeadf00d);
+			}
+			state.insert(state.end(), fx.State.begin() + 6, fx.State.end());
 		}
+
+		if (fx.Instrument)
+		{
+			StartBranch(width, fx.Name, mixing);
+			if (fx.MidiChannels != midi::AllMidiChannelMask)
+			{
+				_needsMidiFilter = true;
+				_text << "BYPASS 0 0 0\n<JS JammaChannels.jsfx \"\"\n" << fx.MidiChannels << "\n>\nWAK 0 0\n";
+			}
+		}
+		else mixing = false;
 
 		_text << "BYPASS " << fx.Bypass << " 0 0\n<VST " << Text(std::string(vst3 ? "VST3" : "VST")
 			+ (fx.Instrument ? "i: " : ": ") + fx.Name) << ' ' << Text(fx.Module) << " 0 \"\" " << fx.UniqueId;
@@ -180,20 +224,48 @@ class ReaperBundle
 		_text << " \"\"\n";
 		Bytes header;
 		Word(header, fx.UniqueId);
-		Word(header, 0xfeed5eee);
+		Word(header, parameters ? 0xfeed5eef : 0xfeed5eee);
 		for (int bus = 0; bus < 2; ++bus)
 		{
-			Word(header, 2);
-			Word(header, 1); Word(header, 0);
-			Word(header, 2); Word(header, 0);
+			const unsigned pins = fx.Instrument ? (bus == 0 ? 0u : (std::min)(fx.OutputChannels, 64u)) : 2u;
+			Word(header, pins);
+			for (unsigned i = 0; i < pins; ++i)
+			{
+				const auto mask = std::uint64_t{1} << i;
+				Word(header, static_cast<std::uint32_t>(mask));
+				Word(header, static_cast<std::uint32_t>(mask >> 32));
+			}
 		}
 		Word(header, static_cast<std::uint32_t>(state.size()));
-		Word(header, 1);
+		Word(header, parameters ? 0 : 1);
 		Word(header, vst3 ? 65535 : 0x100000);
 		Blob(header);
 		Blob(state);
 		_text << (vst3 ? "AAAAAAAA" : "AAAQAAAA") << "\n>\nWAK 0 0\n";
+		if (fx.Instrument) EndBranch();
 		return true;
+	}
+
+	void Effects(const Channel& owner)
+	{
+		const auto width = Width(owner);
+		const auto chain = [&](const std::string& group, bool mixing) {
+			for (const auto& fx : owner.Effects)
+				if (fx.GroupId == group && !Effect(fx, width, mixing))
+					_omissions.push_back(owner.Name + " cannot restore " + fx.Name
+						+ (fx.Instrument ? " (instrument required for sound)" : " (dry path)"));
+		};
+		// Station groups render independently before the ordinary rack.
+		bool mixing = false;
+		std::set<std::string> groups;
+		for (const auto& fx : owner.Effects)
+		{
+			if (fx.GroupId.empty() || !groups.insert(fx.GroupId).second) continue;
+			StartBranch(width, fx.Name + " rack", mixing);
+			chain(fx.GroupId, false);
+			EndBranch();
+		}
+		chain({}, mixing);
 	}
 
 	void Midi(const Leaf& leaf, const ReaperTimeline::Item& item)
@@ -266,9 +338,7 @@ public:
 			if (!owner.Effects.empty())
 			{
 				_text << "<FXCHAIN\nSHOW 0\n";
-				for (const auto& fx : owner.Effects)
-					if (!Effect(fx)) _omissions.push_back(owner.Name + " cannot restore " + fx.Name
-						+ (fx.Instrument ? " (instrument required for sound)" : " (dry path)"));
+				Effects(owner);
 				_text << ">\n";
 			}
 			if (track.Source) Item(*track.Source, index++);
@@ -295,6 +365,17 @@ public:
 		}
 		std::ofstream file;
 		file.exceptions(std::ios::badbit | std::ios::failbit);
+		if (_needsMidiFilter)
+		{
+			// REAPER resolves project-local JSFX beside the RPP, even after relocation.
+			fs::create_directory(stage / L"Effects");
+			file.open(stage / L"Effects/JammaChannels.jsfx", std::ios::binary);
+			file << "desc:Jamma MIDI channels\n"
+				"slider1:65535<0,65535,1>Channel mask\nin_pin:none\nout_pin:none\n"
+				"@block\nwhile (midirecv(offset, status, data)) (\n"
+				"  (slider1 & (1 << (status & 15))) ? midisend(offset, status, data);\n);\n";
+			file.close();
+		}
 		file.open(stage / filename, std::ios::binary);
 		file << _text.view();
 		file.close();

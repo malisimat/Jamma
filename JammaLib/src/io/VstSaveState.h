@@ -55,7 +55,6 @@ namespace io
 				Rack rack{scope, owner.Id(), owner.RackRevision(), {}};
 				ForEachRackSlot(owner, [&](std::size_t, auto& slot) {
 					if (playbackOnly && slot.Pending) throw std::runtime_error("Wait for playback rack changes to finish");
-					if (playbackOnly && !slot.GroupId.empty()) slot.Plugin.reset();
 					rack.Slots.push_back({std::move(slot.Identity), std::move(slot.Plugin)});
 				});
 				topology.push_back(std::move(rack));

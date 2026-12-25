@@ -555,7 +555,7 @@ void LoopTake::BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std
 		_recordingBaselinePacked.store((atStart->RemoteIntervalLengthSamps << 32u) | atStart->RemoteBpi, std::memory_order_release);
 		_recordingBaselinePending.store(false, std::memory_order_release);
 		_recordingPlaybackRatePending.store(false, std::memory_order_release);
-		_midiQuantisationUpdatePending.store(true, std::memory_order_release);
+		_RequestMidiQuantisationUpdate();
 	}
 	if (!_sourceRateHistoryStarted)
 	{
@@ -1866,7 +1866,7 @@ ActionResult LoopTake::OnAction(JobAction action)
 	{
 		if (_localMasterQuantisationPrepared.load(std::memory_order_acquire))
 		{
-			_midiQuantisationUpdatePending.store(true, std::memory_order_release);
+			_RequestMidiQuantisationUpdate();
 			return {};
 		}
 		std::scoped_lock midiLock(_midiCaptureMutex);
@@ -1878,7 +1878,7 @@ ActionResult LoopTake::OnAction(JobAction action)
 				retry |= !midiLoop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled());
 		}
 		if (retry)
-			_midiQuantisationUpdatePending.store(true, std::memory_order_release);
+			_RequestMidiQuantisationUpdate();
 
 		const auto displayLength = static_cast<std::uint32_t>(_recordedSampCount.load(std::memory_order_relaxed));
 		for (auto& midiLoop : action.MidiLoops)
@@ -2005,7 +2005,7 @@ void LoopTake::CancelLocalMasterQuantisationOnOwner() noexcept
 		if (loop) loop->CancelPreparedQuantisationOnOwner();
 	_preparedMasterTapLengthSamps.store(0ul, std::memory_order_release);
 	_localMasterQuantisationPrepared.store(false, std::memory_order_release);
-	_midiQuantisationUpdatePending.store(true, std::memory_order_release);
+	_RequestMidiQuantisationUpdate();
 	_promotionTopologyGate.store(0u, std::memory_order_seq_cst);
 }
 
@@ -4123,6 +4123,14 @@ void LoopTake::_ApplyAudioPhaseOffset() noexcept
 		if (loop) loop->SetInheritedPlaybackOffsetSamps(loopOffset);
 }
 
+void LoopTake::_RequestMidiQuantisationUpdate() noexcept
+{
+	// A grid receipt can arrive after this take's commit. Publish the work
+	// before marking the take dirty so the next commit will collect it.
+	_midiQuantisationUpdatePending.store(true, std::memory_order_release);
+	_changesMade.store(true, std::memory_order_release);
+}
+
 void LoopTake::SetMidiQuantisation(const midi::MidiQuantisationSettings& settings) noexcept
 {
 	const auto previous = MidiQuantisation();
@@ -4130,10 +4138,7 @@ void LoopTake::SetMidiQuantisation(const midi::MidiQuantisationSettings& setting
 	_ApplyAudioPhaseOffset();
 
 	if (previous != settings)
-	{
-		_midiQuantisationUpdatePending = true;
-		_changesMade = true;
-	}
+		_RequestMidiQuantisationUpdate();
 }
 
 void LoopTake::SetMidiQuantisationFromUserEdit(const midi::MidiQuantisationSettings& settings) noexcept
@@ -4243,10 +4248,7 @@ void LoopTake::SetGlobalMidiQuantState(io::JamFile::GlobalMidiQuantState state) 
 {
     const auto previous = _globalMidiQuantStatePacked.exchange(static_cast<std::uint8_t>(state), std::memory_order_acq_rel);
     if (previous != static_cast<std::uint8_t>(state))
-    {
-        _midiQuantisationUpdatePending = true;
-        _changesMade = true;
-    }
+        _RequestMidiQuantisationUpdate();
 }
 
 void LoopTake::SetMidiQuantisationInheritedPhaseOffset(std::int32_t offsetSamps) noexcept
@@ -4257,10 +4259,7 @@ void LoopTake::SetMidiQuantisationInheritedPhaseOffset(std::int32_t offsetSamps)
 	const auto updated = ResolvedMidiQuantisation();
 
 	if (previous != updated)
-	{
-		_midiQuantisationUpdatePending = true;
-		_changesMade = true;
-	}
+		_RequestMidiQuantisationUpdate();
 }
 
 double LoopTake::_MidiLoopIndexFrac() const noexcept
@@ -4306,17 +4305,14 @@ void LoopTake::SetMidiBaseGrid(std::uint32_t interval, std::uint32_t divisions) 
 	_midiBaseGridRecordingRate.store(0.0, std::memory_order_release);
     const auto packed = (static_cast<std::uint64_t>(interval) << 32u) | divisions;
     if (_midiBaseGridPacked.exchange(packed, std::memory_order_acq_rel) != packed)
-    {
-        _midiQuantisationUpdatePending = true;
-        _changesMade = true;
-    }
+        _RequestMidiQuantisationUpdate();
 }
 
 void LoopTake::SetTransportMidiBaseGrid(std::uint32_t interval, std::uint32_t divisions, double masterRecordingRate) noexcept
 {
 	SetMidiBaseGrid(interval, divisions);
 	_midiBaseGridRecordingRate.store(masterRecordingRate, std::memory_order_release);
-	_midiQuantisationUpdatePending = true;
+	_RequestMidiQuantisationUpdate();
 }
 
 void LoopTake::SetRemoteMidiQuantisationGrid(const RemoteTransportGeometry& geometry,
@@ -4328,7 +4324,7 @@ void LoopTake::SetRemoteMidiQuantisationGrid(const RemoteTransportGeometry& geom
 	_remoteMidiBpi.store(geometry.Bpi, std::memory_order_relaxed);
 	_remoteMidiOriginSamps.store(originSamps, std::memory_order_relaxed);
 	_remoteMidiGridSequence.store(writing + 1u, std::memory_order_release);
-	_midiQuantisationUpdatePending = true;
+	_RequestMidiQuantisationUpdate();
 }
 
 void LoopTake::_InitMidiOverdubSession(std::shared_ptr<LoopTake> sourceTake)
@@ -4690,14 +4686,18 @@ bool LoopTake::MoveVstSlot(const vst::RackMove& move)
 	return accepted;
 }
 
-bool LoopTake::ReadyForProjectAfterReadersStopped() const noexcept
+std::string_view LoopTake::PendingProjectChangeAfterReadersStopped() const noexcept
 {
-	return PlaybackRateAligned() && !FirstMasterActivationPending() && !_flipLoopBuffer
-		&& !_loopsNeedUpdating.load() && !_pendingCompletionGeneration.load()
-		&& !_midiQuantisationUpdatePending.load() && !_recordingPlaybackRatePending.load()
-		&& _desiredLocalTransportOffsetSamps.load() == _appliedLocalTransportOffsetSamps
-		&& _pendingTimingCorrectionSamps.load() == 0
-		&& (!_sharedPlaybackTrajectoryActive.load() || _desiredSharedPlaybackOffset.load() == _appliedSharedPlaybackOffset);
+	if (!PlaybackRateAligned()) return "playback rate alignment";
+	if (FirstMasterActivationPending()) return "master activation";
+	if (_flipLoopBuffer || _loopsNeedUpdating.load()) return "loop edits";
+	if (_pendingCompletionGeneration.load() || _recordingPlaybackRatePending.load()) return "recording completion";
+	if (_midiQuantisationUpdatePending.load()) return "MIDI quantisation";
+	if (_desiredLocalTransportOffsetSamps.load() != _appliedLocalTransportOffsetSamps) return "transport offset";
+	if (_pendingTimingCorrectionSamps.load() != 0) return "timing correction";
+	if (_sharedPlaybackTrajectoryActive.load() && _desiredSharedPlaybackOffset.load() != _appliedSharedPlaybackOffset)
+		return "phase offset";
+	return {};
 }
 
 double LoopTake::MidiPhaseAfterReadersStopped(unsigned long length) const noexcept

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <string_view>
 #include <vector>
 #include <memory>
 #include "Loop.h"
@@ -168,7 +169,7 @@ namespace engine
         // Serialized import may precede the first child presentation commit.
         std::pair<std::shared_ptr<Loop>,unsigned long> TimingMaterialForRestore() const;
         bool HasCompletedTimingMaterial() const;
-		bool ReadyForProjectAfterReadersStopped() const noexcept;
+		std::string_view PendingProjectChangeAfterReadersStopped() const noexcept;
 		double MidiPhaseAfterReadersStopped(unsigned long length) const noexcept;
 		// Owner/job-side restoration admission, before staged audio publication.
 		bool HasRestorableLoopMaterial() const noexcept { return !_backLoops.empty() || !_midiLoops.empty(); }
@@ -623,6 +624,7 @@ namespace engine
 			const std::string& device,
 			std::uint32_t globalSampleNow) noexcept;
 		std::optional<bool> _ForcedMidiQuantisationEnabled() const noexcept;
+		void _RequestMidiQuantisationUpdate() noexcept;
 		void _UpdateLoops();
 		void _UpdateMidiModels(bool force = false);
 		double _MidiLoopIndexFrac() const noexcept;

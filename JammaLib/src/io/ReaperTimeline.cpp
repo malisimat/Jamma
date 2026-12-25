@@ -107,7 +107,7 @@ ReaperTimeline ReaperTimeline::Calculate(const ProjectSnapshot& project)
 	ReaperPeriods periods;
 	for (const auto& station : project.Stations)
 		for (const auto& take : station.Takes)
-			for (const auto& leaf : take.Leaves)
+			for (const auto& leaf : Sources(take))
 			{
 				if (!leaf.Length || !validRate(take.RecordingRate) || !std::isfinite(leaf.Phase)
 					|| (!leaf.Midi && leaf.Samples.size() != leaf.Length)

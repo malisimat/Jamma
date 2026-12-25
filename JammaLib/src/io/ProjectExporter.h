@@ -17,6 +17,9 @@ namespace io
 			std::uint32_t UniqueId = 0;
 			bool Bypass = false, Instrument = false;
 			std::vector<std::uint8_t> State;
+			std::string GroupId;
+			std::uint16_t MidiChannels = 0xffff;
+			unsigned int OutputChannels = 2;
 		};
 		struct Send
 		{

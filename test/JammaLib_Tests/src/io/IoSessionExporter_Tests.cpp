@@ -1,5 +1,6 @@
 #include "gtest/gtest.h"
 #include "../vst/InertVstPlugin.h"
+#include "../engine/StationMidiInstrumentTestSupport.h"
 #include "../../TestPaths.h"
 
 #include <algorithm>
@@ -308,6 +309,7 @@ TEST_F(ReaperExportTest, RoundedMidiPeriodKeepsCapturedPhaseAfterManyWraps)
 	midi.Midi = true;
 	midi.Length = 480;
 	midi.Phase = 120;
+	midi.Events = {{0, 0xb0, 11, 92}};
 	// One beat plus 0.0000004 beats cannot stay within half a tick for 3,000 wraps.
 	const auto time = io::ReaperTimeline::Calculate(Project);
 	const auto& item = time.Items.back();
@@ -412,6 +414,83 @@ TEST_F(ReaperExportTest, SupportedSerialEffectsKeepIdentityStateOrderAndBypass)
 	EXPECT_LT(chunk, component);
 	EXPECT_LT(text.find("\nAQID\n", chunk), component);
 	EXPECT_NE(text.find("\nAwAAAAEAAAAEBQYAAAAAAAAAAA==\n", component), std::string::npos);
+}
+
+TEST_F(ReaperExportTest, EmptyMidiSourcesCreateNeitherItemsNorFolders)
+{
+	AddMidi();
+	auto& take = Project.Stations.front().Takes.front();
+	auto empty = take.Leaves.back();
+	empty.Name = "Unused";
+	empty.Events.clear();
+	empty.Length = 10000000;
+	take.Leaves.insert(take.Leaves.begin(), empty);
+	auto& silentTake = Project.Stations.front().Takes.emplace_back();
+	silentTake.Name = "Unused take";
+	silentTake.Leaves.push_back(empty);
+	auto& silentStation = Project.Stations.emplace_back();
+	silentStation.Name = "Unused station";
+	silentStation.Takes.emplace_back().Leaves.push_back(empty);
+	const auto time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_EQ(2u, time.Items.size());
+	EXPECT_DOUBLE_EQ(30, time.End);
+	const auto result = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(result.Path.empty()) << result.Error;
+	const auto text = Read(result.Path);
+	EXPECT_EQ(text.find("Unused"), std::string::npos);
+	EXPECT_NE(text.find("Media/Loop-1.wav"), std::string::npos);
+	EXPECT_NE(text.find("E 0 92 3c 53"), std::string::npos);
+	Project.Stations.erase(Project.Stations.begin());
+	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory).Error.empty());
+}
+
+TEST_F(ReaperExportTest, StationInstrumentsShareTheBusAndKeepChannelFiltersAndEffectOrder)
+{
+	AddMidi();
+	auto& station = Project.Stations.front();
+	io::ProjectSnapshot::Effect keys;
+	keys.Name = "Keys";
+	keys.Module = "keys.vst3";
+	keys.ClassId = "0123456789ABCDEF0123456789ABCDEF";
+	keys.UniqueId = 456;
+	keys.Instrument = true;
+	keys.MidiChannels = 4;
+	keys.State = vst::Vst3StateBlob::Frame({4, 5, 6}, {});
+	auto bass = keys;
+	bass.Name = "Bass";
+	bass.MidiChannels = 2;
+	bass.Module = "bass.dll";
+	bass.ClassId.clear();
+	bass.State = {1, 0, 4, 0, 0, 0, 0, 0, 0, 63};
+	auto gain = bass;
+	gain.Name = "Gain";
+	gain.Instrument = false;
+	gain.State = {1, 1, 1, 0, 0, 0, 7};
+	auto drums = keys;
+	drums.Name = "Drums";
+	drums.GroupId = "kit";
+	drums.MidiChannels = 512;
+	station.Effects = {keys, bass, gain, drums};
+	const auto result = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(result.Path.empty()) << result.Error;
+	const auto text = Read(result.Path);
+	const auto kit = text.find("<VST \"VST3i: Drums\"");
+	const auto keysFx = text.find("<VST \"VST3i: Keys\"");
+	const auto bassFx = text.find("<VST \"VSTi: Bass\"");
+	const auto gainFx = text.find("<VST \"VST: Gain\"");
+	ASSERT_NE(gainFx, std::string::npos);
+	ASSERT_LT(kit, keysFx);
+	ASSERT_LT(keysFx, bassFx);
+	EXPECT_LT(text.find("<JS JammaChannels.jsfx \"\"\n4\n"), keysFx);
+	EXPECT_LT(text.find("PARALLEL 1\n", keysFx), bassFx);
+	EXPECT_LT(text.find("<JS JammaChannels.jsfx \"\"\n2\n", keysFx), bassFx);
+	EXPECT_LT(text.find("PARALLEL 1\n", bassFx), gainFx);
+	EXPECT_LT(gainFx, text.find("NAME \"First\""));
+	EXPECT_EQ(std::string::npos, text.find("<VST \"VST3i: Keys\"", keysFx + 1));
+	EXPECT_NE(text.find("CONTAINER_CFG 2 0 2 0"), std::string::npos);
+	EXPECT_NE(text.find("<SOURCE WAVE"), std::string::npos);
+	EXPECT_NE(text.find("<SOURCE MIDI"), std::string::npos);
+	EXPECT_TRUE(std::filesystem::is_regular_file(result.Path.parent_path() / "Effects/JammaChannels.jsfx"));
 }
 
 TEST_F(ReaperExportTest, WaveFailureRemovesOnlyItsOwnStagingDirectory)
@@ -525,6 +604,22 @@ TEST_F(ReaperExportTest, LinkedLoopsShareOneStereoItemOnlyWhileCompatible)
 	loops[1]->UnMute();
 	ASSERT_TRUE(take->SetChannelControl(0, 0));
 	EXPECT_FLOAT_EQ(0.5f, capture().Stations.at(0).Takes.at(0).Leaves.at(0).Balance);
+
+	// A recorded stereo pair must not cause the Station instruments to disappear.
+	auto keys = test::station_midi::AddPlugin(station, L"keys.vst3");
+	auto synth = test::station_midi::AddPlugin(station, L"synth.dll");
+	keys->RenderRole = synth->RenderRole = vst::RenderRole::Instrument;
+	keys->HostedChannels = 8;
+	station->SetAllowedMidiChannels({1, 3, 4});
+	ASSERT_TRUE(station->SetMidiChannelRoute(0, {{keys->StateId()}}, station->RackRevision()));
+	ASSERT_TRUE(station->SetMidiChannelRoute(2, {{synth->StateId()}}, station->RackRevision()));
+	station->CommitChanges();
+	const auto mixed = capture();
+	const auto& effects = mixed.Stations.at(0).Effects;
+	ASSERT_EQ(2u, effects.size());
+	EXPECT_EQ(8u, effects[0].OutputChannels);
+	EXPECT_EQ(0b1001u, effects[0].MidiChannels);
+	EXPECT_EQ(0b1100u, effects[1].MidiChannels);
 }
 
 TEST_F(ReaperExportTest, RecordedWaveRepeatsMatchLiveCrossfade)
@@ -584,12 +679,20 @@ TEST(IoSessionExporter, MidiOnlyProjectKeepsInstrumentOutputChannelsSeparate)
 	auto station = IoSessionExporterTest::MakeStation("Keys");
 	station->SetNumBusChannels(2);
 	auto take = station->AddTake();
-	take->Record({}, station->Name(), {0u}, {"Keys"});
+	take->Record({}, station->Name(), {0u, 1u, 2u, 3u}, {"Keys"});
+	ASSERT_TRUE(take->RecordMidiEvent(MidiEvent::MakeNoteOn(0, 2, 60, 83), "Keys", 0));
+	ASSERT_TRUE(take->RecordMidiEvent({20, 0xb3, 11, 92}, "Keys", 20));
 	take->CommitChanges();
 	take->Play(0, 48000, 0);
 	take->RestoreRecordingPlaybackRate(1);
 	station->CommitChanges();
 	ASSERT_TRUE(take->RestoreMixerLevels(1, {0.25, 0.75}));
+	auto empty = station->AddTake();
+	empty->Record({}, station->Name(), {0u}, {"Keys"});
+	empty->CommitChanges();
+	empty->Play(0, 48000, 0);
+	empty->RestoreRecordingPlaybackRate(1);
+	station->CommitChanges();
 
 	Quantiser quantiser;
 	auto timer = std::make_shared<utils::Timer>();
@@ -599,7 +702,37 @@ TEST(IoSessionExporter, MidiOnlyProjectKeepsInstrumentOutputChannelsSeparate)
 	audio::AudioHost host(io::UserConfig{});
 	host.InitialisePlaybackRate(1);
 	std::mutex mutex;
-	const auto project = io::ProjectCapture::Capture({station}, mutex, quantiser, host, 48000, [] { return false; });
+	const auto capture = [&] {
+		return io::ProjectCapture::Capture({station}, mutex, quantiser, host, 48000, [] { return false; });
+	};
+	// Scene can receive the initial Stay local grid after the loaded takes
+	// have already committed. No subsequent user edit should be needed.
+	ASSERT_TRUE(take->PendingProjectChangeAfterReadersStopped().empty());
+	station->SetRemoteMidiQuantisationGrid({}, 0, false, 0);
+	try
+	{
+		capture();
+		FAIL() << "Capture must wait for the pending grid";
+	}
+	catch (const std::runtime_error& error)
+	{
+		EXPECT_STREQ("Wait for MIDI quantisation on Keys take 1", error.what());
+	}
+	const auto jobs = station->CommitChanges();
+	ASSERT_TRUE(std::ranges::any_of(jobs, [&](const auto& job) {
+		return job.JobActionType == actions::JobAction::JOB_UPDATEMIDIQUANTISATION && job.SourceId == take->Id();
+	}));
+	for (const auto& job : jobs)
+		if (auto receiver = job.Receiver.lock()) receiver->OnAction(job);
+	const auto project = capture();
+	ASSERT_EQ(1u, project.Stations.at(0).Takes.size());
+	const auto& leaves = project.Stations.at(0).Takes.at(0).Leaves;
+	ASSERT_EQ(2u, leaves.size());
+	EXPECT_TRUE(leaves[0].Name.starts_with("MIDI 3 "));
+	EXPECT_TRUE(leaves[1].Name.starts_with("MIDI 4 "));
+	ASSERT_EQ(1u, leaves[1].Events.size());
+	EXPECT_EQ(0xb3, leaves[1].Events.front().status);
+	EXPECT_EQ(2u, io::ReaperTimeline::Calculate(project).Items.size());
 	const auto& sends = project.Stations.at(0).Takes.at(0).Sends;
 	ASSERT_EQ(2u, sends.size());
 	for (unsigned i = 0; i < 2; ++i)

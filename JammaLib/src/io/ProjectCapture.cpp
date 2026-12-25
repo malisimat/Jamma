@@ -1,6 +1,7 @@
 #include "ProjectCapture.h"
 #include "VstSaveState.h"
 #include "../audio/StereoLinks.h"
+#include "../midi/MidiChannelList.h"
 #include "../vst/Vst2Plugin.h"
 #include "../vst/Vst3Plugin.h"
 #include "../utils/StringUtils.h"
@@ -28,11 +29,13 @@ class ProjectMaterial
 		return hash & 0x7fffffff;
 	}
 
-	void Plugin(Channel& channel, const std::shared_ptr<vst::IVstPlugin>& plugin, const std::filesystem::path& path)
+	void Plugin(Channel& channel, const std::shared_ptr<vst::IVstPlugin>& plugin, const std::filesystem::path& path,
+		std::uint16_t channels = midi::AllMidiChannelMask, const std::string& group = {})
 	{
 		const auto module = utils::EncodeUtf8(path.filename().wstring());
-		if (!plugin || !plugin->IsLoaded() || !plugin->AudioEnabled() || plugin->HostedChannelCount() > 2
-			|| (plugin->Role() == vst::RenderRole::Instrument && !plugin->MidiEnabled()))
+		const bool instrument = plugin && plugin->Role() == vst::RenderRole::Instrument;
+		if (!plugin || !plugin->IsLoaded() || !plugin->AudioEnabled()
+			|| (instrument ? !plugin->MidiEnabled() : plugin->HostedChannelCount() > 2))
 		{
 			_project.Omissions.push_back(channel.Name + " cannot map " + module + " (dry audio, MIDI may need an instrument)");
 			return;
@@ -41,7 +44,10 @@ class ProjectMaterial
 		effect.Name = plugin->Name();
 		effect.Module = module;
 		effect.Bypass = plugin->IsBypassed();
-		effect.Instrument = plugin->Role() == vst::RenderRole::Instrument;
+		effect.Instrument = instrument;
+		effect.GroupId = group;
+		effect.MidiChannels = channels;
+		if (instrument) effect.OutputChannels = std::clamp(plugin->HostedChannelCount(), 2u, 64u);
 		effect.State = _saved.States.at(plugin.get());
 		if (const auto v2 = dynamic_cast<const vst::Vst2Plugin*>(plugin.get())) effect.UniqueId = v2->UniqueId();
 		if (const auto v3 = dynamic_cast<const vst::Vst3Plugin*>(plugin.get()))
@@ -53,14 +59,20 @@ class ProjectMaterial
 
 	void Rack(Channel& channel, const auto& owner)
 	{
+		const auto allowed = midi::MidiChannelList(owner.AllowedMidiChannels()).Mask;
+		const auto& routes = owner.MidiChannelRoutes();
 		Saved::ForEachRackSlot(owner, [&](std::size_t, const auto& slot) {
-			if (!slot.GroupId.empty())
-				_project.Omissions.push_back(channel.Name + " parallel rack " +
-					utils::EncodeUtf8(std::filesystem::path(slot.Path).filename().wstring()) + " cannot be placed in a serial chain");
-			else Plugin(channel, slot.Plugin, slot.Path);
+			// Station groups only receive explicit routes. Ordinary slots also
+			// receive allowed channels with no specific destination.
+			std::uint16_t mask = 0;
+			for (unsigned i = 0; i < routes.size(); ++i)
+			{
+				const auto& ids = routes[i].PluginIds;
+				if (ids.empty() ? slot.GroupId.empty() : std::ranges::contains(ids, slot.Identity))
+					mask |= static_cast<std::uint16_t>(1u << i);
+			}
+			Plugin(channel, slot.Plugin, slot.Path, mask & allowed, slot.GroupId);
 		}, SIZE_MAX); // MSVC v145 hits C1001 when instantiating the default argument here.
-		if (std::ranges::any_of(owner.MidiChannelRoutes(), [](const auto& route) { return !route.PluginIds.empty(); }))
-			_project.Warnings.push_back(channel.Name + " uses the parent MIDI send at unity, retaining original channels instead of custom targets.");
 	}
 
 	void Bus(Channel& channel, const auto& owner, const audio::StereoRows& routes)
@@ -75,7 +87,6 @@ class ProjectMaterial
 			else for (auto destination : routes[i])
 				channel.Sends.push_back({i, static_cast<unsigned>(destination), gain});
 		}
-		Rack(channel, owner);
 	}
 
 	void Audio(ProjectSnapshot::Take& target, const engine::Loop& loop)
@@ -134,21 +145,25 @@ class ProjectMaterial
 	void Midi(ProjectSnapshot::Take& target, const engine::LoopTake& take, const std::shared_ptr<midi::MidiLoop>& stream)
 	{
 		if (!stream || !stream->LoopLengthSamps()) throw std::runtime_error("MIDI source length is unavailable");
-		auto& leaf = target.Leaves.emplace_back();
-		leaf.Midi = true;
-		leaf.Name = "MIDI " + std::to_string(target.Leaves.size()) + " " + stream->Id();
-		leaf.Length = stream->LoopLengthSamps();
-		leaf.Phase = take.MidiPhaseAfterReadersStopped(leaf.Length);
-		leaf.Events = stream->ProjectPlaybackEvents();
+		auto events = stream->ProjectPlaybackEvents();
 		for (std::size_t i = 0; i < midi::MidiLoop::MaxAutomationLanes; ++i)
 		{
 			const auto points = stream->GetLane(i).PublishedPoints.load();
 			if (points && points->PointCount)
 			{
-				_project.Omissions.push_back(leaf.Name + " parameter automation will be omitted");
+				_project.Omissions.push_back("MIDI " + stream->Id() + " parameter automation will be omitted");
 				break;
 			}
 		}
+		// Recording allocates a stream for each armed device/channel pair.
+		// Only played events count, before the RPP writer adds its end marker.
+		if (events.empty()) return;
+		auto& leaf = target.Leaves.emplace_back();
+		leaf.Midi = true;
+		leaf.Name = "MIDI " + std::to_string(events.front().Channel() + 1) + " " + stream->Id();
+		leaf.Length = stream->LoopLengthSamps();
+		leaf.Phase = take.MidiPhaseAfterReadersStopped(leaf.Length);
+		leaf.Events = std::move(events);
 		for (const auto& rack : take.MidiStreamRacks())
 			if (rack.Stream == stream)
 				for (std::size_t i = 0; i < rack.Configuration.Entries.size(); ++i)
@@ -165,12 +180,16 @@ public:
 		ProjectSnapshot::Station output;
 		output.Name = station.Name();
 		output.Muted = station.RetainedMuted();
+		unsigned int takeNumber = 0;
 		for (const auto& take : station.GetLoopTakes())
 		{
+			++takeNumber;
 			if (!take || take->IsCaptureCancelled()) continue;
 			if (take->HasPendingTriggerCapture()) throw std::runtime_error("Finish recording before exporting");
 			if (!take->HasCompletedTimingMaterial()) continue;
-			if (!take->ReadyForProjectAfterReadersStopped()) throw std::runtime_error("Wait for take timing and edits to settle");
+			if (const auto pending = take->PendingProjectChangeAfterReadersStopped(); !pending.empty())
+				throw std::runtime_error("Wait for " + std::string(pending) + " on " + output.Name
+					+ " take " + std::to_string(takeNumber));
 			auto& target = output.Takes.emplace_back();
 			target.Name = "Take " + std::to_string(output.Takes.size()) + " " + take->Id();
 			target.Muted = take->IsUserOrSourceMuted();
@@ -194,39 +213,35 @@ public:
 						+ std::to_string(i + 1) + " as separate mono items");
 			}
 			for (const auto& stream : take->GetMidiLoops()) Midi(target, *take, stream);
+			if (target.Leaves.empty()) output.Takes.pop_back();
+			else Rack(target, *take);
 		}
 		if (output.Takes.empty()) return;
 		Bus(output, station, station.SnapshotAudioRoutesForExport());
+		Rack(output, station);
 		if (station.RackInactive() || station.RackLatencySuspended())
 		{
 			output.Effects.clear();
 			_project.Omissions.push_back(output.Name + " has an unavailable Station rack");
 		}
-		// A Jamma bus instrument adds its output to the existing audio.
-		// A serial insert may replace that audio. Keep mixed paths dry.
-		const auto protectAudio = [&](Channel& owner) {
-			std::erase_if(owner.Effects, [&](const auto& fx) {
-				if (!fx.Instrument) return false;
-				_project.Omissions.push_back(owner.Name + " cannot add " + fx.Name + " without replacing recorded audio");
-				return true;
-			});
+		const auto instruments = [](const Channel& owner) {
+			std::uint16_t mask = 0;
+			for (const auto& fx : owner.Effects)
+				if (fx.Instrument && !fx.Bypass) mask |= fx.MidiChannels;
+			return mask;
 		};
-		bool hasAudio = false;
-		for (auto& take : output.Takes)
-		{
-			bool audioTake = false;
-			for (auto& leaf : take.Leaves)
-				if (!leaf.Midi) { protectAudio(leaf); audioTake = true; }
-			if (audioTake) { protectAudio(take); hasAudio = true; }
-		}
-		if (hasAudio) protectAudio(output);
-		const auto instrument = [](const auto& owner) {
-			return std::ranges::any_of(owner.Effects, [](const auto& fx) { return fx.Instrument && !fx.Bypass; });
-		};
+		const auto stationChannels = instruments(output);
 		for (const auto& take : output.Takes)
+		{
+			const auto takeChannels = stationChannels | instruments(take);
 			for (const auto& leaf : take.Leaves)
-				if (leaf.Midi && !instrument(leaf) && !instrument(take) && !instrument(output))
+			{
+				if (!leaf.Midi) continue;
+				const auto channels = takeChannels | instruments(leaf);
+				if (std::ranges::any_of(leaf.Events, [channels](const auto& ev) { return !(channels & (1u << ev.Channel())); }))
 					_project.Omissions.push_back(leaf.Name + " needs an instrument in REAPER to sound");
+			}
+		}
 		_project.Stations.push_back(std::move(output));
 	}
 };
