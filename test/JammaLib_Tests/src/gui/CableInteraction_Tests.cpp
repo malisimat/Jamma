@@ -414,7 +414,7 @@ TEST_F(HudCableInteractionTests, GapButtonSubmitsOnlyTheAcceptedRigAndUnlinksOnN
 	ASSERT_FALSE(scrolls.empty());
 	const auto link = scrolls[0]->Content()->TryGetChild(1);
 	ASSERT_TRUE(link);
-	EXPECT_EQ(link->GetSize(), (utils::Size2d{32u, 22u}));
+	EXPECT_EQ(link->GetSize(), (utils::Size2d{20u, 14u}));
 	Click(link);
 	ASSERT_EQ(Submissions.size(), 1u);
 	EXPECT_EQ(Submissions[0].StereoLinks, std::vector<unsigned>{0});
