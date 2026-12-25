@@ -95,9 +95,9 @@ void AudioMixer::SetCaptureSourceMuteControl(
 	_captureSourceMuteControl = control;
 }
 
-void AudioMixer::_ApplyFadeTargetAtAudioBoundary() noexcept
+void AudioMixer::_ApplyFadeTargetAtAudioBoundary(const double* resolved) noexcept
 {
-	const double target = IsMuted() ? 0.0 : _unmutedFadeTarget.load(std::memory_order_acquire);
+	const double target = IsMuted() ? 0.0 : resolved ? *resolved : _unmutedFadeTarget.load(std::memory_order_acquire);
 	if (target == _appliedFadeTarget)
 		return;
 	_appliedFadeTarget = target;
@@ -130,9 +130,9 @@ void AudioMixer::SetUnmutedLevel(double level)
 void AudioMixer::WriteBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	const float* srcBuf,
 	unsigned int numSamps, const std::span<const unsigned int>* stationOutputs,
-	LiveInputMonitor* monitor)
+	LiveInputMonitor* monitor, const double* target)
 {
-	_ApplyFadeTargetAtAudioBoundary();
+	_ApplyFadeTargetAtAudioBoundary(target);
 	if (!_behaviour)
 		return;
 	const auto applyBlock = [&](const float* samples, float gain, unsigned int frames, unsigned int offset)
@@ -190,9 +190,9 @@ void AudioMixer::WriteBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	_publishedFadeLevel.store(_fade->Current(), std::memory_order_release);
 }
 
-void AudioMixer::Offset(unsigned int numSamps)
+void AudioMixer::Offset(unsigned int numSamps, const double* target)
 {
-	_ApplyFadeTargetAtAudioBoundary();
+	_ApplyFadeTargetAtAudioBoundary(target);
 	for (auto samp = 0u; samp < numSamps; samp++)
 	{
 		_fade->Next();

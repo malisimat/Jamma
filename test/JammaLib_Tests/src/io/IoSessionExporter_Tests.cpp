@@ -1518,3 +1518,62 @@ TEST(IoSessionExporter, ChildMidiRoutingExportsAndRestoresIndependentLocalState)
 		EXPECT_EQ(loopRoutes, takes[0]->GetLoops()[0]->MidiChannelRoutes());
 	}
 }
+
+TEST(IoSessionExporter, StereoCompactionKeepsExternalBusesAndSilentBalance)
+{
+	auto station = IoSessionExporterTest::MakeStation("stereo");
+	station->SetNumBusChannels(5);
+	auto take = station->AddTake();
+	take->AddLoop(0, "empty");
+	take->AddLoop(IoSessionExporterTest::MakeAudioLoop(101, 1, 0, .002f));
+	take->AddLoop(IoSessionExporterTest::MakeAudioLoop(101, 2, 0, .003f));
+	station->CommitChanges();
+	ASSERT_TRUE(take->ToggleStereoLink(1));
+	ASSERT_TRUE(take->SetChannelControl(2, -.375));
+	ASSERT_TRUE(take->SetChannelControl(1, 0));
+	ASSERT_TRUE(take->RestoreAudioRoutes({{}, {3}, {4}}));
+	ASSERT_TRUE(station->ToggleStereoLink(3));
+	ASSERT_TRUE(station->ToggleStereoLink(3));
+	const auto dir = IoSessionExporterTest::MakeDirectory();
+	Quantiser quantiser;
+	quantiser.SetClock(std::make_shared<utils::Timer>());
+	quantiser.ApplyTiming({25u, 100ul, 4u, 120.f, 4u}, "stereo export");
+	std::mutex mutex;
+	audio::AudioStreamParams stream{};
+	stream.SampleRate = 48000;
+	stream.NumOutputChannels = 2;
+	ASSERT_TRUE(io::IoSessionExporter::ExportSessionToDirectory({station}, {}, quantiser,
+		io::JamFile::GlobalMidiQuantState::Off, 0., {}, stream, nullptr, mutex, nullptr, dir.wstring()));
+	std::ifstream manifest(dir / "session.jam");
+	std::stringstream contents;
+	contents << manifest.rdbuf();
+	manifest.close();
+	auto jam = io::JamFile::FromStream(std::move(contents));
+	ASSERT_TRUE(jam);
+	ASSERT_EQ(1u, jam->Stations.size());
+	const auto& descriptor = jam->Stations.front();
+	ASSERT_EQ(1u, descriptor.LoopTakes.size());
+	const auto& saved = descriptor.LoopTakes.front();
+	ASSERT_EQ(saved.Loops.size(), 2u);
+	EXPECT_EQ(saved.StereoLinks, (audio::StereoLinks{{0, -.375f}}));
+	EXPECT_EQ(saved.AudioRoutes, (audio::StereoRows{{3}, {4}}));
+	for (unsigned slot = 0; slot < 2; ++slot)
+	{
+		EXPECT_EQ(saved.Loops[slot].Channel, slot);
+		EXPECT_EQ(std::get<std::vector<unsigned long>>(saved.Loops[slot].Mix.Params),
+			std::vector<unsigned long>{slot});
+	}
+	StationParams params;
+	params.Size = {200, 200};
+	auto restored = Station::FromFile(params, Station::GetMixerParams(params.Size, audio::MergeMixBehaviourParams{}),
+		descriptor, dir.wstring());
+	ASSERT_TRUE(restored);
+	(*restored)->CommitChanges();
+	EXPECT_EQ((*restored)->NumBusChannels(), 5u);
+	EXPECT_EQ((*restored)->GetDisabledAutoLinks(), std::vector<unsigned>{3});
+	ASSERT_EQ((*restored)->GetLoopTakes().size(), 1u);
+	const auto& loaded = (*restored)->GetLoopTakes().front();
+	EXPECT_EQ(loaded->GetStereoLinks(), saved.StereoLinks);
+	EXPECT_EQ(loaded->SnapshotAudioRoutesForExport(), saved.AudioRoutes);
+	std::filesystem::remove_all(dir);
+}

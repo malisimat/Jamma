@@ -407,6 +407,24 @@ protected:
 	utils::Position2d ReplacementSocket{};
 };
 
+TEST_F(HudCableInteractionTests, GapButtonSubmitsOnlyTheAcceptedRigAndUnlinksOnNextClick)
+{
+	std::vector<std::shared_ptr<gui::GuiScrollPanel>> scrolls;
+	Layout(Hud, scrolls);
+	ASSERT_FALSE(scrolls.empty());
+	Click(scrolls[0]->Content()->TryGetChild(1));
+	ASSERT_EQ(Submissions.size(), 1u);
+	EXPECT_EQ(Submissions[0].StereoLinks, std::vector<unsigned>{0});
+	EXPECT_TRUE(Routing->Rig.StereoLinks.empty());
+	PublishRig(Submissions[0]);
+	scrolls.clear();
+	Layout(Hud, scrolls);
+	ASSERT_FALSE(scrolls.empty());
+	Click(scrolls[0]->Content()->TryGetChild(1));
+	ASSERT_EQ(Submissions.size(), 2u);
+	EXPECT_TRUE(Submissions.back().StereoLinks.empty());
+}
+
 TEST_F(HudCableInteractionTests, AdcCardMonitorTogglesAllBindingsForItsOwnInput)
 {
 	auto rig = Routing->Rig;
@@ -418,7 +436,7 @@ TEST_F(HudCableInteractionTests, AdcCardMonitorTogglesAllBindingsForItsOwnInput)
 	ASSERT_FALSE(scrolls.empty());
 	EXPECT_FALSE(gui::GuiHudTestAccess::CableMonitorCenter(*Hud, 19u));
 	scrolls[0]->SetScrollOffset(scrolls[0]->MaxScrollOffset());
-	const auto card = scrolls[0]->Content()->TryGetChild(19u);
+	const auto card = scrolls[0]->Content()->TryGetChild(2u * 19u);
 	ASSERT_TRUE(card);
 	const auto button = gui::GuiHudTestAccess::CableMonitorCenter(*Hud, 19u);
 	ASSERT_TRUE(button);
@@ -474,7 +492,7 @@ TEST_F(HudCableInteractionTests, ActiveCableDragUsesMovedInputSocketsThroughColl
 	Hud->SetTopPanelLayout(selection->TopPanelLayout());
 	std::vector<std::shared_ptr<gui::GuiScrollPanel>> scrolls; Layout(Hud, scrolls);
 	ASSERT_EQ(2u, scrolls.size());
-	const auto sourceCard = scrolls[0]->Content()->TryGetChild(19u); ASSERT_TRUE(sourceCard);
+	const auto sourceCard = scrolls[0]->Content()->TryGetChild(2u * 19u); ASSERT_TRUE(sourceCard);
 	scrolls[0]->SetScrollOffset(scrolls[0]->MaxScrollOffset());
 	gui::GuiHudTestAccess::ReadCableGeometry(*Hud, Endpoints, Cables); ASSERT_EQ(1u, Cables.size());
 	const auto oldSource = Cables.front().Start.Position;
@@ -488,7 +506,7 @@ TEST_F(HudCableInteractionTests, ActiveCableDragUsesMovedInputSocketsThroughColl
 		scrolls[0]->SetScrollOffset(scrolls[0]->MaxScrollOffset());
 		gui::GuiHudTestAccess::ReadCableGeometry(*Hud, Endpoints, Cables);
 		EXPECT_TRUE(Hud->HasCableDrag());
-		EXPECT_EQ(sourceCard, scrolls[0]->Content()->TryGetChild(19u));
+		EXPECT_EQ(sourceCard, scrolls[0]->Content()->TryGetChild(2u * 19u));
 		ASSERT_EQ(1u, Cables.size());
 		EXPECT_EQ(42u, Cables.front().Route.Revision);
 		EXPECT_EQ(11u, Cables.front().Route.TriggerIndex);
@@ -736,6 +754,50 @@ protected:
 			io::RigFileRouting::Source{ io::RigFileRouting::SourceKind::Midi, 0u, std::move(device), available }, available };
 	}
 };
+
+TEST_F(CableInteractionTests, LinkedAdcDragMovesAndDetachesTheWholePairInBothDirections)
+{
+	auto rig = Rig();
+	rig.Triggers[0].CaptureInputs.Audio = { {0u, true}, {1u, false} };
+	rig.StereoLinks = { 0u, 2u };
+	auto normalized = io::RigFile::Normalize(rig);
+	ASSERT_TRUE(normalized);
+
+	for (const auto side : { 0u, 1u })
+	{
+		CableInteraction::Drag drag;
+		drag.Route = { 7u, 0u, CableInteraction::RouteKind::Capture, side };
+		drag.MovingEnd = CableInteraction::End::Start;
+		drag.Fixed = Input(0u, 10, 10);
+		drag.OriginalSource = io::RigFileRouting::Source{ io::RigFileRouting::SourceKind::Adc, side, {}, true };
+		drag.Snap = Adc(2u + side, 20, 20);
+		const auto moved = CableInteraction::ReleaseToCandidate(drag, *normalized);
+		ASSERT_TRUE(moved.Changed);
+		ASSERT_TRUE(moved.Candidate);
+		EXPECT_EQ((std::vector<unsigned int>{2u, 3u}), moved.Candidate->Triggers[0].CaptureInputs.AudioChannels());
+		EXPECT_TRUE(moved.Candidate->Triggers[0].CaptureInputs.Audio[0].Monitor);
+	}
+
+	CableInteraction::Drag reverse;
+	reverse.Route = { 7u, 0u, CableInteraction::RouteKind::Capture, 0u };
+	reverse.Fixed = Input(0u, 10, 10);
+	reverse.MovingEnd = CableInteraction::End::Start;
+	reverse.Snap = CableInteraction::Endpoint{};
+	reverse.Snap->Source = io::RigFileRouting::Source{io::RigFileRouting::SourceKind::Adc, 3u, {}, true};
+	const auto added = CableInteraction::ReleaseToCandidate(reverse, *normalized);
+	ASSERT_TRUE(added.Candidate);
+	EXPECT_EQ(added.Candidate->Triggers[0].CaptureInputs.AudioChannels(), (std::vector<unsigned>{0, 1, 2, 3}));
+
+	CableInteraction::Drag detach;
+	detach.Route = { 7u, 0u, CableInteraction::RouteKind::Capture, 1u };
+	detach.MovingEnd = CableInteraction::End::Finish;
+	detach.Fixed.Source = io::RigFileRouting::Source{ io::RigFileRouting::SourceKind::Adc, 1u, {}, true };
+	detach.OriginalSource = detach.Fixed.Source;
+	const auto removed = CableInteraction::ReleaseToCandidate(detach, *normalized);
+	ASSERT_TRUE(removed.Changed);
+	ASSERT_TRUE(removed.Candidate);
+	EXPECT_TRUE(removed.Candidate->Triggers[0].CaptureInputs.Audio.empty());
+}
 
 TEST_F(CableInteractionTests, SpreadPlacesSingleAtCentreAndManyAtInclusiveEnds)
 {

@@ -59,6 +59,37 @@ TEST(GuiRack, CompactConstructionAndResizeKeepScaleAnchorsDistinct)
 	EXPECT_GE(rack.GetChannelSlider(0)->GetSize().Height, 47u);
 }
 
+TEST(GuiRack, StereoLinkRefreshUsesLeftFaderAndRightBalanceThenRestoresMonoLevels)
+{
+	auto params = MakeRackParams();
+	params.NumInputChannels = 2;
+	GuiRack rack(params);
+	rack.SetStereoLinks({ {0u, -0.5f} }, { 0.75, 0.375 });
+	ASSERT_NE(nullptr, rack.GetChannelSlider(0));
+	ASSERT_NE(nullptr, rack.GetChannelSlider(1));
+	EXPECT_DOUBLE_EQ(0.75, rack.GetChannelSlider(0)->Value());
+	EXPECT_DOUBLE_EQ(-0.5, rack.GetChannelSlider(1)->Value());
+
+	rack.SetStereoLinks({}, { 0.75, 0.375 });
+	EXPECT_DOUBLE_EQ(0.75, rack.GetChannelSlider(0)->Value());
+	EXPECT_DOUBLE_EQ(0.375, rack.GetChannelSlider(1)->Value());
+}
+
+TEST(GuiRack, StereoLinkToggleUsesToggleActionAndZeroBasedGapIndex)
+{
+	auto params = MakeRackParams();
+	params.NumInputChannels = 3;
+	GuiRack rack(params);
+	std::optional<unsigned int> toggled;
+	rack.Stereo.ToggleLink = [&](unsigned int left) { toggled = left; };
+	actions::GuiAction action;
+	action.ElementType = actions::GuiAction::ACTIONELEMENT_TOGGLE;
+	action.Index = GuiRack::StereoLinkToggleBaseIndex + 1u;
+	rack.OnAction(action);
+	ASSERT_TRUE(toggled.has_value());
+	EXPECT_EQ(1u, *toggled);
+}
+
 class MidiSelectionTestRack : public GuiRack
 {
 public:

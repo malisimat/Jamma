@@ -67,6 +67,9 @@ Station::Station(StationParams params,
 	_masterMixer = std::make_shared<AudioMixer>(mixerParams);
 	_stationModel->SetParams(params.StationLevelFallRate);
 	_guiRack = std::make_shared<gui::GuiRack>(_GetRackParams(params.Size));
+	_guiRack->Stereo.LinkError = [this](unsigned left) { return _LinkError(left); };
+	_guiRack->Stereo.ToggleLink = [this](unsigned left) { ToggleStereoLink(left); };
+	_guiRack->Stereo.CanRoute = [this](const audio::StereoRows& rows) { return _CanRoute(_stereoLinks, rows); };
 
 	//_children.push_back(_masterMixer);
 	_children.push_back(_guiRack);
@@ -80,6 +83,7 @@ Station::Station(StationParams params,
 
 Station::~Station()
 {
+	_guiRack->Stereo = {};
 	_rackState.RetireChainsOnUiThread();
 	_liveRacks.RetireChains();
 }
@@ -119,6 +123,13 @@ bool Station::RestoreMixerLevels(double masterLevel, const std::vector<double>& 
 		return false;
 	if (busLevels.size() > (std::max)(_audioMixers.size(), _backAudioMixers.size()))
 		return false;
+	if (!_stereoLinks.empty())
+	{
+		auto candidate = _ChannelLevels();
+		if (busLevels.size() > candidate.size()) return false;
+		std::ranges::copy(busLevels, candidate.begin());
+		if (!StereoLayout::ValidLevels(_stereoLinks, candidate)) return false;
+	}
 	if (_masterMixer)
 		_masterMixer->SetUnmutedLevel(masterLevel);
 	if (_guiRack)
@@ -136,15 +147,20 @@ bool Station::RestoreMixerLevels(double masterLevel, const std::vector<double>& 
 				slider->SetValue(busLevels[index], true);
 		}
 	}
+	if (!_stereoLinks.empty()) _RefreshMix(false);
 	return true;
 }
 
 bool Station::RestoreAudioRoutes(const std::vector<std::vector<unsigned long>>& routes)
 {
-	if (!RackAudioRoutes::Restore(*_guiRack, _audioMixers, _backAudioMixers, routes,
+	auto candidate = routes;
+	if (candidate.size() < _backAudioMixers.size()) candidate.resize(_backAudioMixers.size());
+	if (!_CanRoute(_stereoLinks, candidate) || !RackAudioRoutes::Restore(*_guiRack, _audioMixers, _backAudioMixers, routes,
 		static_cast<unsigned int>(io::JamFile::MaxAudioRouteChannels)))
 		return false;
+	_dacInitialized = true;
 	_outputRoutes->Publish(_audioMixers, Name());
+	_guiRack->SetStereoLinks(_stereoLinks, _ChannelLevels());
 	return true;
 }
 
@@ -386,6 +402,7 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 	auto* monitor = !trigger && dac ? dac->Monitor : nullptr;
 	if (monitor && !monitor->SelectStation(this)) monitor = nullptr;
 	const bool monitorMuted = monitor && RetainedMuted();
+	const auto& mix = state->Mix->Read();
 	const auto* routes = state->OutputRoutes->ReadAtAudioBoundary();
 	for (auto i = 0u; i < channelCount; i++)
 	{
@@ -401,7 +418,7 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 		const auto* bus = routes ? &routes->Buses[i] : nullptr;
 		const auto outputs = bus ? std::span<const unsigned int>{bus->Playback} : std::span<const unsigned int>{};
 		const bool monitorBus = monitor && bus && monitor->SelectBus(i, routes->Revision, bus->Monitor, masterLevel, monitorMuted);
-		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, monitorBus ? monitor : nullptr);
+		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, monitorBus ? monitor : nullptr, mix.Target(i));
 	}
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);
@@ -993,9 +1010,13 @@ ActionResult Station::OnAction(GuiAction action)
 		SetNumBusChannels(count->Count);
 	else if (const auto* routes = std::get_if<gui::GuiRack::RouteChange>(&intent))
 	{
-		for (auto channel = 0u; channel < _audioMixers.size(); ++channel)
-			_audioMixers[channel]->SetChannels(routes->OutputsFor(channel));
-		_outputRoutes->Publish(_audioMixers, Name());
+		StereoRows rows(_backAudioMixers.size());
+		for (auto channel = 0u; channel < rows.size(); ++channel)
+		{
+			const auto outputs = routes->OutputsFor(channel);
+			rows[channel].assign(outputs.begin(), outputs.end());
+		}
+		RestoreAudioRoutes(rows);
 	}
 	else if (const auto* level = std::get_if<gui::GuiRack::LevelChange>(&intent))
 	{
@@ -1003,7 +1024,7 @@ ActionResult Station::OnAction(GuiAction action)
 		mixerAction.ElementType = GuiAction::ACTIONELEMENT_SLIDER;
 		mixerAction.Data = GuiAction::GuiDouble{level->Value};
 		if (level->Index == 0u) _masterMixer->OnAction(mixerAction);
-		else if (level->Index - 1u < _audioMixers.size()) _audioMixers[level->Index - 1u]->OnAction(mixerAction);
+		else SetChannelControl(level->Index - 1u, level->Value);
 	}
 	return res;
 }
@@ -1143,6 +1164,7 @@ void Station::AddTake(std::shared_ptr<LoopTake> take)
 {
 	take->SetStationMuteControl(_retainedMute); // Before any take/mixer membership publication.
 	const std::weak_ptr<Station> weakStation = std::dynamic_pointer_cast<Station>(ActionReceiver::shared_from_this());
+	take->_routingStation = weakStation;
 	take->SetAutomationTopologyChangedCallback([weakStation] {
 		if (const auto station = weakStation.lock())
 		{
@@ -1464,6 +1486,9 @@ void Station::ForceUnloadAllVstPlugins()
 
 void Station::SetNumBusChannels(unsigned int chans)
 {
+	const auto levels = _ChannelLevels();
+	const auto routes = AudioMixer::SaveOutputRoutes(_backAudioMixers);
+	std::erase_if(_stereoLinks, [chans](const auto& link) { return link.Left + 1 >= chans; });
 	_backAudioBuffers.clear();
 	_backAudioMixers.clear();
 	_guiRack->ClearRoutes();
@@ -1474,22 +1499,20 @@ void Station::SetNumBusChannels(unsigned int chans)
 		_backAudioBuffers.push_back(std::make_shared<audio::AudioBuffer>(_lastBufSize));
 
 		MergeMixBehaviourParams mergeParams;
-		if (i < _guiRack->NumOutputChannels())
-			mergeParams.Channels.push_back(i);
+		if (i < routes.size()) mergeParams.Channels.assign(routes[i].begin(), routes[i].end());
+		else if (i < _guiRack->NumOutputChannels()) mergeParams.Channels.push_back(i);
 
 		auto mixerParams = LoopTake::GetMixerParams(_guiParams.Size, mergeParams);
 		auto mixer = std::make_shared<audio::AudioMixer>(mixerParams);
-		mixer->SetUnmutedLevel(1.0);
+		mixer->SetUnmutedLevel(i < levels.size() ? levels[i] : 1.0);
 		_backAudioMixers.push_back(mixer);
-
-		if (i < _guiRack->NumOutputChannels())
-			_guiRack->AddRoute(i, i);
+		for (auto output : mergeParams.Channels) _guiRack->AddRoute(i, output);
 	}
 
 	_flipAudioBuffer = true;
 	_changesMade = true;
 
-	for (auto& take : _loopTakes)
+	for (auto& take : _backLoopTakes)
 		take->SetNumBusChannels(chans);
 }
 
@@ -1499,34 +1522,24 @@ void Station::SetNumAdcChannels(unsigned int chans)
 
 void Station::SetNumDacChannels(unsigned int chans)
 {
-	auto& mixers = _flipAudioBuffer && _HasUncommittedChanges() ?
-		_backAudioMixers :
-		_audioMixers;
-
-	for (auto& mixer : mixers)
+	auto rows = AudioMixer::SaveOutputRoutes(_backAudioMixers);
+	if (!_dacInitialized && chans)
 	{
-		mixer->SetMaxChannels(chans);
+		for (unsigned i = 0; i < rows.size() && i < chans; ++i) rows[i] = {i};
+		_dacInitialized = true;
 	}
-
+	for (const auto& link : _stereoLinks)
+		if (std::ranges::any_of(rows[link.Left + 1], [chans](auto output) { return output >= chans; }))
+			std::cout << "[Audio] Station " << Name() << " lost a stereo send on buses "
+				<< link.Left + 1 << "/" << link.Left + 2 << " after DAC resize\n";
+	StereoLayout::Trim(rows, _stereoLinks, chans);
 	_masterMixer->SetMaxChannels(chans);
-
-	bool initRoutes = (0 == _guiRack->NumOutputChannels()) && (chans > 0);
-	
 	_guiRack->SetNumOutputChannels(chans);
-
-	if (initRoutes)
+	if (RackAudioRoutes::Restore(*_guiRack, _audioMixers, _backAudioMixers, rows, chans))
 	{
-		auto i = 0u;
-		for (auto& mixer : mixers)
-		{
-			mixer->SetChannels({i});
-			if (i < chans)
-				_guiRack->AddRoute(i, i);
-
-			i++;
-		}
+		_outputRoutes->Publish(_audioMixers, Name());
+		_guiRack->SetStereoLinks(_stereoLinks, _ChannelLevels());
 	}
-	if (&mixers == &_audioMixers) _outputRoutes->Publish(_audioMixers, Name());
 }
 
 unsigned int Station::NumBusChannels() const
@@ -1792,6 +1805,7 @@ void Station::_CommitChanges(std::vector<JobAction>& jobs)
 		audioStateChanged = true;
 
 		_CommitStagedChildren(_loopTakes, _backLoopTakes);
+		RefreshStereoAvailability();
 	}
 
 	if (_flipAudioBuffer)
@@ -1800,6 +1814,8 @@ void Station::_CommitChanges(std::vector<JobAction>& jobs)
 		audioStateChanged = true;
 		_audioBuffers = _backAudioBuffers;
 		_audioMixers = _backAudioMixers;
+		_mix = std::make_shared<RackMix>();
+		_RefreshMix(false);
 		_outputRoutes = _outputRoutes->BuildForMixerBank(_audioMixers, Name());
 
 		_guiRack->SetNumInputChannels((unsigned int)_audioBuffers.size());
@@ -1834,6 +1850,22 @@ void Station::_CommitChanges(std::vector<JobAction>& jobs)
 
 void Station::_AfterChildrenCommit()
 {
+	for (const auto& take : _loopTakes)
+	{
+		if (!take->_pendingAutoLink) continue;
+		if (take->IsCaptureCancelled()) take->_pendingAutoLink = false;
+		if (!take->_pendingAutoLink || !take->IsCompletedRecording() || take->HasPendingTriggerCapture()) continue;
+		take->_pendingAutoLink = false;
+		const auto rows = take->SnapshotAudioRoutesForExport();
+		for (auto left : take->_capturePairs)
+		{
+			if (left >= rows.size()) continue;
+			for (auto bus : rows[left])
+				if (!StereoLayout::Member(_stereoLinks, bus) &&
+					std::ranges::find(_disabledAutoLinks, bus) == _disabledAutoLinks.end())
+					ToggleStereoLink(bus);
+		}
+	}
 	// Child publication callbacks only mark dirty while their commit holds rack
 	// metadata locks. Capture the completed hierarchy after all those commits return.
 	if (!_automationDispatchDirty) return;
@@ -1965,6 +1997,12 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 		state->LoopTakes.push_back(take);
 	state->AudioMixers = _audioMixers;
 	state->OutputRoutes = _outputRoutes;
+	if (!_mix)
+	{
+		_mix = std::make_shared<RackMix>();
+		_mix->Publish({});
+	}
+	state->Mix = _mix;
 	state->AudioBuffers = _audioBuffers;
 	const auto previous = _AudioStateSnapshot();
 	if (_liveRacks.ActiveRackTemplate()) state->ActiveTemplateChain = _liveRacks.ActiveRackTemplate()->Chain;
@@ -2247,6 +2285,7 @@ void Station::ReleaseRetiredAudioStates()
 {
 	_audioState.collect();
 	_outputRoutes->Collect();
+	if (_mix) _mix->Collect();
 	_automationPlayback.Collect();
 	// The frame owner reclaims automation point versions even when MIDI produces
 	// no further edits. These prepared states also cover takes pending retirement.
@@ -2807,4 +2846,110 @@ void Station::RestoreRackTemplates(std::optional<std::vector<io::JamFile::VstEnt
 	_PruneSharedTemplateRoutes();
 	_liveRacks.RestoreRackTemplates(std::move(rackTemplate), std::move(liveTakeRacks), std::move(liveLoopRacks),
 		mode, std::move(activeRack), adoptLegacyRack);
+}
+
+
+std::vector<double> Station::_ChannelLevels() const
+{
+	return AudioMixer::SaveBusLevels(_backAudioMixers);
+}
+
+bool Station::_CanRoute(const StereoLinks& links, const StereoRows& rows) const
+{
+	if (!StereoLayout::Compatible(links, rows, _guiRack->NumOutputChannels())) return false;
+	return _BusLayoutValid(links, nullptr, {}, {});
+}
+
+std::string Station::_LinkError(unsigned left) const
+{
+	if (std::ranges::find(_stereoLinks, left, &StereoLink::Left) != _stereoLinks.end()) return {};
+	auto candidate = _stereoLinks;
+	if (!RackAudioRoutes::Propose(candidate, left, _ChannelLevels()))
+		return "Adjacent link or unsupported channel gain";
+	if (!_CanRoute(candidate, AudioMixer::SaveOutputRoutes(_backAudioMixers)))
+		return "Incompatible wiring or overlapping stereo destinations";
+	return {};
+}
+
+bool Station::ToggleStereoLink(unsigned left)
+{
+	if (!_LinkError(left).empty()) return false;
+	auto existing = std::ranges::find(_stereoLinks, left, &StereoLink::Left);
+	if (existing != _stereoLinks.end())
+	{
+		_stereoLinks.erase(existing);
+		_disabledAutoLinks.push_back(left);
+		std::ranges::sort(_disabledAutoLinks);
+	}
+	else
+	{
+		RackAudioRoutes::Propose(_stereoLinks, left, _ChannelLevels());
+		std::erase(_disabledAutoLinks, left);
+	}
+	_RefreshMix(false);
+	RefreshStereoAvailability();
+	return true;
+}
+
+bool Station::RestoreStereoLinks(StereoLinks links, std::vector<unsigned> disabled)
+{
+	if (!StereoLayout::ValidLevels(links, _ChannelLevels()) ||
+		!_CanRoute(links, AudioMixer::SaveOutputRoutes(_backAudioMixers))) return false;
+	std::ranges::sort(disabled);
+	if (std::adjacent_find(disabled.begin(), disabled.end()) != disabled.end()) return false;
+	for (auto gap : disabled)
+		if (gap >= io::JamFile::MaxAudioRouteChannels - 1 ||
+			std::ranges::find(links, gap, &StereoLink::Left) != links.end()) return false;
+	_disabledAutoLinks = std::move(disabled);
+	_stereoLinks = std::move(links);
+	_RefreshMix(false);
+	RefreshStereoAvailability();
+	return true;
+}
+
+bool Station::SetChannelControl(unsigned channel, double value)
+{
+	if (!RackAudioRoutes::Adjust(_stereoLinks, _backAudioMixers, channel, value)) return false;
+	_RefreshMix(false);
+	return true;
+}
+
+void Station::_RefreshMix(bool routesChanged)
+{
+	const auto levels = _ChannelLevels();
+	_guiRack->SetStereoLinks(_stereoLinks, levels);
+	if (_flipAudioBuffer || !_mix) return;
+	_mix->Publish(_stereoLinks.empty() ? std::vector<double>{} : levels);
+}
+
+bool Station::_BusLayoutValid(const StereoLinks& buses, const LoopTake* replaced,
+	const StereoLinks& links, const StereoRows& rows) const
+{
+	std::vector<unsigned> gaps;
+	for (const auto& link : buses)
+		if (!StereoLayout::Reserve(gaps, link.Left)) return false;
+	const auto reserve = [&](const StereoLinks& layout, const StereoRows& sends) {
+		for (const auto& link : layout)
+		{
+			if (link.Left >= sends.size()) return false;
+			for (auto bus : sends[link.Left])
+				if (!StereoLayout::Reserve(gaps, bus)) return false;
+		}
+		return true;
+	};
+	for (const auto& take : _backLoopTakes)
+		if (take.get() != replaced && !take->_stereoLinks.empty() && !take->IsCaptureCancelled() &&
+			!reserve(take->_stereoLinks, AudioMixer::SaveOutputRoutes(take->_backAudioMixers))) return false;
+	return reserve(links, rows);
+}
+
+void Station::RefreshStereoAvailability()
+{
+	_guiRack->RefreshStereoAvailability();
+	for (const auto& take : _backLoopTakes) take->_guiRack->RefreshStereoAvailability();
+}
+
+bool Station::AcceptsStereoSends(const LoopTake* replaced, const StereoLinks& links, const StereoRows& rows) const
+{
+	return _BusLayoutValid(_stereoLinks, replaced, links, rows);
 }

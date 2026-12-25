@@ -223,6 +223,7 @@ namespace gui
 		bool _CanEditTrigger(size_t triggerIndex) const;
 		RoutingEditAvailability _RoutingEditAvailability() const;
 		void _UpdateRoutingEditPresentation();
+		std::string _StereoLinkHoverText(unsigned int leftAdc) const;
 		void _RevealTrigger(size_t triggerIndex);
 		void _RebuildPanels();
 		void _LayoutPanels();
@@ -264,6 +265,11 @@ namespace gui
 			std::shared_ptr<GuiButton> Button;
 			std::shared_ptr<GuiHudSocket> Socket;
 		};
+		struct StereoLinkWidget
+		{
+			unsigned int LeftAdc = 0u;
+			std::shared_ptr<GuiButton> Button;
+		};
 		class TriggerCard;
 
 		struct RoutingPresentation
@@ -294,6 +300,7 @@ namespace gui
 		std::string _overdubSourceFeedback;
 		std::vector<std::string> _overdubSourceHints;
 		std::string _clockStatusText = "Clock OFF | Subdiv --";
+		std::string _stereoLinkHoverFeedback;
 		std::string _performanceGroupFeedback; // UI/job owner under Scene serialization
 		float _editModeAlpha = 0.0f;
 		std::shared_ptr<GuiPopup> _deletePopup;
@@ -305,6 +312,8 @@ namespace gui
 		std::string _sourceIdentity;
 		std::shared_ptr<base::ActionReceiver> _deletePopupReceiver;
 		std::vector<SourceWidgets> _sourceWidgets;
+		std::vector<StereoLinkWidget> _stereoLinkWidgets;
+		std::vector<std::shared_ptr<base::ActionReceiver>> _stereoLinkReceivers;
 		std::vector<std::shared_ptr<TriggerCard>> _triggerCards;
 		std::vector<std::unique_ptr<GuiVu>> _inputVus;
 		unsigned int _audioInputCount = 0u;

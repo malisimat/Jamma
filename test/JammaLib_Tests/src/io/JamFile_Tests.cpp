@@ -1197,6 +1197,64 @@ TEST(JamFile, BuiltInNewSessionEnablesEveryMidiChannelWithoutCables)
 	}
 }
 
+TEST(JamFile, StereoLinksAndDisabledGapsRoundTripAndValidate)
+{
+	JamFile jam{};
+	JamFile::Station station{};
+	station.Name = "stereo";
+	station.StationType = 0u;
+	station.BusLevels = { 0.75, 0.375 };
+	station.AudioRoutes = { { 0ul }, { 1ul } };
+	station.HasAudioRoutes = true;
+	station.StereoLinks = { { 0u, -0.5f } };
+	JamFile::LoopTake take;
+	take.Name = "take";
+	take.Loops.resize(2u);
+	for (unsigned slot = 0; slot < 2; ++slot)
+	{
+		take.Loops[slot].Speed = 1;
+		take.Loops[slot].Channel = slot;
+		take.Loops[slot].Mix = {JamFile::LoopMix::MIX_WIRE, std::vector<unsigned long>{slot}};
+	}
+	take.Loops[0].Name = "left.wav";
+	take.Loops[0].Length = 64ul;
+	take.Loops[0].Level = 0.75;
+	take.Loops[1].Name = "right.wav";
+	take.Loops[1].Length = 64ul;
+	take.Loops[1].Level = 0.375;
+	take.StereoLinks = { { 0u, -0.5f } };
+	take.AudioRoutes = { { 0ul }, { 1ul } };
+	take.HasAudioRoutes = true;
+	station.LoopTakes.push_back(take);
+	jam.Stations.push_back(station);
+	std::stringstream output;
+	std::string error;
+	ASSERT_TRUE(JamFile::ToStream(jam, output, &error)) << error;
+	const auto restored = JamFile::FromStream(std::move(output));
+	ASSERT_TRUE(restored);
+	ASSERT_EQ(1u, restored->Stations.size());
+	ASSERT_EQ((audio::StereoLinks{ { 0u, -0.5f } }), restored->Stations[0].StereoLinks);
+	ASSERT_EQ(1u, restored->Stations[0].LoopTakes.size());
+	EXPECT_EQ((audio::StereoLinks{ { 0u, -0.5f } }), restored->Stations[0].LoopTakes[0].StereoLinks);
+
+	jam.Stations[0].StereoLinks.clear();
+	jam.Stations[0].DisabledAutoLinks = { 0u, 1u };
+	std::stringstream disabledOutput;
+	ASSERT_TRUE(JamFile::ToStream(jam, disabledOutput, &error)) << error;
+	const auto disabled = JamFile::FromStream(std::move(disabledOutput));
+	ASSERT_TRUE(disabled);
+	EXPECT_EQ((std::vector<unsigned int>{ 0u, 1u }), disabled->Stations[0].DisabledAutoLinks);
+
+	jam.Stations[0].StereoLinks = { { 0u, 0.0f } };
+	std::stringstream invalidOutput;
+	EXPECT_FALSE(JamFile::ToStream(jam, invalidOutput, &error));
+	const std::string malformed = "{\"name\":\"bad\",\"stations\":["
+		"{\"name\":\"bad stereo\",\"stationtype\":0,\"busLevels\":[1.0,1.0],"
+		"\"stereoLinks\":[{\"left\":0,\"balance\":2.0}],\"takes\":[]},"
+		"{\"name\":\"otherwise valid\",\"stationtype\":0,\"takes\":[]}]}";
+	EXPECT_FALSE(JamFile::FromStream(std::stringstream(malformed)));
+}
+
 TEST(JamFile, RetainsAudioShiftAndCreationSubdivisionIndependentlyOfMidiGrid)
 {
 	JamFile jam{}; jam.Name = "shift-and-subdivision"; jam.MasterAudioLoopId = "audio-master";

@@ -1013,7 +1013,7 @@ namespace audio
 			if (routeChange.CandidateIndex < snapshot->Triggers.size())
 			{
 				auto& trigger = snapshot->Triggers[routeChange.CandidateIndex];
-				trigger.Instance->ApplyCaptureRouting(trigger.Receiver, trigger.InputChannels,
+				trigger.Instance->ApplyCaptureRouting(trigger.Receiver, trigger.InputChannels, trigger.StereoLinks,
 					trigger.MidiInputDevices,
 					trigger.OverdubMixer, trigger.OverdubWriter);
 			}

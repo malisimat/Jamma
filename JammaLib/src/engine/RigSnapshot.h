@@ -28,6 +28,7 @@ namespace engine
 		// Mutable only so prepared routing vectors can be swapped at the boundary without allocation.
 		mutable std::shared_ptr<base::ActionReceiver> Receiver;
 		mutable std::vector<unsigned int> InputChannels;
+		mutable std::vector<unsigned int> StereoLinks;
 		mutable std::vector<std::string> MidiInputDevices;
 		mutable std::shared_ptr<audio::AudioMixer> OverdubMixer;
 		mutable std::shared_ptr<base::BounceWriter> OverdubWriter;

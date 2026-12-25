@@ -72,8 +72,22 @@ std::shared_ptr<GuiRouter::GuiRouterChannel> GuiRouter::_NearbyChannel(Position2
 void GuiRouter::_UpdateSocketHover(Position2d point)
 {
 	const auto nearby = _NearbyChannel(point, _isDragging && !_isDraggingInput, _isDragging && _isDraggingInput);
-	for (const auto& channel : _inputs) channel->ApplyHoverState(channel == nearby);
-	for (const auto& channel : _outputs) channel->ApplyHoverState(channel == nearby);
+	const bool overInput = nearby && nearby->Channel() < _inputs.size() && _inputs[nearby->Channel()] == nearby;
+	const auto input = _isDragging && _isDraggingInput ? _initDragChannel :
+		overInput ? nearby->Channel() : ~0u;
+	const auto* link = audio::StereoLayout::Member(_stereoLinks, input);
+	const auto output = _isDragging && !_isDraggingInput ? _initDragChannel :
+		nearby && !overInput ? nearby->Channel() : ~0u;
+	for (const auto& channel : _inputs)
+		channel->ApplyHoverState(channel == nearby || (link &&
+			(channel->Channel() == link->Left || channel->Channel() == link->Left + 1)));
+	for (const auto& channel : _outputs)
+	{
+		const bool paired = link && output < _outputs.size() &&
+			(channel->Channel() == output || (input == link->Left ?
+				channel->Channel() == output + 1 : channel->Channel() + 1 == output));
+		channel->ApplyHoverState(channel == nearby || paired);
+	}
 	_currentDragPos = nearby && _isDragging ? nearby->SocketPosition() : point;
 }
 
@@ -273,6 +287,11 @@ void GuiRouter::SetReceiver(std::weak_ptr<ActionReceiver> receiver)
 	_routerParams.Receiver = receiver;
 }
 
+void GuiRouter::SetRouteEditHandler(RouteEdit handler)
+{
+	_routeEditHandler = std::move(handler);
+}
+
 void GuiRouter::Draw(DrawContext& ctx)
 {
 	// Scene hover picking can clear child hover after motion routing. Restore
@@ -341,9 +360,20 @@ ActionResult GuiRouter::OnAction(TouchAction action)
 
 			const bool sameEndpoint = endDragChannel == _initDragChannel &&
 				res.ResultType == (_isDraggingInput ? ACTIONRESULT_ROUTERINPUT : ACTIONRESULT_ROUTEROUTPUT);
+			if (sameEndpoint)
+			{
+				if (_isDraggingInput) inputChan = _initDragChannel;
+				else outputChan = _initDragChannel;
+			}
 			if (isValid || sameEndpoint)
 			{
-				if (isValid)
+				if (_routeEditHandler)
+				{
+					auto candidate = _routeEditHandler(_routes, sameEndpoint, inputChan, outputChan, _isDraggingInput);
+					if (!candidate) return res;
+					_routes = std::move(*candidate);
+				}
+				else if (isValid)
 				{
 					if (!AddRoute(inputChan, outputChan))
 						RemoveRoute(inputChan, outputChan);
@@ -566,7 +596,7 @@ bool GuiRouter::_InitVertexArray()
 
 	// Max verts = max routes plus 1 for dragging,
 	// each route has 2 coords for both start and end (4 in total)
-	unsigned int maxVerts = (_MaxRoutes + 1) * 4 * 32;
+	unsigned int maxVerts = (_MaxRoutes + 2) * 4 * 32;
 
 	glBindBuffer(GL_ARRAY_BUFFER, _vertexBuffer);
 	glBufferData(GL_ARRAY_BUFFER, maxVerts * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
@@ -590,40 +620,100 @@ void GuiRouter::_DrawLines(DrawContext& ctx) const
 		return;
 
 	std::vector<float> vertices;
+	std::vector<bool> stereoLines;
+	std::vector<bool> previewLines;
+	std::vector<bool> invalidPreviewLines;
 	float channelSpacingY = (float)_CalcChannelSpacingY();
+	auto addLine = [&](unsigned int input, unsigned int output, bool stereo, float offset, bool preview = false, bool invalid = false)
+	{
+		auto inChanPos = (float)_GetChannelPos(input, _routerParams.InputSpacing);
+		auto outChanPos = (float)_GetChannelPos(output, _routerParams.OutputSpacing);
+		float x1 = inChanPos + ((float)_routerParams.InputSize * 0.5f) + offset;
+		float x2 = outChanPos + ((float)_routerParams.OutputSize * 0.5f) + offset;
+		float y1 = channelSpacingY + (float)_WireYOffset;
+		float y2 = (float)_routerParams.OutputSize - (float)_WireYOffset;
+		vertices.push_back(x1); vertices.push_back(y1);
+		vertices.push_back(x2); vertices.push_back(y2);
+		stereoLines.push_back(stereo);
+		previewLines.push_back(preview);
+		invalidPreviewLines.push_back(invalid);
+	};
 
 	for (auto& con : _routes)
 	{
-		auto inChanPos = (float)_GetChannelPos(con.first, _routerParams.InputSpacing);
-		auto outChanPos = (float)_GetChannelPos(con.second, _routerParams.OutputSpacing);
-		float x1 = inChanPos + ((float)_routerParams.InputSize * 0.5f);
-		float x2 = outChanPos + ((float)_routerParams.OutputSize * 0.5f);
-		float y1 = channelSpacingY + (float)_WireYOffset;
-		float y2 = (float)_routerParams.OutputSize - (float)_WireYOffset;
-
-		vertices.push_back(x1); vertices.push_back(y1);
-		vertices.push_back(x2); vertices.push_back(y2);
+		const auto* link = audio::StereoLayout::Member(_stereoLinks, con.first);
+		const bool stereo = link != nullptr;
+		const auto offset = !link ? 0.0f : (con.first == link->Left ? -3.0f : 3.0f);
+		addLine(con.first, con.second, stereo, offset);
 	}
 
 	if (_isDragging)
 	{
+		std::optional<unsigned int> targetInput;
+		std::optional<unsigned int> targetOutput;
 		if (_isDraggingInput)
 		{
-			auto inChanPos = (float)_GetChannelPos(_initDragChannel, _routerParams.InputSpacing);
-			float x = inChanPos + ((float)_routerParams.InputSize * 0.5f);
-			float y = channelSpacingY + (float)_WireYOffset;
-
-			vertices.push_back(x); vertices.push_back(y);
-			vertices.push_back((float)_currentDragPos.X); vertices.push_back((float)_currentDragPos.Y);
+			const auto nearby = _NearbyChannel(_currentDragPos, false, true);
+			targetOutput = nearby ? std::optional<unsigned int>(nearby->Channel()) : std::nullopt;
+			targetInput = _initDragChannel;
 		}
 		else
 		{
-			auto outChanPos = (float)_GetChannelPos(_initDragChannel, _routerParams.OutputSpacing);
-			float x = outChanPos + ((float)_routerParams.OutputSize * 0.5f);
-			float y = (float)_routerParams.OutputSize - (float)_WireYOffset;
-
+			const auto nearby = _NearbyChannel(_currentDragPos, true, false);
+			targetInput = nearby ? std::optional<unsigned int>(nearby->Channel()) : std::nullopt;
+			targetOutput = _initDragChannel;
+		}
+		const auto* link = targetInput ? audio::StereoLayout::Member(_stereoLinks, *targetInput) : nullptr;
+		const bool stereoPreview = link && targetOutput.has_value();
+		const bool invalidPreview = targetInput && targetOutput && _routeEditHandler &&
+			!_routeEditHandler(_routes, false, *targetInput, *targetOutput, _isDraggingInput).has_value();
+		if (targetInput && targetOutput)
+		{
+			const auto sideOffset = !link ? 0.0f : (*targetInput == link->Left ? -3.0f : 3.0f);
+			addLine(*targetInput, *targetOutput, stereoPreview, sideOffset, true, invalidPreview);
+			if (link)
+			{
+				const auto siblingInput = *targetInput == link->Left ? link->Left + 1u : link->Left;
+				const auto siblingOutput = static_cast<int>(*targetOutput) + (*targetInput == link->Left ? 1 : -1);
+				const bool outside = siblingOutput < 0 || static_cast<size_t>(siblingOutput) >= _outputs.size();
+				const auto visibleOutput = outside ? *targetOutput : static_cast<unsigned>(siblingOutput);
+				addLine(siblingInput, visibleOutput, true, -sideOffset, true, invalidPreview || outside);
+			}
+		}
+		else
+		{
+			float x = static_cast<float>(_currentDragPos.X);
+			float y = static_cast<float>(_currentDragPos.Y);
+			if (_isDraggingInput)
+			{
+				x = static_cast<float>(_GetChannelPos(_initDragChannel, _routerParams.InputSpacing)) +
+					static_cast<float>(_routerParams.InputSize) * 0.5f;
+				y = channelSpacingY + (float)_WireYOffset;
+			}
+			else
+			{
+				x = static_cast<float>(_GetChannelPos(_initDragChannel, _routerParams.OutputSpacing)) +
+					static_cast<float>(_routerParams.OutputSize) * 0.5f;
+				y = _routerParams.OutputSize - (float)_WireYOffset;
+			}
 			vertices.push_back(x); vertices.push_back(y);
 			vertices.push_back((float)_currentDragPos.X); vertices.push_back((float)_currentDragPos.Y);
+			stereoLines.push_back(link != nullptr);
+			previewLines.push_back(true);
+			invalidPreviewLines.push_back(false);
+			if (link)
+			{
+				const bool left = _initDragChannel == link->Left;
+				const auto mate = link->Left + (left ? 1u : 0u);
+				vertices.push_back(static_cast<float>(_GetChannelPos(mate, _routerParams.InputSpacing)) +
+					static_cast<float>(_routerParams.InputSize) * .5f);
+				vertices.push_back(y);
+				vertices.push_back(static_cast<float>(_currentDragPos.X) + (left ? 6.f : -6.f));
+				vertices.push_back(static_cast<float>(_currentDragPos.Y));
+				stereoLines.push_back(true);
+				previewLines.push_back(true);
+				invalidPreviewLines.push_back(false);
+			}
 		}
 	}
 
@@ -643,26 +733,28 @@ void GuiRouter::_DrawLines(DrawContext& ctx) const
 	}
 	vertices.swap(curves);
 	glBindBuffer(GL_ARRAY_BUFFER, _vertexBuffer);
-	glBufferSubData(GL_ARRAY_BUFFER, 0, vertices.size() * sizeof(float), vertices.data());
+	if (stereoLines.size() > _MaxRoutes + 2)
+		glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float), vertices.data(), GL_DYNAMIC_DRAW);
+	else
+		glBufferSubData(GL_ARRAY_BUFFER, 0, vertices.size() * sizeof(float), vertices.data());
 
-	glLineWidth(6);
 	glUseProgram(shader->GetId());
 
 	auto& glCtx = dynamic_cast<graphics::GlDrawContext&>(ctx);
 	shader->SetUniforms(glCtx);
 	const auto colorUniform = glGetUniformLocation(shader->GetId(), "Color");
-	glUniform4f(colorUniform, 1.0f, 0.5f, 0.2f, 0.8f);
-	
-	glUseProgram(shader->GetId());
-
 	glBindVertexArray(_vertexArray);
-	const auto vertexCount = static_cast<GLsizei>(vertices.size() / 2);
-	const GLsizei draggedVertices = _isDragging ? 64 : 0;
-	glDrawArrays(GL_LINES, 0, vertexCount - draggedVertices);
-	if (_isDragging)
+	for (auto line = 0u; line < stereoLines.size(); ++line)
 	{
-		glUniform4f(colorUniform, 0.4f, 0.85f, 1.0f, 1.0f);
-		glDrawArrays(GL_LINES, vertexCount - draggedVertices, draggedVertices);
+		const auto stereo = stereoLines[line];
+		const auto preview = previewLines[line];
+		const auto invalid = invalidPreviewLines[line];
+		glLineWidth(stereo ? 3.0f : 6.0f);
+		if (invalid) glUniform4f(colorUniform, 1.0f, 0.18f, 0.12f, 1.0f);
+		else if (stereo) glUniform4f(colorUniform, 0.20f, 0.76f, 0.82f, 1.0f);
+		else if (preview) glUniform4f(colorUniform, 0.4f, 0.85f, 1.0f, 1.0f);
+		else glUniform4f(colorUniform, 1.0f, 0.5f, 0.2f, 0.8f);
+		glDrawArrays(GL_LINES, static_cast<GLint>(line * 64u), 64);
 	}
 	glBindVertexArray(0);
 

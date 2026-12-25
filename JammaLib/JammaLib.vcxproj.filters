@@ -353,6 +353,12 @@
     <ClInclude Include="src\audio\LiveInputMonitor.h">
       <Filter>src\audio</Filter>
     </ClInclude>
+    <ClInclude Include="src\audio\StereoLinks.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\audio\RackMix.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
     <ClInclude Include="src\audio\StationOutputRoutes.h">
       <Filter>src\audio</Filter>
     </ClInclude>

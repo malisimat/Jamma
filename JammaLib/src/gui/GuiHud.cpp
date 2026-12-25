@@ -306,13 +306,16 @@ void GuiHud::_BuildTopStrip()
 		return count == 0u ? 0u : count * _SourceButtonWidth +
 			(count - 1u) * GuiStackPanelParams::PanelRowSpacing;
 	};
+	constexpr unsigned int stereoToggleWidth = 20u;
 	const unsigned int innerWidth = _TopStripWidth - (_TopStripPadding * 2u);
 	GuiStackPanelParams sourceRowParams = GuiStackPanelParams::PanelHorizontalRow(innerWidth, _SourceViewportHeight);
 	sourceRowParams.Spacing = GuiStackPanelParams::PanelRowSpacing - 4u;
 	_topSourceRow = std::make_shared<GuiStackPanel>(sourceRowParams);
 	if (audioCount > 0u)
 	{
-		auto rowParams = GuiStackPanelParams::PanelHorizontalRow(contentWidth(audioCount), _SourceButtonHeight);
+		const auto gaps = audioCount > 0u ? audioCount - 1u : 0u;
+		auto rowParams = GuiStackPanelParams::PanelHorizontalRow(contentWidth(audioCount) +
+			gaps * (stereoToggleWidth + GuiStackPanelParams::PanelRowSpacing), _SourceButtonHeight);
 		_topInputRow = std::make_shared<GuiStackPanel>(rowParams);
 	}
 	if (midiCount > 0u)
@@ -348,6 +351,35 @@ void GuiHud::_BuildTopStrip()
 		button->AddChild(socket);
 		_sourceWidgets.push_back({ button, socket });
 		(isAdc ? _topInputRow : _topMidiRow)->AddChild(button);
+		if (isAdc && source.AdcChannel + 1u < audioCount)
+		{
+			const auto left = source.AdcChannel;
+			const bool linked = std::find(_displayedRig.StereoLinks.begin(), _displayedRig.StereoLinks.end(), left) != _displayedRig.StereoLinks.end();
+			auto toggleParams = GuiButtonParams{};
+			toggleParams.DispatchCommand = true;
+			toggleParams.Size = { stereoToggleWidth, 22u };
+			toggleParams.MinSize = toggleParams.Size;
+			toggleParams.TextureShader = "texture_tinted";
+			toggleParams.TintColor = glm::vec3(1.0f);
+			toggleParams.Texture = linked ? "stereo_link_linked" : "stereo_link_split";
+			toggleParams.OverTexture = linked ? "stereo_link_linked_over" : "stereo_link_over";
+			toggleParams.DownTexture = linked ? "stereo_link_linked_down" : "stereo_link_down";
+			auto candidate = linked ? io::RigFileRouting::WithoutStereoLink(_displayedRig, left)
+				: io::RigFileRouting::WithStereoLink(_displayedRig, left);
+			if (!candidate) toggleParams.Texture = "stereo_link_disabled";
+			auto toggle = std::make_shared<GuiButton>(toggleParams);
+			if (!candidate) toggle->SetEnabled(false);
+			auto receiver = std::make_shared<GuiHudPopupReceiver>([this, left, linked](unsigned int)
+			{
+				const auto candidate = linked ? io::RigFileRouting::WithoutStereoLink(_displayedRig, left)
+					: io::RigFileRouting::WithStereoLink(_displayedRig, left);
+				if (candidate) _SubmitCandidate(*candidate);
+			});
+			toggle->SetReceiver(receiver);
+			_stereoLinkWidgets.push_back({ left, toggle });
+			_stereoLinkReceivers.push_back(std::move(receiver));
+			_topInputRow->AddChild(toggle);
+		}
 		GuiVuParams vuParams;
 		if (isAdc)
 			vuParams.HoldSamps = _AudioInputPeakHoldSamps;
@@ -456,6 +488,8 @@ void GuiHud::_RebuildPanels()
 	const int previousMidiOffset = _topMidiScroll ? _topMidiScroll->ScrollOffset() : 0;
 	const bool revealNewest = _revealNewestTrigger;
 	_sourceWidgets.clear();
+	_stereoLinkWidgets.clear();
+	_stereoLinkReceivers.clear();
 	_triggerCards.clear();
 	_inputVus.clear();
 	_topStrip.reset();
@@ -507,7 +541,9 @@ void GuiHud::SetAudioInputPeak(unsigned int channel, float peak, unsigned int nu
 
 void GuiHud::SetMidiInputPeak(unsigned int input, float peak, unsigned int numSamps)
 {
-	const auto vuIndex = _audioInputCount + input;
+	const auto audioVuCount = static_cast<unsigned int>(std::count_if(_sourceEndpoints.begin(), _sourceEndpoints.end(),
+		[](const auto& source) { return source.Kind == io::RigFileRouting::SourceKind::Adc; }));
+	const auto vuIndex = audioVuCount + input;
 	if (vuIndex < _inputVus.size())
 		_inputVus[vuIndex]->SetPeak(peak, numSamps);
 }
@@ -553,15 +589,22 @@ void GuiHud::SetRoutingConfig(unsigned int audioInputCount,
 	_routingGraph = routing.Graph.Triggers;
 	_cableMonitors.SetRouting(_routingGraph);
 	_sourceEndpoints.clear();
-	for (unsigned int channel = 0u; channel < _audioInputCount; ++channel)
-		_sourceEndpoints.push_back({ io::RigFileRouting::SourceKind::Adc, channel, {}, true });
+	unsigned int visibleAudioInputs = _audioInputCount;
+	for (const auto linkedLeft : _displayedRig.StereoLinks)
+		visibleAudioInputs = std::max(visibleAudioInputs, linkedLeft + 2u);
+	for (const auto& resolvedTrigger : _routingGraph)
+		for (const auto& source : resolvedTrigger.Sources)
+			if (source.Kind == io::RigFileRouting::SourceKind::Adc)
+				visibleAudioInputs = std::max(visibleAudioInputs, source.AdcChannel + 1u);
+	for (unsigned int channel = 0u; channel < visibleAudioInputs; ++channel)
+		_sourceEndpoints.push_back({ io::RigFileRouting::SourceKind::Adc, channel, {}, channel < _audioInputCount });
 	for (const auto& name : _midiInputNames)
 		_sourceEndpoints.push_back({ io::RigFileRouting::SourceKind::Midi, 0u, name, true });
 	for (const auto& resolvedTrigger : _routingGraph)
 	{
 		for (const auto& source : resolvedTrigger.Sources)
 		{
-			const auto exists = std::find_if(_sourceEndpoints.begin(), _sourceEndpoints.end(), [&source](const auto& endpoint)
+		const auto exists = std::find_if(_sourceEndpoints.begin(), _sourceEndpoints.end(), [&source](const auto& endpoint)
 			{
 				return CableInteraction::SameSource(endpoint, source);
 			});
@@ -726,15 +769,19 @@ void GuiHud::_LayoutPanels()
 	if (audioCount && midiCount && budget >= categoryMinimum * 2u)
 		audioWidth = std::clamp(audioWidth, categoryMinimum, budget - categoryMinimum);
 	auto midiWidth = midiCount ? budget - audioWidth : 0u;
-	const auto audioCard = SourceCardWidth(audioWidth, audioCount);
+	constexpr unsigned int stereoToggleWidth = 20u;
+	const auto stereoGapWidth = audioCount > 0u
+		? (audioCount - 1u) * (stereoToggleWidth + GuiStackPanelParams::PanelRowSpacing) : 0u;
+	const auto audioCard = SourceCardWidth(audioWidth > stereoGapWidth ? audioWidth - stereoGapWidth : 0u, audioCount);
 	const auto midiCard = SourceCardWidth(midiWidth, midiCount);
 	// Shrink category viewports to their occupied cards before right-aligning the group.
 	const auto occupiedWidth = [](unsigned int count, unsigned int card) {
 		return count ? count * card + (count - 1u) * GuiStackPanelParams::PanelRowSpacing + 4u : 0u;
 	};
-	audioWidth = std::min(audioWidth, occupiedWidth(audioCount, audioCard));
+	const auto occupiedAudioWidth = occupiedWidth(audioCount, audioCard) + stereoGapWidth;
+	audioWidth = std::min(audioWidth, occupiedAudioWidth);
 	midiWidth = std::min(midiWidth, occupiedWidth(midiCount, midiCard));
-	const bool sourceScrolls = audioWidth < occupiedWidth(audioCount, audioCard) || midiWidth < occupiedWidth(midiCount, midiCard);
+	const bool sourceScrolls = audioWidth < occupiedAudioWidth || midiWidth < occupiedWidth(midiCount, midiCard);
 	const int desiredRowHeight = static_cast<int>(_SourceButtonHeight + 4u + (sourceScrolls ? _SourceScrollBarHeight : 0u));
 	rowHeight = std::min(rowHeight, desiredRowHeight);
 	// Keep the full decorative border and the shared header's vertical padding
@@ -762,18 +809,17 @@ void GuiHud::_LayoutPanels()
 			label->SetSize({ cardWidth > 8u ? cardWidth - 8u : 0u, _SourceButtonHeight - 4u });
 	}
 	const auto layoutCategory = [rowHeight](const std::shared_ptr<GuiStackPanel>& row, const std::shared_ptr<GuiScrollPanel>& scroll,
-		unsigned int count, unsigned int cardWidth, unsigned int viewportWidth)
+		unsigned int contentWidth, unsigned int viewportWidth)
 	{
 		if (!row || !scroll) return;
-		const auto contentWidth = count ? count * cardWidth + (count - 1u) * GuiStackPanelParams::PanelRowSpacing + 4u : 0u;
 		row->SetPadding(2u, 2u);
 		row->SetSize({ contentWidth, _SourceButtonHeight + 4u });
 		row->ComputeLayout();
 		scroll->SetSize({ viewportWidth, static_cast<unsigned int>(rowHeight) });
 		scroll->SetVisible(viewportWidth > 0 && rowHeight > 0);
 	};
-	layoutCategory(_topInputRow, _topAudioScroll, audioCount, audioCard, audioWidth);
-	layoutCategory(_topMidiRow, _topMidiScroll, midiCount, midiCard, midiWidth);
+	layoutCategory(_topInputRow, _topAudioScroll, occupiedAudioWidth, audioWidth);
+	layoutCategory(_topMidiRow, _topMidiScroll, occupiedWidth(midiCount, midiCard), midiWidth);
 	_topSourceRow->SetPosition({ topWidth - padding - static_cast<int>(_topSourceRow->GetSize().Width), (topHeight - rowHeight) / 2 });
 	if (auto header = _topStrip->TryGetChild(0u))
 	{
@@ -1001,8 +1047,16 @@ actions::ActionResult GuiHud::_BeginCableDrag(Position2d point)
 			? CableInteraction::RouteKind::Station : CableInteraction::RouteKind::Capture;
 		const auto movingEnd = endpoint.Kind == Kind::Station || endpoint.Kind == Kind::TriggerInput
 			? CableInteraction::End::Start : CableInteraction::End::Finish;
-		const CableInteraction::Handle handle{ _displayedRevision,
+		CableInteraction::Handle handle{ _displayedRevision,
 			source ? static_cast<size_t>(-1) : *endpoint.TriggerIndex, routeKind, 0u };
+		if (endpoint.Source && endpoint.Source->Kind == io::RigFileRouting::SourceKind::Adc)
+			for (const auto left : _displayedRig.StereoLinks)
+				if (endpoint.Source->AdcChannel == left || endpoint.Source->AdcChannel == left + 1u)
+				{
+					handle.Stereo = true;
+					handle.StereoRight = endpoint.Source->AdcChannel == left + 1u;
+					break;
+				}
 		_cableDrag = CableInteraction::Drag{ handle, movingEnd, endpoint, std::nullopt, point, std::nullopt };
 	}
 	else if (const auto sourceIndex = _SourceControlAt(point); sourceIndex.has_value())
@@ -1273,7 +1327,8 @@ void GuiHud::_UpdateRoutingEditPresentation()
 			availability == RoutingEditAvailability::Applying, manualActive, selected);
 	}
 
-	if (!_routingStatusLabel || !_overdubSourceFeedback.empty() || !_performanceGroupFeedback.empty() || !_quantisationFeedback.empty() || _lastRoutingEditAvailability == availability)
+	if (!_routingStatusLabel || !_overdubSourceFeedback.empty() || !_performanceGroupFeedback.empty() ||
+		!_quantisationFeedback.empty() || !_stereoLinkHoverFeedback.empty() || _lastRoutingEditAvailability == availability)
 		return;
 	_lastRoutingEditAvailability = availability;
 	switch (availability)
@@ -1283,6 +1338,27 @@ void GuiHud::_UpdateRoutingEditPresentation()
 	case RoutingEditAvailability::AudioCallbackInactive: _routingStatusLabel->SetString("Start audio to edit trigger routing"); break;
 	case RoutingEditAvailability::TriggerBusy: _routingStatusLabel->SetString("Finish trigger action to edit routing"); break;
 	}
+}
+
+std::string GuiHud::_StereoLinkHoverText(unsigned int leftAdc) const
+{
+	const bool linked = std::find(_displayedRig.StereoLinks.begin(), _displayedRig.StereoLinks.end(), leftAdc) !=
+		_displayedRig.StereoLinks.end();
+	if (linked) return "Audio " + std::to_string(leftAdc + 1u) + "/" + std::to_string(leftAdc + 2u) + " linked. Click to split";
+	if (io::RigFileRouting::WithStereoLink(_displayedRig, leftAdc))
+		return "Link Audio " + std::to_string(leftAdc + 1u) + "/" + std::to_string(leftAdc + 2u) + " as L/R";
+	for (const auto& trigger : _displayedRig.Triggers)
+	{
+		const auto left = std::ranges::find(trigger.CaptureInputs.Audio, leftAdc, &io::RigFile::AudioInput::Channel);
+		const auto right = std::ranges::find(trigger.CaptureInputs.Audio, leftAdc + 1u, &io::RigFile::AudioInput::Channel);
+		if ((left == trigger.CaptureInputs.Audio.end()) != (right == trigger.CaptureInputs.Audio.end()))
+			return "Audio " + std::to_string(leftAdc + 1u) + "/" + std::to_string(leftAdc + 2u) +
+				" unavailable because Trigger " + trigger.Name + " needs both inputs";
+		if (left != trigger.CaptureInputs.Audio.end() && right != left + 1)
+			return "Audio " + std::to_string(leftAdc + 1u) + "/" + std::to_string(leftAdc + 2u) +
+				" unavailable because Trigger " + trigger.Name + " needs adjacent L/R slots";
+	}
+	return "Audio " + std::to_string(leftAdc + 1u) + "/" + std::to_string(leftAdc + 2u) + " cannot link with current routing";
 }
 
 void GuiHud::_OpenRename(size_t triggerIndex)
@@ -1476,6 +1552,24 @@ actions::ActionResult GuiHud::OnAction(actions::TouchAction action)
 
 actions::ActionResult GuiHud::OnAction(actions::TouchMoveAction action)
 {
+	std::string stereoFeedback;
+	for (const auto& widget : _stereoLinkWidgets)
+		if (widget.Button->HitTest(action.Position))
+		{
+			stereoFeedback = _StereoLinkHoverText(widget.LeftAdc);
+			break;
+		}
+	if (_stereoLinkHoverFeedback != stereoFeedback)
+	{
+		_stereoLinkHoverFeedback = std::move(stereoFeedback);
+		if (!_stereoLinkHoverFeedback.empty() && _routingStatusLabel)
+			_routingStatusLabel->SetString(_stereoLinkHoverFeedback);
+		else
+		{
+			_lastRoutingEditAvailability.reset();
+			_UpdateRoutingEditPresentation();
+		}
+	}
 	if (_cableMonitors.Move(action))
 		return {true, {}, {}, actions::ACTIONRESULT_DEFAULT, nullptr, shared_from_this()};
 	if (_labelPress)
@@ -1806,7 +1900,16 @@ void GuiHud::_BuildCablePresentation(CablePresentation& presentation) const
 			finish.ActualPosition = CableInteraction::FannedPoint(
 				glm::dvec2{ finish.Position.X, finish.Position.Y }, offset, false, triggerClip);
 			finish.Continuation = !triggerClip.Contains(finish.Position);
-			append({ _displayedRevision, index, CableInteraction::RouteKind::Capture, route },
+			CableInteraction::Handle handle{ _displayedRevision, index, CableInteraction::RouteKind::Capture, route };
+			if (index < _displayedRig.Triggers.size())
+				for (const auto leftSlot : _displayedRig.Triggers[index].CaptureInputs.StereoLinks)
+					if (route == leftSlot || route == leftSlot + 1u)
+					{
+						handle.Stereo = true;
+						handle.StereoRight = route == leftSlot + 1u;
+						break;
+					}
+			append(handle,
 				std::move(start), std::move(finish));
 		}
 		if (stationEnds[index])
@@ -1894,9 +1997,17 @@ void GuiHud::_RebuildCableVertices(const std::vector<CableInteraction::Cable>& c
 		const auto faded = [&fade](glm::vec4 color) { color.a *= fade->Alpha; return color; };
 		if (cable.Route.Kind == CableInteraction::RouteKind::Capture)
 		{
-			const auto color = cable.Start.Available ? inputToTriggerColor : glm::vec4(0.55f, 0.55f, 0.55f, 0.78f);
+			const auto color = cable.Start.Available
+				? cable.Route.Stereo ? glm::vec4(0.20f, 0.76f, 0.82f, 0.94f) : inputToTriggerColor
+				: glm::vec4(0.55f, 0.55f, 0.55f, 0.78f);
+			const bool pairSelected = selected || (cable.Route.Stereo && _hoveredCableRoute &&
+				_hoveredCableRoute->Kind == cable.Route.Kind &&
+				_hoveredCableRoute->TriggerIndex == cable.Route.TriggerIndex &&
+				_hoveredCableRoute->Stereo &&
+				_hoveredCableRoute->RouteIndex - static_cast<size_t>(_hoveredCableRoute->StereoRight) ==
+					cable.Route.RouteIndex - static_cast<size_t>(cable.Route.StereoRight));
 			_AppendCurve(cable.Route.Kind, cable.Start.Position, cable.Finish.Position,
-				faded(selected ? glm::vec4(glm::min(glm::vec3(color) * 1.35f, glm::vec3(1.0f)), 1.0f) : color));
+				faded(pairSelected ? glm::vec4(glm::min(glm::vec3(color) * 1.35f, glm::vec3(1.0f)), 1.0f) : color));
 			continue;
 		}
 		_AppendCurve(cable.Route.Kind, cable.Start.Position, cable.Finish.Position,
@@ -1905,8 +2016,35 @@ void GuiHud::_RebuildCableVertices(const std::vector<CableInteraction::Cable>& c
 	}
 	if (_cableDrag.has_value() && previewRenderable)
 	{
-		const auto preview = CableInteraction::Preview(_cableDrag.value());
-		_AppendCurve(_cableDrag->Route.Kind, preview.first, preview.second, { 0.35f, 0.82f, 1.0f, 0.95f });
+		const auto& drag = *_cableDrag;
+		const auto [start, end] = CableInteraction::Preview(drag);
+		const auto source = drag.MovingEnd == CableInteraction::End::Finish ? drag.Fixed.Source :
+			drag.Snap ? drag.Snap->Source : drag.OriginalSource;
+		const auto pair = std::ranges::find_if(_displayedRig.StereoLinks, [&](unsigned left) {
+			return source && source->Kind == io::RigFileRouting::SourceKind::Adc &&
+				(source->AdcChannel == left || source->AdcChannel == left + 1);
+		});
+		const bool stereo = pair != _displayedRig.StereoLinks.end();
+		const auto color = drag.InvalidDrop ? glm::vec4(1.f, .25f, .15f, .95f) :
+			stereo ? glm::vec4(.20f, .76f, .82f, .95f) : glm::vec4(.35f, .82f, 1.f, .95f);
+		_AppendCurve(drag.Route.Kind, start, end, color);
+		if (stereo)
+		{
+			const bool right = source->AdcChannel != *pair;
+			const auto mate = *pair + (right ? 0u : 1u);
+			const int offset = right ? 6 : -6;
+			auto other = start;
+			other.Y += offset;
+			if (drag.MovingEnd == CableInteraction::End::Finish || drag.Snap)
+				for (const auto& endpoint : _PresentedCables().Sources)
+					if (endpoint.Source && endpoint.Source->Kind == io::RigFileRouting::SourceKind::Adc &&
+						endpoint.Source->AdcChannel == mate)
+					{
+						other = endpoint.Position;
+						break;
+					}
+			_AppendCurve(drag.Route.Kind, other, {end.X, end.Y + offset}, color);
+		}
 	}
 
 	_cablesDirty = retryBoundaryFade;

@@ -125,7 +125,8 @@ namespace engine
 			unsigned int numSamps, const audio::DacRenderContext* dac = nullptr,
             std::uint32_t trigger = 0u, std::int64_t delay = 0, unsigned int channel = 0u,
 			vst::VstChain* preparedChain = nullptr, bool usePreparedChain = false,
-			const SourceReadTrajectory* sourceTrajectory = nullptr, audio::PlaybackDelay* rackOutputDelay = nullptr);
+			const SourceReadTrajectory* sourceTrajectory = nullptr, audio::PlaybackDelay* rackOutputDelay = nullptr,
+			const double* gainTarget = nullptr);
 		virtual void EndMultiPlay(unsigned int numSamps) override;
 		// Audio boundary only. All readers replay the same immutable block; only
 		// EndMultiPlay commits the fractional source phase.

@@ -1,4 +1,5 @@
 #pragma once
+#include "../audio/RackMix.h"
 #include "StationLiveRacks.h"
 #include "../audio/InputHistory.h"
 
@@ -94,6 +95,13 @@ namespace engine
 		double MasterLevelForExport() const;
 		std::vector<double> BusLevelsForExport() const;
 		bool RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels);
+		const std::vector<unsigned>& GetDisabledAutoLinks() const { return _disabledAutoLinks; }
+		bool RestoreStereoLinks(audio::StereoLinks links, std::vector<unsigned> disabled = {});
+		void RefreshStereoAvailability();
+		bool AcceptsStereoSends(const LoopTake* replaced, const audio::StereoLinks& links, const audio::StereoRows& rows) const;
+		const audio::StereoLinks& GetStereoLinks() const { return _stereoLinks; }
+		bool ToggleStereoLink(unsigned left);
+		bool SetChannelControl(unsigned channel, double value);
 		bool RestoreAudioRoutes(const std::vector<std::vector<unsigned long>>& routes);
 
 		virtual std::string ClassName() const override { return "Station"; }
@@ -417,6 +425,7 @@ namespace engine
 			std::vector<std::shared_ptr<const LoopTake::RenderState>> TakeRenders;
 			std::vector<std::weak_ptr<LoopTake>> LoopTakes;
 			std::vector<std::shared_ptr<audio::AudioMixer>> AudioMixers;
+			std::shared_ptr<audio::RackMix> Mix;
 			std::shared_ptr<audio::StationOutputRoutes> OutputRoutes;
 			std::vector<std::shared_ptr<audio::AudioBuffer>> AudioBuffers;
 			std::vector<float> VstBlockScratch;
@@ -490,6 +499,16 @@ namespace engine
 		std::uint64_t _nextPresentationSerial = 1u;
 		// Structural owners only; Scene retains the publisher, retirement holds no Scene.
 		std::weak_ptr<CameraRecordingPublisher> _cameraRecordingPublisher;
+		std::vector<unsigned> _disabledAutoLinks;
+		bool _dacInitialized = false;
+		bool _BusLayoutValid(const audio::StereoLinks& buses, const LoopTake* replaced,
+			const audio::StereoLinks& links, const audio::StereoRows& rows) const;
+		audio::StereoLinks _stereoLinks;
+		std::shared_ptr<audio::RackMix> _mix;
+		std::vector<double> _ChannelLevels() const;
+		std::string _LinkError(unsigned left) const;
+		bool _CanRoute(const audio::StereoLinks& links, const audio::StereoRows& rows) const;
+		void _RefreshMix(bool routesChanged);
 		std::shared_ptr<gui::GuiRack> _guiRack;
 		std::shared_ptr<audio::AudioMixer> _masterMixer;
 		std::vector<std::shared_ptr<LoopTake>> _loopTakes;

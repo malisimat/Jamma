@@ -2,12 +2,15 @@
 
 #include <memory>
 #include <optional>
+#include <functional>
+#include <vector>
 #include "GuiElement.h"
 #include "GuiLabel.h"
 #include "ActionReceiver.h"
 #include "../actions/GuiAction.h"
 #include "../resources/ResourceLib.h"
 #include "GlUtils.h"
+#include "../audio/StereoLinks.h"
 
 namespace gui
 {
@@ -181,6 +184,10 @@ namespace gui
 		void ClearRoutes();
 		const std::vector<std::pair<unsigned int, unsigned int>>& Routes() const { return _routes; }
 		void SetReceiver(std::weak_ptr<base::ActionReceiver> receiver);
+		using RouteEdit = std::function<std::optional<std::vector<std::pair<unsigned int, unsigned int>>>(
+			const std::vector<std::pair<unsigned int, unsigned int>>&, bool, unsigned int, unsigned int, bool)>;
+		void SetRouteEditHandler(RouteEdit handler);
+	void SetStereoLinks(const audio::StereoLinks& links) { _stereoLinks = links; }
 
 	protected:
 		static unsigned int _GetChannelPos(unsigned int index, unsigned int spacing);
@@ -216,6 +223,8 @@ namespace gui
 		std::vector<std::shared_ptr<GuiRouterChannel>> _outputs;
 		std::vector<std::pair<unsigned int, unsigned int>> _routes;
 		std::weak_ptr<resources::ShaderResource> _lineShader;
+		RouteEdit _routeEditHandler;
+	audio::StereoLinks _stereoLinks;
 
 	private:
 		void _SetNumChannels(unsigned int num, bool isInput);

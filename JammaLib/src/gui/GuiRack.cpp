@@ -27,6 +27,22 @@ namespace gui
 			GuiToggle::Draw(context); _guiParams.TintColor = tint;
 		}
 	};
+
+	class GuiStereoLinkToggle : public GuiToggle
+	{
+	public:
+		explicit GuiStereoLinkToggle(GuiToggleParams params) : GuiToggle(std::move(params)) {}
+		void SetLinkAllowed(bool allowed) { _linkAllowed = allowed; }
+		void Draw(base::DrawContext& context) override
+		{
+			const auto tint = _guiParams.TintColor;
+			if (!_linkAllowed) _guiParams.TintColor = glm::vec3(0.45f);
+			GuiToggle::Draw(context);
+			_guiParams.TintColor = tint;
+		}
+	private:
+		bool _linkAllowed = true;
+	};
 }
 
 const utils::Size2d GuiRack::_SliderGap = { 8, 4 };
@@ -100,10 +116,37 @@ GuiRack::GuiRack(GuiRackParams params) :
 	_routerToggle = std::make_shared<gui::GuiToggle>(_GetToggleParams(GuiRackParams::RACK_ROUTER, params.Size));
 	_routerPanel = std::make_shared<base::GuiElement>(_GetPanelParams(GuiRackParams::RACK_ROUTER, params.Size));
 	_midiChannelPanel = std::make_shared<base::GuiElement>(base::GuiElementParams());
+	GuiLabelParams stereoTooltip;
+	stereoTooltip.Size = stereoTooltip.MinSize = { 320u, GuiLabelParams::DefaultHeight };
+	stereoTooltip.String = "";
+	stereoTooltip.UseDarkFlatBackground(0.95f);
+	stereoTooltip.FontSize = graphics::FontOptions::FONT_SMALL;
+	_stereoTooltipLabel = std::make_shared<GuiLabel>(stereoTooltip);
+	_stereoTooltipLabel->SetVisible(false);
+
 
 	_router = std::make_shared<gui::GuiRouter>(_GetRouterParams(params.Size),
 		params.NumInputChannels,
 		params.NumOutputChannels);
+	_router->SetRouteEditHandler([this](const auto& routes, bool clear, unsigned int input,
+		unsigned int output, bool inputSocket) -> std::optional<std::vector<std::pair<unsigned int, unsigned int>>>
+	{
+		audio::StereoRows rows(_router->NumInputs());
+		for (const auto& [routeInput, routeOutput] : routes)
+		{
+			if (routeInput >= rows.size() || routeOutput >= _router->NumOutputs()) return {};
+			rows[routeInput].push_back(routeOutput);
+		}
+		if (clear)
+			audio::StereoLayout::Clear(rows, _stereoLinks, inputSocket, inputSocket ? input : output);
+		else if (!audio::StereoLayout::Toggle(rows, _stereoLinks, input, output, _router->NumOutputs()))
+			return {};
+		if (Stereo.CanRoute && !Stereo.CanRoute(rows)) return {};
+		std::vector<std::pair<unsigned int, unsigned int>> candidate;
+		for (auto routeInput = 0u; routeInput < rows.size(); ++routeInput)
+			for (const auto routeOutput : rows[routeInput]) candidate.emplace_back(routeInput, static_cast<unsigned int>(routeOutput));
+		return candidate;
+	});
 
 	for (auto channel = 0u; params.EnableVstRackMidiRouting && channel < 16u; ++channel)
 	{
@@ -119,6 +162,7 @@ GuiRack::GuiRack(GuiRackParams params) :
 	}
 
 	_children.push_back(_masterPanel);
+	_children.push_back(_stereoTooltipLabel);
 	_masterPanel->AddChild(_masterSlider);
 	if (params.EnableStationLabel)
 	{
@@ -243,6 +287,14 @@ void GuiRack::SetSize(utils::Size2d size)
 		_channelSliders[i]->SetSize(chanSliderParams.Size);
 		_channelSliders[i]->SetDragParams(chanSliderParams.DragControlOffset, chanSliderParams.DragControlSize, chanSliderParams.DragGap);
 	}
+	const auto stereoSliderSize = _CalcSliderSize(size);
+	for (auto left = 0u; left < _stereoToggles.size(); ++left)
+	{
+		const auto x = (static_cast<int>(left) * static_cast<int>(stereoSliderSize.Width + _SliderGap.Width)) +
+			static_cast<int>(stereoSliderSize.Width) - 4;
+		_stereoToggles[left]->SetPosition({x, static_cast<int>(_SliderGap.Height)});
+		_stereoToggles[left]->SetSize({16u, 16u});
+	}
 
 	GuiElement::SetSize(size);
 }
@@ -253,6 +305,19 @@ ActionResult GuiRack::OnAction(GuiAction action)
 
 	if (!_isEnabled || !_isVisible)
 		return res;
+	if (action.ElementType == GuiAction::ACTIONELEMENT_TOGGLE &&
+		action.Index >= StereoLinkToggleBaseIndex && action.Index - StereoLinkToggleBaseIndex < _stereoToggles.size())
+	{
+		const auto left = action.Index - StereoLinkToggleBaseIndex;
+		const auto linked = std::any_of(_stereoLinks.begin(), _stereoLinks.end(), [left](const auto& link) { return link.Left == left; });
+		if (!linked && Stereo.LinkError && !Stereo.LinkError(left).empty())
+		{
+			_stereoToggles[left]->SetToggleState(GuiToggleParams::TOGGLE_OFF, true);
+			return ActionResult::NoAction();
+		}
+		if (Stereo.ToggleLink) Stereo.ToggleLink(left);
+		return ActionResult::NoAction();
+	}
 
 	bool toggleOn;
 	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON &&
@@ -435,6 +500,8 @@ void GuiRack::_InitReceivers()
 	{
 		slider->SetReceiver(ActionReceiver::shared_from_this());
 	}
+	for (auto& toggle : _stereoToggles)
+		toggle->SetReceiver(ActionReceiver::shared_from_this());
 
 	_routerToggle->SetReceiver(ActionReceiver::shared_from_this());
 	_router->SetReceiver(ActionReceiver::shared_from_this());
@@ -668,6 +735,34 @@ void GuiRack::SetNumInputChannels(unsigned int channels)
 
 	_rackParams.NumInputChannels = channels;
 	_router->SetNumInputs(channels);
+	while (_stereoToggles.size() + 1u < channels)
+	{
+		const auto left = static_cast<unsigned int>(_stereoToggles.size());
+		auto toggleParams = GuiToggleParams{};
+		toggleParams.Index = StereoLinkToggleBaseIndex + left;
+		toggleParams.ToggleIndex = StereoLinkToggleBaseIndex + left;
+		toggleParams.Texture = "stereo_link_split";
+		toggleParams.OverTexture = "stereo_link_over";
+		toggleParams.DownTexture = "stereo_link_down";
+		toggleParams.ToggledTexture = "stereo_link_linked";
+		toggleParams.ToggledOverTexture = "stereo_link_linked_over";
+		toggleParams.ToggledDownTexture = "stereo_link_linked_down";
+		toggleParams.TextureShader = "texture_tinted";
+		toggleParams.TintColor = GuiStyle::Control();
+		toggleParams.Size = toggleParams.MinSize = {16u, 16u};
+		toggleParams.InitState = GuiToggleParams::TOGGLE_OFF;
+		auto toggle = std::make_shared<GuiStereoLinkToggle>(toggleParams);
+		_stereoToggles.push_back(toggle);
+		_channelPanel->AddChild(toggle);
+		if (_receiversInitialized) toggle->SetReceiver(ActionReceiver::shared_from_this());
+	}
+	const auto desiredStereoToggles = channels ? channels - 1u : 0u;
+	while (_stereoToggles.size() > desiredStereoToggles)
+	{
+		_channelPanel->RemoveChild(_stereoToggles.back());
+		_stereoToggles.back()->DetachGuiOwnershipForRetirement();
+		_stereoToggles.pop_back();
+	}
 	SetSize(_rackParams.Size);
 }
 
@@ -679,6 +774,80 @@ void GuiRack::SetNumOutputChannels(unsigned int channels)
 void GuiRack::AddRoute(unsigned int inputChan, unsigned int outputChan)
 {
 	_router->AddRoute(inputChan, outputChan);
+}
+
+void GuiRack::SetStereoLinks(const audio::StereoLinks& links, const std::vector<double>& levels)
+{
+	const auto topologyChanged = _stereoLinks.size() != links.size() ||
+		!std::equal(_stereoLinks.begin(), _stereoLinks.end(), links.begin(), links.end(),
+			[](const auto& oldLink, const auto& newLink) { return oldLink.Left == newLink.Left; });
+	if (topologyChanged)
+	{
+		_router->ClearPointerState();
+		for (auto& slider : _channelSliders)
+		{
+			slider->InvalidateUndoHistory();
+			slider->ClearPointerState();
+		}
+	}
+	_stereoLinks = links;
+	_router->SetStereoLinks(links);
+	RefreshStereoAvailability();
+	for (auto i = 0u; i < _channelSliders.size(); ++i)
+	{
+		const auto* link = audio::StereoLayout::Member(links, i);
+		if (link && i == link->Left + 1u)
+		{
+			_channelSliders[i]->SetBalanceControl(true);
+			_channelSliders[i]->SynchronizeValueFromOwner(link->Balance);
+			if (link->Left + 1u < levels.size())
+			{
+				const auto fader = std::max(levels[link->Left], levels[link->Left + 1u]);
+				_channelSliders[link->Left]->SynchronizeValueFromOwner(fader);
+				_channelSliders[i]->SetBalanceFader(fader);
+			}
+		}
+		else
+		{
+			_channelSliders[i]->SetBalanceControl(false);
+			if (i < levels.size()) _channelSliders[i]->SynchronizeValueFromOwner(levels[i]);
+		}
+	}
+}
+
+void GuiRack::Draw(base::DrawContext& ctx)
+{
+	GuiElement::Draw(ctx);
+	if (!IsVisible() || !_channelPanel->IsVisible() || !_stereoTooltipLabel || !Stereo.LinkError) return;
+	for (auto left = 0u; left < _stereoToggles.size(); ++left)
+	{
+		if (_stereoToggles[left]->GetState() != GuiElement::STATE_OVER) continue;
+		const auto reason = Stereo.LinkError(left);
+		if (reason.empty()) continue;
+		auto& glCtx = dynamic_cast<graphics::GlDrawContext&>(ctx);
+		_stereoTooltipLabel->SetString(reason);
+		_stereoTooltipLabel->SetSize({ std::min(320u, GetSize().Width), GuiLabelParams::DefaultHeight });
+		_stereoTooltipLabel->SetPosition({ 0, 0 });
+		glCtx.PushMvp(glm::translate(glm::mat4(1.0f), glm::vec3(Position().X, Position().Y, 0.0f)));
+		_stereoTooltipLabel->SetVisible(true);
+		_stereoTooltipLabel->Draw(ctx);
+		_stereoTooltipLabel->SetVisible(false);
+		glCtx.PopMvp();
+		break;
+	}
+}
+
+void GuiRack::RefreshStereoAvailability()
+{
+	for (auto left = 0u; left < _stereoToggles.size(); ++left)
+	{
+		const auto linked = std::any_of(_stereoLinks.begin(), _stereoLinks.end(), [left](const auto& link) { return link.Left == left; });
+		_stereoToggles[left]->SetToggleState(linked ? GuiToggleParams::TOGGLE_ON : GuiToggleParams::TOGGLE_OFF, true);
+		const auto allowed = linked || !Stereo.LinkError || Stereo.LinkError(left).empty();
+		if (auto toggle = std::dynamic_pointer_cast<GuiStereoLinkToggle>(_stereoToggles[left]))
+			toggle->SetLinkAllowed(allowed);
+		_stereoToggles[left]->SetEnabled(true);
+	}
 }
 
 void GuiRack::ClearRoutes()

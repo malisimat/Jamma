@@ -225,13 +225,27 @@ public:
 		if (!audio || !loop || !trigger || !midiSettings) return std::nullopt;
 		const std::string audioPath = "$.devices.audio";
 		using AudioSettings = UserConfig::AudioSettings;
-		if (!Keys(*audio, audioPath, {"name", "samplerate", "bufsize", "numbuffers", "numchannelsin", "numchannelsout",
+		if (!Keys(*audio, audioPath, {"name", "samplerate", "bufsize", "numbuffers", "numchannelsin", "numchannelsout", "stereoLinks",
 			legacyAudio ? "inlatency" : AudioSettings::InputLatencyOverrideKey,
 			legacyAudio ? "outlatency" : AudioSettings::OutputLatencyOverrideKey})) return std::nullopt;
 		auto& a = rig.User.Audio;
 		if (!Scalar(*audio, "name", audioPath, a.Name) || !Scalar(*audio, "samplerate", audioPath, a.SampleRate) ||
 			!Scalar(*audio, "bufsize", audioPath, a.BufSize) || !Scalar(*audio, "numbuffers", audioPath, a.NumBuffers) ||
 			!Scalar(*audio, "numchannelsin", audioPath, a.NumChannelsIn) || !Scalar(*audio, "numchannelsout", audioPath, a.NumChannelsOut)) return std::nullopt;
+		if (audio->KeyValues.contains("stereoLinks"))
+		{
+			const auto links = Array<unsigned long>(&audio->KeyValues.at("stereoLinks"), audioPath + ".stereoLinks");
+			if (!links) return std::nullopt;
+			for (size_t i = 0u; i < links->size(); ++i)
+			{
+				if ((*links)[i] > (std::numeric_limits<unsigned int>::max)())
+				{
+					Error(audioPath + ".stereoLinks[" + std::to_string(i) + "]", "ADC index out of range");
+					return std::nullopt;
+				}
+				rig.StereoLinks.push_back(static_cast<unsigned int>((*links)[i]));
+			}
+		}
 		if (legacyAudio && (audio->KeyValues.contains("inlatency") || audio->KeyValues.contains("outlatency")))
 		{
 			unsigned int unusedLegacySamples = 0u;
@@ -341,6 +355,15 @@ std::optional<RigFile> RigFile::Normalize(const RigFile& rig, Diagnostics* diagn
 		!require(audio.NumChannelsIn > 0u || audio.NumChannelsOut > 0u, "$.devices.audio", "At least one input or output channel is required") ||
 		!require(audio.NumChannelsIn <= JamFile::MaxAudioRouteChannels, "$.devices.audio.numchannelsin", "Input channel capacity exceeded") ||
 		!require(audio.NumChannelsOut <= JamFile::MaxAudioRouteChannels, "$.devices.audio.numchannelsout", "Output channel capacity exceeded")) return std::nullopt;
+	std::unordered_set<unsigned int> linkedAdcs;
+	for (size_t i = 0u; i < rig.StereoLinks.size(); ++i)
+	{
+		const auto left = rig.StereoLinks[i];
+		const auto linkPath = "$.devices.audio.stereoLinks[" + std::to_string(i) + "]";
+		if (!require(left < JamFile::MaxAudioRouteChannels - 1u, linkPath, "Stereo ADC pair exceeds capture capacity") ||
+			!require(linkedAdcs.insert(left).second && linkedAdcs.insert(left + 1u).second,
+				linkPath, "Stereo ADC pairs must be unique and non-overlapping")) return std::nullopt;
+	}
 	const auto& loop = rig.User.Loop;
 	if (!require(loop.SeedGrainMinMs > 0u, "$.settings.loop.seedGrainMinMs", "Minimum grain must be positive") ||
 		!require(loop.SeedGrainTargetMaxMs >= loop.SeedGrainMinMs, "$.settings.loop.seedGrainTargetMaxMs", "Maximum grain must be at least minimum grain") ||
@@ -372,6 +395,7 @@ std::optional<RigFile> RigFile::Normalize(const RigFile& rig, Diagnostics* diagn
 		serialIds.insert(device.Name);
 	}
 	RigFile candidate = rig;
+	std::ranges::sort(candidate.StereoLinks);
 	std::unordered_set<std::string> triggerIds;
 	std::unordered_set<std::string> triggerNames;
 	for (size_t i = 0u; i < candidate.Triggers.size(); ++i)
@@ -450,6 +474,19 @@ std::optional<RigFile> RigFile::Normalize(const RigFile& rig, Diagnostics* diagn
 		}
 		if (!require(audioChannels.size() <= JamFile::MaxAudioRouteChannels, path + ".capture.audio", "Capture channel capacity exceeded")) return std::nullopt;
 		trigger.CaptureInputs.Audio = std::move(audioChannels);
+		trigger.CaptureInputs.StereoLinks.clear();
+		for (size_t linkIndex = 0u; linkIndex < rig.StereoLinks.size(); ++linkIndex)
+		{
+			const auto leftAdc = rig.StereoLinks[linkIndex];
+			const auto left = std::ranges::find(trigger.CaptureInputs.Audio, leftAdc, &AudioInput::Channel);
+			const auto right = std::ranges::find(trigger.CaptureInputs.Audio, leftAdc + 1u, &AudioInput::Channel);
+			if (left == trigger.CaptureInputs.Audio.end() && right == trigger.CaptureInputs.Audio.end()) continue;
+			if (!require(left != trigger.CaptureInputs.Audio.end() && right != trigger.CaptureInputs.Audio.end(),
+				path + ".capture.audio", "Trigger must capture both members of each linked ADC pair") ||
+				!require(right == left + 1, path + ".capture.audio", "Linked ADCs must be consecutive L/R capture slots")) return std::nullopt;
+			trigger.CaptureInputs.StereoLinks.push_back(static_cast<unsigned int>(left - trigger.CaptureInputs.Audio.begin()));
+		}
+		std::sort(trigger.CaptureInputs.StereoLinks.begin(), trigger.CaptureInputs.StereoLinks.end());
 		std::vector<std::string> midiDevices;
 		for (size_t c = 0u; c < trigger.CaptureInputs.Midi.size(); ++c)
 		{
@@ -507,6 +544,13 @@ bool RigFile::ToJsonStream(const RigFile& rig, std::stringstream& ss, Diagnostic
 	const auto& a = user.Audio;
 	Part audio{{{"name", a.Name}, {"samplerate", integer(a.SampleRate)}, {"bufsize", integer(a.BufSize)},
 		{"numbuffers", integer(a.NumBuffers)}, {"numchannelsin", integer(a.NumChannelsIn)}, {"numchannelsout", integer(a.NumChannelsOut)}}};
+	if (!value.StereoLinks.empty())
+	{
+		std::vector<unsigned long> links;
+		links.reserve(value.StereoLinks.size());
+		for (const auto left : value.StereoLinks) links.push_back(left);
+		audio.KeyValues["stereoLinks"] = array(std::move(links));
+	}
 	if (a.ManualInputLatency) audio.KeyValues[UserConfig::AudioSettings::InputLatencyOverrideKey] = integer(*a.ManualInputLatency);
 	if (a.ManualOutputLatency) audio.KeyValues[UserConfig::AudioSettings::OutputLatencyOverrideKey] = integer(*a.ManualOutputLatency);
 	const auto& l = user.Loop;
@@ -699,6 +743,71 @@ std::optional<RigFile> RigFileRouting::WithAdcInput(const RigFile& rig, size_t t
 	auto& channels = candidate.Triggers[triggerIndex].CaptureInputs.Audio;
 	if (std::ranges::find(channels, channel, &RigFile::AudioInput::Channel) != channels.end()) return std::nullopt;
 	channels.push_back({ channel, monitor });
+	return RigFile::Normalize(candidate);
+}
+
+std::optional<RigFile> RigFileRouting::WithStereoLink(const RigFile& rig, unsigned int leftChannel)
+{
+	if (leftChannel >= JamFile::MaxAudioRouteChannels - 1u) return std::nullopt;
+	auto candidate = rig;
+	if (std::find(candidate.StereoLinks.begin(), candidate.StereoLinks.end(), leftChannel) != candidate.StereoLinks.end())
+		return std::nullopt;
+	candidate.StereoLinks.push_back(leftChannel);
+	return RigFile::Normalize(candidate);
+}
+
+std::optional<RigFile> RigFileRouting::WithoutStereoLink(const RigFile& rig, unsigned int leftChannel)
+{
+	auto candidate = rig;
+	const auto found = std::find(candidate.StereoLinks.begin(), candidate.StereoLinks.end(), leftChannel);
+	if (found == candidate.StereoLinks.end()) return std::nullopt;
+	candidate.StereoLinks.erase(found);
+	return RigFile::Normalize(candidate);
+}
+
+std::optional<RigFile> RigFileRouting::WithStereoAdcPairInput(const RigFile& rig, size_t triggerIndex,
+	unsigned int leftChannel, bool leftMonitor, bool rightMonitor)
+{
+	if (triggerIndex >= rig.Triggers.size() ||
+		std::find(rig.StereoLinks.begin(), rig.StereoLinks.end(), leftChannel) == rig.StereoLinks.end()) return std::nullopt;
+	auto candidate = rig;
+	auto& inputs = candidate.Triggers[triggerIndex].CaptureInputs.Audio;
+	if (std::ranges::find(inputs, leftChannel, &RigFile::AudioInput::Channel) != inputs.end() ||
+		std::ranges::find(inputs, leftChannel + 1u, &RigFile::AudioInput::Channel) != inputs.end()) return std::nullopt;
+	inputs.push_back({ leftChannel, leftMonitor });
+	inputs.push_back({ leftChannel + 1u, rightMonitor });
+	return RigFile::Normalize(candidate);
+}
+
+std::optional<RigFile> RigFileRouting::WithoutStereoAdcPairInput(const RigFile& rig, size_t triggerIndex,
+	unsigned int leftChannel)
+{
+	if (triggerIndex >= rig.Triggers.size() ||
+		std::ranges::find(rig.StereoLinks, leftChannel) == rig.StereoLinks.end()) return std::nullopt;
+	auto candidate = rig;
+	auto& inputs = candidate.Triggers[triggerIndex].CaptureInputs.Audio;
+	const auto left = std::ranges::find(inputs, leftChannel, &RigFile::AudioInput::Channel);
+	const auto right = std::ranges::find(inputs, leftChannel + 1u, &RigFile::AudioInput::Channel);
+	if (left == inputs.end() || right == inputs.end() || right != left + 1) return std::nullopt;
+	inputs.erase(left, right + 1);
+	return RigFile::Normalize(candidate);
+}
+
+std::optional<RigFile> RigFileRouting::ReplaceStereoAdcPairInput(const RigFile& rig, size_t triggerIndex,
+	unsigned int oldLeftChannel, unsigned int newLeftChannel)
+{
+	if (triggerIndex >= rig.Triggers.size() ||
+		std::ranges::find(rig.StereoLinks, oldLeftChannel) == rig.StereoLinks.end() ||
+		std::find(rig.StereoLinks.begin(), rig.StereoLinks.end(), newLeftChannel) == rig.StereoLinks.end()) return std::nullopt;
+	auto candidate = rig;
+	auto& inputs = candidate.Triggers[triggerIndex].CaptureInputs.Audio;
+	const auto left = std::ranges::find(inputs, oldLeftChannel, &RigFile::AudioInput::Channel);
+	const auto right = std::ranges::find(inputs, oldLeftChannel + 1u, &RigFile::AudioInput::Channel);
+	if (left == inputs.end() || right == inputs.end() || right != left + 1 ||
+		std::ranges::find(inputs, newLeftChannel, &RigFile::AudioInput::Channel) != inputs.end() ||
+		std::ranges::find(inputs, newLeftChannel + 1u, &RigFile::AudioInput::Channel) != inputs.end()) return std::nullopt;
+	left->Channel = newLeftChannel;
+	right->Channel = newLeftChannel + 1u;
 	return RigFile::Normalize(candidate);
 }
 

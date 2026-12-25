@@ -282,6 +282,11 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	scene->_operation.SetHardwarePreferenceSaver(std::move(saveRig));
 
 	auto loaded = IoSessionLoader::Reconstruct(jamStruct, rigStruct, dir);
+	if (loaded.FatalError)
+	{
+		std::cout << "Load: explicit JAM stereo state could not be reconstructed." << std::endl;
+		return std::nullopt;
+	}
 	if (!scene->_rigCoordinator.BuildInitial(rigStruct,
 		loaded.StationDescriptors,
 		loaded.Stations,

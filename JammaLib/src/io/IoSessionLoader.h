@@ -17,6 +17,7 @@ namespace io
 			std::vector<JamFile::Station> StationDescriptors;
 			unsigned int HudAudioInputCount = 0u;
 			std::vector<std::string> HudMidiInputs;
+			bool FatalError = false;
 			engine::TriggerParams TriggerParameters;
 			// Present only for initialized current-schema transport with nonzero length.
 			std::optional<MasterPosition> SavedMaster;

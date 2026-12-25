@@ -149,6 +149,11 @@ public:
 	{
 	}
 
+	void SettleGains()
+	{
+		for (const auto& mixer : _audioMixers) mixer->Offset(4096);
+	}
+
 	void SetMixerLevel(unsigned int channel, double level)
 	{
 		_audioMixers.at(channel)->SetUnmutedLevel(level);
@@ -1142,4 +1147,187 @@ TEST(StationFlipBuffer, ResetCancelsRetainedCaptureWithoutClearingItsBuffers)
 	EXPECT_EQ(length, take->GetLoops().front()->PhysicalLoopLength());
 	EXPECT_FALSE(take->GetGuiRack()->GetReceiver());
 	EXPECT_FALSE(take->GetGuiRack()->Parent());
+}
+
+TEST(StereoLayout, PairEditsAreSymmetricAndAtomic)
+{
+	using audio::StereoLayout;
+	const audio::StereoLinks links{{1u, 0.f}};
+	audio::StereoRows rows{{1}, {3, 0}, {1, 4}};
+	ASSERT_TRUE(StereoLayout::Compatible(links, rows, 6));
+	const auto before = rows;
+	EXPECT_FALSE(StereoLayout::Toggle(rows, links, 2, 0, 6));
+	EXPECT_FALSE(StereoLayout::Toggle(rows, links, 1, 5, 6));
+	EXPECT_FALSE(StereoLayout::Toggle(rows, links, 2, 2, 6));
+	EXPECT_EQ(rows, before);
+	ASSERT_TRUE(StereoLayout::Toggle(rows, links, 2, 4, 6));
+	EXPECT_EQ(rows, (audio::StereoRows{{1}, {0}, {1}}));
+	ASSERT_TRUE(StereoLayout::Toggle(rows, links, 2, 3, 6));
+	StereoLayout::Clear(rows, links, false, 1);
+	EXPECT_EQ(rows, (audio::StereoRows{{}, {2}, {3}}));
+	StereoLayout::Trim(rows, links, 3);
+	EXPECT_EQ(rows, audio::StereoRows(3));
+	EXPECT_FALSE(StereoLayout::Valid({{~0u, 0.f}}, 4));
+	EXPECT_FALSE(StereoLayout::Valid({{0, 0.f}, {1, 0.f}}, 4));
+}
+
+TEST(StereoMix, PreserveLevelsSilenceAndManualExclusionsAcrossResizes)
+{
+	auto station = MakeTestStation();
+	station->SetNumBusChannels(4);
+	station->SetNumDacChannels(4);
+	station->CommitChanges();
+	station->SetMixerLevel(1, .75);
+	station->SetMixerLevel(2, .375);
+	ASSERT_TRUE(station->ToggleStereoLink(1));
+	ASSERT_FALSE(station->ToggleStereoLink(0));
+	EXPECT_EQ(station->GetStereoLinks(), (audio::StereoLinks{{1, -.5f}}));
+	ASSERT_TRUE(station->SetChannelControl(1, 0));
+	ASSERT_TRUE(station->SetChannelControl(2, .5));
+	ASSERT_TRUE(station->SetChannelControl(1, .5));
+	station->SetNumDacChannels(2);
+	station->SetNumDacChannels(4);
+	station->SetNumBusChannels(3);
+	station->CommitChanges();
+	EXPECT_EQ(station->BusLevelsForExport(), (std::vector<double>{1, .25, .5}));
+	EXPECT_EQ(station->SnapshotAudioRoutesForExport(), (audio::StereoRows{{0}, {}, {}}));
+	ASSERT_TRUE(station->ToggleStereoLink(1));
+	EXPECT_EQ(station->GetDisabledAutoLinks(), (std::vector<unsigned>{1}));
+	ASSERT_TRUE(station->ToggleStereoLink(1));
+	EXPECT_TRUE(station->GetDisabledAutoLinks().empty());
+	station->SetNumBusChannels(2);
+	station->CommitChanges();
+	EXPECT_TRUE(station->GetStereoLinks().empty());
+	EXPECT_DOUBLE_EQ(station->BusLevelsForExport()[1], .25);
+}
+
+TEST(StereoMix, CapturePrefersOrdinalBeforeFallbackAndSharesReservationsAcrossTakes)
+{
+	auto station = MakeStation();
+	station->SetNumBusChannels(4);
+	station->SetNumDacChannels(4);
+	auto first = station->AddTake();
+	first->Record({7, 1, 2, 4, 5}, "one");
+	first->StageCaptureLinks({1, 3});
+	station->CommitChanges();
+	EXPECT_EQ(first->GetStereoLinks(), (audio::StereoLinks{{1, 0}, {3, 0}}));
+	EXPECT_EQ(first->SnapshotAudioRoutesForExport(), (audio::StereoRows{{0}, {1}, {2}, {}, {}}));
+	EXPECT_FALSE(station->ToggleStereoLink(0));
+	ASSERT_TRUE(station->ToggleStereoLink(1));
+	auto second = station->AddTake();
+	second->Record({0, 1}, "two");
+	second->StageCaptureLinks({0});
+	station->CommitChanges();
+	EXPECT_EQ(second->SnapshotAudioRoutesForExport(), audio::StereoRows(2));
+	EXPECT_FALSE(second->RestoreAudioRoutes({{0}, {1}}));
+	EXPECT_TRUE(second->RestoreAudioRoutes({{1}, {2}}));
+	ASSERT_TRUE(station->ToggleStereoLink(1));
+	EXPECT_FALSE(second->RestoreAudioRoutes({{2}, {3}}));
+	ASSERT_TRUE(first->RestoreAudioRoutes(audio::StereoRows(5)));
+	EXPECT_TRUE(second->RestoreAudioRoutes({{2}, {3}}));
+}
+
+TEST(StereoMix, OverdubInheritsSilentBalanceAndExplicitEmptySends)
+{
+	auto source = MakeLoopTake("source");
+	source->SetNumBusChannels(3);
+	source->Record({7, 1, 2}, "source");
+	source->StageCaptureLinks({1});
+	source->CommitChanges();
+	ASSERT_TRUE(source->SetChannelControl(0, .625));
+	ASSERT_TRUE(source->SetChannelControl(2, -.75));
+	ASSERT_TRUE(source->SetChannelControl(1, 0));
+	ASSERT_TRUE(source->RestoreMixerLevels(.5, {.25, .5, .75}));
+	ASSERT_TRUE(source->RestoreAudioRoutes({{2}, {}, {}}));
+	for (const auto& inputs : {std::vector<unsigned>{3}, std::vector<unsigned>{1, 2, 3, 4}})
+	{
+		auto target = MakeLoopTake("target");
+		target->SetNumBusChannels(3);
+		target->Overdub(inputs, "target", {}, {}, source);
+		target->CommitChanges();
+		ASSERT_EQ(target->GetStereoLinks(), (audio::StereoLinks{{1, -.75f}}));
+		EXPECT_DOUBLE_EQ(target->MasterLevelForExport(), .5);
+		EXPECT_DOUBLE_EQ(target->BusLevelsForExport()[2], .75);
+		EXPECT_DOUBLE_EQ(target->GetLoops()[0]->Mixer()->UnmutedLevel(), .625);
+		auto routes = target->SnapshotAudioRoutesForExport();
+		routes.resize(3);
+		EXPECT_EQ(routes, (audio::StereoRows{{2}, {}, {}}));
+		ASSERT_TRUE(target->SetChannelControl(1, 1));
+		EXPECT_DOUBLE_EQ(target->GetLoops()[2]->Mixer()->UnmutedLevel(), .25);
+		EXPECT_DOUBLE_EQ(source->GetLoops()[2]->Mixer()->UnmutedLevel(), 0);
+	}
+}
+
+TEST(StereoMix, BalanceAttenuatesOnlyOneRenderedSide)
+{
+	auto station = MakeTestStation();
+	station->SetNumBusChannels(2);
+	station->SetNumDacChannels(2);
+	station->CommitChanges();
+	ASSERT_TRUE(station->ToggleStereoLink(0));
+	ASSERT_TRUE(station->SetChannelControl(0, .75));
+	for (const auto balance : {0.f, -.5f, 1.f, -1.f, .5f})
+	{
+		ASSERT_TRUE(station->SetChannelControl(1, balance));
+		const auto [left, right] = audio::StereoLayout::Gains(.75, balance);
+		station->SettleGains();
+		const auto out = ReadStationOutput(station, {.5f, -.25f});
+		EXPECT_NEAR(out[0], .5 * left, .001);
+		EXPECT_NEAR(out[1], -.25 * right, .001);
+	}
+}
+
+TEST(StereoMix, CancelledCaptureNeverLinksStation)
+{
+	auto station = MakeStation();
+	TriggerAction start;
+	start.ActionType = TriggerAction::TRIGGER_REC_START;
+	start.InputChannels = {7, 1, 2};
+	start.StereoLinks = {1};
+	const auto started = station->OnAction(start);
+	station->CommitChanges();
+	ASSERT_EQ(station->GetLoopTakes().size(), 1u);
+	const auto take = station->GetLoopTakes().front();
+	ASSERT_EQ(take->GetStereoLinks(), (audio::StereoLinks{{1, 0}}));
+	EXPECT_TRUE(station->GetStereoLinks().empty());
+	TriggerAction end;
+	end.ActionType = TriggerAction::TRIGGER_REC_END;
+	end.TargetId = started.TargetId;
+	end.SampleCount = 0;
+	ASSERT_TRUE(station->OnAction(end).IsEaten);
+	station->CommitChanges();
+	EXPECT_TRUE(station->GetLoopTakes().empty());
+	EXPECT_TRUE(station->GetStereoLinks().empty());
+}
+
+TEST(StereoMix, FreshRecordAutoLinksActualFallbackOnlyOnceAndHonorsManualUnlink)
+{
+	auto station = MakeStation();
+	station->SetNumBusChannels(2);
+	station->SetNumDacChannels(2);
+	station->CommitChanges();
+	auto record = [&] {
+		auto take = station->AddTake();
+		take->Record({7, 1, 2}, "sparse");
+		take->StageCaptureLinks({1});
+		station->CommitChanges();
+		EXPECT_EQ(take->SnapshotAudioRoutesForExport(), (audio::StereoRows{{0}, {0}, {1}}));
+		TriggerAction end;
+		end.ActionType = TriggerAction::TRIGGER_REC_END;
+		end.TargetId = take->Id();
+		end.SampleCount = 8192;
+		EXPECT_TRUE(station->OnAction(end).IsEaten);
+		station->CommitChanges();
+		EXPECT_TRUE(take->IsCompletedRecording());
+	};
+	record();
+	ASSERT_EQ(station->GetStereoLinks(), (audio::StereoLinks{{0, 0}}));
+	ASSERT_TRUE(station->ToggleStereoLink(0));
+	record();
+	EXPECT_TRUE(station->GetStereoLinks().empty());
+	ASSERT_TRUE(station->RestoreStereoLinks({}, {}));
+	station->CommitChanges();
+	EXPECT_TRUE(station->GetStereoLinks().empty());
+	record();
+	EXPECT_EQ(station->GetStereoLinks(), (audio::StereoLinks{{0, 0}}));
 }

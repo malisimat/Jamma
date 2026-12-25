@@ -525,9 +525,14 @@ namespace io
 				jamStation.AllowedMidiChannels = station->AllowedMidiChannels();
 				jamStation.MidiChannelRoutes = station->MidiChannelRoutes();
 				jamStation.AudioRoutes = station->SnapshotAudioRoutesForExport();
+				jamStation.StereoLinks = station->GetStereoLinks();
+				jamStation.DisabledAutoLinks = station->GetDisabledAutoLinks();
 				jamStation.HasAudioRoutes = true;
-                if (numbered) for (auto& routes : jamStation.AudioRoutes)
-                    std::erase_if(routes, [&](auto channel) { return channel >= streamParams.NumOutputChannels; });
+				if (numbered)
+				{
+					audio::StereoLayout::Trim(jamStation.AudioRoutes, jamStation.StereoLinks,
+						streamParams.NumOutputChannels);
+				}
 
 				std::optional<ExportAutomationTargets> stationTargets;
 
@@ -550,6 +555,7 @@ namespace io
 					jamTake.CapturedMidiStreamId = take->CapturedMidiStreamId();
 					jamTake.AllowedMidiChannels = take->AllowedMidiChannels();
 					jamTake.MidiChannelRoutes = take->MidiChannelRoutes();
+					jamTake.StereoLinks = take->GetStereoLinks();
 					jamTake.MidiQuantEnabled = take->MidiQuantisation().Enabled;
 					jamTake.MidiQuantFraction = midi::MidiQuantisation::FractionIndex(take->MidiQuantisation().Fraction);
 					jamTake.TakePhaseOffsetSamps = take->MidiQuantisation().PhaseOffsetSamps;
@@ -571,6 +577,12 @@ namespace io
 						auto samples = loop->ExportSamples(true);
 						if (samples.empty()) continue;
 						auto jamLoop = loop->ToJamFile(wavFilename, savedState);
+						if (!jamTake.StereoLinks.empty() && !jamLoop.RemapLocalSlot(
+							static_cast<unsigned>(loopIndex), static_cast<unsigned>(jamTake.Loops.size())))
+						{
+							appendError("Cannot compact custom Loop wiring in take " + take->Id());
+							return false;
+						}
 						if (loop->LoopLength()) jamLoop.BodyPlayIndex = static_cast<unsigned long>(ninjam::PositiveModulo(
 							static_cast<std::int64_t>(jamLoop.BodyPlayIndex) + take->SavedSharedPlaybackOffset(), loop->LoopLength()));
 						jamTake.Loops.push_back(std::move(jamLoop));
@@ -593,6 +605,35 @@ namespace io
 					}
 
 					if (audioLoops.empty()) jamTake.BusLevels = std::move(busLevels);
+					if (!jamTake.StereoLinks.empty())
+					{
+						std::vector<std::size_t> remap(audioLoops.size(), (std::numeric_limits<std::size_t>::max)());
+						for (std::size_t emitted = 0u; emitted < emittedLoopIndices.size(); ++emitted)
+							remap[emittedLoopIndices[emitted]] = emitted;
+						auto compacted = audio::StereoLinks{};
+						for (const auto& link : jamTake.StereoLinks)
+						{
+							const auto missing = (std::numeric_limits<std::size_t>::max)();
+							if (link.Left + 1u >= remap.size() || remap[link.Left] == missing
+								|| remap[link.Left + 1u] == missing)
+							{
+								if ((link.Left < remap.size() && remap[link.Left] != missing)
+									|| (link.Left + 1u < remap.size() && remap[link.Left + 1u] != missing))
+									appendError("A skipped Loop left one side of a saved stereo pair mono in take " + take->Id());
+								continue;
+							}
+							if (remap[link.Left + 1u] != remap[link.Left] + 1u)
+							{
+								appendError("A skipped Loop broke stereo slot adjacency in take " + take->Id());
+								continue;
+							}
+							compacted.push_back({ static_cast<unsigned int>(remap[link.Left]), link.Balance });
+						}
+						jamTake.StereoLinks = std::move(compacted);
+						if (numbered)
+							audio::StereoLayout::Trim(jamTake.AudioRoutes, jamTake.StereoLinks,
+								station->NumBusChannels());
+					}
 					LoopTake::MidiExportState midiExport;
 					if (!take->SnapshotMidiForExport(midiExport, savedState))
 					{

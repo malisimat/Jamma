@@ -909,7 +909,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	int sampOffset, unsigned int numSamps, const audio::DacRenderContext* dac,
 	std::uint32_t trigger, std::int64_t delay, unsigned int channel,
 	vst::VstChain* preparedChain, bool usePreparedChain,
-	const SourceReadTrajectory* sourceTrajectory, audio::PlaybackDelay* rackOutputDelay)
+	const SourceReadTrajectory* sourceTrajectory, audio::PlaybackDelay* rackOutputDelay, const double* gainTarget)
 {
 	base::PublishedAudioSnapshot<vst::VstChain>::Lease chainLease;
 	if (!usePreparedChain) chainLease = _vstRack.BorrowChain();
@@ -917,7 +917,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	const auto count = std::min(numSamps, constants::MaxBlockSize);
 	if (!count) return;
 	const auto loopLength = _loopLength.load(std::memory_order_relaxed);
-	if (_playState.load(std::memory_order_relaxed) == STATE_RECORDING) _mixer->Offset(count);
+	if (_playState.load(std::memory_order_relaxed) == STATE_RECORDING) _mixer->Offset(count, gainTarget);
 	float tempBuf[constants::MaxBlockSize];
 	auto rendered = 0u;
 	const bool sourceResidual = sourceTrajectory && bounceWriter;
@@ -968,7 +968,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		if (IsMuted()) rackOutputDelay->Clear();
 		else rackOutputDelay->Process(tempBuf, rendered);
 	}
-	if (!bounceWriter) _mixer->WriteBlock(dest, tempBuf, rendered);
+	if (!bounceWriter) _mixer->WriteBlock(dest, tempBuf, rendered, nullptr, nullptr, gainTarget);
 	else bounceWriter->WriteBlock(dest, tempBuf, rendered, LoopChannel());
 }
 

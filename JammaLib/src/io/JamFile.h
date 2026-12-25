@@ -22,6 +22,7 @@
 #include "../midi/MidiChannelList.h"
 #include "../midi/MidiChannelRoute.h"
 #include "../audio/AudioMixer.h"
+#include "../audio/StereoLinks.h"
 #include "../engine/PerformanceGroups.h"
 #include "../engine/QuantisationTiming.h"
 
@@ -144,6 +145,30 @@ namespace io
 			std::vector<int> AllowedMidiChannels = midi::AllMidiChannels;
 			std::array<midi::MidiChannelRoute, 16> MidiChannelRoutes{};
 
+			// Only the internal lane moves when missing media compacts a linked take.
+			// Station bus numbers in audioRoutes are external and stay unchanged.
+			bool RemapLocalSlot(unsigned oldSlot, unsigned newSlot)
+			{
+				if (oldSlot == newSlot) return true;
+				if (Mix.Mix == LoopMix::MIX_WIRE)
+				{
+					auto* wires = std::get_if<std::vector<unsigned long>>(&Mix.Params);
+					if (!wires || wires->size() != 1 || wires->front() != oldSlot) return false;
+					wires->front() = newSlot;
+				}
+				else
+				{
+					auto* pan = std::get_if<std::vector<double>>(&Mix.Params);
+					if (!pan || oldSlot >= pan->size()) return false;
+					for (unsigned i = 0; i < pan->size(); ++i)
+						if (i != oldSlot && (*pan)[i] != 0) return false;
+					(*pan)[newSlot] = (*pan)[oldSlot];
+					(*pan)[oldSlot] = 0;
+				}
+				Channel = newSlot;
+				return true;
+			}
+
 			static std::optional<Loop> FromJson(const Json::JsonPart& json);
 		};
 
@@ -218,6 +243,7 @@ namespace io
 			std::vector<MidiStream> MidiStreams;
 			// One destination-bus list per audio input (loop) mixer.
 			std::vector<std::vector<unsigned long>> AudioRoutes;
+			audio::StereoLinks StereoLinks;
 			// Presence is distinct from content: an explicit [] disconnects every input,
 			// while a missing field requests legacy one-to-one defaults.
 			bool HasAudioRoutes = false;
@@ -260,6 +286,8 @@ namespace io
 			std::array<midi::MidiChannelRoute, 16> MidiChannelRoutes{};
 			// One destination-output list per station bus mixer.
 			std::vector<std::vector<unsigned long>> AudioRoutes;
+			audio::StereoLinks StereoLinks;
+			std::vector<unsigned int> DisabledAutoLinks;
 			bool HasAudioRoutes = false;
 			std::string Id;
 			static std::optional<Station> FromJson(const Json::JsonPart& json);

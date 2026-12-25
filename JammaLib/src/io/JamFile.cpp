@@ -93,6 +93,53 @@ public:
 		return true;
 	}
 
+	static bool StereoLinks(const Json::JsonPart& json, audio::StereoLinks& links)
+	{
+		const auto field = Json::Field(json, "stereoLinks");
+		if (!field) return true;
+		const auto entries = Json::ArrayOrEmpty<Json::JsonPart>(field);
+		if (!entries || entries->size() > JamFile::MaxAudioRouteChannels) return false;
+		links.reserve(entries->size());
+		for (const auto& entry : *entries)
+		{
+			const auto left = Json::GetUnsigned(entry, "left");
+			const auto balance = Number(Json::Field(entry, "balance"));
+			if (!left || !balance || !std::isfinite(*balance) || *balance < -1.0 || *balance > 1.0)
+				return false;
+			links.push_back({ static_cast<unsigned int>(*left), static_cast<float>(*balance) });
+		}
+		return true;
+	}
+
+	static bool DisabledAutoLinks(const Json::JsonPart& json, std::vector<unsigned int>& gaps)
+	{
+		const auto field = Json::Field(json, "disabledAutoLinks");
+		if (!field) return true;
+		const auto values = Json::ArrayOrEmpty<unsigned long>(field);
+		if (!values || values->size() > JamFile::MaxAudioRouteChannels) return false;
+		gaps.reserve(values->size());
+		for (const auto value : *values)
+		{
+			if (value >= JamFile::MaxAudioRouteChannels - 1u) return false;
+			gaps.push_back(static_cast<unsigned int>(value));
+		}
+		return true;
+	}
+
+	static bool ValidStereoOwner(const audio::StereoLinks& links,
+		const std::vector<double>& levels,
+		const std::vector<std::vector<unsigned long>>& routes,
+		unsigned int outputLimit)
+	{
+		if (links.empty()) return true;
+		if (!audio::StereoLayout::Valid(links, static_cast<unsigned int>(levels.size()))
+			|| routes.size() > levels.size()) return false;
+		auto paddedRoutes = routes;
+		paddedRoutes.resize(levels.size());
+		if (!audio::StereoLayout::Compatible(links, paddedRoutes, outputLimit)) return false;
+		return audio::StereoLayout::ValidLevels(links, levels);
+	}
+
 	static bool MixerLevels(const Json::JsonPart& json, double& master, std::vector<double>& buses)
 	{
 		if (const auto level = Json::Field(json, "masterLevel"))
@@ -504,7 +551,20 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 		for (const auto& object : *stations)
 		{
 			if (auto station = Station::FromJson(object)) jam.Stations.push_back(std::move(*station));
-			else std::cout << "JamFile: skipped invalid station" << std::endl;
+			else
+			{
+				bool hasExplicitStereo = Json::Field(object, "stereoLinks")
+					|| Json::Field(object, "disabledAutoLinks");
+				if (const auto takes = Reader::MaterialArray(Json::Field(object, "takes")))
+					for (const auto& take : *takes)
+						hasExplicitStereo = hasExplicitStereo || Json::Field(take, "stereoLinks");
+				if (hasExplicitStereo)
+				{
+					std::cout << "JamFile: invalid explicit stereo state; rejecting session" << std::endl;
+					return std::nullopt;
+				}
+				std::cout << "JamFile: skipped invalid station" << std::endl;
+			}
 		}
 	}
 	if (!PerformanceGroupPersistence::Read(*json, jam) || !Reader::TriggerHistories(*json, jam))
@@ -571,8 +631,26 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 	for (const auto& station : jam.Stations)
 	{
 		if (!validRoutes(station.MidiChannelRoutes)) return fail("MIDI route recovery data exceeds import limits");
+		if (!Reader::ValidStereoOwner(station.StereoLinks, station.BusLevels,
+			station.AudioRoutes, static_cast<unsigned int>(MaxAudioRouteChannels)))
+			return fail("Invalid Station stereo links, levels, or routes");
+		std::vector<bool> disabled(MaxAudioRouteChannels, false);
+		for (const auto gap : station.DisabledAutoLinks)
+		{
+			if (gap >= MaxAudioRouteChannels - 1u || disabled[gap]
+				|| std::any_of(station.StereoLinks.begin(), station.StereoLinks.end(),
+					[gap](const auto& link) { return link.Left == gap; }))
+				return fail("Invalid Station disabled auto-link gaps");
+			disabled[gap] = true;
+		}
 		for (const auto& take : station.LoopTakes)
 		{
+			std::vector<double> loopLevels;
+			loopLevels.reserve(take.Loops.size());
+			for (const auto& loop : take.Loops) loopLevels.push_back(loop.Level);
+			if (!Reader::ValidStereoOwner(take.StereoLinks, loopLevels,
+				take.AudioRoutes, static_cast<unsigned int>(MaxAudioRouteChannels)))
+				return fail("Invalid take stereo links, levels, or routes");
 			if (!JamFile::ValidSavedRouting(take.VstChain, take.MidiChannelRoutes)) return fail("Invalid child MIDI routing");
 			for (const auto& loop : take.Loops)
 				if (!JamFile::ValidSavedRouting(loop.VstChain, loop.MidiChannelRoutes)) return fail("Invalid child MIDI routing");
@@ -824,6 +902,28 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 		}
 		return out + "]";
 	};
+	auto stereoLinksToJson = [&](const audio::StereoLinks& links) -> std::string {
+		std::ostringstream out;
+		out << "[";
+		for (std::size_t i = 0u; i < links.size(); ++i)
+		{
+			if (i) out << ",";
+			out << "{" << kvUlong("left", links[i].Left) << "," << kvDouble("balance", links[i].Balance) << "}";
+		}
+		out << "]";
+		return out.str();
+	};
+	auto unsignedArrayToJson = [&](const std::vector<unsigned int>& values) -> std::string {
+		std::ostringstream out;
+		out << "[";
+		for (std::size_t i = 0u; i < values.size(); ++i)
+		{
+			if (i) out << ",";
+			out << values[i];
+		}
+		out << "]";
+		return out.str();
+	};
 
 	if (jam.TransportInitialised && (jam.MasterLengthSamps == 0u || jam.MasterLengthSamps > MaxLoopLengthSamps))
 	{
@@ -908,7 +1008,12 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 			if (busIndex > 0) ss << ",";
 			ss << formatDouble(station.BusLevels[busIndex]);
 		}
-		ss << "],"
+		ss << "],";
+		if (!station.StereoLinks.empty())
+			ss << quoted("stereoLinks") << ":" << stereoLinksToJson(station.StereoLinks) << ",";
+		if (!station.DisabledAutoLinks.empty())
+			ss << quoted("disabledAutoLinks") << ":" << unsignedArrayToJson(station.DisabledAutoLinks) << ",";
+		ss
 			<< kvInt("stationphaseoffsetsamps", station.StationPhaseOffsetSamps) << ","
 			<< kvBool("muted", station.Muted) << ","
 			<< quoted("takes") << ":[";
@@ -925,7 +1030,10 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 				if (busIndex > 0) ss << ",";
 				ss << formatDouble(take.BusLevels[busIndex]);
 			}
-			ss << "],"
+			ss << "],";
+			if (!take.StereoLinks.empty())
+				ss << quoted("stereoLinks") << ":" << stereoLinksToJson(take.StereoLinks) << ",";
+			ss
 				<< kvBool("midiquantenabled", take.MidiQuantEnabled) << ","
 				<< kvInt("midiquantfraction", static_cast<std::int32_t>(take.MidiQuantFraction)) << ","
 				<< kvInt("takephaseoffsetsamps", take.TakePhaseOffsetSamps) << ","
@@ -1229,13 +1337,29 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(const Json::JsonPar
 	LoopTake take;
 	take.Name = Json::Value<std::string>(json, "name");
 	if (take.Name.empty() || !Reader::MixerLevels(json, take.MasterLevel, take.BusLevels)
-		|| !Reader::AudioRoutes(json, MaxLoopsPerTake, take)) return std::nullopt;
+			|| !Reader::AudioRoutes(json, MaxLoopsPerTake, take)
+			|| !Reader::StereoLinks(json, take.StereoLinks)) return std::nullopt;
 	take.Id = Json::Value<std::string>(json, "id");
 	if (const auto loops = Reader::MaterialArray(Json::Field(json, "loops")))
 	{
 		if (loops->size() > MaxLoopsPerTake) return std::nullopt;
 		for (const auto& object : *loops)
 			if (auto loop = Loop::FromJson(object)) take.Loops.push_back(std::move(*loop));
+			else if (!take.StereoLinks.empty()) return std::nullopt;
+	}
+	if (!take.StereoLinks.empty())
+	{
+		std::vector<double> levels;
+		levels.reserve(take.Loops.size());
+		for (const auto& loop : take.Loops) levels.push_back(loop.Level);
+		std::vector<std::vector<unsigned long>> routes = take.AudioRoutes;
+		if (!take.HasAudioRoutes)
+		{
+			routes.resize(levels.size());
+			for (std::size_t i = 0u; i < routes.size(); ++i) routes[i].push_back(static_cast<unsigned long>(i));
+		}
+		if (!Reader::ValidStereoOwner(take.StereoLinks, levels, routes,
+			static_cast<unsigned int>(MaxAudioRouteChannels))) return std::nullopt;
 	}
 
 	take.VstChain = Reader::VstChain(json);
@@ -1304,7 +1428,9 @@ std::optional<JamFile::Station> JamFile::Station::FromJson(const Json::JsonPart&
 	Station station;
 	station.Name = Json::Value<std::string>(json, "name");
 	if (station.Name.empty() || !Reader::MixerLevels(json, station.MasterLevel, station.BusLevels)
-		|| !Reader::AudioRoutes(json, MaxAudioRouteChannels, station)) return std::nullopt;
+		|| !Reader::AudioRoutes(json, MaxAudioRouteChannels, station)
+		|| !Reader::StereoLinks(json, station.StereoLinks)
+		|| !Reader::DisabledAutoLinks(json, station.DisabledAutoLinks)) return std::nullopt;
 	station.Id = Json::Value<std::string>(json, "id");
 	if (const auto field = Json::Field(json, "muted"))
 	{
@@ -1318,6 +1444,45 @@ std::optional<JamFile::Station> JamFile::Station::FromJson(const Json::JsonPart&
 		if (takes->size() > MaxTakesPerStation) return std::nullopt;
 		for (const auto& object : *takes)
 			if (auto take = LoopTake::FromJson(object)) station.LoopTakes.push_back(std::move(*take));
+			else if (Json::Field(object, "stereoLinks")) return std::nullopt;
+	}
+	{
+		std::vector<std::vector<unsigned long>> routes = station.AudioRoutes;
+		if (!station.HasAudioRoutes)
+		{
+			routes.resize(station.BusLevels.size());
+			for (std::size_t i = 0u; i < routes.size(); ++i) routes[i].push_back(static_cast<unsigned long>(i));
+		}
+		if (!Reader::ValidStereoOwner(station.StereoLinks, station.BusLevels, routes,
+			static_cast<unsigned int>(MaxAudioRouteChannels))) return std::nullopt;
+		std::vector<bool> seen(MaxAudioRouteChannels, false);
+		for (const auto gap : station.DisabledAutoLinks)
+		{
+			if (gap >= MaxAudioRouteChannels - 1u || seen[gap]
+				|| std::any_of(station.StereoLinks.begin(), station.StereoLinks.end(),
+					[gap](const auto& link) { return link.Left == gap; })) return std::nullopt;
+			seen[gap] = true;
+		}
+		std::vector<unsigned> destinationGaps;
+		for (const auto& link : station.StereoLinks) destinationGaps.push_back(link.Left);
+		for (const auto& take : station.LoopTakes)
+		{
+			if (take.StereoLinks.empty()) continue;
+			auto takeRoutes = take.AudioRoutes;
+			if (!take.HasAudioRoutes)
+			{
+				takeRoutes.resize(take.Loops.size());
+				for (std::size_t i = 0u; i < takeRoutes.size(); ++i) takeRoutes[i].push_back(static_cast<unsigned long>(i));
+			}
+			if (takeRoutes.size() > take.Loops.size()) return std::nullopt;
+			takeRoutes.resize(take.Loops.size());
+			if (!audio::StereoLayout::Compatible(take.StereoLinks, takeRoutes,
+				static_cast<unsigned int>(station.BusLevels.size()))) return std::nullopt;
+			for (const auto& link : take.StereoLinks)
+				for (const auto destination : takeRoutes[link.Left])
+					if (!audio::StereoLayout::Reserve(destinationGaps, static_cast<unsigned int>(destination)))
+						return std::nullopt;
+		}
 	}
 	station.StationPhaseOffsetSamps = Reader::Offset(json, "stationphaseoffsetsamps");
 	station.AllowedMidiChannels = ParseAllowedMidiChannels(json).value_or(std::vector<int>{});

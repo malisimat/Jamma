@@ -1,4 +1,5 @@
 #pragma once
+#include "../audio/RackMix.h"
 #include "../vst/ChildRackState.h"
 #include "../audio/InputHistory.h"
 #include "../audio/PlaybackRate.h"
@@ -98,7 +99,7 @@ namespace engine
 	public:
 		static std::optional<std::shared_ptr<LoopTake>> FromFile(LoopTakeParams takeParams,
 			io::JamFile::LoopTake takeStruct,
-			std::wstring dir);
+			std::wstring dir, std::vector<unsigned>* emittedLoopIndices = nullptr);
 		static audio::AudioMixerParams GetMixerParams(utils::Size2d loopSize,
 			audio::BehaviourParams behaviour);
 
@@ -175,6 +176,12 @@ namespace engine
 		double MasterLevelForExport() const;
 		std::vector<double> BusLevelsForExport() const;
 		bool RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels);
+		bool RestoreStereoLinks(audio::StereoLinks links);
+		void StageCaptureLinks(const std::vector<unsigned>& slots);
+		friend class Station;
+		const audio::StereoLinks& GetStereoLinks() const { return _stereoLinks; }
+		bool ToggleStereoLink(unsigned left);
+		bool SetChannelControl(unsigned channel, double value);
 		bool RestoreAudioRoutes(const std::vector<std::vector<unsigned long>>& routes);
 		LoopTakeState TakeState() const;
 		unsigned int FrozenAudioSourceAgeSamps() const noexcept override { return _triggerCaptureConfigured ? _triggerCaptureTiming.SourceAgeSamps : 0u; }
@@ -565,6 +572,7 @@ namespace engine
             bool OrdinaryAudioCapture = false;
 			std::vector<std::shared_ptr<audio::AudioBuffer>> AudioBuffers;
 			std::vector<std::shared_ptr<audio::AudioMixer>> OutputMixers;
+			std::shared_ptr<audio::RackMix> Mix;
 			std::vector<float> VstBlockScratch;
 			std::vector<float*> VstBlockPtrs;
 			std::vector<float> InstrumentScratch;
@@ -787,6 +795,15 @@ namespace engine
 		ninjam::SyncPhaseMap _recordingPhaseMap;
 		std::atomic<bool> _isPunchInActive;
 		std::atomic<bool> _isMidiPunchInActive;
+		std::weak_ptr<class Station> _routingStation;
+		std::vector<unsigned> _capturePairs;
+		bool _pendingAutoLink = false;
+		audio::StereoLinks _stereoLinks;
+		std::shared_ptr<audio::RackMix> _mix;
+		std::vector<double> _ChannelLevels() const;
+		std::string _LinkError(unsigned left) const;
+		bool _CanRoute(const audio::StereoLinks& links, const audio::StereoRows& rows) const;
+		void _RefreshMix(bool routesChanged);
 		std::shared_ptr<gui::GuiRack> _guiRack;
 		graphics::TakePresentation _takeVisuals;
 		std::shared_ptr<audio::AudioMixer> _masterMixer;

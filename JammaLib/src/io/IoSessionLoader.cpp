@@ -4,6 +4,7 @@
 #include "../midi/MidiLoop.h"
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <utility>
 
@@ -86,6 +87,14 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 	stationParams.Name = stationStruct.Name;
 	stationParams.Id = stationStruct.Id;
 	auto station = std::make_shared<Station>(stationParams, mixerParams);
+	// Linked bus indices and remembered gaps are meaningful against the complete
+	// saved mixer bank, even when the current device has a narrower DAC.
+	const bool hasSavedStereoState = !stationStruct.StereoLinks.empty()
+		|| !stationStruct.DisabledAutoLinks.empty()
+		|| std::any_of(stationStruct.LoopTakes.begin(), stationStruct.LoopTakes.end(),
+			[](const auto& take) { return !take.StereoLinks.empty(); });
+	if (hasSavedStereoState)
+		station->SetNumBusChannels(static_cast<unsigned int>(stationStruct.BusLevels.size()));
 	station->SetRetainedMuted(stationStruct.Muted); // Before any restored take is attached/published.
 	station->SetStationPhaseOffsetSamps(stationStruct.StationPhaseOffsetSamps);
 	station->SetAllowedMidiChannels(stationStruct.AllowedMidiChannels);
@@ -162,22 +171,61 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 		// histories and source references survive migration to the explicit Id.
 		takeParams.Id = !takeStruct.Id.empty() ? takeStruct.Id :
 			!takeStruct.Name.empty() ? takeStruct.Name : utils::GetGuid();
-		auto take = LoopTake::FromFile(takeParams, takeStruct, dir);
+		std::vector<unsigned> emitted;
+		auto take = LoopTake::FromFile(takeParams, takeStruct, dir, &emitted);
 
 		if (take.has_value())
 		{
 			station->AddTake(take.value());
+			const auto missing = (std::numeric_limits<unsigned>::max)();
+			auto compactLinks = takeStruct.StereoLinks;
+			for (auto& link : compactLinks)
+			{
+				if (link.Left + 1u >= emitted.size()
+					|| emitted[link.Left] == missing
+					|| emitted[link.Left + 1u] != emitted[link.Left] + 1u)
+				{
+					const bool leftRestored = link.Left < emitted.size() && emitted[link.Left] != missing;
+					const bool rightRestored = link.Left + 1u < emitted.size() && emitted[link.Left + 1u] != missing;
+					if (leftRestored || rightRestored)
+						std::cout << "Load: skipped Loop left one side of a stereo pair mono in take "
+							<< takeStruct.Name << std::endl;
+					link.Left = missing;
+					continue;
+				}
+				link.Left = emitted[link.Left];
+			}
+			std::erase_if(compactLinks, [](const auto& link) {
+				return link.Left == missing;
+			});
+			if (takeStruct.HasAudioRoutes)
+			{
+				const auto emittedCount = static_cast<std::size_t>(std::count_if(emitted.begin(), emitted.end(),
+					[missing](unsigned value) { return value != missing; }));
+				std::vector<std::vector<unsigned long>> compactRoutes(emittedCount);
+				for (std::size_t savedIndex = 0u; savedIndex < emitted.size(); ++savedIndex)
+					if (emitted[savedIndex] != missing
+						&& savedIndex < takeStruct.AudioRoutes.size())
+						compactRoutes[emitted[savedIndex]] = takeStruct.AudioRoutes[savedIndex];
+				if (!take.value()->RestoreAudioRoutes(compactRoutes))
+				{
+					std::cout << "Load: invalid audio routes in take " << takeStruct.Name << std::endl;
+					return std::nullopt;
+				}
+			}
 			// AddTake establishes the station bus count. Saved routes are applied
 			// afterwards so its normal one-to-one defaults cannot overwrite them.
-			if (takeStruct.HasAudioRoutes && !take.value()->RestoreAudioRoutes(takeStruct.AudioRoutes))
+			if (!take.value()->RestoreStereoLinks(std::move(compactLinks)))
 			{
-				std::cout << "Load: invalid audio routes in take " << takeStruct.Name << std::endl;
+				std::cout << "Load: invalid stereo links in take " << takeStruct.Name << std::endl;
 				return std::nullopt;
 			}
 		}
 
 		takeCount++;
 	}
+	if (hasSavedStereoState && !stationStruct.HasAudioRoutes)
+		station->SetNumDacChannels(station->NumBusChannels());
 	if (stationStruct.HasAudioRoutes && !station->RestoreAudioRoutes(stationStruct.AudioRoutes))
 	{
 		std::cout << "Load: invalid audio routes in station " << stationStruct.Name << std::endl;
@@ -185,6 +233,11 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 	}
 	if (!station->RestoreMixerLevels(stationStruct.MasterLevel, stationStruct.BusLevels))
 		return std::nullopt;
+	if (!station->RestoreStereoLinks(stationStruct.StereoLinks, stationStruct.DisabledAutoLinks))
+	{
+		std::cout << "Load: invalid stereo links in Station " << stationStruct.Name << std::endl;
+		return std::nullopt;
+	}
 	// Empty stations are valid saved state: a station may contain its VST chain,
 	// routing configuration, or simply be ready for a new take. Only malformed
 	// station data should prevent the station from being reconstructed.
@@ -305,8 +358,19 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 			stationParams.ModelPosition += { 600, 0 };
 		}
 		else
+		{
+			if (!stationStruct.StereoLinks.empty() || !stationStruct.DisabledAutoLinks.empty() ||
+				std::ranges::any_of(stationStruct.LoopTakes, [](const auto& take) { return !take.StereoLinks.empty(); }))
+			{
+				result.FatalError = true;
+				result.Stations.clear();
+				result.StationDescriptors.clear();
+				std::cout << "[LOAD] Explicit Station stereo state could not be restored; rejecting session." << std::endl;
+				return result;
+			}
 			std::cout << "[LOAD] Station descriptor " << stationDescriptorIndex << " '" << stationStruct.Name
 				<< "' was not constructed; continuing with the remaining stations." << std::endl;
+		}
 		stationDescriptorIndex++;
 	}
 	std::cout << "[LOAD] Constructed " << result.Stations.size() << " of " << restoredJam.Stations.size()

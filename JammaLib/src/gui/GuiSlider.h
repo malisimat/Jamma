@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -8,6 +9,7 @@
 #include "../utils/CommonTypes.h"
 #include "../actions/GuiAction.h"
 #include "GuiElement.h"
+#include "GuiLabel.h"
 #include "ActionSender.h"
 #include "ActionUndo.h"
 // Forward declaration to avoid circular include (AudioMixer.h -> GuiSlider.h).
@@ -161,6 +163,15 @@ namespace gui
 		void SetMixer(std::shared_ptr<audio::AudioMixer> mixer);
 		std::shared_ptr<audio::AudioMixer> Mixer() const { return _mixer.lock(); }
 		void SetVuVisible(bool visible);
+		void SetBalanceControl(bool enabled);
+		void SetBalanceFader(double gain);
+		void InvalidateUndoHistory() noexcept
+		{
+			// The owner has already accepted the old gesture. A normal pointer
+			// cancellation would send its rollback to the newly bound control.
+			_isDragging = false;
+			++_undoEpoch;
+		}
 
 	protected:
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
@@ -223,5 +234,10 @@ namespace gui
 		double _initValue;
 		std::weak_ptr<audio::AudioMixer> _mixer;
 		bool _vuVisible = true; // UI owner only; never gates audio publication.
+		bool _balanceControl = false;
+		double _balanceFader = 1.0;
+		std::shared_ptr<GuiLabel> _balanceReadout;
+		graphics::Image _balanceKnobImage;
+		std::uint64_t _undoEpoch = 0;
 	};
 }

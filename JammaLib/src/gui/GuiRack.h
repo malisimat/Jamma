@@ -8,8 +8,10 @@
 #include "GuiSlider.h"
 #include "GuiToggle.h"
 #include "GuiRouter.h"
+#include "GuiLabel.h"
 #include "GuiStationLabel.h"
 #include "ActionReceiver.h"
+#include "../audio/StereoLinks.h"
 
 namespace gui
 {
@@ -59,9 +61,20 @@ namespace gui
 	{
 	public:
 		GuiRack(GuiRackParams params);
+		void Draw(base::DrawContext& ctx) override;
+		struct StereoHooks
+		{
+			std::function<std::string(unsigned int)> LinkError;
+			std::function<void(unsigned int)> ToggleLink;
+			std::function<bool(const audio::StereoRows&)> CanRoute;
+		};
+		StereoHooks Stereo;
+		void SetStereoLinks(const audio::StereoLinks& links, const std::vector<double>& levels);
+		void RefreshStereoAvailability();
 
 	public:
 		static constexpr unsigned int RackStateNotificationIndex = ~0u;
+		static constexpr unsigned int StereoLinkToggleBaseIndex = 0x80000000u;
 		static constexpr unsigned int MidiGridOpenedNotificationIndex = ~0u - 2u;
 		static constexpr unsigned int MidiChannelToggleBaseIndex = 100u;
 		static std::shared_ptr<GuiToggle> MakeMidiChannelToggle(unsigned int channel);
@@ -159,6 +172,9 @@ namespace gui
 		std::shared_ptr<gui::GuiToggle> _channelToggle;
 		std::shared_ptr<base::GuiElement> _channelPanel;
 		std::vector<std::shared_ptr<gui::GuiSlider>> _channelSliders;
+		std::vector<std::shared_ptr<gui::GuiToggle>> _stereoToggles;
+		std::shared_ptr<GuiLabel> _stereoTooltipLabel;
+		audio::StereoLinks _stereoLinks;
 		std::shared_ptr<gui::GuiToggle> _routerToggle;
 		std::shared_ptr<base::GuiElement> _routerPanel;
 		std::shared_ptr<gui::GuiRouter> _router;

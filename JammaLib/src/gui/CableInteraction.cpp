@@ -224,6 +224,26 @@ bool CableInteraction::SameSource(const io::RigFileRouting::Source& lhs,
 	return lhs.Kind == rhs.Kind && lhs.AdcChannel == rhs.AdcChannel && lhs.MidiDevice == rhs.MidiDevice;
 }
 
+std::optional<unsigned int> CableInteraction::_StereoPairForSlot(const io::RigFile& rig,
+	size_t triggerIndex, size_t slot)
+{
+	if (triggerIndex >= rig.Triggers.size()) return std::nullopt;
+	const auto& capture = rig.Triggers[triggerIndex].CaptureInputs;
+	for (const auto leftSlot : capture.StereoLinks)
+		if (leftSlot + 1u < capture.Audio.size() && (slot == leftSlot || slot == leftSlot + 1u))
+			return capture.Audio[leftSlot].Channel;
+	return std::nullopt;
+}
+
+std::optional<std::pair<unsigned int, bool>> CableInteraction::_StereoSideForAdc(
+	const io::RigFile& rig, unsigned int channel)
+{
+	for (const auto left : rig.StereoLinks)
+		if (channel == left) return std::pair{ left, false };
+		else if (channel == left + 1u) return std::pair{ left, true };
+	return std::nullopt;
+}
+
 bool CableInteraction::Compatible(const Drag& drag, const Endpoint& candidate, const io::RigFile& rig)
 {
 	if (candidate.Continuation || !candidate.Available || !drag.Fixed.Available ||
@@ -249,8 +269,20 @@ bool CableInteraction::Compatible(const Drag& drag, const Endpoint& candidate, c
 			const auto& trigger = rig.Triggers[triggerIndex];
 			const auto& source = candidate.Source.value();
 			if (source.Kind == io::RigFileRouting::SourceKind::Adc)
+			{
+				if (drag.OriginalSource && drag.OriginalSource->Kind == io::RigFileRouting::SourceKind::Adc)
+				{
+					const auto oldSide = _StereoSideForAdc(rig, drag.OriginalSource->AdcChannel);
+					const auto newSide = _StereoSideForAdc(rig, source.AdcChannel);
+					if (oldSide || newSide)
+						return oldSide && newSide && oldSide->second == newSide->second &&
+							_StereoPairForSlot(rig, triggerIndex, drag.Route.RouteIndex).has_value() &&
+							io::RigFileRouting::ReplaceStereoAdcPairInput(rig, triggerIndex,
+								oldSide->first, newSide->first).has_value();
+				}
 				return std::ranges::find(trigger.CaptureInputs.Audio, source.AdcChannel, &io::RigFile::AudioInput::Channel) == trigger.CaptureInputs.Audio.end() ||
 					(drag.OriginalSource.has_value() && SameSource(drag.OriginalSource.value(), source));
+			}
 			return std::find(trigger.CaptureInputs.Midi.begin(), trigger.CaptureInputs.Midi.end(), source.MidiDevice) == trigger.CaptureInputs.Midi.end() ||
 				(drag.OriginalSource.has_value() && SameSource(drag.OriginalSource.value(), source));
 		}
@@ -261,7 +293,17 @@ bool CableInteraction::Compatible(const Drag& drag, const Endpoint& candidate, c
 			return false;
 		const auto& source = drag.Fixed.Source.value();
 		if (source.Kind == io::RigFileRouting::SourceKind::Adc)
+		{
+			const auto pair = _StereoSideForAdc(rig, source.AdcChannel);
+			if (pair)
+			{
+				const auto& audio = rig.Triggers[triggerIndex].CaptureInputs.Audio;
+				const auto left = std::ranges::find(audio, pair->first, &io::RigFile::AudioInput::Channel);
+				const auto right = std::ranges::find(audio, pair->first + 1u, &io::RigFile::AudioInput::Channel);
+				return left == audio.end() && right == audio.end();
+			}
 			return std::ranges::find(trigger.CaptureInputs.Audio, source.AdcChannel, &io::RigFile::AudioInput::Channel) == trigger.CaptureInputs.Audio.end();
+		}
 		return std::find(trigger.CaptureInputs.Midi.begin(), trigger.CaptureInputs.Midi.end(), source.MidiDevice) == trigger.CaptureInputs.Midi.end();
 	}
 	if (drag.MovingEnd == End::Start)
@@ -299,6 +341,7 @@ void CableInteraction::Update(Drag& drag,
 	float hysteresis, const EndpointFilter& filter)
 {
 	drag.Pointer = pointer;
+	drag.InvalidDrop = false;
 	if (drag.Snap)
 	{
 		const auto current = std::find_if(endpoints.begin(), endpoints.end(), [&drag, &filter](const auto& endpoint)
@@ -318,7 +361,17 @@ void CableInteraction::Update(Drag& drag,
 	if (const auto nearest = NearestViable(drag, endpoints, rig, radius, filter))
 		drag.Snap = endpoints[*nearest];
 	else
+	{
 		drag.Snap.reset();
+		// An incompatible socket is not empty space. Dropping there must not
+		// unplug an existing pair or one end of a mono replacement.
+		if (drag.Route.Kind == RouteKind::Capture && !rig.StereoLinks.empty())
+			drag.InvalidDrop = std::ranges::any_of(endpoints, [&](const Endpoint& socket) {
+				return HitTest(socket, pointer, radius) && (drag.Route.Stereo ||
+					(socket.Source && socket.Source->Kind == io::RigFileRouting::SourceKind::Adc &&
+						_StereoSideForAdc(rig, socket.Source->AdcChannel).has_value()));
+			});
+	}
 }
 
 std::pair<utils::Position2d, utils::Position2d> CableInteraction::Preview(const Drag& drag)
@@ -336,6 +389,7 @@ void CableInteraction::Cancel(std::optional<Drag>& drag)
 
 CableInteraction::Release CableInteraction::ReleaseToCandidate(const Drag& drag, const io::RigFile& rig)
 {
+	if (drag.InvalidDrop) return {};
 	if (drag.Route.Kind == RouteKind::Station)
 	{
 		if (drag.Route.TriggerIndex >= rig.Triggers.size())
@@ -357,6 +411,34 @@ CableInteraction::Release CableInteraction::ReleaseToCandidate(const Drag& drag,
 		if (!drag.Fixed.Available || !drag.Fixed.Source.has_value() || !drag.Fixed.Source->Available)
 			return {};
 		const auto& source = drag.Fixed.Source.value();
+		if (source.Kind == io::RigFileRouting::SourceKind::Adc)
+		{
+			const auto pair = _StereoSideForAdc(rig, source.AdcChannel);
+			if (pair)
+			{
+				std::optional<io::RigFile> candidate;
+				bool leftMonitor = false, rightMonitor = false;
+				if (drag.OriginalSource)
+				{
+					if (drag.Route.TriggerIndex >= rig.Triggers.size() ||
+						!_StereoPairForSlot(rig, drag.Route.TriggerIndex, drag.Route.RouteIndex)) return {};
+					const auto& audio = rig.Triggers[drag.Route.TriggerIndex].CaptureInputs.Audio;
+					const auto left = std::ranges::find(audio, pair->first, &io::RigFile::AudioInput::Channel);
+					const auto right = std::ranges::find(audio, pair->first + 1u, &io::RigFile::AudioInput::Channel);
+					if (left == audio.end() || right == audio.end() || right != left + 1) return {};
+					leftMonitor = left->Monitor;
+					rightMonitor = right->Monitor;
+					candidate = io::RigFileRouting::WithoutStereoAdcPairInput(rig, drag.Route.TriggerIndex, pair->first);
+					if (!candidate) return {};
+				}
+				if (!drag.Snap)
+					return candidate ? Release{ std::move(candidate), true } : Release{};
+				if (!drag.Snap->Available || drag.Snap->Kind != EndpointKind::TriggerInput || !drag.Snap->TriggerIndex) return {};
+				const auto& base = candidate ? *candidate : rig;
+				return { io::RigFileRouting::WithStereoAdcPairInput(base, *drag.Snap->TriggerIndex,
+					pair->first, leftMonitor, rightMonitor), true };
+			}
+		}
 		std::optional<io::RigFile> candidate;
 		if (drag.OriginalSource.has_value())
 		{
@@ -385,11 +467,29 @@ CableInteraction::Release CableInteraction::ReleaseToCandidate(const Drag& drag,
 	const auto original = drag.OriginalSource;
 	if (drag.Route.TriggerIndex >= rig.Triggers.size())
 		return {};
+	if (original && original->Kind == io::RigFileRouting::SourceKind::Adc)
+	{
+		const auto oldSide = _StereoSideForAdc(rig, original->AdcChannel);
+		if (oldSide)
+		{
+			if (!drag.Snap)
+				return { io::RigFileRouting::WithoutStereoAdcPairInput(rig, drag.Route.TriggerIndex, oldSide->first), true };
+			if (!drag.Snap->Source || drag.Snap->Source->Kind != io::RigFileRouting::SourceKind::Adc) return {};
+			const auto newSide = _StereoSideForAdc(rig, drag.Snap->Source->AdcChannel);
+			if (!newSide || newSide->second != oldSide->second) return {};
+			return { io::RigFileRouting::ReplaceStereoAdcPairInput(rig, drag.Route.TriggerIndex,
+				oldSide->first, newSide->first), true };
+		}
+	}
 	if (!original.has_value() && drag.Snap.has_value() && drag.Snap->Source.has_value())
 	{
 		const auto& source = drag.Snap->Source.value();
 		if (source.Kind == io::RigFileRouting::SourceKind::Adc)
+		{
+			if (const auto pair = _StereoSideForAdc(rig, source.AdcChannel))
+				return { io::RigFileRouting::WithStereoAdcPairInput(rig, drag.Route.TriggerIndex, pair->first), true };
 			return { io::RigFileRouting::WithAdcInput(rig, drag.Route.TriggerIndex, source.AdcChannel), true };
+		}
 		return { io::RigFileRouting::WithMidiInput(rig, drag.Route.TriggerIndex, source.MidiDevice), true };
 	}
 	if (!original.has_value())

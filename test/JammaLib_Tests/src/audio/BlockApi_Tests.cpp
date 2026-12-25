@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 #include "audio/AudioBuffer.h"
 #include "audio/AudioMixer.h"
+#include "audio/RackMix.h"
 #include "audio/BufferBank.h"
 #include "audio/ChannelMixer.h"
 #include "audio/InterpolatedValue.h"
@@ -563,4 +564,30 @@ TEST(BlockApi, MultiSinkBlockWriteChannel) {
 		ASSERT_FLOAT_EQ(ch0->Samples[i], (float)i * 0.01f);
 		ASSERT_FLOAT_EQ(ch1->Samples[i], (float)i * -0.01f);
 	}
+}
+
+TEST(BlockApi, StereoMixKeepsBothTargetsAndOutputSpansFromOneBlock)
+{
+	audio::RackMix bank;
+	const audio::StereoRows initial{{1, 3}, {2, 4}};
+	bank.Publish({.75, .375}, &initial);
+	const auto& rendering = bank.Read();
+	const auto outputAddress = rendering.Outputs.get();
+	ASSERT_DOUBLE_EQ(*rendering.Target(0), .75);
+	// Simulate a burst of edits between rendering the left and right Loops.
+	for (unsigned edit = 0; edit < 100; ++edit)
+		bank.Publish({0., .5});
+	bank.Collect();
+	EXPECT_DOUBLE_EQ(*rendering.Target(1), .375);
+	EXPECT_EQ(rendering.Outputs->at(1), (std::vector<unsigned>{2, 4}));
+	const auto& next = bank.Read();
+	EXPECT_EQ(outputAddress, next.Outputs.get());
+	EXPECT_DOUBLE_EQ(*next.Target(0), 0.);
+	EXPECT_DOUBLE_EQ(*next.Target(1), .5);
+	const audio::StereoRows changed{{}, {}};
+	bank.Publish({.25, .5}, &changed);
+	EXPECT_FALSE(next.Outputs->at(0).empty());
+	const auto& cleared = bank.Read();
+	EXPECT_TRUE(cleared.Outputs->at(0).empty());
+	EXPECT_TRUE(cleared.Outputs->at(1).empty());
 }

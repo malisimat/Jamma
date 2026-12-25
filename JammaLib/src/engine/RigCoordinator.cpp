@@ -19,7 +19,8 @@ bool RigCoordinator::_EquivalentActivation(const io::RigFile::Trigger& lhs,
 bool RigCoordinator::_EquivalentCaptureRouting(const io::RigFile::Trigger& lhs,
 	const io::RigFile::Trigger& rhs) noexcept
 {
-	return lhs.CaptureInputs.Midi == rhs.CaptureInputs.Midi && std::ranges::equal(
+	return lhs.CaptureInputs.Midi == rhs.CaptureInputs.Midi &&
+		lhs.CaptureInputs.StereoLinks == rhs.CaptureInputs.StereoLinks && std::ranges::equal(
 		lhs.CaptureInputs.Audio, rhs.CaptureInputs.Audio, std::ranges::equal_to{},
 		&io::RigFile::AudioInput::Channel, &io::RigFile::AudioInput::Channel);
 }
@@ -153,7 +154,7 @@ RigCoordinator::SnapshotPtr RigCoordinator::_BuildSnapshot(std::uint64_t revisio
 		auto overdubMixer = std::make_shared<audio::AudioMixer>(Trigger::GetOverdubMixerParams(channels));
 		auto overdubWriter = Trigger::CreateBounceWriter(overdubMixer);
 		snapshot->Triggers.push_back({ fileTrigger.Id, triggerIndex, instance, stationIndex, std::make_shared<const std::string>(fileTrigger.Name), receiver,
-			std::move(channels), fileTrigger.CaptureInputs.Midi,
+			std::move(channels), fileTrigger.CaptureInputs.StereoLinks, fileTrigger.CaptureInputs.Midi,
 			std::move(overdubMixer), std::move(overdubWriter), receiver });
 	}
 	if (acceptedSnapshot)

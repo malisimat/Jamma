@@ -251,8 +251,8 @@ namespace audio
 		void WriteBlock(const std::shared_ptr<base::MultiAudioSink>& dest,
 			const float* srcBuf,
 			unsigned int numSamps, const std::span<const unsigned int>* stationOutputs = nullptr,
-			LiveInputMonitor* monitor = nullptr);
-		void Offset(unsigned int numSamps);
+			LiveInputMonitor* monitor = nullptr, const double* target = nullptr);
+		void Offset(unsigned int numSamps, const double* target = nullptr);
 		void SetChannels(std::vector<unsigned int> channels);
 		// Owner-side readback of wire and merge output routing.
 		std::vector<unsigned int> RoutedOutputs() const;
@@ -290,7 +290,7 @@ namespace audio
 		std::atomic<std::uint64_t> _replacementAuditionRevision{0u};
 		double _appliedFadeTarget = DefaultLevel; // Audio owner only after publication.
 		std::atomic<double> _publishedFadeLevel{ DefaultLevel };
-		void _ApplyFadeTargetAtAudioBoundary() noexcept;
+		void _ApplyFadeTargetAtAudioBoundary(const double* resolved) noexcept;
 		std::unique_ptr<MixBehaviour> _behaviour;
 		std::unique_ptr<InterpolatedValue> _fade;
 		gui::GuiVu _vu;

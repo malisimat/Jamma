@@ -350,6 +350,69 @@ TEST(AudioFlow, TriggerBounceRoutesSourceLoopsToMatchingTargetChannels)
 	}
 }
 
+TEST(AudioFlow, LinkedOverdubBouncesDrySlotsAndAppliesInheritedGainOnce)
+{
+	const unsigned int numChans = 2u;
+	const unsigned int blockSize = 16u;
+	const unsigned long loopLength = 64ul;
+	const unsigned long totalRecord = constants::MaxLoopFadeSamps + loopLength;
+
+	auto sourceTake = MakeTake();
+	sourceTake->SetNumBusChannels(numChans);
+	sourceTake->Record({}, "test");
+	auto sourceLoop0 = sourceTake->AddLoop(0u, "test");
+	auto sourceLoop1 = sourceTake->AddLoop(1u, "test");
+	sourceLoop0->Record();
+	sourceLoop1->Record();
+	sourceTake->CommitChanges();
+
+	std::vector<float> sourceData0(totalRecord, 0.0f);
+	std::vector<float> sourceData1(totalRecord, 0.0f);
+	for (unsigned long i = constants::MaxLoopFadeSamps; i < totalRecord; ++i)
+	{
+		auto sampleIndex = static_cast<float>((i - constants::MaxLoopFadeSamps) + 1ul);
+		sourceData0[i] = sampleIndex * 0.01f;
+		sourceData1[i] = sampleIndex * -.03f;
+	}
+
+	WriteLoopSamples(sourceLoop0, sourceData0);
+	WriteLoopSamples(sourceLoop1, sourceData1);
+	sourceTake->Play(constants::MaxLoopFadeSamps, loopLength, 0u);
+
+	ASSERT_TRUE(sourceTake->ToggleStereoLink(0));
+	ASSERT_TRUE(sourceTake->SetChannelControl(0, .75));
+	ASSERT_TRUE(sourceTake->SetChannelControl(1, -.5));
+	sourceLoop0->Mixer()->Offset(4096);
+	sourceLoop1->Mixer()->Offset(4096);
+	auto targetTake = MakeTake();
+	targetTake->SetNumBusChannels(numChans);
+	targetTake->Overdub({ 0u, 1u }, "test", {}, {}, sourceTake);
+	targetTake->CommitChanges();
+	ASSERT_EQ(targetTake->GetStereoLinks(), sourceTake->GetStereoLinks());
+	for (auto& loop : targetTake->GetLoops()) loop->Mixer()->Offset(4096);
+
+	// Align writes to the playable loop region [MaxLoopFadeSamps, ...).
+	targetTake->EndMultiWrite(constants::MaxLoopFadeSamps, true, Audible::AUDIOSOURCE_BOUNCE);
+
+	TriggerParams trigParams;
+	trigParams.InputChannels = { 0u };
+	auto trigger = std::make_shared<Trigger>(trigParams);
+
+	sourceTake->WriteBlock(targetTake, trigger, 0, blockSize);
+	targetTake->EndMultiWrite(blockSize, true, Audible::AUDIOSOURCE_BOUNCE);
+	targetTake->Play(constants::MaxLoopFadeSamps, loopLength, 0u);
+
+	auto sink = std::make_shared<test::MultiChannelCaptureSink>(2u, blockSize);
+	targetTake->WriteBlock(sink, nullptr, 0, blockSize);
+	targetTake->EndMultiPlay(blockSize);
+
+	for (unsigned int s = 0u; s < blockSize; ++s)
+	{
+		ASSERT_FLOAT_EQ(sink->Samples(0u)[s], static_cast<float>(s + 1u) * 0.01f * .75f);
+		ASSERT_FLOAT_EQ(sink->Samples(1u)[s], static_cast<float>(s + 1u) * -.03f * .375f);
+	}
+}
+
 TEST(AudioFlow, OverdubPreservesSourceSlotsAfterInputRouteShrinks)
 {
 	const unsigned int blockSize = 16u;

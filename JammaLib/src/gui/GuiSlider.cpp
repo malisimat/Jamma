@@ -13,6 +13,17 @@ using namespace actions;
 using graphics::GlDrawContext;
 using resources::ResourceLib;
 
+namespace gui
+{
+	class GuiSliderUndo : public GuiActionUndo
+	{
+	public:
+		GuiSliderUndo(double value, std::weak_ptr<ActionSender> sender, std::uint64_t epoch)
+			: GuiActionUndo(value, std::move(sender)), Epoch(epoch) {}
+		std::uint64_t Epoch;
+	};
+}
+
 double GuiSliderParams::ValueToFraction(double value) const
 {
 	if (!(Max > Min))
@@ -94,8 +105,20 @@ GuiSlider::GuiSlider(GuiSliderParams params) :
 	_scaleTrackSizeApplied(false),
 	_valueOffset(0.0),
 	_initValue(params.InitValue),
-	_mixer()
+	_mixer(),
+	_balanceReadout(nullptr),
+	_balanceKnobImage(_MakeScaleImageParams("stereo_balance_knob", {24u, 24u}))
 {
+	GuiLabelParams readout;
+	readout.String = "L100 R100";
+	readout.Size = readout.MinSize = {params.Size.Width, 16u};
+	readout.Position = {0, 0};
+	readout.FontSize = graphics::FontOptions::FONT_SMALL;
+	readout.CenterHorizontally = true;
+	readout.GuiPassThrough = true;
+	_balanceReadout = std::make_shared<GuiLabel>(readout);
+	_balanceReadout->SetVisible(false);
+	_children.push_back(_balanceReadout);
 	SetValue(params.InitValue);
 	_initDragPos = _dragElement.Position();
 }
@@ -171,12 +194,12 @@ void GuiSlider::SetEnabled(bool enabled)
 void GuiSlider::Draw(DrawContext & ctx)
 {
 	if (!IsVisible()) return;
-	GuiElement::Draw(ctx);
+	if (!_balanceControl) GuiElement::Draw(ctx);
 
 	auto &glCtx = dynamic_cast<GlDrawContext&>(ctx);
 	auto pos = Position();
 	glCtx.PushMvp(glm::translate(glm::mat4(1.0), glm::vec3(pos.X, pos.Y, 0.f)));
-	if (_isVisible && _sliderParams.ScaleMarksEnabled)
+	if (!_balanceControl && _isVisible && _sliderParams.ScaleMarksEnabled)
 	{
 		_EnsureScaleLayout();
 		const auto previousTint = glCtx.GetUniform("TintColor");
@@ -230,11 +253,32 @@ void GuiSlider::Draw(DrawContext & ctx)
 		else
 			glCtx.SetUniform("TintColor", glm::vec3(1.0f));
 	}
-	_dragElement.Draw(ctx);
+	if (!_balanceControl)
+		_dragElement.Draw(ctx);
+	else
+	{
+		// Rotate around the fixed centre. The whole strip still accepts vertical drags.
+		const auto centre = glm::vec3(GetSize().Width * .5f, GetSize().Height * .5f + 5.f, 0.f);
+		auto transform = glm::translate(glm::mat4(1.f), centre);
+		transform = glm::rotate(transform, glm::radians(-135.f * static_cast<float>(Value())), glm::vec3(0, 0, 1));
+		glCtx.PushMvp(glm::translate(transform, glm::vec3(-12.f, -12.f, 0.f)));
+		_balanceKnobImage.Draw(ctx);
+		glCtx.PopMvp();
+	}
 
 	auto mixer = _mixer.lock();
 	if (mixer && _vuVisible)
 		mixer->DrawVu(ctx, GetSize());
+	if (_balanceControl && _balanceReadout)
+	{
+		const auto left = static_cast<int>(std::lround(_balanceFader * (1.0 - std::max(0.0, Value())) * 100.0));
+		const auto right = static_cast<int>(std::lround(_balanceFader * (1.0 + std::min(0.0, Value())) * 100.0));
+		_balanceReadout->SetString("L" + std::to_string(left) + " R" + std::to_string(right));
+		_balanceReadout->SetPosition({0, 0});
+		_balanceReadout->SetSize({GetSize().Width, 16u});
+		_balanceReadout->SetVisible(true);
+		_balanceReadout->Draw(ctx);
+	}
 
 	glCtx.PopMvp();
 }
@@ -258,7 +302,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 			_valueOffset = 0.0;
 			_isDragging = false;
 			if (_initValue != previous)
-				cancelled.Undo = std::make_shared<GuiActionUndo>(previous, GuiElement::shared_from_this());
+				cancelled.Undo = std::make_shared<GuiSliderUndo>(previous, GuiElement::shared_from_this(), _undoEpoch);
 		}
 		ClearPointerState();
 		return cancelled;
@@ -309,7 +353,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 			res.IsEaten = true;
 			res.ResultType = ACTIONRESULT_DEFAULT;
 			if (_initValue != oldValue)
-				res.Undo = std::make_shared<GuiActionUndo>(oldValue, GuiElement::shared_from_this());
+				res.Undo = std::make_shared<GuiSliderUndo>(oldValue, GuiElement::shared_from_this(), _undoEpoch);
 
 			return res;
 		}
@@ -408,6 +452,7 @@ ActionResult GuiSlider::OnAction(TouchMoveAction action)
 	}
 
 	_valueOffset = CalcValueOffset(_sliderParams, _sizeParams.Size, dragPos, _initDragPos, _initValue);
+	if (_balanceControl && std::abs(Value()) < .04) _valueOffset = -_initValue;
 	_clickMoved = _clickMoved || _valueOffset != 0.0 ||
 		std::abs(dPos.X) > GetSystemMetrics(SM_CXDOUBLECLK) / 2 ||
 		std::abs(dPos.Y) > GetSystemMetrics(SM_CYDOUBLECLK) / 2;
@@ -486,9 +531,9 @@ bool GuiSlider::Undo(std::shared_ptr<ActionUndo> undo)
 	if (_isDragging)
 		return false;
 
-	auto doubleUndo = std::dynamic_pointer_cast<GuiActionUndo>(undo);
+	auto doubleUndo = std::dynamic_pointer_cast<GuiSliderUndo>(undo);
 
-	if (doubleUndo)
+	if (doubleUndo && doubleUndo->Epoch == _undoEpoch)
 	{
 		SetValue(doubleUndo->Value());
 		return true;
@@ -502,9 +547,9 @@ bool GuiSlider::Redo(std::shared_ptr<ActionUndo> undo)
 	if (_isDragging)
 		return false;
 
-	auto doubleUndo = std::dynamic_pointer_cast<GuiActionUndo>(undo);
+	auto doubleUndo = std::dynamic_pointer_cast<GuiSliderUndo>(undo);
 
-	if (doubleUndo)
+	if (doubleUndo && doubleUndo->Epoch == _undoEpoch)
 	{
 		SetValue(doubleUndo->Value());
 		return true;
@@ -736,6 +781,7 @@ bool GuiSlider::DragHandleIsOverForTest() const noexcept
 void GuiSlider::_InitResources(ResourceLib& resourceLib, bool forceInit)
 {
 	_dragElement.InitResources(resourceLib, forceInit);
+	_balanceKnobImage.InitResources(resourceLib, forceInit);
 	if (_sliderParams.ScaleMarksEnabled)
 	{
 		_EnsureScaleLayout();
@@ -756,6 +802,7 @@ void GuiSlider::_InitResources(ResourceLib& resourceLib, bool forceInit)
 void GuiSlider::_ReleaseResources()
 {
 	_dragElement.ReleaseResources();
+	_balanceKnobImage.ReleaseResources();
 	if (_sliderParams.ScaleMarksEnabled)
 	{
 		_scaleUnityImage.ReleaseResources();
@@ -804,6 +851,32 @@ void GuiSlider::SetMixer(std::shared_ptr<audio::AudioMixer> mixer)
 void GuiSlider::SetVuVisible(bool visible)
 {
 	_vuVisible = visible;
+}
+
+void GuiSlider::SetBalanceControl(bool enabled)
+{
+	if (_balanceControl == enabled) return;
+	ClearPointerState();
+	_balanceControl = enabled;
+	_sliderParams.Scale = enabled ? GuiSliderParams::SliderScale::Linear : GuiSliderParams::SliderScale::Decibels;
+	_sliderParams.Min = enabled ? -1.0 : 0.0;
+	_sliderParams.Max = enabled ? 1.0 : std::pow(10.0, GuiSliderParams::RackMaxDecibels / 20.0);
+	_sliderParams.MinDecibels = GuiSliderParams::RackMinDecibels;
+	// Load the scale line texture in balance mode for its neutral detent.
+	_sliderParams.ScaleMarksEnabled = enabled || _sliderParams.Max > 1.0;
+	if (enabled)
+	{
+		_sliderParams.DefaultValue = 0.0;
+	}
+	else _sliderParams.DefaultValue = 1.0;
+	if (_balanceReadout) _balanceReadout->SetVisible(enabled);
+	_scaleLayoutValid = false;
+	SetValue(enabled ? 0.0 : 1.0, true);
+}
+
+void GuiSlider::SetBalanceFader(double gain)
+{
+	_balanceFader = gain;
 }
 
 double GuiSlider::CalcValueOffset(GuiSliderParams params,

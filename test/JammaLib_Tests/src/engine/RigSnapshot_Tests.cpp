@@ -681,6 +681,27 @@ TEST_F(RigSnapshotTest, CaptureAndStationEditsReuseTriggerAndStageNewMidiDispatc
 	EXPECT_EQ(secondStation, staged->InputDispatch.LiveMidi[1].Recipients[0]);
 }
 
+TEST_F(RigSnapshotTest, StereoAdcLinkEditReusesTriggerAndStagesFrozenCapturePair)
+{
+	auto initial = EmptyRig();
+	initial.Triggers = { TriggerDescriptor("record", "Station") };
+	initial.Triggers[0].CaptureInputs.Audio = { {5u}, {6u}, {1u}, {2u} };
+	auto station = RuntimeStation("Station");
+	engine::RigCoordinator coordinator;
+	ASSERT_TRUE(coordinator.BuildInitial(initial, { StationDescriptor("Station") }, { station }, 8u, {},
+		engine::TriggerParams(), [](const io::RigFile&) { return true; }));
+	const auto accepted = coordinator.Accepted();
+	ASSERT_TRUE(accepted);
+	auto candidate = accepted->Rig;
+	candidate.StereoLinks = { 1u, 5u };
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(candidate));
+	const auto staged = coordinator.Staged();
+	ASSERT_TRUE(staged);
+	EXPECT_EQ(accepted->Triggers[0].Instance, staged->Triggers[0].Instance);
+	EXPECT_EQ((std::vector<unsigned int>{ 0u, 2u }), staged->Triggers[0].StereoLinks);
+	ASSERT_EQ(1u, staged->TriggerRouteUpdates.size());
+}
+
 TEST_F(RigSnapshotTest, ReorderPreservesStableTriggerInstancesAndDisplayOrder)
 {
 	auto initial = EmptyRig();

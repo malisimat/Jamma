@@ -480,6 +480,19 @@ TEST(GuiSlider, DoubleClickGainResetUsesExactUnityAndPreservesUndo)
 	}
 }
 
+TEST(GuiSlider, LinkTopologyChangeInvalidatesEarlierSingleSliderUndo)
+{
+	auto slider = FaderClickTestData::Fader(0.25);
+	slider->OnAction(FaderClickTestData::Pointer(TouchAction::TOUCH_DOWN, 0));
+	slider->OnAction(DecibelSliderTestData::Move(60));
+	auto release = slider->OnAction(FaderClickTestData::Pointer(TouchAction::TOUCH_UP, 10, {50, 60}));
+	ASSERT_TRUE(release.Undo);
+	const auto editedValue = slider->Value();
+	slider->InvalidateUndoHistory();
+	EXPECT_FALSE(release.Undo->Undo());
+	EXPECT_DOUBLE_EQ(editedValue, slider->Value());
+}
+
 TEST(GuiSlider, SemanticDefaultsRemainExactAcrossScalesAndQuantisation)
 {
 	for (const auto scenario : {0, 1, 2})

@@ -162,3 +162,13 @@
 1 performance_group_on_over_tintmask
 1 performance_group_add_over_tintmask
 2 audio_spectral MVP TextureSampler SpectralHeightSampler SpectralRadius SpectralHeightScale SpectralDepthScale SpectralBaseY EditorMorph EditorPlayFrac EditorTime SceneDim SpectralBrush SpectralViewport SpectralBrushMode
+
+1 stereo_link_split
+1 stereo_link_linked
+1 stereo_link_linked_over
+1 stereo_link_linked_down
+1 stereo_link_over
+1 stereo_link_down
+1 stereo_link_disabled
+
+1 stereo_balance_knob
