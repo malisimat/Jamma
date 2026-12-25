@@ -61,6 +61,17 @@ namespace audio
 			return true;
 		}
 
+		static bool ReserveDestinations(std::vector<unsigned>& gaps, const StereoLinks& links, const StereoRows& rows)
+		{
+			for (const auto& link : links)
+			{
+				if (link.Left >= rows.size()) return false;
+				for (auto bus : rows[link.Left])
+					if (!Reserve(gaps, bus)) return false;
+			}
+			return true;
+		}
+
 		static bool Compatible(const StereoLinks& links, const StereoRows& rows, unsigned outputs)
 		{
 			if (!Valid(links, rows.size())) return false;

@@ -29,6 +29,8 @@ class ReaperBundle
 		const Leaf* Source = nullptr;
 		std::ostringstream Receives;
 		bool Parent = false;
+
+		bool StereoSource() const { return Source && !Source->RightSamples.empty(); }
 	};
 
 	const ProjectSnapshot& _project;
@@ -67,6 +69,8 @@ class ReaperBundle
 		receive << std::setprecision(17);
 		// AUXRECV is stored on the destination. 1024 selects one mono
 		// channel and 31 suppresses duplicate MIDI on parallel audio sends.
+		// Two mono sends would apply the left balance gain to both sides in REAPER.
+		const auto monoFlag = track.StereoSource() ? 0u : 1024u;
 		std::set<std::pair<unsigned, unsigned>> sent;
 		std::set<unsigned> routed;
 		for (const auto& send : owner.Sends)
@@ -76,7 +80,7 @@ class ReaperBundle
 		{
 			const bool valid = send.Source < Width(owner) && send.Destination < Width(*_tracks[parent].Owner);
 			const auto src = send.Source < Width(owner) ? send.Source : 0u;
-			const auto dst = valid ? send.Destination + 1024 : 0u;
+			const auto dst = valid ? send.Destination + monoFlag : 0u;
 			if (!valid && routed.contains(src))
 			{
 				_warnings.push_back(owner.Name + " keeps its existing parent send for channel "
@@ -89,7 +93,7 @@ class ReaperBundle
 					+ (valid ? " uses parent channel " + std::to_string(send.Destination + 1) : " uses parent stereo")
 					+ " at gain " + std::to_string(Gain(send.Gain)));
 			receive << "AUXRECV " << source << " 0 " << Gain(send.Gain) << " 0 0 0 0 "
-				<< 1024 + src << ' ' << dst << " -1:U 31 -1 ''\n";
+				<< monoFlag + src << ' ' << dst << " -1:U 31 -1 ''\n";
 		}
 		if (Gain(owner.Gain) != owner.Gain) _warnings.push_back(owner.Name + " uses unity for its unavailable level");
 		if (sent.empty())
@@ -256,8 +260,11 @@ public:
 		for (const auto& track : _tracks)
 		{
 			const auto& owner = *track.Owner;
+			const bool stereo = track.StereoSource();
 			_text << "<TRACK\nNAME " << Text(owner.Name) << "\nPEAKCOL " << track.Colour
-				<< "\nVOLPAN " << Gain(owner.Gain) << " 0 -1 -1 1\nMUTESOLO " << owner.Muted << " 0 0\nISBUS "
+				<< "\nVOLPAN " << Gain(owner.Gain) << ' ' << (stereo ? track.Source->Balance : 0) << " -1 -1 1\n";
+			if (stereo) _text << "PANMODE 0\n";
+			_text << "MUTESOLO " << owner.Muted << " 0 0\nISBUS "
 				<< (track.Depth > 0 ? 1 : track.Depth < 0 ? 2 : 0) << ' ' << track.Depth
 				<< "\nNCHAN " << Width(owner) << "\nMAINSEND " << track.Parent << " 0\n" << track.Receives.str();
 			if (!owner.Effects.empty())
@@ -284,7 +291,8 @@ public:
 		for (const auto& [relative, source] : _media)
 		{
 			const auto destination = stage / relative;
-			const auto wave = FloatWaveWriter::WriteMono(destination, _project.SampleRate, source->Samples);
+			const auto wave = FloatWaveWriter::WriteFileSamples(destination, _project.SampleRate,
+				source->Samples, source->RightSamples);
 			if (!wave.Error.empty()) throw std::runtime_error(relative + " " + wave.Error);
 			if (destination.parent_path() != directory || !fs::is_regular_file(destination))
 				throw std::runtime_error("Unresolved media reference " + relative);

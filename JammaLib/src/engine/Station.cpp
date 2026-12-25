@@ -1180,7 +1180,7 @@ void Station::AddTake(std::shared_ptr<LoopTake> take)
 {
 	take->SetStationMuteControl(_retainedMute); // Before any take/mixer membership publication.
 	const std::weak_ptr<Station> weakStation = std::dynamic_pointer_cast<Station>(ActionReceiver::shared_from_this());
-	take->_routingStation = weakStation;
+	take->SetRoutingStation(weakStation);
 	take->SetAutomationTopologyChangedCallback([weakStation] {
 		if (const auto station = weakStation.lock())
 		{
@@ -1880,21 +1880,10 @@ void Station::_CommitChanges(std::vector<JobAction>& jobs)
 void Station::_AfterChildrenCommit()
 {
 	for (const auto& take : _loopTakes)
-	{
-		if (!take->_pendingAutoLink) continue;
-		if (take->IsCaptureCancelled()) take->_pendingAutoLink = false;
-		if (!take->_pendingAutoLink || !take->IsCompletedRecording() || take->HasPendingTriggerCapture()) continue;
-		take->_pendingAutoLink = false;
-		const auto rows = take->SnapshotAudioRoutesForExport();
-		for (auto left : take->_capturePairs)
-		{
-			if (left >= rows.size()) continue;
-			for (auto bus : rows[left])
-				if (!StereoLayout::Member(_stereoLinks, bus) &&
-					std::ranges::find(_disabledAutoLinks, bus) == _disabledAutoLinks.end())
-					ToggleStereoLink(bus);
-		}
-	}
+		for (auto bus : take->ConsumeRecordedStereoBuses())
+			if (!StereoLayout::Member(_stereoLinks, bus) &&
+				std::ranges::find(_disabledAutoLinks, bus) == _disabledAutoLinks.end())
+				ToggleStereoLink(bus);
 	// Child publication callbacks only mark dirty while their commit holds rack
 	// metadata locks. Capture the completed hierarchy after all those commits return.
 	if (!_automationDispatchDirty) return;
@@ -2961,25 +2950,15 @@ bool Station::_BusLayoutValid(const StereoLinks& buses, const LoopTake* replaced
 	std::vector<unsigned> gaps;
 	for (const auto& link : buses)
 		if (!StereoLayout::Reserve(gaps, link.Left)) return false;
-	const auto reserve = [&](const StereoLinks& layout, const StereoRows& sends) {
-		for (const auto& link : layout)
-		{
-			if (link.Left >= sends.size()) return false;
-			for (auto bus : sends[link.Left])
-				if (!StereoLayout::Reserve(gaps, bus)) return false;
-		}
-		return true;
-	};
 	for (const auto& take : _backLoopTakes)
-		if (take.get() != replaced && !take->_stereoLinks.empty() && !take->IsCaptureCancelled() &&
-			!reserve(take->_stereoLinks, AudioMixer::SaveOutputRoutes(take->_backAudioMixers))) return false;
-	return reserve(links, rows);
+		if (take.get() != replaced && !take->ReserveStereoBuses(gaps)) return false;
+	return StereoLayout::ReserveDestinations(gaps, links, rows);
 }
 
 void Station::RefreshStereoAvailability()
 {
 	_guiRack->RefreshStereoAvailability();
-	for (const auto& take : _backLoopTakes) take->_guiRack->RefreshStereoAvailability();
+	for (const auto& take : _backLoopTakes) take->GetGuiRack()->RefreshStereoAvailability();
 }
 
 bool Station::AcceptsStereoSends(const LoopTake* replaced, const StereoLinks& links, const StereoRows& rows) const

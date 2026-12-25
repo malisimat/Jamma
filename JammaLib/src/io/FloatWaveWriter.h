@@ -34,8 +34,8 @@ namespace io
 	{
 	public:
 		explicit FloatWaveWriter(std::filesystem::path directory);
-		static OutputRecordingResult WriteMono(const std::filesystem::path& path, unsigned int sampleRate,
-			std::span<const float> samples);
+		static OutputRecordingResult WriteFileSamples(const std::filesystem::path& path, unsigned int sampleRate,
+			std::span<const float> left, std::span<const float> right = {});
 		~FloatWaveWriter() override;
 		FloatWaveWriter(const FloatWaveWriter&) = delete;
 		FloatWaveWriter& operator=(const FloatWaveWriter&) = delete;

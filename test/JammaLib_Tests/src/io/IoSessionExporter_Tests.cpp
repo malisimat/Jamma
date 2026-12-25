@@ -2,6 +2,7 @@
 #include "../vst/InertVstPlugin.h"
 #include "../../TestPaths.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -351,6 +352,91 @@ TEST_F(ReaperExportTest, DeclinedOmissionsAndInvalidMaterialPublishNothing)
 	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory / "absent").Error.empty());
 }
 
+TEST_F(ReaperExportTest, LinkedLoopsShareOneStereoItemOnlyWhileCompatible)
+{
+	auto station = IoSessionExporterTest::MakeStation("Stereo", 0);
+	station->SetNumBusChannels(2);
+	auto take = station->AddTake();
+	take->Record({0u, 1u}, station->Name(), {}, {});
+	take->CommitChanges();
+	const auto& loops = take->GetLoops();
+	ASSERT_EQ(2u, loops.size());
+	constexpr unsigned length = 96000;
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		std::vector<float> samples(constants::MaxLoopFadeSamps + length);
+		std::fill_n(samples.begin() + constants::MaxLoopFadeSamps + 36000 + i * 12000, 480, i ? 0.75f : 0.5f);
+		AudioWriteRequest request{};
+		request.samples = samples.data();
+		request.numSamps = static_cast<unsigned>(samples.size());
+		request.fadeNew = 1;
+		loops[i]->OnBlockWrite(request, 0);
+		loops[i]->EndWrite(request.numSamps, true);
+	}
+	take->Play(constants::MaxLoopFadeSamps, length, 0);
+	take->BeginCaptureAudioBoundary(0, 0, 0);
+	take->RestoreRecordingPlaybackRate(0.5);
+	station->CommitChanges();
+	take->CommitChanges();
+	for (const auto& loop : loops) loop->SetBodyPlayIndex(24000);
+	ASSERT_TRUE(station->RestoreAudioRoutes({{0}, {1}}));
+	ASSERT_TRUE(take->RestoreAudioRoutes({{0}, {1}}));
+	Quantiser quantiser;
+	auto timer = std::make_shared<utils::Timer>();
+	quantiser.SetClock(timer);
+	timer->SetSeedSourceLength(length);
+	timer->SetMasterRecordingPlaybackRate(0.5);
+	timer->SetMasterBeatsPerInterval(4);
+	audio::AudioHost host(io::UserConfig{});
+	host.InitialisePlaybackRate(0.5);
+	std::mutex mutex;
+	const auto capture = [&] {
+		return io::ProjectCapture::Capture({station}, mutex, quantiser, host, 48000, [] { return false; });
+	};
+	EXPECT_EQ(2u, capture().Stations.at(0).Takes.at(0).Leaves.size());
+	ASSERT_TRUE(take->ToggleStereoLink(0));
+	ASSERT_TRUE(take->SetChannelControl(0, 0.5));
+	ASSERT_TRUE(take->SetChannelControl(1, 0.5));
+	const auto project = capture();
+	const auto& leaves = project.Stations.at(0).Takes.at(0).Leaves;
+	ASSERT_EQ(1u, leaves.size());
+	ASSERT_EQ(1u, leaves.front().Sends.size());
+	const auto result = io::ReaperProjectExporter{}.Export(project, Directory);
+	ASSERT_FALSE(result.Path.empty()) << result.Error;
+	const auto text = Read(result.Path);
+	EXPECT_NE(std::string::npos, text.find("VOLPAN 0.5 0.5 -1 -1 1\nPANMODE 0\n"));
+	EXPECT_NE(std::string::npos, text.find("SOFFS 0.5\nPLAYRATE 2 "));
+	EXPECT_NE(std::string::npos, text.find("AUXRECV 3 0 1 0 0 0 0 0 0 -1:U 31 -1 ''"));
+	EXPECT_EQ(std::string::npos, text.find("AUXRECV 3 0 1 0 0 0 0 1024"));
+	EXPECT_NE(std::string::npos, text.find("AUXRECV 2 0 1 0 0 0 0 1025 1025"));
+	const auto media = result.Path.parent_path() / "Media";
+	EXPECT_FALSE(std::filesystem::exists(media / "Loop-2.wav"));
+	std::ifstream wave(media / "Loop-1.wav", std::ios::binary);
+	wave.seekg(58); // Channel count in the float writer's reserved-RF64 header.
+	EXPECT_EQ(2, wave.get());
+	std::vector<float> body(2 * length);
+	wave.seekg(-static_cast<std::streamoff>(body.size() * sizeof(float)), std::ios::end);
+	ASSERT_TRUE(wave.read(reinterpret_cast<char*>(body.data()), body.size() * sizeof(float)));
+	EXPECT_FLOAT_EQ(0.5f, body[2 * 36000]);
+	EXPECT_FLOAT_EQ(0.f, body[2 * 36000 + 1]);
+	EXPECT_FLOAT_EQ(0.f, body[2 * 48000]);
+	EXPECT_FLOAT_EQ(0.75f, body[2 * 48000 + 1]);
+
+	loops[1]->SetBodyPlayIndex(24001);
+	const auto split = capture();
+	const auto& mono = split.Stations.at(0).Takes.at(0).Leaves;
+	ASSERT_EQ(2u, mono.size());
+	EXPECT_DOUBLE_EQ(0.25, mono[0].Gain);
+	EXPECT_DOUBLE_EQ(0.5, mono[1].Gain);
+	EXPECT_TRUE(mono[0].RightSamples.empty());
+	loops[1]->SetBodyPlayIndex(24000);
+	loops[1]->Mute();
+	EXPECT_EQ(2u, capture().Stations.at(0).Takes.at(0).Leaves.size());
+	loops[1]->UnMute();
+	ASSERT_TRUE(take->SetChannelControl(0, 0));
+	EXPECT_FLOAT_EQ(0.5f, capture().Stations.at(0).Takes.at(0).Leaves.at(0).Balance);
+}
+
 TEST_F(ReaperExportTest, RecordedWaveRepeatsMatchLiveCrossfade)
 {
 	for (const auto fade : { 0u, 12u, 80u })
@@ -400,6 +486,37 @@ TEST_F(ReaperExportTest, RecordedWaveRepeatsMatchLiveCrossfade)
 			EXPECT_FLOAT_EQ(live[i], body[i % length]) << i;
 		if (fade) EXPECT_NEAR(body.back(), body.front(), 0.03f);
 		EXPECT_FLOAT_EQ(-0.75f, loop->ExportSamples().back());
+	}
+}
+
+TEST(IoSessionExporter, MidiOnlyProjectKeepsInstrumentOutputChannelsSeparate)
+{
+	auto station = IoSessionExporterTest::MakeStation("Keys");
+	station->SetNumBusChannels(2);
+	auto take = station->AddTake();
+	take->Record({}, station->Name(), {0u}, {"Keys"});
+	take->CommitChanges();
+	take->Play(0, 48000, 0);
+	take->RestoreRecordingPlaybackRate(1);
+	station->CommitChanges();
+	ASSERT_TRUE(take->RestoreMixerLevels(1, {0.25, 0.75}));
+
+	Quantiser quantiser;
+	auto timer = std::make_shared<utils::Timer>();
+	quantiser.SetClock(timer);
+	timer->SetSeedSourceLength(48000);
+	timer->SetMasterBeatsPerInterval(4);
+	audio::AudioHost host(io::UserConfig{});
+	host.InitialisePlaybackRate(1);
+	std::mutex mutex;
+	const auto project = io::ProjectCapture::Capture({station}, mutex, quantiser, host, 48000, [] { return false; });
+	const auto& sends = project.Stations.at(0).Takes.at(0).Sends;
+	ASSERT_EQ(2u, sends.size());
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		EXPECT_EQ(i, sends[i].Source);
+		EXPECT_EQ(i, sends[i].Destination);
+		EXPECT_DOUBLE_EQ(i ? 0.75 : 0.25, sends[i].Gain);
 	}
 }
 

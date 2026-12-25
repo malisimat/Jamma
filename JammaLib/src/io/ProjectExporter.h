@@ -37,7 +37,8 @@ namespace io
 			unsigned long Length = 0;
 			double Phase = 0;
 			bool Midi = false;
-			std::vector<float> Samples;
+			std::vector<float> Samples, RightSamples;
+			float Balance = 0;
 			std::vector<midi::MidiEvent> Events;
 		};
 		struct Take : Channel

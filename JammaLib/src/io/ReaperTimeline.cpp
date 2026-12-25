@@ -109,7 +109,8 @@ ReaperTimeline ReaperTimeline::Calculate(const ProjectSnapshot& project)
 			for (const auto& leaf : take.Leaves)
 			{
 				if (!leaf.Length || !validRate(take.RecordingRate) || !std::isfinite(leaf.Phase)
-					|| (!leaf.Midi && leaf.Samples.size() != leaf.Length))
+					|| (!leaf.Midi && leaf.Samples.size() != leaf.Length)
+					|| (!leaf.RightSamples.empty() && (leaf.Midi || leaf.RightSamples.size() != leaf.Length)))
 					throw std::runtime_error(leaf.Name + " has invalid loop length, rate or phase");
 				periods.Values.push_back({leaf, take.RecordingRate, leaf.Length * take.RecordingRate / project.SampleRate});
 			}

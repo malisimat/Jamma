@@ -173,12 +173,15 @@ namespace engine
 		// Owner/job-side restoration admission, before staged audio publication.
 		bool HasRestorableLoopMaterial() const noexcept { return !_backLoops.empty() || !_midiLoops.empty(); }
 		std::vector<std::vector<unsigned long>> SnapshotAudioRoutesForExport() const;
+		audio::StereoRows PlaybackRoutesForExport() const;
 		double MasterLevelForExport() const;
 		std::vector<double> BusLevelsForExport() const;
 		bool RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels);
 		bool RestoreStereoLinks(audio::StereoLinks links);
 		void StageCaptureLinks(const std::vector<unsigned>& slots);
-		friend class Station;
+		void SetRoutingStation(std::weak_ptr<class Station> station) { _routingStation = std::move(station); }
+		bool ReserveStereoBuses(std::vector<unsigned>& gaps) const;
+		std::vector<unsigned> ConsumeRecordedStereoBuses();
 		const audio::StereoLinks& GetStereoLinks() const { return _stereoLinks; }
 		bool ToggleStereoLink(unsigned left);
 		bool SetChannelControl(unsigned channel, double value);
@@ -797,7 +800,6 @@ namespace engine
 		std::atomic<bool> _isMidiPunchInActive;
 		std::weak_ptr<class Station> _routingStation;
 		std::vector<unsigned> _capturePairs;
-		bool _pendingAutoLink = false;
 		audio::StereoLinks _stereoLinks;
 		std::shared_ptr<audio::RackMix> _mix;
 		std::vector<double> _ChannelLevels() const;

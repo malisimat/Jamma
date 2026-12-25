@@ -411,7 +411,6 @@ ActionResult Station::TriggerOperation::FinishCapture()
 		const auto midiBefore = overdub ? 0ul : _target->MidiPlayIndex();
 		const auto midiError = midiInitialPhase ? static_cast<int>(*midiInitialPhase) : errorSamps;
 		_target->Play(playPos, length, endTail, midiError, static_cast<bool>(firstSeed), outputLatency);
-		_target->_pendingAutoLink = !overdub && !_target->_capturePairs.empty();
 		if (firstSeed)
 			_station._firstMasterRecording.store(std::make_shared<const FirstMasterRecording>(
 				FirstMasterRecording{*firstSeed, _target, activeClock}));

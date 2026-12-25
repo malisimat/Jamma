@@ -173,10 +173,7 @@ public:
 			takeRoutes.resize(take.Loops.size());
 			if (!audio::StereoLayout::Compatible(take.StereoLinks, takeRoutes,
 				static_cast<unsigned int>(station.BusLevels.size()))) return false;
-			for (const auto& link : take.StereoLinks)
-				for (const auto destination : takeRoutes[link.Left])
-					if (!audio::StereoLayout::Reserve(destinationGaps, static_cast<unsigned int>(destination)))
-						return false;
+			if (!audio::StereoLayout::ReserveDestinations(destinationGaps, take.StereoLinks, takeRoutes)) return false;
 		}
 		return true;
 	}

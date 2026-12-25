@@ -2342,7 +2342,6 @@ void LoopTake::SetNumBusChannels(unsigned int chans)
 void LoopTake::_ResetCaptureForRecording(std::optional<std::uint32_t> startSample,
 	std::uint64_t transportStartSamps, bool hasMidi)
 {
-	_pendingAutoLink = false;
 	_capturePairs.clear();
 	_stereoLinks.clear();
 	if (!_backLoops.empty())
@@ -3733,6 +3732,14 @@ std::vector<std::vector<unsigned long>> LoopTake::SnapshotAudioRoutesForExport()
 	return AudioMixer::SaveOutputRoutes(_audioMixers);
 }
 
+audio::StereoRows LoopTake::PlaybackRoutesForExport() const
+{
+	// JAM route rows are indexed by recorded Loops. A MIDI-only take has
+	// no such rows, but its instrument still renders through output mixers.
+	const auto state = _AudioStateSnapshot();
+	return AudioMixer::SaveOutputRoutes(state ? state->OutputMixers : _audioMixers);
+}
+
 double LoopTake::MasterLevelForExport() const
 {
 	return _masterMixer ? _masterMixer->UnmutedLevel() : AudioMixer::DefaultLevel;
@@ -4912,6 +4919,31 @@ void LoopTake::_RefreshMix(bool routesChanged)
 	if (_flipLoopBuffer || !_mix) return;
 	const auto rows = routesChanged ? AudioMixer::SaveOutputRoutes(_backAudioMixers) : StereoRows{};
 	_mix->Publish(_stereoLinks.empty() ? std::vector<double>{} : levels, routesChanged ? &rows : nullptr);
+}
+
+bool LoopTake::ReserveStereoBuses(std::vector<unsigned>& gaps) const
+{
+	return _stereoLinks.empty() || IsCaptureCancelled() ||
+		StereoLayout::ReserveDestinations(gaps, _stereoLinks, AudioMixer::SaveOutputRoutes(_backAudioMixers));
+}
+
+std::vector<unsigned> LoopTake::ConsumeRecordedStereoBuses()
+{
+	// Only fresh recordings stage pairs. Wait for the capture tail and child
+	// publication, then use the committed sends once, even if a bus is opted out.
+	if (_capturePairs.empty()) return {};
+	if (IsCaptureCancelled())
+	{
+		_capturePairs.clear();
+		return {};
+	}
+	if (!IsCompletedRecording() || HasPendingTriggerCapture()) return {};
+	std::vector<unsigned> buses;
+	for (auto left : _capturePairs)
+		if (left < _audioMixers.size() && _audioMixers[left])
+			for (auto bus : _audioMixers[left]->RoutedOutputs()) buses.push_back(bus);
+	_capturePairs.clear();
+	return buses;
 }
 
 void LoopTake::StageCaptureLinks(const std::vector<unsigned>& slots)

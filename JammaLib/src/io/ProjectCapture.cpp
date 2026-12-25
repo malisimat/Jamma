@@ -1,9 +1,11 @@
 #include "ProjectCapture.h"
 #include "VstSaveState.h"
+#include "../audio/StereoLinks.h"
 #include "../vst/Vst2Plugin.h"
 #include "../vst/Vst3Plugin.h"
 #include "../utils/StringUtils.h"
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 using namespace io;
@@ -56,16 +58,15 @@ class ProjectMaterial
 				_project.Omissions.push_back(channel.Name + " parallel rack " +
 					utils::EncodeUtf8(std::filesystem::path(slot.Path).filename().wstring()) + " cannot be placed in a serial chain");
 			else Plugin(channel, slot.Plugin, slot.Path);
-		}, SIZE_MAX);
+		}, SIZE_MAX); // MSVC v145 hits C1001 when instantiating the default argument here.
 		if (std::ranges::any_of(owner.MidiChannelRoutes(), [](const auto& route) { return !route.PluginIds.empty(); }))
 			_project.Warnings.push_back(channel.Name + " uses the parent MIDI send at unity, retaining original channels instead of custom targets.");
 	}
 
-	void Bus(Channel& channel, const auto& owner)
+	void Bus(Channel& channel, const auto& owner, const audio::StereoRows& routes)
 	{
 		channel.Gain = owner.MasterLevelForExport();
 		const auto levels = owner.BusLevelsForExport();
-		const auto routes = owner.SnapshotAudioRoutesForExport();
 		channel.Width = static_cast<unsigned int>(std::max(routes.size(), levels.size()));
 		for (unsigned i = 0; i < channel.Width; ++i)
 		{
@@ -98,6 +99,36 @@ class ProjectMaterial
 		if (loop.SpectralEdit() || loop.SpectralPlayback())
 			_project.Omissions.push_back(leaf.Name + " uses the original audio without spectral edits");
 		Rack(leaf, loop);
+	}
+
+	static bool JoinStereo(ProjectSnapshot::Take& target, const audio::StereoLink& link)
+	{
+		auto& left = target.Leaves[target.Leaves.size() - 2];
+		auto& right = target.Leaves.back();
+		if (left.Length != right.Length || left.Phase != right.Phase || left.Muted != right.Muted ||
+			!left.Effects.empty() || !right.Effects.empty() || link.Left + 1 >= (std::min)(target.Width, 128u) ||
+			!audio::StereoLayout::ValidLevels({{0, link.Balance}}, {left.Gain, right.Gain})) return false;
+
+		// Pan mixers also list silent destinations. Keep only the two local wires.
+		const auto laneGain = [](const auto& leaf, unsigned lane) {
+			double gain = 0;
+			for (const auto& send : leaf.Sends)
+			{
+				if (!send.Gain) continue;
+				if (gain || send.Destination != lane || !std::isfinite(send.Gain) || send.Gain < 0) return 0.0;
+				gain = send.Gain;
+			}
+			return gain;
+		};
+		const auto l = laneGain(left, link.Left), r = laneGain(right, link.Left + 1);
+		if (!l || l != r) return false;
+		left.Name = "Stereo " + std::to_string(link.Left + 1) + "/" + std::to_string(link.Left + 2);
+		left.Gain = (std::max)(left.Gain, right.Gain);
+		left.Balance = link.Balance;
+		left.Sends = {{0, link.Left, l}};
+		left.RightSamples = std::move(right.Samples);
+		target.Leaves.pop_back();
+		return true;
 	}
 
 	void Midi(ProjectSnapshot::Take& target, const engine::LoopTake& take, const std::shared_ptr<midi::MidiLoop>& stream)
@@ -144,13 +175,28 @@ public:
 			target.Name = "Take " + std::to_string(output.Takes.size()) + " " + take->Id();
 			target.Muted = take->IsUserOrSourceMuted();
 			target.RecordingRate = take->RecordingPlaybackRate();
-			Bus(target, *take);
-			for (const auto& loop : take->GetLoops())
-				if (loop && loop->LoopLength()) Audio(target, *loop);
+			Bus(target, *take, take->PlaybackRoutesForExport());
+			const auto& loops = take->GetLoops();
+			const auto& links = take->GetStereoLinks();
+			for (size_t i = 0; i < loops.size(); ++i)
+			{
+				if (!loops[i] || !loops[i]->LoopLength()) continue;
+				const auto omissions = _project.Omissions.size();
+				Audio(target, *loops[i]);
+				// Link indices refer to the original slots, before empty loops are skipped.
+				const auto link = std::ranges::find(links, i, &audio::StereoLink::Left);
+				if (link == links.end() || i + 1 >= loops.size() || !loops[i + 1] || !loops[i + 1]->LoopLength()) continue;
+				++i;
+				Audio(target, *loops[i]);
+				// An omitted rack or spectral edit belongs to its original mono item.
+				if (omissions != _project.Omissions.size() || !JoinStereo(target, *link))
+					_project.Warnings.push_back(target.Name + " keeps linked loops " + std::to_string(i) + "/"
+						+ std::to_string(i + 1) + " as separate mono items");
+			}
 			for (const auto& stream : take->GetMidiLoops()) Midi(target, *take, stream);
 		}
 		if (output.Takes.empty()) return;
-		Bus(output, station);
+		Bus(output, station, station.SnapshotAudioRoutesForExport());
 		if (station.RackInactive() || station.RackLatencySuspended())
 		{
 			output.Effects.clear();
