@@ -1060,6 +1060,23 @@ std::vector<float> Loop::ExportSamples(bool retainPhysicalTail) const
 	return ExportOriginalSamplesQuiescent(retainPhysicalTail);
 }
 
+std::vector<float> Loop::ExportCrossfadedSamplesQuiescent() const
+{
+	auto body = ExportOriginalSamplesQuiescent();
+	const auto fade = _hanning->Size();
+	const auto count = std::min<std::size_t>(body.size(), fade);
+	// ReadBlock aligns the ends of the lead-in and body. Short loops
+	// therefore use the last part of the configured window, too.
+	for (std::size_t i = 0; i < count; ++i)
+	{
+		const auto index = static_cast<unsigned int>(fade - count + i);
+		const auto prefix = constants::MaxLoopFadeSamps - fade + index;
+		auto& tail = body[body.size() - count + i];
+		tail = _hanning->Mix(_bufferBank[prefix], tail, index);
+	}
+	return body;
+}
+
 std::vector<float> Loop::ExportOriginalSamplesQuiescent(bool retainPhysicalTail) const
 {
 	auto playState = _playState.load(std::memory_order_acquire);

@@ -86,7 +86,7 @@ class ProjectMaterial
 		leaf.Muted = loop.IsUserOrSourceMuted();
 		leaf.Length = loop.LoopLength();
 		leaf.Phase = loop.FractionalBodyPlayIndex() - loop.AppliedPlaybackOffsetSamps();
-		leaf.Samples = loop.ExportSamples(false);
+		leaf.Samples = loop.ExportCrossfadedSamplesQuiescent();
 		leaf.Gain = loop.Mixer()->UnmutedLevel();
 		const auto params = loop.Mixer()->GetBehaviourParams();
 		if (const auto pan = std::get_if<audio::PanMixBehaviourParams>(&params))

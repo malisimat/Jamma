@@ -42,9 +42,10 @@ using midi::MidiEvent;
 class IoSessionExporterTest
 {
 public:
-	static std::shared_ptr<Station> MakeStation(const std::string& name)
+	static std::shared_ptr<Station> MakeStation(const std::string& name, unsigned int fade = constants::DefaultFadeSamps)
 	{
 		StationParams params;
+		params.FadeSamps = fade;
 		params.Name = name;
 		params.Size = { 200u, 200u };
 		audio::MergeMixBehaviourParams merge;
@@ -348,6 +349,58 @@ TEST_F(ReaperExportTest, DeclinedOmissionsAndInvalidMaterialPublishNothing)
 	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory).Error.empty());
 	EXPECT_TRUE(std::filesystem::is_empty(Directory));
 	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory / "absent").Error.empty());
+}
+
+TEST_F(ReaperExportTest, RecordedWaveRepeatsMatchLiveCrossfade)
+{
+	for (const auto fade : { 0u, 12u, 80u })
+	{
+		SCOPED_TRACE(fade);
+		auto station = IoSessionExporterTest::MakeStation("Recorded", fade);
+		auto take = station->AddTake();
+		take->Record({0u}, station->Name(), {}, {});
+		take->CommitChanges();
+		const auto loop = take->GetLoops().at(0);
+		constexpr unsigned int length = 64;
+		std::vector<float> samples(constants::MaxLoopFadeSamps + length, 0.25f);
+		for (auto i = 1u; i <= fade; ++i)
+			samples[constants::MaxLoopFadeSamps - i] = 0.25f - (i % length) / 128.0f;
+		samples.back() = -0.75f;
+		AudioWriteRequest request{};
+		request.samples = samples.data();
+		request.numSamps = static_cast<unsigned int>(samples.size());
+		request.fadeNew = 1;
+		loop->OnBlockWrite(request, 0);
+		loop->EndWrite(request.numSamps, true);
+		take->Play(constants::MaxLoopFadeSamps, length, 0);
+		take->BeginCaptureAudioBoundary(0, 0, 0);
+		take->RestoreRecordingPlaybackRate(1);
+		station->CommitChanges();
+		take->CommitChanges();
+		loop->SetBodyPlayIndex(0);
+		std::vector<float> live(2 * length);
+		ASSERT_EQ(live.size(), loop->ReadBlock(live.data(), 0, static_cast<unsigned int>(live.size())));
+
+		Quantiser quantiser;
+		auto timer = std::make_shared<utils::Timer>();
+		quantiser.SetClock(timer);
+		timer->SetSeedSourceLength(96000);
+		timer->SetMasterBeatsPerInterval(4);
+		audio::AudioHost host(io::UserConfig{});
+		host.InitialisePlaybackRate(1);
+		std::mutex mutex;
+		const auto project = io::ProjectCapture::Capture({station}, mutex, quantiser, host, 48000, [] { return false; });
+		const auto result = io::ReaperProjectExporter{}.Export(project, Directory);
+		ASSERT_FALSE(result.Path.empty()) << result.Error;
+		std::ifstream wave(result.Path.parent_path() / "Media/Loop-1.wav", std::ios::binary);
+		std::vector<float> body(length);
+		wave.seekg(-static_cast<std::streamoff>(length * sizeof(float)), std::ios::end);
+		ASSERT_TRUE(wave.read(reinterpret_cast<char*>(body.data()), length * sizeof(float)));
+		for (auto i = 0u; i < live.size(); ++i)
+			EXPECT_FLOAT_EQ(live[i], body[i % length]) << i;
+		if (fade) EXPECT_NEAR(body.back(), body.front(), 0.03f);
+		EXPECT_FLOAT_EQ(-0.75f, loop->ExportSamples().back());
+	}
 }
 
 TEST(IoSessionExporter, ProjectCaptureKeepsTheNextFractionalSampleAndRejectsUnsettledEdits)

@@ -221,6 +221,7 @@ namespace engine
 		// ExportSpectralSamples with an immutable captured revision.
 		std::vector<float> ExportSamples(bool retainPhysicalTail = false) const;
 		std::vector<float> ExportOriginalSamplesQuiescent(bool retainPhysicalTail = false) const;
+		std::vector<float> ExportCrossfadedSamplesQuiescent() const;
 		io::JamFile::Loop ToJamFile(const std::string& wavFilename, const vst::SavedStateLookup* savedState = nullptr) const;
 		void SetMixerLevel(double level);
 		// UI wiring keeps a weak reference; this Loop owns the post-gain source.
