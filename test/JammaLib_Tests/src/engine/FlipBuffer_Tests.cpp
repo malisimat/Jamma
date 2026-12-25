@@ -323,6 +323,50 @@ TEST(StationRouting, RestoreUpdatesPendingAndActiveMixersAndGui)
 	EXPECT_EQ(4u, station->GetGuiRack()->NumOutputChannels());
 }
 
+TEST(StationRouting, LinksMadeBeforeDeviceOpenNeverWrapOneSide)
+{
+	for (const auto outputs : {1u, 2u, 3u, 4u})
+	{
+		auto station = MakeStation();
+		station->SetNumBusChannels(6u);
+		station->CommitChanges();
+		ASSERT_TRUE(station->ToggleStereoLink(2u));
+		ASSERT_TRUE(station->ToggleStereoLink(4u));
+		station->SetNumDacChannels(outputs);
+		const auto rows = station->SnapshotAudioRoutesForExport();
+		ASSERT_TRUE(audio::StereoLayout::Compatible(station->GetStereoLinks(), rows, outputs));
+		for (auto bus = 2u; bus < 6u; ++bus)
+			EXPECT_EQ(rows.at(bus).size(), outputs == 1u ? 0u : 1u);
+	}
+}
+
+TEST(StationRouting, NewDefaultsWrapAcrossDacsAndKeepExplicitRowsOnResize)
+{
+	auto station = MakeStation();
+	station->SetNumBusChannels(5u);
+	station->SetNumDacChannels(0u);
+	station->SetNumDacChannels(2u);
+	station->CommitChanges();
+	EXPECT_EQ(station->SnapshotAudioRoutesForExport(),
+		(audio::StereoRows{{0u}, {1u}, {0u}, {1u}, {0u}}));
+
+	auto take = station->AddTake();
+	take->Record({7u}, "mono");
+	station->CommitChanges();
+	EXPECT_EQ(take->SnapshotAudioRoutesForExport(), (audio::StereoRows{{0u}}));
+	const auto output = ReadStationOutput(station, {.5f, -.25f, .125f, 0.f, 0.f});
+	EXPECT_FLOAT_EQ(output[0], .625f);
+	EXPECT_FLOAT_EQ(output[1], -.25f);
+
+	// A saved/manual empty row and a custom send are intentional. New buses
+	// receive defaults, while existing rows retain their exact destinations.
+	ASSERT_TRUE(station->RestoreAudioRoutes({{}, {1u}, {1u}, {0u}, {0u}}));
+	station->SetNumBusChannels(7u);
+	station->CommitChanges();
+	EXPECT_EQ(station->SnapshotAudioRoutesForExport(),
+		(audio::StereoRows{{}, {1u}, {1u}, {0u}, {0u}, {1u}, {0u}}));
+}
+
 // Adding two loops on two different channels, then committing, should
 // expose both channels through NumInputChannels.
 TEST(LoopTakeFlipBuffer, MultiChannelAddLoopsThenCommit)

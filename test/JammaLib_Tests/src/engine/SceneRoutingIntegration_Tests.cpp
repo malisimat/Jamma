@@ -2762,6 +2762,31 @@ TEST_F(SceneRoutingIntegrationTest, MembershipConfirmationRejectsChangedAccepted
 	}
 }
 
+TEST_F(SceneRoutingIntegrationTest, StartupKeepsDacCablesUntilDeviceWidthIsKnown)
+{
+	auto saved = Station("Saved");
+	saved.HasAudioRoutes = true;
+	saved.AudioRoutes = {{0u}, {1u}, {}, {0u}};
+	auto scene = FreshScene({Station("Fresh"), saved}, {});
+	ASSERT_TRUE(scene);
+	const auto stations = scene->SnapshotStations();
+	ASSERT_EQ(stations.size(), 2u);
+	for (auto& station : stations)
+	{
+		station->SetNumDacChannels(2u);
+		station->CommitChanges();
+	}
+	const auto defaults = stations.front()->SnapshotAudioRoutesForExport();
+	ASSERT_GE(defaults.size(), 2u);
+	for (unsigned bus = 0; bus < defaults.size(); ++bus)
+		EXPECT_EQ(defaults[bus], std::vector<unsigned long>{bus % 2u});
+	const auto restored = stations.back()->SnapshotAudioRoutesForExport();
+	ASSERT_GE(restored.size(), saved.AudioRoutes.size());
+	for (unsigned bus = 0; bus < saved.AudioRoutes.size(); ++bus)
+		EXPECT_EQ(restored[bus], saved.AudioRoutes[bus]);
+	scene->Shutdown();
+}
+
 TEST_F(SceneRoutingIntegrationTest, StoppedStreamInteractionUsesConfiguredSampleRate)
 {
 	io::JamFile jam{};

@@ -1039,6 +1039,21 @@ TEST(GuiSlider, DecibelDraggingClampsToSilenceAndMaximumAndSupportsUndo) {
 	EXPECT_DOUBLE_EQ(1.0, slider->Value());
 }
 
+TEST(GuiSlider, CompactBalanceDialUsesRelativeTravelAndCentreDetent)
+{
+	auto params = DecibelSliderTestData::Params();
+	params.Size.Height = GuiSlider::BalanceHeight;
+	auto slider = std::make_shared<GuiSlider>(params);
+	slider->SetBalanceControl(true);
+	ASSERT_TRUE(slider->OnAction(DecibelSliderTestData::Down(30)).IsEaten);
+	slider->OnAction(DecibelSliderTestData::Move(110));
+	EXPECT_DOUBLE_EQ(1., slider->Value());
+	slider->OnAction(DecibelSliderTestData::Move(28));
+	EXPECT_DOUBLE_EQ(0., slider->Value());
+	slider->OnAction(DecibelSliderTestData::Move(-50));
+	EXPECT_DOUBLE_EQ(-1., slider->Value());
+}
+
 TEST(GuiSlider, DecibelDragDoesNotChangeGainWhenHandleHasNoTravel) {
 	auto params = DecibelSliderTestData::Params();
 	params.Size.Height = 28u;

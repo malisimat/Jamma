@@ -1545,7 +1545,10 @@ void Scene::_PrepareStation(const std::shared_ptr<Station>& station)
 	station->SetupBuffers(stream.BufSize ? stream.BufSize : ChannelMixer::DefaultBufferSize);
 	station->SetSampleRate(static_cast<float>(_CurrentSampleRate()), _userConfig.Loop.MidiSeamMergeWindowMs);
 	station->SetNumAdcChannels(_audioEngine->GetChannelMixer()->Source()->NumOutputChannels(Audible::AUDIOSOURCE_ADC));
-	station->SetNumDacChannels(_audioEngine->GetChannelMixer()->Sink()->NumInputChannels(Audible::AUDIOSOURCE_LOOPS));
+	// Before the device opens, the placeholder mixer has zero outputs. Trimming
+	// here would erase saved cables before AudioHost publishes the real width.
+	const auto outputs = _audioEngine->GetChannelMixer()->Sink()->NumInputChannels(Audible::AUDIOSOURCE_LOOPS);
+	if (outputs || stream.SampleRate) station->SetNumDacChannels(outputs);
 	station->Init();
 	_workspace->AttachStationLabel(station, [this, target = std::weak_ptr(station)](const auto& name, auto revision) {
 			std::scoped_lock lock(_sceneMutex);

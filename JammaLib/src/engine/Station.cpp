@@ -1500,7 +1500,8 @@ void Station::SetNumBusChannels(unsigned int chans)
 
 		MergeMixBehaviourParams mergeParams;
 		if (i < routes.size()) mergeParams.Channels.assign(routes[i].begin(), routes[i].end());
-		else if (i < _guiRack->NumOutputChannels()) mergeParams.Channels.push_back(i);
+		else if (const auto outputs = _guiRack->NumOutputChannels())
+			mergeParams.Channels.push_back(i % outputs);
 
 		auto mixerParams = LoopTake::GetMixerParams(_guiParams.Size, mergeParams);
 		auto mixer = std::make_shared<audio::AudioMixer>(mixerParams);
@@ -1525,7 +1526,19 @@ void Station::SetNumDacChannels(unsigned int chans)
 	auto rows = AudioMixer::SaveOutputRoutes(_backAudioMixers);
 	if (!_dacInitialized && chans)
 	{
-		for (unsigned i = 0; i < rows.size() && i < chans; ++i) rows[i] = {i};
+		// Repeat the device's channel order for buses beyond its physical width.
+		for (unsigned i = 0; i < rows.size(); ++i) rows[i] = {i % chans};
+		// A pair linked before device negotiation must never wrap R back to
+		// DAC 1. Reuse a complete pair if the preferred send would overlap.
+		std::vector<unsigned> reserved;
+		for (const auto& link : _stereoLinks)
+		{
+			auto output = link.Left % chans;
+			if (output + 1u >= chans) output = 0u;
+			if (!StereoLayout::Reserve(reserved, output)) output = reserved.front();
+			rows[link.Left] = {output};
+			rows[link.Left + 1u] = {output + 1u};
+		}
 		_dacInitialized = true;
 	}
 	for (const auto& link : _stereoLinks)

@@ -1532,6 +1532,9 @@ TEST(IoSessionExporter, StereoCompactionKeepsExternalBusesAndSilentBalance)
 	ASSERT_TRUE(take->SetChannelControl(2, -.375));
 	ASSERT_TRUE(take->SetChannelControl(1, 0));
 	ASSERT_TRUE(take->RestoreAudioRoutes({{}, {3}, {4}}));
+	// Buses 4/5 wrap to DAC 2/1 by default. Give the link a legal L/R pair.
+	EXPECT_FALSE(station->ToggleStereoLink(3));
+	ASSERT_TRUE(station->RestoreAudioRoutes({{0}, {1}, {0}, {0}, {1}}));
 	ASSERT_TRUE(station->ToggleStereoLink(3));
 	ASSERT_TRUE(station->ToggleStereoLink(3));
 	const auto dir = IoSessionExporterTest::MakeDirectory();

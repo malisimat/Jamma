@@ -306,7 +306,7 @@ void GuiHud::_BuildTopStrip()
 		return count == 0u ? 0u : count * _SourceButtonWidth +
 			(count - 1u) * GuiStackPanelParams::PanelRowSpacing;
 	};
-	constexpr unsigned int stereoToggleWidth = 20u;
+	constexpr auto stereoToggleWidth = GuiStyle::StereoLinkSize.Width;
 	const unsigned int innerWidth = _TopStripWidth - (_TopStripPadding * 2u);
 	GuiStackPanelParams sourceRowParams = GuiStackPanelParams::PanelHorizontalRow(innerWidth, _SourceViewportHeight);
 	sourceRowParams.Spacing = GuiStackPanelParams::PanelRowSpacing - 4u;
@@ -357,7 +357,7 @@ void GuiHud::_BuildTopStrip()
 			const bool linked = std::find(_displayedRig.StereoLinks.begin(), _displayedRig.StereoLinks.end(), left) != _displayedRig.StereoLinks.end();
 			auto toggleParams = GuiButtonParams{};
 			toggleParams.DispatchCommand = true;
-			toggleParams.Size = { stereoToggleWidth, 22u };
+			toggleParams.Size = GuiStyle::StereoLinkSize;
 			toggleParams.MinSize = toggleParams.Size;
 			toggleParams.TextureShader = "texture_tinted";
 			toggleParams.TintColor = glm::vec3(1.0f);
@@ -769,7 +769,7 @@ void GuiHud::_LayoutPanels()
 	if (audioCount && midiCount && budget >= categoryMinimum * 2u)
 		audioWidth = std::clamp(audioWidth, categoryMinimum, budget - categoryMinimum);
 	auto midiWidth = midiCount ? budget - audioWidth : 0u;
-	constexpr unsigned int stereoToggleWidth = 20u;
+	constexpr auto stereoToggleWidth = GuiStyle::StereoLinkSize.Width;
 	const auto stereoGapWidth = audioCount > 0u
 		? (audioCount - 1u) * (stereoToggleWidth + GuiStackPanelParams::PanelRowSpacing) : 0u;
 	const auto audioCard = SourceCardWidth(audioWidth > stereoGapWidth ? audioWidth - stereoGapWidth : 0u, audioCount);

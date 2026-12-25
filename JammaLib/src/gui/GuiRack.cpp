@@ -1,5 +1,6 @@
 #include "GuiToggle.h"
 #include "GuiRack.h"
+#include "GuiVu.h"
 #include "../midi/MidiChannelList.h"
 #include "GuiVstRack.h"
 #include <algorithm>
@@ -215,7 +216,8 @@ GuiRack::GuiRack(GuiRackParams params) :
 unsigned int GuiRack::ConstrainHeight(unsigned int height) const noexcept
 {
 	const auto vstSpace = _rackParams.EnableVstControl ? GuiButtonParams::DefaultHeight + _SliderGap.Height : 0u;
-	return std::max(height, _MinimumScaleLayoutHeight + vstSpace);
+	const auto stereoSpace = _stereoLinks.empty() ? 0u : GuiStyle::StereoLinkSize.Height + 2u + GuiSlider::BalanceHeight;
+	return std::max(height, _MinimumScaleLayoutHeight + std::max(vstSpace, stereoSpace));
 }
 
 void GuiRack::SetSize(utils::Size2d size)
@@ -283,6 +285,35 @@ void GuiRack::SetSize(utils::Size2d size)
 	for (auto i = 0u; i < _channelSliders.size(); ++i)
 	{
 		auto chanSliderParams = _GetSliderParams(i + 1, size);
+		auto& position = chanSliderParams.Position;
+		auto& extent = chanSliderParams.Size;
+		std::optional<GuiSlider::StereoMeter> meter;
+		if (const auto* pair = audio::StereoLayout::Member(_stereoLinks, i))
+		{
+			// Keep the original socket pitch. Both controls share the gap centre,
+			// but each mixer still draws its own meter alongside the fader.
+			const auto pitch = extent.Width + _SliderGap.Width;
+			const auto centre = pair->Left * pitch + extent.Width + _SliderGap.Width / 2u;
+			const auto bottom = GuiStyle::StereoLinkSize.Height + 2u;
+			const auto faderHeight = extent.Height - bottom - GuiSlider::BalanceHeight;
+			const auto halfWidth = static_cast<int>(extent.Width / 2u);
+			if (i == pair->Left)
+			{
+				position.X = static_cast<int>(centre) - halfWidth;
+				position.Y += bottom + GuiSlider::BalanceHeight;
+				extent.Height = faderHeight;
+				meter = GuiSlider::StereoMeter{{-GuiVu::VuWidth - 6, 0}, faderHeight};
+			}
+			else
+			{
+				extent = {std::min(2u * pitch - GuiStyle::StereoLinkSize.Width, 112u), GuiSlider::BalanceHeight};
+				position.X = static_cast<int>(centre - extent.Width / 2u);
+				position.Y += bottom;
+				meter = GuiSlider::StereoMeter{{static_cast<int>(extent.Width / 2u) + halfWidth + 6,
+					static_cast<int>(GuiSlider::BalanceHeight)}, faderHeight};
+			}
+		}
+		_channelSliders[i]->SetStereoMeter(meter);
 		_channelSliders[i]->SetPosition(chanSliderParams.Position);
 		_channelSliders[i]->SetSize(chanSliderParams.Size);
 		_channelSliders[i]->SetDragParams(chanSliderParams.DragControlOffset, chanSliderParams.DragControlSize, chanSliderParams.DragGap);
@@ -291,9 +322,9 @@ void GuiRack::SetSize(utils::Size2d size)
 	for (auto left = 0u; left < _stereoToggles.size(); ++left)
 	{
 		const auto x = (static_cast<int>(left) * static_cast<int>(stereoSliderSize.Width + _SliderGap.Width)) +
-			static_cast<int>(stereoSliderSize.Width) - 4;
+			static_cast<int>(stereoSliderSize.Width) + (static_cast<int>(_SliderGap.Width) - static_cast<int>(GuiStyle::StereoLinkSize.Width)) / 2;
 		_stereoToggles[left]->SetPosition({x, static_cast<int>(_SliderGap.Height)});
-		_stereoToggles[left]->SetSize({16u, 16u});
+		_stereoToggles[left]->SetSize(GuiStyle::StereoLinkSize);
 	}
 
 	GuiElement::SetSize(size);
@@ -748,8 +779,8 @@ void GuiRack::SetNumInputChannels(unsigned int channels)
 		toggleParams.ToggledOverTexture = "stereo_link_linked_over";
 		toggleParams.ToggledDownTexture = "stereo_link_linked_down";
 		toggleParams.TextureShader = "texture_tinted";
-		toggleParams.TintColor = GuiStyle::Control();
-		toggleParams.Size = toggleParams.MinSize = {16u, 16u};
+		toggleParams.TintColor = glm::vec3(1.f);
+		toggleParams.Size = toggleParams.MinSize = GuiStyle::StereoLinkSize;
 		toggleParams.InitState = GuiToggleParams::TOGGLE_OFF;
 		auto toggle = std::make_shared<GuiStereoLinkToggle>(toggleParams);
 		_stereoToggles.push_back(toggle);
@@ -791,6 +822,7 @@ void GuiRack::SetStereoLinks(const audio::StereoLinks& links, const std::vector<
 		}
 	}
 	_stereoLinks = links;
+	if (topologyChanged) SetSize(_rackParams.Size);
 	_router->SetStereoLinks(links);
 	RefreshStereoAvailability();
 	for (auto i = 0u; i < _channelSliders.size(); ++i)

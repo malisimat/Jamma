@@ -12,6 +12,7 @@ namespace gui
 		static glm::vec3 Graphite() { return { 0.18f, 0.20f, 0.23f }; }
 		static glm::vec3 Control() { return { 1.0f, 0.7f, 0.2f }; }
 		static glm::vec3 Edge() { return { 0.66f, 0.77f, 0.80f }; }
+		static constexpr utils::Size2d StereoLinkSize{32u, 22u};
 		static constexpr int StatusBarHeight = 28;
 		static int StatusBarWidth(int viewportWidth) { return std::max(0, viewportWidth); }
 		// Reserve tempo first so narrow windows retain BPM/BPI.

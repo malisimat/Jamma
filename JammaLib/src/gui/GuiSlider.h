@@ -163,6 +163,14 @@ namespace gui
 		void SetMixer(std::shared_ptr<audio::AudioMixer> mixer);
 		std::shared_ptr<audio::AudioMixer> Mixer() const { return _mixer.lock(); }
 		void SetVuVisible(bool visible);
+		struct StereoMeter
+		{
+			utils::Position2d Offset;
+			unsigned int Height;
+		};
+		void SetStereoMeter(std::optional<StereoMeter> meter) { _stereoMeter = meter; }
+		static constexpr unsigned int BalanceDiameter = 36u;
+		static constexpr unsigned int BalanceHeight = BalanceDiameter + 20u;
 		void SetBalanceControl(bool enabled);
 		void SetBalanceFader(double gain);
 		void InvalidateUndoHistory() noexcept
@@ -234,6 +242,7 @@ namespace gui
 		double _initValue;
 		std::weak_ptr<audio::AudioMixer> _mixer;
 		bool _vuVisible = true; // UI owner only; never gates audio publication.
+		std::optional<StereoMeter> _stereoMeter;
 		bool _balanceControl = false;
 		double _balanceFader = 1.0;
 		std::shared_ptr<GuiLabel> _balanceReadout;

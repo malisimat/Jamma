@@ -412,7 +412,10 @@ TEST_F(HudCableInteractionTests, GapButtonSubmitsOnlyTheAcceptedRigAndUnlinksOnN
 	std::vector<std::shared_ptr<gui::GuiScrollPanel>> scrolls;
 	Layout(Hud, scrolls);
 	ASSERT_FALSE(scrolls.empty());
-	Click(scrolls[0]->Content()->TryGetChild(1));
+	const auto link = scrolls[0]->Content()->TryGetChild(1);
+	ASSERT_TRUE(link);
+	EXPECT_EQ(link->GetSize(), (utils::Size2d{32u, 22u}));
+	Click(link);
 	ASSERT_EQ(Submissions.size(), 1u);
 	EXPECT_EQ(Submissions[0].StereoLinks, std::vector<unsigned>{0});
 	EXPECT_TRUE(Routing->Rig.StereoLinks.empty());

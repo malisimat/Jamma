@@ -107,7 +107,7 @@ GuiSlider::GuiSlider(GuiSliderParams params) :
 	_initValue(params.InitValue),
 	_mixer(),
 	_balanceReadout(nullptr),
-	_balanceKnobImage(_MakeScaleImageParams("stereo_balance_knob", {24u, 24u}))
+	_balanceKnobImage(_MakeScaleImageParams("stereo_balance_knob", {BalanceDiameter, BalanceDiameter}))
 {
 	GuiLabelParams readout;
 	readout.String = "L100 R100";
@@ -257,18 +257,28 @@ void GuiSlider::Draw(DrawContext & ctx)
 		_dragElement.Draw(ctx);
 	else
 	{
-		// Rotate around the fixed centre. The whole strip still accepts vertical drags.
-		const auto centre = glm::vec3(GetSize().Width * .5f, GetSize().Height * .5f + 5.f, 0.f);
+		// Keep the native texture on integer pixels at the centre detent.
+		constexpr float radius = BalanceDiameter / 2.f;
+		const auto centre = glm::vec3(GetSize().Width / 2u, GetSize().Height - radius - 2.f, 0.f);
 		auto transform = glm::translate(glm::mat4(1.f), centre);
 		transform = glm::rotate(transform, glm::radians(-135.f * static_cast<float>(Value())), glm::vec3(0, 0, 1));
-		glCtx.PushMvp(glm::translate(transform, glm::vec3(-12.f, -12.f, 0.f)));
+		glCtx.PushMvp(glm::translate(transform, glm::vec3(-radius, -radius, 0.f)));
 		_balanceKnobImage.Draw(ctx);
 		glCtx.PopMvp();
 	}
 
 	auto mixer = _mixer.lock();
 	if (mixer && _vuVisible)
-		mixer->DrawVu(ctx, GetSize());
+	{
+		if (_stereoMeter)
+		{
+			const auto offset = _stereoMeter->Offset;
+			glCtx.PushMvp(glm::translate(glm::mat4(1.f), glm::vec3(offset.X, offset.Y, 0.f)));
+			mixer->DrawVu(ctx, {GuiVu::VuWidth, _stereoMeter->Height});
+			glCtx.PopMvp();
+		}
+		else mixer->DrawVu(ctx, GetSize());
+	}
 	if (_balanceControl && _balanceReadout)
 	{
 		const auto left = static_cast<int>(std::lround(_balanceFader * (1.0 - std::max(0.0, Value())) * 100.0));
@@ -443,16 +453,22 @@ ActionResult GuiSlider::OnAction(TouchMoveAction action)
 
 	auto dPos = action.Position - _initClickPos;
 	auto dragPos = _initDragPos + dPos;
-	if (CalcDragLength(_sliderParams, _sizeParams.Size) == 0u || !(_sliderParams.Max > _sliderParams.Min))
+	if (_balanceControl)
+	{
+		// Relative travel stays usable even when the dial is in a short rack.
+		constexpr double pixelsPerSide = 80.0;
+		const auto balance = std::clamp(_initValue + dPos.Y / pixelsPerSide, -1.0, 1.0);
+		_valueOffset = (std::abs(balance) < .04 ? 0.0 : balance) - _initValue;
+	}
+	else if (CalcDragLength(_sliderParams, _sizeParams.Size) == 0u || !(_sliderParams.Max > _sliderParams.Min))
 	{
 		// Degenerate layouts preserve the current gain and must not emit an
 		// unchanged slider action to the mixer.
 		res.IsEaten = true;
 		return res;
 	}
-
-	_valueOffset = CalcValueOffset(_sliderParams, _sizeParams.Size, dragPos, _initDragPos, _initValue);
-	if (_balanceControl && std::abs(Value()) < .04) _valueOffset = -_initValue;
+	else
+		_valueOffset = CalcValueOffset(_sliderParams, _sizeParams.Size, dragPos, _initDragPos, _initValue);
 	_clickMoved = _clickMoved || _valueOffset != 0.0 ||
 		std::abs(dPos.X) > GetSystemMetrics(SM_CXDOUBLECLK) / 2 ||
 		std::abs(dPos.Y) > GetSystemMetrics(SM_CYDOUBLECLK) / 2;
@@ -486,7 +502,7 @@ bool GuiSlider::RouteHitTest(utils::Position2d localPos)
 		return false;
 
 	const auto dragLocalPos = _dragElement.ParentToLocal(localPos);
-	return GuiElement::RouteHitTest(localPos) || _dragElement.HitTest(dragLocalPos);
+	return GuiElement::RouteHitTest(localPos) || (!_balanceControl && _dragElement.HitTest(dragLocalPos));
 }
 
 std::shared_ptr<base::GuiElement> GuiSlider::FindTopmostDescendant(utils::Position2d localPos)
