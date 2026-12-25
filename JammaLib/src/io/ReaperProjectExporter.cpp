@@ -248,14 +248,10 @@ public:
 		_text << std::setprecision(17) << "<REAPER_PROJECT 0.1 \"7.86/win64\"\nTIMELOCKMODE 0\n"
 			"PANLAW 1\nSAMPLERATE " << project.SampleRate << " 1 0\nTEMPO " << _time.Tempo << ' '
 			<< (project.Beats <= 255 ? project.Beats : 4) << " 4 0\nPLAYRATE " << project.Rate << " 0 0.25 4\n";
-		if (project.Beats > 255) warnings.emplace_back("Using 4/4 with the original beat spacing and labelled master intervals");
-		if (_time.Approximate) warnings.emplace_back("Approximate content cycle within the timing tolerance");
-		if (_time.End / _time.Interval > 100000) throw std::runtime_error("Too many master intervals to mark");
-		for (unsigned n = 0; n * _time.Interval < _time.End; ++n)
-			_text << "MARKER " << n + 1 << ' ' << n * _time.Interval << " \"Master " << n + 1
-				<< " (" << project.Beats << " beats)\" 0 0 1 B 0\n";
-		_text << "MARKER 0 " << _time.Cycle << " \"" << (_time.Approximate ? "Approximate cycle" : "Content cycle")
-			<< "\" 0 0 1 B 0\n";
+		if (project.Beats > 255) warnings.emplace_back("Using 4/4 with the original beat spacing");
+		if (!_time.Cycle || _time.Approximate)
+			warnings.emplace_back("Loops are aligned at the Jamma transport and may drift apart over time");
+		_text << "CURSOR " << _time.Transport << "\nMARKER 1 " << _time.Transport << " \"Jamma transport\" 0 0 1 B 0\n";
 		std::size_t index = 0;
 		for (const auto& track : _tracks)
 		{

@@ -196,6 +196,17 @@ protected:
 		std::ifstream file(path);
 		return {std::istreambuf_iterator<char>(file), {}};
 	}
+
+	static void CheckTransport(const std::string& rpp, double seconds)
+	{
+		const auto cursor = rpp.find("\nCURSOR ");
+		ASSERT_NE(cursor, std::string::npos);
+		EXPECT_DOUBLE_EQ(seconds, std::stod(rpp.substr(cursor + 8)));
+		const auto marker = rpp.find("\nMARKER ");
+		ASSERT_NE(marker, std::string::npos);
+		EXPECT_DOUBLE_EQ(seconds, std::stod(rpp.substr(marker + 10)));
+		EXPECT_EQ(rpp.find("\nMARKER ", marker + 1), std::string::npos);
+	}
 };
 
 TEST_F(ReaperExportTest, DryHalfRateProjectUsesLogicalBodyAndRelativeMedia)
@@ -209,6 +220,7 @@ TEST_F(ReaperExportTest, DryHalfRateProjectUsesLogicalBodyAndRelativeMedia)
 	EXPECT_NE(rpp.find("TEMPO 240 4 4"), std::string::npos);
 	EXPECT_NE(rpp.find("SOFFS 0.5\n"), std::string::npos);
 	EXPECT_NE(rpp.find("LENGTH 30\n"), std::string::npos);
+	CheckTransport(rpp, 100.25 * 0.5 / 48000);
 	EXPECT_NE(rpp.find("FILE \"Media/Loop-1.wav\""), std::string::npos);
 	EXPECT_NE(rpp.find("Keys' <TRACK"), std::string::npos);
 	EXPECT_EQ(std::filesystem::file_size(exported.Path.parent_path() / "Media/Loop-1.wav"), 94 + 96000 * sizeof(float));
@@ -225,20 +237,98 @@ TEST_F(ReaperExportTest, UnequalMutedSiblingsRetainFractionalPhaseAndMixedRateCy
 	take.Leaves.push_back(std::move(right));
 	AddMidi();
 	auto time = io::ReaperTimeline::Calculate(Project);
-	EXPECT_DOUBLE_EQ(6, time.Cycle);
+	EXPECT_DOUBLE_EQ(6, time.Cycle.value());
 	EXPECT_DOUBLE_EQ(63999.5 / 48000, time.Items[1].Offset);
 	EXPECT_DOUBLE_EQ(0.125, time.Items[2].Offset);
 	Project.Stations.front().Takes.push_back(take);
 	Project.Stations.front().Takes.back().RecordingRate = 0.75;
 	time = io::ReaperTimeline::Calculate(Project);
-	EXPECT_DOUBLE_EQ(18, time.Cycle);
+	EXPECT_DOUBLE_EQ(18, time.Cycle.value());
 	EXPECT_DOUBLE_EQ(1 / 0.75, time.Items[3].Rate);
 	Project.Stations.front().Takes.back().RecordingRate = 0.7500000001;
 	time = io::ReaperTimeline::Calculate(Project);
 	EXPECT_TRUE(time.Approximate);
 	EXPECT_DOUBLE_EQ(1 / 0.7500000001, time.Items[3].Rate);
-	Project.Stations.front().Takes.back().RecordingRate = std::sqrt(2.0);
-	EXPECT_THROW(io::ReaperTimeline::Calculate(Project), std::runtime_error);
+}
+
+TEST_F(ReaperExportTest, MixedRatesWithoutJointCycleAlignAudioAndMidiAtTransport)
+{
+	Project.SampleRate = 44100;
+	Project.MasterLength = 83968;
+	Project.MasterRecordingRate = 1;
+	Project.MasterPhase = 35605.25;
+	Project.Rate = 1.17690673721877;
+	auto& takes = Project.Stations.front().Takes;
+	takes.front().RecordingRate = 1;
+	auto& master = takes.front().Leaves.front();
+	master.Midi = true;
+	master.Samples.clear();
+	master.Length = Project.MasterLength;
+	master.Phase = Project.MasterPhase;
+	master.Events = {MidiEvent::MakeNoteOn(0, 2, 60, 83), MidiEvent::MakeNoteOff(6000, 2, 60)};
+	for (const auto rate : {1.07922823650443, Project.Rate})
+	{
+		auto& take = takes.emplace_back();
+		take.RecordingRate = rate;
+		auto& audio = take.Leaves.emplace_back();
+		audio.Length = rate == Project.Rate ? 285385 : 155607;
+		audio.Phase = rate == Project.Rate ? 103444.5 : 92506.75;
+		audio.Samples.resize(audio.Length);
+	}
+	const auto time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_FALSE(time.Cycle);
+	EXPECT_DOUBLE_EQ(60 * Project.Rate, time.End);
+	EXPECT_DOUBLE_EQ(35605.25 / 44100, time.Transport);
+	ASSERT_EQ(3u, time.Items.size());
+	EXPECT_DOUBLE_EQ(0, time.Items.front().Offset);
+	for (size_t i = 0; i < takes.size(); ++i)
+	{
+		const auto& leaf = takes[i].Leaves.front();
+		const auto& item = time.Items[i];
+		EXPECT_DOUBLE_EQ(1 / takes[i].RecordingRate, item.Rate);
+		const double phase = (item.Offset + time.Transport * item.Rate) * Project.SampleRate;
+		EXPECT_NEAR(leaf.Phase, std::fmod(phase, leaf.Length), 1e-8);
+	}
+	const auto exported = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(exported.Path.empty()) << exported.Error;
+	const auto rpp = Read(exported.Path);
+	EXPECT_NE(rpp.find("<SOURCE MIDI"), std::string::npos);
+	EXPECT_NE(rpp.find("Media/Loop-3.wav"), std::string::npos);
+	EXPECT_DOUBLE_EQ(240.0 * 44100 / 83968, std::stod(rpp.substr(rpp.find("\nTEMPO ") + 7)));
+	CheckTransport(rpp, time.Transport);
+}
+
+TEST_F(ReaperExportTest, RoundedMidiPeriodKeepsCapturedPhaseAfterManyWraps)
+{
+	Project.Beats = 100;
+	Project.MasterPhase = 72000;
+	auto& take = Project.Stations.front().Takes.emplace_back();
+	take.RecordingRate = 1.0000004;
+	auto& midi = take.Leaves.emplace_back();
+	midi.Midi = true;
+	midi.Length = 480;
+	midi.Phase = 120;
+	// One beat plus 0.0000004 beats cannot stay within half a tick for 3,000 wraps.
+	const auto time = io::ReaperTimeline::Calculate(Project);
+	const auto& item = time.Items.back();
+	ASSERT_GT(item.Ppq, 0u);
+	EXPECT_TRUE(time.Approximate);
+	EXPECT_NEAR(0.0025, item.Offset, 1e-12);
+}
+
+TEST_F(ReaperExportTest, OversizedEqualRateCycleStillCoversLongestSourceAndMaster)
+{
+	AddMidi();
+	auto& midi = Project.Stations.front().Takes.front().Leaves.back();
+	midi.Length = 3840001;
+	auto time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_FALSE(time.Cycle);
+	EXPECT_DOUBLE_EQ(midi.Length * 0.5 / Project.SampleRate, time.End);
+	Project.MasterLength = 4800000;
+	Project.MasterPhase = 4700000;
+	time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_GT(time.End, time.Transport);
+	EXPECT_DOUBLE_EQ(time.Interval, time.End);
 }
 
 TEST_F(ReaperExportTest, EditableSeamWithSingleFallbackAndCollision)

@@ -11,8 +11,7 @@ using namespace io;
 class ReaperPeriods
 {
 public:
-	// Bound both the search and the exported editing timeline. A tiny rate
-	// discrepancy must never turn an ordinary Jam into a multi-year project.
+	// A shared repeat can extend the items, but is never required for playback.
 	static constexpr double MaxDuration = 6 * 3600;
 	struct Period
 	{
@@ -21,7 +20,7 @@ public:
 	};
 	std::vector<Period> Values;
 
-	double JointCycle(unsigned int frequency, double minimumEnd) const
+	std::optional<double> JointCycle(unsigned int frequency, double minimumEnd, double longest) const
 	{
 		const double rate = Values.front().Rate;
 		if (std::ranges::all_of(Values, [rate](const auto& p) { return p.Rate == rate; }))
@@ -30,8 +29,7 @@ public:
 			for (const auto& p : Values)
 			{
 				const auto factor = p.Leaf.Length / std::gcd(samples, p.Leaf.Length);
-				if (samples > MaxDuration * frequency / rate / factor)
-					throw std::runtime_error("Loop sample lengths require a cycle longer than six hours");
+				if (samples > MaxDuration * frequency / rate / factor) return std::nullopt;
 				samples *= factor;
 			}
 			return samples * rate / frequency;
@@ -40,7 +38,6 @@ public:
 		// Reconstruct longest/period = wraps/multiplier, using the longest
 		// source as the common ruler. Testing denominators in order avoids
 		// rounding one rate and then multiplying its error by a second LCM.
-		const double longest = std::ranges::max_element(Values, {}, &Period::Seconds)->Seconds;
 		const auto limit = static_cast<unsigned int>(std::min(1000000.0, MaxDuration / longest));
 		for (unsigned int n = 1; n <= limit; ++n)
 		{
@@ -52,7 +49,7 @@ public:
 				return residual * repeats * frequency / p.Rate <= 0.5;
 			})) return candidate;
 		}
-		throw std::runtime_error("No joint cycle within six hours and one million repeats of the longest source");
+		return std::nullopt;
 	}
 
 	static void MidiTicks(ReaperTimeline::Item& item, const Period& p, double tempo, double end)
@@ -75,18 +72,21 @@ public:
 		observe(p.Leaf.Length);
 		const auto minimum = std::ceil(double(p.Leaf.Length) / shortest / beats);
 		if (minimum > limit) throw std::runtime_error(p.Leaf.Name + " needs finer MIDI timing than REAPER can represent");
+		double bestError = std::numeric_limits<double>::infinity();
 		for (int ppq = std::max(960, static_cast<int>(minimum)); ppq <= limit; ++ppq)
 		{
 			const double ticks = beats * ppq;
 			const auto whole = std::round(ticks);
 			if (whole * shortest < p.Leaf.Length || whole > INT32_MAX) continue;
 			const double drift = std::abs(ticks - whole) * wraps;
-			if (drift > 0.49) continue;
+			// If no resolution meets the target, minimize drift in beats.
+			if (drift > 0.49 && drift / ppq >= bestError) continue;
+			bestError = drift / ppq;
 			item.Ppq = ppq;
 			item.Ticks = static_cast<int>(whole);
-			return;
+			if (drift <= 0.49) return;
 		}
-		throw std::runtime_error(p.Leaf.Name + " cannot repeat within one MIDI tick over the project");
+		if (!item.Ppq) throw std::runtime_error(p.Leaf.Name + " has no representable MIDI source length");
 	}
 };
 
@@ -99,6 +99,7 @@ ReaperTimeline ReaperTimeline::Calculate(const ProjectSnapshot& project)
 		throw std::runtime_error("Invalid master rate or phase");
 	ReaperTimeline result;
 	result.Interval = project.MasterLength * project.MasterRecordingRate / project.SampleRate;
+	result.Transport = project.MasterPhase * project.MasterRecordingRate / project.SampleRate;
 	result.Tempo = 60.0 * project.Beats / result.Interval;
 	if (result.Tempo < 0.5 || result.Tempo > 240000)
 		throw std::runtime_error("Master tempo is outside the verified REAPER range");
@@ -115,8 +116,11 @@ ReaperTimeline ReaperTimeline::Calculate(const ProjectSnapshot& project)
 				periods.Values.push_back({leaf, take.RecordingRate, leaf.Length * take.RecordingRate / project.SampleRate});
 			}
 	if (periods.Values.empty()) throw std::runtime_error("No completed local Loops to export");
-	result.Cycle = periods.JointCycle(project.SampleRate, 60 * project.Rate);
-	result.End = std::max(60 * project.Rate, result.Cycle);
+	const double longest = std::ranges::max_element(periods.Values, {}, &ReaperPeriods::Period::Seconds)->Seconds;
+	const double minimumEnd = std::max({60 * project.Rate, result.Interval, longest});
+	result.Cycle = periods.JointCycle(project.SampleRate, minimumEnd, longest);
+	result.End = std::max(minimumEnd, result.Cycle.value_or(0));
+	const double precision = 16 * std::numeric_limits<double>::epsilon() * (result.End + result.Interval);
 	for (const auto& p : periods.Values)
 	{
 		const auto& leaf = p.Leaf;
@@ -132,16 +136,21 @@ ReaperTimeline ReaperTimeline::Calculate(const ProjectSnapshot& project)
 			ReaperPeriods::MidiTicks(item, p, result.Tempo, result.End);
 			unit = item.Ppq * result.Tempo / 60;
 			period = item.Ticks / unit;
+			// The rounded MIDI source repeats on REAPER's tick grid. Anchor
+			// its phase at capture even if earlier wraps differ in duration.
+			if (std::abs(period - p.Seconds) > precision)
+			{
+				item.Offset = std::fmod(leaf.Phase / leaf.Length * period - result.Transport, period);
+				if (item.Offset < 0) item.Offset += period;
+			}
 		}
 		// RPP uses max_digits10. Include double arithmetic and offset
 		// conversion in addition to the per-wrap error in encoded periods.
-		const auto wraps = std::round(result.Cycle / p.Seconds);
-		const double recurrence = std::abs(result.Cycle - wraps * p.Seconds) * std::ceil(result.End / result.Cycle);
+		double recurrence = 0;
+		if (result.Cycle)
+			recurrence = std::abs(std::remainder(*result.Cycle, p.Seconds)) * std::ceil(result.End / *result.Cycle);
 		const double drift = std::abs(period - p.Seconds) * std::ceil((result.End + item.Offset / item.Rate) / p.Seconds);
-		const double precision = 16 * std::numeric_limits<double>::epsilon() * (result.End + result.Interval);
 		const double error = unit * (recurrence + drift + precision);
-		if (error > (leaf.Midi ? 0.5 : 1.0))
-			throw std::runtime_error(leaf.Name + " exceeds the project timing error limit");
 		if (error > 1e-5 || recurrence > precision) result.Approximate = true;
 		result.Items.push_back(item);
 	}
