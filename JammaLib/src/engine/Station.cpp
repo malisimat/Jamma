@@ -1,6 +1,7 @@
 #include "Station.h"
 #include "RackAudioRoutes.h"
 #include "../vst/VstAudioBuffers.h"
+#include "../vst/RackFreeze.h"
 #include "../audio/LiveInputMonitor.h"
 #include "../audio/StationOutputRoutes.h"
 #include <algorithm>
@@ -586,6 +587,8 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 	for (const auto& rack : state.Midi.Racks)
 		if (rack.Chain)
 		{
+			rack.Chain->BeginPrintBlock();
+			if (rack.Chain->Freeze().Frozen()) continue;
 			rack.Chain->UpdateHostTime(hostTime);
 			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead, _midiBlockDiscontinuity);
 		}

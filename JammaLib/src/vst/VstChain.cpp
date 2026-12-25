@@ -21,6 +21,19 @@ VstChain::VstChain() :
 
 VstChain::~VstChain() = default;
 
+void VstChain::BeginPrintBlock() noexcept
+{
+	if (!_printGate && !_freeze->Active()) return;
+	const auto state = _freeze->AudioState();
+	_printGate = state == RackFreeze::State::Releasing || state == RackFreeze::State::Frozen;
+	for (const auto& plugin : _plugins)
+		if (plugin)
+		{
+			plugin->PrintGate = _printGate;
+			plugin->PrintReleasePending = false;
+		}
+}
+
 void VstChain::AddPlugin(std::shared_ptr<IVstPlugin> plugin)
 {
 	if (plugin) AddSlot(std::move(plugin));
@@ -213,7 +226,19 @@ bool VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 		const bool receivesMidi = midiInput.Known && (midiInput.Notes || midiInput.Controllers);
 		const auto priorNotes = plugin->_generatedHeld.Notes;
 		const auto priorPedals = plugin->_generatedHeld.Pedals;
-		if (routeMidi && receivesMidi)
+		if (_printGate)
+		{
+			// Retire generated voices too. A generator must not feed a new
+			// attack into a downstream slot during the release block.
+			complete &= !plugin->PrintReleasePending;
+			complete &= plugin->ReleaseGeneratedMidi(_midiBlockStart);
+			for (auto pedal = 0u; pedal < IVstPlugin::HoldControllers.size(); ++pedal)
+				for (std::uint8_t channel = 0u; channel < 16u; ++channel)
+					if (plugin->_directHeld.Pedals[pedal].test(channel))
+						complete &= plugin->TrySendDirectMidiEvent({_midiBlockStart,
+							static_cast<std::uint8_t>(0xb0 | channel), IVstPlugin::HoldControllers[pedal], 0}, false);
+		}
+		else if (routeMidi && receivesMidi)
 		{
 			RouteGeneratedMidi(*plugin, firstSource, index, sources, numSamples);
 			firstSource = index;

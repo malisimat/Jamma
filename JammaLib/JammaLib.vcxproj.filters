@@ -176,6 +176,9 @@
     <ClInclude Include="lib\rtaudio\RtAudio.h">
       <Filter>lib\rtaudio</Filter>
     </ClInclude>
+    <ClInclude Include="src\engine\FreezeOperation.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
     <ClInclude Include="src\engine\Loop.h">
       <Filter>src\engine</Filter>
     </ClInclude>
@@ -934,6 +937,9 @@
 	<ClCompile Include="src\engine\ManualTriggerRouting.cpp">
 	  <Filter>src\engine</Filter>
 	</ClCompile>
+    <ClCompile Include="src\engine\FreezeOperation.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
     <ClCompile Include="src\engine\Loop.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>

@@ -1,4 +1,5 @@
 #include "StationMidiInstrumentTestSupport.h"
+#include "engine/FreezeOperation.h"
 
 namespace test::freeze
 {
@@ -78,6 +79,76 @@ namespace test::freeze
 			}
 		};
 	};
+
+	TEST_F(RackFreeze, ReleaseRetriesStayUnderThePrintAndFinishBeforeFrozen)
+	{
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
+		const auto& lane = replay.Takes[0]->MidiStreamRacks().front();
+		const std::array events{MidiEvent::MakeNoteOn(8, 0, 67, 100), MidiEvent{12, 0xb0, 64, 127},
+			MidiEvent::MakeNoteOff(192, 0, 67), MidiEvent{220, 0xb0, 64, 0}};
+		lane.Stream->ReplaceRecordedEvents(events.data(), events.size(), Period);
+		auto& freeze = lane.Chain->Freeze();
+		std::string reason;
+		auto pass = engine::FreezeOperation::PreparePrivate(*replay.Bus, *lane.Chain, 1u, 65536u, reason);
+		ASSERT_TRUE(pass) << reason;
+		for (auto i = 0u; i < 3u; ++i) replay.Lap();
+		ASSERT_TRUE(freeze.Validate(1u));
+		auto position = replay.Position;
+		const auto step = [&] {
+			RenderStationBlock(replay.Bus, position, Frames);
+			position += Frames;
+		};
+		step();
+		ASSERT_EQ(vst::RackFreeze::State::Releasing, pass->Status.load());
+		auto& plugin = *replay.Instruments[0];
+		plugin.MaxAcceptedPerBlock = 0;
+		step();
+		EXPECT_FALSE(freeze.Frozen());
+		plugin.MaxAcceptedPerBlock = 64;
+		step();
+		ASSERT_TRUE(freeze.Frozen());
+		EXPECT_TRUE(std::ranges::any_of(plugin.BlockEvents, [](const auto& e) { return e.IsNoteOff(); }));
+		EXPECT_TRUE(std::ranges::any_of(plugin.BlockEvents, [](const auto& e) { return e.data1 == 64 && !e.data2; }));
+		const auto calls = plugin.ProcessCalls;
+		step();
+		EXPECT_EQ(calls, plugin.ProcessCalls);
+	}
+
+	TEST_F(RackFreeze, PrivatePrintsKeepTheLiveKeyboardAndNeverFallBack)
+	{
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
+		const auto reference = replay.Lap();
+		std::string reason;
+		const auto shared = replay.Bus->HoldAudioState()->Midi.MidiChain;
+		ASSERT_TRUE(shared);
+		EXPECT_FALSE(engine::FreezeOperation::PreparePrivate(*replay.Bus, *shared, 1u, 65536u, reason));
+		EXPECT_EQ("Shared or live instrument", reason);
+		for (auto index : {0u, 1u})
+		{
+			SCOPED_TRACE(index);
+			auto& take = replay.Takes[index];
+			const auto chain = index ? take->PreparedVstChain() : take->MidiStreamRacks().front().Chain;
+			ASSERT_TRUE(chain);
+			const auto pass = engine::FreezeOperation::PreparePrivate(*replay.Bus, *chain, 2u + index, 65536u, reason);
+			ASSERT_TRUE(pass) << reason;
+			for (auto lap = 0u; lap < 3u; ++lap) EXPECT_EQ(reference, replay.Lap());
+			ASSERT_EQ(vst::RackFreeze::State::Checking, pass->Status.load());
+			ASSERT_TRUE(chain->Freeze().Validate(pass->Id));
+			EXPECT_EQ(reference, replay.Lap());
+			ASSERT_TRUE(chain->Freeze().Frozen());
+			const auto& plugin = replay.Instruments[index];
+			const auto calls = plugin->ProcessCalls;
+			const auto events = plugin->Events.size();
+			const auto live = replay.Instruments.back()->Events.size();
+			EXPECT_EQ(reference, replay.Lap());
+			EXPECT_EQ(calls, plugin->ProcessCalls);
+			EXPECT_EQ(calls, plugin->BeginCalls);
+			EXPECT_EQ(events, plugin->Events.size());
+			EXPECT_EQ(live + 2u, replay.Instruments.back()->Events.size());
+		}
+	}
 
 	TEST_F(RackFreeze, SerialReferenceHasIndependentRecordedRoutesAndALiveStation)
 	{

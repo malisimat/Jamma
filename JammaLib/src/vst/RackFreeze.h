@@ -11,13 +11,14 @@ namespace vst
 	class RackFreeze
 	{
 	public:
-		enum class State { Live, Waiting, Capturing, Checking, Switching, Frozen, Cancelled, Changed, Skipped, Discontinuity, Invalid };
+		enum class State { Live, Waiting, Capturing, Checking, Switching, Releasing, Frozen, Cancelled, Changed, Skipped, Discontinuity, Invalid };
 		struct Format
 		{
 			unsigned int Length, Channels;
 			std::uint64_t Source;
 			std::int64_t Offset = 0;
 			int Latency = 0;
+			bool Midi = false;
 		};
 		struct Print
 		{
@@ -36,6 +37,7 @@ namespace vst
 			std::vector<float> Before, After;
 			unsigned int History = 0u, Following = 0u;
 			double Expected = -1.0;
+			unsigned int ReleaseBlocks = 0u;
 		};
 
 		// Structural writer only. Cancellation never waits for a callback.
@@ -44,6 +46,7 @@ namespace vst
 		void Cancel();
 		bool Validate(std::uint64_t id);
 		bool Frozen() const noexcept;
+		State AudioState() const noexcept;
 		bool Read(std::span<float* const> channels, unsigned int frames, double phase,
 			const audio::PlaybackRateBlock& rate, double baseline = 1.0) noexcept;
 		void Collect() { _pass.collect(); }

@@ -502,7 +502,13 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 			const auto& binding = state.MidiPlaybackRoutes[output][index];
 			if (!binding || !binding->Loop || !binding->Destination) continue;
 			const auto& route = state.PlaybackDestinations[output][index];
-			const auto channels = static_cast<std::uint16_t>(route.AudioLoop && route.AudioLoop->IsMuted()
+			const bool printed = binding->Destination->Plugin && binding->Destination->Plugin->PrintGate;
+			if (printed)
+			{
+				binding->RetryRouteChase = true;
+				binding->AcceptedSustain.reset();
+			}
+			const auto channels = static_cast<std::uint16_t>(printed || (route.AudioLoop && route.AudioLoop->IsMuted())
 				? 0u : route.Channels);
 			auto removed = static_cast<std::uint16_t>(binding->AllowedChannels & ~channels);
 			for (auto channel = 0u; channel < 16u; ++channel)
@@ -1213,6 +1219,11 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 	}
 	_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, discontinuity);
 	_DrainPendingMidiReleases(state, blockStartSample);
+	for (const auto& destination : state.MidiDestinations)
+		if (destination->Plugin && destination->Plugin->PrintGate)
+			destination->Plugin->PrintReleasePending = destination->PendingReleases.any()
+				|| destination->PendingSustainRelease.any() || destination->ScheduledCount
+				|| destination->PluginHeld.any() || destination->PluginSustain.any();
 
 	constexpr auto MaxLiveMidiEventsPerBlock = 64u;
 	// Reset releases are staged while quiescent, then delivered after the plugin

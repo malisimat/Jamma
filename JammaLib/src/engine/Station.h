@@ -67,6 +67,7 @@ namespace engine
 		public base::Jammable,
 		public base::MultiAudioSink
 	{
+		friend class FreezeOperation;
 	public:
 		enum StationPanelType
 		{

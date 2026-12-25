@@ -397,6 +397,7 @@
     <ClInclude Include="src\gui\GuiPanel.h" />
     <ClInclude Include="src\gui\GuiModel.h" />
     <ClInclude Include="src\base\ActionReceiver.h" />
+    <ClInclude Include="src\engine\FreezeOperation.h" />
     <ClInclude Include="src\engine\Loop.h" />
     <ClInclude Include="src\base\Action.h" />
     <ClInclude Include="src\base\AudioSource.h" />
@@ -600,6 +601,7 @@
     <ClCompile Include="src\engine\Station.cpp" />
     <ClCompile Include="src\engine\StationTriggerActions.cpp" />
     <ClCompile Include="src\engine\StationLiveRacks.cpp" />
+    <ClCompile Include="src\engine\FreezeOperation.cpp" />
     <ClCompile Include="src\engine\Loop.cpp" />
     <ClCompile Include="src\graphics\Image.cpp" />
     <ClCompile Include="src\graphics\NinePatchImage.cpp" />

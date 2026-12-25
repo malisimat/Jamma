@@ -1,6 +1,7 @@
 #include "LoopTake.h"
 #include "RackAudioRoutes.h"
 #include "../vst/RackState.h"
+#include "../vst/RackFreeze.h"
 #include "../vst/VstAudioBuffers.h"
 
 #include <algorithm>
@@ -1117,12 +1118,29 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 			std::copy(srcPtr, srcPtr + sampsToRead, scratch);
 	}
 
+	const auto process = [&](vst::VstChain& rack, const auto& buffers, const auto& instruments,
+		const midi::MidiLoop* source) {
+		const auto width = static_cast<unsigned int>(buffers.size());
+		auto& freeze = rack.Freeze();
+		if (!freeze.Active())
+		{
+			rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
+			return;
+		}
+		const auto length = source ? source->LoopLengthSamps() : 0u;
+		const auto phase = MidiSourcePhaseAtFrame(0u, length);
+		if (freeze.Read(buffers, sampsToRead, phase, _playbackRateBlock)) return;
+		const auto processed = rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
+		const auto revision = source ? source->PublishedStateAtAudioBoundary() : std::nullopt;
+		freeze.Observe({length, width, revision ? revision->Revision : 0u, 0, rack.GetLatencySamples(), true},
+			phase, revision && !IsMuted() && TakeState() == STATE_PLAYING && _playbackRateBlock.IsConstant()
+			&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0, processed, buffers, sampsToRead);
+	};
 	if (hasStreamLanes)
 		for (const auto& lane : prepared->MidiStreamLanes)
 		{
 			for (auto* channel : lane.Channels) std::fill_n(channel, sampsToRead, 0.0f);
-			lane.Chain->ProcessRack(lane.Channels.data(), lane.InstrumentChannels.data(),
-				static_cast<int>(lane.Channels.size()), sampsToRead);
+			process(*lane.Chain, lane.Channels, lane.InstrumentChannels, lane.Stream.get());
 			for (std::size_t i = 0u; i < std::min(channelCount, lane.Channels.size()); ++i)
 			{
 				if (lane.OutputDelay && i < lane.OutputDelay->size()) (*lane.OutputDelay)[i]->Process(lane.Channels[i], sampsToRead);
@@ -1133,7 +1151,8 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 
 	if (chain && chain->IsActive() && state->VstBlockPtrs.size() >= channelCount
 		&& state->InstrumentPtrs.size() >= channelCount)
-		chain->ProcessRack(state->VstBlockPtrs.data(), state->InstrumentPtrs.data(), static_cast<int>(state->VstBlockPtrs.size()), sampsToRead);
+		process(*chain, state->VstBlockPtrs, state->InstrumentPtrs,
+			prepared && prepared->MidiSources.size() == 1u ? prepared->MidiSources.front().get() : nullptr);
 
 	for (auto i = 0u; i < channelCount; i++)
 	{

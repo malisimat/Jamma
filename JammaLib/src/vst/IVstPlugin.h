@@ -68,6 +68,11 @@ namespace vst
 				|| _blobSdkActive.load(std::memory_order_acquire);
 		}
 
+		// Audio owner only. Keep the accepted destination reserved while its
+		// recorded events are gated, including the final release blocks.
+		bool PrintGate = false;
+		bool PrintReleasePending = false;
+
 		// UI-thread only. A failed bounded acquisition leaves output/state untouched;
 		// the UI pump retries later. Blob calls run while all SDK entry guards are
 		// excluded. Editors and blob work share the same UI owner. No audio wait.

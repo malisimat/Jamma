@@ -36,6 +36,7 @@ namespace vst
 		VstChain();
 		~VstChain();
 		RackFreeze& Freeze() noexcept { return *_freeze; }
+		void BeginPrintBlock() noexcept;
 
 		// Not copyable
 		VstChain(const VstChain&) = delete;
@@ -140,6 +141,7 @@ namespace vst
 
 	private:
 		std::unique_ptr<RackFreeze> _freeze;
+		bool _printGate = false;
 		bool ProcessRackImpl(float* const* channels, float* const* scratch,
 			int numChannels, int numSamples, bool mono, bool renderInstruments, bool routeMidi) noexcept;
 		void RouteGeneratedMidi(IVstPlugin& destination, std::size_t first, std::size_t end,

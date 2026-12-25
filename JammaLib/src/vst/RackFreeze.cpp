@@ -45,6 +45,13 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 	if (!lease || !frames) return;
 	auto& pass = *lease;
 	auto state = pass.Status.load(std::memory_order_acquire);
+	if (state == State::Releasing && channels.size() == pass.Audio.Layout.Channels)
+	{
+		Render(pass.Audio, channels, frames, phase, {}, 1.0, false);
+		if (processed || ++pass.ReleaseBlocks >= 8u)
+			pass.Status.compare_exchange_strong(state, processed ? State::Frozen : State::Skipped);
+		return;
+	}
 	if (state != State::Waiting && state != State::Capturing && state != State::Checking && state != State::Switching) return;
 	const auto& target = pass.Audio.Layout;
 	const auto length = target.Length;
@@ -64,7 +71,7 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 	if (state == State::Checking) return;
 	if (state == State::Switching)
 	{
-		if (pass.Status.compare_exchange_strong(state, State::Frozen))
+		if (pass.Status.compare_exchange_strong(state, target.Midi ? State::Releasing : State::Frozen))
 			Render(pass.Audio, channels, frames, phase, {}, 1.0, true);
 		return;
 	}
@@ -144,9 +151,14 @@ bool RackFreeze::Validate(std::uint64_t id)
 
 bool RackFreeze::Frozen() const noexcept
 {
-	if (!Active()) return false;
+	return AudioState() == State::Frozen;
+}
+
+RackFreeze::State RackFreeze::AudioState() const noexcept
+{
+	if (!Active()) return State::Live;
 	auto lease = _pass.borrow();
-	return lease && lease->Status.load(std::memory_order_acquire) == State::Frozen;
+	return lease ? lease->Status.load(std::memory_order_acquire) : State::Live;
 }
 
 void RackFreeze::Render(const Print& print, std::span<float* const> channels, unsigned int frames,
