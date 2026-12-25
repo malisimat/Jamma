@@ -104,6 +104,27 @@ TEST(StationRack, MonoCaptureDoesNotReserveBusesButReversedDacRoutesBlockLinking
 	EXPECT_TRUE(station->ToggleStereoLink(1));
 }
 
+TEST(StationRack, FaderEditsOnlyRecheckRoutesWhenLinkEligibilityChanges)
+{
+	auto station = MakeStation();
+	station->SetNumBusChannels(4);
+	station->SetNumDacChannels(4);
+	station->CommitChanges();
+	ASSERT_TRUE(station->ToggleStereoLink(0));
+	const auto rack = station->GetGuiRack();
+	unsigned checks = 0;
+	rack->Stereo.LinkError = [&](unsigned) { ++checks; return std::string{}; };
+	ASSERT_TRUE(station->SetChannelControl(0, 0.75));
+	ASSERT_TRUE(station->SetChannelControl(1, -0.5));
+	ASSERT_TRUE(station->SetChannelControl(2, 0.25));
+	EXPECT_EQ(checks, 0u);
+	EXPECT_DOUBLE_EQ(rack->GetChannelSlider(0)->Value(), 0.75);
+	EXPECT_DOUBLE_EQ(rack->GetChannelSlider(1)->Value(), -0.5);
+	EXPECT_DOUBLE_EQ(rack->GetChannelSlider(2)->Value(), 0.25);
+	ASSERT_TRUE(station->SetChannelControl(2, 11.0));
+	EXPECT_GT(checks, 0u);
+}
+
 TEST(StationRack, TakeRouterRejectsOverlapInBothDirectionsUntilStationReleasesPair)
 {
 	auto station = MakeStation();

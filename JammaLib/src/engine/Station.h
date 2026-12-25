@@ -509,7 +509,7 @@ namespace engine
 		std::vector<double> _ChannelLevels() const;
 		std::string _LinkError(unsigned left) const;
 		bool _CanRoute(const audio::StereoLinks& links, const audio::StereoRows& rows) const;
-		void _RefreshMix(bool routesChanged);
+		void _RefreshMix();
 		std::shared_ptr<gui::GuiRack> _guiRack;
 		std::shared_ptr<audio::AudioMixer> _masterMixer;
 		std::vector<std::shared_ptr<LoopTake>> _loopTakes;

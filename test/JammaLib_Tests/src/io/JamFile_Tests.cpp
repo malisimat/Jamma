@@ -1237,6 +1237,14 @@ TEST(JamFile, StereoLinksAndDisabledGapsRoundTripAndValidate)
 	ASSERT_EQ(1u, restored->Stations[0].LoopTakes.size());
 	EXPECT_EQ((audio::StereoLinks{ { 0u, -0.5f } }), restored->Stations[0].LoopTakes[0].StereoLinks);
 
+	// Each pair is valid alone, but bus 2 cannot be both R and L.
+	auto conflicting = jam;
+	conflicting.Stations[0].BusLevels.push_back(1.0);
+	conflicting.Stations[0].LoopTakes[0].AudioRoutes = {{1ul}, {2ul}};
+	std::stringstream conflictingOutput;
+	EXPECT_FALSE(JamFile::ToStream(conflicting, conflictingOutput, &error));
+	EXPECT_TRUE(conflictingOutput.str().empty());
+
 	jam.Stations[0].StereoLinks.clear();
 	jam.Stations[0].DisabledAutoLinks = { 0u, 1u };
 	std::stringstream disabledOutput;

@@ -4898,9 +4898,10 @@ bool LoopTake::RestoreStereoLinks(StereoLinks links)
 bool LoopTake::SetChannelControl(unsigned channel, double value)
 {
 	std::vector<std::shared_ptr<AudioMixer>> bank;
+	bank.reserve(_backLoops.size());
 	for (const auto& loop : _backLoops) bank.push_back(loop->Mixer());
-	if (!RackAudioRoutes::Adjust(_stereoLinks, bank, channel, value)) return false;
-	_RefreshMix(false);
+	if (!RackAudioRoutes::Adjust(*_guiRack, _stereoLinks, bank, channel, value)) return false;
+	if (!_stereoLinks.empty() && !_flipLoopBuffer && _mix) _mix->Publish(_ChannelLevels());
 	return true;
 }
 

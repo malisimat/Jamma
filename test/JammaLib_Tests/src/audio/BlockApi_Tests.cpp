@@ -1,4 +1,6 @@
 #include "gtest/gtest.h"
+#include <barrier>
+#include <thread>
 #include "audio/AudioBuffer.h"
 #include "audio/AudioMixer.h"
 #include "audio/RackMix.h"
@@ -590,4 +592,38 @@ TEST(BlockApi, StereoMixKeepsBothTargetsAndOutputSpansFromOneBlock)
 	const auto& cleared = bank.Read();
 	EXPECT_TRUE(cleared.Outputs->at(0).empty());
 	EXPECT_TRUE(cleared.Outputs->at(1).empty());
+}
+
+TEST(BlockApi, ConcurrentStereoEditsKeepGainsAndRoutesTogether)
+{
+	audio::RackMix bank;
+	const audio::StereoRows first{{0}, {1}}, second{{2}, {3}};
+	bank.Publish({1., 0.}, &first);
+	std::barrier boundary(2);
+	std::thread writer([&] {
+		for (unsigned block = 0; block < 128; ++block)
+		{
+			boundary.arrive_and_wait();
+			bank.Publish({0., 1.}, &second);
+			bank.Publish({1., 0.}, &first);
+			bank.Collect();
+			boundary.arrive_and_wait();
+		}
+	});
+
+	bool coherent = true;
+	for (unsigned block = 0; block < 128; ++block)
+	{
+		boundary.arrive_and_wait();
+		const auto& view = bank.Read();
+		const auto left = *view.Target(0);
+		// Force retirement to finish between reading the two sides.
+		boundary.arrive_and_wait();
+		const auto right = *view.Target(1);
+		const auto& rows = *view.Outputs;
+		coherent &= (left == 1. && right == 0. && rows[0][0] == 0 && rows[1][0] == 1)
+			|| (left == 0. && right == 1. && rows[0][0] == 2 && rows[1][0] == 3);
+	}
+	writer.join();
+	EXPECT_TRUE(coherent);
 }

@@ -163,7 +163,7 @@ bool Station::RestoreMixerLevels(double masterLevel, const std::vector<double>& 
 				slider->SetValue(busLevels[index], true);
 		}
 	}
-	if (!_stereoLinks.empty()) _RefreshMix(false);
+	_RefreshMix();
 	return true;
 }
 
@@ -1844,7 +1844,7 @@ void Station::_CommitChanges(std::vector<JobAction>& jobs)
 		_audioBuffers = _backAudioBuffers;
 		_audioMixers = _backAudioMixers;
 		_mix = std::make_shared<RackMix>();
-		_RefreshMix(false);
+		_RefreshMix();
 		_outputRoutes = _outputRoutes->BuildForMixerBank(_audioMixers, Name());
 
 		_guiRack->SetNumInputChannels((unsigned int)_audioBuffers.size());
@@ -2919,7 +2919,7 @@ bool Station::ToggleStereoLink(unsigned left)
 		RackAudioRoutes::Propose(_stereoLinks, left, _ChannelLevels());
 		std::erase(_disabledAutoLinks, left);
 	}
-	_RefreshMix(false);
+	_RefreshMix();
 	RefreshStereoAvailability();
 	return true;
 }
@@ -2935,19 +2935,19 @@ bool Station::RestoreStereoLinks(StereoLinks links, std::vector<unsigned> disabl
 			std::ranges::find(links, gap, &StereoLink::Left) != links.end()) return false;
 	_disabledAutoLinks = std::move(disabled);
 	_stereoLinks = std::move(links);
-	_RefreshMix(false);
+	_RefreshMix();
 	RefreshStereoAvailability();
 	return true;
 }
 
 bool Station::SetChannelControl(unsigned channel, double value)
 {
-	if (!RackAudioRoutes::Adjust(_stereoLinks, _backAudioMixers, channel, value)) return false;
-	_RefreshMix(false);
+	if (!RackAudioRoutes::Adjust(*_guiRack, _stereoLinks, _backAudioMixers, channel, value)) return false;
+	if (!_stereoLinks.empty() && !_flipAudioBuffer && _mix) _mix->Publish(_ChannelLevels());
 	return true;
 }
 
-void Station::_RefreshMix(bool routesChanged)
+void Station::_RefreshMix()
 {
 	const auto levels = _ChannelLevels();
 	_guiRack->SetStereoLinks(_stereoLinks, levels);
