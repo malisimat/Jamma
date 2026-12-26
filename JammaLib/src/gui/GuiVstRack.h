@@ -56,6 +56,7 @@ namespace gui
 			bool UseRedChannelText = false;
 			bool operator==(const TemplateCable&) const = default;
 		};
+		enum class FreezeBadge { None, Frozen, Warning, Locked };
 		struct Model
 		{
 			std::string OwnerName;
@@ -63,6 +64,9 @@ namespace gui
 			// Freeze, Cancel, Unfreeze scope, Unfreeze parent only.
 			std::array<bool, 4> FreezeActions{};
 			bool FreezeEnabled = false;
+			FreezeBadge Badge = FreezeBadge::None;
+			std::string FreezeInfo;
+			std::function<void(std::string)> ShowStatus;
 			bool ShowStructureControls = true;
 			bool ShowMidiChannels = true;
 			std::string OwnerId;
@@ -213,6 +217,8 @@ namespace gui
 		std::shared_ptr<GuiScrollPanel> _scroll;
 		std::shared_ptr<GuiPanel> _content;
 		std::array<std::shared_ptr<Button>, 4> _freezeButtons;
+		std::array<std::shared_ptr<Button>, 3> _freezeBadges;
+		unsigned int _HeaderHeight() const;
 		unsigned int _FreezeHeight() const;
 		std::shared_ptr<Button> _append, _recover, _clearRoutes, _diagnostic, _previous, _next;
 		std::shared_ptr<Expander> _collapse;

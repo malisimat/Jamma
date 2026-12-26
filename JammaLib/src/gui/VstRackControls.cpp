@@ -273,7 +273,7 @@ void VstRackControls::_PresentLocked(const std::shared_ptr<GuiRack>& rack, Targe
 		GuiRack::VstControlState::Empty;
 	const auto selection = Freeze::Inspect(_Scope(target));
 	rack->SetVstControlState(state, available && !_busy && !selection.Direct && selection.Parent.empty());
-	rack->SetVstControlText(selection.Frozen || !selection.Parent.empty() ? "Frozen" : slot.Failed ? "Retry " + label : slot.Identity.empty() ? "Add " + label : label);
+	rack->SetVstControlText(slot.Failed ? "Retry " + label : slot.Identity.empty() ? "Add " + label : label);
 	// The hierarchy owns its racks. Capturing strong owners here would form a
 	// cycle; pin them only when a gesture becomes an intent.
 	rack->SetVstControlCallback([this, lifetime = std::weak_ptr<int>(_lifetime),
@@ -370,16 +370,27 @@ void VstRackControls::_FreezeModel(const Target& owner, GuiVstRack::Model& model
 	{
 		model.Editable = false;
 		model.ShowStructureControls = false;
-		model.Diagnostic = info.Parent.empty() ? "Unfreeze to edit" : "Unfreeze " + info.Parent + " first";
 	}
+	model.ShowStatus = [this, life = std::weak_ptr<int>(_lifetime)](std::string text) {
+		if (!life.expired()) _Feedback(std::move(text));
+	};
+	using Badge = GuiVstRack::FreezeBadge;
 	if (active) model.Heading = _freeze.Progress();
-	else if (!info.Parent.empty()) model.Heading = "Locked";
-	else if (info.Missing) model.Heading = "No file";
-	else if (info.MissingPlugin) model.Heading = "No VST";
-	else if (info.Frozen && !info.Direct && info.Frozen < info.Total)
-		model.Heading = std::to_string(info.Frozen) + "/" + std::to_string(info.Total);
-	else if (info.Frozen) model.Heading = "Frozen";
-	else if (info.Total) model.Heading = "Freeze";
+	else if (!info.Parent.empty())
+	{
+		model.FreezeActions = {};
+		model.Badge = Badge::Locked;
+		model.FreezeInfo = "Unfreeze " + info.Parent + " first";
+	}
+	else if (info.Frozen)
+	{
+		model.Badge = info.Missing || info.MissingPlugin ? Badge::Warning : Badge::Frozen;
+		if (info.MissingPlugin) model.FreezeActions = {};
+		model.FreezeInfo = info.Missing ? "Missing or damaged print. Restore the files and reopen the JAM." :
+			info.MissingPlugin ? "Frozen audio is playing. Restore the missing plug-in and reopen the JAM to unfreeze." :
+			info.Frozen < info.Total ? std::to_string(info.Frozen) + " of " + std::to_string(info.Total) + " racks frozen. Freeze again to retry." :
+			"Frozen. Unfreeze to edit.";
+	}
 }
 
 void VstRackControls::_PumpFreeze(const Intent& intent, bool confirmed)

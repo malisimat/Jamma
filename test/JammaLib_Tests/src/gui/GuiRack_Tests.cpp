@@ -187,6 +187,9 @@ TEST(GuiRack, UnchangedSlotPresentationKeepsPressAndRefreshesCommandOwner)
 	EXPECT_FALSE(view->SlotButton(0u)->IsEnabled());
 	// Frozen slots are inert while parent-only restore must still dispatch.
 	model.Editable = false;
+	std::string status;
+	model.ShowStatus = [&](std::string text) { status = std::move(text); };
+	model.Badge = gui::GuiVstRack::FreezeBadge::Frozen;
 	model.FreezeEnabled = true;
 	model.FreezeActions = {false, false, true, true};
 	view->Update(model, [&](auto command) {
@@ -195,6 +198,8 @@ TEST(GuiRack, UnchangedSlotPresentationKeepsPressAndRefreshesCommandOwner)
 	});
 	const auto fx = view->FreezeButton(gui::GuiVstRack::Command::Kind::UnfreezeFx);
 	ASSERT_TRUE(fx && fx->IsEnabled() && fx->IsVisible());
+	fx->ApplyHoverState(true);
+	EXPECT_NE(std::string::npos, status.find("parent FX"));
 	action.Position = {5, 5};
 	action.State = actions::TouchAction::TOUCH_DOWN;
 	EXPECT_TRUE(fx->OnAction(action).IsEaten);
