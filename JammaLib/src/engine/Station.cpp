@@ -449,6 +449,9 @@ unsigned int Station::RecordedPlaybackLatencySamps() const noexcept
 bool Station::CanConfigureRecordedPlaybackCompensation(unsigned int referenceLatencySamps) const noexcept
 {
 	const auto state = _AudioStateSnapshot();
+	if (state)
+		for (const auto& rack : state->Midi.Racks)
+			if (rack.Chain && !rack.Chain->Freeze().CanSetReference(referenceLatencySamps)) return false;
 	const auto stationLatency = static_cast<unsigned int>(state && state->Midi.MidiChain ? std::max(0,state->Midi.MidiChain->GetLatencySamples()) : 0);
 	if (!state) return true;
 	for (auto index=std::size_t{0u};index<state->OwnedLoopTakes.size();++index)
@@ -486,7 +489,10 @@ bool Station::ConfigureRecordedPlaybackCompensation(unsigned int referenceLatenc
 	for (const auto& rack : state->CapturedRackDelays)
 		for (const auto& delay : *rack.Compensation)
 			if (!delay->Configure(referenceLatencySamps - rack.PathLatencySamps)) return false;
-	return ConfigureRecordedMidiCompensation(referenceLatencySamps);
+	if (!ConfigureRecordedMidiCompensation(referenceLatencySamps)) return false;
+	for (const auto& rack : state->Midi.Racks)
+		if (rack.Chain) rack.Chain->Freeze().SetReference(referenceLatencySamps);
+	return true;
 }
 
 bool Station::ConfigureRecordedMidiCompensation(unsigned int referenceLatencySamps) noexcept

@@ -6,11 +6,13 @@ namespace audio { struct PlaybackRateBlock; }
 
 namespace vst
 {
+	class VstChain;
 	// The chain owns the selection. An individual pass never moves to another
 	// chain, even if a replacement has the same saved plugin identities.
 	class RackFreeze
 	{
 	public:
+		explicit RackFreeze(const VstChain* owner = nullptr) noexcept : _owner(owner) {}
 		enum class State { Live, Waiting, Capturing, Checking, Switching, Releasing, Frozen,
 			RestoreRequested, Warming, Cancelled, Changed, Skipped, Discontinuity, Invalid };
 		enum class Failure { None, Headroom, Processing, Cancelled };
@@ -27,6 +29,8 @@ namespace vst
 			Format Layout{};
 			double Origin = 0.0;
 			std::vector<float> Samples; // Planar, exactly Length frames per channel.
+			std::vector<int> SuffixLatency;
+			unsigned int Reference = 0u;
 		};
 		struct Pass
 		{
@@ -43,6 +47,7 @@ namespace vst
 			unsigned int WarmFrames = 0u;
 			std::atomic<bool> StopWarm{false};
 			std::atomic<Failure> RestoreFailure{Failure::None};
+			std::vector<int> SlotLatency;
 		};
 
 		// Structural writer only. Cancellation never waits for a callback.
@@ -51,6 +56,10 @@ namespace vst
 		void Cancel();
 		bool Validate(std::uint64_t id);
 		bool Restore();
+		bool CanSetReference(unsigned int reference) const noexcept;
+		void SetReference(unsigned int reference) noexcept { _reference = reference; }
+		int FixedLatency(std::size_t start = SIZE_MAX) const noexcept;
+		bool Compatible(std::size_t slot, int latency) const noexcept;
 		void Boundary(bool headroom, bool interrupted) noexcept;
 		bool Frozen() const noexcept;
 		State AudioState() const noexcept;
@@ -67,5 +76,7 @@ namespace vst
 		static void Render(const Print& print, std::span<float* const> channels, unsigned int frames,
 			double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse = false) noexcept;
 		base::PublishedAudioSnapshot<Pass> _pass;
+		const VstChain* const _owner; // Enclosing chain, never retained by a pass.
+		unsigned int _reference = 0u; // Serialized structural writer only.
 	};
 }

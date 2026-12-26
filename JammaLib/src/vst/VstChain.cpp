@@ -14,7 +14,7 @@
 using namespace vst;
 
 VstChain::VstChain() :
-	_freeze(std::make_unique<RackFreeze>()),
+	_freeze(std::make_unique<RackFreeze>(this)),
 	_plugins()
 {
 }
@@ -70,6 +70,7 @@ bool VstChain::IsActive() const noexcept
 
 int VstChain::GetLatencySamples() const noexcept
 {
+	if (const auto fixed = _freeze->FixedLatency(); fixed >= 0) return fixed;
 	int total = 0;
 	for (const auto& plugin : _plugins)
 	{
@@ -82,6 +83,7 @@ int VstChain::GetLatencySamples() const noexcept
 
 int VstChain::GetLatencySamplesFrom(std::size_t firstPlugin) const noexcept
 {
+	if (const auto fixed = _freeze->FixedLatency(firstPlugin); fixed >= 0) return fixed;
 	int total = 0;
 	for (auto index = firstPlugin; index < _plugins.size(); ++index)
 	{
@@ -205,6 +207,7 @@ bool VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 	{
 		const auto& plugin = _plugins[index];
 		if (!plugin) { complete = false; continue; }
+		if (_freeze->Active() && !_freeze->Compatible(index, plugin->GetLatencySamples())) complete = false;
 		if (routeMidi) plugin->_generatedRouteReady = false;
 		const bool instrument = plugin->Role() == RenderRole::Instrument;
 		if (!plugin->IsLoaded() || plugin->IsBypassed() || (!renderInstruments && instrument))

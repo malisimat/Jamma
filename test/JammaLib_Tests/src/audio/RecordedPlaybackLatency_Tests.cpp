@@ -15,6 +15,7 @@
 #include "io/UserConfig.h"
 #include "midi/MidiEvent.h"
 #include "vst/IVstPlugin.h"
+#include "vst/RackFreeze.h"
 #include "engine/Loop.h"
 #include "engine/LoopTake.h"
 
@@ -1284,6 +1285,35 @@ public:
 	std::shared_ptr<engine::LoopTake> Take;
 	std::shared_ptr<engine::Loop> Loop;
 };
+
+TEST(RecordedPlaybackLatency, FreezeCountsMaterialAndRackDelayOnceAndPinsTheReference)
+{
+	RecordedChildLatencyFixture fixture(true);
+	const auto fx = fixture.Install(fixture.Loop, vst::RenderRole::Effect, 11u);
+	fixture.Install(fixture.Take, vst::RenderRole::Effect, 17u);
+	fixture.Install(fixture.Station, vst::RenderRole::Effect, 19u);
+	fixture.Station->CommitChanges();
+	ASSERT_TRUE(fixture.Station->ConfigureRecordedPlaybackCompensation(fixture.Reference));
+	const auto chain = fixture.Loop->PreparedVstChain();
+	ASSERT_TRUE(chain);
+	const auto output = fixture.MusicalSample + fixture.Reference;
+	auto& freeze = chain->Freeze();
+	const auto pass = freeze.Prepare({fixture.LoopLength, 1u, fixture.Loop->AudioSourceGeneration(), 0, 11}, 1, 65536);
+	ASSERT_TRUE(pass);
+	fixture.Render(6u);
+	ASSERT_TRUE(freeze.Validate(1u));
+	fixture.ExpectImpulses(fixture.Render(), {output, output + fixture.LoopLength}, 1.0f);
+	ASSERT_TRUE(freeze.Frozen());
+	EXPECT_FALSE(fixture.Station->CanConfigureRecordedPlaybackCompensation(fixture.Reference + 1));
+	fx->QueueLatencyChange(29u);
+	fixture.Station->PollPlaybackPluginChanges();
+	EXPECT_EQ(11, chain->GetLatencySamples());
+	EXPECT_EQ(11, chain->GetLatencySamplesFrom(0u));
+	ASSERT_TRUE(freeze.Restore());
+	fixture.ExpectImpulses(fixture.Render(), {output, output + fixture.LoopLength}, 1.0f);
+	EXPECT_TRUE(freeze.Frozen());
+	EXPECT_EQ(vst::RackFreeze::Failure::Processing, pass->RestoreFailure.load());
+}
 
 TEST(RecordedPlaybackLatency, ChildLoopInstrumentMeetsSourceAudioBeforeAncestorEffectsWithoutDoubleDelay)
 {

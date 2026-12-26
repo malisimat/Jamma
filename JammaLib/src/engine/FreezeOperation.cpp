@@ -39,7 +39,7 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PreparePrivate(Station& 
 		const auto& stream = *rack.RecordedSource;
 		auto pass = chain.Freeze().Prepare({stream.LoopLengthSamps(), rack.RenderChannels, stream.Revision(),
 			0, chain.GetLatencySamples(), true}, id, available);
-		reason = pass ? "" : "Rack busy, unsupported latency or print too large";
+		reason = pass ? "" : "Rack busy, unavailable or print too large";
 		return pass;
 	}
 	return {};

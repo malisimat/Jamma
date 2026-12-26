@@ -1,4 +1,6 @@
 #include "RackFreeze.h"
+#include "VstChain.h"
+#include "../audio/PlaybackDelay.h"
 #include "../audio/PlaybackRate.h"
 #include <algorithm>
 #include <cmath>
@@ -10,13 +12,26 @@ std::shared_ptr<RackFreeze::Pass> RackFreeze::Prepare(Format layout, std::uint64
 {
 	const auto width = layout.Channels;
 	const auto length = layout.Length;
-	if (!length || !width || !id || Active() || layout.Latency != 0
+	if (!length || !width || !id || Active() || layout.Latency < 0
+		|| layout.Latency > static_cast<int>(audio::PlaybackDelay::MaxDelaySamps)
 		|| (std::uint64_t{length} + 2u * Pass::Window) > available / sizeof(float) / width) return {};
 	try
 	{
 		auto pass = std::make_shared<Pass>();
 		pass->Id = id;
 		pass->Audio.Layout = layout;
+		pass->Audio.Reference = _reference;
+		if (_owner)
+		{
+			if (!_owner->FitsCompensationCeiling() || _owner->GetLatencySamples() != layout.Latency) return {};
+			for (auto slot = std::size_t{0u}; slot < _owner->NumPlugins(); ++slot)
+			{
+				const auto plugin = _owner->GetPlugin(slot);
+				if (!plugin || plugin->IsBypassed() || !plugin->IsLoaded()) return {};
+				pass->SlotLatency.push_back(plugin->GetLatencySamples());
+				pass->Audio.SuffixLatency.push_back(_owner->GetLatencySamplesFrom(slot));
+			}
+		}
 		pass->Audio.Samples.resize(std::size_t{length} * width);
 		pass->Before.resize(std::size_t{Pass::Window} * width);
 		pass->After.resize(pass->Before.size());
@@ -217,6 +232,31 @@ bool RackFreeze::Frozen() const noexcept
 {
 	const auto state = AudioState();
 	return state == State::Frozen || state == State::RestoreRequested;
+}
+
+bool RackFreeze::CanSetReference(unsigned int reference) const noexcept
+{
+	if (!Active()) return true;
+	auto pass = _pass.borrow();
+	return pass && (pass->Status.load() == State::Live || pass->Audio.Reference == reference);
+}
+
+int RackFreeze::FixedLatency(std::size_t start) const noexcept
+{
+	if (!Active()) return -1;
+	auto pass = _pass.borrow();
+	if (!pass) return -1;
+	const auto state = pass->Status.load();
+	if (state != State::Frozen && state != State::RestoreRequested && state != State::Warming && state != State::Releasing)
+		return -1;
+	if (start == SIZE_MAX) return pass->Audio.Layout.Latency;
+	return start < pass->Audio.SuffixLatency.size() ? pass->Audio.SuffixLatency[start] : -1;
+}
+
+bool RackFreeze::Compatible(std::size_t slot, int latency) const noexcept
+{
+	auto pass = _pass.borrow();
+	return pass && slot < pass->SlotLatency.size() && pass->SlotLatency[slot] == latency;
 }
 
 RackFreeze::State RackFreeze::AudioState() const noexcept
