@@ -479,7 +479,7 @@ namespace engine
 		// --- WriteBlock helpers (audio thread) ---
 
 		// Copy each audio buffer into the corresponding VST scratch pointer.
-		void _PrepareVstScratch(const AudioState& state, unsigned int sampsToRead) noexcept;
+		void _PrepareVstScratch(const AudioState& state, unsigned int sampsToRead, bool add) noexcept;
 		static void _MixRackOutputTails(const AudioState& state, unsigned int sampsToRead) noexcept;
 		static bool _MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
 			unsigned int sampsToRead, bool routeMidi) noexcept;

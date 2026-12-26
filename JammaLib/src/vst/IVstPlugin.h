@@ -268,8 +268,23 @@ namespace vst
 			if (!std::isfinite(value)) return;
 			const auto normalized = std::clamp(value, 0.0f, 1.0f);
 			const auto entry = (std::uint64_t{id} << 32) | std::bit_cast<std::uint32_t>(normalized) | 0x80000000u;
-			auto& cell = _parameterValues[id % _parameterValues.size()];
-			if (cell.exchange(entry, std::memory_order_relaxed) != entry && deliberate) MarkEdited();
+			// Native IDs are often sparse. Probe a bounded neighborhood so
+			// parameters with identical low bits do not evict each other.
+			for (auto probe = 0u; probe < 8u; ++probe)
+			{
+				auto& cell = _parameterValues[(id + probe) % _parameterValues.size()];
+				auto prior = cell.load(std::memory_order_relaxed);
+				if (!prior && cell.compare_exchange_strong(prior, entry, std::memory_order_relaxed))
+				{
+					if (deliberate) MarkEdited();
+					return;
+				}
+				if ((prior >> 32) != id) continue;
+				if (cell.exchange(entry, std::memory_order_relaxed) != entry && deliberate) MarkEdited();
+				return;
+			}
+			// A saturated cache must never hide an edit.
+			if (deliberate) MarkEdited();
 		}
 
 		// Called once per block before ProcessBlock to supply host transport/tempo

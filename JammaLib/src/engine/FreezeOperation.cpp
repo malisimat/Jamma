@@ -23,13 +23,15 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 	reason = "No finished source";
 	const auto state = station._AudioStateSnapshot();
 	if (!state || !chain.IsActive()) return {};
-	const auto targets = Targets({&station});
+	const auto targets = Targets({&station}, true);
 	const auto found = std::ranges::find_if(targets, [&](const auto& target) { return target.Rack.get() == &chain; });
 	if (found == targets.end()) return {};
 	const auto owner = found->Owner;
 	const auto& midi = state->Midi;
 	vst::RackFreeze::Format layout{};
 	layout.Bus = !owner.Stream && !owner.Leaf;
+	layout.Grouped = !owner.Take && !state->StationGroups.empty();
+	layout.SeparateInput = layout.Bus && !chain.ProcessesBusInput(layout.Grouped);
 	layout.Channels = state->VstRenderChannels;
 	const auto add = [&](unsigned int length, unsigned int take, unsigned int loop = UINT_MAX) {
 		if (length <= layout.Length) return;
@@ -51,7 +53,7 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 				if (lane.Stream.get() == owner.Stream) layout.Channels = static_cast<unsigned int>(lane.Channels.size());
 			layout.Source = owner.Stream->Revision();
 		}
-		else for (auto i = 0u; i < render.Audio->Loops.size(); ++i)
+		else if (!layout.SeparateInput) for (auto i = 0u; i < render.Audio->Loops.size(); ++i)
 		{
 			const auto& loop = render.Audio->Loops[i];
 			if (!loop || (owner.Leaf && owner.Leaf != loop.get()) || loop->IsMuted()) continue;
@@ -72,7 +74,7 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 				const auto& binding = midi.MidiPlaybackRoutes[output][route];
 				if (!accepted.Channels || !binding || binding->Take != take || !binding->Loop) continue;
 				const auto* plugin = binding->Destination->Plugin.get();
-				const bool feeds = chain.ContainsPlugin(plugin) || (layout.Bus &&
+				const bool feeds = chain.ContainsPlugin(plugin) || (layout.Bus && !layout.SeparateInput &&
 					std::ranges::any_of(midi.Racks, [&](const auto& rack) {
 						return rack.Take == take.get() && rack.Chain && rack.Chain->ContainsPlugin(plugin);
 					}));
@@ -95,14 +97,13 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 	for (const auto& inputs : state->Prints)
 		if (inputs.Rack == &chain) layout.Inputs = inputs.Revision();
 	layout.Rate = static_cast<unsigned int>(station.GetSampleRate());
-	layout.Grouped = !owner.Take && !state->StationGroups.empty();
 	layout.Latency = layout.Grouped ? chain.PrintLatency() : chain.GetLatencySamples();
 	auto pass = chain.Freeze().Prepare(layout, id, available);
 	reason = pass ? "" : "Rack busy, unavailable or print too large";
 	return pass;
 }
 
-std::vector<FreezeOperation::Target> FreezeOperation::Targets(Scope scope)
+std::vector<FreezeOperation::Target> FreezeOperation::Targets(Scope scope, bool descendants)
 {
 	std::vector<Target> result;
 	const auto state = scope.Bus->_AudioStateSnapshot();
@@ -110,20 +111,20 @@ std::vector<FreezeOperation::Target> FreezeOperation::Targets(Scope scope)
 	const auto add = [&](Scope owner, const auto& chain, const std::string& name) {
 		if (chain && chain->NumPlugins()) result.push_back({owner, chain, name});
 	};
-	for (auto t = 0u; t < state->TakeRenders.size(); ++t)
+	for (auto t = 0u; (descendants || scope.Take) && t < state->TakeRenders.size(); ++t)
 	{
 		const auto& render = *state->TakeRenders[t];
 		auto* take = state->OwnedLoopTakes[t].get();
 		if (scope.Take && scope.Take != take) continue;
 		const auto name = "Take " + std::to_string(t + 1);
-		if (!scope.Stream && render.Audio)
+		if ((descendants || scope.Leaf) && !scope.Stream && render.Audio)
 			for (auto i = 0u; i < render.LoopChains.size(); ++i)
 			{
 				const auto& loop = render.Audio->Loops[i];
 				if (!scope.Leaf || scope.Leaf == loop.get())
 					add({scope.Bus, take, loop.get()}, render.LoopChains[i], name + " Loop " + std::to_string(i + 1));
 			}
-		if (!scope.Leaf)
+		if ((descendants || scope.Stream) && !scope.Leaf)
 			for (const auto& lane : render.MidiStreamLanes)
 				if (!scope.Stream || scope.Stream == lane.Stream.get())
 					add({scope.Bus, take, nullptr, lane.Stream.get()}, lane.Chain, name + " MIDI " + std::to_string(lane.Channel + 1));
@@ -137,9 +138,9 @@ std::string FreezeOperation::Covered(Scope scope)
 {
 	if (scope.Take)
 	{
-		if (const auto bus = StationChain(*scope.Bus); bus && bus->Freeze().FixedLatency() >= 0) return "Station FX";
+		if (const auto bus = StationChain(*scope.Bus); bus && !bus->Freeze().Layout().SeparateInput && bus->Freeze().FixedLatency() >= 0) return "Station FX";
 		if (scope.Leaf || scope.Stream)
-			if (const auto take = scope.Take->PreparedVstChain(); take && take->Freeze().FixedLatency() >= 0) return "Take FX";
+			if (const auto take = scope.Take->PreparedVstChain(); take && !take->Freeze().Layout().SeparateInput && take->Freeze().FixedLatency() >= 0) return "Take FX";
 	}
 	return {};
 }
@@ -168,13 +169,12 @@ std::size_t FreezeOperation::Available(Session stations, std::size_t budget)
 {
 	for (const auto& station : stations)
 		if (station)
-			for (const auto& target : Targets({station.get()}))
-				if (const auto pass = target.Rack->Freeze().Current())
-				{
-					const auto used = (pass->Audio.Samples.size() + pass->Before.size() + pass->After.size()) * sizeof(float);
-					if (used >= budget) return 0;
-					budget -= used;
-				}
+			for (const auto& target : Targets({station.get()}, true))
+			{
+				const auto used = target.Rack->Freeze().RetainedBytes();
+				if (used >= budget) return 0;
+				budget -= used;
+			}
 	return budget;
 }
 
@@ -250,13 +250,14 @@ void FreezeOperation::Tick(Session stations)
 		if (!station) continue;
 		const auto view = station->_AudioStateSnapshot();
 		if (!view) continue;
-		for (const auto& inputs : view->Prints)
+		for (auto it = view->Prints.rbegin(); it != view->Prints.rend(); ++it)
 		{
+			const auto& inputs = *it;
 			auto& freeze = inputs.Rack->Freeze();
 			if (!freeze.Active() && !freeze.Refreeze()) continue;
 			if (freeze.AudioState() == State::Live) freeze.Cancel();
 			if (!freeze.Refreeze() || freeze.Active() || station->_flipTakeBuffer) continue;
-			for (const auto& item : Targets({station.get()}))
+			for (const auto& item : Targets({station.get()}, true))
 				if (item.Rack.get() == inputs.Rack && !Includes(item.Owner) && Start(stations, item.Owner, Action::Freeze))
 				{
 					_targets.back().Automatic = true;
@@ -268,6 +269,7 @@ void FreezeOperation::Tick(Session stations)
 	// A waiting rack owns only its intent. Never let it starve another rack.
 	const auto eligible = [&](const Target& item) {
 		if (item.Command != Action::Freeze || item.Attempt) return true;
+		if (!Covered(item.Owner).empty()) return false;
 		if (item.Rack->Freeze().Active() && !item.Rack->Freeze().Frozen()) return false;
 		if ((!item.Owner.Take || item.Automatic) && (item.Owner.Bus->_flipTakeBuffer || std::ranges::any_of(item.Owner.Bus->_loopTakes,
 			[](const auto& take) { return take && !take->IsCompletedRecording(); }))) return false;
@@ -298,7 +300,8 @@ void FreezeOperation::Tick(Session stations)
 	});
 	if (!Busy()) { _activation.reset(); return; }
 	const auto wake = std::ranges::find_if(_targets, [](const auto& item) { return item.Command != Action::Freeze; });
-	const auto next = wake != _targets.end() ? wake : std::ranges::find_if(_targets, eligible);
+	const auto active = std::ranges::find_if(_targets, [](const auto& item) { return item.Attempt != nullptr; });
+	const auto next = wake != _targets.end() ? wake : active != _targets.end() ? active : std::ranges::find_if(_targets, eligible);
 	if (next == _targets.end()) return;
 	std::rotate(_targets.begin(), next, std::next(next));
 	auto& target = _targets.front();
@@ -327,6 +330,12 @@ void FreezeOperation::Tick(Session stations)
 				return;
 			}
 			if ((_activation && !_activation->Ready) || !freeze.Restore()) return _Finish("original unavailable or layout changed");
+			if (!Covered(scope).empty())
+			{
+				// An inaudible child cannot drive a ramp until its parent wakes.
+				freeze.Discard();
+				return _Finish("unfrozen");
+			}
 			pass = freeze.Current();
 		}
 		if (pass->Status.load() == State::Live) return _Finish("unfrozen");
@@ -338,7 +347,6 @@ void FreezeOperation::Tick(Session stations)
 	{
 		freeze.ClearIntent();
 		if (freeze.Frozen()) return _Finish("frozen");
-		if (!Covered(scope).empty()) return _Finish("covered by parent");
 		std::string reason;
 		pass = PrepareEffects(*scope.Bus, rack, ++_id, Available(stations), reason);
 		if (!pass) return _Finish(reason);
@@ -372,7 +380,7 @@ void FreezeOperation::Tick(Session stations)
 	case State::Waiting: _status += "Waiting for wrap"; break;
 	case State::Capturing: _status += "Capturing " + Progress(); break;
 	case State::Checking: _status += "Checking"; freeze.Validate(pass->Id); break;
-	case State::FadingIn: case State::Switching: case State::Releasing: _status += "Switching"; break;
+	case State::FadingOut: case State::FadingIn: case State::Switching: case State::Releasing: _status += "Switching"; break;
 	case State::Skipped: return _Finish("processor busy");
 	case State::Invalid: return _Finish("bad samples");
 	default: return _Finish("timing or format changed");
@@ -399,6 +407,14 @@ void FreezeOperation::WakeForMembership(Station& station, const LoopTake* remove
 			if (rack.Take == removed && rack.Chain) rack.Chain->Freeze().Discard();
 }
 
+void FreezeOperation::CheckBeforeSave(const Station& station)
+{
+	// Save may stop playback between an edit and its first DAC boundary.
+	if (const auto state = station._AudioStateSnapshot())
+		for (const auto& inputs : state->Prints)
+			if (inputs.Rack->Freeze().Active()) inputs.Rack->Freeze().CheckInputs(inputs.Revision());
+}
+
 void FreezeOperation::PrepareInputs(Station::AudioState& state)
 {
 	const auto& midi = state.Midi;
@@ -406,11 +422,17 @@ void FreezeOperation::PrepareInputs(Station::AudioState& state)
 		if (!chain || !chain->NumPlugins()) return;
 		auto& inputs = state.Prints.emplace_back();
 		inputs.Rack = chain;
+		const bool separate = !leaf && !stream && !chain->ProcessesBusInput(!take);
 		for (auto i = 0u; i < state.TakeRenders.size(); ++i)
 		{
 			const auto* source = state.OwnedLoopTakes[i].get();
 			if (take && take != source) continue;
 			const auto& render = *state.TakeRenders[i];
+			if (separate)
+			{
+				if (take) inputs.Takes.push_back(source);
+				continue;
+			}
 			inputs.Takes.push_back(source);
 			if (!take) inputs.Mixers.push_back(source->_masterMixer.get());
 			if (!render.Audio || stream) continue;
@@ -426,6 +448,7 @@ void FreezeOperation::PrepareInputs(Station::AudioState& state)
 		for (const auto& rack : midi.Racks)
 		{
 			if (!rack.Chain || rack.TransientDepth) continue;
+			if (separate && (take ? rack.Chain.get() != chain : rack.Take != nullptr)) continue;
 			if (take && (rack.Take != take || ((leaf || stream) && rack.Chain.get() != chain))) continue;
 			for (auto i = 0u; i < rack.Chain->NumPlugins(); ++i)
 				if (const auto plugin = rack.Chain->GetPlugin(i)) inputs.Plugins.push_back(plugin.get());
@@ -438,9 +461,13 @@ void FreezeOperation::PrepareInputs(Station::AudioState& state)
 				if (!accepted.Channels || !binding || !binding->Loop || !binding->Destination) continue;
 				const auto* plugin = binding->Destination->Plugin.get();
 				if (std::ranges::find(inputs.Plugins, plugin) == inputs.Plugins.end()) continue;
+				if (separate && !take) inputs.Takes.push_back(binding->Take.get());
 				inputs.Streams.push_back(binding->Loop.get());
 				inputs.Routes = inputs.Routes * 1099511628211ull + reinterpret_cast<std::uintptr_t>(plugin) + accepted.Channels;
 			}
+		// Establish the reopened graph before the first editor gesture.
+		if (const auto pass = chain->Freeze().Current(); pass && pass->SampleRate && !pass->ReopenedInputs.load())
+			chain->Freeze().CheckInputs(inputs.Revision());
 	};
 	append(state.StationRack.get(), nullptr, nullptr, false);
 	for (const auto& rack : midi.Racks)

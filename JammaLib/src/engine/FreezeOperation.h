@@ -43,6 +43,7 @@ namespace engine
 		static constexpr std::size_t SessionBytes = 512u * 1024u * 1024u;
 		static Summary Inspect(Scope scope);
 		static void PrepareInputs(Station::AudioState& state);
+		static void CheckBeforeSave(const Station& station);
 		static void WakeForRecording(Station& station, const LoopTake* source);
 		static void WakeForMembership(Station& station, const LoopTake* removed = nullptr);
 		static std::size_t Available(Session stations, std::size_t budget = SessionBytes);
@@ -77,7 +78,7 @@ namespace engine
 			bool Automatic = false;
 			std::uint64_t BeforeRetry = 0;
 		};
-		static std::vector<Target> Targets(Scope scope);
+		static std::vector<Target> Targets(Scope scope, bool descendants = false);
 
 		static std::string Covered(Scope scope);
 		void _Finish(std::string failure = {});

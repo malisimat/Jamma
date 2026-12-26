@@ -33,6 +33,7 @@ namespace vst
 			bool Grouped = false;
 			unsigned int Rate = 44100u;
 			std::uint64_t Inputs = 0;
+			bool SeparateInput = false;
 		};
 		struct Print
 		{
@@ -59,6 +60,7 @@ namespace vst
 			unsigned int History = 0u, Following = 0u;
 			double Expected = -1.0;
 			unsigned int ReleaseBlocks = 0u;
+			bool LiveReversal = false; // Audio writer only.
 			unsigned int FadePosition = 0u; // Callback owned, shared by both directions.
 			std::atomic<bool> Invalidated{false};
 			std::atomic<Failure> RestoreFailure{Failure::None};
@@ -76,7 +78,7 @@ namespace vst
 		void CheckInputs(std::uint64_t revision) noexcept;
 		bool Refreeze() const noexcept { return _refreeze.load(); }
 		void ClearIntent() noexcept { _refreeze.store(false); }
-		void Discard() { ClearIntent(); _pass.store({}); } // Structural removal of the source hierarchy.
+		void Discard() { ClearIntent(); _Retire(); } // Structural removal of the source hierarchy.
 		bool Validate(std::uint64_t id);
 		bool Restore();
 		bool CanSetReference(unsigned int reference) const noexcept;
@@ -104,12 +106,15 @@ namespace vst
 		bool Read(std::span<float* const> channels, unsigned int frames, double phase,
 			const audio::PlaybackRateBlock& rate, double baseline = 1.0, bool add = false) noexcept;
 		void Collect() { _pass.collect(); }
+		std::size_t RetainedBytes() const;
 		bool Active() const noexcept { return _pass.has_value(); }
 		// Audio writer only. A missing lease always leaves the original signal alone.
 		void Observe(Format layout, double phase, bool stable, bool processed,
 			std::span<float* const> channels, unsigned int frames,
 			const audio::PlaybackRateBlock* rate = nullptr, double baseline = 1.0) noexcept;
 	private:
+		void _Retire();
+		std::vector<std::weak_ptr<Pass>> _retired;
 		static bool CleanSeam(Pass& pass) noexcept;
 		static void Render(const Print& print, std::span<float* const> channels, unsigned int frames,
 			double phase, const audio::PlaybackRateBlock& rate, double baseline, Pass* fade, bool reverse = false, bool add = false) noexcept;

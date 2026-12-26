@@ -119,7 +119,11 @@ namespace test::freeze
 		op.Tick(stations);
 		ASSERT_FALSE(op.Start(stations, scope, Operation::Action::Freeze));
 		EXPECT_EQ(0u, Operation::Available(stations, 64u));
+		auto retained = replay.Takes[0]->MidiStreamRacks().front().Chain->Freeze().Current();
 		op.Cancel();
+		EXPECT_EQ(0u, Operation::Available(stations, 64u));
+		retained.reset();
+		EXPECT_EQ(Operation::SessionBytes, Operation::Available(stations));
 		op.Tick(stations);
 		EXPECT_EQ(0u, Operation::Inspect(scope).Frozen);
 		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
@@ -164,6 +168,7 @@ namespace test::freeze
 		EXPECT_EQ(calls + Period / Frames, replay.Instruments[2]->ProcessCalls);
 		auto& plugin = *replay.Instruments[0];
 		plugin.ObserveParameter(7777, 0.25f, false);
+		plugin.ObserveParameter(7777 + 1024, 0.5f, false);
 		plugin.ObserveParameter(7777, 0.25f, true);
 		replay.Lap(false);
 		EXPECT_TRUE(rack->Freeze().Frozen());
@@ -212,6 +217,25 @@ namespace test::freeze
 		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
 		op.Cancel(scope);
 		EXPECT_FALSE(op.Busy());
+	}
+
+	TEST_F(RackFreeze, LiveNoteDuringEntryReversesTheRampBeforeRetry)
+	{
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare(true));
+		auto rack = engine::FreezeOperation::StationChain(*replay.Bus);
+		std::string reason;
+		auto pass = engine::FreezeOperation::PrepareEffects(*replay.Bus, *rack, 1, 65536, reason);
+		ASSERT_TRUE(pass) << reason;
+		for (auto i = 0u; i < 3u; ++i) replay.Lap(false);
+		ASSERT_TRUE(rack->Freeze().Validate(1));
+		RenderStationBlock(replay.Bus, replay.Position, Frames);
+		replay.Position += Frames;
+		ASSERT_EQ(vst::RackFreeze::State::FadingIn, pass->Status.load());
+		ASSERT_TRUE(replay.Bus->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(replay.Position + 12u, 0, 72, 90)));
+		EXPECT_GT(RenderStationAudioBlock(replay.Bus, replay.Position, Frames)[12], 0.f);
+		EXPECT_EQ(vst::RackFreeze::State::Interrupted, pass->Status.load());
+		EXPECT_EQ(0u, pass->FadePosition);
 	}
 
 	TEST_F(RackFreeze, FullRackSurvivesLanePublicationAndUsesParallelLatencies)

@@ -777,6 +777,14 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	const auto resaved = io::JamFile::FromStream(std::move(copy));
 	ASSERT_TRUE(resaved);
 	EXPECT_EQ(saved.VstChain.front().State, resaved->Stations[0].LoopTakes[0].Loops[0].VstChain.front().State);
+	// No intervening render. The export boundary must still catch the edit.
+	rack->GetPlugin(0)->MarkEdited();
+	Directory edited;
+	ASSERT_TRUE(save(*restored, edited.Path));
+	EXPECT_TRUE(rack->Freeze().Current()->Invalidated.load());
+	EXPECT_TRUE(restoredBus->Freeze().Current()->Invalidated.load());
+	EXPECT_TRUE(std::ranges::none_of(std::filesystem::directory_iterator(edited.Path),
+		[](const auto& file) { return file.path().extension() == ".jamfreeze"; }));
 	for (const auto& file : std::filesystem::directory_iterator(dir.Path))
 		if (file.path().extension() == ".jamfreeze") std::ofstream(file.path(), std::ios::binary) << "broken";
 	const auto damaged = io::FreezeFile::Read(saved.VstChain, saved.Id, dir.Path.wstring(),

@@ -1082,8 +1082,11 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	// EndMultiPlay advances all source clocks. An idle covered take must not
 	// advance its fader through a Station mute or inject a second copy.
 	if (parentPrinted && prepared && !(prepared->Chain && prepared->Chain->LivePath())
+		&& std::ranges::none_of(prepared->MidiStreamLanes, [](const auto& lane) { return lane.Chain->LivePath(); })
 		&& std::ranges::none_of(prepared->LoopChains, [](const auto& lane) { return lane && lane->LivePath(); })) return;
-	const bool covered = parentPrinted || (!bounceWriter && prepared && prepared->Chain && prepared->Chain->Freeze().Frozen());
+	const bool separate = !parentPrinted && !bounceWriter && prepared && prepared->Chain
+		&& prepared->Chain->Freeze().Layout().SeparateInput;
+	const bool covered = parentPrinted || (!separate && !bounceWriter && prepared && prepared->Chain && prepared->Chain->Freeze().Frozen());
     for (auto i = 0u; i < state->Loops.size(); ++i)
         if (const auto& loop = state->Loops[i])
             loop->WriteBlock(loopDest, bounceWriter, indexOffset, numSamps, provisional ? dac : nullptr,
@@ -1126,29 +1129,6 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		return;
 	}
 
-	for (auto channel=channelCount;channel<state->VstBlockPtrs.size();++channel)
-		std::fill_n(state->VstBlockPtrs[channel],sampsToRead,0.0f);
-	for (auto i = 0u; i < channelCount; i++)
-	{
-		auto* scratch = (i < state->VstBlockPtrs.size()) ? state->VstBlockPtrs[i] : nullptr;
-		if (!scratch)
-			continue;
-
-		if (i >= state->AudioBuffers.size())
-		{
-			std::fill_n(scratch, sampsToRead, 0.0f);
-			continue;
-		}
-		auto& buf = state->AudioBuffers[i];
-		buf->Delay(sampsToRead);
-		auto srcPtr = buf->PlaybackRead(scratch, sampsToRead);
-
-		// When PlaybackRead returns a direct pointer into the ring buffer
-		// (no wrap-around), we must copy into scratch before processing.
-		if (srcPtr != scratch)
-			std::copy(srcPtr, srcPtr + sampsToRead, scratch);
-	}
-
 	const auto process = [&](vst::VstChain& rack, const auto& buffers, const auto& instruments,
 		const midi::MidiLoop* source) {
 		const auto width = static_cast<unsigned int>(buffers.size());
@@ -1175,18 +1155,64 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		}
 		const auto length = source ? source->LoopLengthSamps() : 0u;
 		const auto phase = MidiSourcePhaseAtFrame(0u, length);
-		if (freeze.Read(buffers, sampsToRead, phase, _playbackRateBlock)) return;
+		if (freeze.Frozen())
+		{
+			if (rack.LivePath()) rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
+			freeze.Read(buffers, sampsToRead, phase, _playbackRateBlock, 1.0, true);
+			return;
+		}
 		const auto processed = rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
 		const auto revision = source ? source->PublishedStateAtAudioBoundary() : std::nullopt;
 		freeze.Observe({length, width, revision ? revision->Revision : 0u, 0, rack.GetLatencySamples(), true},
 			phase, revision && !IsMuted() && TakeState() == STATE_PLAYING && _playbackRateBlock.IsConstant()
 			&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0, processed, buffers, sampsToRead, &_playbackRateBlock);
 	};
-	if (!covered && hasStreamLanes)
+	// Print additive instruments on silence, then sum the independent audio
+	// and stream lanes. The instrument scratch is free again after processing.
+	const auto processBus = [&] {
+		if (chain && chain->IsActive() && state->VstBlockPtrs.size() >= channelCount
+			&& state->InstrumentPtrs.size() >= channelCount)
+			process(*chain, state->VstBlockPtrs, state->InstrumentPtrs,
+				prepared && prepared->MidiSources.size() == 1u ? prepared->MidiSources.front().get() : nullptr);
+	};
+	if (separate)
+	{
+		for (auto* channel : state->VstBlockPtrs) std::fill_n(channel, sampsToRead, 0.f);
+		processBus();
+	}
+	for (auto channel=channelCount;!separate && channel<state->VstBlockPtrs.size();++channel)
+		std::fill_n(state->VstBlockPtrs[channel],sampsToRead,0.0f);
+	for (auto i = 0u; i < channelCount; i++)
+	{
+		auto* scratch = (i < state->VstBlockPtrs.size()) ? state->VstBlockPtrs[i] : nullptr;
+		if (!scratch)
+			continue;
+
+		if (i >= state->AudioBuffers.size())
+		{
+			if (!separate) std::fill_n(scratch, sampsToRead, 0.0f);
+			continue;
+		}
+		auto& buf = state->AudioBuffers[i];
+		buf->Delay(sampsToRead);
+		auto srcPtr = buf->PlaybackRead(separate ? state->InstrumentPtrs[i] : scratch, sampsToRead);
+
+		// When PlaybackRead returns a direct pointer into the ring buffer
+		// (no wrap-around), we must copy into scratch before processing.
+		if (separate)
+			for (auto j = 0u; j < sampsToRead; ++j) scratch[j] += srcPtr[j];
+		else if (srcPtr != scratch)
+			std::copy(srcPtr, srcPtr + sampsToRead, scratch);
+	}
+
+	if (hasStreamLanes)
 		for (const auto& lane : prepared->MidiStreamLanes)
 		{
+			if (covered && !lane.Chain->LivePath()) continue;
 			for (auto* channel : lane.Channels) std::fill_n(channel, sampsToRead, 0.0f);
-			process(*lane.Chain, lane.Channels, lane.InstrumentChannels, lane.Stream.get());
+			if (covered) lane.Chain->ProcessRack(lane.Channels.data(), lane.InstrumentChannels.data(),
+				static_cast<int>(lane.Channels.size()), sampsToRead);
+			else process(*lane.Chain, lane.Channels, lane.InstrumentChannels, lane.Stream.get());
 			for (std::size_t i = 0u; i < std::min(channelCount, lane.Channels.size()); ++i)
 			{
 				if (lane.OutputDelay && i < lane.OutputDelay->size()) (*lane.OutputDelay)[i]->Process(lane.Channels[i], sampsToRead);
@@ -1195,10 +1221,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 			}
 		}
 
-	if (chain && chain->IsActive() && state->VstBlockPtrs.size() >= channelCount
-		&& state->InstrumentPtrs.size() >= channelCount)
-		process(*chain, state->VstBlockPtrs, state->InstrumentPtrs,
-			prepared && prepared->MidiSources.size() == 1u ? prepared->MidiSources.front().get() : nullptr);
+	if (!separate) processBus();
 
 	for (auto i = 0u; i < channelCount; i++)
 	{

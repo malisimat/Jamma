@@ -65,6 +65,22 @@ void RackFreeze::CheckInputs(std::uint64_t revision) noexcept
 		pass->Invalidated.store(true, std::memory_order_release);
 }
 
+void RackFreeze::_Retire()
+{
+	std::erase_if(_retired, [](const auto& entry) { return entry.expired(); });
+	if (auto pass = _pass.exchange({})) _retired.emplace_back(pass);
+}
+
+std::size_t RackFreeze::RetainedBytes() const
+{
+	const auto bytes = [](const auto& pass) {
+		return pass ? (pass->Audio.Samples.capacity() + pass->Before.capacity() + pass->After.capacity()) * sizeof(float) : 0u;
+	};
+	auto total = bytes(Current());
+	for (const auto& entry : _retired) total += bytes(entry.lock());
+	return total;
+}
+
 void RackFreeze::Cancel()
 {
 	if (const auto pass = Current())
@@ -82,7 +98,7 @@ void RackFreeze::Cancel()
 			}
 			if (pass->Status.compare_exchange_weak(state, State::Cancelled)) break;
 		}
-		_pass.store({});
+		_Retire();
 	}
 }
 
@@ -118,6 +134,13 @@ void RackFreeze::LiveInput(bool active, unsigned int frames) noexcept
 	auto pass = _pass.borrow();
 	if (!pass) return;
 	auto state = pass->Status.load();
+	if (state == State::FadingIn)
+	{
+		// Recorded feeds are still joined. Reverse from the current gain and
+		// hand the pass back only after its last audible sample.
+		if (pass->Status.compare_exchange_strong(state, State::FadingOut)) pass->LiveReversal = true;
+		return;
+	}
 	if (state != State::Waiting && state != State::Capturing && state != State::Checking && state != State::Switching) return;
 	// The validator may finish during dispatch. Neither version may be adopted.
 	if (!pass->Status.compare_exchange_strong(state, State::Interrupted) && state == State::Switching)
@@ -184,7 +207,7 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 			pass.Status.store(State::Changed);
 			return;
 		}
-		if (!processed && reverse && !pass.Invalidated.load())
+		if (!processed && reverse && !pass.LiveReversal && !pass.Invalidated.load())
 		{
 			pass.RestoreFailure.store(Failure::Processing);
 			pass.Status.store(saved.Midi ? State::Releasing : State::Frozen);
@@ -192,14 +215,15 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 			return;
 		}
 		Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, &pass, reverse);
-		if (reverse && !pass.FadePosition) pass.Status.compare_exchange_strong(state, State::Live);
+		if (reverse && !pass.FadePosition)
+			pass.Status.compare_exchange_strong(state, pass.LiveReversal ? State::Interrupted : State::Live);
 		if (!reverse && pass.FadePosition >= (std::max)(1u, saved.Rate / 200u))
 			pass.Status.compare_exchange_strong(state, saved.Midi ? State::Releasing : State::Frozen);
 		return;
 	}
 	if (state == State::Releasing && channels.size() == pass.Audio.Layout.Channels)
 	{
-		Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, nullptr);
+		Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, nullptr, false, !QuietFrames());
 		if (processed || ++pass.ReleaseBlocks >= 8u)
 			pass.Status.compare_exchange_strong(state, processed || pass.RestoreFailure.load() != Failure::None
 				? State::Frozen : State::Skipped);

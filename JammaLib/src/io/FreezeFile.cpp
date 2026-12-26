@@ -285,6 +285,7 @@ std::shared_ptr<vst::VstChain> FreezeFile::Read(const Entries& entries, const st
 	}
 	if (stream.peek() != std::char_traits<char>::eof()) return {};
 	if (layout.Grouped && !layout.Bus) return {};
+	layout.SeparateInput = version >= 2 && layout.Bus && !rack->ProcessesBusInput(layout.Grouped);
 	if ((layout.Grouped ? rack->PrintLatency() : rack->GetLatencySamples()) != layout.Latency) return {};
 	for (auto i = 0u; i < count; ++i)
 		if ((layout.Grouped ? rack->PrintLatency(i) : rack->GetLatencySamplesFrom(i)) != audio.SuffixLatency[i]) return {};

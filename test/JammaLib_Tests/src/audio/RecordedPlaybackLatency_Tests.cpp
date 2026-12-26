@@ -1370,6 +1370,36 @@ TEST(RecordedPlaybackLatency, FreezeNestedMixPreservesImpulseLatencyAndRestoresO
 	EXPECT_FALSE(requests.Busy()); // No remaining material.
 }
 
+TEST(RecordedPlaybackLatency, FreezeAdditiveInstrumentLeavesParallelAudioOutsideThePrint)
+{
+	for (const bool station : {false, true})
+	{
+		SCOPED_TRACE(station);
+		RecordedChildLatencyFixture fixture(true);
+		if (station)
+			fixture.Connect(fixture.Station, {fixture.Install(fixture.Station, vst::RenderRole::Instrument, 0u, true)});
+		else
+			fixture.Connect(fixture.Take, {fixture.Install(fixture.Take, vst::RenderRole::Instrument, 0u, true)});
+		ASSERT_TRUE(fixture.Station->ConfigureRecordedPlaybackCompensation(0));
+		const auto rack = station ? engine::FreezeOperation::StationChain(*fixture.Station) : fixture.Take->PreparedVstChain();
+		ASSERT_TRUE(rack);
+		const auto reference = fixture.Render();
+		ASSERT_FLOAT_EQ(2.f, reference[fixture.MusicalSample]);
+		std::string reason;
+		const auto pass = engine::FreezeOperation::PrepareEffects(*fixture.Station, *rack, 1, 65536, reason);
+		ASSERT_TRUE(pass) << reason;
+		fixture.Render(6);
+		ASSERT_TRUE(rack->Freeze().Validate(1));
+		EXPECT_FLOAT_EQ(1.f, pass->Audio.Samples[fixture.MusicalSample]);
+		EXPECT_EQ(reference, fixture.Render());
+		ASSERT_TRUE(rack->Freeze().Frozen());
+		fixture.Loop->SetGroupMutedAudio(true);
+		fixture.Render(24); // Let the independent mixer mute ramp settle.
+		EXPECT_TRUE(rack->Freeze().Frozen());
+		EXPECT_FLOAT_EQ(1.f, fixture.Render()[fixture.MusicalSample]);
+	}
+}
+
 TEST(RecordedPlaybackLatency, FreezeKeepsValidatedLatencyOnFailedWake)
 {
 	RecordedChildLatencyFixture fixture(true);

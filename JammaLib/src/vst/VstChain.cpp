@@ -35,6 +35,16 @@ void VstChain::BeginPrintBlock(bool covered, bool livePath) noexcept
 		}
 }
 
+bool VstChain::ProcessesBusInput(bool grouped) const noexcept
+{
+	// Instrument outputs are added to the bus. Group-local effects never
+	// receive the parallel child mix, even when their output is audible.
+	for (auto i = 0u; i < _plugins.size(); ++i)
+		if ((!grouped || _slotGroupIds[i].empty()) && _plugins[i] && _plugins[i]->AudioEnabled()
+			&& _plugins[i]->Role() == RenderRole::Effect) return true;
+	return false;
+}
+
 bool VstChain::PrintComplete() const noexcept
 {
 	for (std::size_t i = 0; i < _plugins.size(); ++i)

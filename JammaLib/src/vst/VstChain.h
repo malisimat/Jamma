@@ -40,6 +40,7 @@ namespace vst
 		bool LivePath() const noexcept { return _livePath; }
 		bool Covered() const noexcept { return _covered; }
 		bool PrintComplete() const noexcept;
+		bool ProcessesBusInput(bool grouped) const noexcept;
 
 		// Not copyable
 		VstChain(const VstChain&) = delete;

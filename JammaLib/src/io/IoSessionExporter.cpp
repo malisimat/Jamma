@@ -594,6 +594,7 @@ namespace io
 				if (station->IsRemote())
 					continue;
 
+				engine::FreezeOperation::CheckBeforeSave(*station);
 				io::JamFile::Station jamStation;
 				jamStation.Id = station->Id();
 				jamStation.Name = station->Name();
