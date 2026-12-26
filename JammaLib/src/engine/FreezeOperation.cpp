@@ -1,5 +1,6 @@
 #include "FreezeOperation.h"
 #include "Station.h"
+#include "../io/FreezeFile.h"
 #include <bit>
 #include <algorithm>
 
@@ -335,7 +336,12 @@ void FreezeOperation::Tick(Session stations)
 		}
 		else
 		{
-			if (!freeze.Restore()) return _Finish("original unavailable");
+			for (const auto& child : Targets(target.Owner))
+				if (child.Rack != target.Rack)
+					if (const auto saved = child.Rack->Freeze().Current(); saved && (saved->Missing || saved->Incomplete))
+						return _Finish("repair missing child print first");
+			if (!io::FreezeFile::Activate(rack, _scope.Bus->GetSampleRate()) || !freeze.Restore())
+				return _Finish("original unavailable or layout changed");
 			_pass = freeze.Current();
 		}
 	}

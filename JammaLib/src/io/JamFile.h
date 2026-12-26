@@ -109,6 +109,7 @@ namespace io
 			bool AudioEnabled = true;
 			bool MidiEnabled = true;
 			std::string GroupId; // Empty for legacy serial rack slots.
+			std::string Frozen; // Versioned local rack print descriptor on slot zero.
 
 			static std::optional<VstEntry> FromJson(const Json::JsonPart& json);
 

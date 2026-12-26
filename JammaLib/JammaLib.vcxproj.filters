@@ -566,6 +566,9 @@
     <ClInclude Include="src\io\PerformanceGroupPersistence.h">
       <Filter>src\io</Filter>
     </ClInclude>
+    <ClInclude Include="src\io\FreezeFile.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
     <ClInclude Include="src\io\JamFile.h">
       <Filter>src\io</Filter>
     </ClInclude>
@@ -1160,6 +1163,9 @@
       <Filter>src\io</Filter>
     </ClCompile>
     <ClCompile Include="src\io\PerformanceGroupPersistence.cpp">
+      <Filter>src\io</Filter>
+    </ClCompile>
+    <ClCompile Include="src\io\FreezeFile.cpp">
       <Filter>src\io</Filter>
     </ClCompile>
     <ClCompile Include="src\io\JamFile.cpp">

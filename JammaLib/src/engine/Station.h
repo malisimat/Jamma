@@ -315,6 +315,8 @@ namespace engine
 		void LoadVstPlugin(std::wstring path,
 			std::vector<std::uint8_t> initialState = {});
 		// Startup-only synchronous counterpart used before Scene::InitAudio().
+		void RestoreFrozen(const std::vector<io::JamFile::VstEntry>& entries, std::shared_ptr<vst::VstChain> chain)
+			{ _rackState.RestoreFrozen(entries, std::move(chain)); }
 		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;

@@ -6,6 +6,8 @@
 ///////////////////////////////////////////////////////////
 
 #pragma once
+namespace io { class FrozenSlot; }
+#include <algorithm>
 
 #include <array>
 #include <bitset>
@@ -283,6 +285,12 @@ namespace vst
 	protected:
 		// Generated timestamps are relative to the current process call.
 		void BeginGeneratedMidi() noexcept { _generatedCount = 0; _generatedOverflow = false; }
+		void CopyGeneratedMidi(const IVstPlugin& source) noexcept
+		{
+			_generatedCount = source._generatedCount;
+			_generatedOverflow = source._generatedOverflow;
+			std::copy_n(source._generatedMidi.begin(), _generatedCount, _generatedMidi.begin());
+		}
 		void MarkGeneratedMidiOverflow() noexcept { _generatedOverflow = true; }
 		bool CaptureGeneratedMidi(const midi::MidiEvent& event) noexcept
 		{
@@ -297,6 +305,7 @@ namespace vst
 
 	private:
 		friend class VstChain;
+		friend class io::FrozenSlot;
 		static constexpr std::size_t GeneratedMidiCapacity = 256;
 		static constexpr std::array<std::uint8_t, 3> HoldControllers{64, 66, 69};
 		std::array<midi::MidiEvent, GeneratedMidiCapacity> _generatedMidi{};

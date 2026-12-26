@@ -4,6 +4,7 @@
 #include "../audio/InputHistory.h"
 #include <optional>
 #include <span>
+namespace io { class FreezeFile; }
 namespace audio { struct PlaybackRateBlock; }
 
 namespace vst
@@ -14,6 +15,7 @@ namespace vst
 	class RackFreeze
 	{
 	public:
+		friend class io::FreezeFile;
 		explicit RackFreeze(const VstChain* owner = nullptr) noexcept : _owner(owner) {}
 		enum class State { Live, Waiting, Capturing, Checking, Switching, Releasing, Frozen,
 			RestoreRequested, Warming, Cancelled, Changed, Skipped, Discontinuity, Invalid };
@@ -41,6 +43,9 @@ namespace vst
 		{
 			static constexpr unsigned int Window = 16u;
 			Print Audio;
+			bool Missing = false;
+			bool Incomplete = false;
+			unsigned int SampleRate = 0u;
 			std::uint64_t Id = 0;
 			std::atomic<State> Status{State::Waiting};
 			std::atomic<unsigned int> Copied{0u};

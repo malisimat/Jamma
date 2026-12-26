@@ -413,6 +413,7 @@
 	<ClInclude Include="src\engine\RigCoordinator.h" />
 	<ClInclude Include="src\engine\ManualTriggerRouting.h" />
 	<ClInclude Include="src\engine\DeviceSelectionSchedule.h" />
+    <ClInclude Include="src\io\FreezeFile.h" />
     <ClInclude Include="src\io\JamFile.h" />
     <ClInclude Include="src\io\PerformanceGroupPersistence.h" />
 
@@ -614,6 +615,7 @@
 	<ClCompile Include="src\engine\RigSnapshot.cpp" />
 	<ClCompile Include="src\engine\RigCoordinator.cpp" />
 	<ClCompile Include="src\engine\ManualTriggerRouting.cpp" />
+    <ClCompile Include="src\io\FreezeFile.cpp" />
     <ClCompile Include="src\io\JamFile.cpp" />
     <ClCompile Include="src\io\PerformanceGroupPersistence.cpp" />
     <ClCompile Include="src\io\NativeMidiSidecar.cpp" />

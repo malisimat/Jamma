@@ -1,4 +1,5 @@
 #include "IoSessionLoader.h"
+#include "FreezeFile.h"
 #include "Constants.h"
 #include "NativeMidiSidecar.h"
 #include "../midi/MidiLoop.h"
@@ -122,7 +123,8 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 				if (savedTake.Loops[loopIndex].VstChain[pluginIndex].Id.empty()) savedTake.Loops[loopIndex].VstChain[pluginIndex].Id
 					= savedTake.Id + ":loop:" + std::to_string(loopIndex) + ":vst:" + std::to_string(pluginIndex);
 	}
-	for (std::size_t index = 0u; !rackInactive && index < stationStruct.VstChain.size(); )
+	const bool frozen = FreezeFile::Present(stationStruct.VstChain);
+	for (std::size_t index = 0u; !frozen && !rackInactive && index < stationStruct.VstChain.size(); )
 	{
 		const auto& vstEntry = stationStruct.VstChain[index];
 		const auto first = index++;
@@ -177,6 +179,12 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 		}
 
 		takeCount++;
+	}
+	if (frozen)
+	{
+		auto rack = FreezeFile::Read(stationStruct.VstChain, stationStruct.Id, dir, FreezeFile::Children(stationStruct));
+		if (!rack || rackInactive) return std::nullopt;
+		station->RestoreFrozen(stationStruct.VstChain, std::move(rack));
 	}
 	if (stationStruct.HasAudioRoutes && !station->RestoreAudioRoutes(stationStruct.AudioRoutes))
 	{

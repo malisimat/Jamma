@@ -64,7 +64,7 @@ void RackFreeze::Cancel()
 bool RackFreeze::Restore()
 {
 	const auto pass = Current();
-	if (!pass || pass->Status.load() != State::Frozen) return false;
+	if (!pass || pass->Incomplete || pass->Status.load() != State::Frozen) return false;
 	pass->StopWarm.store(false);
 	pass->RestoreFailure.store(Failure::None);
 	pass->Status.store(State::RestoreRequested, std::memory_order_release);
@@ -133,7 +133,7 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 	{
 		const auto& saved = pass.Audio.Layout;
 		const bool good = processed && channels.size() == saved.Channels && layout.Latency == saved.Latency
-			&& layout.Length == saved.Length && layout.Source == saved.Source && std::isfinite(phase);
+			&& layout.Length == saved.Length && (pass.SampleRate || layout.Source == saved.Source) && std::isfinite(phase);
 		const bool cancel = pass.StopWarm.load();
 		const bool ready = good && !cancel && pass.WarmFrames >= (std::min)(saved.Length, 88200u);
 		if (channels.size() == saved.Channels)
@@ -300,6 +300,11 @@ RackFreeze::State RackFreeze::AudioState() const noexcept
 void RackFreeze::Render(const Print& print, std::span<float* const> channels, unsigned int frames,
 	double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse) noexcept
 {
+	if (print.Samples.empty() || !std::isfinite(phase))
+	{
+		for (auto* channel : channels) std::fill_n(channel, frames, 0.0f);
+		return;
+	}
 	const auto length = print.Layout.Length;
 	auto position = std::fmod(phase - print.Origin, length);
 	if (position < 0.0) position += length;

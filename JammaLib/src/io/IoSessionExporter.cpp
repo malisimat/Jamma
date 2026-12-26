@@ -1,5 +1,7 @@
 #include "stdafx.h"
 #include "IoSessionExporter.h"
+#include "FreezeFile.h"
+#include "../engine/FreezeOperation.h"
 #include <unordered_map>
 #include <algorithm>
 #include <filesystem>
@@ -449,6 +451,13 @@ namespace io
 
 		std::vector<LoopSnapshot> loops;
 		std::vector<MidiSnapshot> midiStreams;
+		std::vector<FreezeFile::Asset> prints;
+		const auto capture = [&](auto& entries, const auto& chain, const std::string& owner, double rate,
+			const std::string& children = {}) {
+			if (FreezeFile::Capture(prints, entries, chain, assetPrefix, owner, sampleRate, rate, children)) return true;
+			result.Error = "Frozen rack busy or missing media: " + owner + ". Repair or retry Save.";
+			return false;
+		};
 
         {
             // A pending rack return may need another audio boundary. Reject
@@ -658,6 +667,7 @@ namespace io
 						auto jamLoop = loop->ToJamFile(wavFilename, savedState);
 						if (loop->LoopLength()) jamLoop.BodyPlayIndex = static_cast<unsigned long>(ninjam::PositiveModulo(
 							static_cast<std::int64_t>(jamLoop.BodyPlayIndex) + take->SavedSharedPlaybackOffset(), loop->LoopLength()));
+						if (!capture(jamLoop.VstChain, loop->PreparedVstChain(), jamLoop.Id, jamTake.RecordingPlaybackRate)) return false;
 						jamTake.Loops.push_back(std::move(jamLoop));
 						emittedLoopIndices.push_back(loopIndex);
 						// Route rows and audio mixer levels follow emitted loop ordinals.
@@ -742,6 +752,11 @@ namespace io
 						auto& manifestStream = jamTake.MidiStreams.back();
 						manifestStream.Id = stream.Id;
 						manifestStream.Rack = stream.Rack;
+						if (manifestStream.Rack)
+							for (const auto& rack : take->MidiStreamRacks())
+								if (rack.Stream && rack.Stream->Id() == stream.Id
+									&& !capture(manifestStream.Rack->Entries, rack.Chain, stream.Id, jamTake.RecordingPlaybackRate))
+									return false;
 						const auto& overrides = stream.Loop.LoopQuantisation;
 						manifestStream.MidiQuantEnabled = overrides.Enabled;
 						if (overrides.Fraction)
@@ -755,9 +770,14 @@ namespace io
 						midiStreams.push_back(std::move(midiSnapshot));
 					}
 
+					if (!capture(jamTake.VstChain, take->PreparedVstChain(), jamTake.Id, jamTake.RecordingPlaybackRate,
+						FreezeFile::Children(jamTake))) return false;
 					jamStation.LoopTakes.push_back(std::move(jamTake));
 				}
 
+				if (!capture(jamStation.VstChain, engine::FreezeOperation::StationChain(*station), jamStation.Id,
+					jamStation.LoopTakes.empty() ? 1.0 : jamStation.LoopTakes.front().RecordingPlaybackRate,
+					FreezeFile::Children(jamStation))) return false;
 				jam.Stations.push_back(std::move(jamStation));
 			}
 			if (rigSnapshot)
@@ -785,6 +805,7 @@ namespace io
             appendError("Session capture or serialization failed"); return result;
 		}
 
+		if (!prints.empty()) jam.FormatMajor = 1u;
 		std::stringstream jamStream;
 		std::string serializationError;
 		if (!io::JamFile::ToStream(jam, jamStream, &serializationError))
@@ -798,7 +819,13 @@ namespace io
         std::stringstream validation(jamStream.str());
         if (!JamFile::FromStream(std::move(validation)))
         { appendError("Serialized session failed validation"); return result; }
-        files.Paths.reserve(loops.size() * 2 + midiStreams.size() * 2 + 1);
+        files.Paths.reserve(loops.size() * 2 + midiStreams.size() * 2 + prints.size() + 1);
+        for (const auto& print : prints)
+        {
+            const auto path = exportDir + L"\\" + utils::DecodeUtf8(print.File);
+            if (!files.Write(path, print.Bytes()))
+            { appendError("Failed writing frozen rack"); return result; }
+        }
         for (const auto& loop : loops)
         {
             if (!files.WriteWav(loop.TemporaryPath, loop.Samples, sampleRate))

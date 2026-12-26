@@ -1,4 +1,5 @@
 #include "LoopTake.h"
+#include "../io/FreezeFile.h"
 #include "RackAudioRoutes.h"
 #include "../vst/RackState.h"
 #include "../vst/RackFreeze.h"
@@ -149,7 +150,13 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 		if (loop.has_value())
 		{
 			if (!io::JamFile::ValidSavedRouting(loopStruct.VstChain, loopStruct.MidiChannelRoutes)) return std::nullopt;
-			for (const auto& vstEntry : loopStruct.VstChain)
+			if (io::FreezeFile::Present(loopStruct.VstChain))
+			{
+				auto rack = io::FreezeFile::Read(loopStruct.VstChain, loopStruct.Id, dir);
+				if (!rack) return std::nullopt;
+				loop.value()->RestoreFrozen(loopStruct.VstChain, std::move(rack));
+			}
+			else for (const auto& vstEntry : loopStruct.VstChain)
 			{
 				if (!loop.value()->LoadVstPluginSynchronously(vstEntry))
 				{
@@ -246,7 +253,21 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	}
 
 	if (!io::JamFile::ValidSavedRouting(takeStruct.VstChain, takeStruct.MidiChannelRoutes)) return std::nullopt;
-	for (const auto& vstEntry : takeStruct.VstChain)
+	for (auto& lane : take->_midiStreamRacks)
+		if (io::FreezeFile::Present(lane.Configuration.Entries))
+		{
+			lane.Chain = io::FreezeFile::Read(lane.Configuration.Entries, lane.Stream->Id(), dir);
+			if (!lane.Chain) return std::nullopt;
+		}
+	if (io::FreezeFile::Present(takeStruct.VstChain))
+	{
+		auto rack = io::FreezeFile::Read(takeStruct.VstChain, takeStruct.Id, dir, io::FreezeFile::Children(takeStruct));
+		if (!rack) return std::nullopt;
+		if (take->_backLoops.size() != takeStruct.Loops.size() || take->_midiLoops.size() != takeStruct.MidiStreams.size())
+			rack->Freeze().Current()->Incomplete = true;
+		take->_vstRack.RestoreFrozen(takeStruct.VstChain, std::move(rack));
+	}
+	else for (const auto& vstEntry : takeStruct.VstChain)
 	{
 		if (!take->LoadVstPluginSynchronously(vstEntry))
 		{

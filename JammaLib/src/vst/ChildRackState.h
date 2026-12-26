@@ -31,6 +31,13 @@ namespace vst
 			HostedLayoutMode Layout;
 		};
 
+		// Startup only, before any callback or editing jobs.
+		void RestoreFrozen(const std::vector<io::JamFile::VstEntry>& entries, std::shared_ptr<VstChain> chain)
+		{
+			_vstSavedEntries = entries;
+			_vstChain.store(std::move(chain));
+			++_rackRevision;
+		}
 		std::shared_ptr<VstChain> ActiveChain() const { return _vstChain.load(); }
 		base::PublishedAudioSnapshot<VstChain>::Lease BorrowChain() const noexcept { return _vstChain.borrow(); }
 		void Collect() { _vstChain.collect(); }

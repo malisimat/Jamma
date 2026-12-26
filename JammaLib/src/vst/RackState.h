@@ -81,6 +81,13 @@ namespace vst
 			unsigned int BlockSize, Channels;
 			std::uint64_t MaxChildLatency;
 		};
+		// Startup only, before any callback or editing jobs.
+		void RestoreFrozen(const std::vector<io::JamFile::VstEntry>& entries, std::shared_ptr<VstChain> chain)
+		{
+			_vstSavedEntries = entries;
+			_vstChain.store(std::move(chain));
+			++_rackRevision;
+		}
 		std::shared_ptr<VstChain> ActiveChain() const noexcept { return _vstChain.load(std::memory_order_acquire); }
 		const std::shared_ptr<VstChain>& StagedChain() const noexcept { return _backVstChain; }
 		bool CommitChain();
