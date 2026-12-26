@@ -44,3 +44,75 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PreparePrivate(Station& 
 	}
 	return {};
 }
+
+std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& station,
+	vst::VstChain& chain, std::uint64_t id, std::size_t available, std::string& reason)
+{
+	reason = "No active effects";
+	const auto state = station._AudioStateSnapshot();
+	if (!state || !chain.IsActive()) return {};
+	reason = "Shared or live instrument";
+	for (auto i = 0u; i < chain.NumPlugins(); ++i)
+		if (const auto plugin = chain.GetPlugin(i); !plugin || plugin->Role() != vst::RenderRole::Effect) return {};
+	for (auto i = 0u; i < state->Midi.MidiDestinations.size(); ++i)
+	{
+		if (!chain.ContainsPlugin(state->Midi.MidiDestinations[i]->Plugin.get())) continue;
+		if (state->Midi.DestinationLiveChannels[i]) return {};
+		for (const auto& output : state->Midi.PlaybackDestinations)
+			for (const auto& route : output)
+				if (route.Index == i && route.Channels) return {};
+	}
+
+	vst::RackFreeze::Format layout{};
+	std::vector<unsigned int> periods;
+	const auto add = [&](unsigned int length, unsigned int take, unsigned int loop = UINT_MAX) {
+		periods.push_back(length);
+		if (length <= layout.Length) return;
+		layout.Length = length;
+		layout.TakeIndex = take;
+		layout.LoopIndex = loop;
+	};
+	const auto settled = [](const auto& rack) {
+		return !rack || !rack->NumPlugins() || rack->Freeze().Frozen();
+	};
+	reason = "No finished source";
+	for (auto t = 0u; t < state->TakeRenders.size(); ++t)
+	{
+		const auto& take = state->OwnedLoopTakes[t];
+		const auto& render = *state->TakeRenders[t];
+		const bool takeFx = render.Chain.get() == &chain;
+		const auto found = std::find_if(render.LoopChains.begin(), render.LoopChains.end(),
+			[&](const auto& rack) { return rack.get() == &chain; });
+		if (!takeFx && found == render.LoopChains.end()) continue;
+		if (!take->IsCompletedRecording() || take->IsMuted() || !render.Audio) return {};
+		if (!takeFx)
+		{
+			const auto& loop = render.Audio->Loops[found - render.LoopChains.begin()];
+			if (!loop || loop->IsMuted() || loop->PlayState() != Loop::STATE_PLAYING) return {};
+			layout = {loop->LoopLength(), 1u, loop->AudioSourceGeneration(), loop->TotalPlaybackOffsetSamps()};
+			break;
+		}
+		layout.Bus = true;
+		layout.Channels = static_cast<unsigned int>(render.Audio->VstBlockPtrs.size());
+		reason = "Child still live or muted";
+		for (auto i = 0u; i < render.Audio->Loops.size(); ++i)
+		{
+			const auto& loop = render.Audio->Loops[i];
+			if (!loop || loop->IsMuted() || loop->PlayState() != Loop::STATE_PLAYING || !settled(render.LoopChains[i]))
+				return {};
+			add(loop->LoopLength(), t, i);
+		}
+		for (const auto& lane : render.MidiStreamLanes)
+		{
+			if (!lane.Stream || !settled(lane.Chain)) return {};
+			add(lane.Stream->LoopLengthSamps(), t);
+		}
+	}
+	if (!layout.Length) return {};
+	reason = "Incompatible lengths";
+	for (const auto length : periods) if (!length || layout.Length % length) return {};
+	layout.Latency = chain.GetLatencySamples();
+	auto pass = chain.Freeze().Prepare(layout, id, available);
+	reason = pass ? "" : "Rack busy, unavailable or print too large";
+	return pass;
+}

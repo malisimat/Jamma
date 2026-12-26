@@ -1053,7 +1053,8 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
         && _triggerCaptureTiming.TriggerSample.has_value()
         && dac->History.ContainsOrigin(*_triggerCaptureTiming.TriggerSample);
     if (!captureReady && !provisional) return;
-    for (auto i = 0u; i < state->Loops.size(); ++i)
+	const bool covered = !bounceWriter && prepared && prepared->Chain && prepared->Chain->Freeze().Frozen();
+    for (auto i = 0u; !covered && i < state->Loops.size(); ++i)
         if (const auto& loop = state->Loops[i])
             loop->WriteBlock(loopDest, bounceWriter, indexOffset, numSamps, provisional ? dac : nullptr,
                 _triggerCaptureTiming.TriggerSample.value_or(0u), _triggerCaptureTiming.DelaySamps,
@@ -1127,6 +1128,11 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 			rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
 			return;
 		}
+		if (prepared && freeze.Layout().Bus)
+		{
+			ProcessPrintedBus(*prepared, rack, buffers, instruments, sampsToRead, !IsMuted() && !indexOffset);
+			return;
+		}
 		const auto length = source ? source->LoopLengthSamps() : 0u;
 		const auto phase = MidiSourcePhaseAtFrame(0u, length);
 		if (freeze.Read(buffers, sampsToRead, phase, _playbackRateBlock)) return;
@@ -1136,7 +1142,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 			phase, revision && !IsMuted() && TakeState() == STATE_PLAYING && _playbackRateBlock.IsConstant()
 			&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0, processed, buffers, sampsToRead, &_playbackRateBlock);
 	};
-	if (hasStreamLanes)
+	if (!covered && hasStreamLanes)
 		for (const auto& lane : prepared->MidiStreamLanes)
 		{
 			for (auto* channel : lane.Channels) std::fill_n(channel, sampsToRead, 0.0f);
@@ -1176,6 +1182,24 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);
 	_masterMixer->Offset(sampsToRead);
+}
+
+void LoopTake::ProcessPrintedBus(const RenderState& prepared, vst::VstChain& rack,
+	std::span<float* const> buffers, std::span<float* const> instruments, unsigned int frames, bool stable) const noexcept
+{
+	auto& freeze = rack.Freeze();
+	auto layout = freeze.Layout();
+	const auto* loop = prepared.Audio && layout.LoopIndex < prepared.Audio->Loops.size()
+		? prepared.Audio->Loops[layout.LoopIndex].get() : nullptr;
+	const auto phase = loop ? loop->FractionalBodyPlayIndex() : MidiSourcePhaseAtFrame(0u, layout.Length);
+	if (freeze.Read(buffers, frames, phase, _playbackRateBlock)) return;
+	layout.Channels = static_cast<unsigned int>(buffers.size());
+	const bool complete = rack.ProcessRack(buffers.data(), instruments.data(), layout.Channels, frames);
+	layout.Latency = rack.GetLatencySamples();
+	if (loop) layout.Length = loop->LoopLength();
+	freeze.Observe(layout, phase, stable && TakeState() == STATE_PLAYING && PlaybackRateAligned()
+		&& _playbackRateBlock.IsConstant() && _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0,
+		complete, buffers, frames, &_playbackRateBlock);
 }
 
 void LoopTake::SetActiveBounce(std::shared_ptr<LoopTake> sourceTake,

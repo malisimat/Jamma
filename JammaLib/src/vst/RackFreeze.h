@@ -25,6 +25,9 @@ namespace vst
 			std::int64_t Offset = 0;
 			int Latency = 0;
 			bool Midi = false;
+			bool Bus = false;
+			unsigned int TakeIndex = 0u;
+			unsigned int LoopIndex = UINT_MAX; // Otherwise use the take's MIDI clock.
 		};
 		struct Print
 		{
@@ -69,6 +72,11 @@ namespace vst
 			std::uint32_t start = 0u, unsigned int frames = 0u) noexcept;
 		bool Retry(std::uint64_t id);
 		bool Frozen() const noexcept;
+		Format Layout() const noexcept
+		{
+			auto pass = _pass.borrow();
+			return pass ? pass->Audio.Layout : Format{};
+		}
 		State AudioState() const noexcept;
 		bool Read(std::span<float* const> channels, unsigned int frames, double phase,
 			const audio::PlaybackRateBlock& rate, double baseline = 1.0) noexcept;

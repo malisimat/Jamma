@@ -595,6 +595,9 @@ namespace engine
 			std::vector<std::shared_ptr<midi::MidiLoop>> MidiSources;
 			std::vector<MidiStreamRenderLane> MidiStreamLanes;
 		};
+		void ProcessPrintedBus(const RenderState& prepared, vst::VstChain& rack,
+			std::span<float* const> buffers, std::span<float* const> instruments, unsigned int frames,
+			bool stable) const noexcept;
 	protected:
 
 		static std::optional<unsigned int> _RecordedMaterialDelay(unsigned int referenceLatencySamps,

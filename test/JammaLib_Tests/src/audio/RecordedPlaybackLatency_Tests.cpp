@@ -1,4 +1,5 @@
 #include "gtest/gtest.h"
+#include "engine/FreezeOperation.h"
 #include "../vst/InertVstPlugin.h"
 
 #include <algorithm>
@@ -162,6 +163,7 @@ TEST(RecordedPlaybackLatency, RoutineDisciplineCorrectionPreservesQueuedImpulse)
 class RecordedLatencyImpulsePlugin final : public test::InertVstPlugin
 {
 public:
+	unsigned int ProcessCalls = 0;
 	RecordedLatencyImpulsePlugin(vst::RenderRole role = vst::RenderRole::Effect,
 		unsigned int delay = LatencySamps, bool acceptsMidi = true)
 		: ReportedLatencySamps(static_cast<int>(delay)), _role(role), _delay(delay), _acceptsMidi(acceptsMidi) {}
@@ -186,6 +188,7 @@ public:
 	void ProcessBlockMulti(float* const* channels, int32_t numChannels,
 		int32_t numSamples) noexcept override
 	{
+		++ProcessCalls;
 		_processed = false;
 		if (!_loaded || _bypassed || !channels || numChannels < 1 || !channels[0]) return;
 		for (auto index = 0; index < numSamples; ++index)
@@ -1476,4 +1479,36 @@ TEST(RecordedPlaybackLatency, DynamicInstrumentLatencyRefreshesReferenceAndDesti
 		EXPECT_EQ(2u,instrument->AttackCount);
 		EXPECT_EQ(fixture.MusicalSample,instrument->FirstAttackSample);
 	}
+}
+
+TEST(RecordedPlaybackLatency, FreezeTakeReusesChildAndKeepsItsClockRunning)
+{
+	RecordedChildLatencyFixture fixture(true);
+	const auto leaf = fixture.Install(fixture.Loop, vst::RenderRole::Effect, 0u);
+	const auto fx = fixture.Install(fixture.Take, vst::RenderRole::Effect, 0u);
+	fixture.Station->CommitChanges();
+	const auto child = fixture.Loop->PreparedVstChain();
+	const auto parent = fixture.Take->PreparedVstChain();
+	std::string reason;
+	const auto arm = [&](const auto& rack) {
+		return engine::FreezeOperation::PrepareEffects(*fixture.Station, *rack, 42, 65536, reason);
+	};
+	ASSERT_FALSE(arm(parent));
+	for (const auto& rack : {child, parent})
+	{
+		ASSERT_TRUE(arm(rack)) << reason;
+		fixture.Render(6);
+		ASSERT_TRUE(rack->Freeze().Validate(42));
+		fixture.Render(2);
+		ASSERT_TRUE(rack->Freeze().Frozen());
+	}
+	const auto calls = fx->ProcessCalls;
+	const auto leafCalls = leaf->ProcessCalls;
+	fixture.ExpectImpulses(fixture.Render(), {37u, 293u}, 1.0f);
+	EXPECT_EQ(calls, fx->ProcessCalls);
+	ASSERT_TRUE(parent->Freeze().Restore());
+	fixture.ExpectImpulses(fixture.Render(), {37u, 293u}, 1.0f);
+	EXPECT_GT(fx->ProcessCalls, calls);
+	EXPECT_EQ(leafCalls, leaf->ProcessCalls);
+	EXPECT_TRUE(child->Freeze().Frozen());
 }
