@@ -127,7 +127,7 @@ namespace engine
 			const std::shared_ptr<base::BounceWriter> bounceWriter,
 			int indexOffset,
 			unsigned int numSamps, const audio::DacRenderContext* dac = nullptr,
-			const RenderState* prepared = nullptr);
+			const RenderState* prepared = nullptr, bool parentPrinted = false);
 		void SetActiveBounce(std::shared_ptr<LoopTake> sourceTake,
 			std::shared_ptr<base::BounceWriter> writer) noexcept;
 		void ProcessActiveBounce(int sourceOffset, unsigned int numSamps);
@@ -601,8 +601,7 @@ namespace engine
 			std::vector<MidiStreamRenderLane> MidiStreamLanes;
 		};
 		void ProcessPrintedBus(const RenderState& prepared, vst::VstChain& rack,
-			std::span<float* const> buffers, std::span<float* const> instruments, unsigned int frames,
-			bool stable) const noexcept;
+			std::span<float* const> buffers, unsigned int frames, bool stable, bool complete) const noexcept;
 	protected:
 
 		static std::optional<unsigned int> _RecordedMaterialDelay(unsigned int referenceLatencySamps,

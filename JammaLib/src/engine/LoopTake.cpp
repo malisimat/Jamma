@@ -1023,7 +1023,7 @@ bool LoopTake::ConfigureRecordedPlaybackCompensation(
 void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	const std::shared_ptr<base::BounceWriter> bounceWriter,
 	int indexOffset,
-	unsigned int numSamps, const audio::DacRenderContext* dac, const RenderState* prepared)
+	unsigned int numSamps, const audio::DacRenderContext* dac, const RenderState* prepared, bool parentPrinted)
 {
 	if (_captureCancelled.load(std::memory_order_acquire))
 	{
@@ -1074,15 +1074,19 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
         && _triggerCaptureTiming.TriggerSample.has_value()
         && dac->History.ContainsOrigin(*_triggerCaptureTiming.TriggerSample);
     if (!captureReady && !provisional) return;
-	const bool covered = !bounceWriter && prepared && prepared->Chain && prepared->Chain->Freeze().Frozen();
-    for (auto i = 0u; !covered && i < state->Loops.size(); ++i)
+	// EndMultiPlay advances all source clocks. An idle covered take must not
+	// advance its fader through a Station mute or inject a second copy.
+	if (parentPrinted && prepared && !(prepared->Chain && prepared->Chain->LivePath())
+		&& std::ranges::none_of(prepared->LoopChains, [](const auto& lane) { return lane && lane->LivePath(); })) return;
+	const bool covered = parentPrinted || (!bounceWriter && prepared && prepared->Chain && prepared->Chain->Freeze().Frozen());
+    for (auto i = 0u; i < state->Loops.size(); ++i)
         if (const auto& loop = state->Loops[i])
             loop->WriteBlock(loopDest, bounceWriter, indexOffset, numSamps, provisional ? dac : nullptr,
                 _triggerCaptureTiming.TriggerSample.value_or(0u), _triggerCaptureTiming.DelaySamps,
                 provisional ? state->RecordInputChannels[i] : 0u,
 				prepared ? prepared->LoopChains[i].get() : nullptr, prepared != nullptr, nullptr,
 				prepared && prepared->LoopOutputDelays[i] && !prepared->LoopOutputDelays[i]->empty()
-					? prepared->LoopOutputDelays[i]->front().get() : nullptr);
+					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered);
 	if (IsMuted())
 		for (const auto& loop : state->Loops)
 			if (loop) loop->ClearRecordedPlaybackDelay();
@@ -1144,6 +1148,11 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		const midi::MidiLoop* source) {
 		const auto width = static_cast<unsigned int>(buffers.size());
 		auto& freeze = rack.Freeze();
+		if (parentPrinted)
+		{
+			if (rack.LivePath()) rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
+			return;
+		}
 		if (!freeze.Active())
 		{
 			const auto complete = rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
@@ -1154,7 +1163,9 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		}
 		if (prepared && freeze.Layout().Bus)
 		{
-			ProcessPrintedBus(*prepared, rack, buffers, instruments, sampsToRead, !IsMuted() && !indexOffset);
+			const bool complete = (freeze.Frozen() && !rack.LivePath()) ||
+				rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
+			ProcessPrintedBus(*prepared, rack, buffers, sampsToRead, !IsMuted() && !indexOffset, complete);
 			return;
 		}
 		const auto length = source ? source->LoopLengthSamps() : 0u;
@@ -1209,17 +1220,16 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 }
 
 void LoopTake::ProcessPrintedBus(const RenderState& prepared, vst::VstChain& rack,
-	std::span<float* const> buffers, std::span<float* const> instruments, unsigned int frames, bool stable) const noexcept
+	std::span<float* const> buffers, unsigned int frames, bool stable, bool complete) const noexcept
 {
 	auto& freeze = rack.Freeze();
 	auto layout = freeze.Layout();
 	const auto* loop = prepared.Audio && layout.LoopIndex < prepared.Audio->Loops.size()
 		? prepared.Audio->Loops[layout.LoopIndex].get() : nullptr;
 	const auto phase = loop ? loop->FractionalBodyPlayIndex() : MidiSourcePhaseAtFrame(0u, layout.Length);
-	if (freeze.Read(buffers, frames, phase, _playbackRateBlock)) return;
+	if (freeze.Read(buffers, frames, phase, _playbackRateBlock, 1.0, true)) return;
 	layout.Channels = static_cast<unsigned int>(buffers.size());
-	const bool complete = rack.ProcessRack(buffers.data(), instruments.data(), layout.Channels, frames);
-	layout.Latency = rack.GetLatencySamples();
+	if (!layout.Grouped) layout.Latency = rack.GetLatencySamples();
 	if (loop) layout.Length = loop->LoopLength();
 	freeze.Observe(layout, phase, stable && TakeState() == STATE_PLAYING && PlaybackRateAligned()
 		&& _playbackRateBlock.IsConstant() && _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0,

@@ -314,10 +314,11 @@ RackFreeze::State RackFreeze::AudioState() const noexcept
 }
 
 void RackFreeze::Render(const Print& print, std::span<float* const> channels, unsigned int frames,
-	double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse) noexcept
+	double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse, bool add) noexcept
 {
 	if (print.Samples.empty() || !std::isfinite(phase))
 	{
+		if (add) return;
 		for (auto* channel : channels) std::fill_n(channel, frames, 0.0f);
 		return;
 	}
@@ -337,14 +338,14 @@ void RackFreeze::Render(const Print& print, std::span<float* const> channels, un
 			const auto* data = print.Samples.data() + std::size_t{channel} * length;
 			const auto sample = std::lerp(data[first], data[next], fraction);
 			auto& output = channels[channel][frame];
-			output = !blend ? sample : reverse ? std::lerp(sample, output, gain) : std::lerp(output, sample, gain);
+			output = add ? output + sample : !blend ? sample : reverse ? std::lerp(sample, output, gain) : std::lerp(output, sample, gain);
 		}
 		position += cursor.Next() / baseline;
 	}
 }
 
 bool RackFreeze::Read(std::span<float* const> channels, unsigned int frames, double phase,
-	const audio::PlaybackRateBlock& rate, double baseline) noexcept
+	const audio::PlaybackRateBlock& rate, double baseline, bool add) noexcept
 {
 	auto lease = _pass.borrow();
 	if (!lease) return false;
@@ -355,6 +356,6 @@ bool RackFreeze::Read(std::span<float* const> channels, unsigned int frames, dou
 		for (auto* channel : channels) std::fill_n(channel, frames, 0.0f);
 		return true;
 	}
-	Render(lease->Audio, channels, frames, phase, rate, baseline, false);
+	Render(lease->Audio, channels, frames, phase, rate, baseline, false, false, add);
 	return true;
 }

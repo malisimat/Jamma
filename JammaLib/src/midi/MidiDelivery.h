@@ -160,6 +160,8 @@ namespace midi
 			bool ActiveTemplate = false;
 			bool FeedsStationFx = false;
 			std::optional<std::uint64_t> AudioCompensationPath;
+			bool LivePath = false;
+			vst::VstChain* Parent = nullptr; // Pinned by the accepted take render.
 
 			base::SelectDepth LiveDepth() const noexcept
 			{

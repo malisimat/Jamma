@@ -93,7 +93,7 @@ namespace vst
 		}
 		State AudioState() const noexcept;
 		bool Read(std::span<float* const> channels, unsigned int frames, double phase,
-			const audio::PlaybackRateBlock& rate, double baseline = 1.0) noexcept;
+			const audio::PlaybackRateBlock& rate, double baseline = 1.0, bool add = false) noexcept;
 		void Collect() { _pass.collect(); }
 		bool Active() const noexcept { return _pass.has_value(); }
 		// Audio writer only. A missing lease always leaves the original signal alone.
@@ -103,7 +103,7 @@ namespace vst
 	private:
 		static bool CleanSeam(const Pass& pass) noexcept;
 		static void Render(const Print& print, std::span<float* const> channels, unsigned int frames,
-			double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse = false) noexcept;
+			double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse = false, bool add = false) noexcept;
 		unsigned int _priorFrames = 0u;
 		std::uint32_t _priorEnd = 0u;
 		bool _played = false;

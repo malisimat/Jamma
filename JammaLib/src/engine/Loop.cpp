@@ -910,7 +910,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	int sampOffset, unsigned int numSamps, const audio::DacRenderContext* dac,
 	std::uint32_t trigger, std::int64_t delay, unsigned int channel,
 	vst::VstChain* preparedChain, bool usePreparedChain,
-	const SourceReadTrajectory* sourceTrajectory, audio::PlaybackDelay* rackOutputDelay)
+	const SourceReadTrajectory* sourceTrajectory, audio::PlaybackDelay* rackOutputDelay, bool parentPrinted)
 {
 	base::PublishedAudioSnapshot<vst::VstChain>::Lease chainLease;
 	if (!usePreparedChain) chainLease = _vstRack.BorrowChain();
@@ -921,14 +921,20 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	if (_playState.load(std::memory_order_relaxed) == STATE_RECORDING) _mixer->Offset(count);
 	float tempBuf[constants::MaxBlockSize];
 	float* channels[]{tempBuf};
-	const bool printed = !bounceWriter && chain && chain->Freeze().Active() && loopLength
-		&& PlayState() == STATE_PLAYING && chain->Freeze().Read(channels, count, FractionalBodyPlayIndex(),
-			_playbackRateBlock, _recordingPlaybackRate);
+	const bool printed = !bounceWriter && chain && chain->Freeze().Frozen() && loopLength && PlayState() == STATE_PLAYING;
 	auto rendered = 0u;
 	const bool sourceResidual = sourceTrajectory && bounceWriter;
-	if (printed)
+	if (parentPrinted || printed)
 	{
 		rendered = count;
+		std::fill_n(tempBuf, count, 0.0f);
+		if (chain && chain->LivePath())
+		{
+			float scratch[constants::MaxBlockSize];
+			chain->ProcessRackMono(tempBuf, scratch, static_cast<int>(count));
+		}
+		if (!parentPrinted) chain->Freeze().Read(channels, count, FractionalBodyPlayIndex(),
+			_playbackRateBlock, _recordingPlaybackRate, true);
 		_lastPeak = 0.0f;
 		for (auto i = 0u; i < count; ++i) _lastPeak = (std::max)(_lastPeak, std::abs(tempBuf[i]));
 	}
@@ -960,14 +966,14 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	}
 	// Compensate the material before instrument injection. Generated audio uses
 	// only its destination MIDI delay, so it is never delayed twice.
-	if (!printed && !bounceWriter && _playbackDelay)
+	if (!parentPrinted && !printed && !bounceWriter && _playbackDelay)
 	{
 		if (IsMuted()) _playbackDelay->Clear();
 		else _playbackDelay->Process(tempBuf, rendered);
 	}
 	float drySource[constants::MaxBlockSize];
 	if (sourceResidual && bounceWriter) std::copy_n(tempBuf, rendered, drySource);
-	if (!printed && chain && chain->IsActive())
+	if (!parentPrinted && !printed && chain && chain->IsActive())
 	{
 		float instrumentScratch[constants::MaxBlockSize];
 		const auto complete = chain->ProcessRackMono(tempBuf, instrumentScratch, static_cast<int>(rendered), !bounceWriter);

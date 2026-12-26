@@ -143,6 +143,7 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 		{
 			const auto index = std::find(state.MidiDestinations.begin(), state.MidiDestinations.end(), destination) - state.MidiDestinations.begin();
 			state.DestinationLiveChannels[index] |= bit;
+			state.Racks[destinationRacks[index]].LivePath = true;
 		}
 	}
 	if (previous)
@@ -505,7 +506,7 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 			const bool printed = binding->Destination->Plugin && binding->Destination->Plugin->PrintGate;
 			if (printed)
 			{
-				binding->RetryRouteChase = true;
+				binding->RetryRouteChase = false;
 				binding->AcceptedSustain.reset();
 			}
 			const auto channels = static_cast<std::uint16_t>(printed || (route.AudioLoop && route.AudioLoop->IsMuted())
@@ -1222,8 +1223,7 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 	for (const auto& destination : state.MidiDestinations)
 		if (destination->Plugin && destination->Plugin->PrintGate)
 			destination->Plugin->PrintReleasePending = destination->PendingReleases.any()
-				|| destination->PendingSustainRelease.any() || destination->ScheduledCount
-				|| destination->PluginHeld.any() || destination->PluginSustain.any();
+				|| destination->PendingSustainRelease.any();
 
 	constexpr auto MaxLiveMidiEventsPerBlock = 64u;
 	// Reset releases are staged while quiescent, then delivered after the plugin

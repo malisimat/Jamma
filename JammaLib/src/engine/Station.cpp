@@ -353,35 +353,32 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 		_DeliverMidiBlock(*state, sampsToRead, blockStartSample, dac);
 		_audioRenderedStateGeneration = state->Generation;
 	}
-	const bool printing = !trigger && vstActive && chain->Freeze().Active();
-	const bool covered = printing && chain->Freeze().Frozen();
+	const auto& owner = state->StationRack;
+	const bool printing = !trigger && owner && owner->Freeze().Active();
+	const bool covered = printing && owner->Freeze().Frozen();
 	auto stationSink = std::dynamic_pointer_cast<MultiAudioSink>(ptr);
-	for (auto index = std::size_t{0u}; !covered && index < state->OwnedLoopTakes.size(); ++index)
+	for (auto index = std::size_t{0u}; index < state->OwnedLoopTakes.size(); ++index)
 		if (const auto& take = state->OwnedLoopTakes[index])
 			take->WriteBlock(stationSink, trigger, indexOffset, numSamps, trigger ? nullptr : dac,
-				state->TakeRenders[index].get());
+				state->TakeRenders[index].get(), covered);
 	_PrepareVstScratch(*state, sampsToRead);
 	if (!trigger)
 	{
 		_MixRackGroups(*state, state->TransientGroups, sampsToRead, true);
 		_MixRackOutputTails(*state, sampsToRead);
 	}
-	_MixRackGroups(*state, state->StationGroups, sampsToRead, !trigger);
+	bool complete = _MixRackGroups(*state, state->StationGroups, sampsToRead, !trigger);
+	if (vstActive && (!covered || owner->LivePath()))
+		complete &= chain->ProcessRack(state->VstBlockPtrs.data(), state->InstrumentPtrs.data(),
+			static_cast<int>(state->VstRenderChannels), sampsToRead, !trigger);
 	if (printing)
 	{
-		const auto index = chain->Freeze().Layout().TakeIndex;
+		const auto index = owner->Freeze().Layout().TakeIndex;
 		if (index < state->OwnedLoopTakes.size())
-			state->OwnedLoopTakes[index]->ProcessPrintedBus(*state->TakeRenders[index], *chain,
-				state->VstBlockPtrs, state->InstrumentPtrs, sampsToRead, !indexOffset && !RetainedMuted());
-		else
-			for (auto* channel : state->VstBlockPtrs) std::fill_n(channel, sampsToRead, 0.0f);
+			state->OwnedLoopTakes[index]->ProcessPrintedBus(*state->TakeRenders[index], *owner,
+				state->VstBlockPtrs, sampsToRead, !indexOffset && !RetainedMuted(), complete && owner->PrintComplete());
 	}
-	else if (vstActive)
-	{
-		const auto complete = chain->ProcessRack(state->VstBlockPtrs.data(), state->InstrumentPtrs.data(),
-			static_cast<int>(state->VstRenderChannels), sampsToRead, !trigger);
-		if (!trigger) chain->Freeze().RememberPlayback(sampsToRead, complete && !indexOffset && !RetainedMuted());
-	}
+	else if (!trigger && owner) owner->Freeze().RememberPlayback(sampsToRead, complete && !indexOffset && !RetainedMuted());
 
 	if (!trigger) midi::MidiDelivery::RecoverSkippedBlocks(state->Midi);
 	// Child mutes sit upstream of the bus print. Retained Station mute
@@ -539,13 +536,14 @@ void Station::_PrepareVstScratch(const AudioState& state, unsigned int sampsToRe
 	}
 }
 
-void Station::_MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
+bool Station::_MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
 	unsigned int sampsToRead, bool routeMidi) noexcept
 {
+	bool complete = true;
 	for (const auto& group : groups)
 	{
 		for (auto* channel : group.Channels) std::fill_n(channel, sampsToRead, 0.0f);
-		group.Chain->ProcessRack(group.Channels.data(), state.InstrumentPtrs.data(),
+		complete &= group.Chain->ProcessRack(group.Channels.data(), state.InstrumentPtrs.data(),
 			static_cast<int>(group.Channels.size()), sampsToRead, routeMidi);
 		for (std::size_t channel = 0u; channel < group.Channels.size(); ++channel)
 		{
@@ -555,6 +553,7 @@ void Station::_MixRackGroups(const AudioState& state, std::span<const RackRender
 			for (auto sample = 0u; sample < sampsToRead; ++sample) output[sample] += samples[sample];
 		}
 	}
+	return complete;
 }
 
 void Station::_MixRackOutputTails(const AudioState& state, unsigned int sampsToRead) noexcept
@@ -609,13 +608,26 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 			hostTime.bpi = musicalPosition.BeatsPerInterval;
 		}
 	}
+	const auto boundary = [&](vst::VstChain& chain) {
+		chain.Freeze().Boundary(!dac || dac->RestoreHeadroom, _midiBlockDiscontinuity || (dac && dac->Interrupted),
+			dac ? &dac->Timing : nullptr, blockStartSample, sampsToRead);
+	};
+	if (state.StationRack) boundary(*state.StationRack);
+	for (const auto& rack : state.Midi.Racks)
+		if (rack.Chain && rack.Chain != state.StationRack) boundary(*rack.Chain);
+	const auto suppressed = [](vst::VstChain* chain) {
+		if (!chain) return false;
+		auto& freeze = chain->Freeze();
+		return freeze.Frozen() || freeze.AudioState() == vst::RackFreeze::State::Releasing;
+	};
+	const bool bus = suppressed(state.StationRack.get());
+	if (state.StationRack && state.StationRack != state.Midi.MidiChain)
+		state.StationRack->BeginPrintBlock(false, state.LivePath);
 	for (const auto& rack : state.Midi.Racks)
 		if (rack.Chain)
 		{
-			rack.Chain->Freeze().Boundary(!dac || dac->RestoreHeadroom, _midiBlockDiscontinuity || (dac && dac->Interrupted),
-					dac ? &dac->Timing : nullptr, blockStartSample, sampsToRead);
-			rack.Chain->BeginPrintBlock();
-			if (rack.Chain->Freeze().Frozen()) continue;
+			const bool covered = (bus && rack.Chain != state.StationRack && !rack.TransientDepth) || suppressed(rack.Parent);
+			rack.Chain->BeginPrintBlock(covered, rack.Chain == state.StationRack ? state.LivePath : rack.LivePath);
 			rack.Chain->UpdateHostTime(hostTime);
 			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead, _midiBlockDiscontinuity);
 		}
@@ -2210,6 +2222,19 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	}
 	_midiRoutingDiagnostic = state->LatencySuspendedLiveGroups.empty() ? "" : "A live rack is paused because it exceeds the playback latency budget.";
 
+	// Fold only accepted live destinations into their downstream processors.
+	for (auto& rack : state->Midi.Racks)
+	{
+		if (rack.LivePath) state->LivePath = true;
+		if (!rack.Take || (!rack.Loop && !rack.MidiStreamOwner)) continue;
+		for (auto& parent : state->Midi.Racks)
+			if (parent.Take == rack.Take && !parent.Loop && !parent.MidiStreamOwner)
+			{
+				rack.Parent = parent.Chain.get();
+				parent.LivePath |= rack.LivePath;
+				break;
+			}
+	}
 	state->VstRenderChannels = static_cast<unsigned int>(state->AudioBuffers.size());
 	for (const auto& destination : state->Midi.MidiDestinations) state->VstRenderChannels = std::max(state->VstRenderChannels, destination->RenderChannels);
 	for (const auto& destination : state->Midi.RetiredMidiDestinations) state->VstRenderChannels = std::max(state->VstRenderChannels, destination->RenderChannels);

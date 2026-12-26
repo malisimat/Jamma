@@ -21,18 +21,26 @@ VstChain::VstChain() :
 
 VstChain::~VstChain() = default;
 
-void VstChain::BeginPrintBlock() noexcept
+void VstChain::BeginPrintBlock(bool covered, bool livePath) noexcept
 {
-	if (!_printGate && !_freeze->Active()) return;
-	const auto state = _freeze->AudioState();
-	_printGate = state == RackFreeze::State::Releasing || state == RackFreeze::State::Frozen
-		|| state == RackFreeze::State::RestoreRequested;
+	_covered = covered;
+	_livePath = livePath;
+	const bool suppress = covered || _freeze->Frozen() || _freeze->AudioState() == RackFreeze::State::Releasing;
 	for (const auto& plugin : _plugins)
 		if (plugin)
 		{
-			plugin->PrintGate = _printGate;
+			if (suppress && !plugin->PrintGate) plugin->_releaseGeneratedMidi = true;
+			plugin->PrintGate = suppress;
 			plugin->PrintReleasePending = false;
 		}
+}
+
+bool VstChain::PrintComplete() const noexcept
+{
+	for (std::size_t i = 0; i < _plugins.size(); ++i)
+		if (!_plugins[i] || _plugins[i]->PrintReleasePending ||
+			!_freeze->Compatible(i, _plugins[i]->GetLatencySamples())) return false;
+	return true;
 }
 
 void VstChain::AddPlugin(std::shared_ptr<IVstPlugin> plugin)
@@ -249,21 +257,11 @@ bool VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 		const bool receivesMidi = midiInput.Known && (midiInput.Notes || midiInput.Controllers);
 		const auto priorNotes = plugin->_generatedHeld.Notes;
 		const auto priorPedals = plugin->_generatedHeld.Pedals;
-		if (_printGate)
-		{
-			// Retire generated voices too. A generator must not feed a new
-			// attack into a downstream slot during the release block.
-			complete &= !plugin->PrintReleasePending;
-			complete &= plugin->ReleaseGeneratedMidi(_midiBlockStart);
-			for (auto pedal = 0u; pedal < IVstPlugin::HoldControllers.size(); ++pedal)
-				for (std::uint8_t channel = 0u; channel < 16u; ++channel)
-					if (plugin->_directHeld.Pedals[pedal].test(channel))
-						complete &= plugin->TrySendDirectMidiEvent({_midiBlockStart,
-							static_cast<std::uint8_t>(0xb0 | channel), IVstPlugin::HoldControllers[pedal], 0}, false);
-		}
-		else if (routeMidi && receivesMidi)
+		if (plugin->PrintGate) complete &= !plugin->PrintReleasePending;
+		if (routeMidi && receivesMidi)
 		{
 			RouteGeneratedMidi(*plugin, firstSource, index, sources, numSamples);
+			if (plugin->PrintGate) complete &= !plugin->_releaseGeneratedMidi;
 			firstSource = index;
 			sources = 0;
 		}

@@ -107,7 +107,7 @@ void AutomationPlayback::ProcessBlock(std::uint32_t blockStartSample,
 	for (std::size_t i = 0u; i < count; ++i)
 	{
 		const auto& entry = snapshot->Entries[i];
-		if (!entry.plugin || entry.plugin->PrintGate || !entry.lane || (entry.take && entry.take->IsCaptureCancelled()))
+		if (!entry.plugin || !entry.lane || (entry.take && entry.take->IsCaptureCancelled()))
 			continue;
 
 		// Editor-driven recording leaves a short per-parameter cool-down so a just

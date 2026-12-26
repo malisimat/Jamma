@@ -17,12 +17,12 @@ namespace test::freeze
 			std::array<std::shared_ptr<StationMidiInstrumentFakePlugin>, 3> Instruments;
 			unsigned int Position = 0u;
 
-			void Prepare()
+			void Prepare(bool grouped = false)
 			{
 				Bus->SetupBuffers(Frames);
 				// One live Station instrument and two recorded-only instruments. Use
 				// the very same channel so an accidental fallback is audible.
-				Instruments[2] = AddPlugin(Bus, L"shared.dll");
+				if (!grouped) Instruments[2] = AddPlugin(Bus, L"shared.dll");
 				for (auto i = 0u; i < 3u; ++i)
 				{
 					auto& plugin = Instruments[i];
@@ -36,18 +36,20 @@ namespace test::freeze
 					plugin->Patch = static_cast<std::uint8_t>(10u << i);
 					if (i == 2u) continue;
 					const auto& take = Takes[i];
-					take->Record({}, Bus->Name(), {0u}, {"Keys"});
+					const auto channel = grouped ? i : 0u;
+					take->Record({}, Bus->Name(), {channel}, {"Keys"});
 					take->CommitChanges();
 					const auto onset = 8u + i * Frames;
-					ASSERT_TRUE(take->RecordMidiEvent(MidiEvent::MakeNoteOn(0, 0, 60, 100), "Keys", 0u));
+					ASSERT_TRUE(take->RecordMidiEvent(MidiEvent::MakeNoteOn(0, channel, 60, 100), "Keys", 0u));
 					take->Play(0u, Period, 0u);
 					ASSERT_EQ(1u, take->GetMidiLoops().size());
 					const auto stream = take->GetMidiLoops().front();
-					const std::array notes{MidiEvent::MakeNoteOn(onset, 0, 60, 100).WithFlags(MidiEvent::ExactTiming),
-						MidiEvent::MakeNoteOff(onset + 16u, 0, 60).WithFlags(MidiEvent::ExactTiming)};
+					const std::array notes{MidiEvent::MakeNoteOn(onset, channel, 60, 100).WithFlags(MidiEvent::ExactTiming),
+						MidiEvent::MakeNoteOff(onset + 16u, channel, 60).WithFlags(MidiEvent::ExactTiming)};
 					stream->ReplaceRecordedEvents(notes.data(), notes.size(), Period);
 					const auto id = take->Id();
 					plugin->SetStateId(id);
+					if (grouped) { Bus->AddTake(take); continue; }
 					auto chain = std::make_shared<vst::VstChain>();
 					chain->AddSlot(plugin);
 					const io::JamFile::MidiStreamRack rack{{{"private.dll", false, {}, id}}, id};
@@ -59,14 +61,27 @@ namespace test::freeze
 					Bus->AddTake(take);
 				}
 				Bus->CommitChanges();
+				if (!grouped) return;
+				auto rack = std::make_shared<vst::VstChain>();
+				std::array<midi::MidiChannelRoute, 16> routes{};
+				for (auto i = 0u; i < 2u; ++i)
+				{
+					rack->AddSlot(Instruments[i], Takes[i]->Id());
+					routes[i].PluginIds.push_back(Takes[i]->Id());
+				}
+				Instruments[2]->RenderRole = vst::RenderRole::Effect;
+				Instruments[2]->OutputValue = 2.0f;
+				Instruments[2]->RenderMidiImpulses = false;
+				rack->AddSlot(Instruments[2]);
+				ASSERT_TRUE(Bus->PublishTestRack(rack, routes, 3));
 			}
 
-			std::vector<float> Lap()
+			std::vector<float> Lap(bool live = true)
 			{
 				std::vector<float> result;
 				for (auto i = 0u; i < Period; i += Frames)
 				{
-					if (i == 2u * Frames)
+					if (live && i == 2u * Frames)
 					{
 						EXPECT_TRUE(Bus->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(Position + 8u, 0, 72, 90)));
 						EXPECT_TRUE(Bus->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOff(Position + 24u, 0, 72)));
@@ -128,6 +143,29 @@ namespace test::freeze
 		EXPECT_EQ(Operation::SessionBytes, Operation::Available(stations));
 		EXPECT_FALSE(replay.Takes[1]->HasFrozenMaterial());
 		EXPECT_FALSE(replay.Takes.front()->GetMidiLoops().front()->FrozenForEdit());
+	}
+
+	TEST_F(RackFreeze, GroupedInstrumentsMixLiveNotesWithOneCompensatedPrint)
+	{
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare(true));
+		const auto reference = replay.Lap();
+		EXPECT_FLOAT_EQ(0.2f, reference[8]);
+		EXPECT_FLOAT_EQ(0.4f, reference[Frames + 8]);
+		EXPECT_FLOAT_EQ(0.2f, reference[Frames * 2 + 8]);
+		auto rack = engine::FreezeOperation::StationChain(*replay.Bus);
+		std::string reason;
+		auto pass = engine::FreezeOperation::PrepareEffects(*replay.Bus, *rack, 1, 65536, reason);
+		ASSERT_TRUE(pass) << reason;
+		for (auto i = 0u; i < 3u; ++i) replay.Lap(false);
+		ASSERT_TRUE(rack->Freeze().Validate(1));
+		replay.Lap(false);
+		ASSERT_TRUE(rack->Freeze().Frozen());
+		const auto calls = replay.Instruments[2]->ProcessCalls;
+		const auto events = replay.Instruments[0]->Events.size();
+		EXPECT_EQ(reference, replay.Lap());
+		EXPECT_EQ(events + 2, replay.Instruments[0]->Events.size());
+		EXPECT_EQ(calls + Period / Frames, replay.Instruments[2]->ProcessCalls);
 	}
 
 	TEST_F(RackFreeze, FullRackSurvivesLanePublicationAndUsesParallelLatencies)

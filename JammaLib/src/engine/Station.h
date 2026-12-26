@@ -427,6 +427,7 @@ namespace engine
 			std::vector<float*> VstBlockPtrs;
 			std::vector<float> InstrumentScratch;
 			std::vector<float*> InstrumentPtrs;
+			bool LivePath = false;
 			std::shared_ptr<vst::VstChain> StationRack; // Full accepted slot order, before splitting render lanes.
 			std::vector<RackRenderLane> StationGroups;
 			std::vector<RackRenderLane> TransientGroups;
@@ -466,7 +467,7 @@ namespace engine
 		// Copy each audio buffer into the corresponding VST scratch pointer.
 		void _PrepareVstScratch(const AudioState& state, unsigned int sampsToRead) noexcept;
 		static void _MixRackOutputTails(const AudioState& state, unsigned int sampsToRead) noexcept;
-		static void _MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
+		static bool _MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
 			unsigned int sampsToRead, bool routeMidi) noexcept;
 
 		// Update host time, begin each prepared processor and dispatch MIDI once
