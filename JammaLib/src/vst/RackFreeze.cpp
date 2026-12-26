@@ -71,7 +71,23 @@ bool RackFreeze::Restore()
 	return true;
 }
 
-void RackFreeze::Boundary(bool headroom, bool interrupted) noexcept
+bool RackFreeze::Retry(std::uint64_t id)
+{
+	const auto pass = Current();
+	if (!pass || pass->Id != id || pass->Status.load() != State::Discontinuity
+		|| pass->Retried.exchange(true)) return false;
+	// The audio writer handed back the entire failed pass. The next pass
+	// overwrites every frame and both windows before validation may read it.
+	pass->History = pass->Following = 0u;
+	pass->Expected = -1.0;
+	pass->NextDeviceFrame.reset();
+	pass->Copied.store(0u);
+	pass->Status.store(State::Waiting, std::memory_order_release);
+	return true;
+}
+
+void RackFreeze::Boundary(bool headroom, bool interrupted, const audio::DacRenderContext::Transport* timing,
+	std::uint32_t start, unsigned int frames) noexcept
 {
 	auto pass = _pass.borrow();
 	if (!pass) return;
@@ -91,9 +107,19 @@ void RackFreeze::Boundary(bool headroom, bool interrupted) noexcept
 			pass->Status.store(State::Warming);
 		}
 	}
-	else if (interrupted && (state == State::Waiting || state == State::Capturing ||
-		state == State::Checking || state == State::Switching))
-		pass->Status.compare_exchange_strong(state, State::Discontinuity);
+	else if (state == State::Waiting || state == State::Capturing || state == State::Checking || state == State::Switching)
+	{
+		if (timing && !pass->Timing) pass->Timing = *timing;
+		const bool stale = timing && *pass->Timing != *timing;
+		const bool gap = frames && pass->NextDeviceFrame && *pass->NextDeviceFrame != start;
+		if (frames) pass->NextDeviceFrame = start + frames;
+		if (stale || interrupted || gap)
+		{
+			const auto failure = stale || interrupted ? State::Changed : State::Discontinuity;
+			if (!pass->Status.compare_exchange_strong(state, failure) && state == State::Switching)
+				pass->Status.compare_exchange_strong(state, failure);
+		}
+	}
 }
 
 void RackFreeze::Observe(Format layout, double phase, bool stable, bool processed,
@@ -132,18 +158,23 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 		return;
 	}
 	if (state != State::Waiting && state != State::Capturing && state != State::Checking && state != State::Switching) return;
+	const auto reject = [&](State failure) {
+		// Validation may publish Switching concurrently with this last live block.
+		if (!pass.Status.compare_exchange_strong(state, failure) && state == State::Switching)
+			pass.Status.compare_exchange_strong(state, failure);
+	};
 	const auto& target = pass.Audio.Layout;
 	const auto length = target.Length;
 	if (!stable || layout.Length != length || layout.Channels != target.Channels
 		|| channels.size() != target.Channels || layout.Source != target.Source
 		|| layout.Offset != target.Offset || layout.Latency != target.Latency || !processed)
 	{
-		pass.Status.compare_exchange_strong(state, processed ? State::Changed : State::Skipped);
+		reject(processed ? State::Changed : State::Skipped);
 		return;
 	}
 	if (!(phase >= 0.0 && phase < length) || (pass.Expected >= 0.0 && std::abs(phase - pass.Expected) > 1e-7))
 	{
-		pass.Status.compare_exchange_strong(state, State::Discontinuity);
+		reject(State::Discontinuity);
 		return;
 	}
 	pass.Expected = std::fmod(phase + frames, length);

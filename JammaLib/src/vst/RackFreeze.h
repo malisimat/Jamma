@@ -1,6 +1,8 @@
 #pragma once
 
 #include "../base/PublishedAudioSnapshot.h"
+#include "../audio/InputHistory.h"
+#include <optional>
 #include <span>
 namespace audio { struct PlaybackRateBlock; }
 
@@ -48,6 +50,9 @@ namespace vst
 			std::atomic<bool> StopWarm{false};
 			std::atomic<Failure> RestoreFailure{Failure::None};
 			std::vector<int> SlotLatency;
+			std::optional<audio::DacRenderContext::Transport> Timing;
+			std::optional<std::uint32_t> NextDeviceFrame;
+			std::atomic<bool> Retried{false};
 		};
 
 		// Structural writer only. Cancellation never waits for a callback.
@@ -60,7 +65,9 @@ namespace vst
 		void SetReference(unsigned int reference) noexcept { _reference = reference; }
 		int FixedLatency(std::size_t start = SIZE_MAX) const noexcept;
 		bool Compatible(std::size_t slot, int latency) const noexcept;
-		void Boundary(bool headroom, bool interrupted) noexcept;
+		void Boundary(bool headroom, bool interrupted, const audio::DacRenderContext::Transport* timing = nullptr,
+			std::uint32_t start = 0u, unsigned int frames = 0u) noexcept;
+		bool Retry(std::uint64_t id);
 		bool Frozen() const noexcept;
 		State AudioState() const noexcept;
 		bool Read(std::span<float* const> channels, unsigned int frames, double phase,

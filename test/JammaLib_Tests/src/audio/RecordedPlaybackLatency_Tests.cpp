@@ -1264,12 +1264,15 @@ public:
 		{
 			auto sink = std::make_shared<RecordedLatencyCaptureBus>(BlockSize);
 			Station->Zero(BlockSize,base::Audible::AUDIOSOURCE_LOOPS);
-			Station->WriteBlock(sink,nullptr,0,BlockSize,block*BlockSize);
+			Station->WriteBlock(sink,nullptr,0,BlockSize,NextFrame);
+			NextFrame += BlockSize;
 			Station->EndMultiPlay(BlockSize);
 			samples.insert(samples.end(),sink->Sink->Samples.begin(),sink->Sink->Samples.end());
 		}
 		return samples;
 	}
+
+	unsigned int NextFrame = 0u;
 
 	static void ExpectImpulses(const std::vector<float>& samples,
 		std::initializer_list<unsigned int> positions, float amplitude)

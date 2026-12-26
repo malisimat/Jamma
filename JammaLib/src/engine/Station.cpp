@@ -594,7 +594,8 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 		if (rack.Chain)
 		{
 			if (rack.Chain->Freeze().Active())
-				rack.Chain->Freeze().Boundary(!dac || dac->RestoreHeadroom, _midiBlockDiscontinuity || (dac && dac->Interrupted));
+				rack.Chain->Freeze().Boundary(!dac || dac->RestoreHeadroom, _midiBlockDiscontinuity || (dac && dac->Interrupted),
+					dac ? &dac->Timing : nullptr, blockStartSample, sampsToRead);
 			rack.Chain->BeginPrintBlock();
 			if (rack.Chain->Freeze().Frozen()) continue;
 			rack.Chain->UpdateHostTime(hostTime);
