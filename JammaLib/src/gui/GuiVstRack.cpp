@@ -4,7 +4,6 @@
 #include <cmath>
 #include <filesystem>
 #include <limits>
-#include <numbers>
 #include <utility>
 
 using namespace gui;
@@ -209,8 +208,8 @@ std::shared_ptr<GuiButton> GuiVstRack::AppendButton() const { return _append; }
 std::shared_ptr<GuiToggle> GuiVstRack::ChannelsExpander() const { return _collapse; }
 unsigned int GuiVstRack::BottomExtension() const noexcept
 {
-	int bottom = 0;
-	for (const auto& control : { std::static_pointer_cast<base::GuiElement>(_scroll),
+	int bottom = _scroll->IsVisible() ? std::min(0, _scroll->Position().Y - _FrameFooter()) : 0;
+	for (const auto& control : {
 		std::static_pointer_cast<base::GuiElement>(_append), std::static_pointer_cast<base::GuiElement>(_recover),
 		std::static_pointer_cast<base::GuiElement>(_clearRoutes), std::static_pointer_cast<base::GuiElement>(_diagnostic),
 		std::static_pointer_cast<base::GuiElement>(_previous), std::static_pointer_cast<base::GuiElement>(_next) })
@@ -239,10 +238,10 @@ void GuiVstRack::SetAvailableExtension(unsigned int height)
 	{
 		const auto pitch = rowHeight + 4u;
 		const auto available = std::clamp(GlobalPosition().Y + _faderBottom - 4 - static_cast<int>(_FreezeHeight()) - GuiStyle::StatusBarHeight
-			- static_cast<int>(footerRows * pitch) - 4, static_cast<int>(pitch), 280);
+			- static_cast<int>(footerRows * pitch) - _FrameFooter() - 4, static_cast<int>(pitch), 280);
 		const auto rowsHeight = _rows.empty() ? 0u : std::min(static_cast<unsigned int>(_rows.size()) * pitch + stripHeight + 4u,
 			std::max(pitch + stripHeight, static_cast<unsigned int>(available)));
-		const auto extension = (std::max)(0, 4 + static_cast<int>(rowsHeight + footerRows * pitch + _FreezeHeight()) - _faderBottom);
+		const auto extension = (std::max)(0, 4 + _FrameFooter() + static_cast<int>(rowsHeight + footerRows * pitch + _FreezeHeight()) - _faderBottom);
 		if (static_cast<unsigned int>(extension) <= height) break;
 		--rowHeight;
 	}
@@ -493,7 +492,7 @@ std::shared_ptr<GuiButton> GuiVstRack::FreezeButton() const
 
 unsigned int GuiVstRack::_FreezeHeight() const
 {
-	if (_model.FreezeAction) return std::clamp(_rowHeight + 4u, 32u, 52u);
+	if (_model.FreezeAction) return std::clamp(_rowHeight, 32u, 40u);
 	return _model.Heading.empty() ? 0u : 22u;
 }
 
@@ -517,7 +516,7 @@ void GuiVstRack::_LayoutRows()
 	for (const auto& control : {_append, _recover, _clearRoutes, _diagnostic})
 		if (control->IsVisible()) ++footerRows;
 	const int available = std::clamp(GlobalPosition().Y + top - GuiStyle::StatusBarHeight
-		- static_cast<int>(_bottomInset + footerRows * rowPitch) - 4, static_cast<int>(rowPitch), 280);
+		- static_cast<int>(_bottomInset + footerRows * rowPitch) - _FrameFooter() - 4, static_cast<int>(rowPitch), 280);
 	const auto height = std::min(rowsHeight, std::max(rowPitch + stripHeight, static_cast<unsigned int>(available)));
 	_heading->SetPosition({0, top + static_cast<int>(header) / 2 - 11});
 	_heading->SetSize({std::max(1u, _width - hitWidth), 22u});
@@ -549,7 +548,7 @@ void GuiVstRack::_LayoutRows()
 		_rows[i].Socket->SetPosition({contentRect.Left + 1, y + static_cast<int>((_rowHeight - 10u) / 2u)});
 	}
 	_scroll->SetSize({_width, scrollHeight}); // Refresh content metrics without resetting scroll.
-	int bottom = top - static_cast<int>(scrollHeight) - static_cast<int>(rowPitch);
+	int bottom = top - static_cast<int>(scrollHeight) - _FrameFooter() - static_cast<int>(rowPitch);
 	for (const auto& control : {_append, _recover, _clearRoutes, _diagnostic})
 	{
 		if (control == _append)
@@ -1198,12 +1197,14 @@ void GuiVstRack::_InitResources(resources::ResourceLib& resources, bool force)
 {
 	GuiElement::_InitResources(resources, force);
 	_cableRenderer.InitResources(resources);
+	_freezeFrame.InitResources(resources, force);
 }
 
 void GuiVstRack::_ReleaseResources()
 {
 	GuiElement::_ReleaseResources();
 	_cableRenderer.ReleaseResources();
+	_freezeFrame.ReleaseResources();
 }
 
 void GuiVstRack::Draw(base::DrawContext& context)
@@ -1229,47 +1230,25 @@ void GuiVstRack::Draw(base::DrawContext& context)
 
 void GuiVstRack::_DrawFreeze(graphics::GlDrawContext& context)
 {
-	if (!_model.FreezeAction || !_cableRenderer.IsReady()) return;
-	const auto opacity = context.Opacity();
-	const glm::vec4 blue{0.21f, 0.57f, 0.96f, 0.68f * opacity};
-	const glm::vec4 orange{1.f, 0.53f, 0.12f, opacity};
-	const auto ready = *_model.FreezeAction == Command::Kind::Unfreeze;
-	const auto color = ready ? orange : glm::vec4{0.53f, 0.82f, 1.f, opacity};
-	const auto size = _freezeButton->GetSize();
+	if (!_model.FreezeAction || !_scroll->IsVisible()) return;
+	const auto area = _scroll->GetSize();
+	const auto button = _freezeButton->GetSize();
 	const auto p = _freezeButton->Position();
-	const glm::vec2 center{p.X + size.Width * 0.5f, p.Y + size.Height * 0.5f};
-	const float radius = std::min(size.Width, size.Height) * (_freezeButton->Hovered ? 0.45f : 0.39f);
-	constexpr auto segments = 48u;
-	std::array<graphics::CableRenderer::Line, 4 + 18 + segments> lines;
-	auto count = 0u;
-	if (_scroll->IsVisible())
-	{
-		const auto pos = _scroll->Position();
-		const auto area = _scroll->GetSize();
-		const float left = pos.X + 1.f, bottom = pos.Y + 1.f;
-		const float right = left + area.Width - 2.f, top = bottom + area.Height - 2.f;
-		lines[count++] = {{left, bottom}, {right, bottom}, blue};
-		lines[count++] = {{right, bottom}, {right, top}, blue};
-		lines[count++] = {{right, top}, {left, top}, blue};
-		lines[count++] = {{left, top}, {left, bottom}, blue};
-	}
-	const auto radial = [](float turns) {
-		const auto angle = turns * 2.f * std::numbers::pi_v<float>;
-		return glm::vec2{std::sin(angle), std::cos(angle)};
-	};
-	for (auto arm = 0u; arm < 6u; ++arm)
-	{
-		const auto ray = radial(arm / 6.f) * radius;
-		const glm::vec2 wing{-ray.y * 0.2f, ray.x * 0.2f};
-		lines[count++] = {center, center + ray * 0.72f, color};
-		for (auto sign : {-1.f, 1.f})
-			lines[count++] = {center + ray * 0.36f, center + ray * 0.55f + wing * sign, color};
-	}
-	const float progress = ready ? 1.f : std::clamp(_model.FreezeProgress, 0.f, 0.97f);
-	for (auto i = 0u; i < segments && i < progress * segments; ++i)
-		lines[count++] = {center + radial(float(i) / segments) * radius,
-			center + radial(std::min(progress, float(i + 1u) / segments)) * radius, orange};
-	_cableRenderer.DrawLines(context, std::span(lines).first(count));
+	const auto bottom = _scroll->Position().Y - _FrameMargin;
+	const utils::Size2d size{area.Width + 2u * _FrameMargin, area.Height + button.Height + _FrameMargin};
+	_freezeFrame.SetSize(size);
+	// The hit area stays generous. Its centre defines both the badge and
+	// the top edge, so the two stay aligned as the viewport changes.
+	const auto centerX = p.X + button.Width * 0.5f + _FrameMargin;
+	const auto centerY = p.Y + button.Height * 0.5f - bottom;
+	const auto ready = *_model.FreezeAction == Command::Kind::Unfreeze;
+	const auto pending = *_model.FreezeAction == Command::Kind::CancelFreeze;
+	const auto progress = ready ? 1.f : pending ? std::clamp(_model.FreezeProgress, 0.f, 0.97f) : -1.f;
+	context.SetUniform("RackFrame", glm::vec4{size.Width, size.Height, centerX, centerY});
+	context.SetUniform("FreezeBadge", glm::vec3{button.Height * 0.38f, progress, _freezeButton->Hovered ? 1.f : 0.f});
+	context.PushMvp(glm::translate(glm::mat4(1.f), glm::vec3(-_FrameMargin, bottom, 0.f)));
+	_freezeFrame.Draw(context);
+	context.PopMvp();
 }
 
 void GuiVstRack::_DrawCables(graphics::GlDrawContext& context)

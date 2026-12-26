@@ -1,5 +1,8 @@
 #include "StationMidiInstrumentTestSupport.h"
 #include "engine/FreezeOperation.h"
+#include "io/NativeMidiSidecar.h"
+#include "../../TestPaths.h"
+#include <fstream>
 
 namespace test::freeze
 {
@@ -94,6 +97,65 @@ namespace test::freeze
 			}
 		};
 	};
+
+	TEST_F(RackFreeze, ReopenedMidiTakesCanPrintOneStationInstrument)
+	{
+		using Operation = engine::FreezeOperation;
+		struct Fixture
+		{
+			std::filesystem::path Directory = TestPaths::FixtureDirectory() / utils::GetGuid();
+			~Fixture() { std::error_code ec; std::filesystem::remove_all(Directory, ec); }
+		} files;
+		ASSERT_TRUE(std::filesystem::create_directory(files.Directory));
+		auto bus = MakeStation("Reopened");
+		auto instrument = AddPlugin(bus, L"instrument.dll");
+		instrument->RenderRole = vst::RenderRole::Instrument;
+		instrument->RenderMidiImpulses = true;
+		instrument->Patch = 30;
+		for (const auto length : {Period, 2u * Period})
+		{
+			io::NativeMidiSidecar::Stream stream;
+			stream.LogicalLength = length;
+			stream.Events = {{8, 0x90, 60, 100}, {24, 0x80, 60, 0}};
+			const auto name = std::to_string(length) + ".jammidi";
+			{
+				std::ofstream output(files.Directory / name, std::ios::binary);
+				ASSERT_TRUE(io::NativeMidiSidecar::ToStream(stream, output));
+			}
+			io::JamFile::LoopTake saved{};
+			saved.MidiPlayLength = length;
+			saved.MidiPlayIndex = 17;
+			saved.MidiSourcePosition = length * 3 + 17;
+			saved.MidiStreams.push_back({name, 0, "recorded", length, 0});
+			LoopTakeParams params;
+			params.Id = name;
+			params.Size = {100, 100};
+			auto take = engine::LoopTake::FromFile(params, saved, files.Directory.wstring());
+			ASSERT_TRUE(take);
+			(*take)->CommitChanges();
+			ASSERT_TRUE((*take)->HasCompletedTimingMaterial());
+			bus->AddTake(*take);
+		}
+		bus->CommitChanges();
+		const std::array<std::shared_ptr<engine::Station>, 1> session{bus};
+		const Operation::Scope scope{bus.get()};
+		Operation op;
+		ASSERT_TRUE(op.Start(session, scope, Operation::Action::Freeze));
+		bool progress = false;
+		for (auto block = 0u; block < 48u && op.Busy(); ++block)
+		{
+			op.Tick(session);
+			progress |= op.Fraction(scope) > 0.f && op.Fraction(scope) < 1.f;
+			RenderStationBlock(bus, block * Frames, Frames);
+		}
+		ASSERT_FALSE(op.Busy()) << op.Status();
+		ASSERT_TRUE(progress);
+		const auto rack = Operation::StationChain(*bus);
+		ASSERT_TRUE(rack->Freeze().Frozen()) << op.Status();
+		const auto pass = rack->Freeze().Current();
+		EXPECT_EQ(2u * Period, pass->Audio.Layout.Length);
+		EXPECT_TRUE(std::ranges::any_of(pass->Audio.Samples, [](float value) { return value != 0.f; }));
+	}
 
 	TEST_F(RackFreeze, TargetsOneStreamAndLeavesSharedSynthPlaying)
 	{

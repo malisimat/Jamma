@@ -1141,7 +1141,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		if (!freeze.Active())
 		{
 			const auto complete = rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
-			freeze.RememberPlayback(sampsToRead, complete && !IsMuted() && !indexOffset && TakeState() == STATE_PLAYING
+			freeze.RememberPlayback(sampsToRead, complete && !IsMuted() && !indexOffset && HasSettledPlayback()
 				&& PlaybackRateAligned() && _playbackRateBlock.IsConstant()
 				&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0);
 			return;
@@ -1164,7 +1164,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		const auto processed = rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
 		const auto revision = source ? source->PublishedStateAtAudioBoundary() : std::nullopt;
 		freeze.Observe({length, width, revision ? revision->Revision : 0u, 0, rack.GetLatencySamples(), true},
-			phase, revision && !IsMuted() && TakeState() == STATE_PLAYING && _playbackRateBlock.IsConstant()
+			phase, revision && !IsMuted() && HasSettledPlayback() && _playbackRateBlock.IsConstant()
 			&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0, processed, buffers, sampsToRead, &_playbackRateBlock);
 	};
 	// Print additive instruments on silence, then sum the independent audio
@@ -1259,7 +1259,7 @@ void LoopTake::ProcessPrintedBus(const RenderState& prepared, vst::VstChain& rac
 	layout.Channels = static_cast<unsigned int>(buffers.size());
 	if (!layout.Grouped) layout.Latency = rack.GetLatencySamples();
 	if (loop) layout.Length = loop->LoopLength();
-	freeze.Observe(layout, phase, stable && TakeState() == STATE_PLAYING && PlaybackRateAligned()
+	freeze.Observe(layout, phase, stable && HasSettledPlayback() && PlaybackRateAligned()
 		&& _playbackRateBlock.IsConstant() && _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0,
 		complete, buffers, frames, &_playbackRateBlock);
 }
@@ -4744,9 +4744,7 @@ bool LoopTake::MoveVstSlot(const vst::RackMove& move)
 
 bool engine::LoopTake::HasCompletedTimingMaterial() const
 {
-    const auto state=TakeState();
-    return (state==STATE_PLAYING || (state==STATE_INACTIVE && _restoredCompletedMaterial)) &&
-        !IsCaptureCancelled() && !HasPendingTriggerCapture() && TimingMaterialForRestore().second>0ul;
+	return HasSettledPlayback() && TimingMaterialForRestore().second > 0ul;
 }
 
 std::pair<std::shared_ptr<engine::Loop>,unsigned long> engine::LoopTake::TimingMaterialForRestore() const

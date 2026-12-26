@@ -29,6 +29,7 @@ namespace gui
 			std::function<void(const std::wstring&)> ShowError;
 			std::function<void(std::string)> Feedback;
 			GuiPopupManager* Popups = nullptr;
+			std::function<void(std::string)> HoverStatus;
 		};
 
 		explicit VstRackControls(Host host) : _host(std::move(host)) {}

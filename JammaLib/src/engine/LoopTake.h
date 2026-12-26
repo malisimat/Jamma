@@ -168,6 +168,14 @@ namespace engine
         // Serialized import may precede the first child presentation commit.
         std::pair<std::shared_ptr<Loop>,unsigned long> TimingMaterialForRestore() const;
         bool HasCompletedTimingMaterial() const;
+		// A restored take can play while its recording state remains inactive.
+		// Safe on audio without visiting the structural writer's staged loops.
+		bool HasSettledPlayback() const noexcept
+		{
+			const auto state = TakeState();
+			return (state == STATE_PLAYING || (state == STATE_INACTIVE && _restoredCompletedMaterial))
+				&& !IsCaptureCancelled() && !HasPendingTriggerCapture();
+		}
 		// Owner/job-side restoration admission, before staged audio publication.
 		bool HasRestorableLoopMaterial() const noexcept { return !_backLoops.empty() || !_midiLoops.empty(); }
 		std::vector<std::vector<unsigned long>> SnapshotAudioRoutesForExport() const;

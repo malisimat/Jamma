@@ -357,13 +357,13 @@ void VstRackControls::_FreezeModel(const Target& owner, GuiVstRack::Model& model
 	const auto info = Freeze::Inspect(scope);
 	using Kind = GuiVstRack::Command::Kind;
 	model.ShowStatus = [this, life = std::weak_ptr<int>(_lifetime)](std::string text) {
-		if (!life.expired()) _Feedback(std::move(text));
+		if (!life.expired() && _host.HoverStatus) _host.HoverStatus(std::move(text));
 	};
 	if (_freeze.Includes(scope))
 	{
 		model.FreezeAction = Kind::CancelFreeze;
 		model.FreezeProgress = _freeze.Fraction(scope);
-		model.FreezeInfo = "Cancel freeze";
+		model.FreezeInfo = _freeze.Status().empty() ? "Cancel freeze" : _freeze.Status() + " | Cancel freeze";
 	}
 	else if (info.Direct)
 	{

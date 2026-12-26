@@ -44,7 +44,8 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 		const auto& take = state->OwnedLoopTakes[t];
 		const auto& render = *state->TakeRenders[t];
 		if (owner.Take && owner.Take != take.get()) continue;
-		if (!take->IsCompletedRecording()) return {};
+		if (take->HasPendingTriggerCapture()) return {};
+		if (!take->HasSettledPlayback()) continue;
 		if (take->IsMuted() || !render.Audio) continue;
 		if (owner.Take) layout.Channels = static_cast<unsigned int>(render.Audio->VstBlockPtrs.size());
 		if (owner.Stream)
@@ -272,7 +273,7 @@ void FreezeOperation::Tick(Session stations)
 		if (!Covered(item.Owner).empty()) return false;
 		if (item.Rack->Freeze().Active() && !item.Rack->Freeze().Frozen()) return false;
 		if ((!item.Owner.Take || item.Automatic) && (item.Owner.Bus->_flipTakeBuffer || std::ranges::any_of(item.Owner.Bus->_loopTakes,
-			[](const auto& take) { return take && !take->IsCompletedRecording(); }))) return false;
+			[](const auto& take) { return take && take->HasPendingTriggerCapture(); }))) return false;
 		return item.Rack->Freeze().QuietFrames() >= item.Delay;
 	};
 	std::erase_if(_targets, [&](auto& item) {
@@ -302,7 +303,16 @@ void FreezeOperation::Tick(Session stations)
 	const auto wake = std::ranges::find_if(_targets, [](const auto& item) { return item.Command != Action::Freeze; });
 	const auto active = std::ranges::find_if(_targets, [](const auto& item) { return item.Attempt != nullptr; });
 	const auto next = wake != _targets.end() ? wake : active != _targets.end() ? active : std::ranges::find_if(_targets, eligible);
-	if (next == _targets.end()) return;
+	if (next == _targets.end())
+	{
+		const auto& waiting = _targets.front();
+		const auto parent = Covered(waiting.Owner);
+		if (!parent.empty()) _status = "Waiting for " + parent + " to wake";
+		else if (waiting.Rack->Freeze().QuietFrames() < waiting.Delay) _status = "Live input \xc2\xb7 waiting to retry";
+		else if (waiting.Rack->Freeze().Active()) _status = "Waiting for rack to wake";
+		else _status = "Waiting for recording to finish";
+		return;
+	}
 	std::rotate(_targets.begin(), next, std::next(next));
 	auto& target = _targets.front();
 	const auto scope = target.Owner;
