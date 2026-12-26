@@ -271,8 +271,7 @@ void VstRackControls::_PresentLocked(const std::shared_ptr<GuiRack>& rack, Targe
 		slot.Failed ? GuiRack::VstControlState::Failed :
 		slot.Plugin ? (_host.Editors.IsVstEditorOpen(slot.Plugin) ? GuiRack::VstControlState::Open : GuiRack::VstControlState::Closed) :
 		GuiRack::VstControlState::Empty;
-	const auto selection = Freeze::Inspect(_Scope(target));
-	rack->SetVstControlState(state, available && !_busy && !selection.Direct && selection.Parent.empty());
+	rack->SetVstControlState(state, available && !_busy);
 	rack->SetVstControlText(slot.Failed ? "Retry " + label : slot.Identity.empty() ? "Add " + label : label);
 	// The hierarchy owns its racks. Capturing strong owners here would form a
 	// cycle; pin them only when a gesture becomes an intent.
@@ -310,12 +309,6 @@ bool VstRackControls::UpdateLocked(base::SelectDepth depth, const glm::mat4& pro
 		for (const auto& take : station->GetLoopTakes())
 		{
 			auto rack = take->GetGuiRack();
-			if (rack)
-			{
-				if (const auto master = rack->GetMasterSlider(); master && master->IsEnabled() == take->MixFrozen()) master->SetEnabled(!take->MixFrozen());
-				for (auto i = 0u; i < rack->NumInputChannels(); ++i)
-					if (const auto slider = rack->GetChannelSlider(i); slider && slider->IsEnabled() == take->RackFrozen()) slider->SetEnabled(!take->RackFrozen());
-			}
 			if (depth != base::DEPTH_LOOP)
 			{
 				_PresentLocked(rack, {station, take, {}}, "VST");
@@ -366,11 +359,6 @@ void VstRackControls::_FreezeModel(const Target& owner, GuiVstRack::Model& model
 	model.FreezeEnabled = active || (!info.MissingPlugin && model.Editable && info.Parent.empty() && !model.Inactive);
 	model.FreezeActions = { !active && info.Total > info.Frozen && !info.Direct, active,
 		!active && info.Frozen > 0u, !active && info.Direct && info.Frozen > 1u };
-	if (!info.Parent.empty() || info.Direct)
-	{
-		model.Editable = false;
-		model.ShowStructureControls = false;
-	}
 	model.ShowStatus = [this, life = std::weak_ptr<int>(_lifetime)](std::string text) {
 		if (!life.expired()) _Feedback(std::move(text));
 	};
@@ -430,7 +418,6 @@ void VstRackControls::Pump()
 	if (_busy) return;
 	_busy = true;
 	struct BusyRelease { bool& Busy; ~BusyRelease() { Busy = false; } } release{_busy};
-	if (_freeze.Busy())
 	{
 		const auto before = _freeze.Status();
 		{
@@ -491,9 +478,7 @@ void VstRackControls::Pump()
 	if (_templateIntent)
 	{
 		const auto pending = std::exchange(_templateIntent, std::nullopt).value();
-		if (const auto bus = pending.Station.lock(); bus && bus->BusFrozen())
-			_Feedback("Unfreeze Station FX to change inputs");
-		else _PumpTemplateEditor(pending);
+		_PumpTemplateEditor(pending);
 		return;
 	}
 	if (!_intent) return;
@@ -507,19 +492,7 @@ void VstRackControls::Pump()
 	{
 		std::scoped_lock lock(_host.Mutex);
 		if (!_AvailableLocked(intent.Owner)) return;
-		const auto info = Freeze::Inspect(_Scope(intent.Owner));
-		if (intent.Owner.Station->BusFrozen() || info.Direct || !info.Parent.empty())
-		{
-			if (intent.RackCommand && intent.RackCommand->Operation == GuiVstRack::Command::Kind::Diagnostic)
-			{
-				// Surface the lock reason through the same status line as progress.
-				_Feedback(!info.Parent.empty() ? "Unfreeze " + info.Parent + " first" :
-					info.Missing ? "Repair missing print files and reopen the Jam, or restore the original rack" :
-					info.MissingPlugin ? "Frozen - restore the missing plug-in and reopen the Jam to unfreeze" :
-					"Unfreeze to edit. Sun restores this scope. Waveform restores only the parent FX.");
-			}
-			return;
-		}
+
 	}
 	if (intent.RackCommand)
 	{

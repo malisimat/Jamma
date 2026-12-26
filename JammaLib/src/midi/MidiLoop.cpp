@@ -568,7 +568,6 @@ bool MidiLoop::SnapshotForEdit(EditState& state) const noexcept
 
 bool MidiLoop::PublishEdit(const EditState& state, EditState* accepted, std::uint64_t* acceptedRevision) noexcept
 {
-	if (FrozenForEdit()) return false;
 	OwnerPublicationGuard publication(*this);
 	if (_preparedGridActivated.load(std::memory_order_seq_cst))
 		CompletePreparedQuantisationOnOwner();

@@ -1331,27 +1331,59 @@ TEST(RecordedPlaybackLatency, FreezeNestedMixPreservesImpulseLatencyAndRestoresO
 		fixture.ExpectImpulses(fixture.Render(), {output, output + fixture.LoopLength}, 1.0f);
 		ASSERT_TRUE(rack->Freeze().Frozen());
 	}
-	engine::FreezeOperation::RefreshLocks(*fixture.Station);
 	const auto calls = delay->ProcessCalls;
 	const auto childCalls = reverb->ProcessCalls;
-	fixture.Take->SetGroupMutedAudio(true);
-	fixture.Loop->SetGroupMutedAudio(true);
-	EXPECT_FALSE(fixture.Take->IsMuted());
-	EXPECT_FALSE(fixture.Loop->IsMuted());
 	fixture.Station->SetRetainedMuted(true);
 	fixture.ExpectImpulses(fixture.Render(), {}, 0.0f);
 	fixture.Station->SetRetainedMuted(false);
 	EXPECT_EQ(calls, delay->ProcessCalls);
-	ASSERT_TRUE(bus->Freeze().Restore());
+	ASSERT_TRUE(fixture.Take->RestoreMixerLevels(0.5, {}));
+	fixture.Render();
+	EXPECT_FALSE(bus->Freeze().Frozen());
+	EXPECT_TRUE(take->Freeze().Frozen());
+	ASSERT_TRUE(fixture.Take->RestoreMixerLevels(1.0, {}));
+	fixture.Render(8);
 	fixture.ExpectImpulses(fixture.Render(), {output, output + fixture.LoopLength}, 1.0f);
-	engine::FreezeOperation::RefreshLocks(*fixture.Station);
-	EXPECT_FALSE(fixture.Take->MixFrozen());
-	EXPECT_TRUE(fixture.Loop->MixFrozen());
 	EXPECT_GT(delay->ProcessCalls, calls);
 	EXPECT_EQ(childCalls, reverb->ProcessCalls);
-	ASSERT_TRUE(take->Freeze().Restore());
+	fixture.Loop->SetGroupMutedAudio(true);
+	EXPECT_TRUE(fixture.Loop->IsMuted());
+	fixture.Render();
+	EXPECT_FALSE(take->Freeze().Frozen());
+	fixture.Loop->SetGroupMutedAudio(false);
+	fixture.Render(8);
 	fixture.ExpectImpulses(fixture.Render(), {output, output + fixture.LoopLength}, 1.0f);
 	EXPECT_GT(reverb->ProcessCalls, childCalls);
+	bus->Freeze().Cancel();
+	ASSERT_TRUE(arm(bus));
+	fixture.Render(6);
+	ASSERT_TRUE(bus->Freeze().Validate(42));
+	fixture.Render();
+	ASSERT_TRUE(bus->Freeze().Frozen());
+	ASSERT_TRUE(fixture.Station->DitchTake(fixture.Take));
+	fixture.Station->CommitChanges();
+	fixture.Render();
+	EXPECT_FALSE(bus->Freeze().Frozen());
+	engine::FreezeOperation requests;
+	const std::array<std::shared_ptr<engine::Station>, 1> session{fixture.Station};
+	requests.Tick(session);
+	EXPECT_FALSE(requests.Busy()); // No remaining material.
+}
+
+TEST(RecordedPlaybackLatency, FreezeKeepsValidatedLatencyOnFailedWake)
+{
+	RecordedChildLatencyFixture fixture(true);
+	const auto fx = fixture.Install(fixture.Loop, vst::RenderRole::Effect, 11u);
+	fixture.Station->CommitChanges();
+	ASSERT_TRUE(fixture.Station->ConfigureRecordedPlaybackCompensation(fixture.Reference));
+	const auto chain = fixture.Loop->PreparedVstChain();
+	auto& freeze = chain->Freeze();
+	auto pass = freeze.Prepare({fixture.LoopLength, 1u, fixture.Loop->AudioSourceGeneration(), 0, 11}, 1, 65536);
+	ASSERT_TRUE(pass);
+	fixture.Render(8);
+	ASSERT_TRUE(freeze.Validate(1));
+	fixture.Render();
+	const auto output = fixture.MusicalSample + fixture.Reference;
 	fx->QueueLatencyChange(29u);
 	fixture.Station->PollPlaybackPluginChanges();
 	EXPECT_EQ(11, chain->GetLatencySamples());

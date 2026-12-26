@@ -49,7 +49,7 @@ void StationLiveRacks::_ReportAutomaticRackFailure(base::SelectDepth depth, cons
 
 bool StationLiveRacks::_ReturnDitchedTakeRack(const std::shared_ptr<LoopTake>& take)
 {
-	if (take->HasFrozenMaterial() || !_takeRackReturn || _takeRackReturn->Take.lock() != take) return false;
+	if (!_takeRackReturn || _takeRackReturn->Take.lock() != take) return false;
 	auto& saved = *_takeRackReturn;
 	const auto channel = saved.Rack.Channel;
 	const auto reject = [&](const char* reason) {
@@ -284,7 +284,7 @@ bool StationLiveRacks::CaptureActiveRackAfterReadersStopped(const vst::SavedStat
 
 std::shared_ptr<vst::RackGroupLoadResult> StationLiveRacks::EditActiveRackTemplate(std::vector<io::JamFile::VstEntry> entries)
 {
-	if (_station.BusFrozen() || _station.MembershipRemoving()) return {};
+	if (_station.MembershipRemoving()) return {};
 	if (_activeRackLoad || (_activeRackTemplate && _activeRackTemplate->Chain && std::ranges::any_of(_capturedRacks,
 		[&](const auto& capture) { return capture.Source == _activeRackTemplate->Chain; })))
 	{
@@ -341,7 +341,7 @@ void StationLiveRacks::_ArmUnassignedTemplate()
 
 std::shared_ptr<vst::RackGroupLoadResult> StationLiveRacks::InstantiateRackTemplate()
 {
-	if (_station.BusFrozen() || _station.MembershipRemoving()) return {};
+	if (_station.MembershipRemoving()) return {};
 	if (_activeRackLoad)
 	{
 		_rackTemplateDiagnostic = "The active rack is still preparing.";

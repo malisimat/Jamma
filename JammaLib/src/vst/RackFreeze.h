@@ -32,6 +32,7 @@ namespace vst
 			unsigned int LoopIndex = UINT_MAX; // Otherwise use the take's MIDI clock.
 			bool Grouped = false;
 			unsigned int Rate = 44100u;
+			std::uint64_t Inputs = 0;
 		};
 		struct Print
 		{
@@ -70,7 +71,11 @@ namespace vst
 		std::shared_ptr<Pass> Prepare(Format layout, std::uint64_t id, std::size_t available);
 		std::shared_ptr<Pass> Current() const noexcept { return _pass.load(); }
 		void Cancel();
-		void Discard() { _pass.store({}); } // Structural removal of the source hierarchy.
+		void Invalidate(bool retry = false) noexcept;
+		void CheckInputs(std::uint64_t revision) noexcept;
+		bool Refreeze() const noexcept { return _refreeze.load(); }
+		void ClearIntent() noexcept { _refreeze.store(false); }
+		void Discard() { ClearIntent(); _pass.store({}); } // Structural removal of the source hierarchy.
 		bool Validate(std::uint64_t id);
 		bool Restore();
 		bool CanSetReference(unsigned int reference) const noexcept;
@@ -107,6 +112,7 @@ namespace vst
 		static bool CleanSeam(Pass& pass) noexcept;
 		static void Render(const Print& print, std::span<float* const> channels, unsigned int frames,
 			double phase, const audio::PlaybackRateBlock& rate, double baseline, Pass* fade, bool reverse = false, bool add = false) noexcept;
+		std::atomic<bool> _refreeze{false};
 		std::atomic<unsigned int> _quiet{0u};
 		unsigned int _priorFrames = 0u;
 		std::uint32_t _priorEnd = 0u;

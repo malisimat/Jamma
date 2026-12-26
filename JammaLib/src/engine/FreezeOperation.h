@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../vst/RackFreeze.h"
+#include "Station.h"
 #include <string>
 #include <functional>
 namespace midi { class MidiLoop; }
@@ -42,7 +43,8 @@ namespace engine
 		using Editor = std::function<bool(const std::shared_ptr<vst::IVstPlugin>&)>;
 		static constexpr std::size_t SessionBytes = 512u * 1024u * 1024u;
 		static Summary Inspect(Scope scope);
-		static void RefreshLocks(Station& station);
+		static void PrepareInputs(Station::AudioState& state);
+		static void WakeForMembership(Station& station, const LoopTake* removed = nullptr);
 		static std::size_t Available(Session stations, std::size_t budget = SessionBytes);
 		bool Start(Session stations, Scope scope, Action action, Editor editor = {});
 		// Load only the next original, without holding the scene mutex across SDK entry.

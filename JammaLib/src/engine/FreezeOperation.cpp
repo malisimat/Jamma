@@ -92,6 +92,8 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 						if (mapping.IsActive() && chain.ContainsPlugin(mapping.TargetPlugin))
 							add(source->LoopLengthSamps(), t);
 					}
+	for (const auto& inputs : state->Prints)
+		if (inputs.Rack == &chain) layout.Inputs = inputs.Revision();
 	layout.Rate = static_cast<unsigned int>(station.GetSampleRate());
 	layout.Grouped = !owner.Take && !state->StationGroups.empty();
 	layout.Latency = layout.Grouped ? chain.PrintLatency() : chain.GetLatencySamples();
@@ -233,6 +235,7 @@ bool FreezeOperation::Start(Session stations, Scope scope, Action action, Editor
 	for (auto& target : Targets(scope))
 	{
 		if (target.Owner != scope || (action != Action::Freeze && !target.Rack->Freeze().Frozen())) continue;
+		target.Rack->Freeze().ClearIntent();
 		target.Command = action;
 		target.IsOpen = std::move(editor);
 		_targets.push_back(std::move(target));
@@ -292,10 +295,30 @@ void FreezeOperation::Cancel()
 void FreezeOperation::Tick(Session stations)
 {
 	using State = vst::RackFreeze::State;
+	for (const auto& station : stations)
+	{
+		if (!station) continue;
+		const auto view = station->_AudioStateSnapshot();
+		if (!view) continue;
+		for (const auto& inputs : view->Prints)
+		{
+			auto& freeze = inputs.Rack->Freeze();
+			if (!freeze.Active() && !freeze.Refreeze()) continue;
+			if (freeze.AudioState() == State::Live) freeze.Cancel();
+			if (!freeze.Refreeze() || freeze.Active() || station->_flipTakeBuffer) continue;
+			for (const auto& item : Targets({station.get()}))
+				if (item.Rack.get() == inputs.Rack && !Includes(item.Owner))
+					Start(stations, item.Owner, Action::Freeze);
+		}
+	}
 	if (!Busy()) return;
 	// A waiting rack owns only its intent. Never let it starve another rack.
 	const auto eligible = [&](const Target& item) {
-		return item.Command != Action::Freeze || item.Attempt || item.Rack->Freeze().QuietFrames() >= item.Delay;
+		if (item.Command != Action::Freeze || item.Attempt) return true;
+		if (item.Rack->Freeze().Active() && !item.Rack->Freeze().Frozen()) return false;
+		if (!item.Owner.Take && (item.Owner.Bus->_flipTakeBuffer || std::ranges::any_of(item.Owner.Bus->_loopTakes,
+			[](const auto& take) { return take && !take->IsCompletedRecording(); }))) return false;
+		return item.Rack->Freeze().QuietFrames() >= item.Delay;
 	};
 	std::erase_if(_targets, [&](auto& item) {
 		if (std::ranges::any_of(stations, [&](const auto& bus) { return bus.get() == item.Owner.Bus; })
@@ -316,16 +339,16 @@ void FreezeOperation::Tick(Session stations)
 	const auto scope = target.Owner;
 	auto& rack = *target.Rack;
 	auto& freeze = rack.Freeze();
-	struct PublishLocks
-	{
-		Station& Bus;
-		~PublishLocks() { FreezeOperation::RefreshLocks(Bus); }
-	} publish{*scope.Bus};
 	const auto current = Targets(scope);
 	if (std::ranges::none_of(current, [&](const auto& item) { return item.Owner == scope && item.Rack == target.Rack; }))
 		return _Finish("rack changed");
 	auto& pass = target.Attempt;
-	if (pass && freeze.Current() != pass) return _Finish("source removed");
+	if (pass && freeze.Current() != pass)
+	{
+		if (target.Command != Action::Freeze) return _Finish("unfrozen");
+		if (!freeze.Refreeze()) return _Finish("source removed");
+		pass.reset();
+	}
 	if (target.Command != Action::Freeze)
 	{
 		if (!pass)
@@ -347,6 +370,7 @@ void FreezeOperation::Tick(Session stations)
 	}
 	if (!pass)
 	{
+		freeze.ClearIntent();
 		if (freeze.Frozen()) return _Finish("frozen");
 		if (!Covered(scope).empty()) return _Finish("covered by parent");
 		if (target.IsOpen)
@@ -358,8 +382,8 @@ void FreezeOperation::Tick(Session stations)
 		if (!pass) return _Finish(reason);
 	}
 	auto state = pass->Status.load();
-	if (state == State::Frozen) return _Finish("frozen");
-	if (state == State::Interrupted || Dependencies(target) != target.Revisions)
+	if (state == State::Frozen && !pass->Invalidated.load()) return _Finish("frozen");
+	if (state == State::Interrupted || pass->Invalidated.load() || Dependencies(target) != target.Revisions)
 	{
 		freeze.Cancel();
 		pass.reset();
@@ -391,60 +415,104 @@ void FreezeOperation::Tick(Session stations)
 	}
 }
 
-void FreezeOperation::RefreshLocks(Station& station)
+void FreezeOperation::WakeForMembership(Station& station, const LoopTake* removed)
 {
 	const auto state = station._AudioStateSnapshot();
 	if (!state) return;
-	const auto locked = [](const auto& chain) {
-		if (!chain || !chain->Freeze().Active()) return false;
-		return chain->Freeze().FixedLatency() >= 0 || chain->Freeze().AudioState() == vst::RackFreeze::State::Switching;
-	};
-	const bool bus = locked(state->StationRack);
-	station._busFrozen.store(bus);
-	for (const auto& rack : state->Midi.Racks)
-		if (rack.Chain)
+	if (state->StationRack) state->StationRack->Freeze().Invalidate(true);
+	if (removed)
+		for (const auto& rack : state->Midi.Racks)
+			if (rack.Take == removed && rack.Chain) rack.Chain->Freeze().Discard();
+}
+
+void FreezeOperation::PrepareInputs(Station::AudioState& state)
+{
+	const auto& midi = state.Midi;
+	const auto append = [&](vst::VstChain* chain, const LoopTake* take, const Loop* leaf, bool stream) {
+		if (!chain || !chain->NumPlugins()) return;
+		auto& inputs = state.Prints.emplace_back();
+		inputs.Rack = chain;
+		for (auto i = 0u; i < state.TakeRenders.size(); ++i)
 		{
-			const auto baked = locked(rack.Chain);
-			for (auto index = 0u; index < rack.Chain->NumPlugins(); ++index)
-				if (const auto plugin = rack.Chain->GetPlugin(index)) plugin->FrozenForEdit.store(baked);
-		}
-	for (auto t = 0u; t < state->TakeRenders.size(); ++t)
-	{
-		const auto& take = state->OwnedLoopTakes[t];
-		const auto& render = *state->TakeRenders[t];
-		const bool parent = bus || locked(render.Chain);
-		bool any = parent;
-		take->_mixFrozen.store(bus);
-		take->_rackFrozen.store(parent);
-		if (render.Audio)
-			for (auto i = 0u; i < render.Audio->Loops.size(); ++i)
-			{
-				const auto& loop = render.Audio->Loops[i];
-				const bool frozen = parent || locked(render.LoopChains[i]);
-				loop->_mixFrozen.store(parent);
-				loop->_rackFrozen.store(frozen);
-				any |= frozen;
-			}
-		for (const auto& stream : render.MidiSources)
-		{
-			const bool frozen = parent || std::ranges::any_of(render.MidiStreamLanes, [&](const auto& lane) {
-				return lane.Stream == stream && locked(lane.Chain);
-			});
-			if (stream)
-			{
-				stream->SetFrozenForEdit(frozen);
-				std::uint32_t mask = 0u;
-				for (auto lane = 0u; lane < midi::MidiLoop::MaxAutomationLanes; ++lane)
+			const auto* source = state.OwnedLoopTakes[i].get();
+			if (take && take != source) continue;
+			const auto& render = *state.TakeRenders[i];
+			inputs.Takes.push_back(source);
+			if (!take) inputs.Mixers.push_back(source->_masterMixer.get());
+			if (!render.Audio || stream) continue;
+			if (!take) for (const auto& mixer : render.Audio->OutputMixers)
+				if (mixer) inputs.Mixers.push_back(mixer.get());
+			for (const auto& loop : render.Audio->Loops)
+				if (loop && (!leaf || leaf == loop.get()))
 				{
-					const auto& mapping = stream->GetLane(lane).Mapping;
-					if (mapping.IsActive() && std::ranges::any_of(state->Midi.Racks, [&](const auto& rack) {
-						return locked(rack.Chain) && rack.Chain->ContainsPlugin(mapping.TargetPlugin);
-					})) mask |= 1u << lane;
+					inputs.Loops.push_back(loop.get());
+					if (!leaf && loop->_mixer) inputs.Mixers.push_back(loop->_mixer.get());
 				}
-				stream->SetFrozenAutomation(mask);
-			}
-			any |= frozen;
 		}
-		take->_hasFrozenMaterial.store(any);
+		for (const auto& rack : midi.Racks)
+		{
+			if (!rack.Chain || rack.TransientDepth) continue;
+			if (take && (rack.Take != take || ((leaf || stream) && rack.Chain.get() != chain))) continue;
+			for (auto i = 0u; i < rack.Chain->NumPlugins(); ++i)
+				if (const auto plugin = rack.Chain->GetPlugin(i)) inputs.Plugins.push_back(plugin.get());
+		}
+		for (auto output = 0u; output < midi.PlaybackDestinations.size(); ++output)
+			for (auto route = 0u; route < midi.PlaybackDestinations[output].size(); ++route)
+			{
+				const auto& accepted = midi.PlaybackDestinations[output][route];
+				const auto& binding = midi.MidiPlaybackRoutes[output][route];
+				if (!accepted.Channels || !binding || !binding->Loop || !binding->Destination) continue;
+				const auto* plugin = binding->Destination->Plugin.get();
+				if (std::ranges::find(inputs.Plugins, plugin) == inputs.Plugins.end()) continue;
+				inputs.Streams.push_back(binding->Loop.get());
+				inputs.Routes = inputs.Routes * 1099511628211ull + reinterpret_cast<std::uintptr_t>(plugin) + accepted.Channels;
+			}
+	};
+	append(state.StationRack.get(), nullptr, nullptr, false);
+	for (const auto& rack : midi.Racks)
+		if (rack.Take) append(rack.Chain.get(), rack.Take, rack.Loop.get(), rack.MidiStreamOwner);
+}
+
+std::uint64_t Station::PrintInputs::Revision() const noexcept
+{
+	// Compare only upstream changes. All topology and lifetimes come from one
+	// published Station view. The render thread reads only scalar publications.
+	auto value = Routes;
+	const auto add = [&](std::uint64_t part) { value = (value ^ part) * 1099511628211ull; };
+	for (const auto* take : Takes)
+	{
+		add(reinterpret_cast<std::uintptr_t>(take));
+		add(take->SavedSharedPlaybackOffset());
+		add(take->IsUserOrSourceMuted());
 	}
+	for (const auto* loop : Loops)
+	{
+		add(reinterpret_cast<std::uintptr_t>(loop));
+		add(loop->AudioSourceGeneration());
+		add(loop->AppliedSpectralRevision());
+		add(loop->TotalPlaybackOffsetSamps());
+		add(loop->LoopLength());
+		add(loop->IsUserOrSourceMuted());
+	}
+	for (const auto* mixer : Mixers)
+	{
+		add(std::bit_cast<std::uint64_t>(mixer->UnmutedLevel()));
+		add(mixer->RoutingRevision());
+	}
+	for (const auto* stream : Streams)
+	{
+		add(reinterpret_cast<std::uintptr_t>(stream));
+		const auto state = stream->PublishedStateAtAudioBoundary();
+		add(state ? state->Revision : 0u);
+	}
+	for (const auto* plugin : Plugins)
+	{
+		add(reinterpret_cast<std::uintptr_t>(plugin));
+		add(plugin->AutomationGeneration());
+		add(plugin->GetLatencySamples());
+		add(plugin->IsBypassed());
+		add(plugin->AudioEnabled());
+		add(plugin->MidiEnabled());
+	}
+	return value ? value : 1u;
 }

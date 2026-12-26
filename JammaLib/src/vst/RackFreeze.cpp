@@ -43,6 +43,22 @@ std::shared_ptr<RackFreeze::Pass> RackFreeze::Prepare(Format layout, std::uint64
 	catch (const std::bad_alloc&) { return {}; }
 }
 
+void RackFreeze::Invalidate(bool retry) noexcept
+{
+	auto pass = _pass.borrow();
+	if (!pass) return;
+	if (retry) _refreeze.store(true);
+	pass->Invalidated.store(true, std::memory_order_release);
+}
+
+void RackFreeze::CheckInputs(std::uint64_t revision) noexcept
+{
+	auto pass = _pass.borrow();
+	if (!pass) return;
+	if (pass->Audio.Layout.Inputs && pass->Audio.Layout.Inputs != revision)
+		pass->Invalidated.store(true, std::memory_order_release);
+}
+
 void RackFreeze::Cancel()
 {
 	if (const auto pass = Current())
@@ -116,6 +132,13 @@ void RackFreeze::Boundary(bool, bool interrupted, const audio::DacRenderContext:
 	auto pass = _pass.borrow();
 	if (!pass) return;
 	auto state = pass->Status.load();
+	if (pass->Invalidated.load(std::memory_order_acquire))
+	{
+		if (state == State::Frozen || state == State::FadingIn || state == State::Releasing || state == State::RestoreRequested)
+			pass->Status.store(State::FadingOut);
+		else if (state != State::Live && state != State::FadingOut) pass->Status.store(State::Changed);
+		return;
+	}
 	if (_priorFrames && state == State::Waiting && pass->Expected < 0.0 && !pass->Retried.load())
 	{
 		// Always observe a fresh pre-wrap seam window, even on a long-running rack.
@@ -200,6 +223,7 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 	if (state == State::Checking) return;
 	if (state == State::Switching)
 	{
+		if (pass.Invalidated.load()) return reject(State::Changed);
 		if (pass.Status.compare_exchange_strong(state, State::FadingIn))
 		{
 			Render(pass.Audio, channels, frames, phase, {}, 1.0, &pass);

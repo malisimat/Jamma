@@ -256,7 +256,7 @@ namespace engine
 		void InvalidateSceneAnchor() noexcept { _hasSceneAnchor.store(false, std::memory_order_release); }
 		void ShiftPlayIndex(long long deltaSamps) noexcept;
 		// Positive SHFT delays this audio source; transport/anchor cursors stay unchanged.
-		void SetPlaybackOffsetSamps(std::int32_t samples) noexcept { if (!RackFrozen()) _playbackOffsetSamps.store(samples, std::memory_order_relaxed); }
+		void SetPlaybackOffsetSamps(std::int32_t samples) noexcept { _playbackOffsetSamps.store(samples, std::memory_order_relaxed); }
 		std::int32_t PlaybackOffsetSamps() const noexcept { return _playbackOffsetSamps.load(std::memory_order_relaxed); }
 		// Owner-published take/station/global sum; persisted at those owners only.
 		void AdoptInheritedPlaybackOffsetAtAudioBoundary() noexcept;

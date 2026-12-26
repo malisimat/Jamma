@@ -412,6 +412,19 @@ namespace engine
 			std::atomic<unsigned int> Remaining{0u}; // Written only by the audio renderer after publication.
 		};
 
+		// Observer pointers below are pinned by this same accepted audio snapshot.
+		struct PrintInputs
+		{
+			vst::VstChain* Rack = nullptr;
+			std::vector<const LoopTake*> Takes;
+			std::vector<const Loop*> Loops;
+			std::vector<const audio::AudioMixer*> Mixers;
+			std::vector<const vst::IVstPlugin*> Plugins;
+			std::vector<const midi::MidiLoop*> Streams;
+			std::uint64_t Routes = 0u;
+			std::uint64_t Revision() const noexcept;
+		};
+
 		struct AudioState
 		{
 			std::uint64_t Generation = 0u;
@@ -436,6 +449,7 @@ namespace engine
 			std::shared_ptr<vst::VstChain> ActiveTemplateChain;
 			std::vector<std::shared_ptr<vst::VstChain>> LatencySuspendedLiveGroups;
 			midi::MidiDelivery::PreparedState Midi;
+			std::vector<PrintInputs> Prints;
 		};
 
 		using LoopTakeSnapshot = std::vector<std::weak_ptr<LoopTake>>;

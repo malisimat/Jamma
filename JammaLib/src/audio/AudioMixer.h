@@ -244,6 +244,7 @@ namespace audio
 
 		double Level() const;
 		double UnmutedLevel() const;
+		std::uint64_t RoutingRevision() const noexcept { return _routingRevision.load(); }
 		float UnmutedVelocityScale() const noexcept { return _unmutedVelocityScale.load(std::memory_order_acquire); }
 		void SetUnmutedLevel(double level);
 		BehaviourParams GetBehaviourParams() const
@@ -280,6 +281,7 @@ namespace audio
 		static const utils::Size2d _DragGap;
 		static const utils::Size2d _DragSize;
 
+		std::atomic<std::uint64_t> _routingRevision{0u};
 		std::atomic<double> _unmutedFadeTarget;
 		std::atomic<float> _unmutedVelocityScale{1.0f};
 		static_assert(std::atomic<double>::is_always_lock_free);

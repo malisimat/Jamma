@@ -231,6 +231,7 @@ std::vector<double> AudioMixer::SaveBusLevels(std::span<const std::shared_ptr<Au
 
 void AudioMixer::SetChannels(std::vector<unsigned int> channels)
 {
+	_routingRevision.fetch_add(1u);
 	if (auto wireBehaviour = dynamic_cast<audio::WireMixBehaviour*>(_behaviour.get())) {
 		WireMixBehaviourParams wireParams;
 		wireParams.Channels = channels;

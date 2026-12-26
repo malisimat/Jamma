@@ -154,7 +154,6 @@ namespace engine
 		// propagates to new leaves or alters recording-owned source-mute controls.
 		void SetGroupMutedAudio(bool muted) noexcept
 		{
-			if (MixFrozen()) return;
 			if (muted) Tweakable::Mute(); else Tweakable::UnMute();
 		}
 		void SetGroupSelected(bool selected)

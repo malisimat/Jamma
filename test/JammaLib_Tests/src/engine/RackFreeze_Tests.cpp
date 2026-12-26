@@ -126,7 +126,7 @@ namespace test::freeze
 		run();
 		EXPECT_EQ(1u, Operation::Inspect(scope).Frozen) << op.Status();
 		EXPECT_EQ(0u, Operation::Inspect({replay.Bus.get()}).Frozen);
-		EXPECT_TRUE(replay.Takes.front()->GetMidiLoops().front()->FrozenForEdit());
+		EXPECT_FALSE(replay.Takes.front()->GetMidiLoops().front()->FrozenForEdit());
 		EXPECT_FALSE(replay.Takes.front()->MixFrozen());
 		EXPECT_FALSE(replay.Takes[1]->RackFrozen());
 		const auto calls = replay.Instruments[0]->ProcessCalls;
@@ -195,6 +195,18 @@ namespace test::freeze
 			EXPECT_EQ(0.0f, op.Fraction(scope));
 			EXPECT_FALSE(freeze.Active());
 		}
+		for (auto i = 0; i < 900 && op.Busy(); ++i)
+		{
+			replay.Lap(false);
+			op.Tick(stations);
+		}
+		EXPECT_FALSE(op.Busy());
+		ASSERT_TRUE(freeze.Frozen()) << op.Status();
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Unfreeze));
+		op.Tick(stations);
+		replay.Lap(false);
+		op.Tick(stations);
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
 		op.Cancel(scope);
 		EXPECT_FALSE(op.Busy());
 	}
