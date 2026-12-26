@@ -185,6 +185,22 @@ TEST(GuiRack, UnchangedSlotPresentationKeepsPressAndRefreshesCommandOwner)
 	model.Slots[0].Value.Pending = true;
 	view->Update(model, {});
 	EXPECT_FALSE(view->SlotButton(0u)->IsEnabled());
+	// Frozen slots are inert while parent-only restore must still dispatch.
+	model.Editable = false;
+	model.FreezeEnabled = true;
+	model.FreezeActions = {false, false, true, true};
+	view->Update(model, [&](auto command) {
+		EXPECT_EQ(gui::GuiVstRack::Command::Kind::UnfreezeFx, command.Operation);
+		++currentOwner;
+	});
+	const auto fx = view->FreezeButton(gui::GuiVstRack::Command::Kind::UnfreezeFx);
+	ASSERT_TRUE(fx && fx->IsEnabled() && fx->IsVisible());
+	action.Position = {5, 5};
+	action.State = actions::TouchAction::TOUCH_DOWN;
+	EXPECT_TRUE(fx->OnAction(action).IsEaten);
+	action.State = actions::TouchAction::TOUCH_UP;
+	EXPECT_TRUE(fx->OnAction(action).IsEaten);
+	EXPECT_EQ(2u, currentOwner);
 }
 
 TEST(GuiRack, SlotRowsFollowGlobalHeightWithUnchangedViewport)

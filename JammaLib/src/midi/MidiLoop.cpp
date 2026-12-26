@@ -568,6 +568,7 @@ bool MidiLoop::SnapshotForEdit(EditState& state) const noexcept
 
 bool MidiLoop::PublishEdit(const EditState& state, EditState* accepted, std::uint64_t* acceptedRevision) noexcept
 {
+	if (FrozenForEdit()) return false;
 	OwnerPublicationGuard publication(*this);
 	if (_preparedGridActivated.load(std::memory_order_seq_cst))
 		CompletePreparedQuantisationOnOwner();
@@ -1957,7 +1958,7 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 
 void MidiLoop::SetAutomationValueAtFrac(std::size_t laneIdx, double frac, float value) noexcept
 {
-	if (laneIdx >= MaxAutomationLanes)
+	if (laneIdx >= MaxAutomationLanes || (_frozenAutomation.load() & (1u << laneIdx)))
 		return;
 
 	auto fracF = static_cast<float>(frac);
@@ -1971,7 +1972,7 @@ void MidiLoop::OverwriteAutomationWindow(std::size_t laneIdx,
 	std::uint32_t durationSamples,
 	float value) noexcept
 {
-	if (laneIdx >= MaxAutomationLanes || 0u == _loopLengthSamps)
+	if (laneIdx >= MaxAutomationLanes || (_frozenAutomation.load() & (1u << laneIdx)) || 0u == _loopLengthSamps)
 		return;
 
 	const auto startWrapped = startSample % _loopLengthSamps;
@@ -2060,7 +2061,7 @@ std::optional<float> AutomationLane::ValueAtCursor(double frac, std::uint16_t& c
 
 void MidiLoop::ClearAutomationLane(std::size_t laneIdx) noexcept
 {
-	if (laneIdx >= MaxAutomationLanes)
+	if (laneIdx >= MaxAutomationLanes || (_frozenAutomation.load() & (1u << laneIdx)))
 		return;
 
 	auto& lane = _lanes[laneIdx];
@@ -2106,7 +2107,7 @@ bool MidiLoop::WireEditorAutomationLane(std::size_t laneIdx,
 	vst::IVstPlugin* plugin,
 	unsigned int paramIdx, const std::string& identity)
 {
-	if (laneIdx >= MaxAutomationLanes)
+	if (laneIdx >= MaxAutomationLanes || (_frozenAutomation.load() & (1u << laneIdx)))
 		return false;
 
 	auto& mapping = _lanes[laneIdx].Mapping;

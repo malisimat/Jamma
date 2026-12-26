@@ -34,21 +34,31 @@ namespace engine
 		struct Summary
 		{
 			unsigned int Total = 0u, Frozen = 0u;
-			bool Direct = false;
+			bool Direct = false, Missing = false, MissingPlugin = false;
 			std::string Parent;
 		};
 		enum class Action { Freeze, Unfreeze, ParentOnly };
 		using Session = std::span<const std::shared_ptr<Station>>;
-		using Editor = std::function<bool(const vst::IVstPlugin*)>;
+		using Editor = std::function<bool(const std::shared_ptr<vst::IVstPlugin>&)>;
 		static constexpr std::size_t SessionBytes = 512u * 1024u * 1024u;
 		static Summary Inspect(Scope scope);
+		static void RefreshLocks(Station& station);
 		static std::size_t Available(Session stations, std::size_t budget = SessionBytes);
 		bool Start(Session stations, Scope scope, Action action, Editor editor = {});
+		// Load only the next original, without holding the scene mutex across SDK entry.
+		struct Activation
+		{
+			std::shared_ptr<vst::VstChain> Rack;
+			float Rate;
+			bool Ready = false;
+		};
+		std::shared_ptr<Activation> PendingActivation() const { return _activation; }
 		void Tick(Session stations);
 		void Cancel();
 		bool Busy() const { return !_targets.empty(); }
 		bool Includes(Scope scope) const { return Busy() && _scope == scope; }
 		const std::string& Status() const { return _status; }
+		std::string Progress() const;
 	private:
 		struct Target
 		{
@@ -65,6 +75,7 @@ namespace engine
 		Action _action{};
 		std::vector<Target> _targets;
 		std::shared_ptr<vst::RackFreeze::Pass> _pass;
+		std::shared_ptr<Activation> _activation;
 		std::vector<std::uint64_t> _dependencies;
 		std::string _status, _failure;
 		std::uint64_t _id = 0u;

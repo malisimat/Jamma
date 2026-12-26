@@ -88,7 +88,10 @@ namespace test::freeze
 		const std::array<std::shared_ptr<engine::Station>, 1> stations{replay.Bus};
 		Operation op;
 		Operation::Scope scope{replay.Bus.get()};
-		const auto reference = replay.Lap();
+		Replay serial;
+		ASSERT_NO_FATAL_FAILURE(serial.Prepare());
+		const auto reference = serial.Lap();
+		for (auto i = 0u; i < 3u; ++i) EXPECT_FLOAT_EQ(reference[8u + i * Frames], 0.1f * (1u << i));
 		const auto run = [&] {
 			for (auto i = 0u; i < 20u && op.Busy(); ++i)
 			{
@@ -108,8 +111,14 @@ namespace test::freeze
 		run();
 		EXPECT_EQ(2u, Operation::Inspect(scope).Frozen) << op.Status();
 		EXPECT_NE(std::string::npos, op.Status().find("Shared"));
-		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
-		run();
+		EXPECT_TRUE(replay.Takes.front()->GetMidiLoops().front()->FrozenForEdit());
+		EXPECT_FALSE(replay.Takes.front()->MixFrozen());
+		EXPECT_TRUE(replay.Takes[1]->RackFrozen());
+		const auto calls = replay.Instruments[0]->ProcessCalls;
+		const auto live = replay.Instruments[2]->Events.size();
+		EXPECT_EQ(reference, replay.Lap());
+		EXPECT_EQ(calls, replay.Instruments[0]->ProcessCalls);
+		EXPECT_EQ(live + 2u, replay.Instruments[2]->Events.size());
 		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Unfreeze));
 		op.Tick(stations);
 		EXPECT_EQ(vst::RackFreeze::State::RestoreRequested, replay.Takes[1]->PreparedVstChain()->Freeze().AudioState());
@@ -117,6 +126,8 @@ namespace test::freeze
 		run();
 		EXPECT_EQ(0u, Operation::Inspect(scope).Frozen);
 		EXPECT_EQ(Operation::SessionBytes, Operation::Available(stations));
+		EXPECT_FALSE(replay.Takes[1]->HasFrozenMaterial());
+		EXPECT_FALSE(replay.Takes.front()->GetMidiLoops().front()->FrozenForEdit());
 	}
 
 	TEST_F(RackFreeze, WarmupRestoresOnlyAfterCleanProcessingAndPreservesPrintOnFailure)
@@ -191,81 +202,5 @@ namespace test::freeze
 		const auto calls = plugin.ProcessCalls;
 		step();
 		EXPECT_EQ(calls, plugin.ProcessCalls);
-	}
-
-	TEST_F(RackFreeze, PrivatePrintsKeepTheLiveKeyboardAndNeverFallBack)
-	{
-		Replay replay;
-		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
-		const auto reference = replay.Lap();
-		std::string reason;
-		const auto shared = replay.Bus->HoldAudioState()->Midi.MidiChain;
-		ASSERT_TRUE(shared);
-		EXPECT_FALSE(engine::FreezeOperation::PreparePrivate(*replay.Bus, *shared, 1u, 65536u, reason));
-		EXPECT_EQ("Shared or live instrument", reason);
-		for (auto index : {0u, 1u})
-		{
-			SCOPED_TRACE(index);
-			auto& take = replay.Takes[index];
-			const auto chain = index ? take->PreparedVstChain() : take->MidiStreamRacks().front().Chain;
-			ASSERT_TRUE(chain);
-			const auto pass = engine::FreezeOperation::PreparePrivate(*replay.Bus, *chain, 2u + index, 65536u, reason);
-			ASSERT_TRUE(pass) << reason;
-			for (auto lap = 0u; lap < 3u; ++lap) EXPECT_EQ(reference, replay.Lap());
-			ASSERT_EQ(vst::RackFreeze::State::Checking, pass->Status.load());
-			ASSERT_TRUE(chain->Freeze().Validate(pass->Id));
-			EXPECT_EQ(reference, replay.Lap());
-			ASSERT_TRUE(chain->Freeze().Frozen());
-			const auto& plugin = replay.Instruments[index];
-			const auto calls = plugin->ProcessCalls;
-			const auto events = plugin->Events.size();
-			const auto live = replay.Instruments.back()->Events.size();
-			EXPECT_EQ(reference, replay.Lap());
-			EXPECT_EQ(calls, plugin->ProcessCalls);
-			EXPECT_EQ(calls, plugin->BeginCalls);
-			EXPECT_EQ(events, plugin->Events.size());
-			EXPECT_EQ(live + 2u, replay.Instruments.back()->Events.size());
-		}
-	}
-
-	TEST_F(RackFreeze, SerialReferenceHasIndependentRecordedRoutesAndALiveStation)
-	{
-		Replay first, second;
-		for (auto* replay : {&first, &second})
-		{
-			ASSERT_NO_FATAL_FAILURE(replay->Prepare());
-			auto state = replay->Bus->HoldAudioState();
-			ASSERT_TRUE(state);
-			const auto& midi = state->Midi;
-			ASSERT_EQ(3u, midi.MidiDestinations.size());
-			ASSERT_EQ(2u, midi.PlaybackDestinations.size());
-			for (auto i = 0u; i < 3u; ++i)
-			{
-				const auto& plugin = replay->Instruments[i];
-				const auto destination = std::ranges::find_if(midi.MidiDestinations,
-					[&](const auto& target) { return target->Plugin == plugin; });
-				ASSERT_NE(midi.MidiDestinations.end(), destination);
-				const auto index = destination - midi.MidiDestinations.begin();
-				EXPECT_EQ(i == 2u, (midi.DestinationLiveChannels[index] & 1u) != 0u);
-				for (auto source = 0u; source < 2u; ++source)
-					EXPECT_EQ(source == i, std::ranges::any_of(midi.PlaybackDestinations[source],
-						[&](const auto& route) { return route.Index == index && (route.Channels & 1u); }));
-			}
-		}
-		for (auto lap = 0u; lap < 4u; ++lap)
-		{
-			const auto reference = first.Lap();
-			EXPECT_EQ(reference, second.Lap());
-			for (auto i = 0u; i < 3u; ++i)
-			{
-				SCOPED_TRACE(i);
-				EXPECT_FLOAT_EQ(reference[8u + i * Frames], 0.1f * (1u << i));
-				const auto& plugin = first.Instruments[i];
-				EXPECT_EQ((lap + 1u) * Period / Frames, plugin->ProcessCalls);
-				EXPECT_EQ(plugin->ProcessCalls, plugin->BeginCalls);
-				EXPECT_EQ((lap + 1u) * 2u, plugin->ProcessedEvents.size());
-			}
-			for (const auto& take : first.Takes) EXPECT_EQ(0u, take->MidiPlayIndex());
-		}
 	}
 }

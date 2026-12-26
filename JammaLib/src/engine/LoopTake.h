@@ -142,6 +142,10 @@ namespace engine
 		virtual actions::ActionResult OnAction(actions::JobAction action) override;
 		virtual bool Select() override;
 		virtual bool DeSelect() override;
+		friend class FreezeOperation;
+		bool HasFrozenMaterial() const noexcept { return _hasFrozenMaterial.load(); }
+		bool MixFrozen() const noexcept { return _mixFrozen.load(); }
+		bool RackFrozen() const noexcept { return _rackFrozen.load(); }
 		virtual bool Mute() override;
 		virtual bool UnMute() override;
 		// UI admission only: audition replacement source without changing raw flags.
@@ -150,6 +154,7 @@ namespace engine
 		// propagates to new leaves or alters recording-owned source-mute controls.
 		void SetGroupMutedAudio(bool muted) noexcept
 		{
+			if (MixFrozen()) return;
 			if (muted) Tweakable::Mute(); else Tweakable::UnMute();
 		}
 		void SetGroupSelected(bool selected)
@@ -740,6 +745,7 @@ namespace engine
 		std::uint64_t _audioTimingGeneration{ 0u };
 		// Recording geometry is published atomically; the active map belongs to audio.
 		std::atomic<std::uint64_t> _recordingBaselinePacked{ 0u };
+		std::atomic_bool _mixFrozen{false}, _rackFrozen{false}, _hasFrozenMaterial{false};
 		std::atomic<double> _recordingPlaybackRate{ 1.0 };
 		std::atomic_bool _recordingPlaybackRatePending{ false };
 		audio::PlaybackRateBlock _playbackRateBlock;

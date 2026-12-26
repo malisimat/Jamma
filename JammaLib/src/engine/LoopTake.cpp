@@ -1825,6 +1825,7 @@ ActionResult LoopTake::OnAction(GuiAction action)
 
 	if (auto chans = std::get_if<GuiAction::GuiConnections>(&action.Data))
 	{
+		if (RackFrozen()) return res;
 		for (auto chan = 0u; chan < _audioMixers.size(); chan++)
 		{
 			std::vector<std::pair<unsigned int, unsigned int>> chanConnections;
@@ -1845,6 +1846,7 @@ ActionResult LoopTake::OnAction(GuiAction action)
 	{
 		if (0 == action.Index)
 		{
+			if (MixFrozen()) return res;
 			GuiAction mixerAction = action;
 			mixerAction.ElementType = GuiAction::ACTIONELEMENT_SLIDER;
 			_masterMixer->OnAction(mixerAction);
@@ -2348,6 +2350,7 @@ void LoopTake::AddLoop(std::shared_ptr<Loop> loop)
 
 void LoopTake::SetMixerLevel(unsigned int chan, double level)
 {
+	if (RackFrozen()) return;
 	if (chan < _audioMixers.size())
 		_audioMixers[chan]->SetUnmutedLevel(level);
 }
@@ -3144,6 +3147,7 @@ bool LoopTake::DeSelect()
 
 bool LoopTake::Mute()
 {
+	if (MixFrozen()) return false;
 	auto isNewState = Tweakable::Mute();
 
 	if (isNewState)
@@ -3164,6 +3168,7 @@ bool LoopTake::AllowReplacementPlayback() noexcept
 
 bool LoopTake::UnMute()
 {
+	if (MixFrozen()) return false;
 	auto isNewState = Tweakable::UnMute();
 	const bool replacementChanged = _captureSourceMuteControl->AllowReplacementPlayback();
 
@@ -4149,6 +4154,7 @@ void LoopTake::SetMidiQuantisation(const midi::MidiQuantisationSettings& setting
 
 void LoopTake::SetMidiQuantisationFromUserEdit(const midi::MidiQuantisationSettings& settings) noexcept
 {
+	if (HasFrozenMaterial()) return;
 	SetMidiQuantisation(settings);
 
 	if (_receiver)
@@ -4307,6 +4313,7 @@ bool LoopTake::SetMidiLoopQuantisationOverride(const std::shared_ptr<midi::MidiL
 {
     std::scoped_lock midiLock(_midiCaptureMutex);
     if (std::find(_midiLoops.begin(), _midiLoops.end(), loop) == _midiLoops.end() || !loop) return false;
+    if (loop->FrozenForEdit()) return false;
     const auto result = loop->SetLoopQuantisationOverride(value);
     if (result) _changesMade = true;
     return result;
@@ -4578,6 +4585,7 @@ vst::VstRackSlot LoopTake::GetVstRackSlot() const
 
 bool LoopTake::LoadManagedVstPlugin(std::wstring path, const std::string& identity)
 {
+	if (RackFrozen()) return false;
 	const bool accepted = _vstRack.LoadManagedVstPlugin(std::move(path), identity);
 	if (accepted) _changesMade = true;
 	return accepted;
@@ -4585,6 +4593,7 @@ bool LoopTake::LoadManagedVstPlugin(std::wstring path, const std::string& identi
 
 bool LoopTake::UnloadManagedVstPlugin(const std::string& identity)
 {
+	if (RackFrozen()) return false;
 	const bool accepted = _vstRack.UnloadManagedVstPlugin(identity);
 	if (accepted) _changesMade = true;
 	return accepted;
@@ -4696,6 +4705,7 @@ std::vector<vst::VstRackSlot> LoopTake::GetVstRackSlots(std::size_t offset) cons
 
 bool LoopTake::MoveVstSlot(const vst::RackMove& move)
 {
+	if (RackFrozen()) return false;
 	const bool accepted = _vstRack.MoveSlot(move, vst::RackMove::Scope::Take, Id());
 	if (accepted) _changesMade = true;
 	return accepted;
@@ -4754,12 +4764,14 @@ bool LoopTake::_MidiRoutingChanged(bool accepted)
 
 void LoopTake::SetAllowedMidiChannels(const std::vector<int>& channels)
 {
+	if (RackFrozen()) return;
 	_vstRack.SetAllowedMidiChannels(channels);
 	_MidiRoutingChanged();
 }
 
 bool LoopTake::SetMidiChannelRoutes(std::array<midi::MidiChannelRoute,16> routes, std::uint64_t revision)
 {
+	if (RackFrozen()) return false;
 	return _MidiRoutingChanged(_vstRack.SetMidiChannelRoutes(std::move(routes), revision));
 }
 

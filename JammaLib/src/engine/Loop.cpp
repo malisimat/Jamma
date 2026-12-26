@@ -1176,6 +1176,7 @@ io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename, const vst::Sav
 
 void Loop::SetMixerLevel(double level)
 {
+	if (MixFrozen()) return;
 	_mixer->SetUnmutedLevel(level);
 }
 
@@ -1360,6 +1361,7 @@ bool Loop::CanUseAsTimingReference() const noexcept
 
 bool Loop::CanEditAudioSource() const noexcept
 {
+	if (RackFrozen()) return false;
 	if (!SupportsSpectralEditing()
 		|| _playState.load(std::memory_order_acquire) != STATE_PLAYING
 		|| _isPunchInActive.load(std::memory_order_acquire))
@@ -1802,6 +1804,7 @@ _bufferBank.Resize(constants::MaxLoopFadeSamps);
 
 bool Loop::Mute()
 {
+	if (MixFrozen()) return false;
 	auto isNewState = Tweakable::Mute();
 
 	if (isNewState && _mixer)
@@ -1822,6 +1825,7 @@ bool Loop::IsMuted() const
 
 void Loop::SetGroupMutedAudio(bool muted) noexcept
 {
+	if (MixFrozen()) return;
 	// Group recall never releases recording-owned replacement suppression.
 	if (muted) Tweakable::Mute(); else Tweakable::UnMute();
 	if (_mixer) { if (muted) _mixer->Mute(); else _mixer->UnMute(); }
@@ -1840,6 +1844,7 @@ bool Loop::AllowReplacementPlayback() noexcept
 
 bool Loop::UnMute()
 {
+	if (MixFrozen()) return false;
 	auto isNewState = Tweakable::UnMute();
 	const bool replacementChanged = _mixer && _mixer->AllowReplacementPlayback();
 
@@ -1999,6 +2004,7 @@ vst::VstRackSlot Loop::GetVstRackSlot() const
 
 bool Loop::LoadManagedVstPlugin(std::wstring path, const std::string& identity)
 {
+	if (RackFrozen()) return false;
 	const bool accepted = _vstRack.LoadManagedVstPlugin(std::move(path), identity);
 	if (accepted) _changesMade = true;
 	return accepted;
@@ -2006,6 +2012,7 @@ bool Loop::LoadManagedVstPlugin(std::wstring path, const std::string& identity)
 
 bool Loop::UnloadManagedVstPlugin(const std::string& identity)
 {
+	if (RackFrozen()) return false;
 	const bool accepted = _vstRack.UnloadManagedVstPlugin(identity);
 	if (accepted) _changesMade = true;
 	return accepted;
@@ -2093,6 +2100,7 @@ std::vector<vst::VstRackSlot> Loop::GetVstRackSlots(std::size_t offset) const
 
 bool Loop::MoveVstSlot(const vst::RackMove& move)
 {
+	if (RackFrozen()) return false;
 	const bool accepted = _vstRack.MoveSlot(move, vst::RackMove::Scope::Loop, Id());
 	if (accepted) _changesMade = true;
 	return accepted;
@@ -2238,12 +2246,14 @@ bool Loop::_MidiRoutingChanged(bool accepted)
 
 void Loop::SetAllowedMidiChannels(const std::vector<int>& channels)
 {
+	if (RackFrozen()) return;
 	_vstRack.SetAllowedMidiChannels(channels);
 	_MidiRoutingChanged();
 }
 
 bool Loop::SetMidiChannelRoutes(std::array<midi::MidiChannelRoute,16> routes, std::uint64_t revision)
 {
+	if (RackFrozen()) return false;
 	return _MidiRoutingChanged(_vstRack.SetMidiChannelRoutes(std::move(routes), revision));
 }
 

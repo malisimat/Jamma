@@ -105,6 +105,7 @@ namespace engine
 		// Presentation query: callers serialize take membership with the scene lock.
 		bool AllTakesMuted() const;
 		bool IsMuted() const override { return RetainedMuted(); }
+		bool BusFrozen() const noexcept { return _busFrozen.load(std::memory_order_acquire); }
 		bool RetainedMuted() const noexcept { return _retainedMute->load(std::memory_order_acquire); }
 		void SetRetainedMuted(bool muted) noexcept { _retainedMute->store(muted, std::memory_order_release); }
 		bool Mute() override;
@@ -535,6 +536,7 @@ namespace engine
 		midi::AutomationPlayback _automationPlayback;
 		bool _automationDispatchDirty = false; // Serialized child topology callback; UI commit consumes.
 
+		std::atomic_bool _busFrozen{false};
 		vst::RackState _rackState;
 		friend class StationLiveRacks;
 		StationLiveRacks _liveRacks{*this};

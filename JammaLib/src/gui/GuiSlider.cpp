@@ -483,7 +483,7 @@ void GuiSlider::ClearPointerState()
 
 bool GuiSlider::Undo(std::shared_ptr<ActionUndo> undo)
 {
-	if (_isDragging)
+	if (!IsEnabled() || _isDragging)
 		return false;
 
 	auto doubleUndo = std::dynamic_pointer_cast<GuiActionUndo>(undo);
@@ -499,7 +499,7 @@ bool GuiSlider::Undo(std::shared_ptr<ActionUndo> undo)
 
 bool GuiSlider::Redo(std::shared_ptr<ActionUndo> undo)
 {
-	if (_isDragging)
+	if (!IsEnabled() || _isDragging)
 		return false;
 
 	auto doubleUndo = std::dynamic_pointer_cast<GuiActionUndo>(undo);

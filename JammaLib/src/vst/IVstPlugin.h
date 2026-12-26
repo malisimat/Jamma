@@ -72,6 +72,7 @@ namespace vst
 
 		// Audio owner only. Keep the accepted destination reserved while its
 		// recorded events are gated, including the final release blocks.
+		std::atomic_bool FrozenForEdit{false}; // Structural lock, also read by editor shortcuts.
 		bool PrintGate = false;
 		bool PrintReleasePending = false;
 

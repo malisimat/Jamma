@@ -45,6 +45,7 @@ namespace vst
 			Print Audio;
 			bool Missing = false;
 			bool Incomplete = false;
+			bool MissingPlugin = false;
 			unsigned int SampleRate = 0u;
 			std::uint64_t Id = 0;
 			std::atomic<State> Status{State::Waiting};
@@ -67,6 +68,7 @@ namespace vst
 		std::shared_ptr<Pass> Prepare(Format layout, std::uint64_t id, std::size_t available);
 		std::shared_ptr<Pass> Current() const noexcept { return _pass.load(); }
 		void Cancel();
+		void Discard() { _pass.store({}); } // Structural removal of the source hierarchy.
 		bool Validate(std::uint64_t id);
 		bool Restore();
 		bool CanSetReference(unsigned int reference) const noexcept;

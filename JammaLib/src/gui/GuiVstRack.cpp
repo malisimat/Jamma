@@ -34,6 +34,12 @@ public:
 	std::function<Command()> Capture;
 	std::function<void(Command)> Submit;
 	bool KeepReadableWhenDisabled = false;
+	std::function<void(bool)> Hover;
+	void ApplyHoverState(bool inside) override
+	{
+		GuiButton::ApplyHoverState(inside);
+		if (Hover) Hover(inside);
+	}
 	void ClearPointerState() override { _press.reset(); GuiButton::ClearPointerState(); }
 	ActionResult OnAction(TouchAction action) override
 	{
@@ -145,6 +151,20 @@ GuiVstRack::GuiVstRack(std::shared_ptr<base::GuiElement> channels,
 		auto icon = std::make_shared<Socket>(socket); _channels->AddChild(icon); _sourceSockets.push_back(icon);
 	}
 	const auto command = [this](Command::Kind kind) { Command result; result.Operation = kind; result.Revision = _model.Revision; return result; };
+	const std::array textures{"vst_freeze", "vst_freeze_cancel", "vst_unfreeze", "vst_unfreeze_fx"};
+	const std::array actions{Command::Kind::Freeze, Command::Kind::CancelFreeze, Command::Kind::Unfreeze, Command::Kind::UnfreezeFx};
+	for (auto i = 0u; i < actions.size(); ++i)
+	{
+		auto& button = _freezeButtons[i];
+		button = _MakeButton("", textures[i], [command, kind = actions[i]] { return command(kind); });
+		button->SetMinSize({1u, 1u});
+		button->Hover = [this, life = std::weak_ptr<int>(_lifetime), i](bool inside) {
+			if (life.expired() || !_heading) return;
+			const std::array hints{"Freeze", "Cancel", "Unfreeze", "FX only"};
+			_heading->SetString(inside ? hints[i] : _model.Heading);
+		};
+		button->SetVisible(false);
+	}
 	_append = _MakeButton("", "plus", [command] { return command(Command::Kind::Append); });
 	_append->SetMinSize({_RowHeight, _RowHeight});
 	_recover = _MakeButton("Resume", "", [command] { return command(Command::Kind::Recover); });
@@ -158,6 +178,8 @@ GuiVstRack::GuiVstRack(std::shared_ptr<base::GuiElement> channels,
 	labelParams.CenterHorizontally = true;
 	labelParams.UseDarkFlatBackground();
 	_midiLabel = std::make_shared<GuiLabel>(labelParams);
+	labelParams.FontSize = graphics::FontOptions::FONT_SMALL;
+	labelParams.Ellipsize = true;
 	_heading = std::make_shared<GuiLabel>(labelParams);
 	_heading->SetVisible(false);
 	_channels->AddChild(_midiLabel);
@@ -168,6 +190,7 @@ GuiVstRack::GuiVstRack(std::shared_ptr<base::GuiElement> channels,
 	AddChild(_channels); AddChild(_scroll); AddChild(_append); AddChild(_collapse);
 	AddChild(_recover); AddChild(_clearRoutes); AddChild(_diagnostic); AddChild(_heading);
 	AddChild(_previous); AddChild(_next);
+	for (const auto& button : _freezeButtons) AddChild(button);
 	_collapse->SetVisible(!_toggles.empty()); SetChannelsCollapsed(true);
 	Layout(_width, _faderBottom, {-50, 42}, {32u, 64u});
 }
@@ -212,11 +235,11 @@ void GuiVstRack::SetAvailableExtension(unsigned int height)
 	while (rowHeight > 22u)
 	{
 		const auto pitch = rowHeight + 4u;
-		const auto available = std::clamp(GlobalPosition().Y + _faderBottom - 4 - GuiStyle::StatusBarHeight
+		const auto available = std::clamp(GlobalPosition().Y + _faderBottom - 4 - static_cast<int>(_FreezeHeight()) - GuiStyle::StatusBarHeight
 			- static_cast<int>(footerRows * pitch) - 4, static_cast<int>(pitch), 280);
 		const auto rowsHeight = _rows.empty() ? 0u : std::min(static_cast<unsigned int>(_rows.size()) * pitch + stripHeight + 4u,
 			std::max(pitch + stripHeight, static_cast<unsigned int>(available)));
-		const auto extension = (std::max)(0, 4 + static_cast<int>(rowsHeight + footerRows * pitch) - _faderBottom);
+		const auto extension = (std::max)(0, 4 + static_cast<int>(rowsHeight + footerRows * pitch + _FreezeHeight()) - _faderBottom);
 		if (static_cast<unsigned int>(extension) <= height) break;
 		--rowHeight;
 	}
@@ -270,6 +293,7 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 	const bool samePresentation = !_presentationDirty && _rowsBuilt
 		&& (_rows.empty() || _rows.front().Ordinal == _pageOffset)
 		&& _model.OwnerName == model.OwnerName && _model.OwnerId == model.OwnerId
+		&& _model.FreezeActions == model.FreezeActions && _model.FreezeEnabled == model.FreezeEnabled
 		&& _model.Heading == model.Heading && _model.ShowStructureControls == model.ShowStructureControls
 		&& _model.ShowMidiChannels == model.ShowMidiChannels
 		&& _model.OwnerScope == model.OwnerScope && _model.Revision == model.Revision
@@ -355,6 +379,11 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 		});
 		row.Socket->SetVisible(!_model.Inactive && _model.ShowMidiChannels && !_toggles.empty() && (row.Eligible || linked));
 	}
+	for (auto i = 0u; i < _freezeButtons.size(); ++i)
+	{
+		_freezeButtons[i]->SetVisible(_model.FreezeActions[i]);
+		_freezeButtons[i]->SetEnabled(_model.FreezeEnabled);
+	}
 	_heading->SetString(_model.Heading);
 	_heading->SetVisible(!_model.Heading.empty());
 	_append->SetVisible(_model.ShowStructureControls);
@@ -410,7 +439,7 @@ void GuiVstRack::_RebuildRows()
 				graphics::FontOptions::FONT_COMPACT);
 			row.Buttons[i]->SetVisible(row.Missing ? i == 3u : i == 0u);
 			row.Buttons[i]->SetEnabled(!row.Missing && _model.Editable);
-			row.Buttons[i]->KeepReadableWhenDisabled = row.Missing;
+			row.Buttons[i]->KeepReadableWhenDisabled = row.Missing || !_model.ShowStructureControls;
 			_content->AddChild(row.Buttons[i]);
 		}
 		for (std::size_t stream = 0; stream < row.StreamButtons.size(); ++stream)
@@ -454,6 +483,18 @@ void GuiVstRack::Layout(unsigned int width, int faderBottom,
 	_LayoutRows();
 }
 
+std::shared_ptr<GuiButton> GuiVstRack::FreezeButton(Command::Kind action) const
+{
+	const auto index = static_cast<unsigned int>(action) - static_cast<unsigned int>(Command::Kind::Freeze);
+	return index < _freezeButtons.size() ? _freezeButtons[index] : nullptr;
+}
+
+unsigned int GuiVstRack::_FreezeHeight() const
+{
+	const auto count = static_cast<unsigned int>(std::count(_model.FreezeActions.begin(), _model.FreezeActions.end(), true));
+	return count ? std::min(36u, _width / count) + 22u : 0u;
+}
+
 void GuiVstRack::_LayoutRows()
 {
 	_rowsGlobalY = GlobalPosition().Y;
@@ -461,14 +502,28 @@ void GuiVstRack::_LayoutRows()
 	// Reserve room in a stack of take racks so Ctrl hover cannot move a row or cover a neighbor.
 	const auto stripHeight = _streamRow || _reserveControlStrip ? _StripHeight() : 0u;
 	const auto rowsHeight = static_cast<unsigned int>(_rows.size()) * rowPitch + stripHeight + 4u;
-	const int top = _faderBottom - 4;
+	const auto header = _FreezeHeight() ? 22 : 0;
+	const auto pitch = _FreezeHeight() - header;
+	const int top = _faderBottom - 4 - header - static_cast<int>(pitch);
+	if (pitch > 4u)
+	{
+		const auto count = static_cast<unsigned int>(std::count(_model.FreezeActions.begin(), _model.FreezeActions.end(), true));
+		int left = static_cast<int>((_width - count * pitch) / 2u) + 2;
+		for (const auto& button : _freezeButtons)
+			if (button->IsVisible())
+			{
+				button->SetPosition({left, top + 3});
+				button->SetSize({pitch - 4u, pitch - 4u});
+				left += static_cast<int>(pitch);
+			}
+	}
 	unsigned int footerRows = _previous->IsVisible() ? 1u : 0u;
 	for (const auto& control : {_append, _recover, _clearRoutes, _diagnostic})
 		if (control->IsVisible()) ++footerRows;
 	const int available = std::clamp(GlobalPosition().Y + top - GuiStyle::StatusBarHeight
 		- static_cast<int>(_bottomInset + footerRows * rowPitch) - 4, static_cast<int>(rowPitch), 280);
 	const auto height = std::min(rowsHeight, std::max(rowPitch + stripHeight, static_cast<unsigned int>(available)));
-	_heading->SetPosition({0, _faderBottom});
+	_heading->SetPosition({0, _faderBottom - header});
 	_heading->SetSize({_width, 22u});
 	const auto scrollHeight = _rows.empty() ? 0u : height;
 	_scroll->SetPosition({0, top - static_cast<int>(scrollHeight)}); _scroll->SetSize({_width, scrollHeight});

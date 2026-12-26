@@ -1,6 +1,8 @@
 #include "VstRackControls.h"
 #include "CableInteraction.h"
 #include "GuiDropDown.h"
+#include "GuiSlider.h"
+#include "../io/FreezeFile.h"
 #include "Constants.h"
 #include "../utils/PathUtils.h"
 #include "../utils/StringUtils.h"
@@ -269,8 +271,9 @@ void VstRackControls::_PresentLocked(const std::shared_ptr<GuiRack>& rack, Targe
 		slot.Failed ? GuiRack::VstControlState::Failed :
 		slot.Plugin ? (_host.Editors.IsVstEditorOpen(slot.Plugin) ? GuiRack::VstControlState::Open : GuiRack::VstControlState::Closed) :
 		GuiRack::VstControlState::Empty;
-	rack->SetVstControlState(state, available && !_busy);
-	rack->SetVstControlText(slot.Failed ? "Retry " + label : slot.Identity.empty() ? "Add " + label : label);
+	const auto selection = Freeze::Inspect(_Scope(target));
+	rack->SetVstControlState(state, available && !_busy && !selection.Direct && selection.Parent.empty());
+	rack->SetVstControlText(selection.Frozen || !selection.Parent.empty() ? "Frozen" : slot.Failed ? "Retry " + label : slot.Identity.empty() ? "Add " + label : label);
 	// The hierarchy owns its racks. Capturing strong owners here would form a
 	// cycle; pin them only when a gesture becomes an intent.
 	rack->SetVstControlCallback([this, lifetime = std::weak_ptr<int>(_lifetime),
@@ -307,6 +310,12 @@ bool VstRackControls::UpdateLocked(base::SelectDepth depth, const glm::mat4& pro
 		for (const auto& take : station->GetLoopTakes())
 		{
 			auto rack = take->GetGuiRack();
+			if (rack)
+			{
+				if (const auto master = rack->GetMasterSlider(); master && master->IsEnabled() == take->MixFrozen()) master->SetEnabled(!take->MixFrozen());
+				for (auto i = 0u; i < rack->NumInputChannels(); ++i)
+					if (const auto slider = rack->GetChannelSlider(i); slider && slider->IsEnabled() == take->RackFrozen()) slider->SetEnabled(!take->RackFrozen());
+			}
 			if (depth != base::DEPTH_LOOP)
 			{
 				_PresentLocked(rack, {station, take, {}}, "VST");
@@ -349,11 +358,83 @@ bool VstRackControls::UpdateLocked(base::SelectDepth depth, const glm::mat4& pro
 	return changed;
 }
 
+void VstRackControls::_FreezeModel(const Target& owner, GuiVstRack::Model& model) const
+{
+	const auto scope = _Scope(owner);
+	const auto info = Freeze::Inspect(scope);
+	const auto active = _freeze.Includes(scope);
+	model.FreezeEnabled = active || (!info.MissingPlugin && model.Editable && !_freeze.Busy() && info.Parent.empty() && !model.Inactive);
+	model.FreezeActions = { !active && info.Total > info.Frozen && !info.Direct, active,
+		!active && info.Frozen > 0u, !active && info.Direct && info.Frozen > 1u };
+	if (!info.Parent.empty() || info.Direct)
+	{
+		model.Editable = false;
+		model.ShowStructureControls = false;
+		model.Diagnostic = info.Parent.empty() ? "Unfreeze to edit" : "Unfreeze " + info.Parent + " first";
+	}
+	if (active) model.Heading = _freeze.Progress();
+	else if (!info.Parent.empty()) model.Heading = "Locked";
+	else if (info.Missing) model.Heading = "No file";
+	else if (info.MissingPlugin) model.Heading = "No VST";
+	else if (info.Frozen && !info.Direct && info.Frozen < info.Total)
+		model.Heading = std::to_string(info.Frozen) + "/" + std::to_string(info.Total);
+	else if (info.Frozen) model.Heading = "Frozen";
+	else if (info.Total) model.Heading = "Freeze";
+}
+
+void VstRackControls::_PumpFreeze(const Intent& intent, bool confirmed)
+{
+	using Kind = GuiVstRack::Command::Kind;
+	const auto kind = intent.RackCommand->Operation;
+	const auto scope = _Scope(intent.Owner);
+	const auto label = scope.Leaf || scope.Stream ? "Loop" : scope.Take ? "Take" : "Station";
+	const auto action = kind == Kind::Freeze ? Freeze::Action::Freeze :
+		kind == Kind::UnfreezeFx ? Freeze::Action::ParentOnly : Freeze::Action::Unfreeze;
+	{
+		std::scoped_lock lock(_host.Mutex);
+		if (kind == Kind::CancelFreeze)
+		{
+			if (_freeze.Includes(scope)) _freeze.Cancel();
+			return;
+		}
+		if (!_AvailableLocked(intent.Owner) || _freeze.Busy()) return;
+		if (confirmed || action != Freeze::Action::Freeze)
+		{
+			_freeze.Start(_host.Stations, scope, action, [this](const auto& plugin) {
+				return _host.Editors.IsVstEditorOpen(plugin);
+			});
+			return;
+		}
+	}
+	std::string locks = scope.Leaf || scope.Stream ? "The selected source, routing and rack will lock." :
+		scope.Take ? "Child sources and racks lock. Take FX also lock the child mix." :
+		"Sources and racks lock. Station FX also lock take faders, mutes and routing.";
+	_RequestConfirmation(intent, {}, intent.RackCommand->Revision, std::string("Freeze ") + label,
+		locks + " Close target editors first. Speed changes affect pitch and effect timing, including MIDI. "
+		"Grid changes apply after Unfreeze. Shared and live instruments stay live.", "Freeze");
+}
+
 void VstRackControls::Pump()
 {
 	if (_busy) return;
 	_busy = true;
 	struct BusyRelease { bool& Busy; ~BusyRelease() { Busy = false; } } release{_busy};
+	if (_freeze.Busy())
+	{
+		const auto before = _freeze.Status();
+		{
+			std::scoped_lock lock(_host.Mutex);
+			_freeze.Tick(_host.Stations);
+		}
+		if (before != _freeze.Status()) _Feedback(_freeze.Status());
+		// PreInit may pump native window messages. Pin the work, and let the
+		// next tick recheck membership before MIDI or audio can start.
+		if (const auto load = _freeze.PendingActivation(); load && !load->Ready)
+		{
+			try { load->Ready = io::FreezeFile::Activate(*load->Rack, load->Rate); }
+			catch (...) { load->Ready = false; }
+		}
+	}
 	_PumpTemplateLoads();
 	std::wstring failure;
 	std::vector<std::pair<Target, std::shared_ptr<vst::IVstPlugin>>> readyEditors;
@@ -398,11 +479,37 @@ void VstRackControls::Pump()
 	if (_confirmation) { _CompleteConfirmation(); return; }
 	if (_templateIntent)
 	{
-		_PumpTemplateEditor(std::exchange(_templateIntent, std::nullopt).value());
+		const auto pending = std::exchange(_templateIntent, std::nullopt).value();
+		if (const auto bus = pending.Station.lock(); bus && bus->BusFrozen())
+			_Feedback("Unfreeze Station FX to change inputs");
+		else _PumpTemplateEditor(pending);
 		return;
 	}
 	if (!_intent) return;
 	const auto intent = std::exchange(_intent, std::nullopt).value();
+	if (intent.RackCommand && intent.RackCommand->Operation >= GuiVstRack::Command::Kind::Freeze)
+	{
+		_PumpFreeze(intent);
+		return;
+	}
+	if (!intent.Owner.LiveDepth)
+	{
+		std::scoped_lock lock(_host.Mutex);
+		if (!_AvailableLocked(intent.Owner)) return;
+		const auto info = Freeze::Inspect(_Scope(intent.Owner));
+		if (intent.Owner.Station->BusFrozen() || info.Direct || !info.Parent.empty())
+		{
+			if (intent.RackCommand && intent.RackCommand->Operation == GuiVstRack::Command::Kind::Diagnostic)
+			{
+				// Surface the lock reason through the same status line as progress.
+				_Feedback(!info.Parent.empty() ? "Unfreeze " + info.Parent + " first" :
+					info.Missing ? "Repair missing print files and reopen the Jam, or restore the original rack" :
+					info.MissingPlugin ? "Frozen - restore the missing plug-in and reopen the Jam to unfreeze" :
+					"Unfreeze to edit. Sun restores this scope. Waveform restores only the parent FX.");
+			}
+			return;
+		}
+	}
 	if (intent.RackCommand)
 	{
 		if (intent.RackCommand->Operation == GuiVstRack::Command::Kind::WriteTemplate) _PumpTemplateWrite(intent);
@@ -467,6 +574,8 @@ void VstRackControls::Pump()
 
 void VstRackControls::Reset()
 {
+	_freeze.Cancel();
+	_freeze = {};
 	if (_confirmation) { *_confirmation->Decision = false; _confirmation.reset(); }
 	_intent.reset();
 	_loads.clear();
@@ -504,6 +613,11 @@ void VstRackControls::_CompleteConfirmation()
 	auto confirmation = std::move(*_confirmation); _confirmation.reset();
 	if (!confirmation.Decision->value()) return;
 	const auto& intent = confirmation.Captured;
+	if (intent.RackCommand && intent.RackCommand->Operation == GuiVstRack::Command::Kind::Freeze)
+	{
+		_PumpFreeze(intent, true);
+		return;
+	}
 	const auto& station = intent.Owner.Station;
 	if (intent.Owner.LiveDepth)
 	{
@@ -1235,6 +1349,7 @@ void VstRackControls::_PresentStationLocked(const std::shared_ptr<engine::Statio
 	model.Editable = _AvailableLocked({station, {}, {}}) && !_busy;
 	model.Inactive = station->RackInactive(); model.Suspended = station->RackLatencySuspended();
 	model.Diagnostic = station->MidiRoutingDiagnostic().empty() ? station->RackDiagnostic() : station->MidiRoutingDiagnostic();
+	_FreezeModel({station}, model);
 	if (!model.Inactive) model.ChannelRoutes = station->MidiChannelRoutes();
 	for (auto slot : station->GetVstRackSlots(control->PageOffset()))
 	{
@@ -1392,6 +1507,7 @@ void VstRackControls::_PresentChildLocked(const std::shared_ptr<GuiRack>& rack, 
 	model.Revision = target.Loop ? target.Loop->RackRevision() : target.Take->RackRevision();
 	model.Editable = _AvailableLocked(target) && !_busy;
 	model.Diagnostic = target.Station->MidiRoutingDiagnostic();
+	_FreezeModel(target, model);
 	model.RetryCaptureRack = model.Editable && target.Station->LiveRacks().CanRetryCapturedRacks(target.Take);
 	if (target.Stream)
 	{

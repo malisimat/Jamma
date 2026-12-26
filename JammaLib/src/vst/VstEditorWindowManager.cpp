@@ -93,7 +93,7 @@ namespace vst
 	bool VstEditorWindowManager::OpenVstEditorForPlugin(const std::shared_ptr<vst::IVstPlugin>& plugin)
 	{
 		const auto ownedPlugin = plugin;
-		if (!ownedPlugin || !ownedPlugin->IsLoaded())
+		if (!ownedPlugin || ownedPlugin->FrozenForEdit.load() || !ownedPlugin->IsLoaded())
 			return false;
 
 		// Only inspect ownership under the mutex. Native activation and plugin

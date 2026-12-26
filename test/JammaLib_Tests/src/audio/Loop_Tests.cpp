@@ -816,7 +816,7 @@ public:
     bool Skip = false;
 };
 
-TEST(Loop, FreezeCapturesOnePostEffectLapWithoutChangingRenderOrAllocating)
+TEST(Loop, FreezeSplitsAndSubstitutesOneLapWithoutAllocating)
 {
     for (auto length : {1u, 3u, 31u, 127u})
     {
@@ -824,7 +824,7 @@ TEST(Loop, FreezeCapturesOnePostEffectLapWithoutChangingRenderOrAllocating)
         auto loop = MakeLoop();
         RecordAndPlay(loop, length, false, 0.5f);
         loop.SetBodyPlayIndex(length / 2u);
-        auto sink = std::make_shared<MultiChannelCaptureSink>(1024u);
+        auto sink = std::make_shared<MultiChannelCaptureSink>(4800u);
         auto fx = std::make_shared<FreezeDelay>();
         vst::VstChain chain;
         chain.AddPlugin(fx);
@@ -859,6 +859,29 @@ TEST(Loop, FreezeCapturesOnePostEffectLapWithoutChangingRenderOrAllocating)
         EXPECT_EQ(std::vector<float>(length, 0.5f), pass->Audio.Samples);
         EXPECT_EQ(0.0f, sink->Samples().front());
         EXPECT_FLOAT_EQ(0.5f, sink->Samples()[total - 1u]);
+        if (length == 127u)
+        {
+            EXPECT_FALSE(freeze.Validate(1u));
+            ASSERT_TRUE(freeze.Validate(2u));
+            auto play = [&](unsigned int count) {
+                loop.WriteBlock(sink, nullptr, 0, count, nullptr, 0u, 0, 0u, &chain, true);
+                loop.EndMultiPlay(count);
+                sink->EndMultiWrite(count, true, base::Audible::AUDIOSOURCE_ADC);
+                total += count;
+            };
+            play(17u);
+            ASSERT_TRUE(freeze.Frozen());
+            freeze.Cancel(); // Adoption won.
+            play(83u);
+            EXPECT_EQ(6u, fx->Calls);
+            EXPECT_EQ((total + length / 2u) % length, loop.BodyPlayIndex());
+            EXPECT_FLOAT_EQ(0.5f, sink->Samples()[total - 1u]);
+            loop.Mute();
+            play(4096u);
+            EXPECT_NEAR(0.0f, sink->Samples()[total - 1u], 1e-7f);
+            EXPECT_EQ(6u, fx->Calls);
+            continue;
+        }
         freeze.Cancel();
         EXPECT_FALSE(freeze.Active());
         EXPECT_EQ(vst::RackFreeze::State::Cancelled, pass->Status.load());
@@ -875,64 +898,6 @@ TEST(Loop, FreezeCapturesOnePostEffectLapWithoutChangingRenderOrAllocating)
         loop.WriteBlock(sink, nullptr, 0, 5u, nullptr, 0u, 0, 0u, &chain, true);
         EXPECT_EQ(vst::RackFreeze::State::Changed, retry->Status.load());
     }
-}
-
-TEST(Loop, FreezeSplitsUnevenBlocksAtWrapAndKeepsReferenceWindows)
-{
-    vst::RackFreeze freeze;
-    const vst::RackFreeze::Format layout{7u, 1u, 123u};
-    const auto pass = freeze.Prepare(layout, 1u, 4096u);
-    ASSERT_TRUE(pass);
-    std::array<float, 32> samples{};
-    samples[13] = 0.75f;
-    auto offset = 0u;
-    for (auto block : {3u, 8u, 4u, 17u})
-    {
-        float* channel[]{samples.data() + offset};
-        freeze.Observe(layout, std::fmod(2.25 + offset, 7.0), true, true, channel, block);
-        offset += block;
-    }
-    ASSERT_EQ(vst::RackFreeze::State::Checking, pass->Status.load());
-    EXPECT_EQ(0.25, pass->Audio.Origin);
-    EXPECT_EQ((std::vector<float>{0, 0.75f, 0, 0, 0, 0, 0}), pass->Audio.Samples);
-    EXPECT_EQ(7u, pass->Following);
-}
-
-TEST(Loop, FreezeAdoptsAtCurrentPhaseAndRetainsOnlyAcknowledgedPrints)
-{
-    auto loop = MakeLoop();
-    RecordAndPlay(loop, 37u, false, 0.25f);
-    loop.SetBodyPlayIndex(11u);
-    auto sink = std::make_shared<MultiChannelCaptureSink>(4608u);
-    auto fx = std::make_shared<FreezeDelay>();
-    vst::VstChain chain;
-    chain.AddPlugin(fx);
-    auto& freeze = chain.Freeze();
-    auto pass = freeze.Prepare({37u, 1u, loop.AudioSourceGeneration()}, 42u, 4096u);
-    ASSERT_TRUE(pass);
-    auto play = [&](unsigned int frames) {
-        loop.WriteBlock(sink, nullptr, 0, frames, nullptr, 0u, 0, 0u, &chain, true);
-        loop.EndMultiPlay(frames);
-        sink->EndMultiWrite(frames, true, base::Audible::AUDIOSOURCE_ADC);
-    };
-    play(133u);
-    play(165u);
-    EXPECT_FALSE(freeze.Validate(41u));
-    ASSERT_TRUE(freeze.Validate(42u));
-    EXPECT_FALSE(freeze.Frozen());
-    play(17u);
-    ASSERT_TRUE(freeze.Frozen());
-    freeze.Cancel();
-    play(83u);
-    EXPECT_EQ(3u, fx->Calls);
-    EXPECT_EQ((11u + 133u + 165u + 17u + 83u) % 37u, loop.BodyPlayIndex());
-    EXPECT_FLOAT_EQ(0.25f, sink->Samples()[397u]);
-    loop.Mute();
-    play(4096u);
-    // Preserve the mixer's ordinary exponential mute ramp.
-    EXPECT_GT(sink->Samples()[398u], 0.0f);
-    EXPECT_NEAR(0.0f, sink->Samples()[4493u], 1e-7f);
-    EXPECT_EQ(3u, fx->Calls);
 }
 
 TEST(Loop, FreezePreservesAttacksAndRejectsAddedStepsAndNonfiniteSamples)

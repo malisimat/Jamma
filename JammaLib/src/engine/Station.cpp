@@ -2,6 +2,7 @@
 #include "RackAudioRoutes.h"
 #include "../vst/VstAudioBuffers.h"
 #include "../vst/RackFreeze.h"
+#include "FreezeOperation.h"
 #include "../audio/LiveInputMonitor.h"
 #include "../audio/StationOutputRoutes.h"
 #include <algorithm>
@@ -1086,6 +1087,8 @@ void Station::_SetTakePresentation(LoopTake& take, LoopTake::PresentationMode mo
 
 void Station::Reset()
 {
+	if (const auto rack = _rackState.ActiveChain()) rack->Freeze().Discard();
+	_busFrozen.store(false);
 	_CancelMasterRecordingSeedOnOwner();
 	SetRetainedMuted(false);
 	FlushLiveHeldMidiNotes();
@@ -1678,6 +1681,7 @@ std::optional<Station::LiveRackSelection> Station::ResolveLiveRack(std::uint8_t 
 
 void Station::SetAllowedMidiChannels(const std::vector<int>& channels)
 {
+	if (BusFrozen()) return;
 	const auto oldMask = _allowedMidiChannelMask.load(std::memory_order_acquire);
 	midi::MidiChannelList filtered(channels);
 	const auto removedMask = static_cast<std::uint16_t>(oldMask & ~filtered.Mask);
@@ -1865,6 +1869,7 @@ void Station::_AfterChildrenCommit()
 	_automationDispatchDirty = false;
 	_PruneSharedTemplateRoutes();
 	_PublishAudioState();
+	FreezeOperation::RefreshLocks(*this);
 	RebuildAutomationDispatch();
 }
 
@@ -2278,6 +2283,8 @@ void Station::ReleaseRetiredAudioStates()
 	const auto collectAutomationPoints = [](const std::shared_ptr<const AudioState>& state)
 	{
 		if (!state) return;
+		for (const auto& rack : state->Midi.Racks)
+			if (rack.Chain) rack.Chain->Freeze().Collect();
 		for (const auto& render : state->TakeRenders)
 			if (render)
 				for (const auto& loop : render->MidiSources)
@@ -2479,6 +2486,9 @@ void Station::_AdmitCapturedRack(const TriggerAction& action, const std::shared_
 
 void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason) noexcept
 {
+	// A changed contributor list cannot keep playing the old bus mix.
+	if (const auto rack = _rackState.ActiveChain(); rack && rack->Freeze().Active())
+		rack->Freeze().Discard();
 	const bool returnedRack = _liveRacks.RemoveTake(take, reason == TakeRemoval::PerformanceDitch);
 	const bool flushLiveHeld = reason != TakeRemoval::SourceLoss && !returnedRack;
 	_CancelMasterRecordingSeedOnOwner(take.get());
@@ -2618,6 +2628,7 @@ vst::VstRackSlot Station::GetVstRackSlot() const
 
 bool Station::LoadManagedVstPlugin(std::wstring path)
 {
+	if (BusFrozen()) return false;
 	return LoadManagedVstSlot(std::move(path));
 }
 
@@ -2628,6 +2639,7 @@ std::vector<vst::VstRackSlot> Station::GetVstRackSlots(std::size_t offset, std::
 
 bool Station::LoadManagedVstSlot(std::wstring path, const std::string& retryIdentity, bool discardOnFailure)
 {
+	if (BusFrozen()) return false;
 	const auto state = _AudioStateSnapshot();
 	const bool accepted = _rackState.LoadManagedVstSlot(std::move(path), retryIdentity, discardOnFailure,
 		state ? state->Midi.RetiredMidiDestinations.size() : 0u);
@@ -2642,6 +2654,7 @@ bool Station::TakeFailedInteractiveVstLoad(const std::string& identity)
 
 bool Station::UnloadManagedVstPlugin(const std::string& identity)
 {
+	if (BusFrozen()) return false;
 	const bool accepted = _rackState.UnloadManagedVstPlugin(identity);
 	if (accepted) _changesMade = true;
 	return accepted;
@@ -2657,6 +2670,7 @@ bool Station::SetMidiChannelRoute(unsigned int channel, midi::MidiChannelRoute r
 
 bool Station::SetMidiChannelRoutes(std::array<midi::MidiChannelRoute, 16> routes, std::uint64_t revision)
 {
+	if (BusFrozen()) return false;
 	if (!_liveRacks.RoutesAvailable(_rackState.ChannelRoutes(), routes)) return false;
 	auto allowed = _rackState.SetMidiChannelRoutes(std::move(routes), revision, _allowedMidiChannels);
 	if (!allowed) return false;
@@ -2798,6 +2812,7 @@ void engine::Station::BeginMembershipRemoval()
 
 bool Station::MoveVstSlot(const vst::RackMove& move)
 {
+	if (BusFrozen()) return false;
 	if (!_rackState.MoveSlot(move, Id())) return false;
 	_changesMade = true;
 	return true;

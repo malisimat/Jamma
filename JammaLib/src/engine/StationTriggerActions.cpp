@@ -80,6 +80,7 @@ ActionResult Station::TriggerOperation::Run()
 	{
 	case TriggerAction::TRIGGER_REC_START:
 	case TriggerAction::TRIGGER_OVERDUB_START:
+		if (_station.BusFrozen()) return result;
 		result = StartCapture();
 		break;
 	case TriggerAction::TRIGGER_REC_END:
@@ -87,6 +88,8 @@ ActionResult Station::TriggerOperation::Run()
 		result = FinishCapture();
 		break;
 	case TriggerAction::TRIGGER_PUNCHIN_START:
+		if (_station.BusFrozen() || (_target && _target->HasFrozenMaterial())) return result;
+		[[fallthrough]];
 	case TriggerAction::TRIGGER_PUNCHIN_END:
 		result = Punch();
 		break;
@@ -207,6 +210,7 @@ ActionResult Station::TriggerOperation::StartCapture()
 			if (found != members.end()) source = *found;
 			if (!_station.OverdubSourceRejection(source).empty()) return ActionResult::NoAction();
 		}
+		if (source && source->HasFrozenMaterial()) return ActionResult::NoAction();
 		if (source && captureMidi && !source->GetMidiLoops().empty() && !source->HasMidiDevicePhaseObservation())
 		{
 			std::cout << "[MIDI] Overdub rejected: source has no coherent device phase observation\n";

@@ -27,6 +27,8 @@ namespace io
 		{
 			if (_owner) return true;
 			const auto path = utils::DecodeUtf8(Saved.Path);
+			std::error_code ec;
+			if (!std::filesystem::exists(path, ec)) return false;
 			auto plugin = vst::MakePluginForPath(path);
 			plugin->SetStateId(StateId());
 			if (!plugin->PreInit(path) || !plugin->Load(path, rate, Block ? Block : constants::MaxBlockSize,
@@ -208,6 +210,8 @@ std::shared_ptr<vst::VstChain> FreezeFile::Read(const Entries& entries, const st
 			return {};
 		slot->Kind = static_cast<vst::RenderRole>(role);
 		slot->Saved = entry;
+		std::error_code pathError;
+		if (!std::filesystem::exists(utils::DecodeUtf8(entry.Path), pathError)) pass->MissingPlugin = true;
 		slot->Mono = !layout.Bus && !layout.Midi;
 		slot->Label = utils::EncodeUtf8(std::filesystem::path(utils::DecodeUtf8(entry.Path)).filename().wstring());
 		slot->SetStateId(entry.Id);

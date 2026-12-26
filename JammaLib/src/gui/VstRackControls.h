@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include "GuiRack.h"
+#include "../engine/FreezeOperation.h"
 #include "../actions/KeyAction.h"
 #include "GuiVstRack.h"
 #include "RuntimeDialogs.h"
@@ -116,6 +117,12 @@ namespace gui
 		void _PumpChild(const Intent& intent);
 		void _PresentStationLocked(const std::shared_ptr<engine::Station>& station);
 		void _PumpStation(const Intent& intent);
+		using Freeze = engine::FreezeOperation;
+		static Freeze::Scope _Scope(const Target& owner)
+			{ return {owner.Station.get(), owner.Take.get(), owner.Loop.get(), owner.Stream.get()}; }
+		void _FreezeModel(const Target& owner, GuiVstRack::Model& model) const;
+		void _PumpFreeze(const Intent& intent, bool confirmed = false);
+		Freeze _freeze;
 		Host _host;
 		// UI thread only. An intent owns the exact hierarchy before any modal pump.
 		std::optional<Intent> _intent;

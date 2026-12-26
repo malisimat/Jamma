@@ -23,7 +23,7 @@ namespace gui
 		using Routes = std::array<midi::MidiChannelRoute, 16>;
 		struct Command
 		{
-			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi, WriteTemplate, RetryCaptureRack };
+			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi, WriteTemplate, RetryCaptureRack, Freeze, CancelFreeze, Unfreeze, UnfreezeFx };
 			Kind Operation = Kind::Slot;
 			std::string Identity;
 			std::size_t Ordinal = 0u;
@@ -60,6 +60,9 @@ namespace gui
 		{
 			std::string OwnerName;
 			std::string Heading;
+			// Freeze, Cancel, Unfreeze scope, Unfreeze parent only.
+			std::array<bool, 4> FreezeActions{};
+			bool FreezeEnabled = false;
 			bool ShowStructureControls = true;
 			bool ShowMidiChannels = true;
 			std::string OwnerId;
@@ -95,6 +98,7 @@ namespace gui
 		bool ChannelShownActive(unsigned int channel) const noexcept;
 		std::size_t PageOffset() const noexcept { return _pageOffset; }
 		std::shared_ptr<GuiButton> AppendButton() const;
+		std::shared_ptr<GuiButton> FreezeButton(Command::Kind action) const;
 		std::shared_ptr<GuiToggle> ChannelsExpander() const;
 		std::shared_ptr<GuiButton> SlotButton(std::size_t index) const;
 		std::shared_ptr<GuiButton> SlotControl(std::size_t index, Command::Kind operation) const;
@@ -208,6 +212,8 @@ namespace gui
 		std::vector<std::shared_ptr<base::GuiElement>> _sourceSockets;
 		std::shared_ptr<GuiScrollPanel> _scroll;
 		std::shared_ptr<GuiPanel> _content;
+		std::array<std::shared_ptr<Button>, 4> _freezeButtons;
+		unsigned int _FreezeHeight() const;
 		std::shared_ptr<Button> _append, _recover, _clearRoutes, _diagnostic, _previous, _next;
 		std::shared_ptr<Expander> _collapse;
 		std::shared_ptr<GuiLabel> _midiLabel, _heading;

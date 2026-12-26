@@ -61,28 +61,25 @@ TEST(NinjamTimingIntegration, FreezeDiscardsCorrectionOnceAndFollowsTheFractiona
 	EXPECT_EQ(3.5f, block[1]);
 	EXPECT_EQ(0.0f, block[2]);
 	EXPECT_EQ(0.5f, block[3]);
-}
 
-TEST(NinjamTimingIntegration, FreezeNeverRetriesStaleTransportOrASecondCorrection)
-{
-	using Freeze = vst::RackFreeze;
+	// A stale transport or second correction must end the attempt.
 	for (auto reconnect : {false, true})
 	{
-		Freeze freeze;
-		const auto pass = freeze.Prepare({8, 1, 1}, 1, 1024);
-		ASSERT_TRUE(pass);
-		audio::DacRenderContext::Transport timing{};
-		freeze.Boundary(true, false, &timing, 0, 4);
-		if (reconnect) ++timing.Epoch;
-		freeze.Boundary(true, false, &timing, 5, 4);
+		Freeze retry;
+		const auto attempt = retry.Prepare({8, 1, 1}, 1, 1024);
+		ASSERT_TRUE(attempt);
+		audio::DacRenderContext::Transport clock{};
+		retry.Boundary(true, false, &clock, 0, 4);
+		if (reconnect) ++clock.Epoch;
+		retry.Boundary(true, false, &clock, 5, 4);
 		if (!reconnect)
 		{
-			ASSERT_TRUE(freeze.Retry(1));
-			freeze.Boundary(true, false, &timing, 10, 4);
-			freeze.Boundary(true, false, &timing, 13, 4);
+			ASSERT_TRUE(retry.Retry(1));
+			retry.Boundary(true, false, &clock, 10, 4);
+			retry.Boundary(true, false, &clock, 13, 4);
 		}
-		EXPECT_FALSE(freeze.Retry(1));
-		EXPECT_EQ(reconnect ? Freeze::State::Changed : Freeze::State::Discontinuity, pass->Status.load());
+		EXPECT_FALSE(retry.Retry(1));
+		EXPECT_EQ(reconnect ? Freeze::State::Changed : Freeze::State::Discontinuity, attempt->Status.load());
 	}
 }
 
