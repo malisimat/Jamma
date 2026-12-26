@@ -399,9 +399,7 @@ void VstRackControls::_PumpFreeze(const Intent& intent, bool confirmed)
 		if (!_AvailableLocked(intent.Owner)) return;
 		if (confirmed || action != Freeze::Action::Freeze)
 		{
-			_freeze.Start(_host.Stations, scope, action, [this](const auto& plugin) {
-				return _host.Editors.IsVstEditorOpen(plugin);
-			});
+			_freeze.Start(_host.Stations, scope, action);
 			return;
 		}
 	}

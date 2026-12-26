@@ -1293,6 +1293,16 @@ void Vst3Plugin::ProcessCurrentBlock(int32_t numSamples) noexcept
 
 void Vst3Plugin::SetParameter(unsigned int index, float value) noexcept
 {
+	ApplyParameter(index, value, true);
+}
+
+void Vst3Plugin::SetPlaybackParameter(unsigned int index, float value) noexcept
+{
+	ApplyParameter(index, value, false);
+}
+
+void Vst3Plugin::ApplyParameter(unsigned int index, float value, bool deliberate) noexcept
+{
 	PluginCallGuard stateCall(*this);
 	if (!stateCall) return;
 #ifdef JAMMA_VST3_ENABLED
@@ -1310,7 +1320,8 @@ void Vst3Plugin::SetParameter(unsigned int index, float value) noexcept
 
 	const auto normalized = std::clamp<ParamValue>(static_cast<ParamValue>(value), 0.0, 1.0);
 	int32 pointIndex = -1;
-	queue->addPoint(0, normalized, pointIndex);
+	if (queue->addPoint(0, normalized, pointIndex) == kResultOk)
+		ObserveParameter(paramId, static_cast<float>(normalized), deliberate);
 #else
 	(void)index; (void)value;
 #endif
@@ -1382,6 +1393,7 @@ void Vst3Plugin::OnControllerEdit(std::uint32_t paramId, float normalizedValue) 
 	// Jamma's host-index map (e.g. a plugin-only meta parameter) — the
 	// processor still needs the value on its next process() call.
 	_impl->controllerEditQueue.Push({ paramId, static_cast<double>(clamped) });
+	ObserveParameter(paramId, clamped, true);
 
 	unsigned int hostIndex = 0u;
 	if (!_impl->TryGetHostIndexForParamId(static_cast<ParamID>(paramId), hostIndex))
@@ -1544,6 +1556,9 @@ bool Vst3Plugin::OpenEditor(HWND parentHwnd)
 			<< std::endl;
 		return false;
 	}
+
+	for (const auto id : _impl->hostIndexToParamId)
+		ObserveParameter(id, static_cast<float>(_impl->controller->getParamNormalized(id)), false);
 
 	// Connect on the main thread before createView().
 	// Some plugins require this to expose the editor, and doing it on the job

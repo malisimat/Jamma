@@ -87,6 +87,8 @@ namespace vst
 		// SetParameter queues a normalized automation point for the next process
 		// block; GetParameter reads the current normalized value from controller.
 		void SetParameter(unsigned int index, float value) noexcept override;
+		void SetPlaybackParameter(unsigned int index, float value) noexcept override;
+		void ApplyParameter(unsigned int index, float value, bool deliberate) noexcept;
 		float GetParameter(unsigned int index) const noexcept override;
 
 		void BeginMidiBlock(std::uint32_t blockStartSample,

@@ -291,6 +291,9 @@ TEST(StationMidiInstrument, GuardedStateReadKeepsAControllerEditOverAStationaryA
 	station->CommitChanges();
 	RenderStationBlock(station, 0u);
 	ASSERT_FLOAT_EQ(0.25f, plugin->LastParamValue);
+	const auto initial = plugin->EditRevision();
+	loop->SetAutomationValueAtFrac(0u, 0.0, 0.25f);
+	EXPECT_EQ(initial, plugin->EditRevision());
 
 	plugin->SetParameter(1u, 0.75f);
 	const auto calls = plugin->ParamSetCalls;
@@ -299,6 +302,9 @@ TEST(StationMidiInstrument, GuardedStateReadKeepsAControllerEditOverAStationaryA
 	RenderStationBlock(station, 128u);
 	EXPECT_EQ(calls, plugin->ParamSetCalls);
 	EXPECT_FLOAT_EQ(0.75f, plugin->LastParamValue);
+	EXPECT_EQ(initial, plugin->EditRevision());
+	loop->SetAutomationValueAtFrac(0u, 0.0, 0.75f);
+	EXPECT_GT(plugin->EditRevision(), initial);
 }
 
 TEST(StationMidiInstrument, ChildPluginRemovalSchedulesPinnedAutomationRefresh)

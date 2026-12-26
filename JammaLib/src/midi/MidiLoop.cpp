@@ -1,3 +1,4 @@
+#include "../vst/IVstPlugin.h"
 #include "MidiLoop.h"
 #include <limits>
 
@@ -515,6 +516,8 @@ bool MidiLoop::BindAutomationLaneTarget(std::size_t laneIdx,
 	if (laneIdx >= MaxAutomationLanes || !plugin || !_lanes[laneIdx].Mapping.IsActive())
 		return false;
 
+	if (_lanes[laneIdx].Mapping.TargetPlugin != plugin && !_lanes[laneIdx].ResolvedTarget.expired())
+		_lanes[laneIdx].Rebound = true;
 	_lanes[laneIdx].Mapping.TargetPlugin = plugin;
 	_lanes[laneIdx].Mapping.SavedTarget.PluginId = identity;
 	return true;
@@ -1957,7 +1960,7 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 
 void MidiLoop::SetAutomationValueAtFrac(std::size_t laneIdx, double frac, float value) noexcept
 {
-	if (laneIdx >= MaxAutomationLanes || (_frozenAutomation.load() & (1u << laneIdx)))
+	if (laneIdx >= MaxAutomationLanes)
 		return;
 
 	auto fracF = static_cast<float>(frac);
@@ -1971,7 +1974,7 @@ void MidiLoop::OverwriteAutomationWindow(std::size_t laneIdx,
 	std::uint32_t durationSamples,
 	float value) noexcept
 {
-	if (laneIdx >= MaxAutomationLanes || (_frozenAutomation.load() & (1u << laneIdx)) || 0u == _loopLengthSamps)
+	if (laneIdx >= MaxAutomationLanes || 0u == _loopLengthSamps)
 		return;
 
 	const auto startWrapped = startSample % _loopLengthSamps;
@@ -1984,6 +1987,24 @@ void MidiLoop::OverwriteAutomationWindow(std::size_t laneIdx,
 	const bool wraps = !overwritesFullLoop && durationWrapped > 0u && endWrapped <= startWrapped;
 	_lanes[laneIdx].Edit(startFrac, value, _sampleRate, _loopLengthSamps,
 		AutomationLane::OverwriteWindow{endFrac, wraps, overwritesFullLoop});
+}
+
+void AutomationLane::Changed() noexcept
+{
+	if (auto target = ResolvedTarget.lock()) target->MarkEdited();
+}
+
+void AutomationLane::ResolveTarget(const std::shared_ptr<vst::IVstPlugin>& plugin)
+{
+	const auto previous = ResolvedTarget.lock();
+	if (previous != plugin || ResolvedParameter != Mapping.TargetParameterIndex || Rebound)
+	{
+		if (previous) previous->MarkEdited();
+		if (previous || Rebound) plugin->MarkEdited();
+		ResolvedTarget = plugin;
+		ResolvedParameter = Mapping.TargetParameterIndex;
+		Rebound = false;
+	}
 }
 
 void AutomationLane::Edit(float frac, float value, float sampleRate, std::uint32_t loopLengthSamps,
@@ -2011,7 +2032,10 @@ void AutomationLane::Edit(float frac, float value, float sampleRate, std::uint32
 		updated->Insert(frac, value, sampleRate, loopLengthSamps);
 		if (window)
 			updated->Insert(window->EndFrac, value, sampleRate, loopLengthSamps);
+		if (current && current->PointCount == updated->PointCount &&
+			std::equal(current->Points.begin(), current->Points.begin() + current->PointCount, updated->Points.begin())) return;
 		PublishedPoints.store(std::move(updated));
+		Changed();
 	}
 	catch (const std::bad_alloc&) { /* Keep the last complete publication. */ }
 }
@@ -2060,11 +2084,13 @@ std::optional<float> AutomationLane::ValueAtCursor(double frac, std::uint16_t& c
 
 void MidiLoop::ClearAutomationLane(std::size_t laneIdx) noexcept
 {
-	if (laneIdx >= MaxAutomationLanes || (_frozenAutomation.load() & (1u << laneIdx)))
+	if (laneIdx >= MaxAutomationLanes)
 		return;
 
 	auto& lane = _lanes[laneIdx];
 	if (!lane.ClearPoints()) return; // Keep the old mapping and point set together.
+	lane.Changed();
+	lane.ResolvedTarget.reset();
 	lane.Mapping.MatchKey.store(AutomationMapping::kInactive, std::memory_order_relaxed);
 	lane.Mapping.TargetPlugin = nullptr;
 	lane.Mapping.SavedTarget = {};
@@ -2073,7 +2099,7 @@ void MidiLoop::ClearAutomationLane(std::size_t laneIdx) noexcept
 
 bool AutomationLane::ClearPoints() noexcept
 {
-	try { PublishedPoints.store(nullptr); }
+	try { if (PublishedPoints.has_value()) { PublishedPoints.store(nullptr); Changed(); } }
 	catch (const std::bad_alloc&) { return false; }
 	return true;
 }
@@ -2106,7 +2132,7 @@ bool MidiLoop::WireEditorAutomationLane(std::size_t laneIdx,
 	vst::IVstPlugin* plugin,
 	unsigned int paramIdx, const std::string& identity)
 {
-	if (laneIdx >= MaxAutomationLanes || (_frozenAutomation.load() & (1u << laneIdx)))
+	if (laneIdx >= MaxAutomationLanes)
 		return false;
 
 	auto& mapping = _lanes[laneIdx].Mapping;
@@ -2119,6 +2145,7 @@ bool MidiLoop::WireEditorAutomationLane(std::size_t laneIdx,
 
 	// Publish the target before activating the match key so a reader that observes
 	// the active key also observes the resolved plugin/parameter.
+	_lanes[laneIdx].Rebound = true;
 	mapping.TargetPlugin = plugin;
 	mapping.SavedTarget = {};
 	mapping.SavedTarget.PluginId = identity;

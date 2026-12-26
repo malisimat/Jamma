@@ -3,7 +3,6 @@
 #include "../vst/RackFreeze.h"
 #include "Station.h"
 #include <string>
-#include <functional>
 namespace midi { class MidiLoop; }
 namespace vst { class IVstPlugin; }
 
@@ -40,13 +39,13 @@ namespace engine
 		};
 		enum class Action { Freeze, Unfreeze, ParentOnly };
 		using Session = std::span<const std::shared_ptr<Station>>;
-		using Editor = std::function<bool(const std::shared_ptr<vst::IVstPlugin>&)>;
+
 		static constexpr std::size_t SessionBytes = 512u * 1024u * 1024u;
 		static Summary Inspect(Scope scope);
 		static void PrepareInputs(Station::AudioState& state);
 		static void WakeForMembership(Station& station, const LoopTake* removed = nullptr);
 		static std::size_t Available(Session stations, std::size_t budget = SessionBytes);
-		bool Start(Session stations, Scope scope, Action action, Editor editor = {});
+		bool Start(Session stations, Scope scope, Action action);
 		// Load only the next original, without holding the scene mutex across SDK entry.
 		struct Activation
 		{
@@ -70,13 +69,13 @@ namespace engine
 			std::shared_ptr<vst::VstChain> Rack;
 			std::string Name;
 			Action Command = Action::Freeze;
-			Editor IsOpen;
+
 			std::shared_ptr<vst::RackFreeze::Pass> Attempt;
-			std::vector<std::uint64_t> Revisions;
+
 			unsigned int Delay = 0;
 		};
 		static std::vector<Target> Targets(Scope scope);
-		static std::vector<std::uint64_t> Dependencies(const Target& target);
+
 		static std::string Covered(Scope scope);
 		void _Finish(std::string failure = {});
 		std::vector<Target> _targets;

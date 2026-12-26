@@ -60,6 +60,7 @@ void AutomationPlayback::Rebuild(const std::vector<std::shared_ptr<engine::LoopT
 					}
 				}
 				if (!plugin) continue; // Retain saved identity/curve, publish no unsafe observer.
+				lane.ResolveTarget(plugin);
 				lane.Mapping.TargetPlugin = plugin.get();
 				target = {scope, plugin->StateId(), static_cast<unsigned int>(pluginIndex), loopIndex};
 
@@ -143,7 +144,7 @@ void AutomationPlayback::ProcessBlock(std::uint32_t blockStartSample,
 		{
 			vst::IVstPlugin::PluginCallGuard call(*entry.plugin);
 			if (!call) continue;
-			entry.plugin->SetParameter(entry.paramIdx, *val);
+			entry.plugin->SetPlaybackParameter(entry.paramIdx, *val);
 			state.lastValue = *val;
 			state.stateGeneration = generation;
 		}

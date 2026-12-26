@@ -32,6 +32,10 @@ namespace vst
 			plugin._effect = &effect;
 			return plugin._OpenEffect(L"test-owned-effect.dll");
 		}
+		static void Automate(AEffect* effect, float value)
+		{
+			Vst2Plugin::HostCallback(effect, audioMasterAutomate, 3, 0, nullptr, value);
+		}
 		static void EmitMidi(AEffect* effect, VstMidiEvent& event)
 		{
 			VstEvents events{};
@@ -312,6 +316,20 @@ static void HostEchoSetParameter(AEffect*, VstInt32, float)
 }
 
 // -----------------------------------------------------------------------
+TEST_F(Vst2PluginCompatibility, ReportsChangedEditorValuesOnceWithoutEcho)
+{
+	Effect effect;
+	effect.Api.setParameter = HostEchoSetParameter;
+	vst::Vst2Plugin plugin;
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::Open(plugin, effect.Api));
+	const auto before = plugin.EditRevision();
+	vst::Vst2PluginTestAccess::Automate(&effect.Api, 0.25f);
+	vst::Vst2PluginTestAccess::Automate(&effect.Api, 0.25f);
+	EXPECT_EQ(before + 1u, plugin.EditRevision());
+	vst::Vst2PluginTestAccess::Automate(&effect.Api, 0.5f);
+	EXPECT_EQ(before + 2u, plugin.EditRevision());
+}
+
 // Suite: Vst2PluginDefault
 // Verifies the object's invariants immediately after construction.
 // -----------------------------------------------------------------------

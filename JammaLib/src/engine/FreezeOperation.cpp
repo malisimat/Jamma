@@ -178,57 +178,7 @@ std::size_t FreezeOperation::Available(Session stations, std::size_t budget)
 	return budget;
 }
 
-std::vector<std::uint64_t> FreezeOperation::Dependencies(const Target& target)
-{
-	const auto owner = target.Owner;
-	const auto state = owner.Bus->_AudioStateSnapshot();
-	std::vector<std::uint64_t> values;
-	if (!state) return values;
-	for (auto slot = 0u; slot < target.Rack->NumPlugins(); ++slot)
-		if (const auto plugin = target.Rack->GetPlugin(slot))
-			values.insert(values.end(), {plugin->AutomationGeneration(), plugin->IsBypassed(), plugin->AudioEnabled(), plugin->MidiEnabled()});
-	if (!owner.Take) values.insert(values.end(), {owner.Bus->LoopTakeRevision(), owner.Bus->RackRevision(), owner.Bus->RetainedMuted()});
-	for (auto i = 0u; i < state->OwnedLoopTakes.size(); ++i)
-	{
-		const auto& take = state->OwnedLoopTakes[i];
-		for (const auto& source : state->TakeRenders[i]->MidiSources)
-			if (source) for (auto lane = 0u; lane < midi::MidiLoop::MaxAutomationLanes; ++lane)
-			{
-				const auto& automation = source->GetLane(lane);
-				if (!automation.Mapping.IsActive() || !target.Rack->ContainsPlugin(automation.Mapping.TargetPlugin)) continue;
-				values.push_back(reinterpret_cast<std::uintptr_t>(automation.PublishedPoints.load().get()));
-				values.push_back(automation.Mapping.MatchKey.load());
-			}
-		if (owner.Take && owner.Take != take.get()) continue;
-		values.push_back(take->IsMuted());
-		values.push_back(static_cast<unsigned int>(take->TakeState()));
-		values.push_back(static_cast<unsigned int>(take->SavedSharedPlaybackOffset()));
-		if (!owner.Take)
-		{
-			values.push_back(std::bit_cast<std::uint64_t>(take->MasterLevelForExport()));
-			for (auto level : take->BusLevelsForExport()) values.push_back(std::bit_cast<std::uint64_t>(level));
-		}
-		if (!owner.Leaf && !owner.Stream) values.push_back(take->RackRevision());
-		const auto& render = *state->TakeRenders[i];
-		if (!owner.Stream && render.Audio)
-			for (const auto& loop : render.Audio->Loops)
-			{
-				if (owner.Leaf && owner.Leaf != loop.get()) continue;
-				values.insert(values.end(), {loop->RackRevision(), loop->AudioSourceGeneration(),
-					loop->AppliedSpectralRevision(), static_cast<std::uint64_t>(loop->TotalPlaybackOffsetSamps()),
-					loop->IsMuted(), loop->LoopLength()});
-				if (!owner.Leaf && loop->Mixer()) values.push_back(std::bit_cast<std::uint64_t>(
-					static_cast<double>(loop->Mixer()->UnmutedLevel())));
-			}
-		if (!owner.Leaf)
-			for (const auto& stream : render.MidiSources)
-				if (stream && (!owner.Stream || owner.Stream == stream.get()))
-					values.push_back(stream->Revision());
-	}
-	return values;
-}
-
-bool FreezeOperation::Start(Session stations, Scope scope, Action action, Editor editor)
+bool FreezeOperation::Start(Session stations, Scope scope, Action action)
 {
 	if (!scope.Bus || Includes(scope) || std::ranges::none_of(stations, [&](const auto& item) { return item.get() == scope.Bus; }))
 		return false;
@@ -237,7 +187,6 @@ bool FreezeOperation::Start(Session stations, Scope scope, Action action, Editor
 		if (target.Owner != scope || (action != Action::Freeze && !target.Rack->Freeze().Frozen())) continue;
 		target.Rack->Freeze().ClearIntent();
 		target.Command = action;
-		target.IsOpen = std::move(editor);
 		_targets.push_back(std::move(target));
 		return true;
 	}
@@ -373,17 +322,13 @@ void FreezeOperation::Tick(Session stations)
 		freeze.ClearIntent();
 		if (freeze.Frozen()) return _Finish("frozen");
 		if (!Covered(scope).empty()) return _Finish("covered by parent");
-		if (target.IsOpen)
-			for (auto i = 0u; i < rack.NumPlugins(); ++i)
-				if (const auto plugin = rack.GetPlugin(i); plugin && target.IsOpen(plugin)) return _Finish("close editor first");
-		target.Revisions = Dependencies(target);
 		std::string reason;
 		pass = PrepareEffects(*scope.Bus, rack, ++_id, Available(stations), reason);
 		if (!pass) return _Finish(reason);
 	}
 	auto state = pass->Status.load();
 	if (state == State::Frozen && !pass->Invalidated.load()) return _Finish("frozen");
-	if (state == State::Interrupted || pass->Invalidated.load() || Dependencies(target) != target.Revisions)
+	if (state == State::Interrupted || pass->Invalidated.load())
 	{
 		freeze.Cancel();
 		pass.reset();
@@ -509,6 +454,7 @@ std::uint64_t Station::PrintInputs::Revision() const noexcept
 	{
 		add(reinterpret_cast<std::uintptr_t>(plugin));
 		add(plugin->AutomationGeneration());
+		add(plugin->EditRevision());
 		add(plugin->GetLatencySamples());
 		add(plugin->IsBypassed());
 		add(plugin->AudioEnabled());

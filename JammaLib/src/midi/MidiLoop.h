@@ -144,6 +144,12 @@ namespace midi
 		static constexpr std::size_t MaxPoints = 512u;
 
 		AutomationMapping Mapping;
+		// Serialized point/mapping writers only. Never dereference stale UI observers.
+		void ResolveTarget(const std::shared_ptr<vst::IVstPlugin>& plugin);
+		void Changed() noexcept;
+		std::weak_ptr<vst::IVstPlugin> ResolvedTarget;
+		unsigned int ResolvedParameter = 0u;
+		bool Rebound = false;
 		struct PointSet
 		{
 			std::array<std::pair<float, float>, MaxPoints> Points{}; // (frac, value)
@@ -311,9 +317,6 @@ namespace midi
 		explicit MidiLoop(float sampleRate = static_cast<float>(constants::DefaultSampleRate),
 			unsigned int midiSeamMergeWindowMs = constants::DefaultMidiSeamMergeWindowMs) noexcept;
 		// Job owner assigns once before stream publication; audio never accesses it.
-		void SetFrozenAutomation(std::uint32_t mask) noexcept { _frozenAutomation.store(mask); }
-		bool FrozenForEdit() const noexcept { return _frozenForEdit.load(); }
-		void SetFrozenForEdit(bool frozen) noexcept { _frozenForEdit.store(frozen); }
 		const std::string& Id() const noexcept { return _groupId; }
 		void SetGroupId(std::string id) { _groupId = std::move(id); }
 
@@ -501,8 +504,6 @@ namespace midi
 
 	private:
 		bool BuildModelFromEvents(std::uint32_t displayLengthSamps, bool force, bool queueUpdate);
-		std::atomic_bool _frozenForEdit{false};
-		std::atomic<std::uint32_t> _frozenAutomation{0u};
 		std::string _groupId;
 		void EmitEventsInRange(std::uint32_t lo,
 			std::uint32_t hi,

@@ -61,6 +61,9 @@ namespace io
 		void ProcessBlockMulti(float* const* a, int c, int n) noexcept override
 			{ if (auto p = Real()) { p->ProcessBlockMulti(a, c, n); CopyGeneratedMidi(*p); } }
 		void SetParameter(unsigned int i, float v) noexcept override { if (auto p = Real()) p->SetParameter(i, v); }
+		void SetPlaybackParameter(unsigned int i, float v) noexcept override { if (auto p = Real()) p->SetPlaybackParameter(i, v); }
+		std::uint64_t EditRevision() const noexcept override
+			{ auto p = Real(); return IVstPlugin::EditRevision() + (p ? p->EditRevision() : 0u); }
 		float GetParameter(unsigned int i) const noexcept override { auto p = Real(); return p ? p->GetParameter(i) : 0.f; }
 		void UpdateHostTime(const vst::HostTimeState& t) noexcept override { if (auto p = Real()) p->UpdateHostTime(t); }
 		void BeginMidiBlock(std::uint32_t start, std::uint32_t count) noexcept override

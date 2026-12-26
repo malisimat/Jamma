@@ -74,6 +74,8 @@ namespace vst
 
 		// Set / get a hosted parameter by index. Real-time safe (single opcode dispatch).
 		void SetParameter(unsigned int index, float value) noexcept override;
+		void SetPlaybackParameter(unsigned int index, float value) noexcept override;
+		void ApplyParameter(unsigned int index, float value, bool deliberate) noexcept;
 		float GetParameter(unsigned int index) const noexcept override;
 
 		void BeginMidiBlock(std::uint32_t blockStartSample,
