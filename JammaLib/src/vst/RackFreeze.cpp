@@ -32,24 +32,88 @@ void RackFreeze::Cancel()
 	{
 		// A boundary that wins this race keeps the adopted print.
 		auto state = pass->Status.load();
-		while (state != State::Frozen && !pass->Status.compare_exchange_weak(state, State::Cancelled)) {}
-		if (state == State::Frozen) return;
+		do
+		{
+			if (state == State::Frozen) return;
+			if (state == State::RestoreRequested || state == State::Warming ||
+				(state == State::Releasing && pass->RestoreFailure.load() != Failure::None))
+			{
+				pass->StopWarm.store(true);
+				return;
+			}
+		} while (!pass->Status.compare_exchange_weak(state, State::Cancelled));
 		_pass.store({});
 	}
 }
 
+bool RackFreeze::Restore()
+{
+	const auto pass = Current();
+	if (!pass || pass->Status.load() != State::Frozen) return false;
+	pass->StopWarm.store(false);
+	pass->RestoreFailure.store(Failure::None);
+	pass->Status.store(State::RestoreRequested, std::memory_order_release);
+	return true;
+}
+
+void RackFreeze::Boundary(bool headroom, bool interrupted) noexcept
+{
+	auto pass = _pass.borrow();
+	if (!pass) return;
+	auto state = pass->Status.load();
+	if (state == State::RestoreRequested || state == State::Warming)
+	{
+		const bool cancelled = pass->StopWarm.load();
+		if (cancelled || interrupted || !headroom)
+		{
+			pass->RestoreFailure.store(cancelled ? Failure::Cancelled : Failure::Headroom);
+			pass->ReleaseBlocks = 0u;
+			pass->Status.store(state == State::Warming && pass->Audio.Layout.Midi ? State::Releasing : State::Frozen);
+		}
+		else if (state == State::RestoreRequested)
+		{
+			pass->WarmFrames = 0u;
+			pass->Status.store(State::Warming);
+		}
+	}
+	else if (interrupted && (state == State::Waiting || state == State::Capturing ||
+		state == State::Checking || state == State::Switching))
+		pass->Status.compare_exchange_strong(state, State::Discontinuity);
+}
+
 void RackFreeze::Observe(Format layout, double phase, bool stable, bool processed,
-	std::span<float* const> channels, unsigned int frames) noexcept
+	std::span<float* const> channels, unsigned int frames, const audio::PlaybackRateBlock* rate, double baseline) noexcept
 {
 	auto lease = _pass.borrow();
 	if (!lease || !frames) return;
 	auto& pass = *lease;
 	auto state = pass.Status.load(std::memory_order_acquire);
+	if (state == State::Warming)
+	{
+		const auto& saved = pass.Audio.Layout;
+		const bool good = processed && channels.size() == saved.Channels && layout.Latency == saved.Latency
+			&& layout.Length == saved.Length && layout.Source == saved.Source && std::isfinite(phase);
+		const bool cancel = pass.StopWarm.load();
+		const bool ready = good && !cancel && pass.WarmFrames >= (std::min)(saved.Length, 88200u);
+		if (channels.size() == saved.Channels)
+			Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, ready, true);
+		else for (auto* channel : channels) std::fill_n(channel, frames, 0.0f);
+		if (ready) pass.Status.store(State::Live, std::memory_order_release);
+		else if (!good || cancel)
+		{
+			pass.RestoreFailure.store(cancel ? Failure::Cancelled : Failure::Processing);
+			pass.ReleaseBlocks = 0u;
+			pass.Status.store(saved.Midi ? State::Releasing : State::Frozen);
+		}
+		else pass.WarmFrames += frames;
+		return;
+	}
 	if (state == State::Releasing && channels.size() == pass.Audio.Layout.Channels)
 	{
-		Render(pass.Audio, channels, frames, phase, {}, 1.0, false);
+		Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, false);
 		if (processed || ++pass.ReleaseBlocks >= 8u)
-			pass.Status.compare_exchange_strong(state, processed ? State::Frozen : State::Skipped);
+			pass.Status.compare_exchange_strong(state, processed || pass.RestoreFailure.load() != Failure::None
+				? State::Frozen : State::Skipped);
 		return;
 	}
 	if (state != State::Waiting && state != State::Capturing && state != State::Checking && state != State::Switching) return;
@@ -151,7 +215,8 @@ bool RackFreeze::Validate(std::uint64_t id)
 
 bool RackFreeze::Frozen() const noexcept
 {
-	return AudioState() == State::Frozen;
+	const auto state = AudioState();
+	return state == State::Frozen || state == State::RestoreRequested;
 }
 
 RackFreeze::State RackFreeze::AudioState() const noexcept
@@ -162,7 +227,7 @@ RackFreeze::State RackFreeze::AudioState() const noexcept
 }
 
 void RackFreeze::Render(const Print& print, std::span<float* const> channels, unsigned int frames,
-	double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend) noexcept
+	double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse) noexcept
 {
 	const auto length = print.Layout.Length;
 	auto position = std::fmod(phase - print.Origin, length);
@@ -180,7 +245,7 @@ void RackFreeze::Render(const Print& print, std::span<float* const> channels, un
 			const auto* data = print.Samples.data() + std::size_t{channel} * length;
 			const auto sample = std::lerp(data[first], data[next], fraction);
 			auto& output = channels[channel][frame];
-			output = blend ? std::lerp(output, sample, gain) : sample;
+			output = !blend ? sample : reverse ? std::lerp(sample, output, gain) : std::lerp(output, sample, gain);
 		}
 		position += cursor.Next() / baseline;
 	}
@@ -190,7 +255,9 @@ bool RackFreeze::Read(std::span<float* const> channels, unsigned int frames, dou
 	const audio::PlaybackRateBlock& rate, double baseline) noexcept
 {
 	auto lease = _pass.borrow();
-	if (!lease || lease->Status.load(std::memory_order_acquire) != State::Frozen) return false;
+	if (!lease) return false;
+	const auto state = lease->Status.load(std::memory_order_acquire);
+	if (state != State::Frozen && state != State::RestoreRequested) return false;
 	if (channels.size() != lease->Audio.Layout.Channels)
 	{
 		for (auto* channel : channels) std::fill_n(channel, frames, 0.0f);

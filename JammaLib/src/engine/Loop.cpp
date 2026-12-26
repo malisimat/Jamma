@@ -977,7 +977,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 				chain->GetLatencySamples()}, FractionalBodyPlayIndex(),
 				PlayState() == STATE_PLAYING && !IsMuted() && !sampOffset && _playbackOffsetRate == 0.0
 				&& _playbackRateBlock.IsConstant() && _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == _recordingPlaybackRate,
-				complete, channels, rendered);
+				complete, channels, rendered, &_playbackRateBlock, _recordingPlaybackRate);
 		}
 	}
 	if (sourceResidual && bounceWriter)

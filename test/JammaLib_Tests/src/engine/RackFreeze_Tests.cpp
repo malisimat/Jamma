@@ -80,6 +80,45 @@ namespace test::freeze
 		};
 	};
 
+	TEST_F(RackFreeze, WarmupRestoresOnlyAfterCleanProcessingAndPreservesPrintOnFailure)
+	{
+		using Freeze = vst::RackFreeze;
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
+		const auto reference = replay.Lap();
+		auto& lane = replay.Takes[0]->MidiStreamRacks().front();
+		auto& freeze = lane.Chain->Freeze();
+		std::string reason;
+		for (auto cycle : {1u, 2u})
+		{
+			auto pass = engine::FreezeOperation::PreparePrivate(*replay.Bus, *lane.Chain, cycle, 65536u, reason);
+			ASSERT_TRUE(pass) << reason;
+			for (auto i = 0u; i < 3u; ++i) replay.Lap();
+			ASSERT_TRUE(freeze.Validate(cycle));
+			ASSERT_EQ(reference, replay.Lap());
+			ASSERT_TRUE(freeze.Restore());
+			freeze.Boundary(false, false);
+			EXPECT_EQ(Freeze::Failure::Headroom, pass->RestoreFailure.load());
+			EXPECT_EQ(reference, replay.Lap());
+			ASSERT_TRUE(freeze.Restore());
+			replay.Instruments[0]->SkipNextProcess = true;
+			EXPECT_EQ(reference, replay.Lap());
+			EXPECT_EQ(Freeze::Failure::Processing, pass->RestoreFailure.load());
+			ASSERT_TRUE(freeze.Restore());
+			EXPECT_EQ(reference, replay.Lap());
+			EXPECT_EQ(Freeze::State::Warming, pass->Status.load());
+			freeze.Cancel();
+			EXPECT_EQ(reference, replay.Lap());
+			EXPECT_TRUE(freeze.Frozen());
+			ASSERT_TRUE(freeze.Restore());
+			EXPECT_EQ(reference, replay.Lap());
+			EXPECT_EQ(reference, replay.Lap());
+			ASSERT_EQ(Freeze::State::Live, pass->Status.load());
+			freeze.Cancel();
+			EXPECT_FALSE(freeze.Active());
+		}
+	}
+
 	TEST_F(RackFreeze, ReleaseRetriesStayUnderThePrintAndFinishBeforeFrozen)
 	{
 		Replay replay;

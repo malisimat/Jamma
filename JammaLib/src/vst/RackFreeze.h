@@ -11,7 +11,9 @@ namespace vst
 	class RackFreeze
 	{
 	public:
-		enum class State { Live, Waiting, Capturing, Checking, Switching, Releasing, Frozen, Cancelled, Changed, Skipped, Discontinuity, Invalid };
+		enum class State { Live, Waiting, Capturing, Checking, Switching, Releasing, Frozen,
+			RestoreRequested, Warming, Cancelled, Changed, Skipped, Discontinuity, Invalid };
+		enum class Failure { None, Headroom, Processing, Cancelled };
 		struct Format
 		{
 			unsigned int Length, Channels;
@@ -38,6 +40,9 @@ namespace vst
 			unsigned int History = 0u, Following = 0u;
 			double Expected = -1.0;
 			unsigned int ReleaseBlocks = 0u;
+			unsigned int WarmFrames = 0u;
+			std::atomic<bool> StopWarm{false};
+			std::atomic<Failure> RestoreFailure{Failure::None};
 		};
 
 		// Structural writer only. Cancellation never waits for a callback.
@@ -45,6 +50,8 @@ namespace vst
 		std::shared_ptr<Pass> Current() const noexcept { return _pass.load(); }
 		void Cancel();
 		bool Validate(std::uint64_t id);
+		bool Restore();
+		void Boundary(bool headroom, bool interrupted) noexcept;
 		bool Frozen() const noexcept;
 		State AudioState() const noexcept;
 		bool Read(std::span<float* const> channels, unsigned int frames, double phase,
@@ -53,11 +60,12 @@ namespace vst
 		bool Active() const noexcept { return _pass.has_value(); }
 		// Audio writer only. A missing lease always leaves the original signal alone.
 		void Observe(Format layout, double phase, bool stable, bool processed,
-			std::span<float* const> channels, unsigned int frames) noexcept;
+			std::span<float* const> channels, unsigned int frames,
+			const audio::PlaybackRateBlock* rate = nullptr, double baseline = 1.0) noexcept;
 	private:
 		static bool CleanSeam(const Pass& pass) noexcept;
 		static void Render(const Print& print, std::span<float* const> channels, unsigned int frames,
-			double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend) noexcept;
+			double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse = false) noexcept;
 		base::PublishedAudioSnapshot<Pass> _pass;
 	};
 }

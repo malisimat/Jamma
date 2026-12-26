@@ -1134,7 +1134,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		const auto revision = source ? source->PublishedStateAtAudioBoundary() : std::nullopt;
 		freeze.Observe({length, width, revision ? revision->Revision : 0u, 0, rack.GetLatencySamples(), true},
 			phase, revision && !IsMuted() && TakeState() == STATE_PLAYING && _playbackRateBlock.IsConstant()
-			&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0, processed, buffers, sampsToRead);
+			&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0, processed, buffers, sampsToRead, &_playbackRateBlock);
 	};
 	if (hasStreamLanes)
 		for (const auto& lane : prepared->MidiStreamLanes)

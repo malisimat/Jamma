@@ -349,7 +349,7 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 	// Bounce renders keep the established audio-only source-capture coordinates.
 	if (!trigger)
 	{
-		_DeliverMidiBlock(*state, sampsToRead, blockStartSample);
+		_DeliverMidiBlock(*state, sampsToRead, blockStartSample, dac);
 		_audioRenderedStateGeneration = state->Generation;
 	}
 	auto stationSink = std::dynamic_pointer_cast<MultiAudioSink>(ptr);
@@ -554,7 +554,7 @@ void Station::_MixRackOutputTails(const AudioState& state, unsigned int sampsToR
 }
 
 void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRead,
-	std::uint32_t blockStartSample) noexcept
+	std::uint32_t blockStartSample, const audio::DacRenderContext* dac) noexcept
 {
 	midi::MidiDelivery::BeginRetiredBlock(state.Midi, blockStartSample, sampsToRead);
 	vst::HostTimeState hostTime;
@@ -587,6 +587,8 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 	for (const auto& rack : state.Midi.Racks)
 		if (rack.Chain)
 		{
+			if (rack.Chain->Freeze().Active())
+				rack.Chain->Freeze().Boundary(!dac || dac->RestoreHeadroom, _midiBlockDiscontinuity || (dac && dac->Interrupted));
 			rack.Chain->BeginPrintBlock();
 			if (rack.Chain->Freeze().Frozen()) continue;
 			rack.Chain->UpdateHostTime(hostTime);

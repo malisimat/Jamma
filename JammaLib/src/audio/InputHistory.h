@@ -44,5 +44,7 @@ namespace audio
     {
         InputHistoryView History;
         LiveInputMonitor* Monitor = nullptr;
+        bool Interrupted = false;
+        bool RestoreHeadroom = true;
     };
 }

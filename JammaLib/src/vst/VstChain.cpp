@@ -25,7 +25,8 @@ void VstChain::BeginPrintBlock() noexcept
 {
 	if (!_printGate && !_freeze->Active()) return;
 	const auto state = _freeze->AudioState();
-	_printGate = state == RackFreeze::State::Releasing || state == RackFreeze::State::Frozen;
+	_printGate = state == RackFreeze::State::Releasing || state == RackFreeze::State::Frozen
+		|| state == RackFreeze::State::RestoreRequested;
 	for (const auto& plugin : _plugins)
 		if (plugin)
 		{

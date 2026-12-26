@@ -468,7 +468,7 @@ namespace engine
 		// Update host time, begin each prepared processor and dispatch MIDI once
 		// before any child audio render. The wrapping device timestamp is shared.
 		void _DeliverMidiBlock(const AudioState& state, unsigned int sampsToRead,
-			std::uint32_t blockStartSample) noexcept;
+			std::uint32_t blockStartSample, const audio::DacRenderContext* dac = nullptr) noexcept;
 
 
 		// Cancel and remove without resetting resources borrowed by callback snapshots.
