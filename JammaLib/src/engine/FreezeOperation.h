@@ -2,11 +2,16 @@
 
 #include "../vst/RackFreeze.h"
 #include <string>
+#include <functional>
+namespace midi { class MidiLoop; }
+namespace vst { class IVstPlugin; }
 
 namespace vst { class VstChain; }
 namespace engine
 {
 	class Station;
+	class LoopTake;
+	class Loop;
 
 	// Structural side only. Resolve the actual accepted lane, never the
 	// requested configuration or an editor's index in an older publication.
@@ -18,5 +23,52 @@ namespace engine
 			vst::VstChain& chain, std::uint64_t id, std::size_t available, std::string& reason);
 		static std::shared_ptr<vst::RackFreeze::Pass> PreparePrivate(Station& station,
 			vst::VstChain& chain, std::uint64_t id, std::size_t available, std::string& reason);
+		struct Scope
+		{
+			Station* Bus;
+			LoopTake* Take = nullptr;
+			Loop* Leaf = nullptr;
+			const midi::MidiLoop* Stream = nullptr;
+			bool operator==(const Scope&) const = default;
+		};
+		struct Summary
+		{
+			unsigned int Total = 0u, Frozen = 0u;
+			bool Direct = false;
+			std::string Parent;
+		};
+		enum class Action { Freeze, Unfreeze, ParentOnly };
+		using Session = std::span<const std::shared_ptr<Station>>;
+		using Editor = std::function<bool(const vst::IVstPlugin*)>;
+		static constexpr std::size_t SessionBytes = 512u * 1024u * 1024u;
+		static Summary Inspect(Scope scope);
+		static std::size_t Available(Session stations, std::size_t budget = SessionBytes);
+		bool Start(Session stations, Scope scope, Action action, Editor editor = {});
+		void Tick(Session stations);
+		void Cancel();
+		bool Busy() const { return !_targets.empty(); }
+		bool Includes(Scope scope) const { return Busy() && _scope == scope; }
+		const std::string& Status() const { return _status; }
+	private:
+		struct Target
+		{
+			Scope Owner;
+			std::shared_ptr<vst::VstChain> Rack;
+			std::string Name;
+		};
+		static std::vector<Target> Targets(Scope scope);
+		static std::vector<std::uint64_t> Dependencies(const Target& target);
+		static std::string Covered(Scope scope);
+		void _Finish(std::string failure = {});
+		Scope _scope{};
+		Editor _editor;
+		Action _action{};
+		std::vector<Target> _targets;
+		std::shared_ptr<vst::RackFreeze::Pass> _pass;
+		std::vector<std::uint64_t> _dependencies;
+		std::string _status, _failure;
+		std::uint64_t _id = 0u;
+		std::size_t _index = 0u, _done = 0u;
+		bool _cancel = false;
 	};
 }

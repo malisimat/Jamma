@@ -80,6 +80,45 @@ namespace test::freeze
 		};
 	};
 
+	TEST_F(RackFreeze, ScopeSkipsSharedSynthKeepsSuccessAndRestoresInReverse)
+	{
+		using Operation = engine::FreezeOperation;
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
+		const std::array<std::shared_ptr<engine::Station>, 1> stations{replay.Bus};
+		Operation op;
+		Operation::Scope scope{replay.Bus.get()};
+		const auto reference = replay.Lap();
+		const auto run = [&] {
+			for (auto i = 0u; i < 20u && op.Busy(); ++i)
+			{
+				op.Tick(stations);
+				EXPECT_EQ(reference, replay.Lap());
+			}
+			EXPECT_FALSE(op.Busy()) << op.Status();
+		};
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
+		op.Tick(stations);
+		ASSERT_FALSE(op.Start(stations, scope, Operation::Action::Freeze));
+		EXPECT_EQ(0u, Operation::Available(stations, 64u));
+		op.Cancel();
+		op.Tick(stations);
+		EXPECT_EQ(0u, Operation::Inspect(scope).Frozen);
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
+		run();
+		EXPECT_EQ(2u, Operation::Inspect(scope).Frozen) << op.Status();
+		EXPECT_NE(std::string::npos, op.Status().find("Shared"));
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
+		run();
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Unfreeze));
+		op.Tick(stations);
+		EXPECT_EQ(vst::RackFreeze::State::RestoreRequested, replay.Takes[1]->PreparedVstChain()->Freeze().AudioState());
+		EXPECT_TRUE(replay.Takes[0]->MidiStreamRacks().front().Chain->Freeze().Frozen());
+		run();
+		EXPECT_EQ(0u, Operation::Inspect(scope).Frozen);
+		EXPECT_EQ(Operation::SessionBytes, Operation::Available(stations));
+	}
+
 	TEST_F(RackFreeze, WarmupRestoresOnlyAfterCleanProcessingAndPreservesPrintOnFailure)
 	{
 		using Freeze = vst::RackFreeze;
