@@ -136,27 +136,6 @@
 1 rename_cancel
 1 rename_cancel_over
 1 rename_cancel_down
-1 vst_freeze
-1 vst_freeze_over
-1 vst_freeze_down
-1 vst_freeze_cancel
-1 vst_freeze_cancel_over
-1 vst_freeze_cancel_down
-1 vst_unfreeze
-1 vst_unfreeze_over
-1 vst_unfreeze_down
-1 vst_unfreeze_fx
-1 vst_unfreeze_fx_over
-1 vst_unfreeze_fx_down
-1 vst_frozen
-1 vst_frozen_over
-1 vst_frozen_down
-1 vst_frozen_warning
-1 vst_frozen_warning_over
-1 vst_frozen_warning_down
-1 vst_frozen_lock
-1 vst_frozen_lock_over
-1 vst_frozen_lock_down
 1 vst_empty ninepatch 10 10
 1 vst_empty_over ninepatch 10 10
 1 vst_empty_down ninepatch 10 10

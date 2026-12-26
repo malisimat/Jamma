@@ -37,7 +37,7 @@ namespace engine
 			bool Direct = false, Missing = false, MissingPlugin = false;
 			std::string Parent;
 		};
-		enum class Action { Freeze, Unfreeze, ParentOnly };
+		enum class Action { Freeze, Unfreeze };
 		using Session = std::span<const std::shared_ptr<Station>>;
 
 		static constexpr std::size_t SessionBytes = 512u * 1024u * 1024u;

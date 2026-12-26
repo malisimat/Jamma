@@ -152,7 +152,7 @@ FreezeOperation::Summary FreezeOperation::Inspect(Scope scope)
 	{
 		if (target.Owner != scope) continue;
 		++result.Total;
-		if (target.Rack->Freeze().FixedLatency() < 0) continue;
+		if (!target.Rack->Freeze().Frozen()) continue;
 		++result.Frozen;
 		result.Direct |= target.Owner == scope;
 		if (const auto pass = target.Rack->Freeze().Current())

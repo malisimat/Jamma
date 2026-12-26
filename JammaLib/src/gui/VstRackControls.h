@@ -121,7 +121,7 @@ namespace gui
 		static Freeze::Scope _Scope(const Target& owner)
 			{ return {owner.Station.get(), owner.Take.get(), owner.Loop.get(), owner.Stream.get()}; }
 		void _FreezeModel(const Target& owner, GuiVstRack::Model& model) const;
-		void _PumpFreeze(const Intent& intent, bool confirmed = false);
+		void _PumpFreeze(const Intent& intent);
 		Freeze _freeze;
 		Host _host;
 		// UI thread only. An intent owns the exact hierarchy before any modal pump.

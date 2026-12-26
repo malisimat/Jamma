@@ -23,7 +23,7 @@ namespace gui
 		using Routes = std::array<midi::MidiChannelRoute, 16>;
 		struct Command
 		{
-			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi, WriteTemplate, RetryCaptureRack, Freeze, CancelFreeze, Unfreeze, UnfreezeFx };
+			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi, WriteTemplate, RetryCaptureRack, Freeze, CancelFreeze, Unfreeze };
 			Kind Operation = Kind::Slot;
 			std::string Identity;
 			std::size_t Ordinal = 0u;
@@ -56,15 +56,12 @@ namespace gui
 			bool UseRedChannelText = false;
 			bool operator==(const TemplateCable&) const = default;
 		};
-		enum class FreezeBadge { None, Frozen, Warning, Locked };
 		struct Model
 		{
 			std::string OwnerName;
 			std::string Heading;
-			// Freeze, Cancel, Unfreeze scope, Unfreeze parent only.
-			std::array<bool, 4> FreezeActions{};
-			bool FreezeEnabled = false;
-			FreezeBadge Badge = FreezeBadge::None;
+			std::optional<Command::Kind> FreezeAction;
+			float FreezeProgress = 0.f;
 			std::string FreezeInfo;
 			std::function<void(std::string)> ShowStatus;
 			bool ShowStructureControls = true;
@@ -102,7 +99,7 @@ namespace gui
 		bool ChannelShownActive(unsigned int channel) const noexcept;
 		std::size_t PageOffset() const noexcept { return _pageOffset; }
 		std::shared_ptr<GuiButton> AppendButton() const;
-		std::shared_ptr<GuiButton> FreezeButton(Command::Kind action) const;
+		std::shared_ptr<GuiButton> FreezeButton() const;
 		std::shared_ptr<GuiToggle> ChannelsExpander() const;
 		std::shared_ptr<GuiButton> SlotButton(std::size_t index) const;
 		std::shared_ptr<GuiButton> SlotControl(std::size_t index, Command::Kind operation) const;
@@ -216,9 +213,8 @@ namespace gui
 		std::vector<std::shared_ptr<base::GuiElement>> _sourceSockets;
 		std::shared_ptr<GuiScrollPanel> _scroll;
 		std::shared_ptr<GuiPanel> _content;
-		std::array<std::shared_ptr<Button>, 4> _freezeButtons;
-		std::array<std::shared_ptr<Button>, 3> _freezeBadges;
-		unsigned int _HeaderHeight() const;
+		std::shared_ptr<Button> _freezeButton;
+		void _DrawFreeze(graphics::GlDrawContext& context);
 		unsigned int _FreezeHeight() const;
 		std::shared_ptr<Button> _append, _recover, _clearRoutes, _diagnostic, _previous, _next;
 		std::shared_ptr<Expander> _collapse;

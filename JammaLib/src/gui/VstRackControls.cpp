@@ -355,60 +355,45 @@ void VstRackControls::_FreezeModel(const Target& owner, GuiVstRack::Model& model
 {
 	const auto scope = _Scope(owner);
 	const auto info = Freeze::Inspect(scope);
-	const auto active = _freeze.Includes(scope);
-	model.FreezeEnabled = active || (!info.MissingPlugin && model.Editable && info.Parent.empty() && !model.Inactive);
-	model.FreezeActions = { !active && info.Total > info.Frozen && !info.Direct, active,
-		!active && info.Frozen > 0u, !active && info.Direct && info.Frozen > 1u };
+	using Kind = GuiVstRack::Command::Kind;
 	model.ShowStatus = [this, life = std::weak_ptr<int>(_lifetime)](std::string text) {
 		if (!life.expired()) _Feedback(std::move(text));
 	};
-	using Badge = GuiVstRack::FreezeBadge;
-	if (active) model.Heading = _freeze.Progress();
-	else if (!info.Parent.empty())
+	if (_freeze.Includes(scope))
 	{
-		model.FreezeActions = {};
-		model.Badge = Badge::Locked;
-		model.FreezeInfo = "Unfreeze " + info.Parent + " first";
+		model.FreezeAction = Kind::CancelFreeze;
+		model.FreezeProgress = _freeze.Fraction(scope);
+		model.FreezeInfo = "Cancel freeze";
 	}
-	else if (info.Frozen)
+	else if (info.Direct)
 	{
-		model.Badge = info.Missing || info.MissingPlugin ? Badge::Warning : Badge::Frozen;
-		if (info.MissingPlugin) model.FreezeActions = {};
-		model.FreezeInfo = info.Missing ? "Missing or damaged print. Restore the files and reopen the JAM." :
-			info.MissingPlugin ? "Frozen audio is playing. Restore the missing plug-in and reopen the JAM to unfreeze." :
-			info.Frozen < info.Total ? std::to_string(info.Frozen) + " of " + std::to_string(info.Total) + " racks frozen. Freeze again to retry." :
-			"Frozen. Unfreeze to edit.";
+		model.FreezeAction = Kind::Unfreeze;
+		model.FreezeInfo = info.Missing ? "Unfreeze | Missing or damaged print. Restore the files and reopen the JAM." :
+			info.MissingPlugin ? "Unfreeze | Restore the missing plug-in at its saved path and try again." : "Unfreeze";
+	}
+	else if (info.Total && model.Editable && !model.Inactive)
+	{
+		model.FreezeAction = Kind::Freeze;
+		model.FreezeInfo = info.Parent.empty() ? "Freeze" : "Freeze | Waiting for " + info.Parent + " to wake";
 	}
 }
 
-void VstRackControls::_PumpFreeze(const Intent& intent, bool confirmed)
+void VstRackControls::_PumpFreeze(const Intent& intent)
 {
 	using Kind = GuiVstRack::Command::Kind;
 	const auto kind = intent.RackCommand->Operation;
 	const auto scope = _Scope(intent.Owner);
-	const auto label = scope.Leaf || scope.Stream ? "Loop" : scope.Take ? "Take" : "Station";
-	const auto action = kind == Kind::Freeze ? Freeze::Action::Freeze :
-		kind == Kind::UnfreezeFx ? Freeze::Action::ParentOnly : Freeze::Action::Unfreeze;
 	{
 		std::scoped_lock lock(_host.Mutex);
-		if (kind == Kind::CancelFreeze)
-		{
-			_freeze.Cancel(scope);
-			return;
-		}
 		if (!_AvailableLocked(intent.Owner)) return;
-		if (confirmed || action != Freeze::Action::Freeze)
-		{
-			_freeze.Start(_host.Stations, scope, action);
+		const auto revision = scope.Leaf ? scope.Leaf->RackRevision() :
+			scope.Take ? scope.Take->RackRevision() : scope.Bus->RackRevision();
+		if (revision != intent.RackCommand->Revision) return;
+		if (kind == Kind::CancelFreeze) _freeze.Cancel(scope);
+		else if (_freeze.Start(_host.Stations, scope, kind == Kind::Freeze ? Freeze::Action::Freeze : Freeze::Action::Unfreeze))
 			return;
-		}
 	}
-	std::string locks = scope.Leaf || scope.Stream ? "The selected source, routing and rack will lock." :
-		scope.Take ? "Child sources and racks lock. Take FX also lock the child mix." :
-		"Sources and racks lock. Station FX also lock take faders, mutes and routing.";
-	_RequestConfirmation(intent, {}, intent.RackCommand->Revision, std::string("Freeze ") + label,
-		locks + " Close target editors first. Speed changes affect pitch and effect timing, including MIDI. "
-		"Grid changes apply after Unfreeze. Shared and live instruments stay live.", "Freeze");
+	_Feedback(_freeze.Status());
 }
 
 void VstRackControls::Pump()
@@ -595,11 +580,6 @@ void VstRackControls::_CompleteConfirmation()
 	auto confirmation = std::move(*_confirmation); _confirmation.reset();
 	if (!confirmation.Decision->value()) return;
 	const auto& intent = confirmation.Captured;
-	if (intent.RackCommand && intent.RackCommand->Operation == GuiVstRack::Command::Kind::Freeze)
-	{
-		_PumpFreeze(intent, true);
-		return;
-	}
 	const auto& station = intent.Owner.Station;
 	if (intent.Owner.LiveDepth)
 	{
