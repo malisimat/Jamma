@@ -1512,3 +1512,35 @@ TEST(RecordedPlaybackLatency, FreezeTakeReusesChildAndKeepsItsClockRunning)
 	EXPECT_EQ(leafCalls, leaf->ProcessCalls);
 	EXPECT_TRUE(child->Freeze().Frozen());
 }
+
+TEST(RecordedPlaybackLatency, FreezeStationMutesThePrintAndRestoresOnlyTheDelay)
+{
+	RecordedChildLatencyFixture fixture(true);
+	const auto takeFx = fixture.Install(fixture.Take, vst::RenderRole::Effect, 0u);
+	const auto delay = fixture.Install(fixture.Station, vst::RenderRole::Effect, 9u);
+	fixture.Station->CommitChanges();
+	const auto child = fixture.Take->PreparedVstChain();
+	const auto parent = engine::FreezeOperation::StationChain(*fixture.Station);
+	ASSERT_TRUE(parent);
+	std::string reason;
+	for (const auto& rack : {child, parent})
+	{
+		ASSERT_TRUE(engine::FreezeOperation::PrepareEffects(*fixture.Station, *rack, 42, 65536, reason)) << reason;
+		fixture.Render(6);
+		ASSERT_TRUE(rack->Freeze().Validate(42));
+		fixture.Render(2);
+		ASSERT_TRUE(rack->Freeze().Frozen());
+	}
+	const auto calls = delay->ProcessCalls;
+	const auto childCalls = takeFx->ProcessCalls;
+	fixture.ExpectImpulses(fixture.Render(), {46u, 302u}, 1.0f);
+	fixture.Station->SetRetainedMuted(true);
+	fixture.ExpectImpulses(fixture.Render(), {}, 0.0f);
+	fixture.Station->SetRetainedMuted(false);
+	EXPECT_EQ(calls, delay->ProcessCalls);
+	ASSERT_TRUE(parent->Freeze().Restore());
+	fixture.ExpectImpulses(fixture.Render(), {46u, 302u}, 1.0f);
+	EXPECT_GT(delay->ProcessCalls, calls);
+	EXPECT_EQ(childCalls, takeFx->ProcessCalls);
+	EXPECT_TRUE(child->Freeze().Frozen());
+}

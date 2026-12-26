@@ -13,6 +13,7 @@ namespace engine
 	class FreezeOperation
 	{
 	public:
+		static std::shared_ptr<vst::VstChain> StationChain(const Station& station);
 		static std::shared_ptr<vst::RackFreeze::Pass> PrepareEffects(Station& station,
 			vst::VstChain& chain, std::uint64_t id, std::size_t available, std::string& reason);
 		static std::shared_ptr<vst::RackFreeze::Pass> PreparePrivate(Station& station,

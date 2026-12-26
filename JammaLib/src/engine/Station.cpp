@@ -352,8 +352,10 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 		_DeliverMidiBlock(*state, sampsToRead, blockStartSample, dac);
 		_audioRenderedStateGeneration = state->Generation;
 	}
+	const bool printing = !trigger && vstActive && chain->Freeze().Active();
+	const bool covered = printing && chain->Freeze().Frozen();
 	auto stationSink = std::dynamic_pointer_cast<MultiAudioSink>(ptr);
-	for (auto index = std::size_t{0u}; index < state->OwnedLoopTakes.size(); ++index)
+	for (auto index = std::size_t{0u}; !covered && index < state->OwnedLoopTakes.size(); ++index)
 		if (const auto& take = state->OwnedLoopTakes[index])
 			take->WriteBlock(stationSink, trigger, indexOffset, numSamps, trigger ? nullptr : dac,
 				state->TakeRenders[index].get());
@@ -364,12 +366,23 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 		_MixRackOutputTails(*state, sampsToRead);
 	}
 	_MixRackGroups(*state, state->StationGroups, sampsToRead, !trigger);
-	if (vstActive)
+	if (printing)
+	{
+		const auto index = chain->Freeze().Layout().TakeIndex;
+		if (index < state->OwnedLoopTakes.size())
+			state->OwnedLoopTakes[index]->ProcessPrintedBus(*state->TakeRenders[index], *chain,
+				state->VstBlockPtrs, state->InstrumentPtrs, sampsToRead, !indexOffset && !RetainedMuted());
+		else
+			for (auto* channel : state->VstBlockPtrs) std::fill_n(channel, sampsToRead, 0.0f);
+	}
+	else if (vstActive)
 		chain->ProcessRack(state->VstBlockPtrs.data(), state->InstrumentPtrs.data(),
 			static_cast<int>(state->VstRenderChannels), sampsToRead, !trigger);
 
 	if (!trigger) midi::MidiDelivery::RecoverSkippedBlocks(state->Midi);
-	auto masterLevel = static_cast<float>(_masterMixer->Level());
+	// Child mutes sit upstream of the bus print. Retained Station mute
+	// must still silence it, including during a warm restore.
+	auto masterLevel = printing && RetainedMuted() ? 0.0f : static_cast<float>(_masterMixer->Level());
 	auto masterPeak = 0.0f;
 
 	// Drive any wired parameter automation. Runs independently of vstActive so a

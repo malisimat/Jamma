@@ -45,6 +45,12 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PreparePrivate(Station& 
 	return {};
 }
 
+std::shared_ptr<vst::VstChain> FreezeOperation::StationChain(const Station& station)
+{
+	const auto state = station._AudioStateSnapshot();
+	return state ? state->Midi.MidiChain : nullptr;
+}
+
 std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& station,
 	vst::VstChain& chain, std::uint64_t id, std::size_t available, std::string& reason)
 {
@@ -63,6 +69,11 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 				if (route.Index == i && route.Channels) return {};
 	}
 
+	const bool stationFx = state->Midi.MidiChain.get() == &chain;
+	reason = "Live or draining Station group";
+	if (stationFx && (state->ActiveTemplateChain || !state->StationGroups.empty()
+		|| !state->TransientGroups.empty() || !state->LatencySuspendedLiveGroups.empty()
+		|| !state->RackOutputTails.empty() || station.RetainedMuted())) return {};
 	vst::RackFreeze::Format layout{};
 	std::vector<unsigned int> periods;
 	const auto add = [&](unsigned int length, unsigned int take, unsigned int loop = UINT_MAX) {
@@ -83,9 +94,14 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 		const bool takeFx = render.Chain.get() == &chain;
 		const auto found = std::find_if(render.LoopChains.begin(), render.LoopChains.end(),
 			[&](const auto& rack) { return rack.get() == &chain; });
-		if (!takeFx && found == render.LoopChains.end()) continue;
+		if (!stationFx && !takeFx && found == render.LoopChains.end()) continue;
 		if (!take->IsCompletedRecording() || take->IsMuted() || !render.Audio) return {};
-		if (!takeFx)
+		if (stationFx && (!settled(render.Chain) || take->RecordingPlaybackRate() != state->OwnedLoopTakes.front()->RecordingPlaybackRate()))
+		{
+			reason = "Live take rack or different recording rates";
+			return {};
+		}
+		if (!stationFx && !takeFx)
 		{
 			const auto& loop = render.Audio->Loops[found - render.LoopChains.begin()];
 			if (!loop || loop->IsMuted() || loop->PlayState() != Loop::STATE_PLAYING) return {};
@@ -93,7 +109,9 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 			break;
 		}
 		layout.Bus = true;
-		layout.Channels = static_cast<unsigned int>(render.Audio->VstBlockPtrs.size());
+		layout.Channels = stationFx ? state->VstRenderChannels : static_cast<unsigned int>(render.Audio->VstBlockPtrs.size());
+		if (stationFx && render.Chain && render.Chain->Freeze().Frozen() && render.Chain->Freeze().Layout().Midi)
+			add(render.Chain->Freeze().Layout().Length, t);
 		reason = "Child still live or muted";
 		for (auto i = 0u; i < render.Audio->Loops.size(); ++i)
 		{
