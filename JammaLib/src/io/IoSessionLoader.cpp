@@ -153,6 +153,7 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 	utils::Size2d takeSize = { stationParams.Size.Width - (2 * gap.Width), takeHeight };
 	LoopTakeParams takeParams;
 	takeParams.Size = { 80, 80 };
+	takeParams.SampleRate = station->GetSampleRate();
 
 	auto takeCount = 0u;
 	for (auto takeStruct : stationStruct.LoopTakes)
@@ -182,8 +183,14 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 	}
 	if (frozen)
 	{
-		auto rack = FreezeFile::Read(stationStruct.VstChain, stationStruct.Id, dir, FreezeFile::Children(stationStruct));
+		auto rack = FreezeFile::Read(stationStruct.VstChain, stationStruct.Id, dir, FreezeFile::Children(stationStruct),
+			station->GetSampleRate(), FreezeFile::Children(stationStruct, true));
 		if (!rack || rackInactive) return std::nullopt;
+		const auto pass = rack->Freeze().Current();
+		const auto& layout = pass->Audio.Layout;
+		if (!layout.Bus || layout.TakeIndex >= stationStruct.LoopTakes.size()) return std::nullopt;
+		if (!FreezeFile::ValidAnchor(layout, stationStruct.LoopTakes[layout.TakeIndex])
+			|| station->GetLoopTakeSnapshot().size() != stationStruct.LoopTakes.size()) pass->Incomplete = true;
 		station->RestoreFrozen(stationStruct.VstChain, std::move(rack));
 	}
 	if (stationStruct.HasAudioRoutes && !station->RestoreAudioRoutes(stationStruct.AudioRoutes))

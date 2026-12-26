@@ -152,8 +152,11 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 			if (!io::JamFile::ValidSavedRouting(loopStruct.VstChain, loopStruct.MidiChannelRoutes)) return std::nullopt;
 			if (io::FreezeFile::Present(loopStruct.VstChain))
 			{
-				auto rack = io::FreezeFile::Read(loopStruct.VstChain, loopStruct.Id, dir);
+				auto rack = io::FreezeFile::Read(loopStruct.VstChain, loopStruct.Id, dir,
+					io::FreezeFile::Routes(loopStruct.MidiChannelRoutes, loopStruct.AllowedMidiChannels), takeParams.SampleRate);
 				if (!rack) return std::nullopt;
+				const auto layout = rack->Freeze().Layout();
+				if (layout.Bus || layout.Channels != 1u || layout.Length != loopStruct.Length) return std::nullopt;
 				loop.value()->RestoreFrozen(loopStruct.VstChain, std::move(rack));
 			}
 			else for (const auto& vstEntry : loopStruct.VstChain)
@@ -256,14 +259,16 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	for (auto& lane : take->_midiStreamRacks)
 		if (io::FreezeFile::Present(lane.Configuration.Entries))
 		{
-			lane.Chain = io::FreezeFile::Read(lane.Configuration.Entries, lane.Stream->Id(), dir);
-			if (!lane.Chain) return std::nullopt;
+			lane.Chain = io::FreezeFile::Read(lane.Configuration.Entries, lane.Stream->Id(), dir, {}, takeParams.SampleRate);
+			if (!lane.Chain || lane.Chain->Freeze().Layout().Length != lane.Stream->LoopLengthSamps()) return std::nullopt;
 		}
 	if (io::FreezeFile::Present(takeStruct.VstChain))
 	{
-		auto rack = io::FreezeFile::Read(takeStruct.VstChain, takeStruct.Id, dir, io::FreezeFile::Children(takeStruct));
+		auto rack = io::FreezeFile::Read(takeStruct.VstChain, takeStruct.Id, dir, io::FreezeFile::Children(takeStruct),
+			takeParams.SampleRate, io::FreezeFile::Children(takeStruct, true));
 		if (!rack) return std::nullopt;
-		if (take->_backLoops.size() != takeStruct.Loops.size() || take->_midiLoops.size() != takeStruct.MidiStreams.size())
+		if (!io::FreezeFile::ValidAnchor(rack->Freeze().Layout(), takeStruct) ||
+			take->_backLoops.size() != takeStruct.Loops.size() || take->_midiLoops.size() != takeStruct.MidiStreams.size())
 			rack->Freeze().Current()->Incomplete = true;
 		take->_vstRack.RestoreFrozen(takeStruct.VstChain, std::move(rack));
 	}

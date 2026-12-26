@@ -23,9 +23,12 @@ namespace io
 			const std::string& prefix, const std::string& owner, unsigned int rate, double baseline,
 			const std::string& children = {});
 		static std::shared_ptr<vst::VstChain> Read(const Entries& entries, const std::string& owner,
-			const std::wstring& directory, const std::string& children = {});
-		static std::string Children(const JamFile::LoopTake& take);
-		static std::string Children(const JamFile::Station& station);
+			const std::wstring& directory, const std::string& children = {}, float rate = 0.f,
+			const std::string& legacyChildren = {});
+		static std::string Routes(const std::array<midi::MidiChannelRoute, 16>& routes, const std::vector<int>& allowed);
+		static std::string Children(const JamFile::LoopTake& take, bool legacy = false);
+		static std::string Children(const JamFile::Station& station, bool legacy = false);
+		static bool ValidAnchor(const vst::RackFreeze::Format& layout, const JamFile::LoopTake& take);
 		static bool Activate(vst::VstChain& chain, float sampleRate);
 	private:
 		static std::uint32_t Checksum(const char* bytes, std::size_t size) noexcept;

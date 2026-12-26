@@ -679,9 +679,17 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	auto parent = std::make_shared<vst::VstChain>();
 	auto delay = std::make_shared<ExportStateProbe>();
 	delay->SetStateId("delay");
+	auto keys = std::make_shared<ExportStateProbe>();
+	auto bass = std::make_shared<ExportStateProbe>();
+	keys->SetStateId("keys");
+	bass->SetStateId("bass");
+	parent->AddSlot(keys, "g1");
+	parent->AddSlot(bass, "g2");
 	parent->AddSlot(delay);
-	station->RestoreFrozen({{"not-installed.dll", false, {}, "delay"}}, parent);
-	auto busPass = parent->Freeze().Prepare({128u, 2u, 0u, 0, 0, false, true, 0u, 0u}, 2u, 8192u);
+	station->RestoreFrozen({{"not-installed.dll", false, {}, "keys", true, true, "g1"},
+		{"not-installed.dll", false, {}, "bass", true, true, "g2"},
+		{"not-installed.dll", false, {}, "delay"}}, parent);
+	auto busPass = parent->Freeze().Prepare({128u, 2u, 0u, 0, 0, false, true, 0u, 0u, true}, 2u, 8192u);
 	ASSERT_TRUE(busPass);
 	busPass->Audio.Samples[130] = -0.63548f;
 	busPass->Status.store(vst::RackFreeze::State::Frozen);
@@ -712,7 +720,8 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 			io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, stream, nullptr, mutex, nullptr, folder.wstring());
 	};
 	pass->Status.store(vst::RackFreeze::State::Switching);
-	EXPECT_FALSE(save(station, dir.Path));
+	Directory pending;
+	EXPECT_TRUE(save(station, pending.Path));
 	pass->Status.store(vst::RackFreeze::State::Frozen);
 	ASSERT_TRUE(save(station, dir.Path));
 	std::ifstream manifest(dir.Path / "session.jam");
@@ -727,6 +736,17 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	auto unsafe = saved.VstChain;
 	unsafe.front().Frozen.insert(unsafe.front().Frozen.find("session"), "../");
 	EXPECT_FALSE(io::FreezeFile::Read(unsafe, saved.Id, dir.Path.wstring()));
+	auto legacy = saved.VstChain;
+	legacy.front().Frozen = "JAMF32LE 1 old.jamfreeze \"" + saved.Id
+		+ "\" 44100 1 128 1 0 0 0 0 0 4294967295 0 0 2166136261 1 \"missing-fx\" 1 0 0 0 0 1 0 0";
+	const io::FreezeFile::Asset old{"old.jamfreeze", legacy.front().Frozen, pass};
+	std::ofstream(dir.Path / old.File, std::ios::binary) << old.Bytes();
+	const auto original = io::FreezeFile::Read(legacy, saved.Id, dir.Path.wstring());
+	ASSERT_TRUE(original && original->Freeze().Frozen());
+	EXPECT_EQ(pass->Audio.Samples, original->Freeze().Current()->Audio.Samples);
+	const auto stale = io::FreezeFile::Read(legacy, saved.Id, dir.Path.wstring(), {}, 44100.f, "changed");
+	ASSERT_TRUE(stale && stale->Freeze().Current()->Incomplete);
+	EXPECT_FALSE(stale->Freeze().Frozen());
 	StationParams params;
 	params.Size = {200u, 300u};
 	auto restored = Station::FromFile(params, Station::GetMixerParams(params.Size, audio::MergeMixBehaviourParams{}),
@@ -736,6 +756,12 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	const auto restoredBus = engine::FreezeOperation::StationChain(**restored);
 	ASSERT_TRUE(restoredBus && restoredBus->Freeze().Frozen());
 	EXPECT_FALSE(restoredBus->Freeze().Current()->Incomplete);
+	EXPECT_TRUE(restoredBus->Freeze().Layout().Grouped);
+	EXPECT_EQ("g2", restoredBus->SlotGroupId(1));
+	EXPECT_TRUE(restoredBus->Freeze().Current()->MissingPlugin);
+	auto changed = jam->Stations.front().VstChain;
+	changed[1].GroupId = "g1";
+	EXPECT_FALSE(io::FreezeFile::Read(changed, jam->Stations.front().Id, dir.Path.wstring()));
 	EXPECT_EQ(busPass->Audio.Samples, restoredBus->Freeze().Current()->Audio.Samples);
 	const auto loaded = (*restored)->GetLoopTakeSnapshot().at(0)->GetLoops().at(0);
 	const auto rack = loaded->PreparedVstChain();
@@ -753,7 +779,8 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	EXPECT_EQ(saved.VstChain.front().State, resaved->Stations[0].LoopTakes[0].Loops[0].VstChain.front().State);
 	for (const auto& file : std::filesystem::directory_iterator(dir.Path))
 		if (file.path().extension() == ".jamfreeze") std::ofstream(file.path(), std::ios::binary) << "broken";
-	const auto damaged = io::FreezeFile::Read(saved.VstChain, saved.Id, dir.Path.wstring());
+	const auto damaged = io::FreezeFile::Read(saved.VstChain, saved.Id, dir.Path.wstring(),
+		io::FreezeFile::Routes(saved.MidiChannelRoutes, saved.AllowedMidiChannels));
 	ASSERT_TRUE(damaged && damaged->Freeze().Frozen());
 	ASSERT_TRUE(damaged->Freeze().Current()->Missing);
 	float sample = 0.8f;

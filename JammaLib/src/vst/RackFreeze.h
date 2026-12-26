@@ -50,6 +50,7 @@ namespace vst
 			bool Incomplete = false;
 			bool MissingPlugin = false;
 			unsigned int SampleRate = 0u;
+			std::atomic<std::uint64_t> ReopenedInputs{0u};
 			std::uint64_t Id = 0;
 			std::atomic<State> Status{State::Waiting};
 			std::atomic<unsigned int> Copied{0u};

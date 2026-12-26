@@ -55,7 +55,13 @@ void RackFreeze::CheckInputs(std::uint64_t revision) noexcept
 {
 	auto pass = _pass.borrow();
 	if (!pass) return;
-	if (pass->Audio.Layout.Inputs && pass->Audio.Layout.Inputs != revision)
+	auto expected = pass->Audio.Layout.Inputs;
+	if (pass->SampleRate)
+	{
+		expected = pass->ReopenedInputs.load(std::memory_order_acquire);
+		if (!expected && pass->ReopenedInputs.compare_exchange_strong(expected, revision)) return;
+	}
+	if (expected && expected != revision)
 		pass->Invalidated.store(true, std::memory_order_release);
 }
 

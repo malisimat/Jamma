@@ -667,7 +667,8 @@ namespace io
 						auto jamLoop = loop->ToJamFile(wavFilename, savedState);
 						if (loop->LoopLength()) jamLoop.BodyPlayIndex = static_cast<unsigned long>(ninjam::PositiveModulo(
 							static_cast<std::int64_t>(jamLoop.BodyPlayIndex) + take->SavedSharedPlaybackOffset(), loop->LoopLength()));
-						if (!capture(jamLoop.VstChain, loop->PreparedVstChain(), jamLoop.Id, jamTake.RecordingPlaybackRate)) return false;
+						if (!capture(jamLoop.VstChain, loop->PreparedVstChain(), jamLoop.Id, jamTake.RecordingPlaybackRate,
+							FreezeFile::Routes(jamLoop.MidiChannelRoutes, jamLoop.AllowedMidiChannels))) return false;
 						jamTake.Loops.push_back(std::move(jamLoop));
 						emittedLoopIndices.push_back(loopIndex);
 						// Route rows and audio mixer levels follow emitted loop ordinals.
@@ -775,8 +776,11 @@ namespace io
 					jamStation.LoopTakes.push_back(std::move(jamTake));
 				}
 
-				if (!capture(jamStation.VstChain, engine::FreezeOperation::StationChain(*station), jamStation.Id,
-					jamStation.LoopTakes.empty() ? 1.0 : jamStation.LoopTakes.front().RecordingPlaybackRate,
+				const auto busRack = engine::FreezeOperation::StationChain(*station);
+				const auto anchor = busRack ? busRack->Freeze().Layout().TakeIndex : 0u;
+				const auto stationRate = anchor < jamStation.LoopTakes.size() ? jamStation.LoopTakes[anchor].RecordingPlaybackRate : 1.0;
+				if (!capture(jamStation.VstChain, busRack, jamStation.Id,
+					stationRate,
 					FreezeFile::Children(jamStation))) return false;
 				jam.Stations.push_back(std::move(jamStation));
 			}
