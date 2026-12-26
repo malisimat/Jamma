@@ -377,8 +377,11 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 			for (auto* channel : state->VstBlockPtrs) std::fill_n(channel, sampsToRead, 0.0f);
 	}
 	else if (vstActive)
-		chain->ProcessRack(state->VstBlockPtrs.data(), state->InstrumentPtrs.data(),
+	{
+		const auto complete = chain->ProcessRack(state->VstBlockPtrs.data(), state->InstrumentPtrs.data(),
 			static_cast<int>(state->VstRenderChannels), sampsToRead, !trigger);
+		if (!trigger) chain->Freeze().RememberPlayback(sampsToRead, complete && !indexOffset && !RetainedMuted());
+	}
 
 	if (!trigger) midi::MidiDelivery::RecoverSkippedBlocks(state->Midi);
 	// Child mutes sit upstream of the bus print. Retained Station mute
@@ -607,8 +610,7 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 	for (const auto& rack : state.Midi.Racks)
 		if (rack.Chain)
 		{
-			if (rack.Chain->Freeze().Active())
-				rack.Chain->Freeze().Boundary(!dac || dac->RestoreHeadroom, _midiBlockDiscontinuity || (dac && dac->Interrupted),
+			rack.Chain->Freeze().Boundary(!dac || dac->RestoreHeadroom, _midiBlockDiscontinuity || (dac && dac->Interrupted),
 					dac ? &dac->Timing : nullptr, blockStartSample, sampsToRead);
 			rack.Chain->BeginPrintBlock();
 			if (rack.Chain->Freeze().Frozen()) continue;

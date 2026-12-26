@@ -75,6 +75,12 @@ namespace vst
 		void SetReference(unsigned int reference) noexcept { _reference = reference; }
 		int FixedLatency(std::size_t start = SIZE_MAX) const noexcept;
 		bool Compatible(std::size_t slot, int latency) const noexcept;
+		// Audio-thread only. Count prior clean DAC frames without buffering idle audio.
+		void RememberPlayback(unsigned int frames, bool clean) noexcept
+		{
+			_priorFrames = clean ? (std::min)(UINT_MAX - frames, _priorFrames) + frames : 0u;
+			_played = clean;
+		}
 		void Boundary(bool headroom, bool interrupted, const audio::DacRenderContext::Transport* timing = nullptr,
 			std::uint32_t start = 0u, unsigned int frames = 0u) noexcept;
 		bool Retry(std::uint64_t id);
@@ -97,6 +103,10 @@ namespace vst
 		static bool CleanSeam(const Pass& pass) noexcept;
 		static void Render(const Print& print, std::span<float* const> channels, unsigned int frames,
 			double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse = false) noexcept;
+		unsigned int _priorFrames = 0u;
+		std::uint32_t _priorEnd = 0u;
+		bool _played = false;
+		audio::DacRenderContext::Transport _priorTiming{};
 		base::PublishedAudioSnapshot<Pass> _pass;
 		const VstChain* const _owner; // Enclosing chain, never retained by a pass.
 		unsigned int _reference = 0u; // Serialized structural writer only.

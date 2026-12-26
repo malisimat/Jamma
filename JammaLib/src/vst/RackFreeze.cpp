@@ -89,9 +89,23 @@ bool RackFreeze::Retry(std::uint64_t id)
 void RackFreeze::Boundary(bool headroom, bool interrupted, const audio::DacRenderContext::Transport* timing,
 	std::uint32_t start, unsigned int frames) noexcept
 {
+	if (!_played || interrupted || _priorEnd != start || (timing && _priorTiming != *timing))
+	{
+		_priorFrames = 0u;
+		if (timing) _priorTiming = *timing;
+	}
+	_played = false;
+	_priorEnd = start + frames;
+	if (!Active()) return;
 	auto pass = _pass.borrow();
 	if (!pass) return;
 	auto state = pass->Status.load();
+	if (_priorFrames && state == State::Waiting && pass->Expected < 0.0 && !pass->Retried.load())
+	{
+		// Always observe a fresh pre-wrap seam window, even on a long-running rack.
+		const auto length = pass->Audio.Layout.Length;
+		pass->History = (std::min)(_priorFrames, length - (std::min)(length, Pass::Window));
+	}
 	if (state == State::RestoreRequested || state == State::Warming)
 	{
 		const bool cancelled = pass->StopWarm.load();

@@ -1304,9 +1304,12 @@ TEST(RecordedPlaybackLatency, FreezeNestedMixPreservesImpulseLatencyAndRestoresO
 	ASSERT_TRUE(chain);
 	const auto output = fixture.MusicalSample + fixture.Reference;
 	auto& freeze = chain->Freeze();
+	fixture.Render(3u); // A clean lap and a half before the request.
 	const auto pass = freeze.Prepare({fixture.LoopLength, 1u, fixture.Loop->AudioSourceGeneration(), 0, 11}, 1, 65536);
 	ASSERT_TRUE(pass);
-	fixture.Render(6u);
+	fixture.Render(4u); // Next wrap, one lap, then the seam window.
+	ASSERT_EQ(vst::RackFreeze::State::Checking, pass->Status.load());
+	fixture.Render(1u);
 	ASSERT_TRUE(freeze.Validate(1u));
 	fixture.ExpectImpulses(fixture.Render(), {output, output + fixture.LoopLength}, 1.0f);
 	ASSERT_TRUE(freeze.Frozen());

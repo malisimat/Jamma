@@ -971,12 +971,15 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	{
 		float instrumentScratch[constants::MaxBlockSize];
 		const auto complete = chain->ProcessRackMono(tempBuf, instrumentScratch, static_cast<int>(rendered), !bounceWriter);
-		if (!bounceWriter && chain->Freeze().Active())
+		const bool stable = !bounceWriter && PlayState() == STATE_PLAYING && !IsMuted() && !sampOffset
+			&& _playbackOffsetRate == 0.0 && _playbackRateBlock.IsConstant()
+			&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == _recordingPlaybackRate;
+		if (!bounceWriter && !chain->Freeze().Active())
+			chain->Freeze().RememberPlayback(rendered, complete && stable && rendered == count);
+		else if (!bounceWriter)
 		{
 			chain->Freeze().Observe({loopLength, 1u, AudioSourceGeneration(), TotalPlaybackOffsetSamps(),
-				chain->GetLatencySamples()}, FractionalBodyPlayIndex(),
-				PlayState() == STATE_PLAYING && !IsMuted() && !sampOffset && _playbackOffsetRate == 0.0
-				&& _playbackRateBlock.IsConstant() && _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == _recordingPlaybackRate,
+				chain->GetLatencySamples()}, FractionalBodyPlayIndex(), stable,
 				complete, channels, rendered, &_playbackRateBlock, _recordingPlaybackRate);
 		}
 	}

@@ -1146,7 +1146,10 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		auto& freeze = rack.Freeze();
 		if (!freeze.Active())
 		{
-			rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
+			const auto complete = rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
+			freeze.RememberPlayback(sampsToRead, complete && !IsMuted() && !indexOffset && TakeState() == STATE_PLAYING
+				&& PlaybackRateAligned() && _playbackRateBlock.IsConstant()
+				&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0);
 			return;
 		}
 		if (prepared && freeze.Layout().Bus)
