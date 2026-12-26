@@ -1321,7 +1321,8 @@ TEST(RecordedPlaybackLatency, FreezeNestedMixPreservesImpulseLatencyAndRestoresO
 	const auto arm = [&](const auto& rack) {
 		return engine::FreezeOperation::PrepareEffects(*fixture.Station, *rack, 42, 65536, reason);
 	};
-	EXPECT_FALSE(arm(bus));
+	ASSERT_TRUE(arm(bus)) << reason; // The take can also feed the Station without a child print.
+	bus->Freeze().Cancel();
 	for (const auto& rack : {take, bus})
 	{
 		ASSERT_TRUE(arm(rack)) << reason;

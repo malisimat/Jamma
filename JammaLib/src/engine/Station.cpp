@@ -466,6 +466,7 @@ unsigned int Station::RecordedPlaybackLatencySamps() const noexcept
 bool Station::CanConfigureRecordedPlaybackCompensation(unsigned int referenceLatencySamps) const noexcept
 {
 	const auto state = _AudioStateSnapshot();
+	if (state && state->StationRack && !state->StationRack->Freeze().CanSetReference(referenceLatencySamps)) return false;
 	if (state)
 		for (const auto& rack : state->Midi.Racks)
 			if (rack.Chain && !rack.Chain->Freeze().CanSetReference(referenceLatencySamps)) return false;
@@ -507,6 +508,7 @@ bool Station::ConfigureRecordedPlaybackCompensation(unsigned int referenceLatenc
 		for (const auto& delay : *rack.Compensation)
 			if (!delay->Configure(referenceLatencySamps - rack.PathLatencySamps)) return false;
 	if (!ConfigureRecordedMidiCompensation(referenceLatencySamps)) return false;
+	if (state->StationRack) state->StationRack->Freeze().SetReference(referenceLatencySamps);
 	for (const auto& rack : state->Midi.Racks)
 		if (rack.Chain) rack.Chain->Freeze().SetReference(referenceLatencySamps);
 	return true;
@@ -2039,6 +2041,7 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	std::vector<midi::MidiDelivery::PreparedRack> childRacks;
 	std::vector<midi::MidiDelivery::SourceGroup> sources;
 	const auto renderWidth = static_cast<unsigned int>(state->AudioBuffers.size());
+	state->StationRack = stationChain;
 	auto legacyChain = stationChain;
 	if (stationChain)
 	{
@@ -2285,6 +2288,7 @@ void Station::ReleaseRetiredAudioStates()
 	const auto collectAutomationPoints = [](const std::shared_ptr<const AudioState>& state)
 	{
 		if (!state) return;
+		if (state->StationRack) state->StationRack->Freeze().Collect();
 		for (const auto& rack : state->Midi.Racks)
 			if (rack.Chain) rack.Chain->Freeze().Collect();
 		for (const auto& render : state->TakeRenders)

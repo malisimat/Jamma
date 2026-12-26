@@ -23,13 +23,15 @@ std::shared_ptr<RackFreeze::Pass> RackFreeze::Prepare(Format layout, std::uint64
 		pass->Audio.Reference = _reference;
 		if (_owner)
 		{
-			if (!_owner->FitsCompensationCeiling() || _owner->GetLatencySamples() != layout.Latency) return {};
+			if ((layout.Grouped ? _owner->PrintLatency() : _owner->GetLatencySamples()) != layout.Latency) return {};
 			for (auto slot = std::size_t{0u}; slot < _owner->NumPlugins(); ++slot)
 			{
 				const auto plugin = _owner->GetPlugin(slot);
 				if (!plugin || plugin->IsBypassed() || !plugin->IsLoaded()) return {};
 				pass->SlotLatency.push_back(plugin->GetLatencySamples());
-				pass->Audio.SuffixLatency.push_back(_owner->GetLatencySamplesFrom(slot));
+				const auto path = layout.Grouped ? _owner->PrintLatency(slot) : _owner->GetLatencySamplesFrom(slot);
+				if (path > static_cast<int>(audio::PlaybackDelay::MaxDelaySamps)) return {};
+				pass->Audio.SuffixLatency.push_back(path);
 			}
 		}
 		pass->Audio.Samples.resize(std::size_t{length} * width);

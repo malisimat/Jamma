@@ -68,6 +68,25 @@ bool VstChain::IsActive() const noexcept
 	return false;
 }
 
+int VstChain::PrintLatency(std::size_t slot) const noexcept
+{
+	int total = 0;
+	for (auto i = std::size_t{}; i < _plugins.size(); ++i)
+	{
+		const auto& plugin = _plugins[i];
+		if (!plugin || !plugin->AudioEnabled() || plugin->IsBypassed()) continue;
+		const bool shared = _slotGroupIds[i].empty();
+		if (shared)
+		{
+			if (slot != SIZE_MAX && _slotGroupIds[slot].empty() && i < slot) continue;
+		}
+		else if (slot == SIZE_MAX || i < slot || _slotGroupIds[i] != _slotGroupIds[slot]) continue;
+		if (i != slot && plugin->Role() == RenderRole::Instrument) continue;
+		total += std::clamp(plugin->GetLatencySamples(), 0, INT_MAX - total);
+	}
+	return total;
+}
+
 int VstChain::GetLatencySamples() const noexcept
 {
 	if (const auto fixed = _freeze->FixedLatency(); fixed >= 0) return fixed;

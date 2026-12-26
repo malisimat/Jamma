@@ -105,6 +105,8 @@ namespace vst
 		// Sum of the rack's active effect latency. Bypassed/unloaded plugins
 		// contribute no delay. Negative reports are ignored; sums saturate.
 		int GetLatencySamples() const noexcept;
+		// Full Station rack only. Grouped paths join before the shared effects.
+		int PrintLatency(std::size_t slot = SIZE_MAX) const noexcept;
 		// MIDI injected at a plugin incurs that plugin and following effects.
 		int GetLatencySamplesFrom(std::size_t firstPlugin) const noexcept;
 		bool FitsCompensationCeiling() const noexcept

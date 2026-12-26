@@ -427,6 +427,7 @@ namespace engine
 			std::vector<float*> VstBlockPtrs;
 			std::vector<float> InstrumentScratch;
 			std::vector<float*> InstrumentPtrs;
+			std::shared_ptr<vst::VstChain> StationRack; // Full accepted slot order, before splitting render lanes.
 			std::vector<RackRenderLane> StationGroups;
 			std::vector<RackRenderLane> TransientGroups;
 			std::vector<LoopTake::RackOutputDelay> CapturedRackDelays;

@@ -30,6 +30,7 @@ namespace vst
 			bool Bus = false;
 			unsigned int TakeIndex = 0u;
 			unsigned int LoopIndex = UINT_MAX; // Otherwise use the take's MIDI clock.
+			bool Grouped = false;
 		};
 		struct Print
 		{

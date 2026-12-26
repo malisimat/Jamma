@@ -80,14 +80,14 @@ namespace test::freeze
 		};
 	};
 
-	TEST_F(RackFreeze, ScopeSkipsSharedSynthKeepsSuccessAndRestoresInReverse)
+	TEST_F(RackFreeze, TargetsOneStreamAndLeavesSharedSynthPlaying)
 	{
 		using Operation = engine::FreezeOperation;
 		Replay replay;
 		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
 		const std::array<std::shared_ptr<engine::Station>, 1> stations{replay.Bus};
 		Operation op;
-		Operation::Scope scope{replay.Bus.get()};
+		Operation::Scope scope{replay.Bus.get(), replay.Takes[0].get(), nullptr, replay.Takes[0]->GetMidiLoops().front().get()};
 		Replay serial;
 		ASSERT_NO_FATAL_FAILURE(serial.Prepare());
 		const auto reference = serial.Lap();
@@ -109,11 +109,11 @@ namespace test::freeze
 		EXPECT_EQ(0u, Operation::Inspect(scope).Frozen);
 		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
 		run();
-		EXPECT_EQ(2u, Operation::Inspect(scope).Frozen) << op.Status();
-		EXPECT_NE(std::string::npos, op.Status().find("Shared"));
+		EXPECT_EQ(1u, Operation::Inspect(scope).Frozen) << op.Status();
+		EXPECT_EQ(0u, Operation::Inspect({replay.Bus.get()}).Frozen);
 		EXPECT_TRUE(replay.Takes.front()->GetMidiLoops().front()->FrozenForEdit());
 		EXPECT_FALSE(replay.Takes.front()->MixFrozen());
-		EXPECT_TRUE(replay.Takes[1]->RackFrozen());
+		EXPECT_FALSE(replay.Takes[1]->RackFrozen());
 		const auto calls = replay.Instruments[0]->ProcessCalls;
 		const auto live = replay.Instruments[2]->Events.size();
 		EXPECT_EQ(reference, replay.Lap());
@@ -121,13 +121,37 @@ namespace test::freeze
 		EXPECT_EQ(live + 2u, replay.Instruments[2]->Events.size());
 		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Unfreeze));
 		op.Tick(stations);
-		EXPECT_EQ(vst::RackFreeze::State::RestoreRequested, replay.Takes[1]->PreparedVstChain()->Freeze().AudioState());
+		EXPECT_EQ(vst::RackFreeze::State::RestoreRequested, replay.Takes[0]->MidiStreamRacks().front().Chain->Freeze().AudioState());
 		EXPECT_TRUE(replay.Takes[0]->MidiStreamRacks().front().Chain->Freeze().Frozen());
 		run();
 		EXPECT_EQ(0u, Operation::Inspect(scope).Frozen);
 		EXPECT_EQ(Operation::SessionBytes, Operation::Available(stations));
 		EXPECT_FALSE(replay.Takes[1]->HasFrozenMaterial());
 		EXPECT_FALSE(replay.Takes.front()->GetMidiLoops().front()->FrozenForEdit());
+	}
+
+	TEST_F(RackFreeze, FullRackSurvivesLanePublicationAndUsesParallelLatencies)
+	{
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
+		auto rack = std::make_shared<vst::VstChain>();
+		for (const auto latency : {3, 7, 11})
+		{
+			auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+			ASSERT_TRUE(plugin->Load(L"", 44100.f, Frames, 2u));
+			plugin->RenderRole = vst::RenderRole::Effect;
+			plugin->LatencySamps = latency;
+			rack->AddSlot(plugin, latency == 11 ? "" : std::to_string(latency));
+		}
+		ASSERT_TRUE(replay.Bus->PublishTestRack(rack, {}, 0));
+		EXPECT_EQ(rack, engine::FreezeOperation::StationChain(*replay.Bus));
+		std::string reason;
+		auto pass = engine::FreezeOperation::PrepareEffects(*replay.Bus, *rack, 1, 65536, reason);
+		ASSERT_TRUE(pass) << reason;
+		EXPECT_EQ(11, pass->Audio.Layout.Latency);
+		EXPECT_EQ((std::vector<int>{14, 18, 11}), pass->Audio.SuffixLatency);
+		ASSERT_TRUE(replay.Bus->PublishTestRack(rack, {}, 0));
+		EXPECT_EQ(pass, engine::FreezeOperation::StationChain(*replay.Bus)->Freeze().Current());
 	}
 
 	TEST_F(RackFreeze, WarmupRestoresOnlyAfterCleanProcessingAndPreservesPrintOnFailure)
