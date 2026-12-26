@@ -126,8 +126,6 @@ namespace test::freeze
 		run();
 		EXPECT_EQ(1u, Operation::Inspect(scope).Frozen) << op.Status();
 		EXPECT_EQ(0u, Operation::Inspect({replay.Bus.get()}).Frozen);
-		EXPECT_FALSE(replay.Takes.front()->MixFrozen());
-		EXPECT_FALSE(replay.Takes[1]->RackFrozen());
 		const auto calls = replay.Instruments[0]->ProcessCalls;
 		const auto live = replay.Instruments[2]->Events.size();
 		EXPECT_EQ(reference, replay.Lap());
@@ -140,7 +138,6 @@ namespace test::freeze
 		run();
 		EXPECT_EQ(0u, Operation::Inspect(scope).Frozen);
 		EXPECT_EQ(Operation::SessionBytes, Operation::Available(stations));
-		EXPECT_FALSE(replay.Takes[1]->HasFrozenMaterial());
 	}
 
 	TEST_F(RackFreeze, GroupedInstrumentsMixLiveNotesWithOneCompensatedPrint)

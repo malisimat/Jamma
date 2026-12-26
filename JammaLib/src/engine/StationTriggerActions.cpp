@@ -1,4 +1,5 @@
 #include "Station.h"
+#include "FreezeOperation.h"
 #include "TriggerCaptureTiming.h"
 #include "../midi/MidiBlockTiming.h"
 
@@ -80,7 +81,6 @@ ActionResult Station::TriggerOperation::Run()
 	{
 	case TriggerAction::TRIGGER_REC_START:
 	case TriggerAction::TRIGGER_OVERDUB_START:
-		if (_station.BusFrozen()) return result;
 		result = StartCapture();
 		break;
 	case TriggerAction::TRIGGER_REC_END:
@@ -88,7 +88,6 @@ ActionResult Station::TriggerOperation::Run()
 		result = FinishCapture();
 		break;
 	case TriggerAction::TRIGGER_PUNCHIN_START:
-		if (_station.BusFrozen() || (_target && _target->HasFrozenMaterial())) return result;
 		[[fallthrough]];
 	case TriggerAction::TRIGGER_PUNCHIN_END:
 		result = Punch();
@@ -210,7 +209,6 @@ ActionResult Station::TriggerOperation::StartCapture()
 			if (found != members.end()) source = *found;
 			if (!_station.OverdubSourceRejection(source).empty()) return ActionResult::NoAction();
 		}
-		if (source && source->HasFrozenMaterial()) return ActionResult::NoAction();
 		if (source && captureMidi && !source->GetMidiLoops().empty() && !source->HasMidiDevicePhaseObservation())
 		{
 			std::cout << "[MIDI] Overdub rejected: source has no coherent device phase observation\n";
@@ -233,6 +231,9 @@ ActionResult Station::TriggerOperation::StartCapture()
 		replay = std::move(*history);
 	}
 
+	// All rejection paths above have finished. Playback rejoins on the
+	// next render boundary, independently of trigger delays or quantisation.
+	FreezeOperation::WakeForRecording(_station, source.get());
 	auto take = _station.AddTake();
 	take->ConfigureTriggerCapture(*timing);
 	if (overdub)
@@ -433,6 +434,12 @@ ActionResult Station::TriggerOperation::FinishCapture()
 ActionResult Station::TriggerOperation::Punch()
 {
 	const bool entering = _action.ActionType == TriggerAction::TRIGGER_PUNCHIN_START;
+	if (entering)
+	{
+		FreezeOperation::WakeForRecording(_station, _target.get());
+		if (const auto source = _station._TryGetTake(_action.SourceId))
+			FreezeOperation::WakeForRecording(_station, source->get());
+	}
 	if (_action.ApplyToTargetTake && _target)
 	{
 		if (_action.ApplyToTargetMidi)

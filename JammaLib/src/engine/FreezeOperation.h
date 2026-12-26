@@ -43,6 +43,7 @@ namespace engine
 		static constexpr std::size_t SessionBytes = 512u * 1024u * 1024u;
 		static Summary Inspect(Scope scope);
 		static void PrepareInputs(Station::AudioState& state);
+		static void WakeForRecording(Station& station, const LoopTake* source);
 		static void WakeForMembership(Station& station, const LoopTake* removed = nullptr);
 		static std::size_t Available(Session stations, std::size_t budget = SessionBytes);
 		bool Start(Session stations, Scope scope, Action action);
@@ -73,6 +74,8 @@ namespace engine
 			std::shared_ptr<vst::RackFreeze::Pass> Attempt;
 
 			unsigned int Delay = 0;
+			bool Automatic = false;
+			std::uint64_t BeforeRetry = 0;
 		};
 		static std::vector<Target> Targets(Scope scope);
 

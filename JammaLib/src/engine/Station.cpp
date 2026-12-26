@@ -1131,7 +1131,6 @@ void Station::_SetTakePresentation(LoopTake& take, LoopTake::PresentationMode mo
 void Station::Reset()
 {
 	if (const auto rack = _rackState.ActiveChain()) rack->Freeze().Discard();
-	_busFrozen.store(false);
 	_CancelMasterRecordingSeedOnOwner();
 	SetRetainedMuted(false);
 	FlushLiveHeldMidiNotes();

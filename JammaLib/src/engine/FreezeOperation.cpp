@@ -228,6 +228,7 @@ void FreezeOperation::Cancel(Scope scope)
 	for (auto i = _targets.begin(); i != _targets.end(); ++i)
 		if (i->Owner == scope)
 		{
+			i->Rack->Freeze().ClearIntent();
 			if (i->Attempt && i->Rack->Freeze().Current() == i->Attempt) i->Rack->Freeze().Cancel();
 			if (i == _targets.begin()) _activation.reset();
 			_targets.erase(i);
@@ -256,8 +257,11 @@ void FreezeOperation::Tick(Session stations)
 			if (freeze.AudioState() == State::Live) freeze.Cancel();
 			if (!freeze.Refreeze() || freeze.Active() || station->_flipTakeBuffer) continue;
 			for (const auto& item : Targets({station.get()}))
-				if (item.Rack.get() == inputs.Rack && !Includes(item.Owner))
-					Start(stations, item.Owner, Action::Freeze);
+				if (item.Rack.get() == inputs.Rack && !Includes(item.Owner) && Start(stations, item.Owner, Action::Freeze))
+				{
+					_targets.back().Automatic = true;
+					_targets.back().BeforeRetry = inputs.ManualRevision();
+				}
 		}
 	}
 	if (!Busy()) return;
@@ -265,7 +269,7 @@ void FreezeOperation::Tick(Session stations)
 	const auto eligible = [&](const Target& item) {
 		if (item.Command != Action::Freeze || item.Attempt) return true;
 		if (item.Rack->Freeze().Active() && !item.Rack->Freeze().Frozen()) return false;
-		if (!item.Owner.Take && (item.Owner.Bus->_flipTakeBuffer || std::ranges::any_of(item.Owner.Bus->_loopTakes,
+		if ((!item.Owner.Take || item.Automatic) && (item.Owner.Bus->_flipTakeBuffer || std::ranges::any_of(item.Owner.Bus->_loopTakes,
 			[](const auto& take) { return take && !take->IsCompletedRecording(); }))) return false;
 		return item.Rack->Freeze().QuietFrames() >= item.Delay;
 	};
@@ -273,7 +277,20 @@ void FreezeOperation::Tick(Session stations)
 		if (std::ranges::any_of(stations, [&](const auto& bus) { return bus.get() == item.Owner.Bus; })
 			&& std::ranges::any_of(Targets(item.Owner), [&](const auto& rack) {
 				return rack.Owner == item.Owner && rack.Rack == item.Rack;
-			})) return false;
+			}))
+		{
+			if (item.Automatic && item.BeforeRetry && !item.Attempt)
+			{
+				const auto view = item.Owner.Bus->_AudioStateSnapshot();
+				for (const auto& inputs : view->Prints)
+					if (inputs.Rack == item.Rack.get() && inputs.ManualRevision() != item.BeforeRetry)
+					{
+						_status = "Edited, recording rack left live";
+						return true;
+					}
+			}
+			return false;
+		}
 		_status = "Rack removed";
 		if (item.Attempt && item.Rack->Freeze().Current() == item.Attempt) item.Rack->Freeze().Cancel();
 		if (_activation && _activation->Rack == item.Rack) _activation.reset();
@@ -330,6 +347,8 @@ void FreezeOperation::Tick(Session stations)
 	if (state == State::Frozen && !pass->Invalidated.load()) return _Finish("frozen");
 	if (state == State::Interrupted || pass->Invalidated.load())
 	{
+		if (target.Automatic && pass->Invalidated.load() && !freeze.Refreeze()) return _Finish("edited");
+		target.Automatic |= freeze.Refreeze();
 		freeze.Cancel();
 		pass.reset();
 		if (state == State::Interrupted)
@@ -358,6 +377,16 @@ void FreezeOperation::Tick(Session stations)
 	case State::Invalid: return _Finish("bad samples");
 	default: return _Finish("timing or format changed");
 	}
+}
+
+void FreezeOperation::WakeForRecording(Station& station, const LoopTake* source)
+{
+	const auto state = station._AudioStateSnapshot();
+	if (!state) return;
+	if (state->StationRack) state->StationRack->Freeze().Invalidate(true);
+	if (source)
+		for (const auto& rack : state->Midi.Racks)
+			if (rack.Take == source && rack.Chain) rack.Chain->Freeze().Invalidate(true);
 }
 
 void FreezeOperation::WakeForMembership(Station& station, const LoopTake* removed)
@@ -416,6 +445,18 @@ void FreezeOperation::PrepareInputs(Station::AudioState& state)
 	append(state.StationRack.get(), nullptr, nullptr, false);
 	for (const auto& rack : midi.Racks)
 		if (rack.Take) append(rack.Chain.get(), rack.Take, rack.Loop.get(), rack.MidiStreamOwner);
+}
+
+std::uint64_t Station::PrintInputs::ManualRevision() const noexcept
+{
+	// Membership and recording state may change while the take settles.
+	// An explicit fader, routing or editor change supersedes automatic retry.
+	std::uint64_t value = 1u;
+	for (const auto* plugin : Plugins) value += plugin->EditRevision() + plugin->AutomationGeneration();
+	for (const auto* mixer : Mixers)
+		value += mixer->RoutingRevision() + std::bit_cast<std::uint64_t>(mixer->UnmutedLevel())
+			- std::bit_cast<std::uint64_t>(audio::AudioMixer::DefaultLevel);
+	return value;
 }
 
 std::uint64_t Station::PrintInputs::Revision() const noexcept

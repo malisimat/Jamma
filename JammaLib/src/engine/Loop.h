@@ -144,8 +144,6 @@ namespace engine
 		virtual void EndWrite(unsigned int numSamps,
 			bool updateIndex) override;
 		friend class FreezeOperation;
-		bool MixFrozen() const noexcept { return _mixFrozen.load(); }
-		bool RackFrozen() const noexcept { return _rackFrozen.load(); }
 		virtual bool Mute() override;
 		virtual bool UnMute() override;
 		// UI admission only: audition replacement source without changing raw flags.
@@ -429,7 +427,6 @@ namespace engine
 		// Current playback position, in samples. Advanced by ReadBlock().
 		// Source coordinates exclude plugin latency. Recorded material compensation
 		// precedes rack injection; bounce/source capture keep their coordinates.
-		std::atomic_bool _mixFrozen{false}, _rackFrozen{false};
 		std::atomic<std::int32_t> _playbackOffsetSamps{ 0 };
 		std::atomic<std::int32_t> _inheritedPlaybackOffsetSamps{ 0 };
 		std::atomic<double> _appliedPlaybackOffsetSamps{ 0.0 };

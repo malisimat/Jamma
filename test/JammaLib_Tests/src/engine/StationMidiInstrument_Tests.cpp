@@ -1,3 +1,4 @@
+#include "engine/FreezeOperation.h"
 #include "StationMidiInstrumentTestSupport.h"
 
 #include "../../TestPaths.h"
@@ -809,6 +810,8 @@ TEST(StationMidiInstrument, RemovingLastChannelCableRestoresBroadcast)
 TEST(StationMidiInstrument, OverdubStartPassesSourceMidiToTargetTake)
 {
 	auto station = MakeStation("station-overdub-source");
+	auto instrument = AddPlugin(station, L"overdub-print.dll");
+	instrument->RenderRole = vst::RenderRole::Instrument;
 	station->SetAllowedMidiChannels({ 4 });
 	auto sourceTake = MakeMidiTake("source-midi-take");
 	station->AddTake(sourceTake);
@@ -820,6 +823,12 @@ TEST(StationMidiInstrument, OverdubStartPassesSourceMidiToTargetTake)
 	EXPECT_TRUE(sourceTake->RecordMidiEvent(MidiEvent::MakeNoteOff(90u, 3u, 60u), "Keys", 100u));
 	sourceTake->Play(0u, 100u, 0u);
 	sourceTake->BeginCaptureAudioBoundary(0u, 0u, 0u);
+	sourceTake->CommitChanges();
+	station->CommitChanges();
+	const auto rack = engine::FreezeOperation::StationChain(*station);
+	auto print = rack->Freeze().Prepare({100u, 2u, 0, 0, 0, true, true}, 1, 65536);
+	ASSERT_TRUE(print);
+	print->Status.store(vst::RackFreeze::State::Frozen);
 
 	TriggerAction start;
 	start.ActionType = TriggerAction::TRIGGER_OVERDUB_START;
@@ -829,6 +838,8 @@ TEST(StationMidiInstrument, OverdubStartPassesSourceMidiToTargetTake)
 	auto result = station->OnAction(start);
 
 	ASSERT_TRUE(result.IsEaten);
+	EXPECT_TRUE(print->Invalidated.load());
+	EXPECT_TRUE(rack->Freeze().Refreeze());
 	ASSERT_EQ(sourceTake->Id(), result.SourceId);
 	ASSERT_FALSE(result.TargetId.empty());
 
