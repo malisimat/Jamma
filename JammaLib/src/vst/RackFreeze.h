@@ -18,8 +18,8 @@ namespace vst
 		friend class io::FreezeFile;
 		explicit RackFreeze(const VstChain* owner = nullptr) noexcept : _owner(owner) {}
 		enum class State { Live, Waiting, Capturing, Checking, Switching, Releasing, Frozen,
-			RestoreRequested, Warming, Cancelled, Changed, Skipped, Discontinuity, Invalid };
-		enum class Failure { None, Headroom, Processing, Cancelled };
+			RestoreRequested, FadingIn, FadingOut, Interrupted, Cancelled, Changed, Skipped, Discontinuity, Invalid };
+		enum class Failure { None, Processing };
 		struct Format
 		{
 			unsigned int Length, Channels;
@@ -31,6 +31,7 @@ namespace vst
 			unsigned int TakeIndex = 0u;
 			unsigned int LoopIndex = UINT_MAX; // Otherwise use the take's MIDI clock.
 			bool Grouped = false;
+			unsigned int Rate = 44100u;
 		};
 		struct Print
 		{
@@ -56,8 +57,8 @@ namespace vst
 			unsigned int History = 0u, Following = 0u;
 			double Expected = -1.0;
 			unsigned int ReleaseBlocks = 0u;
-			unsigned int WarmFrames = 0u;
-			std::atomic<bool> StopWarm{false};
+			unsigned int FadePosition = 0u; // Callback owned, shared by both directions.
+			std::atomic<bool> Invalidated{false};
 			std::atomic<Failure> RestoreFailure{Failure::None};
 			std::vector<int> SlotLatency;
 			std::optional<audio::DacRenderContext::Transport> Timing;
@@ -82,6 +83,8 @@ namespace vst
 			_priorFrames = clean ? (std::min)(UINT_MAX - frames, _priorFrames) + frames : 0u;
 			_played = clean;
 		}
+		void LiveInput(bool active, unsigned int frames) noexcept;
+		unsigned int QuietFrames() const noexcept { return _quiet.load(std::memory_order_relaxed); }
 		void Boundary(bool headroom, bool interrupted, const audio::DacRenderContext::Transport* timing = nullptr,
 			std::uint32_t start = 0u, unsigned int frames = 0u) noexcept;
 		bool Retry(std::uint64_t id);
@@ -101,9 +104,10 @@ namespace vst
 			std::span<float* const> channels, unsigned int frames,
 			const audio::PlaybackRateBlock* rate = nullptr, double baseline = 1.0) noexcept;
 	private:
-		static bool CleanSeam(const Pass& pass) noexcept;
+		static bool CleanSeam(Pass& pass) noexcept;
 		static void Render(const Print& print, std::span<float* const> channels, unsigned int frames,
-			double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse = false, bool add = false) noexcept;
+			double phase, const audio::PlaybackRateBlock& rate, double baseline, Pass* fade, bool reverse = false, bool add = false) noexcept;
+		std::atomic<unsigned int> _quiet{0u};
 		unsigned int _priorFrames = 0u;
 		std::uint32_t _priorEnd = 0u;
 		bool _played = false;

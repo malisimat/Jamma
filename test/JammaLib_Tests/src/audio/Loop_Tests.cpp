@@ -824,7 +824,7 @@ TEST(Loop, FreezeSplitsAndSubstitutesOneLapWithoutAllocating)
         auto loop = MakeLoop();
         RecordAndPlay(loop, length, false, 0.5f);
         loop.SetBodyPlayIndex(length / 2u);
-        auto sink = std::make_shared<MultiChannelCaptureSink>(4800u);
+        auto sink = std::make_shared<MultiChannelCaptureSink>(5200u);
         auto fx = std::make_shared<FreezeDelay>();
         vst::VstChain chain;
         chain.AddPlugin(fx);
@@ -870,16 +870,19 @@ TEST(Loop, FreezeSplitsAndSubstitutesOneLapWithoutAllocating)
                 total += count;
             };
             play(17u);
+            EXPECT_EQ(vst::RackFreeze::State::FadingIn, freeze.AudioState());
+            play(103u);
+            play(101u);
             ASSERT_TRUE(freeze.Frozen());
             freeze.Cancel(); // Adoption won.
             play(83u);
-            EXPECT_EQ(6u, fx->Calls);
+            EXPECT_EQ(8u, fx->Calls);
             EXPECT_EQ((total + length / 2u) % length, loop.BodyPlayIndex());
             EXPECT_FLOAT_EQ(0.5f, sink->Samples()[total - 1u]);
             loop.Mute();
             play(4096u);
             EXPECT_NEAR(0.0f, sink->Samples()[total - 1u], 1e-7f);
-            EXPECT_EQ(6u, fx->Calls);
+            EXPECT_EQ(8u, fx->Calls);
             continue;
         }
         freeze.Cancel();
@@ -900,13 +903,14 @@ TEST(Loop, FreezeSplitsAndSubstitutesOneLapWithoutAllocating)
     }
 }
 
-TEST(Loop, FreezePreservesAttacksAndRejectsAddedStepsAndNonfiniteSamples)
+TEST(Loop, FreezePreservesAttacksBlendsAddedStepsAndRejectsNonfiniteSamples)
 {
     using Freeze = vst::RackFreeze;
     for (auto variant : {0, 1, 2})
     {
         Freeze freeze;
-        const Freeze::Format layout{8u, 1u, 1u};
+        Freeze::Format layout{8u, 1u, 1u};
+        layout.Rate = 1600u;
         auto pass = freeze.Prepare(layout, 9u, 4096u);
         ASSERT_TRUE(pass);
         std::array<float, 24> samples{};
@@ -915,7 +919,8 @@ TEST(Loop, FreezePreservesAttacksAndRejectsAddedStepsAndNonfiniteSamples)
         if (variant == 2) samples[11] = std::numeric_limits<float>::quiet_NaN();
         float* channel[]{samples.data()};
         freeze.Observe(layout, 0.0, true, true, channel, 24u);
-        EXPECT_EQ(variant == 0, freeze.Validate(9u));
+        EXPECT_EQ(variant != 2, freeze.Validate(9u));
+        if (variant == 1) EXPECT_FLOAT_EQ(0.5f, pass->Audio.Samples.front());
         if (variant) continue;
         freeze.Observe(layout, 0.0, true, true, channel, 8u);
         ASSERT_TRUE(freeze.Read(channel, 8u, 5.0, {}));

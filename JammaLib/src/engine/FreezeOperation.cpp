@@ -82,6 +82,17 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 			}
 	}
 	if (!layout.Length) return {};
+	if (layout.Bus)
+		for (auto t = 0u; t < state->TakeRenders.size(); ++t)
+			for (const auto& source : state->TakeRenders[t]->MidiSources)
+				if (source && (!owner.Take || state->OwnedLoopTakes[t].get() == owner.Take))
+					for (auto lane = 0u; lane < midi::MidiLoop::MaxAutomationLanes; ++lane)
+					{
+						const auto& mapping = source->GetLane(lane).Mapping;
+						if (mapping.IsActive() && chain.ContainsPlugin(mapping.TargetPlugin))
+							add(source->LoopLengthSamps(), t);
+					}
+	layout.Rate = static_cast<unsigned int>(station.GetSampleRate());
 	layout.Grouped = !owner.Take && !state->StationGroups.empty();
 	layout.Latency = layout.Grouped ? chain.PrintLatency() : chain.GetLatencySamples();
 	auto pass = chain.Freeze().Prepare(layout, id, available);
@@ -217,169 +228,165 @@ std::vector<std::uint64_t> FreezeOperation::Dependencies(const Target& target)
 
 bool FreezeOperation::Start(Session stations, Scope scope, Action action, Editor editor)
 {
-	if (Busy() || !scope.Bus || std::ranges::none_of(stations, [&](const auto& item) { return item.get() == scope.Bus; }))
+	if (!scope.Bus || Includes(scope) || std::ranges::none_of(stations, [&](const auto& item) { return item.get() == scope.Bus; }))
 		return false;
-	_targets = Targets(scope);
-	std::erase_if(_targets, [&](const Target& item) { return item.Owner != scope; });
-	_scope = scope;
-	_action = action;
-	_editor = std::move(editor);
-	if (action != Action::Freeze)
+	for (auto& target : Targets(scope))
 	{
-		std::erase_if(_targets, [&](const Target& item) {
-			return !item.Rack->Freeze().Frozen() || (action == Action::ParentOnly && item.Owner != scope);
-		});
-		std::reverse(_targets.begin(), _targets.end());
+		if (target.Owner != scope || (action != Action::Freeze && !target.Rack->Freeze().Frozen())) continue;
+		target.Command = action;
+		target.IsOpen = std::move(editor);
+		_targets.push_back(std::move(target));
+		return true;
 	}
-	_done = _index = 0u;
-	_cancel = false;
-	_failure.clear();
-	_status = Busy() ? "Preparing racks" : "No matching racks";
-	return Busy();
+	_status = "No matching rack";
+	return false;
 }
 
-void FreezeOperation::_Finish(std::string failure)
+bool FreezeOperation::Includes(Scope scope) const
 {
+	return std::ranges::any_of(_targets, [&](const auto& target) { return target.Owner == scope; });
+}
+
+void FreezeOperation::_Finish(std::string message)
+{
+	auto& target = _targets.front();
+	auto& freeze = target.Rack->Freeze();
+	if (target.Attempt && freeze.Current() == target.Attempt && !freeze.Frozen()) freeze.Cancel();
+	freeze.Collect();
+	_status = target.Name + " - " + message;
+	_targets.erase(_targets.begin());
 	_activation.reset();
-	if (_pass)
-	{
-		auto& freeze = _targets[_index].Rack->Freeze();
-		if (!freeze.Frozen()) freeze.Cancel();
-		freeze.Collect();
-		_pass.reset();
-	}
-	if (!failure.empty())
-	{
-		if (_failure.empty()) _failure = _targets[_index].Name + " - " + failure;
-	}
-	else ++_done;
-	if (++_index < _targets.size() && !_cancel) return;
-	_status = (_cancel ? "Cancelled - " : "") + std::to_string(_done) +
-		(_action == Action::Freeze ? " racks frozen" : " racks restored");
-	if (!_failure.empty()) _status += " / " + _failure;
-	_targets.clear();
-	_editor = {};
+}
+
+float FreezeOperation::Fraction(Scope scope) const
+{
+	for (const auto& target : _targets)
+		if (target.Owner == scope && target.Attempt)
+			return static_cast<float>(target.Attempt->Copied.load()) / target.Attempt->Audio.Layout.Length;
+	return 0.0f;
 }
 
 std::string FreezeOperation::Progress() const
 {
-	using State = vst::RackFreeze::State;
-	if (_cancel) return "Stop";
-	if (!_pass) return _activation ? "Load" : "Ready";
-	switch (_pass->Status.load())
-	{
-	case State::Waiting: return _pass->Retried.load() ? "Retry" : "Wait";
-	case State::Capturing: return std::to_string(std::uint64_t{100} * _pass->Copied.load() / _pass->Audio.Layout.Length) + "%";
-	case State::Checking: return "Check";
-	case State::Warming: case State::RestoreRequested: return "Warm";
-	default: return "Switch";
-	}
+	return Busy() ? std::to_string(static_cast<int>(Fraction(_targets.front().Owner) * 100)) + "%" : "";
+}
+
+void FreezeOperation::Cancel(Scope scope)
+{
+	for (auto i = _targets.begin(); i != _targets.end(); ++i)
+		if (i->Owner == scope)
+		{
+			if (i->Attempt && i->Rack->Freeze().Current() == i->Attempt) i->Rack->Freeze().Cancel();
+			if (i == _targets.begin()) _activation.reset();
+			_targets.erase(i);
+			_status = "Freeze cancelled";
+			return;
+		}
 }
 
 void FreezeOperation::Cancel()
 {
-	if (!Busy()) return;
-	_cancel = true;
-	if (_pass) _targets[_index].Rack->Freeze().Cancel();
-	else _Finish("cancelled");
+	while (Busy()) Cancel(_targets.back().Owner);
 }
 
 void FreezeOperation::Tick(Session stations)
 {
 	using State = vst::RackFreeze::State;
-	using Failure = vst::RackFreeze::Failure;
 	if (!Busy()) return;
-	const auto& target = _targets[_index];
+	// A waiting rack owns only its intent. Never let it starve another rack.
+	const auto eligible = [&](const Target& item) {
+		return item.Command != Action::Freeze || item.Attempt || item.Rack->Freeze().QuietFrames() >= item.Delay;
+	};
+	std::erase_if(_targets, [&](auto& item) {
+		if (std::ranges::any_of(stations, [&](const auto& bus) { return bus.get() == item.Owner.Bus; })
+			&& std::ranges::any_of(Targets(item.Owner), [&](const auto& rack) {
+				return rack.Owner == item.Owner && rack.Rack == item.Rack;
+			})) return false;
+		_status = "Rack removed";
+		if (item.Attempt && item.Rack->Freeze().Current() == item.Attempt) item.Rack->Freeze().Cancel();
+		if (_activation && _activation->Rack == item.Rack) _activation.reset();
+		return true;
+	});
+	if (!Busy()) { _activation.reset(); return; }
+	const auto wake = std::ranges::find_if(_targets, [](const auto& item) { return item.Command != Action::Freeze; });
+	const auto next = wake != _targets.end() ? wake : std::ranges::find_if(_targets, eligible);
+	if (next == _targets.end()) return;
+	std::rotate(_targets.begin(), next, std::next(next));
+	auto& target = _targets.front();
+	const auto scope = target.Owner;
 	auto& rack = *target.Rack;
 	auto& freeze = rack.Freeze();
-	if (std::ranges::none_of(stations, [&](const auto& item) { return item.get() == _scope.Bus; }))
-	{
-		_cancel = true;
-		return _Finish("session closed");
-	}
 	struct PublishLocks
 	{
 		Station& Bus;
 		~PublishLocks() { FreezeOperation::RefreshLocks(Bus); }
-	} publish{*_scope.Bus};
-	const auto current = Targets(_scope);
-	if (std::ranges::none_of(current, [&](const auto& item) { return item.Owner == target.Owner && item.Rack == target.Rack; }))
+	} publish{*scope.Bus};
+	const auto current = Targets(scope);
+	if (std::ranges::none_of(current, [&](const auto& item) { return item.Owner == scope && item.Rack == target.Rack; }))
 		return _Finish("rack changed");
-	if (_pass && freeze.Current() != _pass) return _Finish(_cancel ? "cancelled" : "source removed");
-	const bool capture = _action == Action::Freeze;
-	if (!_pass && capture && freeze.Frozen()) return _Finish();
-	if (const auto parent = Covered(target.Owner); !parent.empty()) return _Finish("Unfreeze " + parent + " first");
-	if (_editor)
-		for (auto i = 0u; i < rack.NumPlugins(); ++i)
-			if (const auto plugin = rack.GetPlugin(i); plugin && _editor(plugin)) return _Finish("close editor first");
-	const auto label = target.Name + " " + std::to_string(_index + 1) + "/" + std::to_string(_targets.size()) + " ";
-	if (!_pass)
+	auto& pass = target.Attempt;
+	if (pass && freeze.Current() != pass) return _Finish("source removed");
+	if (target.Command != Action::Freeze)
 	{
-		if (capture)
+		if (!pass)
 		{
-			_dependencies = Dependencies(target);
-			std::string reason;
-			const auto available = Available(stations);
-			const auto id = ++_id;
-			_pass = PrepareEffects(*_scope.Bus, rack, id, available, reason);
-			if (!_pass) return _Finish(reason);
-			const auto state = _scope.Bus->_AudioStateSnapshot();
-			for (const auto& render : state->TakeRenders)
-				for (const auto& source : render->MidiSources)
-					if (source) for (auto lane = 0u; lane < midi::MidiLoop::MaxAutomationLanes; ++lane)
-					{
-						const auto& mapping = source->GetLane(lane).Mapping;
-						if (mapping.IsActive() && rack.ContainsPlugin(mapping.TargetPlugin)
-							&& (!source->LoopLengthSamps() || _pass->Audio.Layout.Length % source->LoopLengthSamps()))
-							return _Finish("incompatible automation period");
-					}
-		}
-		else
-		{
-			for (const auto& child : Targets(target.Owner))
-				if (child.Rack != target.Rack)
-					if (const auto saved = child.Rack->Freeze().Current(); saved && (saved->Missing || saved->Incomplete))
-						return _Finish("repair missing child print first");
 			const auto saved = freeze.Current();
 			if (saved && saved->SampleRate && !_activation)
 			{
-				_activation = std::make_shared<Activation>(target.Rack, _scope.Bus->GetSampleRate());
-				_status = label + "Loading original";
+				_activation = std::make_shared<Activation>(target.Rack, scope.Bus->GetSampleRate());
+				_status = "Loading original";
 				return;
 			}
-			if ((_activation && !_activation->Ready) || !freeze.Restore())
-				return _Finish("original unavailable or layout changed");
-			_pass = freeze.Current();
+			if ((_activation && !_activation->Ready) || !freeze.Restore()) return _Finish("original unavailable or layout changed");
+			pass = freeze.Current();
 		}
-	}
-	auto state = _pass->Status.load();
-	if (!capture)
-	{
-		if (state == State::Live) return _Finish();
-		if (state == State::Frozen) return _Finish(_pass->RestoreFailure.load() == Failure::Headroom
-			? "low CPU headroom, retry later" : "print kept, retry Unfreeze");
-		_status = label + (_cancel ? "Stopping" : "Warming up");
+		if (pass->Status.load() == State::Live) return _Finish("unfrozen");
+		if (pass->Status.load() == State::Frozen || pass->Status.load() == State::Changed) return _Finish("unable to restore original");
+		_status = "Unfreezing";
 		return;
 	}
-	if (state == State::Frozen) return _Finish();
-	if (_cancel || state == State::Cancelled) return _Finish("cancelled");
-	if (Dependencies(target) != _dependencies) return _Finish("source or mix changed");
+	if (!pass)
+	{
+		if (freeze.Frozen()) return _Finish("frozen");
+		if (!Covered(scope).empty()) return _Finish("covered by parent");
+		if (target.IsOpen)
+			for (auto i = 0u; i < rack.NumPlugins(); ++i)
+				if (const auto plugin = rack.GetPlugin(i); plugin && target.IsOpen(plugin)) return _Finish("close editor first");
+		target.Revisions = Dependencies(target);
+		std::string reason;
+		pass = PrepareEffects(*scope.Bus, rack, ++_id, Available(stations), reason);
+		if (!pass) return _Finish(reason);
+	}
+	auto state = pass->Status.load();
+	if (state == State::Frozen) return _Finish("frozen");
+	if (state == State::Interrupted || Dependencies(target) != target.Revisions)
+	{
+		freeze.Cancel();
+		pass.reset();
+		if (state == State::Interrupted)
+		{
+			const auto rate = static_cast<unsigned int>(scope.Bus->GetSampleRate());
+			target.Delay = target.Delay ? (std::min)(4u * rate, 2u * target.Delay) : rate / 2u;
+			_status = "Live input \xc2\xb7 waiting to retry";
+		}
+		else _status = "Source changed, retrying";
+		std::rotate(_targets.begin(), std::next(_targets.begin()), _targets.end());
+		return;
+	}
 	if (state == State::Discontinuity)
 	{
-		if (!freeze.Retry(_pass->Id)) return _Finish("timing interrupted twice");
+		if (!freeze.Retry(pass->Id)) return _Finish("timing interrupted twice");
 		state = State::Waiting;
 	}
-	_status = label + (_pass->Retried.load() ? "Retry 1/1 " : "");
+	_status = target.Name + " ";
 	switch (state)
 	{
 	case State::Waiting: _status += "Waiting for wrap"; break;
-	case State::Capturing:
-		_status += "Capturing " + std::to_string(std::uint64_t{100} * _pass->Copied.load() / _pass->Audio.Layout.Length) + "%";
-		break;
-	case State::Checking: _status += "Checking"; freeze.Validate(_pass->Id); break;
-	case State::Switching: case State::Releasing: _status += "Switching"; break;
+	case State::Capturing: _status += "Capturing " + Progress(); break;
+	case State::Checking: _status += "Checking"; freeze.Validate(pass->Id); break;
+	case State::FadingIn: case State::Switching: case State::Releasing: _status += "Switching"; break;
 	case State::Skipped: return _Finish("processor busy");
-	case State::Invalid: return _Finish("bad samples or seam");
+	case State::Invalid: return _Finish("bad samples");
 	default: return _Finish("timing or format changed");
 	}
 }

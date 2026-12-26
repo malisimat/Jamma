@@ -160,12 +160,43 @@ namespace test::freeze
 		for (auto i = 0u; i < 3u; ++i) replay.Lap(false);
 		ASSERT_TRUE(rack->Freeze().Validate(1));
 		replay.Lap(false);
+		replay.Lap(false);
 		ASSERT_TRUE(rack->Freeze().Frozen());
 		const auto calls = replay.Instruments[2]->ProcessCalls;
 		const auto events = replay.Instruments[0]->Events.size();
 		EXPECT_EQ(reference, replay.Lap());
 		EXPECT_EQ(events + 2, replay.Instruments[0]->Events.size());
 		EXPECT_EQ(calls + Period / Frames, replay.Instruments[2]->ProcessCalls);
+	}
+
+	TEST_F(RackFreeze, LiveInputAtAdoptionRetriesAndCanBeCancelled)
+	{
+		using Operation = engine::FreezeOperation;
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare(true));
+		const std::array<std::shared_ptr<engine::Station>, 1> stations{replay.Bus};
+		const Operation::Scope scope{replay.Bus.get()};
+		auto& freeze = Operation::StationChain(*replay.Bus)->Freeze();
+		Operation op;
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
+		for (auto retry = 0; retry < 3; ++retry)
+		{
+			for (auto i = 0u; i < 900 && freeze.AudioState() != vst::RackFreeze::State::Switching; ++i)
+			{
+				replay.Lap(false);
+				op.Tick(stations);
+			}
+			ASSERT_EQ(vst::RackFreeze::State::Switching, freeze.AudioState()) << op.Status();
+			ASSERT_TRUE(replay.Bus->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(replay.Position, 0, 72, 90)));
+			ASSERT_TRUE(replay.Bus->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOff(replay.Position + 16u, 0, 72)));
+			EXPECT_FLOAT_EQ(0.2f, replay.Lap(false)[0]);
+			op.Tick(stations);
+			EXPECT_TRUE(op.Busy());
+			EXPECT_EQ(0.0f, op.Fraction(scope));
+			EXPECT_FALSE(freeze.Active());
+		}
+		op.Cancel(scope);
+		EXPECT_FALSE(op.Busy());
 	}
 
 	TEST_F(RackFreeze, FullRackSurvivesLanePublicationAndUsesParallelLatencies)
@@ -192,7 +223,7 @@ namespace test::freeze
 		EXPECT_EQ(pass, engine::FreezeOperation::StationChain(*replay.Bus)->Freeze().Current());
 	}
 
-	TEST_F(RackFreeze, WarmupRestoresOnlyAfterCleanProcessingAndPreservesPrintOnFailure)
+	TEST_F(RackFreeze, WakeIgnoresHeadroomAndPreservesPrintOnFailedProcessing)
 	{
 		using Freeze = vst::RackFreeze;
 		Replay replay;
@@ -208,22 +239,14 @@ namespace test::freeze
 			for (auto i = 0u; i < 3u; ++i) replay.Lap();
 			ASSERT_TRUE(freeze.Validate(cycle));
 			ASSERT_EQ(reference, replay.Lap());
+			ASSERT_EQ(reference, replay.Lap());
 			ASSERT_TRUE(freeze.Restore());
 			freeze.Boundary(false, false);
-			EXPECT_EQ(Freeze::Failure::Headroom, pass->RestoreFailure.load());
-			EXPECT_EQ(reference, replay.Lap());
-			ASSERT_TRUE(freeze.Restore());
+			EXPECT_EQ(Freeze::State::FadingOut, pass->Status.load());
 			replay.Instruments[0]->SkipNextProcess = true;
 			EXPECT_EQ(reference, replay.Lap());
 			EXPECT_EQ(Freeze::Failure::Processing, pass->RestoreFailure.load());
 			ASSERT_TRUE(freeze.Restore());
-			EXPECT_EQ(reference, replay.Lap());
-			EXPECT_EQ(Freeze::State::Warming, pass->Status.load());
-			freeze.Cancel();
-			EXPECT_EQ(reference, replay.Lap());
-			EXPECT_TRUE(freeze.Frozen());
-			ASSERT_TRUE(freeze.Restore());
-			EXPECT_EQ(reference, replay.Lap());
 			EXPECT_EQ(reference, replay.Lap());
 			ASSERT_EQ(Freeze::State::Live, pass->Status.load());
 			freeze.Cancel();
@@ -237,7 +260,7 @@ namespace test::freeze
 		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
 		const auto& lane = replay.Takes[0]->MidiStreamRacks().front();
 		const std::array events{MidiEvent::MakeNoteOn(8, 0, 67, 100), MidiEvent{12, 0xb0, 64, 127},
-			MidiEvent::MakeNoteOff(192, 0, 67), MidiEvent{220, 0xb0, 64, 0}};
+			MidiEvent::MakeNoteOff(4, 0, 67), MidiEvent{6, 0xb0, 64, 0}};
 		lane.Stream->ReplaceRecordedEvents(events.data(), events.size(), Period);
 		auto& freeze = lane.Chain->Freeze();
 		std::string reason;
@@ -250,7 +273,7 @@ namespace test::freeze
 			RenderStationBlock(replay.Bus, position, Frames);
 			position += Frames;
 		};
-		step();
+		for (auto i = 0; i < 4; ++i) step();
 		ASSERT_EQ(vst::RackFreeze::State::Releasing, pass->Status.load());
 		auto& plugin = *replay.Instruments[0];
 		plugin.MaxAcceptedPerBlock = 0;

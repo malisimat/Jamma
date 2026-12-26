@@ -55,8 +55,10 @@ namespace engine
 		std::shared_ptr<Activation> PendingActivation() const { return _activation; }
 		void Tick(Session stations);
 		void Cancel();
+		void Cancel(Scope scope);
+		float Fraction(Scope scope) const;
 		bool Busy() const { return !_targets.empty(); }
-		bool Includes(Scope scope) const { return Busy() && _scope == scope; }
+		bool Includes(Scope scope) const;
 		const std::string& Status() const { return _status; }
 		std::string Progress() const;
 	private:
@@ -65,21 +67,19 @@ namespace engine
 			Scope Owner;
 			std::shared_ptr<vst::VstChain> Rack;
 			std::string Name;
+			Action Command = Action::Freeze;
+			Editor IsOpen;
+			std::shared_ptr<vst::RackFreeze::Pass> Attempt;
+			std::vector<std::uint64_t> Revisions;
+			unsigned int Delay = 0;
 		};
 		static std::vector<Target> Targets(Scope scope);
 		static std::vector<std::uint64_t> Dependencies(const Target& target);
 		static std::string Covered(Scope scope);
 		void _Finish(std::string failure = {});
-		Scope _scope{};
-		Editor _editor;
-		Action _action{};
 		std::vector<Target> _targets;
-		std::shared_ptr<vst::RackFreeze::Pass> _pass;
 		std::shared_ptr<Activation> _activation;
-		std::vector<std::uint64_t> _dependencies;
-		std::string _status, _failure;
+		std::string _status;
 		std::uint64_t _id = 0u;
-		std::size_t _index = 0u, _done = 0u;
-		bool _cancel = false;
 	};
 }

@@ -34,7 +34,8 @@ TEST(NinjamTimingIntegration, FreezeDiscardsCorrectionOnceAndFollowsTheFractiona
 {
 	using Freeze = vst::RackFreeze;
 	Freeze freeze;
-	const Freeze::Format format{8u, 1u, 1u};
+	Freeze::Format format{8u, 1u, 1u};
+	format.Rate = 1600u;
 	const auto pass = freeze.Prepare(format, 9u, 1024u);
 	ASSERT_TRUE(pass);
 	// Two four-frame intervals per lap. A correction jumps the source

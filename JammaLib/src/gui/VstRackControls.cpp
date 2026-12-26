@@ -363,7 +363,7 @@ void VstRackControls::_FreezeModel(const Target& owner, GuiVstRack::Model& model
 	const auto scope = _Scope(owner);
 	const auto info = Freeze::Inspect(scope);
 	const auto active = _freeze.Includes(scope);
-	model.FreezeEnabled = active || (!info.MissingPlugin && model.Editable && !_freeze.Busy() && info.Parent.empty() && !model.Inactive);
+	model.FreezeEnabled = active || (!info.MissingPlugin && model.Editable && info.Parent.empty() && !model.Inactive);
 	model.FreezeActions = { !active && info.Total > info.Frozen && !info.Direct, active,
 		!active && info.Frozen > 0u, !active && info.Direct && info.Frozen > 1u };
 	if (!info.Parent.empty() || info.Direct)
@@ -405,10 +405,10 @@ void VstRackControls::_PumpFreeze(const Intent& intent, bool confirmed)
 		std::scoped_lock lock(_host.Mutex);
 		if (kind == Kind::CancelFreeze)
 		{
-			if (_freeze.Includes(scope)) _freeze.Cancel();
+			_freeze.Cancel(scope);
 			return;
 		}
-		if (!_AvailableLocked(intent.Owner) || _freeze.Busy()) return;
+		if (!_AvailableLocked(intent.Owner)) return;
 		if (confirmed || action != Freeze::Action::Freeze)
 		{
 			_freeze.Start(_host.Stations, scope, action, [this](const auto& plugin) {

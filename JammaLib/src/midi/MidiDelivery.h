@@ -39,6 +39,7 @@ namespace midi
 			std::bitset<midi::MidiNote::TotalNoteSlots> LiveHeld;
 			// Callback-owned pedal accounting, independent of changing live routes.
 			std::bitset<16> LiveSustain;
+			bool LiveActivity = false; // Includes events released within a single block.
 			std::array<std::uint32_t, 16> LiveSustainRevision{};
 			std::array<std::uint64_t, 16> AppliedLiveRetirements{};
 			std::uint16_t AppliedLiveChannels = 0u; // Callback-only effective route mask.
@@ -196,6 +197,7 @@ namespace midi
 			std::shared_ptr<vst::VstChain> MidiChain;
 			std::vector<PreparedRack> Racks;
 			std::vector<SourceGroup> SourceGroups;
+			std::vector<std::size_t> DestinationRacks;
 			std::vector<std::uint64_t> DestinationPathLatency;
 			std::vector<bool> DestinationLegacyVelocity;
 			std::vector<std::optional<std::uint64_t>> DestinationAudioCompensationPath;

@@ -49,16 +49,17 @@ void RackFreeze::Cancel()
 	{
 		// A boundary that wins this race keeps the adopted print.
 		auto state = pass->Status.load();
-		do
+		for (;;)
 		{
 			if (state == State::Frozen) return;
-			if (state == State::RestoreRequested || state == State::Warming ||
-				(state == State::Releasing && pass->RestoreFailure.load() != Failure::None))
+			if (state == State::RestoreRequested || state == State::FadingOut) return;
+			if (state == State::FadingIn || state == State::Releasing)
 			{
-				pass->StopWarm.store(true);
-				return;
+				if (pass->Status.compare_exchange_weak(state, State::RestoreRequested)) return;
+				continue;
 			}
-		} while (!pass->Status.compare_exchange_weak(state, State::Cancelled));
+			if (pass->Status.compare_exchange_weak(state, State::Cancelled)) break;
+		}
 		_pass.store({});
 	}
 }
@@ -67,7 +68,6 @@ bool RackFreeze::Restore()
 {
 	const auto pass = Current();
 	if (!pass || pass->Incomplete || pass->Status.load() != State::Frozen) return false;
-	pass->StopWarm.store(false);
 	pass->RestoreFailure.store(Failure::None);
 	pass->Status.store(State::RestoreRequested, std::memory_order_release);
 	return true;
@@ -88,7 +88,21 @@ bool RackFreeze::Retry(std::uint64_t id)
 	return true;
 }
 
-void RackFreeze::Boundary(bool headroom, bool interrupted, const audio::DacRenderContext::Transport* timing,
+void RackFreeze::LiveInput(bool active, unsigned int frames) noexcept
+{
+	const auto prior = _quiet.load(std::memory_order_relaxed);
+	_quiet.store(active ? 0u : (std::min)(prior, UINT_MAX - frames) + frames, std::memory_order_relaxed);
+	if (!active || !Active()) return;
+	auto pass = _pass.borrow();
+	if (!pass) return;
+	auto state = pass->Status.load();
+	if (state != State::Waiting && state != State::Capturing && state != State::Checking && state != State::Switching) return;
+	// The validator may finish during dispatch. Neither version may be adopted.
+	if (!pass->Status.compare_exchange_strong(state, State::Interrupted) && state == State::Switching)
+		pass->Status.compare_exchange_strong(state, State::Interrupted);
+}
+
+void RackFreeze::Boundary(bool, bool interrupted, const audio::DacRenderContext::Transport* timing,
 	std::uint32_t start, unsigned int frames) noexcept
 {
 	if (!_played || interrupted || _priorEnd != start || (timing && _priorTiming != *timing))
@@ -108,21 +122,8 @@ void RackFreeze::Boundary(bool headroom, bool interrupted, const audio::DacRende
 		const auto length = pass->Audio.Layout.Length;
 		pass->History = (std::min)(_priorFrames, length - (std::min)(length, Pass::Window));
 	}
-	if (state == State::RestoreRequested || state == State::Warming)
-	{
-		const bool cancelled = pass->StopWarm.load();
-		if (cancelled || interrupted || !headroom)
-		{
-			pass->RestoreFailure.store(cancelled ? Failure::Cancelled : Failure::Headroom);
-			pass->ReleaseBlocks = 0u;
-			pass->Status.store(state == State::Warming && pass->Audio.Layout.Midi ? State::Releasing : State::Frozen);
-		}
-		else if (state == State::RestoreRequested)
-		{
-			pass->WarmFrames = 0u;
-			pass->Status.store(State::Warming);
-		}
-	}
+	if (state == State::RestoreRequested)
+		pass->Status.compare_exchange_strong(state, State::FadingOut);
 	else if (state == State::Waiting || state == State::Capturing || state == State::Checking || state == State::Switching)
 	{
 		if (timing && !pass->Timing) pass->Timing = *timing;
@@ -145,29 +146,31 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 	if (!lease || !frames) return;
 	auto& pass = *lease;
 	auto state = pass.Status.load(std::memory_order_acquire);
-	if (state == State::Warming)
+	if (state == State::FadingIn || state == State::FadingOut)
 	{
 		const auto& saved = pass.Audio.Layout;
-		const bool good = processed && channels.size() == saved.Channels && layout.Latency == saved.Latency
-			&& layout.Length == saved.Length && (pass.SampleRate || layout.Source == saved.Source) && std::isfinite(phase);
-		const bool cancel = pass.StopWarm.load();
-		const bool ready = good && !cancel && pass.WarmFrames >= (std::min)(saved.Length, 88200u);
-		if (channels.size() == saved.Channels)
-			Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, ready, true);
-		else for (auto* channel : channels) std::fill_n(channel, frames, 0.0f);
-		if (ready) pass.Status.store(State::Live, std::memory_order_release);
-		else if (!good || cancel)
+		const bool reverse = state == State::FadingOut;
+		if (channels.size() != saved.Channels || !std::isfinite(phase))
 		{
-			pass.RestoreFailure.store(cancel ? Failure::Cancelled : Failure::Processing);
-			pass.ReleaseBlocks = 0u;
-			pass.Status.store(saved.Midi ? State::Releasing : State::Frozen);
+			pass.Status.store(State::Changed);
+			return;
 		}
-		else pass.WarmFrames += frames;
+		if (!processed && reverse && !pass.Invalidated.load())
+		{
+			pass.RestoreFailure.store(Failure::Processing);
+			pass.Status.store(saved.Midi ? State::Releasing : State::Frozen);
+			Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, nullptr);
+			return;
+		}
+		Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, &pass, reverse);
+		if (reverse && !pass.FadePosition) pass.Status.compare_exchange_strong(state, State::Live);
+		if (!reverse && pass.FadePosition >= (std::max)(1u, saved.Rate / 200u))
+			pass.Status.compare_exchange_strong(state, saved.Midi ? State::Releasing : State::Frozen);
 		return;
 	}
 	if (state == State::Releasing && channels.size() == pass.Audio.Layout.Channels)
 	{
-		Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, false);
+		Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, nullptr);
 		if (processed || ++pass.ReleaseBlocks >= 8u)
 			pass.Status.compare_exchange_strong(state, processed || pass.RestoreFailure.load() != Failure::None
 				? State::Frozen : State::Skipped);
@@ -197,8 +200,13 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 	if (state == State::Checking) return;
 	if (state == State::Switching)
 	{
-		if (pass.Status.compare_exchange_strong(state, target.Midi ? State::Releasing : State::Frozen))
-			Render(pass.Audio, channels, frames, phase, {}, 1.0, true);
+		if (pass.Status.compare_exchange_strong(state, State::FadingIn))
+		{
+			Render(pass.Audio, channels, frames, phase, {}, 1.0, &pass);
+			state = State::FadingIn;
+			if (pass.FadePosition >= (std::max)(1u, target.Rate / 200u))
+				pass.Status.compare_exchange_strong(state, target.Midi ? State::Releasing : State::Frozen);
+		}
 		return;
 	}
 	const auto window = (std::min)(length, Pass::Window);
@@ -239,20 +247,22 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 	if (pass.Following == window) pass.Status.compare_exchange_strong(state, State::Checking);
 }
 
-bool RackFreeze::CleanSeam(const Pass& pass) noexcept
+bool RackFreeze::CleanSeam(Pass& pass) noexcept
 {
-	const auto& print = pass.Audio;
+	auto& print = pass.Audio;
 	const auto length = print.Layout.Length;
 	const auto window = (std::min)(length, Pass::Window);
-	if (pass.Copied.load() != length || pass.Following != window) return false;
+	if (!length || !print.Layout.Channels || print.Samples.size() != std::size_t{length} * print.Layout.Channels
+		|| pass.Before.size() != std::size_t{Pass::Window} * print.Layout.Channels || pass.After.size() != pass.Before.size()
+		|| pass.Copied.load() != length || pass.Following != window) return false;
 	for (const auto value : print.Samples) if (!std::isfinite(value)) return false;
 	for (auto channel = 0u; channel < print.Layout.Channels; ++channel)
 	{
-		const auto* data = print.Samples.data() + std::size_t{channel} * length;
+		auto* data = print.Samples.data() + std::size_t{channel} * length;
 		const auto* before = pass.Before.data() + channel * Pass::Window;
 		const auto* after = pass.After.data() + channel * Pass::Window;
 		// An intentional attack occurs at the same boundary on the live passes.
-		// Reject a new step larger than both natural joins and nearby slopes.
+		// Blend only a new step, leaving repeatable attacks intact.
 		float slope = 0.0f;
 		for (auto i = 0u; i < window; ++i)
 		{
@@ -261,7 +271,9 @@ bool RackFreeze::CleanSeam(const Pass& pass) noexcept
 		}
 		const auto last = data[length - 1u];
 		const auto natural = (std::max)(std::abs(data[0] - before[window - 1u]), std::abs(after[0] - last));
-		if (std::abs(data[0] - last) > natural + 0.5f * slope + 0.001f) return false;
+		if (std::abs(data[0] - last) > natural + 0.5f * slope + 0.001f)
+			for (auto i = 0u; i < window; ++i)
+				data[i] = std::lerp(after[i], data[i], static_cast<float>(i) / window);
 	}
 	return true;
 }
@@ -294,7 +306,7 @@ int RackFreeze::FixedLatency(std::size_t start) const noexcept
 	auto pass = _pass.borrow();
 	if (!pass) return -1;
 	const auto state = pass->Status.load();
-	if (state != State::Frozen && state != State::RestoreRequested && state != State::Warming && state != State::Releasing)
+	if (state != State::Frozen && state != State::RestoreRequested && state != State::FadingOut && state != State::FadingIn && state != State::Releasing)
 		return -1;
 	if (start == SIZE_MAX) return pass->Audio.Layout.Latency;
 	return start < pass->Audio.SuffixLatency.size() ? pass->Audio.SuffixLatency[start] : -1;
@@ -314,7 +326,7 @@ RackFreeze::State RackFreeze::AudioState() const noexcept
 }
 
 void RackFreeze::Render(const Print& print, std::span<float* const> channels, unsigned int frames,
-	double phase, const audio::PlaybackRateBlock& rate, double baseline, bool blend, bool reverse, bool add) noexcept
+	double phase, const audio::PlaybackRateBlock& rate, double baseline, Pass* fade, bool reverse, bool add) noexcept
 {
 	if (print.Samples.empty() || !std::isfinite(phase))
 	{
@@ -332,13 +344,19 @@ void RackFreeze::Render(const Print& print, std::span<float* const> channels, un
 		const auto first = static_cast<unsigned int>(position);
 		const auto next = first + 1u < length ? first + 1u : 0u;
 		const auto fraction = static_cast<float>(position - first);
-		const auto gain = blend ? static_cast<float>(frame + 1u) / frames : 1.0f;
+		const auto duration = (std::max)(1u, print.Layout.Rate / 200u);
+		if (fade)
+		{
+			if (reverse) fade->FadePosition -= fade->FadePosition != 0;
+			else fade->FadePosition = (std::min)(duration, fade->FadePosition + 1u);
+		}
+		const auto gain = fade ? static_cast<float>(fade->FadePosition) / duration : 1.0f;
 		for (auto channel = 0u; channel < channels.size(); ++channel)
 		{
-			const auto* data = print.Samples.data() + std::size_t{channel} * length;
+			auto* data = print.Samples.data() + std::size_t{channel} * length;
 			const auto sample = std::lerp(data[first], data[next], fraction);
 			auto& output = channels[channel][frame];
-			output = add ? output + sample : !blend ? sample : reverse ? std::lerp(sample, output, gain) : std::lerp(output, sample, gain);
+			output = add ? output + sample : !fade ? sample : std::lerp(output, sample, gain);
 		}
 		position += cursor.Next() / baseline;
 	}
@@ -356,6 +374,6 @@ bool RackFreeze::Read(std::span<float* const> channels, unsigned int frames, dou
 		for (auto* channel : channels) std::fill_n(channel, frames, 0.0f);
 		return true;
 	}
-	Render(lease->Audio, channels, frames, phase, rate, baseline, false, false, add);
+	Render(lease->Audio, channels, frames, phase, rate, baseline, nullptr, false, add);
 	return true;
 }

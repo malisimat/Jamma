@@ -551,6 +551,9 @@ bool Station::_MixRackGroups(const AudioState& state, std::span<const RackRender
 			if (channel < group.Compensation.size()) group.Compensation[channel]->Process(samples, sampsToRead);
 			auto* output = state.VstBlockPtrs[channel];
 			for (auto sample = 0u; sample < sampsToRead; ++sample) output[sample] += samples[sample];
+			if (routeMidi && state.StationRack && groups.data() == state.TransientGroups.data()
+				&& std::any_of(samples, samples + sampsToRead, [](float value) { return value != 0.0f; }))
+				state.StationRack->Freeze().LiveInput(true, 0u);
 		}
 	}
 	return complete;
@@ -633,8 +636,23 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 		}
 	_midiDelivery.ProcessBlock(state.Midi, state.InstrumentPtrs,
 		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity);
+	// Dispatch wins even on the block that would have adopted a checked lap.
+	std::bitset<midi::MidiDelivery::MaxRacks + 1> live;
+	for (auto i = 0u; i < state.Midi.MidiDestinations.size(); ++i)
+	{
+		const auto& dest = *state.Midi.MidiDestinations[i];
+		if (!dest.LiveActivity && dest.LiveHeld.none() && dest.LiveSustain.none()) continue;
+		const auto index = state.Midi.DestinationRacks[i];
+		live[index] = true;
+		if (const auto* parent = state.Midi.Racks[index].Parent)
+			for (auto j = 0u; j < state.Midi.Racks.size(); ++j)
+				if (state.Midi.Racks[j].Chain.get() == parent) live[j] = true;
+	}
+	for (auto i = 0u; i < state.Midi.Racks.size(); ++i)
+		if (const auto& rack = state.Midi.Racks[i]; rack.Take && rack.Chain)
+			rack.Chain->Freeze().LiveInput(live[i], sampsToRead);
+	if (state.StationRack) state.StationRack->Freeze().LiveInput(live.any(), sampsToRead);
 	_midiBlockDiscontinuity = false;
-
 }
 
 void Station::RebuildAutomationDispatch()
