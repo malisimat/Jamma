@@ -49,9 +49,13 @@ base::PointerCursor Workspace::CursorHint() const
 
 void Workspace::InitializeRacks(VstRackControls::Host host)
 {
-	host.Feedback = [this](std::string text) {
-		std::clog << "[VST][rack] " << text << std::endl;
+	// Hover is presentation only. Pointer picking may reapply it every frame.
+	host.HoverStatus = [this](std::string text) {
 		if (_editor) _editor->SetRackFeedback(std::move(text));
+	};
+	host.Feedback = [show = host.HoverStatus](std::string text) {
+		std::clog << "[VST][rack] " << text << std::endl;
+		show(std::move(text));
 	};
 	host.Popups = &_popupManager;
 	_racks = std::make_unique<VstRackControls>(std::move(host));

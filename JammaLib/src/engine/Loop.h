@@ -131,7 +131,7 @@ namespace engine
 			unsigned int numSamps, const audio::DacRenderContext* dac = nullptr,
             std::uint32_t trigger = 0u, std::int64_t delay = 0, unsigned int channel = 0u,
 			vst::VstChain* preparedChain = nullptr, bool usePreparedChain = false,
-			const SourceReadTrajectory* sourceTrajectory = nullptr, audio::PlaybackDelay* rackOutputDelay = nullptr);
+			const SourceReadTrajectory* sourceTrajectory = nullptr, audio::PlaybackDelay* rackOutputDelay = nullptr, bool parentPrinted = false);
 		virtual void EndMultiPlay(unsigned int numSamps) override;
 		// Audio boundary only. All readers replay the same immutable block; only
 		// EndMultiPlay commits the fractional source phase.
@@ -149,6 +149,7 @@ namespace engine
 		virtual void OnBlockWrite(const base::AudioWriteRequest& request, int writeOffset) override;
 		virtual void EndWrite(unsigned int numSamps,
 			bool updateIndex) override;
+		friend class FreezeOperation;
 		virtual bool Mute() override;
 		virtual bool UnMute() override;
 		// UI admission only: audition replacement source without changing raw flags.
@@ -319,6 +320,8 @@ namespace engine
 		// Startup-only: synchronously construct and publish one plugin before this
 		// loop can enter an audio snapshot.
 		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable = true);
+		void RestoreFrozen(const std::vector<io::JamFile::VstEntry>& entries, std::shared_ptr<vst::VstChain> chain)
+			{ _vstRack.RestoreFrozen(entries, std::move(chain)); }
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		bool LoadManagedVstPlugin(std::wstring path, const std::string& identity = {});

@@ -20,6 +20,7 @@
 2 picker PickerHalfHeight MVP ObjectId WaveformRadius WaveformUnitMeshRadius EditorMorph
 2 colour MVP Color Opacity RectSize CornerRadius
 2 cable MVP Opacity
+2 rack_freeze MVP Opacity RackFrame FreezeBadge
 2 quantisation MVP Highlight OverlayAlpha SceneDim
 2 quantisation_division MVP Highlight OverlayAlpha SceneDim
 2 ctrl_handle MVP Color Opacity

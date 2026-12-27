@@ -67,6 +67,7 @@ namespace engine
 		public base::Jammable,
 		public base::MultiAudioSink
 	{
+		friend class FreezeOperation;
 	public:
 		enum StationPanelType
 		{
@@ -317,6 +318,8 @@ namespace engine
 			std::vector<std::uint8_t> initialState = {});
 		// Startup-only synchronous counterpart used before Scene::InitAudio().
 		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable = true);
+		void RestoreFrozen(const std::vector<io::JamFile::VstEntry>& entries, std::shared_ptr<vst::VstChain> chain)
+			{ _rackState.RestoreFrozen(entries, std::move(chain)); }
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		static constexpr std::size_t MaxRackPlugins = vst::RackState::MaxRackPlugins;
@@ -410,6 +413,20 @@ namespace engine
 			std::atomic<unsigned int> Remaining{0u}; // Written only by the audio renderer after publication.
 		};
 
+		// Observer pointers below are pinned by this same accepted audio snapshot.
+		struct PrintInputs
+		{
+			vst::VstChain* Rack = nullptr;
+			std::vector<const LoopTake*> Takes;
+			std::vector<const Loop*> Loops;
+			std::vector<const audio::AudioMixer*> Mixers;
+			std::vector<const vst::IVstPlugin*> Plugins;
+			std::vector<const midi::MidiLoop*> Streams;
+			std::uint64_t Routes = 0u;
+			std::uint64_t Revision() const noexcept;
+			std::uint64_t ManualRevision() const noexcept;
+		};
+
 		struct AudioState
 		{
 			std::uint64_t Generation = 0u;
@@ -425,6 +442,8 @@ namespace engine
 			std::vector<float*> VstBlockPtrs;
 			std::vector<float> InstrumentScratch;
 			std::vector<float*> InstrumentPtrs;
+			bool LivePath = false;
+			std::shared_ptr<vst::VstChain> StationRack; // Full accepted slot order, before splitting render lanes.
 			std::vector<RackRenderLane> StationGroups;
 			std::vector<RackRenderLane> TransientGroups;
 			std::vector<LoopTake::RackOutputDelay> CapturedRackDelays;
@@ -432,6 +451,7 @@ namespace engine
 			std::shared_ptr<vst::VstChain> ActiveTemplateChain;
 			std::vector<std::shared_ptr<vst::VstChain>> LatencySuspendedLiveGroups;
 			midi::MidiDelivery::PreparedState Midi;
+			std::vector<PrintInputs> Prints;
 		};
 
 		using LoopTakeSnapshot = std::vector<std::weak_ptr<LoopTake>>;
@@ -461,15 +481,15 @@ namespace engine
 		// --- WriteBlock helpers (audio thread) ---
 
 		// Copy each audio buffer into the corresponding VST scratch pointer.
-		void _PrepareVstScratch(const AudioState& state, unsigned int sampsToRead) noexcept;
+		void _PrepareVstScratch(const AudioState& state, unsigned int sampsToRead, bool add) noexcept;
 		static void _MixRackOutputTails(const AudioState& state, unsigned int sampsToRead) noexcept;
-		static void _MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
+		static bool _MixRackGroups(const AudioState& state, std::span<const RackRenderLane> groups,
 			unsigned int sampsToRead, bool routeMidi) noexcept;
 
 		// Update host time, begin each prepared processor and dispatch MIDI once
 		// before any child audio render. The wrapping device timestamp is shared.
 		void _DeliverMidiBlock(const AudioState& state, unsigned int sampsToRead,
-			std::uint32_t blockStartSample) noexcept;
+			std::uint32_t blockStartSample, const audio::DacRenderContext* dac = nullptr) noexcept;
 
 
 		// Cancel and remove without resetting resources borrowed by callback snapshots.

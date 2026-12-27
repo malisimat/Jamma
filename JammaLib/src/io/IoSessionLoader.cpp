@@ -1,4 +1,5 @@
 #include "IoSessionLoader.h"
+#include "FreezeFile.h"
 #include "Constants.h"
 #include "NativeMidiSidecar.h"
 #include "../midi/MidiLoop.h"
@@ -7,6 +8,7 @@
 #include <cmath>
 #include <cwctype>
 #include <iostream>
+#include <map>
 #include <set>
 #include <ranges>
 #include <utility>
@@ -250,7 +252,8 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 				return station->CanRestoreRackGroup(candidate, requireInstrument, ingress);
 			}, true);
 	};
-	for (std::size_t index = 0u; !rackInactive && index < stationStruct.VstChain.size(); )
+	const bool frozen = FreezeFile::Present(stationStruct.VstChain);
+	for (std::size_t index = 0u; !frozen && !rackInactive && index < stationStruct.VstChain.size(); )
 	{
 		const auto& vstEntry = stationStruct.VstChain[index];
 		const auto first = index++;
@@ -289,7 +292,9 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 	utils::Size2d takeSize = { stationParams.Size.Width - (2 * gap.Width), takeHeight };
 	LoopTakeParams takeParams;
 	takeParams.Size = { 80, 80 };
+	takeParams.SampleRate = station->GetSampleRate();
 
+	std::map<std::string, std::shared_ptr<LoopTake>> restoredTakes;
 	auto takeCount = 0u;
 	for (auto takeStruct : stationStruct.LoopTakes)
 	{
@@ -314,12 +319,14 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 
 		if (take.has_value())
 		{
+			if (!restoredTakes.emplace(takeParams.Id, *take).second) return std::nullopt;
 			if (restoreRack)
 			{
 				// Only recover racks of MIDI streams that survived material restoration.
 				const auto restoredRacks = take.value()->MidiStreamRacks();
 				for (auto rack : restoredRacks)
-					if (recoverRackPaths(rack.Configuration.Entries, stationStruct.Name + " / " + takeStruct.Name,
+					if (!FreezeFile::Present(rack.Configuration.Entries)
+						&& recoverRackPaths(rack.Configuration.Entries, stationStruct.Name + " / " + takeStruct.Name,
 						true, rack.Configuration.IngressPluginId))
 						take.value()->SetMidiStreamRack(std::move(rack), [] { return true; });
 			}
@@ -344,6 +351,39 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 		}
 
 		takeCount++;
+	}
+	// Overdub endpoints belong to the same Station. History may be absent on this Rig.
+	for (const auto& saved : stationStruct.LoopTakes)
+	{
+		if (saved.ReplacementSourceTakeId.empty()) continue;
+		const auto source = restoredTakes.find(saved.ReplacementSourceTakeId);
+		const auto replacement = restoredTakes.find(saved.Id);
+		if (source == restoredTakes.end() || replacement == restoredTakes.end() || source == replacement)
+		{
+			std::cout << "[LOAD] Warning: skipped replacement '" << saved.Id
+				<< "' for source '" << saved.ReplacementSourceTakeId << "'." << std::endl;
+			continue;
+		}
+		replacement->second->AcquireReplacementSourceMute(source->second);
+	}
+	// Every acquisition re-arms suppression, so restore auditions after the last claim.
+	for (const auto& saved : stationStruct.LoopTakes)
+	{
+		const auto take = restoredTakes.find(saved.Id);
+		if (take != restoredTakes.end()) take->second->RestoreMuteAfterClaims(saved);
+	}
+	if (frozen)
+	{
+		auto rack = FreezeFile::Read(stationStruct.VstChain, stationStruct.Id, dir, FreezeFile::Children(stationStruct),
+			station->GetSampleRate(), FreezeFile::Children(stationStruct, true));
+		if (!rack || rackInactive) return std::nullopt;
+		const auto pass = rack->Freeze().Current();
+		const auto& layout = pass->Audio.Layout;
+		if (!layout.Bus || layout.TakeIndex >= stationStruct.LoopTakes.size()) return std::nullopt;
+		if (!FreezeFile::ValidAnchor(layout, stationStruct.LoopTakes[layout.TakeIndex])
+			|| station->GetLoopTakeSnapshot().size() != stationStruct.LoopTakes.size()) pass->Incomplete = true;
+		station->RestoreFrozen(stationStruct.VstChain, std::move(rack));
+		counts.VstPlugins += stationStruct.VstChain.size();
 	}
 	if (stationStruct.HasAudioRoutes && !station->RestoreAudioRoutes(stationStruct.AudioRoutes))
 	{
@@ -626,6 +666,15 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 
 			result.Stations.push_back(station.value());
 			result.StationDescriptors.push_back(stationStruct);
+			result.HasFrozenRacks |= FreezeFile::Present(stationStruct.VstChain);
+			for (const auto& take : stationStruct.LoopTakes)
+			{
+				result.HasFrozenRacks |= FreezeFile::Present(take.VstChain);
+				for (const auto& loop : take.Loops)
+					result.HasFrozenRacks |= FreezeFile::Present(loop.VstChain);
+				for (const auto& stream : take.MidiStreams)
+					result.HasFrozenRacks |= stream.Rack && FreezeFile::Present(stream.Rack->Entries);
+			}
 			stationParams.Index++;
 			stationParams.Position += { 600, 0 };
 			stationParams.ModelPosition += { 600, 0 };

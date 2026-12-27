@@ -1,4 +1,5 @@
 #include "Station.h"
+#include "FreezeOperation.h"
 #include "TriggerCaptureTiming.h"
 #include "../midi/MidiBlockTiming.h"
 
@@ -87,6 +88,7 @@ ActionResult Station::TriggerOperation::Run()
 		result = FinishCapture();
 		break;
 	case TriggerAction::TRIGGER_PUNCHIN_START:
+		[[fallthrough]];
 	case TriggerAction::TRIGGER_PUNCHIN_END:
 		result = Punch();
 		break;
@@ -229,6 +231,9 @@ ActionResult Station::TriggerOperation::StartCapture()
 		replay = std::move(*history);
 	}
 
+	// All rejection paths above have finished. Playback rejoins on the
+	// next render boundary, independently of trigger delays or quantisation.
+	FreezeOperation::WakeForRecording(_station, source.get());
 	auto take = _station.AddTake();
 	take->ConfigureTriggerCapture(*timing);
 	if (overdub)
@@ -429,6 +434,12 @@ ActionResult Station::TriggerOperation::FinishCapture()
 ActionResult Station::TriggerOperation::Punch()
 {
 	const bool entering = _action.ActionType == TriggerAction::TRIGGER_PUNCHIN_START;
+	if (entering)
+	{
+		FreezeOperation::WakeForRecording(_station, _target.get());
+		if (const auto source = _station._TryGetTake(_action.SourceId))
+			FreezeOperation::WakeForRecording(_station, source->get());
+	}
 	if (_action.ApplyToTargetTake && _target)
 	{
 		if (_action.ApplyToTargetMidi)

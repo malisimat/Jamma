@@ -34,7 +34,19 @@ public:
 	std::function<Command()> Capture;
 	std::function<void(Command)> Submit;
 	bool KeepReadableWhenDisabled = false;
-	void ClearPointerState() override { _press.reset(); GuiButton::ClearPointerState(); }
+	std::function<void()> Hover;
+	bool Hovered = false;
+	bool CustomDraw = false;
+	void ApplyHoverState(bool inside) override
+	{
+		GuiButton::ApplyHoverState(inside);
+		if (Hover && inside != Hovered)
+		{
+			Hovered = inside;
+			if (inside) Hover();
+		}
+	}
+	void ClearPointerState() override { _press.reset(); Hovered = false; GuiButton::ClearPointerState(); }
 	ActionResult OnAction(TouchAction action) override
 	{
 		if (action.Touch == TouchAction::TOUCH_MOUSE && action.Index != 0) return ActionResult::NoAction();
@@ -55,6 +67,7 @@ public:
 	}
 	void Draw(base::DrawContext& context) override
 	{
+		if (CustomDraw) return;
 		auto opacity = context.WithOpacity(IsEnabled() || KeepReadableWhenDisabled ? 1.0f : 0.40f);
 		GuiButton::Draw(context);
 	}
@@ -145,6 +158,15 @@ GuiVstRack::GuiVstRack(std::shared_ptr<base::GuiElement> channels,
 		auto icon = std::make_shared<Socket>(socket); _channels->AddChild(icon); _sourceSockets.push_back(icon);
 	}
 	const auto command = [this](Command::Kind kind) { Command result; result.Operation = kind; result.Revision = _model.Revision; return result; };
+	_freezeButton = _MakeButton("", "", [this, command] {
+		return command(_model.FreezeAction.value_or(Command::Kind::Freeze));
+	});
+	_freezeButton->CustomDraw = true;
+	_freezeButton->SetMinSize({1u, 1u});
+	_freezeButton->SetVisible(false);
+	_freezeButton->Hover = [this, life = std::weak_ptr<int>(_lifetime)] {
+		if (!life.expired() && _model.ShowStatus) _model.ShowStatus(_model.OwnerName + " | " + _model.FreezeInfo);
+	};
 	_append = _MakeButton("", "plus", [command] { return command(Command::Kind::Append); });
 	_append->SetMinSize({_RowHeight, _RowHeight});
 	_recover = _MakeButton("Resume", "", [command] { return command(Command::Kind::Recover); });
@@ -158,6 +180,8 @@ GuiVstRack::GuiVstRack(std::shared_ptr<base::GuiElement> channels,
 	labelParams.CenterHorizontally = true;
 	labelParams.UseDarkFlatBackground();
 	_midiLabel = std::make_shared<GuiLabel>(labelParams);
+	labelParams.FontSize = graphics::FontOptions::FONT_SMALL;
+	labelParams.Ellipsize = true;
 	_heading = std::make_shared<GuiLabel>(labelParams);
 	_heading->SetVisible(false);
 	_channels->AddChild(_midiLabel);
@@ -168,6 +192,7 @@ GuiVstRack::GuiVstRack(std::shared_ptr<base::GuiElement> channels,
 	AddChild(_channels); AddChild(_scroll); AddChild(_append); AddChild(_collapse);
 	AddChild(_recover); AddChild(_clearRoutes); AddChild(_diagnostic); AddChild(_heading);
 	AddChild(_previous); AddChild(_next);
+	AddChild(_freezeButton);
 	_collapse->SetVisible(!_toggles.empty()); SetChannelsCollapsed(true);
 	Layout(_width, _faderBottom, {-50, 42}, {32u, 64u});
 }
@@ -183,14 +208,20 @@ std::shared_ptr<GuiButton> GuiVstRack::AppendButton() const { return _append; }
 std::shared_ptr<GuiToggle> GuiVstRack::ChannelsExpander() const { return _collapse; }
 unsigned int GuiVstRack::BottomExtension() const noexcept
 {
-	int bottom = 0;
-	for (const auto& control : { std::static_pointer_cast<base::GuiElement>(_scroll),
+	int bottom = _scroll->IsVisible() ? std::min(0, _FrameBottom()) : 0;
+	for (const auto& control : {
 		std::static_pointer_cast<base::GuiElement>(_append), std::static_pointer_cast<base::GuiElement>(_recover),
 		std::static_pointer_cast<base::GuiElement>(_clearRoutes), std::static_pointer_cast<base::GuiElement>(_diagnostic),
 		std::static_pointer_cast<base::GuiElement>(_previous), std::static_pointer_cast<base::GuiElement>(_next) })
 		if (control->IsVisible()) bottom = std::min(bottom, control->Position().Y);
 	return static_cast<unsigned int>(-bottom);
 }
+int GuiVstRack::_FrameBottom() const
+{
+	const auto last = _model.FreezeAction && _append->IsVisible() ? _append->Position().Y : _scroll->Position().Y;
+	return last - _FrameFooter();
+}
+
 void GuiVstRack::SetBottomInset(unsigned int height)
 {
 	if (_bottomInset == height) return;
@@ -212,11 +243,11 @@ void GuiVstRack::SetAvailableExtension(unsigned int height)
 	while (rowHeight > 22u)
 	{
 		const auto pitch = rowHeight + 4u;
-		const auto available = std::clamp(GlobalPosition().Y + _faderBottom - 4 - GuiStyle::StatusBarHeight
-			- static_cast<int>(footerRows * pitch) - 4, static_cast<int>(pitch), 280);
+		const auto available = std::clamp(GlobalPosition().Y + _faderBottom - 4 - static_cast<int>(_FreezeHeight()) - GuiStyle::StatusBarHeight
+			- static_cast<int>(footerRows * pitch) - _FrameFooter() - 4, static_cast<int>(pitch), 280);
 		const auto rowsHeight = _rows.empty() ? 0u : std::min(static_cast<unsigned int>(_rows.size()) * pitch + stripHeight + 4u,
 			std::max(pitch + stripHeight, static_cast<unsigned int>(available)));
-		const auto extension = (std::max)(0, 4 + static_cast<int>(rowsHeight + footerRows * pitch) - _faderBottom);
+		const auto extension = (std::max)(0, 4 + _FrameFooter() + static_cast<int>(rowsHeight + footerRows * pitch + _FreezeHeight()) - _faderBottom);
 		if (static_cast<unsigned int>(extension) <= height) break;
 		--rowHeight;
 	}
@@ -270,6 +301,7 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 	const bool samePresentation = !_presentationDirty && _rowsBuilt
 		&& (_rows.empty() || _rows.front().Ordinal == _pageOffset)
 		&& _model.OwnerName == model.OwnerName && _model.OwnerId == model.OwnerId
+		&& _model.FreezeAction.has_value() == model.FreezeAction.has_value()
 		&& _model.Heading == model.Heading && _model.ShowStructureControls == model.ShowStructureControls
 		&& _model.ShowMidiChannels == model.ShowMidiChannels
 		&& _model.OwnerScope == model.OwnerScope && _model.Revision == model.Revision
@@ -282,6 +314,10 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 	if (samePresentation)
 	{
 		// The callback can change with hierarchy membership even when the display is identical.
+		_model.FreezeAction = model.FreezeAction;
+		_model.FreezeProgress = model.FreezeProgress;
+		_model.FreezeInfo = std::move(model.FreezeInfo);
+		_model.ShowStatus = std::move(model.ShowStatus);
 		_submit = std::move(submit);
 		return;
 	}
@@ -355,6 +391,7 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 		});
 		row.Socket->SetVisible(!_model.Inactive && _model.ShowMidiChannels && !_toggles.empty() && (row.Eligible || linked));
 	}
+	_freezeButton->SetVisible(_model.FreezeAction.has_value());
 	_heading->SetString(_model.Heading);
 	_heading->SetVisible(!_model.Heading.empty());
 	_append->SetVisible(_model.ShowStructureControls);
@@ -410,7 +447,7 @@ void GuiVstRack::_RebuildRows()
 				graphics::FontOptions::FONT_COMPACT);
 			row.Buttons[i]->SetVisible(row.Missing ? i == 3u : i == 0u);
 			row.Buttons[i]->SetEnabled(!row.Missing && _model.Editable);
-			row.Buttons[i]->KeepReadableWhenDisabled = row.Missing;
+			row.Buttons[i]->KeepReadableWhenDisabled = row.Missing || !_model.ShowStructureControls;
 			_content->AddChild(row.Buttons[i]);
 		}
 		for (std::size_t stream = 0; stream < row.StreamButtons.size(); ++stream)
@@ -454,6 +491,17 @@ void GuiVstRack::Layout(unsigned int width, int faderBottom,
 	_LayoutRows();
 }
 
+std::shared_ptr<GuiButton> GuiVstRack::FreezeButton() const
+{
+	return _freezeButton;
+}
+
+unsigned int GuiVstRack::_FreezeHeight() const
+{
+	if (_model.FreezeAction) return std::clamp(_rowHeight, 32u, 40u);
+	return _model.Heading.empty() ? 0u : 22u;
+}
+
 void GuiVstRack::_LayoutRows()
 {
 	_rowsGlobalY = GlobalPosition().Y;
@@ -461,15 +509,23 @@ void GuiVstRack::_LayoutRows()
 	// Reserve room in a stack of take racks so Ctrl hover cannot move a row or cover a neighbor.
 	const auto stripHeight = _streamRow || _reserveControlStrip ? _StripHeight() : 0u;
 	const auto rowsHeight = static_cast<unsigned int>(_rows.size()) * rowPitch + stripHeight + 4u;
-	const int top = _faderBottom - 4;
+	const auto header = _FreezeHeight();
+	const int top = _faderBottom - 4 - static_cast<int>(header);
+	const auto hitWidth = _model.FreezeAction ? std::min(_width, header + 12u) : 0u;
+	if (hitWidth)
+	{
+		const auto left = (_width - hitWidth) / (_model.Heading.empty() ? 2u : 1u);
+		_freezeButton->SetPosition({static_cast<int>(left), top});
+		_freezeButton->SetSize({hitWidth, header});
+	}
 	unsigned int footerRows = _previous->IsVisible() ? 1u : 0u;
 	for (const auto& control : {_append, _recover, _clearRoutes, _diagnostic})
 		if (control->IsVisible()) ++footerRows;
 	const int available = std::clamp(GlobalPosition().Y + top - GuiStyle::StatusBarHeight
-		- static_cast<int>(_bottomInset + footerRows * rowPitch) - 4, static_cast<int>(rowPitch), 280);
+		- static_cast<int>(_bottomInset + footerRows * rowPitch) - _FrameFooter() - 4, static_cast<int>(rowPitch), 280);
 	const auto height = std::min(rowsHeight, std::max(rowPitch + stripHeight, static_cast<unsigned int>(available)));
-	_heading->SetPosition({0, _faderBottom});
-	_heading->SetSize({_width, 22u});
+	_heading->SetPosition({0, top + static_cast<int>(header) / 2 - 11});
+	_heading->SetSize({std::max(1u, _width - hitWidth), 22u});
 	const auto scrollHeight = _rows.empty() ? 0u : height;
 	_scroll->SetPosition({0, top - static_cast<int>(scrollHeight)}); _scroll->SetSize({_width, scrollHeight});
 	_scroll->SetVisible(!_rows.empty());
@@ -498,12 +554,13 @@ void GuiVstRack::_LayoutRows()
 		_rows[i].Socket->SetPosition({contentRect.Left + 1, y + static_cast<int>((_rowHeight - 10u) / 2u)});
 	}
 	_scroll->SetSize({_width, scrollHeight}); // Refresh content metrics without resetting scroll.
-	int bottom = top - static_cast<int>(scrollHeight) - static_cast<int>(rowPitch);
+	int bottom = top - static_cast<int>(scrollHeight) - _FrameFooter() - static_cast<int>(rowPitch);
 	for (const auto& control : {_append, _recover, _clearRoutes, _diagnostic})
 	{
 		if (control == _append)
 		{
-			control->SetPosition({std::max(0, (static_cast<int>(_width) - static_cast<int>(_rowHeight)) / 2), bottom + 4});
+			control->SetPosition({std::max(0, (static_cast<int>(_width) - static_cast<int>(_rowHeight)) / 2),
+				bottom + (_model.FreezeAction ? _FrameFooter() : 4)});
 			control->SetSize({_rowHeight, _rowHeight});
 		}
 		else { control->SetPosition({0, bottom}); control->SetSize({_width, _rowHeight}); }
@@ -1147,12 +1204,14 @@ void GuiVstRack::_InitResources(resources::ResourceLib& resources, bool force)
 {
 	GuiElement::_InitResources(resources, force);
 	_cableRenderer.InitResources(resources);
+	_freezeFrame.InitResources(resources, force);
 }
 
 void GuiVstRack::_ReleaseResources()
 {
 	GuiElement::_ReleaseResources();
 	_cableRenderer.ReleaseResources();
+	_freezeFrame.ReleaseResources();
 }
 
 void GuiVstRack::Draw(base::DrawContext& context)
@@ -1173,7 +1232,30 @@ void GuiVstRack::Draw(base::DrawContext& context)
 	GuiElement::Draw(context);
 	auto& gl = dynamic_cast<graphics::GlDrawContext&>(context);
 	const auto p = Position(); gl.PushMvp(glm::translate(glm::mat4(1.0f), glm::vec3(p.X, p.Y, 0.0f)));
-	_DrawCables(gl); _DrawSlotMove(gl); gl.PopMvp();
+	_DrawFreeze(gl); _DrawCables(gl); _DrawSlotMove(gl); gl.PopMvp();
+}
+
+void GuiVstRack::_DrawFreeze(graphics::GlDrawContext& context)
+{
+	if (!_model.FreezeAction || !_scroll->IsVisible()) return;
+	const auto area = _scroll->GetSize();
+	const auto button = _freezeButton->GetSize();
+	const auto p = _freezeButton->Position();
+	const auto bottom = _FrameBottom();
+	const utils::Size2d size{area.Width + 2u * _FrameMargin, static_cast<unsigned int>(p.Y - bottom) + button.Height};
+	_freezeFrame.SetSize(size);
+	// The hit area stays generous. Its centre defines both the badge and
+	// the top edge, so the two stay aligned as the viewport changes.
+	const auto centerX = p.X + button.Width * 0.5f + _FrameMargin;
+	const auto centerY = p.Y + button.Height * 0.5f - bottom;
+	const auto ready = *_model.FreezeAction == Command::Kind::Unfreeze;
+	const auto pending = *_model.FreezeAction == Command::Kind::CancelFreeze;
+	const auto progress = ready ? 1.f : pending ? std::clamp(_model.FreezeProgress, 0.f, 0.97f) : -1.f;
+	context.SetUniform("RackFrame", glm::vec4{size.Width, size.Height, centerX, centerY});
+	context.SetUniform("FreezeBadge", glm::vec3{button.Height * 0.38f, progress, _freezeButton->Hovered ? 1.f : 0.f});
+	context.PushMvp(glm::translate(glm::mat4(1.f), glm::vec3(-_FrameMargin, bottom, 0.f)));
+	_freezeFrame.Draw(context);
+	context.PopMvp();
 }
 
 void GuiVstRack::_DrawCables(graphics::GlDrawContext& context)

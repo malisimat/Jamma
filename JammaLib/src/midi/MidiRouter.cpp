@@ -194,6 +194,8 @@ actions::ActionResult MidiRouter::HandleAutomationKey(const actions::KeyAction& 
 		const auto laneIdx = _selectedLaneIndex.load(std::memory_order_relaxed);
 
 		auto& lane = loop->GetLane(laneIdx);
+		lane.Rebound = lane.Mapping.TargetPlugin != plugin || lane.Mapping.TargetParameterIndex != paramIdx
+			|| lane.Mapping.MatchKey.load() != midi::AutomationMapping::MakeMatchKey(channel & 0x0Fu, learnedCC);
 		lane.Mapping.TargetPlugin = plugin;
 		lane.Mapping.SavedTarget = {};
 		lane.Mapping.TargetParameterIndex = paramIdx;

@@ -337,18 +337,10 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	IoSessionLoader::RestoreTriggerHistories(jamStruct.TriggerHistories, *acceptedRig, loaded.Stations);
 	for (auto& station : loaded.Stations)
 		scene->_AddStation(std::move(station), false);
-	scene->_PublishAudioStations();
 	scene->_performanceGroups.Groups().Mute.Restore(jamStruct.MuteGroups,
 		jamStruct.MuteActiveGroup ? std::optional<std::size_t>(*jamStruct.MuteActiveGroup + 1u) : std::nullopt);
 	scene->_performanceGroups.Groups().Selection.Restore(jamStruct.SelectionGroups,
 		jamStruct.SelectionActiveGroup ? std::optional<std::size_t>(*jamStruct.SelectionActiveGroup + 1u) : std::nullopt);
-	scene->_audioEngine->PublishPendingRigSnapshot(acceptedRig);
-	scene->_manualRouting.PublishRig(acceptedRig);
-	scene->_inputSubsystem->PublishRigInputDispatch(acceptedRig);
-
-	if (scene->_workspace->Hud())
-		scene->_workspace->Hud()->SetRoutingConfig(loaded.HudAudioInputCount, std::move(loaded.HudMidiInputs), *acceptedRig);
-	if (!scene->_activationDeferred) scene->_inputSubsystem->OpenRigTriggerInput(acceptedRig->Revision);
 
 	const bool hasLocalLoopContent = std::any_of(scene->_stations.begin(), scene->_stations.end(),
 		[](const std::shared_ptr<Station>& station)
@@ -400,6 +392,20 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
         clock->SetMasterRecordingPlaybackRate(jamStruct.MasterRecordingPlaybackRate);
         if (jamStruct.MasterBeatsPerInterval) clock->SetMasterBeatsPerInterval(jamStruct.MasterBeatsPerInterval);
     }
+
+	// The first Station commit seeds reopened prints from published stream revisions.
+	// Finish the saved grid on the loading owner before that commit or any input.
+	for (const auto& station : scene->_stations)
+		for (const auto& take : station->GetLoopTakes())
+			if (!take->FinishMidiRestore()) return std::nullopt;
+	if (loaded.HasFrozenRacks) scene->CommitChanges(false);
+	scene->_PublishAudioStations();
+	scene->_audioEngine->PublishPendingRigSnapshot(acceptedRig);
+	scene->_manualRouting.PublishRig(acceptedRig);
+	scene->_inputSubsystem->PublishRigInputDispatch(acceptedRig);
+	if (scene->_workspace->Hud())
+		scene->_workspace->Hud()->SetRoutingConfig(loaded.HudAudioInputCount, std::move(loaded.HudMidiInputs), *acceptedRig);
+	if (!scene->_activationDeferred) scene->_inputSubsystem->OpenRigTriggerInput(acceptedRig->Revision);
 
 	// Saved sessions always start locally.  NINJAM config/anchors are live
 	// connection state and are intentionally never restored from a .jam.

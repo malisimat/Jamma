@@ -3,6 +3,10 @@
 #include "../gui/LoopGridEditorTestAccess.h"
 #include "gtest/gtest.h"
 #include "SceneTestFixture.h"
+#include "StationMidiInstrumentTestSupport.h"
+#include "../midi/MidiTestSinks.h"
+#include "engine/FreezeOperation.h"
+#include "io/FreezeFile.h"
 #include "../vst/InertVstPlugin.h"
 #include "../../TestPaths.h"
 #include <algorithm>
@@ -208,6 +212,8 @@ namespace engine
         static std::int32_t GlobalPhase(Scene& scene) { return scene._quantisation.GlobalPhaseOffsetSamps(); }
         static midi::MidiQuantisationFraction DefaultFraction(Scene& scene) { return scene._quantisation.DefaultMidiQuantisationFraction(); }
         static io::JamFile::GlobalMidiQuantState GlobalQuantisationState(Scene& scene) { return scene._globalMidiQuantState; }
+        static unsigned int DisplayedQuantisation(Scene& scene)
+        { return scene._workspace->Settings().GlobalQuantisation()->CurrentValue(); }
 
         static bool ReclockArmed(Scene& scene) { return scene._quantisation.IsArmedForReclock(); }
         static std::uint64_t ReclockGeneration(Scene& scene) { return scene._quantisation.ReclockGeneration(); }
@@ -4295,6 +4301,162 @@ TEST_F(SceneRoutingIntegrationTest, UseMasterButtonAndShiftClickShareActualAdmis
     touch.State=actions::TouchAction::TOUCH_DOWN; touch.MouseButtonsDown=1u; scene->OnAction(touch);
     ASSERT_TRUE(Access::MasterPending(*scene)); EXPECT_TRUE(Access::RequestResetDuringMaster(*scene));
     finalJob.unlock(); scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, ReopenedStationPrintUsesFinalMidiGridBeforeFirstEdit)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	using Mode = io::JamFile::GlobalMidiQuantState;
+	using Freeze = engine::FreezeOperation;
+	using namespace test::station_midi;
+	constexpr auto frames = 64u;
+	constexpr auto period = 256u;
+	for (const auto mode : {Mode::Off, Mode::Mixed, Mode::All})
+	{
+		SCOPED_TRACE(static_cast<int>(mode));
+		ScopedMuteDirectory directory("frozen-midi-");
+		auto bus = MakeStation("Keys");
+		auto synth = AddPlugin(bus, L"test-only-synth.dll");
+		synth->RenderRole = vst::RenderRole::Instrument;
+		synth->RenderMidiImpulses = true;
+		synth->Patch = 30u;
+		for (unsigned int i = 0; i < 2; ++i)
+		{
+			io::NativeMidiSidecar::Stream notes;
+			notes.LogicalLength = period;
+			const auto onset = 45u + 128u * i;
+			notes.Events = {{onset, 0x90, 60, 100}, {onset + 18u, 0x80, 60, 0}};
+			const auto name = std::to_string(i) + ".jammidi";
+			std::ofstream output(directory.Path / name, std::ios::binary);
+			ASSERT_TRUE(io::NativeMidiSidecar::ToStream(notes, output));
+			output.close();
+			io::JamFile::LoopTake saved;
+			saved.MidiPlayLength = period;
+			saved.MidiQuantEnabled = true;
+			saved.MidiQuantFraction = midi::MidiQuantisation::FractionIndex(midi::MidiQuantisationFraction::Whole);
+			saved.MidiStreams.push_back({name, 0u, "test", period, 0u});
+			if (i) saved.MidiStreams.front().MidiQuantEnabled = false;
+			engine::LoopTakeParams params;
+			params.Id = "keys-" + std::to_string(i);
+			params.Size = {100u, 100u};
+			const auto take = engine::LoopTake::FromFile(params, saved, directory.Path.wstring());
+			ASSERT_TRUE(take);
+			bus->AddTake(*take);
+		}
+		std::vector<std::shared_ptr<engine::Station>> session{bus};
+		engine::Quantiser grid;
+		grid.SetClock(std::make_shared<utils::Timer>());
+		grid.ApplyTiming({frames, period, 4u, 120.f, 4u}, "printed keys");
+		grid.SetMidiGrain(frames, "printed keys", session);
+		grid.RestoreChosenMasterReference(engine::ChosenMasterReference{bus->Id(), "keys-0"}, "", session, 44100u);
+		bus->SetGlobalMidiQuantState(mode);
+		for (auto& job : bus->CommitChanges())
+			if (auto receiver = job.Receiver.lock()) receiver->OnAction(job);
+		Freeze operation;
+		ASSERT_TRUE(operation.Start(session, {bus.get()}, Freeze::Action::Freeze));
+		unsigned int position = 0u;
+		for (; position < period * 12 && operation.Busy(); position += frames)
+		{
+			operation.Tick(session);
+			RenderStationBlock(bus, position, frames);
+		}
+		ASSERT_TRUE(Freeze::Inspect({bus.get()}).Direct) << operation.Status();
+		audio::AudioStreamParams format{};
+		format.SampleRate = 44100u;
+		format.NumOutputChannels = 2u;
+		std::mutex mutex;
+		ASSERT_TRUE(io::IoSessionExporter::ExportSessionToDirectory(session, {}, grid, mode, 0.0,
+			{}, format, nullptr, mutex, nullptr, directory.Path.wstring()));
+		std::ifstream input(directory.Path / "session.jam");
+		std::stringstream text;
+		text << input.rdbuf();
+		const auto jam = io::JamFile::FromStream(std::move(text));
+		ASSERT_TRUE(jam && jam->ChosenMaster);
+		ASSERT_TRUE(io::FreezeFile::Present(jam->Stations.front().VstChain));
+		std::vector<float> reference;
+		for (unsigned int i = 0; i < period; i += frames)
+		{
+			auto block = RenderStationAudioBlock(bus, position + i, frames);
+			reference.insert(reference.end(), block.begin(), block.end());
+		}
+		ASSERT_TRUE(std::ranges::any_of(reference, [](float sample) { return sample > 0.01f; }));
+
+		auto rig = io::RigFile::FromStream(std::stringstream(io::RigFile::DefaultJson));
+		ASSERT_TRUE(rig);
+		rig->Triggers.clear();
+		rig->User.Midi.Devices.clear();
+		rig->User.Audio.SampleRate = format.SampleRate;
+		auto loaded = engine::Scene::FromFile(engine::SceneParams({""}, {}, {640u, 480u}), *jam,
+			*rig, directory.Path.wstring());
+		ASSERT_TRUE(loaded);
+		auto scene = *loaded;
+		auto restored = scene->SnapshotStations().at(0);
+		const auto rack = Freeze::StationChain(*restored);
+		ASSERT_TRUE(rack && rack->Freeze().Frozen());
+		ASSERT_NE(0u, rack->Freeze().Current()->ReopenedInputs.load());
+		scene->CommitChanges();
+		Access::PumpMasterJob(*scene);
+		auto lock = Access::ExcludeJob(*scene);
+		ASSERT_TRUE(Access::ChosenMaster(*scene));
+		EXPECT_EQ("keys-0", Access::ChosenMaster(*scene)->TakeId);
+		EXPECT_EQ(mode, Access::GlobalQuantisationState(*scene));
+		EXPECT_EQ(static_cast<unsigned int>(mode), Access::DisplayedQuantisation(*scene));
+		restored->SetupBuffers(frames);
+		restored->SetNumDacChannels(2u);
+		ASSERT_TRUE(restored->ReconfigureVstFormat(44100.f, frames));
+		const auto takes = restored->GetLoopTakeSnapshot();
+		ASSERT_EQ(2u, takes.size());
+		for (unsigned int i = 0; i < takes.size(); ++i)
+		{
+			const auto& take = takes[i];
+			const auto stream = take->GetMidiLoopSnapshot().at(0);
+			const bool enabled = mode == Mode::All || (mode == Mode::Mixed && !i);
+			EXPECT_EQ(mode != Mode::Off, take->ResolvedMidiQuantisation().Enabled);
+			EXPECT_EQ(enabled, take->SnapshotMidiLoopQuantisation(stream).Enabled);
+			EXPECT_EQ(frames, take->SnapshotMidiLoopQuantisation(stream).GrainSamps);
+			EXPECT_EQ(i ? std::optional<bool>(false) : std::nullopt, stream->GetLoopQuantisationOverride().Enabled);
+			test::MidiLoopCapturingOutputSink sink;
+			take->ReadMidiBlock(0u, period, sink);
+			auto on = std::ranges::find_if(sink.events, [](const auto& note) { return note.event.IsNoteOn(); });
+			ASSERT_NE(sink.events.end(), on);
+			EXPECT_EQ((enabled ? 64u : 45u) + 128u * i, (on->event.sampleOffset + take->MidiPlayIndex()) % period);
+		}
+		for (unsigned int start = 0; start < 2u * period; start += frames)
+		{
+			scene->CommitChanges();
+			const auto block = RenderStationAudioBlock(restored, start, frames);
+			ASSERT_TRUE(rack->Freeze().Frozen());
+			for (unsigned int sample = 0; sample < frames; ++sample)
+				EXPECT_NEAR(reference[(start + sample) % period], block[sample], 1e-5f);
+		}
+		EXPECT_TRUE(Freeze::Inspect({restored.get()}).Direct);
+		ScopedMuteDirectory second("resaved-print-");
+		ASSERT_TRUE(Access::Export(*scene, second.Path.wstring()));
+		EXPECT_TRUE(std::ranges::any_of(std::filesystem::directory_iterator(second.Path),
+			[](const auto& file) { return file.path().extension() == ".jamfreeze"; }));
+		ASSERT_TRUE(takes.front()->Mute());
+		RenderStationBlock(restored, 2u * period, frames);
+		EXPECT_TRUE(rack->Freeze().Current()->Invalidated.load());
+		lock.unlock();
+		scene->Shutdown();
+
+		// No UI commit or intervening block may absorb the first genuine edit.
+		if (mode == Mode::Mixed)
+		{
+			auto fresh = engine::Scene::FromFile(engine::SceneParams({""}, {}, {640u, 480u}), *jam,
+				*rig, directory.Path.wstring());
+			ASSERT_TRUE(fresh);
+			auto exclusive = Access::ExcludeJob(**fresh);
+			auto edited = (*fresh)->SnapshotStations().at(0);
+			const auto before = Freeze::StationChain(*edited);
+			ASSERT_TRUE(before && before->Freeze().Frozen());
+			ASSERT_TRUE(edited->GetLoopTakes().front()->Mute());
+			Freeze::CheckBeforeSave(*edited);
+			EXPECT_TRUE(before->Freeze().Current()->Invalidated.load());
+			exclusive.unlock();
+			(*fresh)->Shutdown();
+		}
+	}
 }
 
 TEST_F(SceneRoutingIntegrationTest, RestoredChosenMasterAndOtherCompletedSourceRemainEligibleWithoutInferringInvalidReference)

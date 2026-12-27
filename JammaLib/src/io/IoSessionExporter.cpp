@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #include "IoSessionExporter.h"
 #include "../utils/PathUtils.h"
+#include "FreezeFile.h"
+#include "../engine/FreezeOperation.h"
 #include <unordered_map>
 #include <algorithm>
 #include <cstddef>
@@ -676,6 +678,8 @@ namespace io
         JamFile Jam;
         std::vector<LoopSnapshot> Loops;
         std::vector<MidiSnapshot> MidiStreams;
+        // Pin completed prints while publication encodes them after audio resumes.
+        std::vector<FreezeFile::Asset> Prints;
         unsigned int SampleRate = 0;
     };
 
@@ -726,6 +730,12 @@ namespace io
 
 		auto& loops = capture->Loops;
 		auto& midiStreams = capture->MidiStreams;
+		const auto capturePrint = [&](auto& entries, const auto& chain, const std::string& owner, double rate,
+			const std::string& children = {}) {
+			if (FreezeFile::Capture(capture->Prints, entries, chain, assetPrefix, owner, capture->SampleRate, rate, children)) return true;
+			result.Error = "Frozen rack busy or missing media: " + owner + ". Repair or retry Save.";
+			return false;
+		};
 
 		// The lifecycle writer has excluded structural job work and audio/MIDI
 		// readers are stopped. Plugin SDK calls may still pump window messages.
@@ -829,6 +839,7 @@ namespace io
 				if (station->IsRemote())
 					continue;
 
+				engine::FreezeOperation::CheckBeforeSave(*station);
 				io::JamFile::Station jamStation;
 				jamStation.Id = station->Id();
 				jamStation.Name = station->Name();
@@ -869,6 +880,9 @@ namespace io
 					io::JamFile::LoopTake jamTake;
 					jamTake.Id = take->Id();
 					jamTake.Name = take->Id();
+					jamTake.Muted = take->Tweakable::IsMuted();
+					jamTake.ReplacementMuted = take->IsReplacementMuted();
+					jamTake.ReplacementSourceTakeId = take->SourceId();
 					const auto recordingGeometry = take->RecordingGeometry();
 					jamTake.RecordingMasterLengthSamps = recordingGeometry.IntervalLengthSamps;
 					jamTake.RecordingPlaybackRate = take->RecordingPlaybackRate();
@@ -900,8 +914,11 @@ namespace io
 						auto samples = loop->ExportSamples(true);
 						if (samples.empty()) continue;
 						auto jamLoop = loop->ToJamFile(wavFilename, savedState);
+						jamLoop.ReplacementAuditioned = jamTake.ReplacementMuted && !loop->Mixer()->IsCaptureSourceMuted();
 						if (loop->LoopLength()) jamLoop.BodyPlayIndex = static_cast<unsigned long>(ninjam::PositiveModulo(
 							static_cast<std::int64_t>(jamLoop.BodyPlayIndex) + take->SavedSharedPlaybackOffset(), loop->LoopLength()));
+						if (!capturePrint(jamLoop.VstChain, loop->PreparedVstChain(), jamLoop.Id, jamTake.RecordingPlaybackRate,
+							FreezeFile::Routes(jamLoop.MidiChannelRoutes, jamLoop.AllowedMidiChannels))) return false;
 						jamTake.Loops.push_back(std::move(jamLoop));
 						emittedLoopIndices.push_back(loopIndex);
 						// Route rows and audio mixer levels follow emitted loop ordinals.
@@ -986,6 +1003,11 @@ namespace io
 						auto& manifestStream = jamTake.MidiStreams.back();
 						manifestStream.Id = stream.Id;
 						manifestStream.Rack = stream.Rack;
+						if (manifestStream.Rack)
+							for (const auto& rack : take->MidiStreamRacks())
+								if (rack.Stream && rack.Stream->Id() == stream.Id
+									&& !capturePrint(manifestStream.Rack->Entries, rack.Chain, stream.Id, jamTake.RecordingPlaybackRate))
+									return false;
 						const auto& overrides = stream.Loop.LoopQuantisation;
 						manifestStream.MidiQuantEnabled = overrides.Enabled;
 						if (overrides.Fraction)
@@ -999,9 +1021,17 @@ namespace io
 						midiStreams.push_back(std::move(midiSnapshot));
 					}
 
+					if (!capturePrint(jamTake.VstChain, take->PreparedVstChain(), jamTake.Id, jamTake.RecordingPlaybackRate,
+						FreezeFile::Children(jamTake))) return false;
 					jamStation.LoopTakes.push_back(std::move(jamTake));
 				}
 
+				const auto busRack = engine::FreezeOperation::StationChain(*station);
+				const auto anchor = busRack ? busRack->Freeze().Layout().TakeIndex : 0u;
+				const auto stationRate = anchor < jamStation.LoopTakes.size() ? jamStation.LoopTakes[anchor].RecordingPlaybackRate : 1.0;
+				if (!capturePrint(jamStation.VstChain, busRack, jamStation.Id,
+					stationRate,
+					FreezeFile::Children(jamStation))) return false;
 				jam.Stations.push_back(std::move(jamStation));
 			}
 			if (rigSnapshot)
@@ -1028,6 +1058,7 @@ namespace io
             appendError("Session capture or serialization failed"); return {};
 		}
 
+        if (!capture->Prints.empty()) jam.FormatMajor = 1u;
         return [capture = std::move(capture)]() mutable {
             auto owned = std::move(capture);
             if (owned) return Publish(*owned);
@@ -1114,9 +1145,10 @@ namespace io
         // saved IDs, then update only the media reference in the new capture.
         const auto previous = SavedSidecarSource::ReadManifest(destination.PreviousManifest);
         reusedFiles.reserve(loops.size() + midiStreams.size());
-        files.Handles.reserve(loops.size() + midiStreams.size() + 1);
-        std::vector<const std::wstring*> finalPaths;
-        finalPaths.reserve(loops.size() + midiStreams.size());
+        const auto assetCount = loops.size() + midiStreams.size() + capture.Prints.size();
+        files.Handles.reserve(assetCount + 1);
+        std::vector<std::wstring> finalPaths;
+        finalPaths.reserve(assetCount);
         const auto stageSidecar = [&](auto& name, const auto* oldEntry, auto pathField,
             const auto& snapshot, const std::string& bytes)
         {
@@ -1133,7 +1165,7 @@ namespace io
             }
             if (!files.Write(snapshot.TemporaryPath, bytes)) return false;
             reportPlain = reportPlain && (plainDirectory / utils::DecodeUtf8(name)).native().size() < MAX_PATH;
-            finalPaths.push_back(&snapshot.FinalPath);
+            finalPaths.push_back(snapshot.FinalPath);
             return true;
         };
 
@@ -1176,6 +1208,18 @@ namespace io
             }
         }
 
+        // Each print embeds its own filename and may reference nested prints.
+        // Stage a new generation under the same rollback handles as WAV and MIDI.
+        for (const auto& print : capture.Prints)
+        {
+            const auto leaf = utils::DecodeUtf8(print.File);
+            auto path = (directory / leaf).wstring();
+            if (!files.Write(path + L".tmp", print.Bytes()))
+            { appendError("Failed writing frozen rack"); return result; }
+            reportPlain = reportPlain && (plainDirectory / leaf).native().size() < MAX_PATH;
+            finalPaths.push_back(std::move(path));
+        }
+
 		std::stringstream jamStream;
 		std::string serializationError;
 		if (!io::JamFile::ToStream(jam, jamStream, &serializationError))
@@ -1197,7 +1241,7 @@ namespace io
         { appendError("Failed writing session manifest"); return result; }
         for (std::size_t index = 0; index < finalPaths.size(); ++index)
         {
-            if (!files.Rename(index, *finalPaths[index]))
+            if (!files.Rename(index, finalPaths[index]))
             { appendError("Failed publishing session asset"); return result; }
         }
         // Publish the manifest last via the same no-replace same-directory rename.

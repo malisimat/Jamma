@@ -185,6 +185,39 @@ TEST(GuiRack, UnchangedSlotPresentationKeepsPressAndRefreshesCommandOwner)
 	model.Slots[0].Value.Pending = true;
 	view->Update(model, {});
 	EXPECT_FALSE(view->SlotButton(0u)->IsEnabled());
+	// Progress updates keep the same hit target and leave the slots editable.
+	model.Slots[0].Value.Pending = false;
+	std::string status;
+	model.ShowStatus = [&](std::string text) { status = std::move(text); };
+	const auto fx = view->FreezeButton();
+	using Kind = gui::GuiVstRack::Command::Kind;
+	for (const auto kind : {Kind::Freeze, Kind::CancelFreeze, Kind::Unfreeze})
+	{
+		model.FreezeAction = kind;
+		model.FreezeInfo = "Rack action";
+		const auto submit = [&](auto command) {
+			EXPECT_EQ(kind, command.Operation);
+			++currentOwner;
+		};
+		view->Update(model, submit);
+		ASSERT_EQ(fx, view->FreezeButton());
+		ASSERT_TRUE(fx && fx->IsEnabled() && fx->IsVisible());
+		EXPECT_TRUE(view->SlotButton(0u)->IsEnabled());
+		const auto append = view->AppendButton();
+		ASSERT_TRUE(append->IsVisible());
+		EXPECT_LT(append->Position().Y + static_cast<int>(append->GetSize().Height), view->SlotScroll()->Position().Y);
+		EXPECT_EQ(8, append->Position().Y + static_cast<int>(view->BottomExtension()));
+		fx->ApplyHoverState(true);
+		EXPECT_NE(std::string::npos, status.find("Rack action"));
+		action.Position = {5, 5};
+		action.State = actions::TouchAction::TOUCH_DOWN;
+		EXPECT_TRUE(fx->OnAction(action).IsEaten);
+		model.FreezeProgress = 0.65f;
+		view->Update(model, submit);
+		action.State = actions::TouchAction::TOUCH_UP;
+		EXPECT_TRUE(fx->OnAction(action).IsEaten);
+	}
+	EXPECT_EQ(4u, currentOwner);
 }
 
 TEST(GuiRack, SlotRowsFollowGlobalHeightWithUnchangedViewport)

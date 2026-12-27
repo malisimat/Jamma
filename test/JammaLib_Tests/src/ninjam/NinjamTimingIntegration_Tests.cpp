@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "audio/AudioHost.h"
+#include "vst/RackFreeze.h"
 #include "base/AudioSink.h"
 #include "engine/Loop.h"
 #include "engine/LoopTake.h"
@@ -28,6 +29,60 @@
 // automation, Timer, Station, LoopTake, and Loop behavior.
 
 using utils::Timer;
+
+TEST(NinjamTimingIntegration, FreezeDiscardsCorrectionOnceAndFollowsTheFractionalSource)
+{
+	using Freeze = vst::RackFreeze;
+	Freeze freeze;
+	Freeze::Format format{8u, 1u, 1u};
+	format.Rate = 1600u;
+	const auto pass = freeze.Prepare(format, 9u, 1024u);
+	ASSERT_TRUE(pass);
+	// Two four-frame intervals per lap. A correction jumps the source
+	// independently of the monotonically increasing device counter.
+	audio::DacRenderContext::Transport timing{1, 2, 3, 4, 1, 120.0};
+	std::array<float, 32> block{};
+	float* channels[]{block.data()};
+	freeze.Boundary(true, false, &timing, 0u, 12u);
+	freeze.Observe(format, 0.25, true, true, channels, 12u);
+	EXPECT_EQ(4u, pass->Copied.load());
+	freeze.Boundary(true, false, &timing, 12u, 4u);
+	freeze.Observe(format, 5.25, true, true, channels, 4u);
+	EXPECT_FALSE(freeze.Retry(7u));
+	ASSERT_TRUE(freeze.Retry(9u));
+	EXPECT_EQ(0u, pass->Copied.load());
+	for (auto i = 0u; i < block.size(); ++i) block[i] = static_cast<float>(i % 8u);
+	freeze.Boundary(true, false, &timing, 16u, 24u);
+	freeze.Observe(format, 0.25, true, true, channels, 24u);
+	ASSERT_TRUE(freeze.Validate(9u));
+	freeze.Boundary(true, false, &timing, 40u, 8u);
+	freeze.Observe(format, 0.25, true, true, channels, 8u);
+	ASSERT_TRUE(freeze.Read(channels, 4u, 7.25, {0.5, 0.5}));
+	EXPECT_EQ(7.0f, block[0]);
+	EXPECT_EQ(3.5f, block[1]);
+	EXPECT_EQ(0.0f, block[2]);
+	EXPECT_EQ(0.5f, block[3]);
+
+	// A stale transport or second correction must end the attempt.
+	for (auto reconnect : {false, true})
+	{
+		Freeze retry;
+		const auto attempt = retry.Prepare({8, 1, 1}, 1, 1024);
+		ASSERT_TRUE(attempt);
+		audio::DacRenderContext::Transport clock{};
+		retry.Boundary(true, false, &clock, 0, 4);
+		if (reconnect) ++clock.Epoch;
+		retry.Boundary(true, false, &clock, 5, 4);
+		if (!reconnect)
+		{
+			ASSERT_TRUE(retry.Retry(1));
+			retry.Boundary(true, false, &clock, 10, 4);
+			retry.Boundary(true, false, &clock, 13, 4);
+		}
+		EXPECT_FALSE(retry.Retry(1));
+		EXPECT_EQ(reconnect ? Freeze::State::Changed : Freeze::State::Discontinuity, attempt->Status.load());
+	}
+}
 
 namespace audio
 {

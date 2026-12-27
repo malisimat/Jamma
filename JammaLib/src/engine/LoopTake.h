@@ -153,7 +153,7 @@ namespace engine
 			const std::shared_ptr<base::BounceWriter> bounceWriter,
 			int indexOffset,
 			unsigned int numSamps, const audio::DacRenderContext* dac = nullptr,
-			const RenderState* prepared = nullptr);
+			const RenderState* prepared = nullptr, bool parentPrinted = false);
 		void SetActiveBounce(std::shared_ptr<LoopTake> sourceTake,
 			std::shared_ptr<base::BounceWriter> writer) noexcept;
 		void ProcessActiveBounce(int sourceOffset, unsigned int numSamps);
@@ -168,6 +168,7 @@ namespace engine
 		virtual actions::ActionResult OnAction(actions::JobAction action) override;
 		virtual bool Select() override;
 		virtual bool DeSelect() override;
+		friend class FreezeOperation;
 		virtual bool Mute() override;
 		virtual bool UnMute() override;
 		// UI admission only: audition replacement source without changing raw flags.
@@ -193,6 +194,14 @@ namespace engine
         // Serialized import may precede the first child presentation commit.
         std::pair<std::shared_ptr<Loop>,unsigned long> TimingMaterialForRestore() const;
         bool HasCompletedTimingMaterial() const;
+		// A restored take can play while its recording state remains inactive.
+		// Safe on audio without visiting the structural writer's staged loops.
+		bool HasSettledPlayback() const noexcept
+		{
+			const auto state = TakeState();
+			return (state == STATE_PLAYING || (state == STATE_INACTIVE && _restoredCompletedMaterial))
+				&& !IsCaptureCancelled() && !HasPendingTriggerCapture();
+		}
 		// Owner/job-side restoration admission, before staged audio publication.
 		bool HasRestorableLoopMaterial() const noexcept { return !_backLoops.empty() || !_midiLoops.empty(); }
 		std::vector<std::vector<unsigned long>> SnapshotAudioRoutesForExport() const;
@@ -220,10 +229,12 @@ namespace engine
 		bool IsMuted() const override { return IsUserOrSourceMuted() || IsStationMuted(); }
 		bool IsStationMuted() const noexcept { return _stationMuteControl && _stationMuteControl->load(std::memory_order_acquire); }
 		bool IsSourceMuted() const noexcept { return _captureSourceMuteControl->IsMuted(); }
+		bool IsReplacementMuted() const noexcept { return _captureSourceMuteControl->IsReplacementMuted(); }
 		// Structural owner binds before Station membership publication. No parent pointer/cycle.
 		void SetStationMuteControl(const std::shared_ptr<const std::atomic<bool>>& control);
 		// Structural owner only; retains a control handle, never the source take.
 		void AcquireReplacementSourceMute(const std::shared_ptr<LoopTake>& source) noexcept;
+		void RestoreMuteAfterClaims(const io::JamFile::LoopTake& saved);
 		unsigned long NumRecordedSamps() const;
 		unsigned long VisualLoopLengthSamps() const noexcept;
 		unsigned long MidiPlayIndex() const noexcept
@@ -530,6 +541,7 @@ namespace engine
 		// Non-RT construction before this take enters an audio snapshot.  Replaces
 		// the complete MIDI stream set and publishes one immutable loop snapshot.
 		bool RestoreMidiFromExport(const MidiExportState& state);
+		bool FinishMidiRestore();
 		static std::uint32_t ResolveMidiRecordSample(std::uint32_t eventGlobalSample,
 			std::uint32_t globalSampleNow,
 			std::uint32_t recordedSampleCount) noexcept;
@@ -621,12 +633,15 @@ namespace engine
 			std::vector<std::shared_ptr<midi::MidiLoop>> MidiSources;
 			std::vector<MidiStreamRenderLane> MidiStreamLanes;
 		};
+		void ProcessPrintedBus(const RenderState& prepared, vst::VstChain& rack,
+			std::span<float* const> buffers, unsigned int frames, bool stable, bool complete) const noexcept;
 	protected:
 
 		static std::optional<unsigned int> _RecordedMaterialDelay(unsigned int referenceLatencySamps,
 			unsigned int stationLatencySamps, unsigned int takeLatencySamps, unsigned int leafLatencySamps,
 			const RenderState* prepared, std::size_t leafIndex) noexcept;
 		using MidiLoopSnapshot = std::vector<std::shared_ptr<midi::MidiLoop>>;
+		bool _ApplyMidiQuantisation(const MidiLoopSnapshot& loops);
 		// Structural owner only. The audio callback uses the prepared render lanes.
 		std::vector<MidiStreamRack> _midiStreamRacks;
 
@@ -725,7 +740,6 @@ namespace engine
 		std::weak_ptr<LoopTake> _activeBounceSource;
 		std::shared_ptr<base::BounceWriter> _activeBounceWriter;
 		std::string _id;
-		std::string _sourceId;
 		unsigned int _lastBufSize;
 		unsigned int _fadeSamps;
 		std::atomic<unsigned long> _recordedSampCount;
@@ -765,6 +779,8 @@ namespace engine
 		std::atomic<std::uint64_t> _recordingBaselinePacked{ 0u };
 		std::atomic<double> _recordingPlaybackRate{ 1.0 };
 		std::atomic_bool _recordingPlaybackRatePending{ false };
+		// Structural freeze preparation sizes the print from the last settled audio clock.
+		std::atomic<double> _settledSourceStep{ 1.0 };
 		audio::PlaybackRateBlock _playbackRateBlock;
 		// Callback-only readers share the exact recurrence result for their query edge.
 		mutable std::optional<unsigned int> _midiProgressFrame;
@@ -817,6 +833,7 @@ namespace engine
 		std::shared_ptr<audio::CaptureSourceMuteControl> _captureSourceMuteControl =
 			std::make_shared<audio::CaptureSourceMuteControl>();
 		std::shared_ptr<audio::CaptureSourceMuteControl> _replacementSourceMuteControl;
+		std::weak_ptr<LoopTake> _replacementSource;
 		void _ReleaseReplacementSourceMute() noexcept;
 		std::vector<std::shared_ptr<Loop>> _loops;
 		std::vector<std::shared_ptr<Loop>> _backLoops;

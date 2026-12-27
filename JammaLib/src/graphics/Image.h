@@ -35,6 +35,7 @@ namespace graphics
 		bool FlipV;
 		std::string Shader;
 		float Opacity;
+		bool Procedural() const noexcept { return Shader == "colour" || Shader == "rack_freeze"; }
 	};
 
 	class Image :

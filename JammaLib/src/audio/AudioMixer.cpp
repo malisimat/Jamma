@@ -65,10 +65,14 @@ bool AudioMixer::UnMute()
 void AudioMixer::SetStationMuteControl(const std::shared_ptr<const std::atomic<bool>>& control) noexcept
 {
 	_stationMuteControl = control;
-	if (control && control->load(std::memory_order_acquire))
+	InitialiseMuteBeforePlayback();
+}
+
+void AudioMixer::InitialiseMuteBeforePlayback() noexcept
+{
+	if (IsMuted())
 	{
-		// Pre-publication initialization: an already-muted station must never
-		// emit a first-block fade from the new mixer's default unity level.
+		// An already-muted source must never fade down from unity on its first block.
 		_appliedFadeTarget = 0.0; _fade->Jump(0.0);
 		_publishedFadeLevel.store(0.0, std::memory_order_release);
 	}
@@ -231,6 +235,7 @@ std::vector<double> AudioMixer::SaveBusLevels(std::span<const std::shared_ptr<Au
 
 void AudioMixer::SetChannels(std::vector<unsigned int> channels)
 {
+	_routingRevision.fetch_add(1u);
 	if (auto wireBehaviour = dynamic_cast<audio::WireMixBehaviour*>(_behaviour.get())) {
 		WireMixBehaviourParams wireParams;
 		wireParams.Channels = channels;

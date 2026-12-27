@@ -49,7 +49,7 @@ void Image::Draw(DrawContext& ctx)
 	auto texture = _texture.lock();
 	auto shader = _shader.lock();
 
-	if ((!texture && _imageParams.Shader != "colour") || !shader)
+	if ((!texture && !_imageParams.Procedural()) || !shader)
 		return;
 	if (GetSize().Width == 0u || GetSize().Height == 0u) return;
 	auto opacity = ctx.WithOpacity(_imageParams.Opacity);
@@ -139,7 +139,7 @@ void Image::_ReleaseResources()
 bool Image::_InitTexture(ResourceLib& resourceLib)
 {
 	_tintMask.reset();
-	if (_imageParams.Shader == "colour" && _drawParams.Texture.empty())
+	if (_imageParams.Procedural() && _drawParams.Texture.empty())
 	{
 		_texture.reset();
 		_isNinePatch = false;

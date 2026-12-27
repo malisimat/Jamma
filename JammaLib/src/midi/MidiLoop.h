@@ -144,6 +144,12 @@ namespace midi
 		static constexpr std::size_t MaxPoints = 512u;
 
 		AutomationMapping Mapping;
+		// Serialized point/mapping writers only. Never dereference stale UI observers.
+		void ResolveTarget(const std::shared_ptr<vst::IVstPlugin>& plugin);
+		void Changed() noexcept;
+		std::weak_ptr<vst::IVstPlugin> ResolvedTarget;
+		unsigned int ResolvedParameter = 0u;
+		bool Rebound = false;
 		struct PointSet
 		{
 			std::array<std::pair<float, float>, MaxPoints> Points{}; // (frac, value)

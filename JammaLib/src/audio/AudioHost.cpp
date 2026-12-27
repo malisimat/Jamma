@@ -1578,6 +1578,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			return 0;
 		}
 		CallbackLease callbackLease(*engine);
+		const auto start = Timer::GetTime();
+		engine->_interrupted = status != 0 || engine->_interrupted;
 		const bool monitor = engine->_OnAudio(static_cast<float*>(inBuffer), static_cast<float*>(outBuffer), numSamps, streamTime);
 		const auto outputChannels = engine->_callbackOutputChannels.load(std::memory_order_relaxed);
 		engine->_outputRecorder->Capture(static_cast<const float*>(outBuffer), numSamps,
@@ -1585,6 +1587,13 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			monitor ? engine->_liveInputMonitor.OutputChannel(0u) : nullptr,
 			monitor ? engine->_liveInputMonitor.OutputChannel(1u) : nullptr);
 		if (monitor) engine->_liveInputMonitor.EndBlock(static_cast<float*>(outBuffer), outputChannels);
+		if (numSamps && engine->_preparedStreamParams)
+		{
+			const auto work = std::chrono::duration<double>(Timer::GetTime() - start).count()
+				* engine->_preparedStreamParams->SampleRate / numSamps;
+			engine->_interrupted = work >= 1.0;
+			engine->_recentWork = (std::max)(work, engine->_recentWork * 0.98);
+		}
 		return 0;
 	}
 
@@ -1733,6 +1742,11 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 				followingRemote ? nullptr : timingClock);
 
         audio::DacRenderContext dacContext{};
+		dacContext.Interrupted = _interrupted;
+		dacContext.RestoreHeadroom = !_interrupted && _recentWork < 0.80;
+		dacContext.Timing = {audioStreamParams.StreamRevision, _appliedNinjamTiming.SessionEpoch,
+			_appliedNinjamTiming.FollowRevision, rateBlock.RemoteIntervalLengthSamps, rateBlock.Revision,
+			followingRemote ? static_cast<double>(_appliedNinjamTiming.TempoBpm) : 0.0};
 		if (nullptr != inBuf)
 		{
 			for (auto channel = 0u; channel < audioStreamParams.NumInputChannels; ++channel)

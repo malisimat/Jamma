@@ -6,6 +6,7 @@
 ///////////////////////////////////////////////////////////
 
 #include "VstChain.h"
+#include "RackFreeze.h"
 #include "ReservedMidiEvents.h"
 #include <algorithm>
 #include <limits>
@@ -13,8 +14,43 @@
 using namespace vst;
 
 VstChain::VstChain() :
+	_freeze(std::make_unique<RackFreeze>(this)),
 	_plugins()
 {
+}
+
+VstChain::~VstChain() = default;
+
+void VstChain::BeginPrintBlock(bool covered, bool livePath) noexcept
+{
+	_covered = covered;
+	_livePath = livePath;
+	const bool suppress = covered || _freeze->Frozen() || _freeze->AudioState() == RackFreeze::State::Releasing;
+	for (const auto& plugin : _plugins)
+		if (plugin)
+		{
+			if (suppress && !plugin->PrintGate) plugin->_releaseGeneratedMidi = true;
+			plugin->PrintGate = suppress;
+			plugin->PrintReleasePending = false;
+		}
+}
+
+bool VstChain::ProcessesBusInput(bool grouped) const noexcept
+{
+	// Instrument outputs are added to the bus. Group-local effects never
+	// receive the parallel child mix, even when their output is audible.
+	for (auto i = 0u; i < _plugins.size(); ++i)
+		if ((!grouped || _slotGroupIds[i].empty()) && _plugins[i] && _plugins[i]->AudioEnabled()
+			&& _plugins[i]->Role() == RenderRole::Effect) return true;
+	return false;
+}
+
+bool VstChain::PrintComplete() const noexcept
+{
+	for (std::size_t i = 0; i < _plugins.size(); ++i)
+		if (!_plugins[i] || _plugins[i]->PrintReleasePending ||
+			!_freeze->Compatible(i, _plugins[i]->GetLatencySamples())) return false;
+	return true;
 }
 
 void VstChain::AddPlugin(std::shared_ptr<IVstPlugin> plugin)
@@ -50,8 +86,28 @@ bool VstChain::IsActive() const noexcept
 	return false;
 }
 
+int VstChain::PrintLatency(std::size_t slot) const noexcept
+{
+	int total = 0;
+	for (auto i = std::size_t{}; i < _plugins.size(); ++i)
+	{
+		const auto& plugin = _plugins[i];
+		if (!plugin || !plugin->AudioEnabled() || plugin->IsBypassed()) continue;
+		const bool shared = _slotGroupIds[i].empty();
+		if (shared)
+		{
+			if (slot != SIZE_MAX && _slotGroupIds[slot].empty() && i < slot) continue;
+		}
+		else if (slot == SIZE_MAX || i < slot || _slotGroupIds[i] != _slotGroupIds[slot]) continue;
+		if (i != slot && plugin->Role() == RenderRole::Instrument) continue;
+		total += std::clamp(plugin->GetLatencySamples(), 0, INT_MAX - total);
+	}
+	return total;
+}
+
 int VstChain::GetLatencySamples() const noexcept
 {
+	if (const auto fixed = _freeze->FixedLatency(); fixed >= 0) return fixed;
 	int total = 0;
 	for (const auto& plugin : _plugins)
 	{
@@ -64,6 +120,7 @@ int VstChain::GetLatencySamples() const noexcept
 
 int VstChain::GetLatencySamplesFrom(std::size_t firstPlugin) const noexcept
 {
+	if (const auto fixed = _freeze->FixedLatency(firstPlugin); fixed >= 0) return fixed;
 	int total = 0;
 	for (auto index = firstPlugin; index < _plugins.size(); ++index)
 	{
@@ -164,32 +221,35 @@ void VstChain::RouteGeneratedMidi(IVstPlugin& destination, std::size_t first, st
 	}
 }
 
-void VstChain::ProcessRack(float* const* channels, float* const* scratch,
+bool VstChain::ProcessRack(float* const* channels, float* const* scratch,
 	int numChannels, int numSamples, bool routeMidi) noexcept
 {
-	ProcessRackImpl(channels, scratch, numChannels, numSamples, false, true, routeMidi);
+	return ProcessRackImpl(channels, scratch, numChannels, numSamples, false, true, routeMidi);
 }
 
-void VstChain::ProcessRackMono(float* channel, float* scratch, int numSamples, bool renderInstruments) noexcept
+bool VstChain::ProcessRackMono(float* channel, float* scratch, int numSamples, bool renderInstruments) noexcept
 {
-	ProcessRackImpl(&channel, &scratch, 1, numSamples, true, renderInstruments, renderInstruments);
+	return ProcessRackImpl(&channel, &scratch, 1, numSamples, true, renderInstruments, renderInstruments);
 }
 
-void VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
+bool VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 	int numChannels, int numSamples, bool mono, bool renderInstruments, bool routeMidi) noexcept
 {
 	if (!channels || !scratch || numChannels <= 0 || !channels[0] || !scratch[0] || numSamples <= 0
-		|| static_cast<unsigned int>(numSamples) > constants::MaxBlockSize) return;
+		|| static_cast<unsigned int>(numSamples) > constants::MaxBlockSize) return false;
+	bool complete = true;
 	std::size_t firstSource = 0;
 	std::size_t sources = 0;
 	for (std::size_t index = 0; index < _plugins.size(); ++index)
 	{
 		const auto& plugin = _plugins[index];
-		if (!plugin) continue;
+		if (!plugin) { complete = false; continue; }
+		if (_freeze->Active() && !_freeze->Compatible(index, plugin->GetLatencySamples())) complete = false;
 		if (routeMidi) plugin->_generatedRouteReady = false;
 		const bool instrument = plugin->Role() == RenderRole::Instrument;
 		if (!plugin->IsLoaded() || plugin->IsBypassed() || (!renderInstruments && instrument))
 		{
+			complete = false;
 			if (routeMidi) plugin->_releaseGeneratedMidi |= plugin->_generatedMidiSources != 0;
 			continue;
 		}
@@ -197,6 +257,7 @@ void VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 		IVstPlugin::PluginCallGuard call(*plugin, true);
 		if (!call)
 		{
+			complete = false;
 			if (routeMidi) plugin->_releaseGeneratedMidi |= plugin->_generatedMidiSources != 0;
 			continue;
 		}
@@ -206,9 +267,11 @@ void VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 		const bool receivesMidi = midiInput.Known && (midiInput.Notes || midiInput.Controllers);
 		const auto priorNotes = plugin->_generatedHeld.Notes;
 		const auto priorPedals = plugin->_generatedHeld.Pedals;
+		if (plugin->PrintGate) complete &= !plugin->PrintReleasePending;
 		if (routeMidi && receivesMidi)
 		{
 			RouteGeneratedMidi(*plugin, firstSource, index, sources, numSamples);
+			if (plugin->PrintGate) complete &= !plugin->_releaseGeneratedMidi;
 			firstSource = index;
 			sources = 0;
 		}
@@ -236,6 +299,7 @@ void VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 		if (!routeMidi) continue;
 		if (!plugin->MidiBlockWasProcessed())
 		{
+			complete = false;
 			plugin->_generatedHeld.Notes |= priorNotes;
 			for (std::size_t pedal = 0; pedal < priorPedals.size(); ++pedal)
 				plugin->_generatedHeld.Pedals[pedal] |= priorPedals[pedal];
@@ -251,6 +315,7 @@ void VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 			sources ^= identity + 0x9e3779b9u + (sources << 6u) + (sources >> 2u);
 		}
 	}
+	return complete;
 }
 
 void VstChain::PollPendingChanges() const noexcept

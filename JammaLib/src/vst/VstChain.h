@@ -15,6 +15,7 @@
 
 namespace vst
 {
+	class RackFreeze;
 	// VstChain holds an ordered sequence of IVstPlugin instances (VST2 or VST3)
 	// and applies them to mono, stereo, or exact-match multichannel buffers.
 	//
@@ -27,12 +28,19 @@ namespace vst
 	public:
 		// Scratch is owned by the caller's
 		// callback state, so concurrent snapshot readers never share mutable buses.
-		void ProcessRack(float* const* channels, float* const* instrumentScratch,
+		// False when a required processor missed the block. The normal mix still runs.
+		bool ProcessRack(float* const* channels, float* const* instrumentScratch,
 			int numChannels, int numSamples, bool routeMidi = true) noexcept;
 		// Preserve the mono host adapter (including its established output folding).
-		void ProcessRackMono(float* channel, float* instrumentScratch, int numSamples, bool renderInstruments = true) noexcept;
+		bool ProcessRackMono(float* channel, float* instrumentScratch, int numSamples, bool renderInstruments = true) noexcept;
 		VstChain();
-		~VstChain() = default;
+		~VstChain();
+		RackFreeze& Freeze() noexcept { return *_freeze; }
+		void BeginPrintBlock(bool covered, bool livePath) noexcept;
+		bool LivePath() const noexcept { return _livePath; }
+		bool Covered() const noexcept { return _covered; }
+		bool PrintComplete() const noexcept;
+		bool ProcessesBusInput(bool grouped) const noexcept;
 
 		// Not copyable
 		VstChain(const VstChain&) = delete;
@@ -101,6 +109,8 @@ namespace vst
 		// Sum of the rack's active effect latency. Bypassed/unloaded plugins
 		// contribute no delay. Negative reports are ignored; sums saturate.
 		int GetLatencySamples() const noexcept;
+		// Full Station rack only. Grouped paths join before the shared effects.
+		int PrintLatency(std::size_t slot = SIZE_MAX) const noexcept;
 		// MIDI injected at a plugin incurs that plugin and following effects.
 		int GetLatencySamplesFrom(std::size_t firstPlugin) const noexcept;
 		bool FitsCompensationCeiling() const noexcept
@@ -136,7 +146,9 @@ namespace vst
 		void UpdateHostTime(const HostTimeState& state) noexcept;
 
 	private:
-		void ProcessRackImpl(float* const* channels, float* const* scratch,
+		std::unique_ptr<RackFreeze> _freeze;
+		bool _livePath = false, _covered = false;
+		bool ProcessRackImpl(float* const* channels, float* const* scratch,
 			int numChannels, int numSamples, bool mono, bool renderInstruments, bool routeMidi) noexcept;
 		void RouteGeneratedMidi(IVstPlugin& destination, std::size_t first, std::size_t end,
 			std::size_t sources, int numSamples) noexcept;

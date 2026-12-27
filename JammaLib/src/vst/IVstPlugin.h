@@ -6,9 +6,13 @@
 ///////////////////////////////////////////////////////////
 
 #pragma once
+namespace io { class FrozenSlot; }
+#include <algorithm>
 
 #include <array>
 #include <bitset>
+#include <bit>
+#include <cmath>
 #include <string>
 #include <cstdint>
 #include <functional>
@@ -67,6 +71,11 @@ namespace vst
 			return (_stateAccess.load(std::memory_order_acquire) & ExclusiveState) != 0
 				|| _blobSdkActive.load(std::memory_order_acquire);
 		}
+
+		// Audio owner only. Keep the accepted destination reserved while its
+		// recorded events are gated, including the final release blocks.
+		bool PrintGate = false;
+		bool PrintReleasePending = false;
 
 		// UI-thread only. A failed bounded acquisition leaves output/state untouched;
 		// the UI pump retries later. Blob calls run while all SDK entry guards are
@@ -208,6 +217,8 @@ namespace vst
 		mutable std::atomic<std::uint64_t> _stateGeneration{0};
 		std::atomic<bool> _audioEnabled{true};
 		std::atomic<bool> _midiEnabled{true};
+		std::atomic<std::uint64_t> _editRevision{0};
+		std::array<std::atomic<std::uint64_t>, 1024> _parameterValues{};
 		std::string _stateId = utils::GetGuid();
 	public:
 
@@ -247,6 +258,34 @@ namespace vst
 		// automation player to drive parameters from recorded control curves.
 		virtual void SetParameter(unsigned int index, float value) noexcept = 0;
 		virtual float GetParameter(unsigned int index) const noexcept = 0;
+		virtual void SetPlaybackParameter(unsigned int index, float value) noexcept { SetParameter(index, value); }
+		virtual std::uint64_t EditRevision() const noexcept { return _editRevision.load(std::memory_order_acquire); }
+		void MarkEdited() noexcept { _editRevision.fetch_add(1u, std::memory_order_release); }
+		// SDK notifications can arrive from processing as well as the editor.
+		// Publish the native ID and value together, including unmapped IDs.
+		void ObserveParameter(std::uint32_t id, float value, bool deliberate) noexcept
+		{
+			if (!std::isfinite(value)) return;
+			const auto normalized = std::clamp(value, 0.0f, 1.0f);
+			const auto entry = (std::uint64_t{id} << 32) | std::bit_cast<std::uint32_t>(normalized) | 0x80000000u;
+			// Native IDs are often sparse. Probe a bounded neighborhood so
+			// parameters with identical low bits do not evict each other.
+			for (auto probe = 0u; probe < 8u; ++probe)
+			{
+				auto& cell = _parameterValues[(id + probe) % _parameterValues.size()];
+				auto prior = cell.load(std::memory_order_relaxed);
+				if (!prior && cell.compare_exchange_strong(prior, entry, std::memory_order_relaxed))
+				{
+					if (deliberate) MarkEdited();
+					return;
+				}
+				if ((prior >> 32) != id) continue;
+				if (cell.exchange(entry, std::memory_order_relaxed) != entry && deliberate) MarkEdited();
+				return;
+			}
+			// A saturated cache must never hide an edit.
+			if (deliberate) MarkEdited();
+		}
 
 		// Called once per block before ProcessBlock to supply host transport/tempo
 		// context.  Real-time safe.  Default is a no-op (e.g. VST3 uses its own
@@ -278,6 +317,12 @@ namespace vst
 	protected:
 		// Generated timestamps are relative to the current process call.
 		void BeginGeneratedMidi() noexcept { _generatedCount = 0; _generatedOverflow = false; }
+		void CopyGeneratedMidi(const IVstPlugin& source) noexcept
+		{
+			_generatedCount = source._generatedCount;
+			_generatedOverflow = source._generatedOverflow;
+			std::copy_n(source._generatedMidi.begin(), _generatedCount, _generatedMidi.begin());
+		}
 		void MarkGeneratedMidiOverflow() noexcept { _generatedOverflow = true; }
 		bool CaptureGeneratedMidi(const midi::MidiEvent& event) noexcept
 		{
@@ -292,6 +337,7 @@ namespace vst
 
 	private:
 		friend class VstChain;
+		friend class io::FrozenSlot;
 		static constexpr std::size_t GeneratedMidiCapacity = 256;
 		static constexpr std::array<std::uint8_t, 3> HoldControllers{64, 66, 69};
 		std::array<midi::MidiEvent, GeneratedMidiCapacity> _generatedMidi{};

@@ -496,6 +496,9 @@ namespace audio
 		std::vector<std::shared_ptr<const engine::RigSnapshot>> _retainedRigSnapshots;
 		std::atomic<std::uint64_t> _appliedRigRevision{ 0u };
 		std::atomic<std::uint64_t> _audioCallbackHeartbeat{ 0u };
+		// Callback-only short peak hold for admission of muted VST warm-up.
+		double _recentWork = 0.0;
+		bool _interrupted = false;
 		// One callback may own the engine. Close shares the admission word, so a
 		// late callback cannot race a quiescent owner's lifecycle pump.
 		static constexpr std::uint32_t _CallbackAdmissionClosed = 2u;

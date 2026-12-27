@@ -54,7 +54,7 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 		|| destinationCount > MaxDestinations) return false;
 
 	std::erase_if(_midiDestinations, [](const auto& entry) { return entry.expired(); });
-	std::vector<std::size_t> destinationRacks;
+	auto& destinationRacks = state.DestinationRacks;
 	std::vector<std::uint16_t> recordedChannels;
 	std::array<int, 16> livePriorities;
 	livePriorities.fill(-1);
@@ -143,6 +143,7 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 		{
 			const auto index = std::find(state.MidiDestinations.begin(), state.MidiDestinations.end(), destination) - state.MidiDestinations.begin();
 			state.DestinationLiveChannels[index] |= bit;
+			state.Racks[destinationRacks[index]].LivePath = true;
 		}
 	}
 	if (previous)
@@ -502,7 +503,13 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 			const auto& binding = state.MidiPlaybackRoutes[output][index];
 			if (!binding || !binding->Loop || !binding->Destination) continue;
 			const auto& route = state.PlaybackDestinations[output][index];
-			const auto channels = static_cast<std::uint16_t>(route.AudioLoop && route.AudioLoop->IsMuted()
+			const bool printed = binding->Destination->Plugin && binding->Destination->Plugin->PrintGate;
+			if (printed)
+			{
+				binding->RetryRouteChase = false;
+				binding->AcceptedSustain.reset();
+			}
+			const auto channels = static_cast<std::uint16_t>(printed || (route.AudioLoop && route.AudioLoop->IsMuted())
 				? 0u : route.Channels);
 			auto removed = static_cast<std::uint16_t>(binding->AllowedChannels & ~channels);
 			for (auto channel = 0u; channel < 16u; ++channel)
@@ -900,6 +907,7 @@ void MidiDelivery::_DispatchLiveMidi(const PreparedState& state, const MidiEvent
 			for (const auto& destination : state.LiveChannelDestinations[channel])
 				if (_TryDeliverMidi(*destination, event, true))
 				{
+					destination->LiveActivity = true;
 					destination->LiveSustain.set(channel);
 					destination->LiveSustainRevision[channel] = liveNoteOnRevision;
 				}
@@ -927,8 +935,10 @@ void MidiDelivery::_DispatchLiveMidi(const PreparedState& state, const MidiEvent
 		if (event.IsNoteOff() && (destination->RecordedAudibleOwners[slot] != 0u
 			|| (sourceLossNoteOff && hasNewLiveOwner(*destination))
 			|| (destination->BlockTouched.test(slot) && !destination->PluginHeld.test(slot)))) continue;
-		if (_TryDeliverMidi(*destination, event, true) && event.IsNoteOn())
+		if (_TryDeliverMidi(*destination, event, true))
 		{
+			destination->LiveActivity = true;
+			if (!event.IsNoteOn()) continue;
 			destination->PendingLiveReset.reset(slot);
 			destination->LiveHeld.set(slot);
 			destination->LiveNoteOnRevision[slot] = liveNoteOnRevision;
@@ -1207,12 +1217,17 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 						if (binding && binding->Destination == destination && binding->Loop)
 							binding->Loop->RequestHeldFlush();
 		}
+		destination->LiveActivity = destination->LiveHeld.any() || destination->LiveSustain.any();
 		destination->BlockHeldAtStart = destination->PluginHeld;
 		destination->BlockSustainAtStart = destination->PluginSustain;
 		destination->BlockTouched.reset();
 	}
 	_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, discontinuity);
 	_DrainPendingMidiReleases(state, blockStartSample);
+	for (const auto& destination : state.MidiDestinations)
+		if (destination->Plugin && destination->Plugin->PrintGate)
+			destination->Plugin->PrintReleasePending = destination->PendingReleases.any()
+				|| destination->PendingSustainRelease.any();
 
 	constexpr auto MaxLiveMidiEventsPerBlock = 64u;
 	// Reset releases are staged while quiescent, then delivered after the plugin

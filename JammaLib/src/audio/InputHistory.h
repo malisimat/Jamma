@@ -44,5 +44,13 @@ namespace audio
     {
         InputHistoryView History;
         LiveInputMonitor* Monitor = nullptr;
+        bool Interrupted = false;
+        bool RestoreHeadroom = true;
+        struct Transport
+        {
+            std::uint64_t Stream = 0, Epoch = 0, Follow = 0, Interval = 0, RateRevision = 0;
+            double Tempo = 0.0;
+            bool operator==(const Transport&) const = default;
+        } Timing;
     };
 }

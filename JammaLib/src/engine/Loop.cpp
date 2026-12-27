@@ -1,5 +1,6 @@
 #include "Loop.h"
 #include <filesystem>
+#include "../vst/RackFreeze.h"
 #include "../vst/RackState.h"
 #include <algorithm>
 #include <cmath>
@@ -421,7 +422,10 @@ std::optional<std::shared_ptr<Loop>> Loop::FromFile(LoopParams loopParams, io::J
 	loop->SetMixerLevel(loopStruct.Level);
 	loop->_pitch = loopStruct.Speed;
 	if (loopStruct.Muted)
+	{
 		loop->Mute();
+		loop->_mixer->InitialiseMuteBeforePlayback();
+	}
 
 	return loop;
 }
@@ -929,7 +933,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	int sampOffset, unsigned int numSamps, const audio::DacRenderContext* dac,
 	std::uint32_t trigger, std::int64_t delay, unsigned int channel,
 	vst::VstChain* preparedChain, bool usePreparedChain,
-	const SourceReadTrajectory* sourceTrajectory, audio::PlaybackDelay* rackOutputDelay)
+	const SourceReadTrajectory* sourceTrajectory, audio::PlaybackDelay* rackOutputDelay, bool parentPrinted)
 {
 	base::PublishedAudioSnapshot<vst::VstChain>::Lease chainLease;
 	if (!usePreparedChain) chainLease = _vstRack.BorrowChain();
@@ -939,9 +943,25 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	const auto loopLength = _loopLength.load(std::memory_order_relaxed);
 	if (_playState.load(std::memory_order_relaxed) == STATE_RECORDING) _mixer->Offset(count);
 	float tempBuf[constants::MaxBlockSize];
+	float* channels[]{tempBuf};
+	const bool printed = !bounceWriter && chain && chain->Freeze().Frozen() && loopLength && PlayState() == STATE_PLAYING;
 	auto rendered = 0u;
 	const bool sourceResidual = sourceTrajectory && bounceWriter;
-	if (sourceResidual && loopLength)
+	if (parentPrinted || printed)
+	{
+		rendered = count;
+		std::fill_n(tempBuf, count, 0.0f);
+		if (chain && chain->LivePath())
+		{
+			float scratch[constants::MaxBlockSize];
+			chain->ProcessRackMono(tempBuf, scratch, static_cast<int>(count));
+		}
+		if (!parentPrinted) chain->Freeze().Read(channels, count, FractionalBodyPlayIndex(),
+			_playbackRateBlock, _recordingPlaybackRate, true);
+		_lastPeak = 0.0f;
+		for (auto i = 0u; i < count; ++i) _lastPeak = (std::max)(_lastPeak, std::abs(tempBuf[i]));
+	}
+	else if (sourceResidual && loopLength)
 	{
 		const auto state = _playState.load(std::memory_order_acquire);
 		if (state != STATE_PLAYING && state != STATE_PLAYINGRECORDING
@@ -969,17 +989,27 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	}
 	// Compensate the material before instrument injection. Generated audio uses
 	// only its destination MIDI delay, so it is never delayed twice.
-	if (!bounceWriter && _playbackDelay)
+	if (!parentPrinted && !printed && !bounceWriter && _playbackDelay)
 	{
 		if (IsMuted()) _playbackDelay->Clear();
 		else _playbackDelay->Process(tempBuf, rendered);
 	}
 	float drySource[constants::MaxBlockSize];
 	if (sourceResidual && bounceWriter) std::copy_n(tempBuf, rendered, drySource);
-	if (chain && chain->IsActive())
+	if (!parentPrinted && !printed && chain && chain->IsActive())
 	{
 		float instrumentScratch[constants::MaxBlockSize];
-		chain->ProcessRackMono(tempBuf, instrumentScratch, static_cast<int>(rendered), !bounceWriter);
+		const auto complete = chain->ProcessRackMono(tempBuf, instrumentScratch, static_cast<int>(rendered), !bounceWriter);
+		const bool stable = !bounceWriter && PlayState() == STATE_PLAYING && !IsMuted() && !sampOffset
+			&& _playbackOffsetRate == 0.0 && _playbackRateBlock.IsConstant();
+		if (!bounceWriter && !chain->Freeze().Active())
+			chain->Freeze().RememberPlayback(rendered, complete && stable && rendered == count);
+		else if (!bounceWriter)
+		{
+			chain->Freeze().Observe({loopLength, 1u, AudioSourceGeneration(), TotalPlaybackOffsetSamps(),
+				chain->GetLatencySamples()}, FractionalBodyPlayIndex(), stable,
+				complete, channels, rendered, &_playbackRateBlock, _recordingPlaybackRate);
+		}
 	}
 	if (sourceResidual && bounceWriter)
 		for (unsigned int frame = 0; frame < rendered; ++frame) tempBuf[frame] -= drySource[frame];
@@ -1145,7 +1175,8 @@ io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename, const vst::Sav
 	loop.Speed = _pitch;
 	loop.MuteGroups = 0;
 	loop.SelectGroups = 0;
-	loop.Muted = IsUserOrSourceMuted(); // Parent intent is saved once on Station.
+	// Legacy combined flags still load as leaf intent. New saves keep claims on takes.
+	loop.Muted = Tweakable::IsMuted();
 
 	auto params = _mixer->GetBehaviourParams();
 	if (auto* wire = std::get_if<audio::WireMixBehaviourParams>(&params))

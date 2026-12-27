@@ -397,6 +397,7 @@
     <ClInclude Include="src\gui\GuiPanel.h" />
     <ClInclude Include="src\gui\GuiModel.h" />
     <ClInclude Include="src\base\ActionReceiver.h" />
+    <ClInclude Include="src\engine\FreezeOperation.h" />
     <ClInclude Include="src\engine\Loop.h" />
     <ClInclude Include="src\base\Action.h" />
     <ClInclude Include="src\base\AudioSource.h" />
@@ -412,6 +413,7 @@
 	<ClInclude Include="src\engine\RigCoordinator.h" />
 	<ClInclude Include="src\engine\ManualTriggerRouting.h" />
 	<ClInclude Include="src\engine\DeviceSelectionSchedule.h" />
+    <ClInclude Include="src\io\FreezeFile.h" />
     <ClInclude Include="src\io\JamFile.h" />
     <ClInclude Include="src\io\PerformanceGroupPersistence.h" />
 
@@ -428,6 +430,7 @@
     <ClInclude Include="src\vst\RackState.h" />
     <ClInclude Include="src\vst\ChildRackState.h" />
     <ClInclude Include="src\vst\VstChain.h" />
+    <ClInclude Include="src\vst\RackFreeze.h" />
     <ClInclude Include="src\vst\ReservedMidiEvents.h" />
 
     <ClInclude Include="src\graphics\VstEditorWindow.h" />
@@ -599,6 +602,7 @@
     <ClCompile Include="src\engine\Station.cpp" />
     <ClCompile Include="src\engine\StationTriggerActions.cpp" />
     <ClCompile Include="src\engine\StationLiveRacks.cpp" />
+    <ClCompile Include="src\engine\FreezeOperation.cpp" />
     <ClCompile Include="src\engine\Loop.cpp" />
     <ClCompile Include="src\graphics\Image.cpp" />
     <ClCompile Include="src\graphics\NinePatchImage.cpp" />
@@ -611,6 +615,7 @@
 	<ClCompile Include="src\engine\RigSnapshot.cpp" />
 	<ClCompile Include="src\engine\RigCoordinator.cpp" />
 	<ClCompile Include="src\engine\ManualTriggerRouting.cpp" />
+    <ClCompile Include="src\io\FreezeFile.cpp" />
     <ClCompile Include="src\io\JamFile.cpp" />
     <ClCompile Include="src\io\PerformanceGroupPersistence.cpp" />
     <ClCompile Include="src\io\NativeMidiSidecar.cpp" />
@@ -623,6 +628,7 @@
     <ClCompile Include="src\vst\RackState.cpp" />
     <ClCompile Include="src\vst\ChildRackState.cpp" />
     <ClCompile Include="src\vst\VstChain.cpp" />
+    <ClCompile Include="src\vst\RackFreeze.cpp" />
     <ClCompile Include="src\graphics\VstEditorWindow.cpp" />
     <ClCompile Include="src\engine\Trigger.cpp" />
     <ClCompile Include="src\engine\TriggerInputQueue.cpp" />

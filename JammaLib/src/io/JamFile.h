@@ -109,6 +109,7 @@ namespace io
 			bool AudioEnabled = true;
 			bool MidiEnabled = true;
 			std::string GroupId; // Empty for legacy serial rack slots.
+			std::string Frozen; // Versioned local rack print descriptor on slot zero.
 
 			static std::optional<VstEntry> FromJson(const Json::JsonPart& json);
 
@@ -136,7 +137,7 @@ namespace io
 			double Speed;
 			unsigned int MuteGroups;
 			unsigned int SelectGroups;
-			bool Muted;
+			bool Muted = false;
 			LoopMix Mix;
 			std::vector<VstEntry> VstChain;
 			std::string CapturedMidiStreamId;
@@ -144,6 +145,7 @@ namespace io
 			std::vector<int> AllowedMidiChannels = midi::AllMidiChannels;
 			std::array<midi::MidiChannelRoute, 16> MidiChannelRoutes{};
 
+			bool ReplacementAuditioned = false;
 			static std::optional<Loop> FromJson(const Json::JsonPart& json);
 		};
 
@@ -222,6 +224,11 @@ namespace io
 			// while a missing field requests legacy one-to-one defaults.
 			bool HasAudioRoutes = false;
 			std::string Id;
+
+			// Performer intent and completed overdub suppression have different lifetimes.
+			bool Muted = false;
+			bool ReplacementMuted = false;
+			std::string ReplacementSourceTakeId;
 
 			static std::optional<LoopTake> FromJson(const Json::JsonPart& json);
 		};

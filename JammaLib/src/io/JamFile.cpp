@@ -6,6 +6,8 @@
 ///////////////////////////////////////////////////////////
 
 #include "JamFile.h"
+#include "../engine/FreezeOperation.h"
+#include <iomanip>
 #include "NativeMidiSidecar.h"
 #include "PerformanceGroupPersistence.h"
 #include <algorithm>
@@ -315,7 +317,7 @@ bool JamFile::Reader::FormatVersion(const std::string& text, JamFile& jam)
 		std::cout << "JamFile: invalid formatVersion '" << text << "'" << std::endl;
 		return false;
 	}
-	if (jam.FormatMajor > CurrentFormatMajor)
+	if (jam.FormatMajor > CurrentFormatMajor && text != "1.0.1")
 	{
 		std::cout << "JamFile: formatVersion '" << text << "' has unsupported newer major" << std::endl;
 		return false;
@@ -544,6 +546,32 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 		return std::nullopt;
 	}
 	if (!PerformanceGroupPersistence::ValidateIdentities(jam)) return std::nullopt;
+
+	// Bound the entire decoded session before opening even the first asset.
+	std::size_t remaining = engine::FreezeOperation::SessionBytes / sizeof(float);
+	const auto reserve = [&](const std::vector<VstEntry>& slots) {
+		if (slots.empty() || slots.front().Frozen.empty()) return true;
+		if (jam.FormatMajor != 1u) return false;
+		std::istringstream input(slots.front().Frozen);
+		input.imbue(std::locale::classic());
+		std::string tag, file, owner;
+		unsigned int version, rate, length, width;
+		double baseline;
+		if (!(input >> tag >> version >> file >> std::quoted(owner) >> rate >> baseline >> length >> width)
+			|| !length || !width || length > remaining / width) return false;
+		remaining -= std::size_t{length} * width;
+		return true;
+	};
+	for (const auto& station : jam.Stations)
+	{
+		if (!reserve(station.VstChain)) return std::nullopt;
+		for (const auto& take : station.LoopTakes)
+		{
+			if (!reserve(take.VstChain)) return std::nullopt;
+			for (const auto& loop : take.Loops) if (!reserve(loop.VstChain)) return std::nullopt;
+			for (const auto& stream : take.MidiStreams) if (stream.Rack && !reserve(stream.Rack->Entries)) return std::nullopt;
+		}
+	}
 	return jam;
 }
 
@@ -761,6 +789,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 				+ "," + kvStr("rawIdBase64", utils::Base64Encode(bytes))
 				+ "," + kvBool("bypass", entry.Bypass) + "," + kvStr("state", entry.State);
 		}
+		if (!entry.Frozen.empty()) out += "," + kvStr("frozenRack", entry.Frozen);
 		if (!entry.GroupId.empty()) out += "," + kvStr("groupId", entry.GroupId);
 		out += "," + kvBool("audioEnabled", entry.AudioEnabled) + "," + kvBool("midiEnabled", entry.MidiEnabled) + "}";
 		return out;
@@ -865,7 +894,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 		std::clamp(jam.TransportOffsetLoopFrac, -1.0, 1.0) : 0.0;
 
 	ss << "{";
-	ss << kvStr("formatVersion", "0.3.0") << ",";
+	ss << kvStr("formatVersion", jam.FormatMajor == 1u ? "1.0.1" : "0.3.0") << ",";
 	ss << kvStr("name", jam.Name) << ",";
 	ss << quoted("transport") << ":{";
 	ss << kvBool("initialized", jam.TransportInitialised) << ",";
@@ -918,6 +947,9 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 			const auto& take = station.LoopTakes[takeIndex];
 			if (takeIndex > 0) ss << ",";
 			ss << "{" << kvStr("id", take.Id) << "," << kvStr("name", take.Name) << ","
+				<< kvBool("muted", take.Muted) << ","
+				<< kvBool("replacementMuted", take.ReplacementMuted) << ","
+				<< kvStr("replacementSourceTakeId", take.ReplacementSourceTakeId) << ","
 				<< kvDouble("masterLevel", take.MasterLevel) << ","
 				<< quoted("busLevels") << ":[";
 			for (size_t busIndex = 0; busIndex < take.BusLevels.size(); ++busIndex)
@@ -948,6 +980,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 					<< kvUlong("mutegroups", loop.MuteGroups) << ","
 					<< kvUlong("selectgroups", loop.SelectGroups) << ","
 					<< kvBool("muted", loop.Muted) << ","
+					<< kvBool("replacementAuditioned", loop.ReplacementAuditioned) << ","
 					<< quoted("mix") << ":" << mixToJson(loop.Mix);
 				if (!loop.VstChain.empty())
 					ss << "," << quoted("vst") << ":" << vstChainToJson(loop.VstChain);
@@ -1065,6 +1098,7 @@ std::optional<JamFile::VstEntry> JamFile::VstEntry::FromJson(const Json::JsonPar
 	entry.Path = *path;
 	entry.Id = Json::Value<std::string>(json, "id");
 	entry.GroupId = Json::Value<std::string>(json, "groupId");
+	entry.Frozen = Json::Value<std::string>(json, "frozenRack");
 	if (const auto raw = Json::Get<std::string>(json, "rawIdBase64"))
 	{
 		const auto bytes = utils::Base64Decode(*raw);
@@ -1158,6 +1192,7 @@ std::optional<JamFile::Loop> JamFile::Loop::FromJson(const Json::JsonPart& json)
 	loop.MuteGroups = static_cast<unsigned int>(Json::Value<unsigned long>(json, "mutegroups"));
 	loop.SelectGroups = static_cast<unsigned int>(Json::Value<unsigned long>(json, "selectgroups"));
 	loop.Muted = Json::Value<bool>(json, "muted");
+	loop.ReplacementAuditioned = Json::Value<bool>(json, "replacementAuditioned");
 	loop.PlaybackOffsetSamps = Reader::Offset(json, "playbackOffsetSamps");
 	if (const auto mix = Json::Get<Json::JsonPart>(json, "mix"))
 		if (auto parsed = LoopMix::FromJson(*mix)) loop.Mix = std::move(*parsed);
@@ -1231,6 +1266,9 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(const Json::JsonPar
 	if (take.Name.empty() || !Reader::MixerLevels(json, take.MasterLevel, take.BusLevels)
 		|| !Reader::AudioRoutes(json, MaxLoopsPerTake, take)) return std::nullopt;
 	take.Id = Json::Value<std::string>(json, "id");
+	take.Muted = Json::Value<bool>(json, "muted");
+	take.ReplacementMuted = Json::Value<bool>(json, "replacementMuted");
+	take.ReplacementSourceTakeId = Json::Value<std::string>(json, "replacementSourceTakeId");
 	if (const auto loops = Reader::MaterialArray(Json::Field(json, "loops")))
 	{
 		if (loops->size() > MaxLoopsPerTake) return std::nullopt;

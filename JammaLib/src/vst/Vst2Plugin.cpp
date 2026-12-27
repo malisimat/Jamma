@@ -469,11 +469,24 @@ void Vst2Plugin::_ProcessAudioBlock(float* const* buffers, int32_t channels,
 
 void Vst2Plugin::SetParameter(unsigned int index, float value) noexcept
 {
+	ApplyParameter(index, value, true);
+}
+
+void Vst2Plugin::SetPlaybackParameter(unsigned int index, float value) noexcept
+{
+	ApplyParameter(index, value, false);
+}
+
+void Vst2Plugin::ApplyParameter(unsigned int index, float value, bool deliberate) noexcept
+{
 	PluginCallGuard stateCall(*this);
 	if (!stateCall) return;
 #ifdef JAMMA_VST2_ENABLED
 	if (_effect && _effect->setParameter)
+	{
+		ObserveParameter(index, value, deliberate);
 		_effect->setParameter(_effect, static_cast<VstInt32>(index), value);
+	}
 #else
 	(void)index; (void)value;
 #endif
@@ -639,6 +652,10 @@ bool Vst2Plugin::OpenEditor(HWND parentHwnd)
 
 	if (_isEditorOpen.load(std::memory_order_acquire))
 		return true;
+
+	if (_effect->getParameter)
+		for (auto i = 0; i < _effect->numParams; ++i)
+			ObserveParameter(i, _effect->getParameter(_effect, i), false);
 
 	// Restore our GL render context after the plugin builds its editor — some
 	// plugins make their own context current during effEditOpen.
@@ -832,6 +849,7 @@ VstIntPtr __cdecl Vst2Plugin::HostCallback(AEffect* effect,
 		// first, then bump Sequence (release) so consumers see a coherent event.
 		// Do not feed the value back through setParameter here: the plugin already
 		// changed its own parameter state before calling audioMasterAutomate.
+		self->ObserveParameter(static_cast<unsigned int>(index), opt, true);
 		PublishLastTouchedParameter(self, static_cast<unsigned int>(index), opt);
 		return 0;
 	case audioMasterBeginEdit:
