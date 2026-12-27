@@ -1382,6 +1382,31 @@ TEST(Scene, HidingSettingsDuringNumericCaptureConsumesTerminatingRelease) {
 	EXPECT_DOUBLE_EQ(0.5, numeric->Value());
 }
 
+TEST(Scene, NumericPointerCursorTracksAltWithoutPointerMovement) {
+	SettingsTestScene scene(SceneParams({ "" }, {}, { 800u, 600u }), io::UserConfig{});
+	auto panel = scene.SettingsPanel();
+	auto numeric = std::make_shared<gui::GuiNumericInput>(gui::GuiNumericInputParams::PanelInput(228u));
+	panel->ReplacePageSettings(gui::SettingsPage::Timing,
+		{{gui::SettingsPage::Timing, "Cursor fixture", numeric, 0u}});
+	panel->SetPage(gui::SettingsPage::Timing);
+	panel->SetExpanded(true);
+	for (int frame = 0; frame < 6; ++frame) panel->AdvanceAnimation(0.05f);
+	const auto scroll = FindGuiElement<gui::GuiScrollPanel>(*panel);
+	ASSERT_NE(nullptr, scroll);
+	ASSERT_NE(nullptr, scroll->Content());
+	const auto local = scroll->Content()->GlobalToLocal(numeric->GlobalPosition());
+	scroll->ScrollToVisible({local.X, local.Y, local.X + static_cast<int>(numeric->GetSize().Width),
+		local.Y + static_cast<int>(numeric->GetSize().Height)});
+	TouchAction action;
+	action.Touch = TouchAction::TOUCH_MOUSE;
+	action.Index = 0u;
+	action.Position = numeric->GlobalPosition() + utils::Position2d{ 10, 10 };
+	action.State = TouchAction::TOUCH_DOWN;
+	ASSERT_EQ(numeric, scene.OnAction(action).ActiveElement.lock());
+	EXPECT_EQ(base::PointerCursor::Text, scene.CursorHint(false));
+	EXPECT_EQ(base::PointerCursor::Vertical, scene.CursorHint(true));
+}
+
 TEST(Scene, CompactSettingsScrollExtentMatchesStandardControlHeightsAndRowGaps) {
 	SettingsTestScene scene(SceneParams({ "" }, {}, {800u, 600u}), io::UserConfig{});
 	auto panel = scene.SettingsPanel();

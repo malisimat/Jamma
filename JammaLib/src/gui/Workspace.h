@@ -143,7 +143,7 @@ namespace gui
 		bool PopupOpen() const noexcept { return _popupManager.IsOpen(); }
 		bool IsEditingText() const noexcept { return _focusManager.IsEditingText(); }
 		bool CameraDragging() const noexcept { return _camera.IsBackgroundDragging(); }
-		base::PointerCursor CursorHint() const;
+		base::PointerCursor CursorHint(bool altHeld) const;
 		bool NeedsOverdubSourceReleasePick() const noexcept { return _overdubSourceDrag && !_overdubSourceDrag->Clear; }
 		bool OverdubSourceDragActive() const noexcept { return _overdubSourceDrag.has_value(); }
 		bool HasPointerCapture() const noexcept { return _pointer.HasCapture(); }

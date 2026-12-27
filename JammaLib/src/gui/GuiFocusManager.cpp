@@ -5,9 +5,9 @@ using base::GuiElement;
 
 bool GuiFocusManager::RequestFocus(const std::shared_ptr<GuiElement>& element)
 {
-	auto current = _focus.lock();
-	if (current == element)
-		return element != nullptr;
+	auto current = CurrentFocus();
+	if (current && current == element)
+		return true;
 
 	if (current)
 		current->FinalizeEdits();
@@ -30,7 +30,7 @@ bool GuiFocusManager::RequestFocus(const std::shared_ptr<GuiElement>& element)
 
 void GuiFocusManager::ClearFocus()
 {
-	if (auto current = _focus.lock())
+	if (auto current = CurrentFocus())
 		current->FinalizeEdits();
 
 	_focus.reset();
@@ -38,16 +38,18 @@ void GuiFocusManager::ClearFocus()
 
 bool GuiFocusManager::HasFocus(const std::shared_ptr<GuiElement>& element) const
 {
-	return element && (_focus.lock() == element);
+	return element && CurrentFocus() == element;
 }
 
 std::shared_ptr<GuiElement> GuiFocusManager::CurrentFocus() const
 {
-	return _focus.lock();
+	// A control can give up focus itself, for example when Enter commits a number.
+	auto current = _focus.lock();
+	return current && current->HasFocus() ? current : nullptr;
 }
 
 bool GuiFocusManager::IsEditingText() const
 {
-	auto current = _focus.lock();
+	auto current = CurrentFocus();
 	return current && current->IsTextEditing();
 }

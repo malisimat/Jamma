@@ -1192,6 +1192,50 @@ TEST(GuiNumericInput, CommitParsesAndClamps) {
 
 	EXPECT_DOUBLE_EQ(100.0, ni->Value());
 	EXPECT_EQ("100", ni->Text());
+	EXPECT_FALSE(ni->HasFocus());
+	ni->OnAction(MakeKey('7'));
+	ni->OnAction(MakeKey(0x08));
+	ni->OnAction(MakeKey(0x25));
+	EXPECT_EQ("100", ni->Text());
+}
+
+TEST(GuiNumericInput, EnterReleasesFocusAndManagerCanReacquireInput)
+{
+	GuiNumericInputParams params;
+	params.Min = 0.0; params.Max = 100.0; params.Step = 1.0;
+	params.InitValue = 5.0; params.Decimals = 0;
+	params.Size = { 100, 24 }; params.MinSize = { 100, 24 };
+	auto receiver = std::make_shared<GuiRecordingActionReceiver>();
+	params.Receiver = receiver;
+	auto input = std::make_shared<GuiNumericInput>(params);
+	GuiFocusManager focus;
+
+	ASSERT_TRUE(focus.RequestFocus(input));
+	ASSERT_EQ(input, focus.CurrentFocus());
+	input->OnAction(MakeKey('7'));
+	auto commitsBeforeEnter = receiver->ActionCount;
+	input->OnAction(MakeKey(0x0D));
+	EXPECT_EQ(commitsBeforeEnter + 1, receiver->ActionCount);
+	EXPECT_FALSE(input->HasFocus());
+	EXPECT_FALSE(focus.HasFocus(input));
+	EXPECT_EQ(nullptr, focus.CurrentFocus());
+	EXPECT_FALSE(focus.IsEditingText());
+
+	const auto committedText = input->Text();
+	input->OnAction(MakeKey('8'));
+	input->OnAction(MakeKey(0x08));
+	input->OnAction(MakeKey(0x25));
+	EXPECT_EQ(committedText, input->Text());
+
+	ASSERT_TRUE(focus.RequestFocus(input));
+	EXPECT_TRUE(input->HasFocus());
+	EXPECT_TRUE(focus.HasFocus(input));
+	EXPECT_EQ(input, focus.CurrentFocus());
+	commitsBeforeEnter = receiver->ActionCount;
+	input->OnAction(MakeKey(0x0D));
+	EXPECT_EQ(commitsBeforeEnter + 1, receiver->ActionCount);
+	EXPECT_FALSE(input->HasFocus());
+	EXPECT_EQ(nullptr, focus.CurrentFocus());
 }
 
 TEST(GuiNumericInput, RejectsNonNumericCharacters) {
@@ -2219,8 +2263,10 @@ TEST(GuiNumericInput, HardwareInputsRejectFractionAndOverflowRatherThanCoerce)
 	ASSERT_TRUE(input->RequestFocus());
 	input->SetText("4294967296", false); input->OnAction(MakeKey(0x0D));
 	EXPECT_DOUBLE_EQ(input->Value(), 256.0);
+	ASSERT_TRUE(input->RequestFocus());
 	input->SetText("64.5", false); input->OnAction(MakeKey(0x0D));
 	EXPECT_DOUBLE_EQ(input->Value(), 256.0);
+	ASSERT_TRUE(input->RequestFocus());
 	input->SetText("512", false); input->OnAction(MakeKey(0x0D));
 	EXPECT_DOUBLE_EQ(input->Value(), 512.0);
 	EXPECT_EQ(invalid, 2);

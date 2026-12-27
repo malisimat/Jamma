@@ -89,6 +89,7 @@ void GuiNumericInput::_OnCommit()
 	}
 
 	GuiTextBox::_OnCommit();
+	ClearFocus();
 }
 
 ActionResult GuiNumericInput::OnAction(TouchAction action)

@@ -603,12 +603,14 @@ void Window::_UpdatePointerCursor()
 	GetClientRect(_wnd, &client);
 	if (!PtInRect(&client, point)) return;
 	LPCTSTR cursor = IDC_ARROW;
-	switch (_scene->CursorHint())
+	const bool altHeld = (GetKeyState(VK_MENU) & 0x8000) != 0;
+	switch (_scene->CursorHint(altHeld))
 	{
 	case base::PointerCursor::Move: cursor = IDC_SIZEALL; break;
 	case base::PointerCursor::Horizontal: cursor = IDC_SIZEWE; break;
 	case base::PointerCursor::Vertical: cursor = IDC_SIZENS; break;
-	default: break;
+	case base::PointerCursor::Text: cursor = IDC_IBEAM; break;
+	default: cursor = IDC_ARROW; break;
 	}
 	SetCursor(LoadCursor(nullptr, cursor));
 }

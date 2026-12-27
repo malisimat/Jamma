@@ -142,9 +142,10 @@ buttons choose allowed channels independently of the global channel override.
 
 Click panel handles to expand/collapse and Audio/MIDI/Timing/File to switch
 settings. Wheel and scroll bars browse overflowing panels. Numeric fields accept
-digits. Drag to select text, or hold **Alt** and drag vertically to adjust the
-value. Arrows/Home/End move the caret, Shift selects, and Backspace/Delete remove
-text. Press Enter or leave the field to finish an edit.
+digits. Drag with the I-beam pointer to select text. Hold **Alt** for the
+up/down pointer and drag vertically to adjust the value. Arrows/Home/End move
+the caret, Shift selects, and Backspace/Delete remove text. Press **Enter** to
+commit the number and leave the field. Click it again to resume editing.
 
 Audio settings stay in the panel until you press **Apply changes** at the top.
 The button highlights when a change is ready. Switching tabs with pending edits

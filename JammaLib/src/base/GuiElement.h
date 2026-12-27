@@ -42,7 +42,7 @@ namespace base
 		Fill    // Stretch to fill cell height.
 	};
 
-	enum class PointerCursor { Arrow, Move, Horizontal, Vertical };
+	enum class PointerCursor { Arrow, Move, Horizontal, Vertical, Text };
 
 	class GuiElement;
 

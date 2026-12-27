@@ -24,7 +24,7 @@ Workspace::Workspace(utils::Size2d size, std::uint64_t sceneIdentity, Quantiser&
 	_interaction.SetFeedbackSink([this](const std::string& text) { _quantisationFeedback = text; });
 }
 
-base::PointerCursor Workspace::CursorHint() const
+base::PointerCursor Workspace::CursorHint(bool altHeld) const
 {
 	using Cursor = base::PointerCursor;
 	if (!_editor) return Cursor::Arrow;
@@ -34,9 +34,10 @@ base::PointerCursor Workspace::CursorHint() const
 	const auto captured = _pointer.Captured();
 	const auto control = captured ? captured
 		: _pointer.HoverPath2d().empty() ? nullptr : _pointer.HoverPath2d().back().lock();
-	if (control && control->IsEnabled() && std::dynamic_pointer_cast<GuiNumericInput>(control)) return Cursor::Vertical;
+	if (control && control->IsEnabled() && std::dynamic_pointer_cast<GuiNumericInput>(control))
+		return altHeld ? Cursor::Vertical : Cursor::Text;
 	if (PopupOpen() || captured) return Cursor::Arrow;
-	if (_editor->NumericCursorAt(_cursorPos)) return Cursor::Vertical;
+	if (_editor->NumericCursorAt(_cursorPos)) return altHeld ? Cursor::Vertical : Cursor::Text;
 	switch (_editor->EditHandle())
 	{
 	case LoopGridGeometry::EditHandle::Move: return Cursor::Move;
