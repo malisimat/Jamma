@@ -17,6 +17,7 @@
 #include "base/AudioSink.h"
 #include "engine/Loop.h"
 #include "engine/Station.h"
+#include "engine/Trigger.h"
 #include "engine/Quantiser.h"
 #include "gui/QuantiserController.h"
 #include "io/UserConfig.h"
@@ -1170,6 +1171,85 @@ namespace midi
         static void PublishLiveOverride(MidiRouter& router, std::uint8_t channel, bool affectsLive)
         { router._PublishLiveMidiInputConfig(1u, channel, affectsLive); }
     };
+}
+
+TEST(TriggerPredelayStation, PunchKeepsMidiArrivingBetweenAudioCallbacks)
+{
+    auto station = TriggerPredelayStationTest::MakeStation();
+    midi::MidiRouter router;
+    midi::MidiRouterCaptureTestAccess::Setup(router, station);
+    io::UserConfig config;
+    audio::AudioStreamParams params{};
+    params.SampleRate = config.Audio.SampleRate = 48000u;
+    constexpr auto start = 100000u;
+    constexpr auto blockSize = 256u;
+    engine::TriggerParams bindings;
+    bindings.MidiInputDevices = {"Keys A"};
+    bindings.Activate.emplace_back().SetDown({engine::TRIGGER_KEY, '3', 1u}, true);
+    bindings.Ditch.emplace_back().SetDown({engine::TRIGGER_KEY, '4', 1u}, true);
+    bindings.DebounceMs = constants::DefaultDebounceMs;
+    auto trigger = std::make_unique<engine::Trigger>(bindings);
+    trigger->SetReceiver(station);
+    const auto baseTime = std::chrono::steady_clock::now();
+    const auto key = [&](unsigned code, bool down, unsigned ms, unsigned boundary)
+    {
+        base::Action action;
+        const auto time = baseTime + std::chrono::milliseconds(ms);
+        action.SetActionTime(time);
+        ASSERT_TRUE(trigger->QueueInputEvent(engine::TRIGGER_INPUT_UI, 0u, engine::TRIGGER_KEY,
+            code, down, action).IsEaten);
+        trigger->OnTick(time, blockSize, config, params, 0u, boundary);
+        trigger->ProcessStructuralActionsOnJob(config, params);
+    };
+    key('4', true, 0u, start - blockSize);
+    key('3', true, 50u, start);
+    key('3', false, 100u, start + blockSize);
+    key('4', false, 150u, start + 2u * blockSize);
+    trigger->OnTick(baseTime + std::chrono::seconds(1), blockSize, config, params, 0u, start + 3u * blockSize);
+    ASSERT_EQ(engine::TRIGSTATE_OVERDUBBING, trigger->GetState());
+    station->CommitChanges();
+    ASSERT_EQ(1u, station->GetLoopTakes().size());
+    const auto take = station->GetLoopTakes().back();
+    audio::PlaybackRateHistory history(8u);
+    auto advance = [&](unsigned device, unsigned frames)
+    {
+        const audio::PlaybackRateBlock block{1.0, 1.0, 480.0, frames, 1u};
+        ASSERT_TRUE(history.Append(device, block));
+        take->BeginPlaybackRateBlock(block, device, &history, false);
+        take->BeginCaptureAudioBoundary(device, device, device);
+        ASSERT_FALSE(take->IsCaptureCancelled());
+    };
+    ASSERT_TRUE(history.Append(0u, {1.0, 1.0, 480.0, start, 1u}));
+    constexpr auto punch = start + 4u * blockSize;
+    advance(start, punch - start);
+    advance(punch, blockSize);
+    ASSERT_TRUE(take->HasCaptureRateMapping());
+    key('3', true, 1100u, punch);
+    ASSERT_EQ(engine::TRIGSTATE_PUNCHEDIN, trigger->GetState());
+    const auto now = punch + blockSize;
+    // The device clock extrapolates from the last completed callback. The
+    // next callback has not yet published the source rate for these notes.
+    midi::MidiRouterCaptureTestAccess::Push(router, 0u, midi::MidiEvent::MakeNoteOn(now + 32u, 0u, 64u, 90u));
+    midi::MidiRouterCaptureTestAccess::Push(router, 0u, midi::MidiEvent::MakeNoteOff(now + 96u, 0u, 64u));
+    router.PumpMidi({station}, now, config, params);
+    ASSERT_FALSE(take->IsCaptureCancelled());
+    advance(now, blockSize);
+    router.PumpMidi({station}, now + blockSize, config, params);
+    key('3', false, 1800u, now + blockSize);
+    ASSERT_EQ(engine::TRIGSTATE_OVERDUBBING, trigger->GetState());
+    advance(now + blockSize, 8192u);
+    take->Play(0u, 2048u, 0u);
+    router.PumpMidi({station}, now + blockSize + 8192u, config, params);
+    ASSERT_FALSE(take->IsCaptureCancelled());
+    const auto loop = TriggerPredelayStationTest::FindStream(take, "Keys A", 0u);
+    ASSERT_TRUE(loop);
+    ASSERT_EQ(2u, loop->EventCount());
+    midi::MidiEvent event{};
+    ASSERT_TRUE(loop->TryGetEvent(0u, event));
+    EXPECT_EQ(64u, event.data1);
+    EXPECT_EQ(now - start + 32u, event.sampleOffset);
+    ASSERT_TRUE(loop->TryGetEvent(1u, event));
+    EXPECT_EQ(now - start + 96u, event.sampleOffset);
 }
 
 TEST(TriggerPredelayStation, RecordingHintUsesThePublishedLiveOverride)

@@ -63,7 +63,7 @@ void CaptureHistory::Observe(const MidiEvent& event, const std::string& deviceNa
 			drop(item);
 			return true;
 		});
-		if (_recentPhysicalMidi.size() > 4096u)
+		if (_recentPhysicalMidi.size() > MaxHistoryEvents)
 		{
 			drop(_recentPhysicalMidi.front());
 			_recentPhysicalMidi.erase(_recentPhysicalMidi.begin());
@@ -72,20 +72,46 @@ void CaptureHistory::Observe(const MidiEvent& event, const std::string& deviceNa
 	// Job targets cover START -> publication. This is the only ordinary recording
 	// delivery; published callback topology is deliberately not the capture list.
 	for (auto& target : _midiCaptureTargets)
-		if (auto take = target.lock(); take && !take->IsCaptureCancelled())
-			take->RecordMidiEvent(event, deviceName, event.sampleOffset);
+	{
+		auto take = target.Take.lock();
+		if (!take || take->IsCaptureCancelled()) continue;
+		if (!take->IsIndependentRecording() && take->MidiTriggerCapturePending())
+		{
+			const auto& devices = take->MidiLoopDevices();
+			if (std::ranges::none_of(devices, [&](const auto& name) { return name.empty() || name == deviceName; }))
+				continue;
+			// Between callbacks a device timestamp can lead the published rate
+			// history. Defer only this overdub's copy, never monitoring or controls.
+			if (!target.Pending.empty() || (take->HasCaptureRateMapping() &&
+				MidiSampleDelta(event.sampleOffset, take->CaptureBoundarySample()) > 0))
+			{
+				if (target.Pending.size() >= MaxHistoryEvents) take->CancelCapture(true);
+				else target.Pending.emplace_back(event, deviceName);
+				continue;
+			}
+		}
+		take->RecordMidiEvent(event, deviceName, event.sampleOffset);
+	}
 }
 
 void CaptureHistory::CompletePump(std::uint32_t deviceSample, bool overflow)
 {
 	std::erase_if(_midiCaptureTargets, [&](auto& target) {
-		auto take = target.lock();
+		auto take = target.Take.lock();
 		if (!take || take->IsCaptureCancelled()) return true;
 		if (overflow)
 		{
 			take->CancelCapture(true);
 			return true;
 		}
+		// Each endpoint is ordered, but one device may lead another.
+		std::erase_if(target.Pending, [&](const auto& input) {
+			const auto& [event, device] = input;
+			if (MidiSampleDelta(event.sampleOffset, deviceSample) > 0) return false;
+			if (!take->IsCaptureCancelled()) take->RecordMidiEvent(event, device, event.sampleOffset);
+			return true;
+		});
+		if (take->IsCaptureCancelled()) return true;
 		take->CompleteMidiIngressPump(deviceSample);
 		return !take->MidiTriggerCapturePending() && !take->IsArmed();
 	});

@@ -41,7 +41,7 @@ namespace midi
 		std::optional<Replay> PrepareReplay(std::uint32_t earliest) const;
 		std::optional<std::pair<std::uint8_t, std::string>> LatestNoteOn(
 			const std::vector<std::string>& devices, std::uint32_t through) const;
-		void TrackTarget(const std::shared_ptr<engine::LoopTake>& take) { _midiCaptureTargets.push_back(take); }
+		void TrackTarget(const std::shared_ptr<engine::LoopTake>& take) { _midiCaptureTargets.push_back({take, {}}); }
 		MidiNoteSnapshot ClearSources() noexcept;
 		void LoseDevice(const std::string& deviceName) noexcept;
 		void FlushPendingReleases(MidiDelivery& delivery) noexcept;
@@ -49,13 +49,19 @@ namespace midi
 		void ClearRecent();
 
 	private:
+		static constexpr std::size_t MaxHistoryEvents = 4096u;
 		mutable std::mutex _liveHeldMidiMutex;
 		std::vector<std::pair<std::string, midi::MidiNoteSnapshot>> _liveHeldMidi;
 		std::vector<std::pair<std::string, std::bitset<16>>> _liveSustainMidi; // Same non-RT held-state mutex/owner.
 		std::bitset<16> _pendingLostSustain; // Job retry, protected by held-state mutex.
 		// Structural/MIDI job owner; guarded with the existing held-state mutex.
 		std::vector<RecentPhysicalMidi> _recentPhysicalMidi;
-		std::vector<std::weak_ptr<engine::LoopTake>> _midiCaptureTargets;
+		struct CaptureTarget
+		{
+			std::weak_ptr<engine::LoopTake> Take;
+			std::vector<std::pair<MidiEvent, std::string>> Pending;
+		};
+		std::vector<CaptureTarget> _midiCaptureTargets;
 		std::optional<std::uint32_t> _midiHistoryDroppedThroughSample;
 		std::uint64_t _physicalMidiSequence = 0u;
 		midi::MidiNoteSnapshot _anonymousLiveHeldMidi;
