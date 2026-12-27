@@ -224,8 +224,11 @@ namespace test::station_midi
 			for (auto sampleIndex = 0u; sampleIndex < request.numSamps; ++sampleIndex)
 			{
 				auto bufferIndex = _writeIndex + writeOffset + sampleIndex;
+				// Several Station buses can feed one DAC. Match AudioBuffer's mix
+				// so a silent later bus cannot overwrite the instrument.
 				if (bufferIndex < Samples.size())
-					Samples[bufferIndex] = request.samples[sampleIndex * request.stride];
+					Samples[bufferIndex] = request.fadeCurrent * Samples[bufferIndex] +
+						request.fadeNew * request.samples[sampleIndex * request.stride];
 			}
 		}
 

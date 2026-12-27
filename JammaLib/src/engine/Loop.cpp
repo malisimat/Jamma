@@ -933,7 +933,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	int sampOffset, unsigned int numSamps, const audio::DacRenderContext* dac,
 	std::uint32_t trigger, std::int64_t delay, unsigned int channel,
 	vst::VstChain* preparedChain, bool usePreparedChain,
-	const SourceReadTrajectory* sourceTrajectory, audio::PlaybackDelay* rackOutputDelay, bool parentPrinted)
+	const SourceReadTrajectory* sourceTrajectory, audio::PlaybackDelay* rackOutputDelay, bool parentPrinted, const double* gainTarget)
 {
 	base::PublishedAudioSnapshot<vst::VstChain>::Lease chainLease;
 	if (!usePreparedChain) chainLease = _vstRack.BorrowChain();
@@ -941,7 +941,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	const auto count = std::min(numSamps, constants::MaxBlockSize);
 	if (!count) return;
 	const auto loopLength = _loopLength.load(std::memory_order_relaxed);
-	if (_playState.load(std::memory_order_relaxed) == STATE_RECORDING) _mixer->Offset(count);
+	if (_playState.load(std::memory_order_relaxed) == STATE_RECORDING) _mixer->Offset(count, gainTarget);
 	float tempBuf[constants::MaxBlockSize];
 	float* channels[]{tempBuf};
 	const bool printed = !bounceWriter && chain && chain->Freeze().Frozen() && loopLength && PlayState() == STATE_PLAYING;
@@ -1018,7 +1018,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		if (IsMuted()) rackOutputDelay->Clear();
 		else rackOutputDelay->Process(tempBuf, rendered);
 	}
-	if (!bounceWriter) _mixer->WriteBlock(dest, tempBuf, rendered);
+	if (!bounceWriter) _mixer->WriteBlock(dest, tempBuf, rendered, nullptr, nullptr, gainTarget);
 	else bounceWriter->WriteBlock(dest, tempBuf, rendered, LoopChannel());
 }
 
@@ -1108,6 +1108,23 @@ std::string Loop::Id() const
 std::vector<float> Loop::ExportSamples(bool retainPhysicalTail) const
 {
 	return ExportOriginalSamplesQuiescent(retainPhysicalTail);
+}
+
+std::vector<float> Loop::ExportCrossfadedSamplesQuiescent() const
+{
+	auto body = ExportOriginalSamplesQuiescent();
+	const auto fade = _hanning->Size();
+	const auto count = std::min<std::size_t>(body.size(), fade);
+	// ReadBlock aligns the ends of the lead-in and body. Short loops
+	// therefore use the last part of the configured window, too.
+	for (std::size_t i = 0; i < count; ++i)
+	{
+		const auto index = static_cast<unsigned int>(fade - count + i);
+		const auto prefix = constants::MaxLoopFadeSamps - fade + index;
+		auto& tail = body[body.size() - count + i];
+		tail = _hanning->Mix(_bufferBank[prefix], tail, index);
+	}
+	return body;
 }
 
 std::vector<float> Loop::ExportOriginalSamplesQuiescent(bool retainPhysicalTail) const

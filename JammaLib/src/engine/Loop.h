@@ -131,7 +131,8 @@ namespace engine
 			unsigned int numSamps, const audio::DacRenderContext* dac = nullptr,
             std::uint32_t trigger = 0u, std::int64_t delay = 0, unsigned int channel = 0u,
 			vst::VstChain* preparedChain = nullptr, bool usePreparedChain = false,
-			const SourceReadTrajectory* sourceTrajectory = nullptr, audio::PlaybackDelay* rackOutputDelay = nullptr, bool parentPrinted = false);
+			const SourceReadTrajectory* sourceTrajectory = nullptr, audio::PlaybackDelay* rackOutputDelay = nullptr,
+			bool parentPrinted = false, const double* gainTarget = nullptr);
 		virtual void EndMultiPlay(unsigned int numSamps) override;
 		// Audio boundary only. All readers replay the same immutable block; only
 		// EndMultiPlay commits the fractional source phase.
@@ -228,6 +229,7 @@ namespace engine
 		// ExportSpectralSamples with an immutable captured revision.
 		std::vector<float> ExportSamples(bool retainPhysicalTail = false) const;
 		std::vector<float> ExportOriginalSamplesQuiescent(bool retainPhysicalTail = false) const;
+		std::vector<float> ExportCrossfadedSamplesQuiescent() const;
 		io::JamFile::Loop ToJamFile(const std::string& wavFilename, const vst::SavedStateLookup* savedState = nullptr) const;
 		void SetMixerLevel(double level);
 		// UI wiring keeps a weak reference; this Loop owns the post-gain source.
@@ -335,6 +337,7 @@ namespace engine
 		// Non-RT accessor to retrieve a loaded plugin instance (or nullptr).
 		std::shared_ptr<vst::IVstPlugin> GetVstPlugin(size_t index) const;
 		std::vector<vst::VstRackSlot> GetVstRackSlots(std::size_t offset = 0u) const;
+		bool PendingRackChanges() const { return _vstRack.PendingForProject(); }
 		std::uint64_t RackRevision() const noexcept { return _vstRack.Revision(); }
 		bool MoveVstSlot(const vst::RackMove& move);
 		void SetAllowedMidiChannels(const std::vector<int>& channels);

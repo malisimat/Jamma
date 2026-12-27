@@ -44,6 +44,8 @@ namespace actions
 		std::uint64_t CaptureToken = 0u;
 		double PreDelayMs = 0.0;
 		std::vector<unsigned int> InputChannels;
+		// Capture-slot indices of left members; each right member is left + 1.
+		std::vector<unsigned int> StereoLinks;
 		std::vector<std::string> MidiInputDevices;
 		std::shared_ptr<base::BounceWriter> OverdubWriter;
 		bool ApplyToTargetTake = true;

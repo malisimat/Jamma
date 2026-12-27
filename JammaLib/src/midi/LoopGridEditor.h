@@ -71,7 +71,7 @@ namespace midi
 		void UpdateUi(const glm::mat4& viewProjection);
 		void ApplyToModels();
 		void Draw(base::DrawContext& ctx);
-		void DrawFeedback(base::DrawContext& ctx);
+		void DrawFeedback(base::DrawContext& ctx, const std::string& hint = {});
 		void SetRackFeedback(std::string message);
 		// Caller holds Host::SceneMutex; receives committed selection identities, never hover.
 		void SelectionCommittedLocked(std::span<const std::shared_ptr<base::GuiElement>> selected);

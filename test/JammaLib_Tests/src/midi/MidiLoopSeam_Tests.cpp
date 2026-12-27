@@ -40,6 +40,18 @@ TEST(MidiLoopSeam, MergesOnlyOverlapsBetweenAdjacentSourceRepeats)
 			MidiEvent::MakeNoteOn(980u, 0u, 36u, 88u),
 			MidiEvent::MakeNoteOff(1010u, 0u, 36u, 23u) };
 		loop.ReplaceRecordedEvents(source.data(), source.size(), 1000u);
+		const auto projected = loop.ProjectPlaybackEvents();
+		ASSERT_FALSE(projected.empty());
+		EXPECT_TRUE(std::ranges::all_of(projected, [](const auto& e) { return e.sampleOffset <= 1000; }));
+		if (phase == 0)
+		{
+			ASSERT_EQ(2u, projected.size());
+			EXPECT_TRUE(projected.front().IsNoteOn());
+			EXPECT_EQ(88u, projected.front().data2);
+			EXPECT_EQ(0u, projected.front().sampleOffset);
+			EXPECT_TRUE(projected.back().IsNoteOff());
+			EXPECT_EQ(64u, projected.back().data2);
+		}
 		MidiLoopCapturingSink sink;
 		for (unsigned int cursor = 0; cursor < 2000u; cursor += block)
 			loop.ReadBlock(cursor, (std::min)(block, 2000u - cursor), sink);

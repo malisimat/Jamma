@@ -30,6 +30,8 @@ namespace io
 		static std::string Children(const JamFile::Station& station, bool legacy = false);
 		static bool ValidAnchor(const vst::RackFreeze::Format& layout, const JamFile::LoopTake& take);
 		static bool Activate(vst::VstChain& chain, float sampleRate);
+		// Borrowed for quiescent export only. Null means a dormant slot has no original.
+		static const vst::IVstPlugin* OriginalPlugin(const vst::IVstPlugin* slot) noexcept;
 	private:
 		static std::uint32_t Checksum(const char* bytes, std::size_t size) noexcept;
 	};

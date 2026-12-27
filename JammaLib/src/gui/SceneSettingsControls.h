@@ -56,6 +56,7 @@ namespace gui
         struct UseMaster {};
 		struct SyncToServer {};
 		struct ResetAll { engine::SessionResetMode Mode=engine::SessionResetMode::PreserveStationVsts; };
+		struct ExportReaper {};
 		struct SaveSession { bool ChooseFolder; bool AsDefault; };
 		struct LoadSession {};
 		struct RefreshMidi {};
@@ -66,7 +67,7 @@ namespace gui
 		struct AudioLatencyModeChange { bool Output; bool Manual; };
 		struct AudioLatencySamplesChange { bool Output; std::optional<int> Samples; };
 		struct MidiDeviceChange { std::size_t Choice; std::string Name, RegistryId; bool Enabled; };
-		using DeviceChange = std::variant<SaveSession, LoadSession, RefreshMidi, RefreshAudio,
+		using DeviceChange = std::variant<SaveSession, ExportReaper, LoadSession, RefreshMidi, RefreshAudio,
 			AudioDeviceChange, AudioValueChange, AudioLatencyModeChange, AudioLatencySamplesChange, MidiDeviceChange>;
 		struct DevicePages { std::vector<GuiSettingEntry> Audio, Midi; };
 		using Change = std::variant<ViewModeChange, GlobalQuantisationChange, ChannelChange,
@@ -144,6 +145,7 @@ namespace gui
 		static constexpr unsigned int LoadSessionControlIndex = 7211u;
 		static constexpr unsigned int DefaultSessionControlIndex = 7212u;
 		static constexpr unsigned int SaveSessionAsControlIndex = 7213u;
+		static constexpr unsigned int ExportReaperControlIndex = 7216u;
 		static constexpr unsigned int ResetAllControlIndex = 7214u;
         static constexpr unsigned int ResetWithVstsControlIndex=7215u;
 		static constexpr unsigned int ReclockControlIndex = 7006u;
@@ -177,7 +179,7 @@ namespace gui
 		std::shared_ptr<GuiRadio> _globalMidiQuantRadio;
 		std::shared_ptr<GuiRadio> _midiSubdivisionRadio;
 		std::shared_ptr<GuiButton> _tapButton, _reclockButton, _useMasterButton, _syncToServerButton, _resetAllButton, _resetWithVstsButton;
-		std::shared_ptr<GuiButton> _saveButton, _saveDefaultJamButton, _loadButton, _saveAsJamButton;
+		std::shared_ptr<GuiButton> _saveButton, _saveDefaultJamButton, _loadButton, _saveAsJamButton, _exportReaperButton;
 		std::shared_ptr<GuiLabel> _deviceStatus, _activeAudioStatus, _fileStatus, _ninjamStatus, _masterStatus, _masterTarget;
 		std::vector<std::string> _audioChoiceNames;
 		std::shared_ptr<GuiDropDown> _audioDeviceChoice;

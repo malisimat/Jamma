@@ -3,6 +3,7 @@
 #include "../utils/PathUtils.h"
 #include "FreezeFile.h"
 #include "../engine/FreezeOperation.h"
+#include "VstSaveState.h"
 #include <unordered_map>
 #include <algorithm>
 #include <cstddef>
@@ -177,92 +178,6 @@ namespace io
 		}
 	};
 
-	class IoSessionExporter::VstSaveState
-	{
-	public:
-		struct Slot
-		{
-			std::string Identity;
-			std::shared_ptr<vst::IVstPlugin> Plugin;
-			bool operator==(const Slot&) const = default;
-		};
-		struct Rack
-		{
-			enum class Scope { Station, Take, Loop, ActiveTemplate, LiveTake, LiveLoop, MidiStream };
-			Scope Owner;
-			std::string Id;
-			std::uint64_t Revision;
-			std::vector<Slot> Slots;
-			bool operator==(const Rack&) const = default;
-		};
-
-		static constexpr auto PendingRackMessage = "Wait for VST rack changes to finish, then retry Save";
-
-		static bool HasPendingRackWork(const std::vector<std::shared_ptr<Station>>& stations)
-		{
-			return std::ranges::any_of(stations, [](const auto& station) {
-				return station && !station->IsRemote() && station->LiveRacks().HasPendingRackWorkForSave();
-			});
-		}
-
-		static void ForEachRackSlot(const auto& owner, const auto& visit,
-			std::size_t limit = (std::numeric_limits<std::size_t>::max)())
-		{
-			for (std::size_t index = 0; index < limit;)
-			{
-				auto page = owner.GetVstRackSlots(index);
-				if (page.empty()) break;
-				const auto count = std::min(page.size(), limit - index);
-				for (std::size_t i = 0; i < count; ++i)
-					visit(index++, page[i]);
-			}
-		}
-
-		static std::vector<Rack> Topology(const std::vector<std::shared_ptr<Station>>& stations)
-		{
-			std::vector<Rack> topology;
-			const auto addOwner = [&](Rack::Scope scope, const auto& owner) {
-				Rack rack{scope, owner.Id(), owner.RackRevision(), {}};
-				ForEachRackSlot(owner, [&](std::size_t, auto& slot) {
-					rack.Slots.push_back({std::move(slot.Identity), std::move(slot.Plugin)});
-				});
-				topology.push_back(std::move(rack));
-			};
-			const auto addGroup = [&](Rack::Scope scope, std::string id, unsigned int channel,
-				const auto& entries, const auto& chain) {
-				Rack rack{scope, std::move(id), channel, {}};
-				for (std::size_t index = 0u; index < entries.size(); ++index)
-					rack.Slots.push_back({entries[index].Id, chain ? chain->GetPlugin(index) : nullptr});
-				topology.push_back(std::move(rack));
-			};
-			for (const auto& station : stations)
-			{
-				if (!station || station->IsRemote()) continue;
-				addOwner(Rack::Scope::Station, *station);
-				if (const auto& active = station->LiveRacks().ActiveRackTemplate())
-					addGroup(Rack::Scope::ActiveTemplate, station->Id(), active->Configuration.Channel,
-						active->Configuration.Entries, active->Chain);
-				for (const auto depth : {base::DEPTH_LOOPTAKE, base::DEPTH_LOOP})
-					for (const auto& group : station->LiveRacks().LiveRackGroups(depth))
-						addGroup(depth == base::DEPTH_LOOPTAKE ? Rack::Scope::LiveTake : Rack::Scope::LiveLoop,
-							station->Id(), group.Configuration.Channel, group.Configuration.Entries, group.Chain);
-				for (const auto& take : station->GetLoopTakes())
-				{
-					if (!take) continue;
-					addOwner(Rack::Scope::Take, *take);
-					for (const auto& loop : take->GetLoops())
-						if (loop) addOwner(Rack::Scope::Loop, *loop);
-					for (const auto& rack : take->MidiStreamRacks())
-						addGroup(Rack::Scope::MidiStream, rack.Stream->Id(), rack.Channel, rack.Configuration.Entries, rack.Chain);
-				}
-			}
-			return topology;
-		}
-
-		std::vector<Rack> Racks;
-		std::unordered_map<const vst::IVstPlugin*, std::vector<std::uint8_t>> States;
-	};
-
 	class ExportAutomationTargets
 	{
 	public:
@@ -374,13 +289,13 @@ namespace io
 	};
 
 	std::shared_ptr<const IoSessionExporter::VstSaveState> IoSessionExporter::CaptureVstStateOnUiThread(
-		const std::vector<std::shared_ptr<Station>>& stations, std::mutex& sceneMutex)
+		const std::vector<std::shared_ptr<Station>>& stations, std::mutex& sceneMutex, bool playbackOnly)
 	{
 		auto saved = std::make_shared<VstSaveState>();
 		{
 			std::scoped_lock lock(sceneMutex);
 			if (VstSaveState::HasPendingRackWork(stations)) return {};
-			saved->Racks = VstSaveState::Topology(stations);
+			saved->Racks = VstSaveState::Topology(stations, playbackOnly);
 		}
 		// SDK calls may pump editor/window messages. Snapshot handles under the
 		// Scene lock and release it before the first editor-owned state read.
@@ -865,9 +780,14 @@ namespace io
 				jamStation.AllowedMidiChannels = station->AllowedMidiChannels();
 				jamStation.MidiChannelRoutes = station->MidiChannelRoutes();
 				jamStation.AudioRoutes = station->SnapshotAudioRoutesForExport();
+				jamStation.StereoLinks = station->GetStereoLinks();
+				jamStation.DisabledAutoLinks = station->GetDisabledAutoLinks();
 				jamStation.HasAudioRoutes = true;
-                if (numbered) for (auto& routes : jamStation.AudioRoutes)
-                    std::erase_if(routes, [&](auto channel) { return channel >= streamParams.NumOutputChannels; });
+				if (numbered)
+				{
+					audio::StereoLayout::Trim(jamStation.AudioRoutes, jamStation.StereoLinks,
+						streamParams.NumOutputChannels);
+				}
 
 				std::optional<ExportAutomationTargets> stationTargets;
 
@@ -893,6 +813,7 @@ namespace io
 					jamTake.CapturedMidiStreamId = take->CapturedMidiStreamId();
 					jamTake.AllowedMidiChannels = take->AllowedMidiChannels();
 					jamTake.MidiChannelRoutes = take->MidiChannelRoutes();
+					jamTake.StereoLinks = take->GetStereoLinks();
 					jamTake.MidiQuantEnabled = take->MidiQuantisation().Enabled;
 					jamTake.MidiQuantFraction = midi::MidiQuantisation::FractionIndex(take->MidiQuantisation().Fraction);
 					jamTake.TakePhaseOffsetSamps = take->MidiQuantisation().PhaseOffsetSamps;
@@ -915,6 +836,12 @@ namespace io
 						if (samples.empty()) continue;
 						auto jamLoop = loop->ToJamFile(wavFilename, savedState);
 						jamLoop.ReplacementAuditioned = jamTake.ReplacementMuted && !loop->Mixer()->IsCaptureSourceMuted();
+						if (!jamTake.StereoLinks.empty() && !jamLoop.RemapLocalSlot(
+							static_cast<unsigned>(loopIndex), static_cast<unsigned>(jamTake.Loops.size())))
+						{
+							appendError("Cannot compact custom Loop wiring in take " + take->Id());
+							return false;
+						}
 						if (loop->LoopLength()) jamLoop.BodyPlayIndex = static_cast<unsigned long>(ninjam::PositiveModulo(
 							static_cast<std::int64_t>(jamLoop.BodyPlayIndex) + take->SavedSharedPlaybackOffset(), loop->LoopLength()));
 						if (!capturePrint(jamLoop.VstChain, loop->PreparedVstChain(), jamLoop.Id, jamTake.RecordingPlaybackRate,
@@ -939,6 +866,35 @@ namespace io
 					}
 
 					if (audioLoops.empty()) jamTake.BusLevels = std::move(busLevels);
+					if (!jamTake.StereoLinks.empty())
+					{
+						std::vector<std::size_t> remap(audioLoops.size(), (std::numeric_limits<std::size_t>::max)());
+						for (std::size_t emitted = 0u; emitted < emittedLoopIndices.size(); ++emitted)
+							remap[emittedLoopIndices[emitted]] = emitted;
+						auto compacted = audio::StereoLinks{};
+						for (const auto& link : jamTake.StereoLinks)
+						{
+							const auto missing = (std::numeric_limits<std::size_t>::max)();
+							if (link.Left + 1u >= remap.size() || remap[link.Left] == missing
+								|| remap[link.Left + 1u] == missing)
+							{
+								if ((link.Left < remap.size() && remap[link.Left] != missing)
+									|| (link.Left + 1u < remap.size() && remap[link.Left + 1u] != missing))
+									appendError("A skipped Loop left one side of a saved stereo pair mono in take " + take->Id());
+								continue;
+							}
+							if (remap[link.Left + 1u] != remap[link.Left] + 1u)
+							{
+								appendError("A skipped Loop broke stereo slot adjacency in take " + take->Id());
+								continue;
+							}
+							compacted.push_back({ static_cast<unsigned int>(remap[link.Left]), link.Balance });
+						}
+						jamTake.StereoLinks = std::move(compacted);
+						if (numbered)
+							audio::StereoLayout::Trim(jamTake.AudioRoutes, jamTake.StereoLinks,
+								station->NumBusChannels());
+					}
 					LoopTake::MidiExportState midiExport;
 					if (!take->SnapshotMidiForExport(midiExport, savedState))
 					{

@@ -25,6 +25,7 @@
 #include "graphics/Window.h"
 #include "io/NativeMidiSidecar.h"
 #include "io/IoSessionExporter.h"
+#include "io/ProjectCapture.h"
 #include "utils/StringUtils.h"
 
 namespace gui
@@ -171,6 +172,29 @@ namespace engine
         static void PickDirectory(Scene& scene, std::function<std::wstring(const std::wstring&)> pick)
         { scene._operation._pickSessionDirectory = std::move(pick); }
         static void Save(Scene& scene, bool choose = false) { scene._operation.RequestSave(choose, false, scene._ControlEffects()); }
+        static void SetProjectGrid(Scene& scene)
+        {
+            std::scoped_lock lock(scene._sceneMutex);
+            SetClock(scene);
+            const auto clock = scene._quantisation.Clock();
+            clock->SetMasterBeatsPerInterval(4);
+            // The offline fixture has no device callback to adopt local timing.
+            auto& host = *scene._audioEngine;
+            host.ApplyDesiredTimingAtAudioBoundary(0u, 48000u, &scene._stations, clock.get());
+            host.ApplyLocalTransportOffsetAtAudioBoundary(scene._stations, clock.get());
+            host.PublishPlaybackRateReceipt(clock.get(), 48000u);
+            EXPECT_TRUE(host.LocalTimingSettledAfterReadersStopped());
+        }
+        static void FailProjectCapture(Scene& scene)
+        {
+            auto effects = scene._ControlEffects();
+            effects.CaptureProject = [&](unsigned int) -> io::ProjectSnapshot {
+                EXPECT_TRUE(scene._audioEngine->CallbackAdmissionIsQuiescent());
+                throw std::runtime_error("fixture capture failure");
+            };
+            scene._operation.Begin(SessionControl::ExportReaper);
+            scene._operation._ExportReaper(scene._audioEngine->GetStreamParams(), {scene._sceneMutex, scene._stations}, effects);
+        }
         static void FinishPickedSave(Scene& scene, bool success, std::wstring folder, std::wstring path)
         { scene._operation.CompleteSessionSave(success, path, "test failure", std::move(folder), false); scene._operation.Begin(SessionControl::None); }
         static std::wstring PendingFolder(Scene& scene) { return scene._operation._pendingSaveFolder; }
@@ -2792,6 +2816,31 @@ TEST_F(SceneRoutingIntegrationTest, MembershipConfirmationRejectsChangedAccepted
 	}
 }
 
+TEST_F(SceneRoutingIntegrationTest, StartupKeepsDacCablesUntilDeviceWidthIsKnown)
+{
+	auto saved = Station("Saved");
+	saved.HasAudioRoutes = true;
+	saved.AudioRoutes = {{0u}, {1u}, {}, {0u}};
+	auto scene = FreshScene({Station("Fresh"), saved}, {});
+	ASSERT_TRUE(scene);
+	const auto stations = scene->SnapshotStations();
+	ASSERT_EQ(stations.size(), 2u);
+	for (auto& station : stations)
+	{
+		station->SetNumDacChannels(2u);
+		station->CommitChanges();
+	}
+	const auto defaults = stations.front()->SnapshotAudioRoutesForExport();
+	ASSERT_GE(defaults.size(), 2u);
+	for (unsigned bus = 0; bus < defaults.size(); ++bus)
+		EXPECT_EQ(defaults[bus], std::vector<unsigned long>{bus % 2u});
+	const auto restored = stations.back()->SnapshotAudioRoutesForExport();
+	ASSERT_GE(restored.size(), saved.AudioRoutes.size());
+	for (unsigned bus = 0; bus < saved.AudioRoutes.size(); ++bus)
+		EXPECT_EQ(restored[bus], saved.AudioRoutes[bus]);
+	scene->Shutdown();
+}
+
 TEST_F(SceneRoutingIntegrationTest, StoppedStreamInteractionUsesConfiguredSampleRate)
 {
 	io::JamFile jam{};
@@ -3269,6 +3318,13 @@ TEST_F(SceneRoutingIntegrationTest, DelayedSaveAllowsPauseButRejectsResetUntilFa
 
     actions::GuiAction command;
     command.ElementType = actions::GuiAction::ACTIONELEMENT_BUTTON;
+    bool picked = false;
+    Access::PickDirectory(*scene, [&](const auto&) { picked = true; return std::wstring{}; });
+    command.Index = 7216u; // Export to REAPER
+    scene->OnAction(command);
+    EXPECT_FALSE(picked);
+    EXPECT_FALSE(Access::ControlIdle(*scene));
+
     command.Index = 7013u; // Pause
     scene->OnAction(command);
     EXPECT_FALSE(Access::PlaybackRequested(*scene));
@@ -3765,6 +3821,81 @@ static std::shared_ptr<engine::LoopTake> AddCompletedSourceChoiceTake(const std:
 	take->BeginCaptureAudioBoundary(0u, 0u, 0u);
 	station->CommitChanges();
 	return take;
+}
+
+TEST_F(SceneRoutingIntegrationTest, ReaperCommandGuardsPickerAndKeepsJamDestinations)
+{
+    using Access = engine::SourceLossIntegrationTestAccess;
+    auto scene = FreshScene({Station("Export")}, {});
+    ASSERT_TRUE(scene);
+    Settle(scene);
+    auto job = Access::ExcludeJob(*scene);
+    unsigned picks = 0;
+    actions::GuiAction command;
+    command.ElementType = actions::GuiAction::ACTIONELEMENT_BUTTON;
+    command.Index = 7216u;
+    scene->Controls().SetCurrentJamPath(L"prior/001.jam");
+    scene->Controls().SetSessionSaveFolder(L"prior");
+    Access::PickDirectory(*scene, [&](const auto&) {
+        ++picks;
+        EXPECT_FALSE(Access::ControlIdle(*scene));
+        if (picks == 1) scene->OnAction(command);
+        return std::wstring{};
+    });
+    scene->OnAction(command);
+    EXPECT_EQ(0u, picks);
+    AddCompletedSourceChoiceTake(scene->SnapshotStations().front());
+    scene->CommitChanges();
+    scene->OnAction(command);
+    EXPECT_EQ(1u, picks) << Access::FileStatus(*scene);
+    EXPECT_TRUE(Access::ControlIdle(*scene));
+    Access::FailProjectCapture(*scene);
+    EXPECT_TRUE(Access::ControlIdle(*scene));
+    EXPECT_NE(std::string::npos, Access::FileStatus(*scene).find("fixture capture failure"));
+    scene->OnAction(command);
+    EXPECT_EQ(2u, picks);
+    EXPECT_TRUE(Access::ControlIdle(*scene));
+    EXPECT_EQ(L"prior/001.jam", scene->Controls().CurrentJamPath());
+    EXPECT_EQ(L"prior", Access::SaveFolder(*scene));
+    job.unlock();
+    scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, ReaperCommandPublishesAfterJobAdmissionWithoutRedirectingSave)
+{
+    using Access = engine::SourceLossIntegrationTestAccess;
+    ScopedMuteDirectory destination("reaper-");
+    auto scene = FreshScene({Station("Export")}, {});
+    ASSERT_TRUE(scene);
+    Settle(scene);
+    auto job = Access::ExcludeJob(*scene);
+    auto take = AddCompletedSourceChoiceTake(scene->SnapshotStations().front());
+    take->RestoreRecordingPlaybackRate(1);
+    take->CommitChanges();
+    scene->CommitChanges();
+    Access::SetProjectGrid(*scene);
+    scene->Controls().SetCurrentJamPath(L"prior/001.jam");
+    scene->Controls().SetSessionSaveFolder(L"prior");
+    Access::PickDirectory(*scene, [&](const auto&) { return destination.Path.wstring(); });
+    actions::GuiAction command;
+    command.ElementType = actions::GuiAction::ACTIONELEMENT_BUTTON;
+    command.Index = 7216u;
+    scene->OnAction(command);
+    scene->PumpDeviceAndFileControls();
+    EXPECT_TRUE(std::filesystem::is_empty(destination.Path));
+    job.unlock();
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!Access::ControlIdle(*scene) && std::chrono::steady_clock::now() < until)
+    {
+        scene->PumpDeviceAndFileControls();
+        std::this_thread::yield();
+    }
+    EXPECT_TRUE(Access::ControlIdle(*scene));
+    EXPECT_TRUE(std::filesystem::is_regular_file(destination.Path / "001 1/001.rpp")) << Access::FileStatus(*scene);
+    EXPECT_TRUE(std::filesystem::is_regular_file(destination.Path / "001 1/Media/Loop-1.wav"));
+    EXPECT_EQ(L"prior/001.jam", scene->Controls().CurrentJamPath());
+    EXPECT_EQ(L"prior", Access::SaveFolder(*scene));
+    scene->Shutdown();
 }
 
 static std::vector<unsigned char> SourceChoicePickPath(const std::shared_ptr<engine::LoopTake>& take)
@@ -4430,6 +4561,19 @@ TEST_F(SceneRoutingIntegrationTest, ReopenedStationPrintUsesFinalMidiGridBeforeF
 				EXPECT_NEAR(reference[(start + sample) % period], block[sample], 1e-5f);
 		}
 		EXPECT_TRUE(Freeze::Inspect({restored.get()}).Direct);
+		// A dormant slot supplies routing and a print, but cannot supply an
+		// instrument to REAPER. Capture must leave Jamma's playback intact.
+		audio::AudioHost exportHost(io::UserConfig{});
+		exportHost.InitialisePlaybackRate(1.0);
+		const auto project = io::ProjectCapture::Capture({restored}, mutex, grid, exportHost,
+			format.SampleRate, [] { return false; });
+		ASSERT_EQ(1u, project.Stations.size());
+		EXPECT_TRUE(project.Stations.front().Effects.empty());
+		ASSERT_EQ(2u, project.Stations.front().Takes.size());
+		EXPECT_TRUE(project.Stations.front().Takes.front().Leaves.at(0).Midi);
+		EXPECT_TRUE(std::ranges::any_of(project.Omissions, [](const auto& warning) { return warning.contains("Freeze"); }));
+		EXPECT_TRUE(std::ranges::any_of(project.Omissions, [](const auto& warning) { return warning.contains("MIDI may be silent"); }));
+		EXPECT_TRUE(rack->Freeze().Frozen());
 		ScopedMuteDirectory second("resaved-print-");
 		ASSERT_TRUE(Access::Export(*scene, second.Path.wstring()));
 		EXPECT_TRUE(std::ranges::any_of(std::filesystem::directory_iterator(second.Path),

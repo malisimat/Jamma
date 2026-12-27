@@ -257,6 +257,7 @@ namespace engine
 		std::vector<DualBinding> Activate;
 		std::vector<DualBinding> Ditch;
 		std::vector<unsigned int> InputChannels;
+		std::vector<unsigned int> StereoLinks;
 		std::vector<std::string> MidiInputDevices;
 		unsigned int DebounceMs = 0u;
 		double PreDelayMs = 0.0;
@@ -401,6 +402,12 @@ namespace engine
 		// Swap prepared containers at the boundary so routing changes never allocate in the callback.
 		void ApplyCaptureRouting(std::shared_ptr<base::ActionReceiver>& receiver,
 			std::vector<unsigned int>& inputChannels,
+			std::vector<unsigned int>& stereoLinks,
+			std::vector<std::string>& midiInputDevices,
+			std::shared_ptr<audio::AudioMixer>& overdubMixer,
+			std::shared_ptr<base::BounceWriter>& overdubWriter) noexcept;
+		void ApplyCaptureRouting(std::shared_ptr<base::ActionReceiver>& receiver,
+			std::vector<unsigned int>& inputChannels,
 			std::vector<std::string>& midiInputDevices,
 			std::shared_ptr<audio::AudioMixer>& overdubMixer,
 			std::shared_ptr<base::BounceWriter>& overdubWriter) noexcept;
@@ -525,6 +532,7 @@ namespace engine
 			std::atomic<bool> CancellationRequested{ false };
 			std::atomic<bool> PublishedToAudio{ false };
 			std::vector<unsigned int> AudioChannels;
+			std::vector<unsigned int> StereoLinks;
 			std::vector<std::string> MidiDeviceNames;
 			bool HasAudioCapture = false;
 			std::uint64_t AudioStreamEpoch = 0u;
@@ -607,6 +615,7 @@ namespace engine
 		TriggerInputQueue _uiInputQueue;
 		TriggerInputQueue _jobInputQueue;
 		std::vector<unsigned int> _inputChannels;
+		std::vector<unsigned int> _stereoLinks;
 		std::vector<std::string> _midiInputDevices;
 		TriggerState _state;
 		std::atomic<std::uint8_t> _publishedTriggerState{ static_cast<std::uint8_t>(TRIGSTATE_DEFAULT) };

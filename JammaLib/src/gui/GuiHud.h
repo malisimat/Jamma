@@ -120,6 +120,7 @@ namespace gui
 		void SetStationAnchors(std::vector<StationAnchor> anchors);
 		void SetLoopEditorMode(bool enabled);
 		void SetQuantisationFeedback(const std::string& text);
+		std::string StereoFeedback(utils::Position2d globalPoint) const;
 		void SetClockStatus(unsigned long masterLengthSamps, midi::MidiQuantisationFraction fraction);
 		void SetPerformanceGroupFeedback(const std::string& text);
 		utils::Rect2d OccupiedTopStripBounds() const;
@@ -223,6 +224,7 @@ namespace gui
 		bool _CanEditTrigger(size_t triggerIndex) const;
 		RoutingEditAvailability _RoutingEditAvailability() const;
 		void _UpdateRoutingEditPresentation();
+		std::string _StereoLinkHoverText(unsigned int leftAdc) const;
 		void _RevealTrigger(size_t triggerIndex);
 		void _RebuildPanels();
 		void _LayoutPanels();
@@ -263,6 +265,11 @@ namespace gui
 		{
 			std::shared_ptr<GuiButton> Button;
 			std::shared_ptr<GuiHudSocket> Socket;
+		};
+		struct StereoLinkWidget
+		{
+			unsigned int LeftAdc = 0u;
+			std::shared_ptr<GuiButton> Button;
 		};
 		class TriggerCard;
 
@@ -305,6 +312,8 @@ namespace gui
 		std::string _sourceIdentity;
 		std::shared_ptr<base::ActionReceiver> _deletePopupReceiver;
 		std::vector<SourceWidgets> _sourceWidgets;
+		std::vector<StereoLinkWidget> _stereoLinkWidgets;
+		std::vector<std::shared_ptr<base::ActionReceiver>> _stereoLinkReceivers;
 		std::vector<std::shared_ptr<TriggerCard>> _triggerCards;
 		std::vector<std::unique_ptr<GuiVu>> _inputVus;
 		unsigned int _audioInputCount = 0u;

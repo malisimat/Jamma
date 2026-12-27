@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -8,6 +9,7 @@
 #include "../utils/CommonTypes.h"
 #include "../actions/GuiAction.h"
 #include "GuiElement.h"
+#include "GuiLabel.h"
 #include "ActionSender.h"
 #include "ActionUndo.h"
 // Forward declaration to avoid circular include (AudioMixer.h -> GuiSlider.h).
@@ -161,6 +163,23 @@ namespace gui
 		void SetMixer(std::shared_ptr<audio::AudioMixer> mixer);
 		std::shared_ptr<audio::AudioMixer> Mixer() const { return _mixer.lock(); }
 		void SetVuVisible(bool visible);
+		struct StereoMeter
+		{
+			utils::Position2d Offset;
+			unsigned int Height;
+		};
+		void SetStereoMeter(std::optional<StereoMeter> meter) { _stereoMeter = meter; }
+		static constexpr unsigned int BalanceDiameter = 36u;
+		static constexpr unsigned int BalanceHeight = BalanceDiameter + 20u;
+		void SetBalanceControl(bool enabled);
+		std::string BalanceText() const;
+		void InvalidateUndoHistory() noexcept
+		{
+			// The owner has already accepted the old gesture. A normal pointer
+			// cancellation would send its rollback to the newly bound control.
+			_isDragging = false;
+			++_undoEpoch;
+		}
 
 	protected:
 		virtual void _InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
@@ -223,5 +242,10 @@ namespace gui
 		double _initValue;
 		std::weak_ptr<audio::AudioMixer> _mixer;
 		bool _vuVisible = true; // UI owner only; never gates audio publication.
+		std::optional<StereoMeter> _stereoMeter;
+		bool _balanceControl = false;
+		std::shared_ptr<GuiLabel> _balanceReadout;
+		graphics::Image _balanceKnobImage;
+		std::uint64_t _undoEpoch = 0;
 	};
 }

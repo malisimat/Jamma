@@ -26,6 +26,8 @@ namespace gui
 			size_t TriggerIndex = 0u;
 			RouteKind Kind = RouteKind::Capture;
 			size_t RouteIndex = 0u;
+			bool Stereo = false;
+			bool StereoRight = false;
 
 			bool operator==(const Handle&) const = default;
 			bool SameRoute(const Handle& other) const noexcept
@@ -67,6 +69,7 @@ namespace gui
 			utils::Position2d Pointer{};
 			std::optional<Endpoint> Snap;
 			bool FromCable = false;
+			bool InvalidDrop = false;
 		};
 
 		struct Release
@@ -129,5 +132,9 @@ namespace gui
 
 	private:
 		static float _DistanceSquared(utils::Position2d lhs, utils::Position2d rhs);
+		static std::optional<unsigned int> _StereoPairForSlot(const io::RigFile& rig,
+			size_t triggerIndex, size_t slot);
+		static std::optional<std::pair<unsigned int, bool>> _StereoSideForAdc(
+			const io::RigFile& rig, unsigned int channel);
 	};
 }

@@ -63,6 +63,8 @@ namespace io
 		{
 			std::vector<AudioInput> Audio;
 			std::vector<std::string> Midi;
+			// Derived capture-slot links from RigFile::StereoLinks; not serialized here.
+			std::vector<unsigned int> StereoLinks;
 			std::vector<unsigned int> AudioChannels() const;
 			bool operator==(const Capture&) const = default;
 		};
@@ -105,6 +107,8 @@ namespace io
 		// Endpoint configuration remains solely in Audio/Midi/Serial.
 		UserConfig User;
 		std::vector<Trigger> Triggers;
+		// Zero-based physical ADC left slots. Right member is left + 1.
+		std::vector<unsigned int> StereoLinks;
 		bool operator==(const RigFile&) const = default;
 
 	private:
@@ -163,6 +167,14 @@ namespace io
 		static std::optional<RigFile> WithStationTarget(const RigFile& rig, size_t triggerIndex,
 			std::optional<std::string> target);
 		static std::optional<RigFile> WithAdcInput(const RigFile& rig, size_t triggerIndex, unsigned int channel, bool monitor = false);
+		static std::optional<RigFile> WithStereoLink(const RigFile& rig, unsigned int leftChannel);
+		static std::optional<RigFile> WithoutStereoLink(const RigFile& rig, unsigned int leftChannel);
+		static std::optional<RigFile> WithStereoAdcPairInput(const RigFile& rig, size_t triggerIndex,
+			unsigned int leftChannel, bool leftMonitor = false, bool rightMonitor = false);
+		static std::optional<RigFile> WithoutStereoAdcPairInput(const RigFile& rig, size_t triggerIndex,
+			unsigned int leftChannel);
+		static std::optional<RigFile> ReplaceStereoAdcPairInput(const RigFile& rig, size_t triggerIndex,
+			unsigned int oldLeftChannel, unsigned int newLeftChannel);
 		static std::optional<RigFile> WithoutAdcInput(const RigFile& rig, size_t triggerIndex, unsigned int channel);
 		static std::optional<RigFile> WithAdcMonitor(const RigFile& rig, size_t triggerIndex, unsigned int channel, bool monitor);
 		static std::optional<RigFile> WithAdcChannelMonitor(const RigFile& rig, unsigned int channel, bool monitor);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <map>
 #include "SceneSelector.h"
 #include "MuteMarquee.h"
@@ -285,6 +286,8 @@ namespace gui
 		engine::PerformanceGroupController* _muteController = nullptr; // Scene lifetime; only borrowed under its mutex.
 		engine::PerformanceGroupController::Publish _publishMute;
 		base::Tweakable::TweakState _DesiredTweakStateLocked(const std::vector<unsigned char>& path, const std::vector<std::shared_ptr<engine::Station>>& stations) const;
+		std::string _RoutingFeedback() const;
+		std::chrono::steady_clock::time_point _rejectedRouteUntil{};
 		std::string _quantisationFeedback;
 		std::shared_ptr<gui::GuiPopup> _stationDeleteDialog;
 		std::shared_ptr<gui::GuiPopup> _takeDitchDialog;

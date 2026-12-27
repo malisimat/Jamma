@@ -769,7 +769,9 @@ TEST_F(HudResponsiveLayoutTests, ResizeKeepsScrollViewportsInsideActualWindowAnd
 		}
 		for (unsigned char index = 0; index < 8; ++index)
 		{
-			const auto card = scrolls[0]->Content()->TryGetChild(index);
+			// Each gap between consecutive ADC cards contains a link button.
+			const auto card = scrolls[0]->Content()->TryGetChild(2u * index);
+			if (index > 0) ASSERT_NE(nullptr, scrolls[0]->Content()->TryGetChild(2u * index - 1u));
 			ASSERT_NE(nullptr, card);
 			EXPECT_GT(card->GetSize().Height, 0u);
 			EXPECT_GE(card->GetSize().Width, 80u);

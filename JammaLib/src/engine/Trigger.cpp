@@ -112,6 +112,7 @@ Trigger::Trigger(TriggerParams trigParams) :
 	_activateBindings(trigParams.Activate),
 	_ditchBindings(trigParams.Ditch),
 	_inputChannels(trigParams.InputChannels),
+	_stereoLinks(trigParams.StereoLinks),
 	_midiInputDevices(trigParams.MidiInputDevices),
 	_state(TRIGSTATE_DEFAULT),
 	_debounceTimeMs(trigParams.DebounceMs),
@@ -157,6 +158,7 @@ std::optional<std::shared_ptr<Trigger>> Trigger::FromFile(TriggerParams trigPara
 	trigParams.Ditch.insert(trigParams.Ditch.end(), ditch->begin(), ditch->end());
 	trigParams.Name = definition.Name;
 	trigParams.InputChannels = definition.CaptureInputs.AudioChannels();
+	trigParams.StereoLinks = definition.CaptureInputs.StereoLinks;
 	trigParams.MidiInputDevices = definition.CaptureInputs.Midi;
 	trigParams.PreDelayMs = definition.PreDelayMs;
 	return std::make_shared<Trigger>(std::move(trigParams));
@@ -1047,6 +1049,7 @@ std::shared_ptr<LoopTake> Trigger::NextOverdubSource()
 
 void Trigger::ApplyCaptureRouting(std::shared_ptr<base::ActionReceiver>& receiver,
 	std::vector<unsigned int>& inputChannels,
+	std::vector<unsigned int>& stereoLinks,
 	std::vector<std::string>& midiInputDevices,
 	std::shared_ptr<audio::AudioMixer>& overdubMixer,
 	std::shared_ptr<base::BounceWriter>& overdubWriter) noexcept
@@ -1059,9 +1062,21 @@ void Trigger::ApplyCaptureRouting(std::shared_ptr<base::ActionReceiver>& receive
 	_acceptedRouteIdentity.store(_receiver.get(), std::memory_order_release);
 	if (changed) _acceptedRouteRevision.fetch_add(1u, std::memory_order_release);
 	_inputChannels.swap(inputChannels);
+	if (&stereoLinks != &_stereoLinks) _stereoLinks.swap(stereoLinks);
 	_midiInputDevices.swap(midiInputDevices);
 	_overdubMixer.swap(overdubMixer);
 	_overdubWriter.swap(overdubWriter);
+}
+
+void Trigger::ApplyCaptureRouting(std::shared_ptr<base::ActionReceiver>& receiver,
+	std::vector<unsigned int>& inputChannels,
+	std::vector<std::string>& midiInputDevices,
+	std::shared_ptr<audio::AudioMixer>& overdubMixer,
+	std::shared_ptr<base::BounceWriter>& overdubWriter) noexcept
+{
+	// Legacy mono routes retain the vector capacity on the audio owner.
+	_stereoLinks.clear();
+	ApplyCaptureRouting(receiver, inputChannels, _stereoLinks, midiInputDevices, overdubMixer, overdubWriter);
 }
 
 TriggerState Trigger::GetState() const
@@ -1684,6 +1699,7 @@ void Trigger::ProcessStructuralActionsOnJob(
 				prepared->AudioDeviceName = _confirmedAudioDeviceName;
 				prepared->Receiver = receiver;
 				prepared->AudioChannels = _inputChannels;
+				prepared->StereoLinks = _stereoLinks;
 				prepared->MidiDeviceNames = _midiInputDevices;
 				prepared->HasAudioCapture = !_inputChannels.empty() || !cfg || cfg->Audio.NumChannelsIn > 0u;
 				prepared->Mixer = std::make_shared<AudioMixer>(GetOverdubMixerParams(prepared->AudioChannels));
@@ -1693,6 +1709,7 @@ void Trigger::ProcessStructuralActionsOnJob(
 				for (auto& slot : _captureSessions)
 					if (!slot) { slot = std::move(prepared); ++_captureSessionCount; break; }
 				action.InputChannels = session->AudioChannels;
+				action.StereoLinks = session->StereoLinks;
 				action.MidiInputDevices = session->MidiDeviceNames;
 				if (command.ActionType == TriggerAction::TRIGGER_OVERDUB_START)
 					action.OverdubWriter = session->Writer;

@@ -480,6 +480,19 @@ TEST(GuiSlider, DoubleClickGainResetUsesExactUnityAndPreservesUndo)
 	}
 }
 
+TEST(GuiSlider, LinkTopologyChangeInvalidatesEarlierSingleSliderUndo)
+{
+	auto slider = FaderClickTestData::Fader(0.25);
+	slider->OnAction(FaderClickTestData::Pointer(TouchAction::TOUCH_DOWN, 0));
+	slider->OnAction(DecibelSliderTestData::Move(60));
+	auto release = slider->OnAction(FaderClickTestData::Pointer(TouchAction::TOUCH_UP, 10, {50, 60}));
+	ASSERT_TRUE(release.Undo);
+	const auto editedValue = slider->Value();
+	slider->InvalidateUndoHistory();
+	EXPECT_FALSE(release.Undo->Undo());
+	EXPECT_DOUBLE_EQ(editedValue, slider->Value());
+}
+
 TEST(GuiSlider, SemanticDefaultsRemainExactAcrossScalesAndQuantisation)
 {
 	for (const auto scenario : {0, 1, 2})
@@ -1024,6 +1037,21 @@ TEST(GuiSlider, DecibelDraggingClampsToSilenceAndMaximumAndSupportsUndo) {
 	ASSERT_TRUE(result.Undo);
 	result.Undo->Undo();
 	EXPECT_DOUBLE_EQ(1.0, slider->Value());
+}
+
+TEST(GuiSlider, CompactBalanceDialUsesRelativeTravelAndCentreDetent)
+{
+	auto params = DecibelSliderTestData::Params();
+	params.Size.Height = GuiSlider::BalanceHeight;
+	auto slider = std::make_shared<GuiSlider>(params);
+	slider->SetBalanceControl(true);
+	ASSERT_TRUE(slider->OnAction(DecibelSliderTestData::Down(30)).IsEaten);
+	slider->OnAction(DecibelSliderTestData::Move(110));
+	EXPECT_DOUBLE_EQ(1., slider->Value());
+	slider->OnAction(DecibelSliderTestData::Move(28));
+	EXPECT_DOUBLE_EQ(0., slider->Value());
+	slider->OnAction(DecibelSliderTestData::Move(-50));
+	EXPECT_DOUBLE_EQ(-1., slider->Value());
 }
 
 TEST(GuiSlider, DecibelDragDoesNotChangeGainWhenHandleHasNoTravel) {

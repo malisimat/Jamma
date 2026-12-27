@@ -1,5 +1,6 @@
 #include "LoopTake.h"
 #include "../io/FreezeFile.h"
+#include "Station.h"
 #include "RackAudioRoutes.h"
 #include "../vst/RackState.h"
 #include "../vst/RackFreeze.h"
@@ -52,6 +53,10 @@ using resources::ResourceLib;
 using actions::ActionResult;
 using actions::GuiAction;
 using actions::JobAction;
+using audio::StereoLink;
+using audio::StereoLinks;
+using audio::StereoRows;
+using audio::StereoLayout;
 using audio::AudioMixer;
 using audio::AudioMixerParams;
 using audio::MergeMixBehaviourParams;
@@ -99,6 +104,9 @@ LoopTake::LoopTake(LoopTakeParams params,
 	_sourceRateHistoryWindow = static_cast<std::uint64_t>(params.SampleRate) * 2u + constants::MaxLoopFadeSamps + 128u;
 	_sourceRateHistory.Prepare(static_cast<std::size_t>(_sourceRateHistoryWindow + 2u));
 	_guiRack = std::make_shared<gui::GuiRack>(_GetRackParams(params.Size));
+	_guiRack->Stereo.LinkError = [this](unsigned left) { return _LinkError(left); };
+	_guiRack->Stereo.ToggleLink = [this](unsigned left) { ToggleStereoLink(left); };
+	_guiRack->Stereo.CanRoute = [this](const audio::StereoRows& rows) { return _CanRoute(_stereoLinks, rows); };
 
 	_children.push_back(_guiRack);
 
@@ -109,6 +117,7 @@ LoopTake::LoopTake(LoopTakeParams params,
 
 LoopTake::~LoopTake()
 {
+	_guiRack->Stereo = {};
 	_ReleaseReplacementSourceMute();
 	_vstRack.RetireChains();
 	for (const auto& rack : _midiStreamRacks) vst::RackState::RetireChain(rack.Chain);
@@ -142,13 +151,15 @@ std::optional<io::NativeMidiSidecar::Stream> LoopTake::ReadSavedMidi(
 
 std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeParams,
 	io::JamFile::LoopTake takeStruct, std::wstring dir, PreparedMedia* prepared,
-	RestoredCounts* restored, const VstRestorer& restoreVst)
+	RestoredCounts* restored, const VstRestorer& restoreVst, std::vector<unsigned>* emittedLoopIndices)
 {
 	if (prepared && (prepared->Audio.size() != takeStruct.Loops.size()
 		|| prepared->Midi.size() != takeStruct.MidiStreams.size()
 		|| prepared->AudioRecovered.size() != prepared->Audio.size()
 		|| prepared->MidiRecovered.size() != prepared->Midi.size()))
 		return std::nullopt;
+	if (emittedLoopIndices)
+		emittedLoopIndices->assign(takeStruct.Loops.size(), (std::numeric_limits<unsigned>::max)());
 	if (!io::JamFile::ValidSavedRouting(takeStruct.VstChain, takeStruct.MidiChannelRoutes)) return std::nullopt;
 	for (const auto& loop : takeStruct.Loops)
 		if (!io::JamFile::ValidSavedRouting(loop.VstChain, loop.MidiChannelRoutes)) return std::nullopt;
@@ -175,11 +186,17 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	LoopParams loopParams;
 	loopParams.Wav = "hh";
 
-	std::vector<double> preparedBusLevels;
+	std::vector<double> survivingBusLevels;
 	RestoredCounts counts;
 	for (std::size_t index = 0u; index < takeStruct.Loops.size(); ++index)
 	{
-		const auto& loopStruct = takeStruct.Loops[index];
+		auto loopStruct = takeStruct.Loops[index];
+		if ((!prepared || prepared->Audio[index]) && !takeStruct.StereoLinks.empty() && !loopStruct.RemapLocalSlot(
+			static_cast<unsigned>(index), static_cast<unsigned>(take->_backLoops.size())))
+		{
+			std::cout << "Load: cannot compact custom Loop wiring in take " << takeStruct.Name << std::endl;
+			return std::nullopt;
+		}
 		auto* samples = prepared ? &prepared->Audio[index] : nullptr;
 		const auto loop = samples && !*samples ? std::nullopt
 			: Loop::FromFile(loopParams, loopStruct, dir, samples ? &**samples : nullptr);
@@ -214,13 +231,15 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 
 			loop.value()->RestoreMidiRouting(loopStruct.AllowedMidiChannels, loopStruct.MidiChannelRoutes);
 			take->AddLoop(loop.value());
+			if (emittedLoopIndices)
+				(*emittedLoopIndices)[index] = static_cast<unsigned>(take->_backLoops.size() - 1u);
 			if (const auto slider = take->_guiRack->GetChannelSlider(
 				static_cast<unsigned int>(take->_backLoops.size() - 1u)))
 			{
 				slider->SetValue(loopStruct.Level, true);
 			}
-			if (prepared && index < takeStruct.BusLevels.size())
-				preparedBusLevels.push_back(takeStruct.BusLevels[index]);
+			if (index < takeStruct.BusLevels.size())
+				survivingBusLevels.push_back(takeStruct.BusLevels[index]);
 			++counts.AudioLoops;
 		}
 		else
@@ -335,9 +354,9 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 		std::cout << "Load: skipped empty take " << takeStruct.Name << std::endl;
 		return std::nullopt;
 	}
-	const bool compactAudioLevels = prepared && !takeStruct.Loops.empty()
+	const bool compactAudioLevels = !takeStruct.Loops.empty() && take->_backLoops.size() != takeStruct.Loops.size()
 		&& takeStruct.BusLevels.size() <= takeStruct.Loops.size();
-	const auto& busLevels = compactAudioLevels ? preparedBusLevels : takeStruct.BusLevels;
+	const auto& busLevels = compactAudioLevels ? survivingBusLevels : takeStruct.BusLevels;
 	if (!take->RestoreMixerLevels(takeStruct.MasterLevel, busLevels))
 		return std::nullopt;
     take->_restoredCompletedMaterial=take->TimingMaterialForRestore().second>0ul;
@@ -608,7 +627,7 @@ void LoopTake::BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std
 		_recordingBaselinePacked.store((atStart->RemoteIntervalLengthSamps << 32u) | atStart->RemoteBpi, std::memory_order_release);
 		_recordingBaselinePending.store(false, std::memory_order_release);
 		_recordingPlaybackRatePending.store(false, std::memory_order_release);
-		_midiQuantisationUpdatePending.store(true, std::memory_order_release);
+		_RequestMidiQuantisationUpdate();
 	}
 	if (!_sourceRateHistoryStarted)
 	{
@@ -1140,6 +1159,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	const bool separate = !parentPrinted && !bounceWriter && prepared && prepared->Chain
 		&& prepared->Chain->Freeze().Layout().SeparateInput;
 	const bool covered = parentPrinted || (!separate && !bounceWriter && prepared && prepared->Chain && prepared->Chain->Freeze().Frozen());
+	const auto& mix = state->Mix->Read();
     for (auto i = 0u; i < state->Loops.size(); ++i)
         if (const auto& loop = state->Loops[i])
             loop->WriteBlock(loopDest, bounceWriter, indexOffset, numSamps, provisional ? dac : nullptr,
@@ -1147,7 +1167,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
                 provisional ? state->RecordInputChannels[i] : 0u,
 				prepared ? prepared->LoopChains[i].get() : nullptr, prepared != nullptr, nullptr,
 				prepared && prepared->LoopOutputDelays[i] && !prepared->LoopOutputDelays[i]->empty()
-					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered);
+					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered, mix.Target(i));
 	if (IsMuted())
 		for (const auto& loop : state->Loops)
 			if (loop) loop->ClearRecordedPlaybackDelay();
@@ -1292,7 +1312,8 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 				masterPeak = absSamp;
 		}
 
-		state->OutputMixers[i]->WriteBlock(dest, scratch, sampsToRead);
+		const auto outputs = std::span<const unsigned>{(*mix.Outputs)[i]};
+		state->OutputMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs);
 	}
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);
@@ -1918,21 +1939,13 @@ ActionResult LoopTake::OnAction(GuiAction action)
 
 	if (auto chans = std::get_if<GuiAction::GuiConnections>(&action.Data))
 	{
-		for (auto chan = 0u; chan < _audioMixers.size(); chan++)
+		StereoRows candidate(_backAudioMixers.size());
+		for (const auto& [input, output] : chans->Connections)
 		{
-			std::vector<std::pair<unsigned int, unsigned int>> chanConnections;
-			std::copy_if(chans->Connections.begin(), chans->Connections.end(), std::back_inserter(chanConnections),
-				[chan](const std::pair<unsigned int, unsigned int>& pair) {
-					return pair.first == chan;
-				});
-
-			std::vector<unsigned int> secondElements;
-			std::transform(chanConnections.begin(), chanConnections.end(), std::back_inserter(secondElements),
-				[](const std::pair<unsigned int, unsigned int>& pair) {
-					return pair.second;
-				});
-			_audioMixers[chan]->SetChannels(secondElements);
+			if (input >= candidate.size()) return res;
+			candidate[input].push_back(output);
 		}
+		RestoreAudioRoutes(candidate);
 	}
 	else if (auto d = std::get_if<GuiAction::GuiDouble>(&action.Data))
 	{
@@ -1944,7 +1957,7 @@ ActionResult LoopTake::OnAction(GuiAction action)
 		}
 		else if ((action.Index > 0) && ((action.Index - 1) < _loops.size()))
 		{
-			_loops[action.Index - 1]->SetMixerLevel(d->Value);
+			SetChannelControl(action.Index - 1, d->Value);
 		}
 	}
 	else if (std::get_if<GuiAction::GuiInt>(&action.Data))
@@ -2004,11 +2017,11 @@ ActionResult LoopTake::OnAction(JobAction action)
 	{
 		if (_localMasterQuantisationPrepared.load(std::memory_order_acquire))
 		{
-			_midiQuantisationUpdatePending.store(true, std::memory_order_release);
+			_RequestMidiQuantisationUpdate();
 			return {};
 		}
 		if (!_ApplyMidiQuantisation(action.MidiLoops))
-			_midiQuantisationUpdatePending.store(true, std::memory_order_release);
+			_RequestMidiQuantisationUpdate();
 
 		ActionResult res;
 		res.IsEaten = true;
@@ -2129,7 +2142,7 @@ void LoopTake::CancelLocalMasterQuantisationOnOwner() noexcept
 		if (loop) loop->CancelPreparedQuantisationOnOwner();
 	_preparedMasterTapLengthSamps.store(0ul, std::memory_order_release);
 	_localMasterQuantisationPrepared.store(false, std::memory_order_release);
-	_midiQuantisationUpdatePending.store(true, std::memory_order_release);
+	_RequestMidiQuantisationUpdate();
 	_promotionTopologyGate.store(0u, std::memory_order_seq_cst);
 }
 
@@ -2453,21 +2466,12 @@ void LoopTake::SetupBuffers(unsigned int bufSize)
 
 void LoopTake::SetNumBusChannels(unsigned int chans)
 {
-	for (auto& mixer : _audioMixers)
-		mixer->SetMaxChannels(chans);
-	for (auto& mixer : _backAudioMixers)
-		mixer->SetMaxChannels(chans);
-
+	StereoRows routes(_backAudioMixers.size());
+	for (const auto& [input, output] : _guiRack->Routes())
+		if (input < routes.size()) routes[input].push_back(output);
+	StereoLayout::Trim(routes, _stereoLinks, chans);
 	_masterMixer->SetMaxChannels(chans);
-	// Resize first: GuiRouter removes routes invalidated by a shrink, while
-	// preserving one-to-one defaults staged before the bus count was known.
 	_guiRack->SetNumOutputChannels(chans);
-
-	std::vector<std::vector<unsigned long>> routes(
-		(std::max)(_audioMixers.size(), _backAudioMixers.size()));
-	for (const auto& route : _guiRack->Routes())
-		if (route.first < routes.size())
-			routes[route.first].push_back(route.second);
 	RestoreAudioRoutes(routes);
 	if (_loops.empty() && _backLoops.empty()) _PublishAudioState();
 }
@@ -2475,6 +2479,8 @@ void LoopTake::SetNumBusChannels(unsigned int chans)
 void LoopTake::_ResetCaptureForRecording(std::optional<std::uint32_t> startSample,
 	std::uint64_t transportStartSamps, bool hasMidi)
 {
+	_capturePairs.clear();
+	_stereoLinks.clear();
 	if (!_backLoops.empty())
 	{
 		_backLoops.clear();
@@ -3452,6 +3458,22 @@ void LoopTake::Overdub(std::vector<unsigned int> channels,
 				+ _triggerCaptureTiming.DelaySamps - _triggerCaptureTiming.SeamSamps, false, loopSlot < sourceLoopCount, loopSlot < channels.size());
 	}
 
+	if (sourceTake && !sourceTake->_stereoLinks.empty())
+	{
+		auto routes = AudioMixer::SaveOutputRoutes(_backAudioMixers);
+		const auto inherited = AudioMixer::SaveOutputRoutes(sourceTake->_backAudioMixers);
+		for (size_t slot = 0; slot < sourceLoopCount; ++slot)
+		{
+			const auto& sourceMixer = sourceTake->_backLoops[slot]->Mixer();
+			_backLoops[slot]->Mixer()->SetBehaviour(std::visit(audio::MixerBehaviourFactory{}, sourceMixer->GetBehaviourParams()));
+			_backLoops[slot]->SetMixerLevel(sourceMixer->UnmutedLevel());
+			routes[slot] = inherited[slot];
+		}
+		RestoreMixerLevels(sourceTake->MasterLevelForExport(), AudioMixer::SaveBusLevels(sourceTake->_backAudioMixers));
+		RestoreAudioRoutes(routes);
+		RestoreStereoLinks(sourceTake->_stereoLinks);
+	}
+
 	_CreateMidiCaptureLoops(midiChannels, midiDevices);
 
 	_InitMidiOverdubSession(sourceTake);
@@ -3722,6 +3744,7 @@ void LoopTake::_CommitChanges(std::vector<JobAction>& jobs)
 		_midiLoopSnapshot.collect();
 	}
 	_audioState.collect();
+	if (_mix) _mix->Collect();
 	_vstRack.Collect();
 
 	bool audioStateChanged = false;
@@ -3733,6 +3756,7 @@ void LoopTake::_CommitChanges(std::vector<JobAction>& jobs)
 		_CommitStagedChildren(_loops, _backLoops);
 		_audioBuffers = _backAudioBuffers;
 		_audioMixers = _backAudioMixers;
+		_mix.reset();
 
 		_guiRack->SetNumInputChannels((unsigned int)_loops.size());
 
@@ -3865,6 +3889,14 @@ std::vector<std::vector<unsigned long>> LoopTake::SnapshotAudioRoutesForExport()
 	return AudioMixer::SaveOutputRoutes(_audioMixers);
 }
 
+audio::StereoRows LoopTake::PlaybackRoutesForExport() const
+{
+	// JAM route rows are indexed by recorded Loops. A MIDI-only take has
+	// no such rows, but its instrument still renders through output mixers.
+	const auto state = _AudioStateSnapshot();
+	return AudioMixer::SaveOutputRoutes(state ? state->OutputMixers : _audioMixers);
+}
+
 double LoopTake::MasterLevelForExport() const
 {
 	return _masterMixer ? _masterMixer->UnmutedLevel() : AudioMixer::DefaultLevel;
@@ -3907,7 +3939,14 @@ bool LoopTake::RestoreMixerLevels(double masterLevel, const std::vector<double>&
 
 bool LoopTake::RestoreAudioRoutes(const std::vector<std::vector<unsigned long>>& routes)
 {
-	return RackAudioRoutes::Restore(*_guiRack, _audioMixers, _backAudioMixers, routes, _guiRack->NumOutputChannels());
+	auto candidate = routes;
+	if (candidate.size() < _backAudioMixers.size()) candidate.resize(_backAudioMixers.size());
+	if (!_CanRoute(_stereoLinks, candidate) ||
+		!RackAudioRoutes::Restore(*_guiRack, _audioMixers, _backAudioMixers, routes, _guiRack->NumOutputChannels())) return false;
+	if (!_backAudioMixers.empty()) _RefreshMix(true);
+	if (!_stereoLinks.empty())
+		if (auto owner = _routingStation.lock()) owner->RefreshStereoAvailability();
+	return true;
 }
 
 bool LoopTake::PublishMidiEdit(const std::shared_ptr<midi::MidiLoop>& loop,
@@ -4182,6 +4221,14 @@ void LoopTake::_PublishAudioState()
 		state->OutputMixers.assign(_generatorMixers.begin(), _generatorMixers.begin() + width);
 	}
 	else state->OutputMixers = _audioMixers;
+	if (!_mix || state->AudioBuffers.empty())
+	{
+		_mix = std::make_shared<audio::RackMix>();
+		const auto rows = AudioMixer::SaveOutputRoutes(state->OutputMixers);
+		_mix->Publish(_stereoLinks.empty() ? std::vector<double>{} : _ChannelLevels(), &rows);
+		_guiRack->SetStereoLinks(_stereoLinks, _ChannelLevels());
+	}
+	state->Mix = _mix;
 	auto renderWidth = width;
 	if (const auto chain = _vstRack.ActiveChain())
 		for (std::size_t index=0u;index<chain->NumPlugins();++index)
@@ -4255,6 +4302,14 @@ void LoopTake::_ApplyAudioPhaseOffset() noexcept
 		if (loop) loop->SetInheritedPlaybackOffsetSamps(loopOffset);
 }
 
+void LoopTake::_RequestMidiQuantisationUpdate() noexcept
+{
+	// A grid receipt can arrive after this take's commit. Publish the work
+	// before marking the take dirty so the next commit will collect it.
+	_midiQuantisationUpdatePending.store(true, std::memory_order_release);
+	_changesMade.store(true, std::memory_order_release);
+}
+
 void LoopTake::SetMidiQuantisation(const midi::MidiQuantisationSettings& settings) noexcept
 {
 	const auto previous = MidiQuantisation();
@@ -4262,10 +4317,7 @@ void LoopTake::SetMidiQuantisation(const midi::MidiQuantisationSettings& setting
 	_ApplyAudioPhaseOffset();
 
 	if (previous != settings)
-	{
-		_midiQuantisationUpdatePending = true;
-		_changesMade = true;
-	}
+		_RequestMidiQuantisationUpdate();
 }
 
 void LoopTake::SetMidiQuantisationFromUserEdit(const midi::MidiQuantisationSettings& settings) noexcept
@@ -4375,10 +4427,7 @@ void LoopTake::SetGlobalMidiQuantState(io::JamFile::GlobalMidiQuantState state) 
 {
     const auto previous = _globalMidiQuantStatePacked.exchange(static_cast<std::uint8_t>(state), std::memory_order_acq_rel);
     if (previous != static_cast<std::uint8_t>(state))
-    {
-        _midiQuantisationUpdatePending = true;
-        _changesMade = true;
-    }
+        _RequestMidiQuantisationUpdate();
 }
 
 void LoopTake::SetMidiQuantisationInheritedPhaseOffset(std::int32_t offsetSamps) noexcept
@@ -4389,10 +4438,7 @@ void LoopTake::SetMidiQuantisationInheritedPhaseOffset(std::int32_t offsetSamps)
 	const auto updated = ResolvedMidiQuantisation();
 
 	if (previous != updated)
-	{
-		_midiQuantisationUpdatePending = true;
-		_changesMade = true;
-	}
+		_RequestMidiQuantisationUpdate();
 }
 
 double LoopTake::_MidiLoopIndexFrac() const noexcept
@@ -4438,17 +4484,14 @@ void LoopTake::SetMidiBaseGrid(std::uint32_t interval, std::uint32_t divisions) 
 	_midiBaseGridRecordingRate.store(0.0, std::memory_order_release);
     const auto packed = (static_cast<std::uint64_t>(interval) << 32u) | divisions;
     if (_midiBaseGridPacked.exchange(packed, std::memory_order_acq_rel) != packed)
-    {
-        _midiQuantisationUpdatePending = true;
-        _changesMade = true;
-    }
+        _RequestMidiQuantisationUpdate();
 }
 
 void LoopTake::SetTransportMidiBaseGrid(std::uint32_t interval, std::uint32_t divisions, double masterRecordingRate) noexcept
 {
 	SetMidiBaseGrid(interval, divisions);
 	_midiBaseGridRecordingRate.store(masterRecordingRate, std::memory_order_release);
-	_midiQuantisationUpdatePending = true;
+	_RequestMidiQuantisationUpdate();
 }
 
 void LoopTake::SetRemoteMidiQuantisationGrid(const RemoteTransportGeometry& geometry,
@@ -4460,7 +4503,7 @@ void LoopTake::SetRemoteMidiQuantisationGrid(const RemoteTransportGeometry& geom
 	_remoteMidiBpi.store(geometry.Bpi, std::memory_order_relaxed);
 	_remoteMidiOriginSamps.store(originSamps, std::memory_order_relaxed);
 	_remoteMidiGridSequence.store(writing + 1u, std::memory_order_release);
-	_midiQuantisationUpdatePending = true;
+	_RequestMidiQuantisationUpdate();
 }
 
 void LoopTake::_InitMidiOverdubSession(std::shared_ptr<LoopTake> sourceTake)
@@ -4822,6 +4865,29 @@ bool LoopTake::MoveVstSlot(const vst::RackMove& move)
 	return accepted;
 }
 
+std::string_view LoopTake::PendingProjectChangeAfterReadersStopped() const noexcept
+{
+	if (!PlaybackRateAligned()) return "playback rate alignment";
+	if (FirstMasterActivationPending()) return "master activation";
+	if (_flipLoopBuffer || _loopsNeedUpdating.load()) return "loop edits";
+	if (_pendingCompletionGeneration.load() || _recordingPlaybackRatePending.load()) return "recording completion";
+	if (_midiQuantisationUpdatePending.load()) return "MIDI quantisation";
+	if (_desiredLocalTransportOffsetSamps.load() != _appliedLocalTransportOffsetSamps) return "transport offset";
+	if (_pendingTimingCorrectionSamps.load() != 0) return "timing correction";
+	if (_sharedPlaybackTrajectoryActive.load() && _desiredSharedPlaybackOffset.load() != _appliedSharedPlaybackOffset)
+		return "phase offset";
+	return {};
+}
+
+double LoopTake::MidiPhaseAfterReadersStopped(unsigned long length) const noexcept
+{
+	// The active trajectory already absorbed the shared phase. Before its
+	// first block, mirror the integer branch of ReadPreparedMidiBlock.
+	if (_hasPlaybackRateBlock)
+		return ninjam::PositiveModulo(_midiSourceWhole, length) + _midiSourceFraction;
+	return static_cast<double>(_midiVisualPlayIndex.load()) - ResolvedMidiQuantisation().PhaseOffsetSamps;
+}
+
 bool engine::LoopTake::HasCompletedTimingMaterial() const
 {
 	return HasSettledPlayback() && TimingMaterialForRestore().second > 0ul;
@@ -4942,4 +5008,150 @@ std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::s
 			vst::PreparePlanarScratch(lane.InstrumentSamples, lane.InstrumentChannels, width);
 		}
 	return state;
+}
+
+
+std::vector<double> LoopTake::_ChannelLevels() const
+{
+	std::vector<double> levels;
+	for (const auto& loop : _backLoops) levels.push_back(loop->Mixer()->UnmutedLevel());
+	return levels;
+}
+
+bool LoopTake::_CanRoute(const StereoLinks& links, const StereoRows& rows) const
+{
+	if (!StereoLayout::Compatible(links, rows, _guiRack->NumOutputChannels())) return false;
+	const auto station = _routingStation.lock();
+	return !station || station->AcceptsStereoSends(this, links, rows);
+}
+
+std::string LoopTake::_LinkError(unsigned left) const
+{
+	if (std::ranges::find(_stereoLinks, left, &StereoLink::Left) != _stereoLinks.end()) return {};
+	auto candidate = _stereoLinks;
+	if (!RackAudioRoutes::Propose(candidate, left, _ChannelLevels()))
+		return "Adjacent link or unsupported channel gain";
+	for (auto i : {left, left + 1})
+	{
+		const auto mix = _backLoops[i]->Mixer()->GetBehaviourParams();
+		if (const auto* pan = std::get_if<audio::PanMixBehaviourParams>(&mix))
+		{
+			if (i < pan->ChannelLevels.size() && pan->ChannelLevels[i] != 0 &&
+				std::ranges::count_if(pan->ChannelLevels, [](float level) { return level != 0; }) == 1) continue;
+		}
+		else if (const auto* wire = std::get_if<WireMixBehaviourParams>(&mix);
+			wire && wire->Channels.size() == 1 && wire->Channels.front() == i) continue;
+		return "Loop " + std::to_string(i + 1) + " must feed only its own lane";
+	}
+	const auto rows = AudioMixer::SaveOutputRoutes(_backAudioMixers);
+	if (!StereoLayout::Compatible(candidate, rows, _guiRack->NumOutputChannels()))
+		return "Route both channels to consecutive buses in L/R order";
+	if (const auto station = _routingStation.lock(); station && !station->AcceptsStereoSends(this, candidate, rows))
+		return "Bus pair overlaps a Station or take link";
+	return {};
+}
+
+bool LoopTake::ToggleStereoLink(unsigned left)
+{
+	if (!_LinkError(left).empty()) return false;
+	auto existing = std::ranges::find(_stereoLinks, left, &StereoLink::Left);
+	if (existing != _stereoLinks.end())
+	{
+		_stereoLinks.erase(existing);
+		std::erase(_capturePairs, left);
+	}
+	else
+	{
+		RackAudioRoutes::Propose(_stereoLinks, left, _ChannelLevels());
+	}
+	_RefreshMix(false);
+	if (auto owner = _routingStation.lock()) owner->RefreshStereoAvailability();
+	return true;
+}
+
+bool LoopTake::RestoreStereoLinks(StereoLinks links)
+{
+	if (!StereoLayout::ValidLevels(links, _ChannelLevels()) ||
+		!_CanRoute(links, AudioMixer::SaveOutputRoutes(_backAudioMixers))) return false;
+	_stereoLinks = std::move(links);
+	_RefreshMix(false);
+	if (auto owner = _routingStation.lock()) owner->RefreshStereoAvailability();
+	return true;
+}
+
+bool LoopTake::SetChannelControl(unsigned channel, double value)
+{
+	std::vector<std::shared_ptr<AudioMixer>> bank;
+	bank.reserve(_backLoops.size());
+	for (const auto& loop : _backLoops) bank.push_back(loop->Mixer());
+	if (!RackAudioRoutes::Adjust(*_guiRack, _stereoLinks, bank, channel, value)) return false;
+	if (!_stereoLinks.empty() && !_flipLoopBuffer && _mix) _mix->Publish(_ChannelLevels());
+	return true;
+}
+
+void LoopTake::_RefreshMix(bool routesChanged)
+{
+	const auto levels = _ChannelLevels();
+	_guiRack->SetStereoLinks(_stereoLinks, levels);
+	if (_flipLoopBuffer || !_mix) return;
+	const auto rows = routesChanged ? AudioMixer::SaveOutputRoutes(_backAudioMixers) : StereoRows{};
+	_mix->Publish(_stereoLinks.empty() ? std::vector<double>{} : levels, routesChanged ? &rows : nullptr);
+}
+
+bool LoopTake::ReserveStereoBuses(std::vector<unsigned>& gaps) const
+{
+	return _stereoLinks.empty() || IsCaptureCancelled() ||
+		StereoLayout::ReserveDestinations(gaps, _stereoLinks, AudioMixer::SaveOutputRoutes(_backAudioMixers));
+}
+
+std::vector<unsigned> LoopTake::ConsumeRecordedStereoBuses()
+{
+	// Only fresh recordings stage pairs. Wait for the capture tail and child
+	// publication, then use the committed sends once, even if a bus is opted out.
+	if (_capturePairs.empty()) return {};
+	if (IsCaptureCancelled())
+	{
+		_capturePairs.clear();
+		return {};
+	}
+	if (!IsCompletedRecording() || HasPendingTriggerCapture()) return {};
+	std::vector<unsigned> buses;
+	for (auto left : _capturePairs)
+		if (left < _audioMixers.size() && _audioMixers[left])
+			for (auto bus : _audioMixers[left]->RoutedOutputs()) buses.push_back(bus);
+	_capturePairs.clear();
+	return buses;
+}
+
+void LoopTake::StageCaptureLinks(const std::vector<unsigned>& slots)
+{
+	if (slots.empty()) return;
+	StereoLinks links;
+	for (auto left : slots) links.push_back({left, 0.f});
+	if (!StereoLayout::Valid(links, _backLoops.size())) return;
+	auto rows = AudioMixer::SaveOutputRoutes(_backAudioMixers);
+	for (auto left : slots)
+	{
+		rows[left].clear();
+		rows[left + 1].clear();
+	}
+	auto assign = [&](unsigned left, unsigned bus) {
+		if (bus >= NumBusChannels() || NumBusChannels() - bus < 2) return false;
+		rows[left] = {bus};
+		rows[left + 1] = {bus + 1};
+		if (_CanRoute(links, rows)) return true;
+		rows[left].clear();
+		rows[left + 1].clear();
+		return false;
+	};
+	for (auto left : slots) assign(left, left);
+	for (auto left : slots)
+	{
+		if (!rows[left].empty()) continue;
+		// Only a 2/3 reservation can overlap the 1/2 fallback. Sharing that
+		// exact pair is legal, even if the Station controls were split later.
+		if (!assign(left, 0u) && !assign(left, 1u))
+			std::cout << "[Audio] No compatible stereo buses for Loop pair " << left + 1 << "/" << left + 2 << '\n';
+	}
+	if (RestoreAudioRoutes(rows) && RestoreStereoLinks(links)) _capturePairs = slots;
 }

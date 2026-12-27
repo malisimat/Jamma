@@ -96,14 +96,20 @@ namespace io
 		std::vector<std::uint8_t> GetState() const override { auto p = Real(); return p ? p->GetState() : Saved.DecodeState(); }
 		bool TrySetState(const std::vector<std::uint8_t>& blob) override { auto p = Real(); return p && p->TrySetState(blob); }
 		bool HasPendingEditorEdits() const noexcept override { auto p = Real(); return p && p->HasPendingEditorEdits(); }
-	private:
 		IVstPlugin* Real() const noexcept { return _ready.load(std::memory_order_acquire); }
+	private:
 		std::shared_ptr<IVstPlugin> _owner;
 		std::atomic<IVstPlugin*> _ready{};
 	};
 }
 
 using namespace io;
+
+const vst::IVstPlugin* FreezeFile::OriginalPlugin(const vst::IVstPlugin* slot) noexcept
+{
+	if (const auto frozen = dynamic_cast<const FrozenSlot*>(slot)) return frozen->Real();
+	return slot;
+}
 
 bool FreezeFile::Activate(vst::VstChain& chain, float rate)
 {

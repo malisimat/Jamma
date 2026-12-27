@@ -2,6 +2,7 @@
 #include <Windows.h>
 #include <mmreg.h>
 #include <objbase.h>
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstring>
@@ -62,6 +63,46 @@ OutputRecordingResult FloatWaveWriter::Open(FloatWaveFormat format)
 	_incompleteFilename = _filename;
 	_incompleteFilename += L".incomplete.wav";
 	_filename += L".wav";
+	return OpenTemporary();
+}
+
+OutputRecordingResult FloatWaveWriter::WriteFileSamples(const std::filesystem::path& path, unsigned int sampleRate,
+	std::span<const float> left, std::span<const float> right)
+{
+	if (!right.empty() && right.size() != left.size()) return {{}, "Unequal WAV channel lengths"};
+	FloatWaveWriter writer(path.parent_path());
+	writer._format = {sampleRate, right.empty() ? 1u : 2u};
+	if (!writer._format.IsValid()) return {{}, "Invalid WAV sample rate"};
+	writer._filename = path;
+	writer._temporary = path;
+	writer._temporary += L".part";
+	if (auto open = writer.OpenTemporary(); !open.Error.empty()) return open;
+	if (right.empty())
+	{
+		if (!writer.Write(left)) return writer.Close(false, false, "Cannot write mono WAV data");
+	}
+	else
+	{
+		std::array<float, 8192> block;
+		while (!left.empty())
+		{
+			const auto frames = (std::min)(left.size(), block.size() / 2);
+			for (size_t i = 0; i < frames; ++i)
+			{
+				block[2 * i] = left[i];
+				block[2 * i + 1] = right[i];
+			}
+			if (!writer.Write(std::span(block).first(2 * frames)))
+				return writer.Close(false, false, "Cannot write stereo WAV data");
+			left = left.subspan(frames);
+			right = right.subspan(frames);
+		}
+	}
+	return writer.Close(true, false, {});
+}
+
+OutputRecordingResult FloatWaveWriter::OpenTemporary()
+{
 	const auto file = CreateFileW(_temporary.c_str(), GENERIC_WRITE, 0, nullptr,
 		CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file == INVALID_HANDLE_VALUE)

@@ -52,6 +52,44 @@ TEST(RigFile, AudioMonitorDefaultsOffAndRoundTripsInCableOrder)
 	EXPECT_FALSE(RigFileTest::Read(RigFileTest::Trigger("[]", "[]", "null", R"({"audio":[{"channel":1,"monitor":1}],"midi":[]})")));
 }
 
+TEST(RigFile, StereoAdcLinksRoundTripAndRequireCompleteOrderedTriggerPairs)
+{
+	const auto audio = R"({"name":"HDMI","samplerate":44100,"bufsize":255,"inlatency":414,"outlatency":414,"numbuffers":2,"numchannelsin":0,"numchannelsout":10,"stereoLinks":[1,5]})";
+	const auto rig = RigFileTest::Read(RigFileTest::Trigger("[]", "[]", "null", R"({"audio":[1,2,5,6],"midi":[]})"),
+		R"([{"id":"TriggerPad","name":"TriggerPad","enabled":true},{"id":"Keys A","name":"Keys A","enabled":true},{"id":"Keys B","name":"Keys B","enabled":true}])", audio);
+	ASSERT_TRUE(rig);
+	ASSERT_EQ((std::vector<unsigned int>{1u, 5u}), rig->StereoLinks);
+	ASSERT_EQ((std::vector<unsigned int>{0u, 2u}), rig->Triggers.front().CaptureInputs.StereoLinks);
+	std::stringstream encoded;
+	ASSERT_TRUE(RigFile::ToJsonStream(*rig, encoded));
+	const auto restored = RigFile::FromStream(std::move(encoded));
+	ASSERT_TRUE(restored);
+	EXPECT_EQ(rig->StereoLinks, restored->StereoLinks);
+	EXPECT_EQ(rig->Triggers.front().CaptureInputs.StereoLinks, restored->Triggers.front().CaptureInputs.StereoLinks);
+
+	const auto incomplete = RigFileTest::Read(RigFileTest::Trigger("[]", "[]", "null", R"({"audio":[1],"midi":[]})"),
+		R"([{"id":"TriggerPad","name":"TriggerPad","enabled":true},{"id":"Keys A","name":"Keys A","enabled":true},{"id":"Keys B","name":"Keys B","enabled":true}])", audio);
+	EXPECT_FALSE(incomplete);
+	const auto reversed = RigFileTest::Read(RigFileTest::Trigger("[]", "[]", "null", R"({"audio":[2,1],"midi":[]})"),
+		R"([{"id":"TriggerPad","name":"TriggerPad","enabled":true},{"id":"Keys A","name":"Keys A","enabled":true},{"id":"Keys B","name":"Keys B","enabled":true}])", audio);
+	EXPECT_FALSE(reversed);
+}
+
+TEST(RigFile, StereoAdcPairRouteEditsMoveBothInputsTogether)
+{
+	const auto audio = R"({"name":"HDMI","samplerate":44100,"bufsize":255,"inlatency":414,"outlatency":414,"numbuffers":2,"numchannelsin":0,"numchannelsout":10,"stereoLinks":[1,5]})";
+	auto rig = RigFileTest::Read(RigFileTest::Trigger("[]", "[]", "null", R"({"audio":[1,2],"midi":[]})"),
+		R"([{"id":"TriggerPad","name":"TriggerPad","enabled":true},{"id":"Keys A","name":"Keys A","enabled":true},{"id":"Keys B","name":"Keys B","enabled":true}])", audio);
+	ASSERT_TRUE(rig);
+	const auto moved = io::RigFileRouting::ReplaceStereoAdcPairInput(*rig, 0u, 1u, 5u);
+	ASSERT_TRUE(moved);
+	EXPECT_EQ((std::vector<unsigned int>{5u, 6u}), moved->Triggers[0].CaptureInputs.AudioChannels());
+	const auto detached = io::RigFileRouting::WithoutStereoAdcPairInput(*moved, 0u, 5u);
+	ASSERT_TRUE(detached);
+	EXPECT_TRUE(detached->Triggers[0].CaptureInputs.Audio.empty());
+	EXPECT_FALSE(io::RigFileRouting::WithAdcInput(*rig, 0u, 1u));
+}
+
 TEST(RigFile, StrictParserRejectsMalformedUnsupportedAndDuplicateFields)
 {
 	for (const auto& json : {std::string{}, std::string("{}"),

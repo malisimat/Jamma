@@ -2,6 +2,7 @@
 // Scene wires job/UI concerns and off-callback presentation; it does not reconstruct
 // NINJAM timing authority or mutate Timer/loop timing at the audio boundary.
 #include "Scene.h"
+#include "../io/ProjectCapture.h"
 #include "../audio/PlaybackDelay.h"
 #include <algorithm>
 #include <cassert>
@@ -305,6 +306,11 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	auto loaded = IoSessionLoader::Reconstruct(jamStruct, rigStruct, dir, preparedMedia, resolveAsset);
 	if (skipped) *skipped = loaded.Skipped;
 	if (recovered) *recovered = loaded.Recovered;
+	if (loaded.FatalError)
+	{
+		std::cout << "Load: explicit JAM stereo state could not be reconstructed." << std::endl;
+		return std::nullopt;
+	}
 	if (!scene->_rigCoordinator.BuildInitial(rigStruct,
 		loaded.StationDescriptors,
 		loaded.Stations,
@@ -537,6 +543,8 @@ ActionResult Scene::OnAction(GuiAction action)
 	{
 		if (const auto save = std::get_if<SceneSettingsControls::SaveSession>(&*deviceChange))
 		{ _operation.RequestSave(save->ChooseFolder, save->AsDefault, _ControlEffects()); return ActionResult::NoAction(); }
+		if (std::holds_alternative<SceneSettingsControls::ExportReaper>(*deviceChange))
+		{ _operation.RequestReaperExport(_ControlEffects()); return ActionResult::NoAction(); }
 		if (std::holds_alternative<SceneSettingsControls::LoadSession>(*deviceChange))
 		{ _operation.RequestPanelLoad(); return ActionResult::NoAction(); }
 		if (std::holds_alternative<SceneSettingsControls::RefreshMidi>(*deviceChange))
@@ -1221,8 +1229,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
             station->DeSelect();
             station->SetRetainedMuted(false);
             // Update only existing mixer values; rebuilding channels erases cables.
-			station->RestoreMixerLevels(audio::AudioMixer::DefaultLevel,
-				std::vector<double>(station->NumBusChannels(), audio::AudioMixer::DefaultLevel));
+			station->ResetMixerLevels();
 			auto jobs = station->CommitChanges();
             if(mode==SessionResetMode::RemoveStationVsts) station->ResetVstRackAfterReadersStopped();
 			retainedJobs.insert(retainedJobs.end(), std::make_move_iterator(jobs.begin()), std::make_move_iterator(jobs.end()));
@@ -1576,7 +1583,10 @@ void Scene::_PrepareStation(const std::shared_ptr<Station>& station)
 	station->SetupBuffers(stream.BufSize ? stream.BufSize : ChannelMixer::DefaultBufferSize);
 	station->SetSampleRate(static_cast<float>(_CurrentSampleRate()), _userConfig.Loop.MidiSeamMergeWindowMs);
 	station->SetNumAdcChannels(_audioEngine->GetChannelMixer()->Source()->NumOutputChannels(Audible::AUDIOSOURCE_ADC));
-	station->SetNumDacChannels(_audioEngine->GetChannelMixer()->Sink()->NumInputChannels(Audible::AUDIOSOURCE_LOOPS));
+	// Before the device opens, the placeholder mixer has zero outputs. Trimming
+	// here would erase saved cables before AudioHost publishes the real width.
+	const auto outputs = _audioEngine->GetChannelMixer()->Sink()->NumInputChannels(Audible::AUDIOSOURCE_LOOPS);
+	if (outputs || stream.SampleRate) station->SetNumDacChannels(outputs);
 	station->Init();
 	_workspace->AttachStationLabel(station, [this, target = std::weak_ptr(station)](const auto& name, auto revision) {
 			std::scoped_lock lock(_sceneMutex);
@@ -2479,7 +2489,8 @@ SessionControl::Effects Scene::_ControlEffects()
 				return station && !station->IsRemote() && station->LiveRacks().HasPendingRackWorkForSave();
 			});
 			return SessionControl::Eligibility{captureBusy, hasTakes,
-				_stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen(), saveRackBusy};
+				_stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen(), saveRackBusy,
+				_performanceGroups.MuteMarqueeActive()};
 		},
 		[this](const SessionControl::RuntimeAvailability& update) { _ApplyRuntimeAvailabilityLocked(update); },
 		[this](std::shared_ptr<const io::IoSessionExporter::PreparedDestination> destination,
@@ -2505,7 +2516,23 @@ SessionControl::Effects Scene::_ControlEffects()
 				_globalMidiQuantState, _transportOffsetLoopFrac, _userConfig, actual, _audioEngine.get(), _sceneMutex,
 				std::move(destination), &_performanceGroups.Groups(), result);
 		},
-		[this](SessionResetMode mode) { _ResetSessionWhileQuiescent(mode); }
+		[this](SessionResetMode mode) { _ResetSessionWhileQuiescent(mode); },
+		[this](unsigned int frequency) {
+			return io::ProjectCapture::Capture(_stations, _sceneMutex, _quantisation, *_audioEngine, frequency ? frequency : _userConfig.Audio.SampleRate,
+				[this] {
+					if (_CaptureIsBusyLocked() || _performanceGroups.MuteMarqueeActive()) return true;
+					std::scoped_lock jobs(_jobMutex);
+					return !_jobList.empty();
+				});
+		},
+		[this] {
+			std::scoped_lock lock(_sceneMutex);
+			for (const auto& station : _stations)
+				if (station && !station->IsRemote())
+					for (const auto& take : station->GetLoopTakes())
+						if (take && take->HasCompletedTimingMaterial()) return true;
+			return false;
+		}
 	};
 }
 

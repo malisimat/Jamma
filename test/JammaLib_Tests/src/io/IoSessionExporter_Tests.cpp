@@ -5,6 +5,7 @@
 #include "engine/PerformanceGroupService.h"
 #include "../../TestPaths.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -21,12 +22,17 @@
 #include "io/IoSessionExporter.h"
 #include "io/FreezeFile.h"
 #include "engine/FreezeOperation.h"
+#include "io/ReaperProjectExporter.h"
+#include "io/ReaperTimeline.h"
+#include "io/ProjectCapture.h"
 #include "io/IoSessionLoader.h"
 #include "io/JamFile.h"
 #include "io/NativeMidiSidecar.h"
 #include "io/WavReadWriter.h"
 #include "utils/PathUtils.h"
 #include "vst/RackMove.h"
+#include "vst/Vst3StateBlob.h"
+#include "utils/StringUtils.h"
 
 using base::AudioWriteRequest;
 using base::Audible;
@@ -44,9 +50,10 @@ using midi::MidiEvent;
 class IoSessionExporterTest
 {
 public:
-	static std::shared_ptr<Station> MakeStation(const std::string& name)
+	static std::shared_ptr<Station> MakeStation(const std::string& name, unsigned int fade = constants::DefaultFadeSamps)
 	{
 		StationParams params;
+		params.FadeSamps = fade;
 		params.Name = name;
 		params.Size = { 200u, 200u };
 		audio::MergeMixBehaviourParams merge;
@@ -112,10 +119,8 @@ public:
 
 	static std::filesystem::path MakeDirectory()
 	{
-		static unsigned int serial = 0u;
-		const auto dir = TestPaths::FixtureDirectory() /
-			("jamma-export-roundtrip-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(++serial));
-		std::filesystem::create_directory(dir);
+		const auto dir = TestPaths::FixtureDirectory() / ("jamma-export-roundtrip-" + utils::GetGuid());
+		if (!std::filesystem::create_directory(dir)) throw std::runtime_error("Cannot reserve an export test directory");
 		return dir;
 	}
 
@@ -162,6 +167,686 @@ public:
 		return snapshot;
 	}
 };
+
+class ReaperExportTest : public testing::Test
+{
+protected:
+	io::ProjectSnapshot Project;
+	std::filesystem::path Directory;
+
+	void SetUp() override
+	{
+		Directory = IoSessionExporterTest::MakeDirectory();
+		Project.Name = L"CON";
+		Project.SampleRate = 48000;
+		Project.MasterLength = 96000;
+		Project.Beats = 4;
+		Project.Rate = Project.MasterRecordingRate = 0.5;
+		Project.MasterPhase = 100.25;
+		auto& station = Project.Stations.emplace_back();
+		station.Name = "Keys\"\n<TRACK";
+		station.Sends = {{0, 0}, {1, 1}};
+		auto& take = station.Takes.emplace_back();
+		take.Name = "First";
+		take.RecordingRate = 0.5;
+		take.Sends = {{0, 0, 0.5}, {1, 1}};
+		auto& audio = take.Leaves.emplace_back();
+		audio.Name = "Left";
+		audio.Length = Project.MasterLength;
+		audio.Phase = 24100.25;
+		audio.Sends = {{0, 0, 0.5}};
+		audio.Samples.resize(audio.Length);
+		audio.Samples[36000] = 0.5f;
+	}
+
+	void TearDown() override { std::filesystem::remove_all(Directory); }
+
+	void AddMidi()
+	{
+		auto& stream = Project.Stations[0].Takes[0].Leaves.emplace_back();
+		stream.Midi = true;
+		stream.Name = "Controller";
+		stream.Length = 144000;
+		stream.Phase = 12100.25;
+		stream.Events = { MidiEvent::MakeNoteOn(0, 2, 60, 83), MidiEvent::MakeNoteOff(6000, 2, 60, 8),
+			{12000, 0xb2, 11, 92}, MidiEvent::MakeNoteOn(72000, 2, 60, 83), MidiEvent::MakeNoteOff(144000, 2, 60) };
+	}
+
+	static std::string Read(const std::filesystem::path& path)
+	{
+		std::ifstream file(path);
+		return {std::istreambuf_iterator<char>(file), {}};
+	}
+
+	static void CheckTransport(const std::string& rpp, double seconds)
+	{
+		const auto cursor = rpp.find("\nCURSOR ");
+		ASSERT_NE(cursor, std::string::npos);
+		EXPECT_DOUBLE_EQ(seconds, std::stod(rpp.substr(cursor + 8)));
+		const auto marker = rpp.find("\nMARKER ");
+		ASSERT_NE(marker, std::string::npos);
+		EXPECT_DOUBLE_EQ(seconds, std::stod(rpp.substr(marker + 10)));
+		EXPECT_EQ(rpp.find("\nMARKER ", marker + 1), std::string::npos);
+	}
+};
+
+TEST_F(ReaperExportTest, DryHalfRateProjectUsesLogicalBodyAndRelativeMedia)
+{
+	const auto exported = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(exported.Path.empty()) << exported.Error;
+	EXPECT_EQ(L"_CON.rpp", exported.Path.filename().wstring());
+	const auto rpp = Read(exported.Path);
+	EXPECT_NE(rpp.find("PLAYRATE 0.5 0"), std::string::npos);
+	EXPECT_NE(rpp.find("PLAYRATE 2 0 0"), std::string::npos);
+	EXPECT_NE(rpp.find("TEMPO 240 4 4"), std::string::npos);
+	EXPECT_NE(rpp.find("SOFFS 0.5\n"), std::string::npos);
+	EXPECT_NE(rpp.find("LENGTH 30\n"), std::string::npos);
+	CheckTransport(rpp, 100.25 * 0.5 / 48000);
+	EXPECT_NE(rpp.find("FILE \"Media/Loop-1.wav\""), std::string::npos);
+	EXPECT_NE(rpp.find("Keys' <TRACK"), std::string::npos);
+	EXPECT_EQ(std::filesystem::file_size(exported.Path.parent_path() / "Media/Loop-1.wav"), 94 + 96000 * sizeof(float));
+}
+
+TEST_F(ReaperExportTest, UnequalMutedSiblingsRetainFractionalPhaseAndMixedRateCycle)
+{
+	auto& take = Project.Stations.front().Takes.front();
+	auto right = take.Leaves.front();
+	right.Muted = true;
+	right.Length = 64000;
+	right.Samples.resize(right.Length);
+	right.Phase = 99.75;
+	take.Leaves.push_back(std::move(right));
+	AddMidi();
+	auto time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_DOUBLE_EQ(6, time.Cycle.value());
+	EXPECT_DOUBLE_EQ(63999.5 / 48000, time.Items[1].Offset);
+	EXPECT_DOUBLE_EQ(0.125, time.Items[2].Offset);
+	Project.Stations.front().Takes.push_back(take);
+	Project.Stations.front().Takes.back().RecordingRate = 0.75;
+	time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_DOUBLE_EQ(18, time.Cycle.value());
+	EXPECT_DOUBLE_EQ(1 / 0.75, time.Items[3].Rate);
+	Project.Stations.front().Takes.back().RecordingRate = 0.7500000001;
+	time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_TRUE(time.Approximate);
+	EXPECT_DOUBLE_EQ(1 / 0.7500000001, time.Items[3].Rate);
+}
+
+TEST_F(ReaperExportTest, MixedRatesWithoutJointCycleAlignAudioAndMidiAtTransport)
+{
+	Project.SampleRate = 44100;
+	Project.MasterLength = 83968;
+	Project.MasterRecordingRate = 1;
+	Project.MasterPhase = 35605.25;
+	Project.Rate = 1.17690673721877;
+	auto& takes = Project.Stations.front().Takes;
+	takes.front().RecordingRate = 1;
+	auto& master = takes.front().Leaves.front();
+	master.Midi = true;
+	master.Samples.clear();
+	master.Length = Project.MasterLength;
+	master.Phase = Project.MasterPhase;
+	master.Events = {MidiEvent::MakeNoteOn(0, 2, 60, 83), MidiEvent::MakeNoteOff(6000, 2, 60)};
+	for (const auto rate : {1.07922823650443, Project.Rate})
+	{
+		auto& take = takes.emplace_back();
+		take.RecordingRate = rate;
+		auto& audio = take.Leaves.emplace_back();
+		audio.Length = rate == Project.Rate ? 285385 : 155607;
+		audio.Phase = rate == Project.Rate ? 103444.5 : 92506.75;
+		audio.Samples.resize(audio.Length);
+	}
+	const auto time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_FALSE(time.Cycle);
+	EXPECT_DOUBLE_EQ(60 * Project.Rate, time.End);
+	EXPECT_DOUBLE_EQ(35605.25 / 44100, time.Transport);
+	ASSERT_EQ(3u, time.Items.size());
+	EXPECT_DOUBLE_EQ(0, time.Items.front().Offset);
+	for (size_t i = 0; i < takes.size(); ++i)
+	{
+		const auto& leaf = takes[i].Leaves.front();
+		const auto& item = time.Items[i];
+		EXPECT_DOUBLE_EQ(1 / takes[i].RecordingRate, item.Rate);
+		const double phase = (item.Offset + time.Transport * item.Rate) * Project.SampleRate;
+		EXPECT_NEAR(leaf.Phase, std::fmod(phase, leaf.Length), 1e-8);
+	}
+	const auto exported = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(exported.Path.empty()) << exported.Error;
+	const auto rpp = Read(exported.Path);
+	EXPECT_NE(rpp.find("<SOURCE MIDI"), std::string::npos);
+	EXPECT_NE(rpp.find("Media/Loop-3.wav"), std::string::npos);
+	EXPECT_DOUBLE_EQ(240.0 * 44100 / 83968, std::stod(rpp.substr(rpp.find("\nTEMPO ") + 7)));
+	CheckTransport(rpp, time.Transport);
+}
+
+TEST_F(ReaperExportTest, RoundedMidiPeriodKeepsCapturedPhaseAfterManyWraps)
+{
+	Project.Beats = 100;
+	Project.MasterPhase = 72000;
+	auto& take = Project.Stations.front().Takes.emplace_back();
+	take.RecordingRate = 1.0000004;
+	auto& midi = take.Leaves.emplace_back();
+	midi.Midi = true;
+	midi.Length = 480;
+	midi.Phase = 120;
+	midi.Events = {{0, 0xb0, 11, 92}};
+	// One beat plus 0.0000004 beats cannot stay within half a tick for 3,000 wraps.
+	const auto time = io::ReaperTimeline::Calculate(Project);
+	const auto& item = time.Items.back();
+	ASSERT_GT(item.Ppq, 0u);
+	EXPECT_TRUE(time.Approximate);
+	EXPECT_NEAR(0.0025, item.Offset, 1e-12);
+}
+
+TEST_F(ReaperExportTest, OversizedEqualRateCycleStillCoversLongestSourceAndMaster)
+{
+	AddMidi();
+	auto& midi = Project.Stations.front().Takes.front().Leaves.back();
+	midi.Length = 3840001;
+	auto time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_FALSE(time.Cycle);
+	EXPECT_DOUBLE_EQ(midi.Length * 0.5 / Project.SampleRate, time.End);
+	Project.MasterLength = 4800000;
+	Project.MasterPhase = 4700000;
+	time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_GT(time.End, time.Transport);
+	EXPECT_DOUBLE_EQ(time.Interval, time.End);
+}
+
+TEST_F(ReaperExportTest, EditableSeamWithSingleFallbackAndCollision)
+{
+	AddMidi();
+	auto& take = Project.Stations.front().Takes.front();
+	auto extra = take.Leaves.front();
+	extra.Muted = true;
+	extra.Sends = {{0, 22, 0.25}, {0, 23, 0.25}};
+	take.Leaves.push_back(std::move(extra));
+	std::filesystem::create_directory(Directory / "_CON 1");
+	std::ofstream(Directory / "_CON 1/keep") << "prior";
+	const auto exported = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(exported.Path.empty()) << exported.Error;
+	EXPECT_EQ("prior", Read(Directory / "_CON 1/keep"));
+	EXPECT_EQ(Directory / "_CON 2/_CON.rpp", exported.Path);
+	ASSERT_EQ(1u, exported.Warnings.size());
+	const auto rpp = Read(exported.Path);
+	EXPECT_NE(rpp.find("ISBUS 2 -2"), std::string::npos);
+	EXPECT_NE(rpp.find("MUTESOLO 1"), std::string::npos);
+	EXPECT_NE(rpp.find("E 0 92 3c 53\nE 240 82 3c 08\nE 240 b2 0b 5c"), std::string::npos);
+	EXPECT_NE(rpp.find("E 2880 82 3c 00\nE 0 b0 7b 00"), std::string::npos);
+	const auto receive = rpp.find("AUXRECV 5 0 0.25");
+	ASSERT_NE(receive, std::string::npos);
+	EXPECT_EQ(rpp.find("AUXRECV 5 ", receive + 1), std::string::npos);
+}
+
+TEST_F(ReaperExportTest, ShortNotesTrailingSilenceAndUnverifiedEffects)
+{
+	AddMidi();
+	auto& station = Project.Stations.front();
+	auto& events = station.Takes.front().Leaves.back().Events;
+	events.resize(3);
+	events[1].sampleOffset = 1;
+	auto& fx = station.Effects.emplace_back();
+	fx.Name = "Unverified";
+	fx.Module = "mock.dll";
+	fx.UniqueId = 123;
+	fx.State = {1, 0, 1, 0, 0, 0, 1};
+	Project.Warnings.emplace_back("Custom MIDI routing");
+	EXPECT_TRUE(io::ReaperProjectExporter{}.Export(Project, Directory).Cancelled);
+	EXPECT_TRUE(std::filesystem::is_empty(Directory));
+	unsigned prompts = 0;
+	io::ReaperProjectExporter writer([&](const auto& omissions) {
+		++prompts;
+		EXPECT_EQ(1u, omissions.size());
+		EXPECT_TRUE(std::filesystem::is_empty(Directory));
+		return true;
+	});
+	const auto result = writer.Export(Project, Directory);
+	ASSERT_FALSE(result.Path.empty()) << result.Error;
+	EXPECT_EQ(1u, prompts);
+	EXPECT_EQ(2u, result.Warnings.size());
+	const auto rpp = Read(result.Path);
+	EXPECT_EQ(rpp.find("<VST "), std::string::npos);
+	EXPECT_NE(rpp.find("HASDATA 1 24000 QN"), std::string::npos);
+	EXPECT_NE(rpp.find("E 1 82 3c 08\nE 11999 b2 0b 5c\nE 132000 b0 7b 00"), std::string::npos);
+}
+
+TEST_F(ReaperExportTest, SupportedSerialEffectsKeepIdentityStateOrderAndBypass)
+{
+	auto& effects = Project.Stations.front().Effects;
+	auto& first = effects.emplace_back();
+	first.Name = "Chunk";
+	first.Module = "fixture.dll";
+	first.UniqueId = 123;
+	first.State = {1, 1, 3, 0, 0, 0, 1, 2, 3};
+	auto& next = effects.emplace_back();
+	next.Name = "Component";
+	next.Module = "fixture.vst3";
+	next.UniqueId = 456;
+	next.ClassId = "0123456789ABCDEF0123456789ABCDEF";
+	next.Bypass = true;
+	next.State = vst::Vst3StateBlob::Frame({4, 5, 6}, {});
+	const auto result = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(result.Path.empty()) << result.Error;
+	const auto text = Read(result.Path);
+	const auto chunk = text.find("BYPASS 0 0 0\n<VST \"VST: Chunk\" \"fixture.dll\" 0 \"\" 123");
+	const auto component = text.find("BYPASS 1 0 0\n<VST \"VST3: Component\" \"fixture.vst3\" 0 \"\" 456{" + next.ClassId + "}");
+	ASSERT_NE(component, std::string::npos);
+	EXPECT_LT(chunk, component);
+	EXPECT_LT(text.find("\nAQID\n", chunk), component);
+	EXPECT_NE(text.find("\nAwAAAAEAAAAEBQYAAAAAAAAAAA==\n", component), std::string::npos);
+}
+
+TEST_F(ReaperExportTest, EmptyMidiSourcesCreateNeitherItemsNorFolders)
+{
+	AddMidi();
+	auto& take = Project.Stations.front().Takes.front();
+	auto empty = take.Leaves.back();
+	empty.Name = "Unused";
+	empty.Events.clear();
+	empty.Length = 10000000;
+	take.Leaves.insert(take.Leaves.begin(), empty);
+	auto& silentTake = Project.Stations.front().Takes.emplace_back();
+	silentTake.Name = "Unused take";
+	silentTake.Leaves.push_back(empty);
+	auto& silentStation = Project.Stations.emplace_back();
+	silentStation.Name = "Unused station";
+	silentStation.Takes.emplace_back().Leaves.push_back(empty);
+	const auto time = io::ReaperTimeline::Calculate(Project);
+	EXPECT_EQ(2u, time.Items.size());
+	EXPECT_DOUBLE_EQ(30, time.End);
+	const auto result = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(result.Path.empty()) << result.Error;
+	const auto text = Read(result.Path);
+	EXPECT_EQ(text.find("Unused"), std::string::npos);
+	EXPECT_NE(text.find("Media/Loop-1.wav"), std::string::npos);
+	EXPECT_NE(text.find("E 0 92 3c 53"), std::string::npos);
+	Project.Stations.erase(Project.Stations.begin());
+	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory).Error.empty());
+}
+
+TEST_F(ReaperExportTest, StationInstrumentsShareTheBusAndKeepChannelFiltersAndEffectOrder)
+{
+	AddMidi();
+	auto& station = Project.Stations.front();
+	io::ProjectSnapshot::Effect keys;
+	keys.Name = "Keys";
+	keys.Module = "keys.vst3";
+	keys.ClassId = "0123456789ABCDEF0123456789ABCDEF";
+	keys.UniqueId = 456;
+	keys.Instrument = true;
+	keys.MidiChannels = 4;
+	keys.State = vst::Vst3StateBlob::Frame({4, 5, 6}, {});
+	auto bass = keys;
+	bass.Name = "Bass";
+	bass.MidiChannels = 2;
+	bass.Module = "bass.dll";
+	bass.ClassId.clear();
+	bass.State = {1, 0, 4, 0, 0, 0, 0, 0, 0, 63};
+	auto gain = bass;
+	gain.Name = "Gain";
+	gain.Instrument = false;
+	gain.State = {1, 1, 1, 0, 0, 0, 7};
+	auto drums = keys;
+	drums.Name = "Drums";
+	drums.GroupId = "kit";
+	drums.MidiChannels = 512;
+	station.Effects = {keys, bass, gain, drums};
+	const auto result = io::ReaperProjectExporter{}.Export(Project, Directory);
+	ASSERT_FALSE(result.Path.empty()) << result.Error;
+	const auto text = Read(result.Path);
+	const auto kit = text.find("<VST \"VST3i: Drums\"");
+	const auto keysFx = text.find("<VST \"VST3i: Keys\"");
+	const auto bassFx = text.find("<VST \"VSTi: Bass\"");
+	const auto gainFx = text.find("<VST \"VST: Gain\"");
+	ASSERT_NE(gainFx, std::string::npos);
+	ASSERT_LT(kit, keysFx);
+	ASSERT_LT(keysFx, bassFx);
+	EXPECT_LT(text.find("<JS JammaChannels.jsfx \"\"\n4\n"), keysFx);
+	EXPECT_LT(text.find("PARALLEL 1\n", keysFx), bassFx);
+	EXPECT_LT(text.find("<JS JammaChannels.jsfx \"\"\n2\n", keysFx), bassFx);
+	EXPECT_LT(text.find("PARALLEL 1\n", bassFx), gainFx);
+	EXPECT_LT(gainFx, text.find("NAME \"First\""));
+	EXPECT_EQ(std::string::npos, text.find("<VST \"VST3i: Keys\"", keysFx + 1));
+	EXPECT_NE(text.find("CONTAINER_CFG 2 0 2 0"), std::string::npos);
+	EXPECT_NE(text.find("<SOURCE WAVE"), std::string::npos);
+	EXPECT_NE(text.find("<SOURCE MIDI"), std::string::npos);
+	EXPECT_TRUE(std::filesystem::is_regular_file(result.Path.parent_path() / "Effects/JammaChannels.jsfx"));
+}
+
+TEST_F(ReaperExportTest, WaveFailureRemovesOnlyItsOwnStagingDirectory)
+{
+	const auto prior = Directory / ".jamma-export-prior";
+	std::filesystem::create_directory(prior);
+	std::ofstream(prior / "keep") << "untouched";
+	Project.SampleRate = UINT32_MAX; // Byte rate cannot fit the WAV header.
+	Project.MasterLength = 24000000;
+	const auto result = io::ReaperProjectExporter{}.Export(Project, Directory);
+	EXPECT_NE(std::string::npos, result.Error.find("Loop-1.wav")) << result.Error;
+	EXPECT_EQ("untouched", Read(prior / "keep"));
+	EXPECT_EQ(1, std::distance(std::filesystem::directory_iterator(Directory), std::filesystem::directory_iterator{}));
+}
+
+TEST_F(ReaperExportTest, DeclinedOmissionsAndInvalidMaterialPublishNothing)
+{
+	Project.Omissions.emplace_back("Missing instrument");
+	EXPECT_TRUE(io::ReaperProjectExporter{}.Export(Project, Directory).Cancelled);
+	EXPECT_TRUE(std::filesystem::is_empty(Directory));
+	Project.Omissions.clear();
+	Project.Beats = 0;
+	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory).Error.empty());
+	Project.Beats = 4;
+	Project.Stations.front().Takes.front().Leaves.front().Samples.clear();
+	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory).Error.empty());
+	EXPECT_TRUE(std::filesystem::is_empty(Directory));
+	EXPECT_FALSE(io::ReaperProjectExporter{}.Export(Project, Directory / "absent").Error.empty());
+}
+
+TEST_F(ReaperExportTest, LinkedLoopsShareOneStereoItemOnlyWhileCompatible)
+{
+	auto station = IoSessionExporterTest::MakeStation("Stereo", 0);
+	station->SetNumBusChannels(2);
+	auto take = station->AddTake();
+	take->Record({0u, 1u}, station->Name(), {}, {});
+	take->CommitChanges();
+	const auto& loops = take->GetLoops();
+	ASSERT_EQ(2u, loops.size());
+	constexpr unsigned length = 96000;
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		std::vector<float> samples(constants::MaxLoopFadeSamps + length);
+		std::fill_n(samples.begin() + constants::MaxLoopFadeSamps + 36000 + i * 12000, 480, i ? 0.75f : 0.5f);
+		AudioWriteRequest request{};
+		request.samples = samples.data();
+		request.numSamps = static_cast<unsigned>(samples.size());
+		request.fadeNew = 1;
+		loops[i]->OnBlockWrite(request, 0);
+		loops[i]->EndWrite(request.numSamps, true);
+	}
+	take->Play(constants::MaxLoopFadeSamps, length, 0);
+	take->BeginCaptureAudioBoundary(0, 0, 0);
+	take->RestoreRecordingPlaybackRate(0.5);
+	station->CommitChanges();
+	take->CommitChanges();
+	for (const auto& loop : loops) loop->SetBodyPlayIndex(24000);
+	ASSERT_TRUE(station->RestoreAudioRoutes({{0}, {1}}));
+	ASSERT_TRUE(take->RestoreAudioRoutes({{0}, {1}}));
+	Quantiser quantiser;
+	auto timer = std::make_shared<utils::Timer>();
+	quantiser.SetClock(timer);
+	timer->SetSeedSourceLength(length);
+	timer->SetMasterRecordingPlaybackRate(0.5);
+	timer->SetMasterBeatsPerInterval(4);
+	audio::AudioHost host(io::UserConfig{});
+	host.InitialisePlaybackRate(0.5);
+	std::mutex mutex;
+	const auto capture = [&] {
+		return io::ProjectCapture::Capture({station}, mutex, quantiser, host, 48000, [] { return false; });
+	};
+	EXPECT_EQ(2u, capture().Stations.at(0).Takes.at(0).Leaves.size());
+	ASSERT_TRUE(take->ToggleStereoLink(0));
+	ASSERT_TRUE(take->SetChannelControl(0, 0.5));
+	ASSERT_TRUE(take->SetChannelControl(1, 0.5));
+	const auto project = capture();
+	const auto& leaves = project.Stations.at(0).Takes.at(0).Leaves;
+	ASSERT_EQ(1u, leaves.size());
+	ASSERT_EQ(1u, leaves.front().Sends.size());
+	const auto result = io::ReaperProjectExporter{}.Export(project, Directory);
+	ASSERT_FALSE(result.Path.empty()) << result.Error;
+	const auto text = Read(result.Path);
+	EXPECT_NE(std::string::npos, text.find("VOLPAN 0.5 0.5 -1 -1 1\nPANMODE 0\n"));
+	EXPECT_NE(std::string::npos, text.find("SOFFS 0.5\nPLAYRATE 2 "));
+	EXPECT_NE(std::string::npos, text.find("AUXRECV 3 0 1 0 0 0 0 0 0 -1:U 31 -1 ''"));
+	EXPECT_EQ(std::string::npos, text.find("AUXRECV 3 0 1 0 0 0 0 1024"));
+	EXPECT_NE(std::string::npos, text.find("AUXRECV 2 0 1 0 0 0 0 1025 1025"));
+	const auto media = result.Path.parent_path() / "Media";
+	EXPECT_FALSE(std::filesystem::exists(media / "Loop-2.wav"));
+	std::ifstream wave(media / "Loop-1.wav", std::ios::binary);
+	wave.seekg(58); // Channel count in the float writer's reserved-RF64 header.
+	EXPECT_EQ(2, wave.get());
+	std::vector<float> body(2 * length);
+	wave.seekg(-static_cast<std::streamoff>(body.size() * sizeof(float)), std::ios::end);
+	ASSERT_TRUE(wave.read(reinterpret_cast<char*>(body.data()), body.size() * sizeof(float)));
+	EXPECT_FLOAT_EQ(0.5f, body[2 * 36000]);
+	EXPECT_FLOAT_EQ(0.f, body[2 * 36000 + 1]);
+	EXPECT_FLOAT_EQ(0.f, body[2 * 48000]);
+	EXPECT_FLOAT_EQ(0.75f, body[2 * 48000 + 1]);
+
+	loops[1]->SetBodyPlayIndex(24001);
+	const auto split = capture();
+	const auto& mono = split.Stations.at(0).Takes.at(0).Leaves;
+	ASSERT_EQ(2u, mono.size());
+	EXPECT_DOUBLE_EQ(0.25, mono[0].Gain);
+	EXPECT_DOUBLE_EQ(0.5, mono[1].Gain);
+	EXPECT_TRUE(mono[0].RightSamples.empty());
+	loops[1]->SetBodyPlayIndex(24000);
+	loops[1]->Mute();
+	EXPECT_EQ(2u, capture().Stations.at(0).Takes.at(0).Leaves.size());
+	loops[1]->UnMute();
+	ASSERT_TRUE(take->SetChannelControl(0, 0));
+	EXPECT_FLOAT_EQ(0.5f, capture().Stations.at(0).Takes.at(0).Leaves.at(0).Balance);
+
+	// A recorded stereo pair must not cause the Station instruments to disappear.
+	auto keys = test::station_midi::AddPlugin(station, L"keys.vst3");
+	auto synth = test::station_midi::AddPlugin(station, L"synth.dll");
+	keys->RenderRole = synth->RenderRole = vst::RenderRole::Instrument;
+	keys->HostedChannels = 8;
+	station->SetAllowedMidiChannels({1, 3, 4});
+	ASSERT_TRUE(station->SetMidiChannelRoute(0, {{keys->StateId()}}, station->RackRevision()));
+	ASSERT_TRUE(station->SetMidiChannelRoute(2, {{synth->StateId()}}, station->RackRevision()));
+	station->CommitChanges();
+	const auto mixed = capture();
+	const auto& effects = mixed.Stations.at(0).Effects;
+	ASSERT_EQ(2u, effects.size());
+	EXPECT_EQ(8u, effects[0].OutputChannels);
+	EXPECT_EQ(0b1001u, effects[0].MidiChannels);
+	EXPECT_EQ(0b1100u, effects[1].MidiChannels);
+}
+
+TEST_F(ReaperExportTest, RecordedWaveRepeatsMatchLiveCrossfade)
+{
+	for (const auto fade : { 0u, 12u, 80u })
+	{
+		SCOPED_TRACE(fade);
+		auto station = IoSessionExporterTest::MakeStation("Recorded", fade);
+		auto take = station->AddTake();
+		take->Record({0u}, station->Name(), {}, {});
+		take->CommitChanges();
+		const auto loop = take->GetLoops().at(0);
+		constexpr unsigned int length = 64;
+		std::vector<float> samples(constants::MaxLoopFadeSamps + length, 0.25f);
+		for (auto i = 1u; i <= fade; ++i)
+			samples[constants::MaxLoopFadeSamps - i] = 0.25f - (i % length) / 128.0f;
+		samples.back() = -0.75f;
+		AudioWriteRequest request{};
+		request.samples = samples.data();
+		request.numSamps = static_cast<unsigned int>(samples.size());
+		request.fadeNew = 1;
+		loop->OnBlockWrite(request, 0);
+		loop->EndWrite(request.numSamps, true);
+		take->Play(constants::MaxLoopFadeSamps, length, 0);
+		take->BeginCaptureAudioBoundary(0, 0, 0);
+		take->RestoreRecordingPlaybackRate(1);
+		station->CommitChanges();
+		take->CommitChanges();
+		loop->SetBodyPlayIndex(0);
+		std::vector<float> live(2 * length);
+		ASSERT_EQ(live.size(), loop->ReadBlock(live.data(), 0, static_cast<unsigned int>(live.size())));
+
+		Quantiser quantiser;
+		auto timer = std::make_shared<utils::Timer>();
+		quantiser.SetClock(timer);
+		timer->SetSeedSourceLength(96000);
+		timer->SetMasterBeatsPerInterval(4);
+		audio::AudioHost host(io::UserConfig{});
+		host.InitialisePlaybackRate(1);
+		std::mutex mutex;
+		const auto project = io::ProjectCapture::Capture({station}, mutex, quantiser, host, 48000, [] { return false; });
+		const auto result = io::ReaperProjectExporter{}.Export(project, Directory);
+		ASSERT_FALSE(result.Path.empty()) << result.Error;
+		std::ifstream wave(result.Path.parent_path() / "Media/Loop-1.wav", std::ios::binary);
+		std::vector<float> body(length);
+		wave.seekg(-static_cast<std::streamoff>(length * sizeof(float)), std::ios::end);
+		ASSERT_TRUE(wave.read(reinterpret_cast<char*>(body.data()), length * sizeof(float)));
+		for (auto i = 0u; i < live.size(); ++i)
+			EXPECT_FLOAT_EQ(live[i], body[i % length]) << i;
+		if (fade) EXPECT_NEAR(body.back(), body.front(), 0.03f);
+		EXPECT_FLOAT_EQ(-0.75f, loop->ExportSamples().back());
+	}
+}
+
+TEST(IoSessionExporter, MidiOnlyProjectKeepsInstrumentOutputChannelsSeparate)
+{
+	auto station = IoSessionExporterTest::MakeStation("Keys");
+	station->SetNumBusChannels(2);
+	auto take = station->AddTake();
+	take->Record({}, station->Name(), {0u, 1u, 2u, 3u}, {"Keys"});
+	ASSERT_TRUE(take->RecordMidiEvent(MidiEvent::MakeNoteOn(0, 2, 60, 83), "Keys", 0));
+	ASSERT_TRUE(take->RecordMidiEvent({20, 0xb3, 11, 92}, "Keys", 20));
+	take->CommitChanges();
+	take->Play(0, 48000, 0);
+	take->RestoreRecordingPlaybackRate(1);
+	station->CommitChanges();
+	ASSERT_TRUE(take->RestoreMixerLevels(1, {0.25, 0.75}));
+	auto empty = station->AddTake();
+	empty->Record({}, station->Name(), {0u}, {"Keys"});
+	empty->CommitChanges();
+	empty->Play(0, 48000, 0);
+	empty->RestoreRecordingPlaybackRate(1);
+	station->CommitChanges();
+
+	Quantiser quantiser;
+	auto timer = std::make_shared<utils::Timer>();
+	quantiser.SetClock(timer);
+	timer->SetSeedSourceLength(48000);
+	timer->SetMasterBeatsPerInterval(4);
+	audio::AudioHost host(io::UserConfig{});
+	host.InitialisePlaybackRate(1);
+	std::mutex mutex;
+	const auto capture = [&] {
+		return io::ProjectCapture::Capture({station}, mutex, quantiser, host, 48000, [] { return false; });
+	};
+	// Scene can receive the initial Stay local grid after the loaded takes
+	// have already committed. No subsequent user edit should be needed.
+	ASSERT_TRUE(take->PendingProjectChangeAfterReadersStopped().empty());
+	station->SetRemoteMidiQuantisationGrid({}, 0, false, 0);
+	try
+	{
+		capture();
+		FAIL() << "Capture must wait for the pending grid";
+	}
+	catch (const std::runtime_error& error)
+	{
+		EXPECT_STREQ("Wait for MIDI quantisation on Keys take 1", error.what());
+	}
+	const auto jobs = station->CommitChanges();
+	ASSERT_TRUE(std::ranges::any_of(jobs, [&](const auto& job) {
+		return job.JobActionType == actions::JobAction::JOB_UPDATEMIDIQUANTISATION && job.SourceId == take->Id();
+	}));
+	for (const auto& job : jobs)
+		if (auto receiver = job.Receiver.lock()) receiver->OnAction(job);
+	const auto project = capture();
+	ASSERT_EQ(1u, project.Stations.at(0).Takes.size());
+	const auto& leaves = project.Stations.at(0).Takes.at(0).Leaves;
+	ASSERT_EQ(2u, leaves.size());
+	EXPECT_TRUE(leaves[0].Name.starts_with("MIDI 3 "));
+	EXPECT_TRUE(leaves[1].Name.starts_with("MIDI 4 "));
+	ASSERT_EQ(1u, leaves[1].Events.size());
+	EXPECT_EQ(0xb3, leaves[1].Events.front().status);
+	EXPECT_EQ(2u, io::ReaperTimeline::Calculate(project).Items.size());
+	const auto& sends = project.Stations.at(0).Takes.at(0).Sends;
+	ASSERT_EQ(2u, sends.size());
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		EXPECT_EQ(i, sends[i].Source);
+		EXPECT_EQ(i, sends[i].Destination);
+		EXPECT_DOUBLE_EQ(i ? 0.75 : 0.25, sends[i].Gain);
+	}
+}
+
+TEST(IoSessionExporter, ProjectCaptureKeepsTheNextFractionalSampleAndRejectsUnsettledEdits)
+{
+	auto station = IoSessionExporterTest::MakeStation("Recorded");
+	auto take = station->AddTake();
+	take->Record({0u}, station->Name(), {}, {});
+	take->CommitChanges();
+	ASSERT_EQ(take->GetLoops().size(), 1u);
+	const auto& loop = take->GetLoops().front();
+	std::vector<float> samples(constants::MaxLoopFadeSamps + 128u, 0.25f);
+	AudioWriteRequest request{};
+	request.samples = samples.data();
+	request.numSamps = static_cast<unsigned int>(samples.size());
+	request.fadeNew = 1;
+	loop->OnBlockWrite(request, 0);
+	loop->EndWrite(request.numSamps, true);
+	take->Play(constants::MaxLoopFadeSamps, 128, 0);
+	take->BeginCaptureAudioBoundary(0, 0, 0);
+	take->RestoreRecordingPlaybackRate(1);
+	station->CommitChanges();
+	take->CommitChanges();
+	loop->SetBodyPlayIndex(23);
+	loop->SetPlaybackOffsetSamps(4);
+	loop->SetInheritedPlaybackOffsetSamps(3);
+	loop->AdoptInheritedPlaybackOffsetAtAudioBoundary();
+	loop->SetPlaybackRateBlockAtAudioBoundary({0.5, 0.5, 1.0, 3, 1});
+	loop->EndMultiPlay(3);
+	station->SetRetainedMuted(true);
+
+	Quantiser quantiser;
+	auto timer = std::make_shared<utils::Timer>();
+	quantiser.SetClock(timer);
+	timer->SetSeedSourceLength(96000);
+	timer->SetMasterBeatsPerInterval(4);
+	timer->SetBlockMusicalAdvance(5.25, 0.5);
+	timer->Tick(3u, 0u);
+	audio::AudioHost host(io::UserConfig{});
+	host.InitialisePlaybackRate(0.5);
+	std::mutex mutex;
+	bool busy = false;
+	const auto capture = [&] {
+		return io::ProjectCapture::Capture({station}, mutex, quantiser, host, 48000, [&] { return busy; });
+	};
+	const auto project = capture();
+	ASSERT_EQ(1u, project.Stations.size());
+	EXPECT_TRUE(project.Stations[0].Muted);
+	const auto& leaf = project.Stations.at(0).Takes.at(0).Leaves.at(0);
+	EXPECT_EQ(128u, leaf.Samples.size());
+	EXPECT_DOUBLE_EQ(17.5, leaf.Phase);
+	EXPECT_DOUBLE_EQ(5.25, project.MasterPhase);
+	EXPECT_DOUBLE_EQ(12.25 / 48000, io::ReaperTimeline::Calculate(project).Items.front().Offset);
+	busy = true;
+	EXPECT_THROW(capture(), std::runtime_error);
+	busy = false;
+
+	class EditorProbe final : public test::InertVstPlugin
+	{
+	public:
+		mutable bool Pending = false;
+		mutable unsigned Reads = 0;
+		bool HasPendingEditorEdits() const noexcept override { return Pending; }
+		std::vector<std::uint8_t> GetState() const override
+		{
+			++Reads;
+			Pending = Reads == 1; // Simulate an editor message pumped by the SDK.
+			return {1, 2, 3};
+		}
+	};
+	auto plugin = std::make_shared<EditorProbe>();
+	plugin->SetStateId("editor");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(loop->InstallCapturedRack({{{"test.dll", false, {}, "editor"}}, "editor"},
+		0u, "input", chain, [] { return true; }));
+	EXPECT_THROW(capture(), std::runtime_error);
+	EXPECT_EQ(1u, plugin->Reads);
+	EXPECT_THROW(capture(), std::runtime_error);
+	EXPECT_EQ(1u, plugin->Reads);
+	plugin->Pending = false;
+	EXPECT_NO_THROW(capture());
+	loop->SetPlaybackOffsetSamps(1);
+	EXPECT_THROW(capture(), std::runtime_error);
+	host.PublishLocalTransportOffsetLoopFrac(0.5);
+	EXPECT_FALSE(host.LocalTimingSettledAfterReadersStopped());
+}
 
 TEST(IoSessionExporter, PersistsDistinctHistoryForEveryTrigger)
 {
@@ -1833,6 +2518,49 @@ TEST(IoSessionExporter, PreparedLoadKeepsDecodedMediaAndCompactsMissingLoopRoute
 	EXPECT_TRUE(empty.Stations.front()->GetLoopTakeSnapshot().empty());
 }
 
+TEST(IoSessionExporter, PreparedLoadDoesNotPairSurvivingStereoSideWithItsNeighbour)
+{
+	ChosenMasterDirectory directory;
+	io::JamFile jam;
+	auto& station = jam.Stations.emplace_back();
+	station.Name = "Stereo recovery";
+	station.BusLevels = {1., 1., 1., 1.};
+	auto& take = station.LoopTakes.emplace_back();
+	take.Name = "Three channels";
+	take.HasAudioRoutes = true;
+	take.AudioRoutes = {{2}, {3}, {0}};
+	take.BusLevels = {0.25, 0.5, 0.75};
+	take.StereoLinks = {{0, 0.f}};
+	for (unsigned i = 0; i < 3; ++i)
+	{
+		auto& loop = take.Loops.emplace_back();
+		loop.Id = "loop-" + std::to_string(i);
+		loop.Name = loop.Id + ".wav";
+		loop.Channel = i;
+		loop.Length = 64;
+		loop.Level = loop.Speed = 1.;
+		loop.Mix.Mix = io::JamFile::LoopMix::MIX_WIRE;
+		loop.Mix.Params = std::vector<unsigned long>{i};
+		if (i != 0)
+			ASSERT_TRUE(io::WavReadWriter().Write((directory.Path / loop.Name).wstring(),
+				std::vector<float>(64u, .25f), 64u, 48000u));
+	}
+	auto prepared = io::IoSessionLoader::PrepareMedia(jam, directory.Path.wstring());
+	auto loaded = io::IoSessionLoader::Reconstruct(jam, {}, directory.Path.wstring(), &prepared);
+	ASSERT_FALSE(loaded.FatalError);
+	ASSERT_EQ(1u, loaded.Stations.size());
+	ASSERT_EQ(1u, loaded.Skipped.AudioLoops);
+	auto restored = loaded.Stations.front()->GetLoopTakeSnapshot().at(0);
+	restored->CommitChanges();
+	EXPECT_TRUE(restored->GetStereoLinks().empty());
+	EXPECT_EQ((audio::StereoRows{{3}, {0}}), restored->SnapshotAudioRoutesForExport());
+	EXPECT_EQ((std::vector<double>{.5, .75}), restored->BusLevelsForExport());
+	ASSERT_EQ(2u, restored->GetLoops().size());
+	EXPECT_EQ("loop-1", restored->GetLoops()[0]->Id());
+	EXPECT_EQ(0u, restored->GetLoops()[0]->LoopChannel());
+	EXPECT_EQ(1u, restored->GetLoops()[1]->LoopChannel());
+}
+
 TEST(IoSessionExporter, PreparedLoadSharesOneBudgetAcrossWavAndMidi)
 {
 	ChosenMasterDirectory directory;
@@ -1946,4 +2674,66 @@ TEST(IoSessionExporter, PreparedLoadRetriesInvalidLocateAndFindsExactMediaSiblin
 	EXPECT_EQ(1u, restored.Skipped.MidiStreams);
 	EXPECT_EQ(1u, restored.Skipped.VstPlugins);
 	EXPECT_EQ("original.wav", jam.Stations[0].LoopTakes[0].Loops[0].Name);
+}
+
+TEST(IoSessionExporter, StereoCompactionKeepsExternalBusesAndSilentBalance)
+{
+	auto station = IoSessionExporterTest::MakeStation("stereo");
+	station->SetNumBusChannels(5);
+	auto take = station->AddTake();
+	take->AddLoop(0, "empty");
+	take->AddLoop(IoSessionExporterTest::MakeAudioLoop(101, 1, 0, .002f));
+	take->AddLoop(IoSessionExporterTest::MakeAudioLoop(101, 2, 0, .003f));
+	station->CommitChanges();
+	ASSERT_TRUE(take->ToggleStereoLink(1));
+	ASSERT_TRUE(take->SetChannelControl(2, -.375));
+	ASSERT_TRUE(take->SetChannelControl(1, 0));
+	ASSERT_TRUE(take->RestoreAudioRoutes({{}, {3}, {4}}));
+	// Buses 4/5 wrap to DAC 2/1 by default. Give the link a legal L/R pair.
+	EXPECT_FALSE(station->ToggleStereoLink(3));
+	ASSERT_TRUE(station->RestoreAudioRoutes({{0}, {1}, {0}, {0}, {1}}));
+	ASSERT_TRUE(station->ToggleStereoLink(3));
+	ASSERT_TRUE(station->ToggleStereoLink(3));
+	const auto dir = IoSessionExporterTest::MakeDirectory();
+	Quantiser quantiser;
+	quantiser.SetClock(std::make_shared<utils::Timer>());
+	quantiser.ApplyTiming({25u, 100ul, 4u, 120.f, 4u}, "stereo export");
+	std::mutex mutex;
+	audio::AudioStreamParams stream{};
+	stream.SampleRate = 48000;
+	stream.NumOutputChannels = 2;
+	ASSERT_TRUE(io::IoSessionExporter::ExportSessionToDirectory({station}, {}, quantiser,
+		io::JamFile::GlobalMidiQuantState::Off, 0., {}, stream, nullptr, mutex, nullptr, dir.wstring()));
+	std::ifstream manifest(dir / "session.jam");
+	std::stringstream contents;
+	contents << manifest.rdbuf();
+	manifest.close();
+	auto jam = io::JamFile::FromStream(std::move(contents));
+	ASSERT_TRUE(jam);
+	ASSERT_EQ(1u, jam->Stations.size());
+	const auto& descriptor = jam->Stations.front();
+	ASSERT_EQ(1u, descriptor.LoopTakes.size());
+	const auto& saved = descriptor.LoopTakes.front();
+	ASSERT_EQ(saved.Loops.size(), 2u);
+	EXPECT_EQ(saved.StereoLinks, (audio::StereoLinks{{0, -.375f}}));
+	EXPECT_EQ(saved.AudioRoutes, (audio::StereoRows{{3}, {4}}));
+	for (unsigned slot = 0; slot < 2; ++slot)
+	{
+		EXPECT_EQ(saved.Loops[slot].Channel, slot);
+		EXPECT_EQ(std::get<std::vector<unsigned long>>(saved.Loops[slot].Mix.Params),
+			std::vector<unsigned long>{slot});
+	}
+	StationParams params;
+	params.Size = {200, 200};
+	auto restored = Station::FromFile(params, Station::GetMixerParams(params.Size, audio::MergeMixBehaviourParams{}),
+		descriptor, dir.wstring());
+	ASSERT_TRUE(restored);
+	(*restored)->CommitChanges();
+	EXPECT_EQ((*restored)->NumBusChannels(), 5u);
+	EXPECT_EQ((*restored)->GetDisabledAutoLinks(), std::vector<unsigned>{3});
+	ASSERT_EQ((*restored)->GetLoopTakes().size(), 1u);
+	const auto& loaded = (*restored)->GetLoopTakes().front();
+	EXPECT_EQ(loaded->GetStereoLinks(), saved.StereoLinks);
+	EXPECT_EQ(loaded->SnapshotAudioRoutesForExport(), saved.AudioRoutes);
+	std::filesystem::remove_all(dir);
 }

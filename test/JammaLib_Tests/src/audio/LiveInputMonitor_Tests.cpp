@@ -11,7 +11,8 @@ class LiveInputMonitorTest : public testing::Test
 {
 protected:
 	static constexpr auto Frames = audio::LiveInputMonitor::FadeFrames + 1u;
-	std::shared_ptr<engine::Station> Station = std::make_shared<engine::Station>(engine::StationParams{}, audio::AudioMixerParams{});
+	std::shared_ptr<engine::Station> Station = std::make_shared<engine::Station>(engine::StationParams{},
+		engine::Station::GetMixerParams({200, 200}, audio::MergeMixBehaviourParams{}));
 	audio::LiveInputMonitor Monitor;
 
 	void SetUp() override { Monitor.Prepare(4u, Frames); }
@@ -137,4 +138,45 @@ TEST_F(LiveInputMonitorTest, RapidRewiresKeepEveryNewRouteAtThePublishedInputLim
 	render(2u, Frames);
 	EXPECT_EQ(playback.front(), 2.0f / audio::LiveInputMonitor::FadeFrames);
 	EXPECT_EQ(playback.back(), 4.0f);
+}
+
+TEST_F(LiveInputMonitorTest, LinkedStationSharesBalanceWithDryMonitorWithoutRestartingRouteFades)
+{
+	Station->SetNumBusChannels(2);
+	Station->SetNumDacChannels(2);
+	Station->SetupBuffers(Frames * 4);
+	Station->CommitChanges();
+	ASSERT_TRUE(Station->ToggleStereoLink(0));
+	const std::array routes{audio::LiveInputRoute{Station.get(), 0u, 0u},
+		audio::LiveInputRoute{Station.get(), 1u, 1u}};
+	std::array<float, Frames * 2> input{};
+	for (unsigned frame = 0; frame < Frames; ++frame)
+	{
+		input[2 * frame] = .5f;
+		input[2 * frame + 1] = -.25f;
+	}
+	audio::ChannelMixer device({Frames * 4, Frames * 4, 2, 2});
+	audio::DacRenderContext dac{};
+	dac.Monitor = &Monitor;
+	std::array<float, Frames * 2> output{};
+	auto render = [&] {
+		output.fill(0.f);
+		EXPECT_TRUE(Monitor.BeginBlock(input.data(), 2, Frames, 1, routes));
+		device.Sink()->Zero(Frames, base::Audible::AUDIOSOURCE_LOOPS);
+		Station->Zero(Frames, base::Audible::AUDIOSOURCE_LOOPS);
+		Station->WriteBlock(device.Sink(), nullptr, 0, Frames, 0, &dac);
+		Station->EndMultiPlay(Frames);
+		device.Sink()->EndMultiWrite(Frames, true, base::Audible::AUDIOSOURCE_LOOPS);
+		Monitor.EndBlock(output.data(), 2);
+	};
+	render();
+	EXPECT_FLOAT_EQ(output[Frames * 2 - 2], .5f);
+	EXPECT_FLOAT_EQ(output.back(), -.25f);
+	ASSERT_TRUE(Station->SetChannelControl(1, -.5));
+	render();
+	EXPECT_FLOAT_EQ(output.front(), .5f);
+	EXPECT_FLOAT_EQ(output[1], -.25f);
+	for (unsigned block = 0; block < 4096 / Frames + 1; ++block) render();
+	EXPECT_NEAR(output[Frames * 2 - 2], .5f, .001f);
+	EXPECT_NEAR(output.back(), -.125f, .001f);
 }

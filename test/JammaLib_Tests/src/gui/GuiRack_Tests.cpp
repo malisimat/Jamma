@@ -59,6 +59,72 @@ TEST(GuiRack, CompactConstructionAndResizeKeepScaleAnchorsDistinct)
 	EXPECT_GE(rack.GetChannelSlider(0)->GetSize().Height, 47u);
 }
 
+TEST(GuiRack, StereoLinkRefreshUsesLeftFaderAndRightBalanceThenRestoresMonoLevels)
+{
+	auto params = MakeRackParams();
+	params.NumInputChannels = 2;
+	GuiRack rack(params);
+	rack.SetStereoLinks({ {0u, -0.5f} }, { 0.75, 0.375 });
+	ASSERT_NE(nullptr, rack.GetChannelSlider(0));
+	ASSERT_NE(nullptr, rack.GetChannelSlider(1));
+	EXPECT_DOUBLE_EQ(0.75, rack.GetChannelSlider(0)->Value());
+	EXPECT_DOUBLE_EQ(-0.5, rack.GetChannelSlider(1)->Value());
+	EXPECT_EQ("L100 R50", rack.GetChannelSlider(1)->BalanceText());
+	rack.SetStereoLinks({{0u, -0.5f}}, {0., 0.});
+	EXPECT_EQ("L100 R50", rack.GetChannelSlider(1)->BalanceText());
+	rack.SetStereoLinks({{0u, 1.f}}, {0., 2.});
+	EXPECT_EQ("L0 R100", rack.GetChannelSlider(1)->BalanceText());
+	rack.SetStereoLinks({{0u, 0.f}}, {2., 2.});
+	EXPECT_EQ("L100 R100", rack.GetChannelSlider(1)->BalanceText());
+
+	rack.SetStereoLinks({}, { 0.75, 0.375 });
+	EXPECT_DOUBLE_EQ(0.75, rack.GetChannelSlider(0)->Value());
+	EXPECT_DOUBLE_EQ(0.375, rack.GetChannelSlider(1)->Value());
+}
+
+TEST(GuiRack, LinkedStripStacksControlsAtTheGapWithoutMovingNeighbours)
+{
+	auto params = MakeRackParams(131u, 280u);
+	params.NumInputChannels = 3;
+	GuiRack rack(params);
+	const auto fader = rack.GetChannelSlider(0);
+	const auto dial = rack.GetChannelSlider(1);
+	const auto next = rack.GetChannelSlider(2);
+	const auto pitch = dial->Position().X;
+	const auto width = fader->GetSize().Width;
+	rack.SetStereoLinks({{0, 0}}, {1., 1., 1.});
+	for (auto height : {280u, 55u})
+	{
+		rack.SetSize({131u, height});
+		EXPECT_EQ(fader->GetSize().Width, width);
+		EXPECT_EQ(next->Position().X, 2 * pitch);
+		EXPECT_EQ(fader->Position().X + static_cast<int>(width / 2u),
+			dial->Position().X + static_cast<int>(dial->GetSize().Width / 2u));
+		EXPECT_GE(fader->Position().Y, dial->Position().Y + static_cast<int>(dial->GetSize().Height));
+		EXPECT_GE(fader->GetSize().Height, 47u);
+		EXPECT_EQ(dial->GetSize().Height, gui::GuiSlider::BalanceHeight);
+	}
+	rack.SetStereoLinks({}, {1., 1., 1.});
+	EXPECT_EQ(fader->Position().X, 0);
+	EXPECT_EQ(dial->Position().X, pitch);
+	EXPECT_EQ(fader->GetSize(), dial->GetSize());
+}
+
+TEST(GuiRack, StereoLinkToggleUsesToggleActionAndZeroBasedGapIndex)
+{
+	auto params = MakeRackParams();
+	params.NumInputChannels = 3;
+	GuiRack rack(params);
+	std::optional<unsigned int> toggled;
+	rack.Stereo.ToggleLink = [&](unsigned int left) { toggled = left; };
+	actions::GuiAction action;
+	action.ElementType = actions::GuiAction::ACTIONELEMENT_TOGGLE;
+	action.Index = GuiRack::StereoLinkToggleBaseIndex + 1u;
+	rack.OnAction(action);
+	ASSERT_TRUE(toggled.has_value());
+	EXPECT_EQ(1u, *toggled);
+}
+
 class MidiSelectionTestRack : public GuiRack
 {
 public:

@@ -359,6 +359,12 @@
     <ClInclude Include="src\audio\LiveInputMonitor.h">
       <Filter>src\audio</Filter>
     </ClInclude>
+    <ClInclude Include="src\audio\StereoLinks.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\audio\RackMix.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
     <ClInclude Include="src\audio\StationOutputRoutes.h">
       <Filter>src\audio</Filter>
     </ClInclude>
@@ -762,6 +768,21 @@
       <Filter>src\io</Filter>
     </ClInclude>
     <ClInclude Include="src\io\IoSessionExporter.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\ProjectCapture.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\VstSaveState.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\ProjectExporter.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\ReaperProjectExporter.h">
+      <Filter>src\io</Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\ReaperTimeline.h">
       <Filter>src\io</Filter>
     </ClInclude>
     <ClInclude Include="src\io\SerialDevice.h">
@@ -1326,6 +1347,15 @@
       <Filter>src\io</Filter>
     </ClCompile>
     <ClCompile Include="src\io\IoSessionExporter.cpp">
+      <Filter>src\io</Filter>
+    </ClCompile>
+    <ClCompile Include="src\io\ProjectCapture.cpp">
+      <Filter>src\io</Filter>
+    </ClCompile>
+    <ClCompile Include="src\io\ReaperProjectExporter.cpp">
+      <Filter>src\io</Filter>
+    </ClCompile>
+    <ClCompile Include="src\io\ReaperTimeline.cpp">
       <Filter>src\io</Filter>
     </ClCompile>
     <ClCompile Include="src\io\SerialDevice.cpp">

@@ -246,6 +246,7 @@ ActionResult Station::TriggerOperation::StartCapture()
 	{
 		take->Record(_action.InputChannels, _station.Name(), midiChannels, _action.MidiInputDevices,
 			std::move(replay.Held), transportStart, timing->TriggerSample);
+		take->StageCaptureLinks(_action.StereoLinks);
 		for (const auto& entry : replay.Events)
 			take->RecordMidiEvent(entry.Event, entry.Device, *timing->TriggerSample);
 	}
