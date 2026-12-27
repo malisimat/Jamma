@@ -13,6 +13,34 @@
 using namespace gui;
 using actions::GuiAction;
 
+class SceneSettingsApplyButton final : public GuiButton
+{
+public:
+	SceneSettingsApplyButton() : GuiButton(_Params()) {}
+
+	void SetEnabled(bool enabled) override
+	{
+		GuiButton::SetEnabled(enabled);
+		_guiParams.TintColor = enabled ? glm::vec3{1.f, 0.87f, 0.28f} : glm::vec3{0.26f, 0.27f, 0.30f};
+		SetTextHighlight(enabled ? std::optional{glm::vec3{0.07f, 0.05f, 0.01f}} : std::nullopt);
+	}
+
+private:
+	static GuiButtonParams _Params()
+	{
+		auto params = GuiButtonParams::PanelButton(240u);
+		params.Text = "Apply";
+		params.TextColor = {0.72f, 0.73f, 0.76f};
+		// The standard panel button is mostly transparent, even at full tint.
+		params.Texture = "rounded_but_on";
+		params.OverTexture = "rounded_but_on_over";
+		params.DownTexture = "rounded_but_on_down";
+		params.DispatchCommand = true;
+		params.TextFontSize = graphics::FontOptions::FONT_SMALL;
+		return params;
+	}
+};
+
 GuiRadioParams GuiMidiChannelOverride::_Params(std::uint8_t channel)
 {
 	GuiRadioParams params;
@@ -212,7 +240,7 @@ SceneSettingsControls::SceneSettingsControls(std::uint8_t channel, double offset
 
 	_deviceStatus = _StatusLabel("Ready", 66u);
 	_activeAudioStatus = _StatusLabel("Audio stopped", 44u);
-	_audioApplyButton = _SessionButton("Apply");
+	_audioApplyButton = std::make_shared<SceneSettingsApplyButton>();
 	RefreshAudioApply(false);
 	_activeLatencyStatus = _StatusLabel("No active latency", 44u);
 	_fileStatus = _StatusLabel("Choose a folder on first Save", 44u);
@@ -862,7 +890,6 @@ void SceneSettingsControls::RefreshAudioApply(bool pending)
 	_audioApplyButton->SetEnabled(enabled);
 	const char* label = pending ? "Applying..." : enabled ? "Apply changes" : "Apply";
 	if (_audioApplyButton->Text() != label) _audioApplyButton->SetText(label);
-	_audioApplyButton->SetTextHighlight(enabled ? std::optional{glm::vec3{1.f, 0.82f, 0.35f}} : std::nullopt);
 }
 
 void SceneSettingsControls::SetActiveAudio(std::optional<audio::AudioStreamParams> params)

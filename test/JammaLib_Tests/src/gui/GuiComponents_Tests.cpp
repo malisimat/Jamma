@@ -1620,6 +1620,7 @@ TEST(GuiMainPanel, AudioParametersShareInlineRowsAndRetainCommandsAfterReplaceme
 	ASSERT_FALSE(pages.Audio.empty());
 	EXPECT_EQ(controls.AudioApplyButton(), pages.Audio.front().Control);
 	EXPECT_FALSE(controls.AudioApplyButton()->IsEnabled());
+	EXPECT_EQ("Apply", controls.AudioApplyButton()->Text());
 	gui::GuiMainPanelParams params;
 	params.Size = { 1200u, 900u };
 	params.Settings = pages.Audio;
@@ -1704,11 +1705,19 @@ TEST(GuiMainPanel, AudioParametersShareInlineRowsAndRetainCommandsAfterReplaceme
 	EXPECT_FALSE(controls.AudioDraft().ManualOutputLatency);
 	controls.RefreshAudioApply(false);
 	EXPECT_TRUE(controls.AudioApplyButton()->IsEnabled());
+	EXPECT_EQ("Apply changes", controls.AudioApplyButton()->Text());
+	controls.RefreshAudioApply(true);
+	EXPECT_FALSE(controls.AudioApplyButton()->IsEnabled());
+	EXPECT_EQ("Applying...", controls.AudioApplyButton()->Text());
+	controls.RefreshAudioApply(false);
+	EXPECT_TRUE(controls.AudioApplyButton()->IsEnabled());
+	EXPECT_EQ("Apply changes", controls.AudioApplyButton()->Text());
 
 	mode->SetSelectedIndex(0, true);
 	EXPECT_EQ(DraftChange::Latency, edit());
 	controls.RefreshAudioApply(false);
 	EXPECT_FALSE(controls.AudioApplyButton()->IsEnabled());
+	EXPECT_EQ("Apply", controls.AudioApplyButton()->Text());
 	audio::AudioStreamParams active{};
 	active.SampleRate = 44100u;
 	active.LatencyReport.InputSamples = 321u;

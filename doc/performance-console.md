@@ -148,7 +148,7 @@ the caret, Shift selects, and Backspace/Delete remove text. Press **Enter** to
 commit the number and leave the field. Click it again to resume editing.
 
 Audio settings stay in the panel until you press **Apply changes** at the top.
-The button highlights when a change is ready. Switching tabs with pending edits
+The button turns bright gold when a change is ready. Switching tabs with pending edits
 offers **Apply**, **Revert**, or **Stay**. Escape keeps the edits on the Audio tab.
 When Manual latency needs a sample count, enter it before applying.
 MIDI refresh and Save rig as default are explicit actions.
