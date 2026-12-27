@@ -124,7 +124,7 @@ namespace audio
 			AsioOpenReport* report = nullptr,
 			const std::function<void(const AudioStreamParams&)>& prepareForStart = {},
 			bool exactSelection = false, std::uint64_t settingsRevision = 0u,
-			const char* reason = "open");
+			const char* reason = "open", bool startImmediately = true);
 		static std::optional<unsigned int> ValidateExactSelection(const AsioInventory& inventory,
 			const io::UserConfig::AudioSettings& settings, std::string& error);
 		static AsioInventory DiscoverAsio();

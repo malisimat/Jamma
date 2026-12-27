@@ -555,6 +555,43 @@ TEST(RuntimeDialogs, ActualMissingResourcesCancelActiveAndQueuedConfirmations)
     EXPECT_EQ(2u,fallback);
 }
 
+TEST(RuntimeDialogs, AssetChoicesKeepSkipDistinctFromCancelAndHandleUnicodePaths)
+{
+	gui::RuntimeDialogs dialogs;
+	GuiPopupManager manager;
+	unsigned int fallback = 0u;
+	dialogs.SetFallback([&](const auto&, const auto&) { ++fallback; });
+	const std::vector<gui::GuiPopupAction> actions{{"Locate", 1u}, {"Skip", 2u}, {"Cancel Load", 0u}};
+	const std::string message = "Missing audio\n\nC:\\Pian\xC3\xB3.wav";
+	auto skip = dialogs.Choose("Session asset unavailable", message, actions);
+	dialogs.Pump(manager, {800u, 600u}, true);
+	const auto popup = manager.Top();
+	ASSERT_TRUE(popup);
+	const auto button = popup->TryGetChild(7u);
+	ASSERT_TRUE(button);
+	const auto point = button->GlobalPosition() + utils::Position2d{2, 2};
+	manager.OnAction(MakeTouch(TouchAction::TOUCH_DOWN, point));
+	manager.OnAction(MakeTouch(TouchAction::TOUCH_UP, point));
+	dialogs.Pump(manager, {800u, 600u}, true);
+	EXPECT_EQ(2u, *skip);
+	EXPECT_FALSE(manager.IsOpen());
+
+	auto cancel = dialogs.Choose("Session asset unavailable", message, actions);
+	dialogs.Pump(manager, {800u, 600u}, true);
+	manager.OnAction(MakeKey(VK_ESCAPE, KeyAction::KEY_UP));
+	ASSERT_TRUE(manager.IsOpen());
+	manager.OnAction(MakeTouch(TouchAction::TOUCH_DOWN, point));
+	manager.OnAction(MakeTouch(TouchAction::TOUCH_UP, point));
+	dialogs.Pump(manager, {800u, 600u}, true);
+	EXPECT_EQ(0u, *cancel);
+	EXPECT_FALSE(manager.IsOpen());
+
+	auto unavailable = dialogs.Choose("Session asset unavailable", message, actions);
+	dialogs.Pump(manager, {800u, 600u}, false);
+	EXPECT_EQ(0u, *unavailable);
+	EXPECT_EQ(0u, fallback);
+}
+
 TEST(RuntimeDialogs, FontMetricsAloneDoNotEstablishDrawReadiness)
 {
     graphics::Font font({1,1,1,19.0f,0,0,graphics::FontOptions::FONT_SMALL},{8.0f},{});
@@ -1804,6 +1841,8 @@ TEST(GuiTextGeometry, ExplicitWidthWrapsWordsAndRespectsAvailableLines) {
 		gui::GuiLabel::WrapText("alpha beta gamma", 5.0f, 2u, measure));
 	EXPECT_EQ((std::vector<std::string>{ "alpha beta" }),
 		gui::GuiLabel::WrapText("alpha beta", 0.0f, 2u, measure));
+	EXPECT_EQ((std::vector<std::string>{ "alpha", "", "beta", "gamma" }),
+		gui::GuiLabel::WrapText("alpha\n\nbeta gamma", 6.0f, 4u, measure));
 }
 
 TEST(GuiTextGeometry, LegacyWidthTableFontHasExplicitFallbackLineMetrics) {

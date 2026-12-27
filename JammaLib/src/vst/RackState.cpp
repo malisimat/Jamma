@@ -500,7 +500,7 @@ const char* RackState::RestoreUnpublishedState(IVstPlugin& plugin,
 }
 
 bool RackState::LoadVstPluginSynchronously(io::JamFile::VstEntry saved, const Format& format,
-	const std::string& ownerName, const std::function<void()>& chainReady)
+	const std::string& ownerName, const std::function<void()>& chainReady, bool retainUnavailable)
 {
 	// Startup construction completes before Scene::InitAudio publishes this station.
 	const auto path = utils::DecodeUtf8(saved.Path);
@@ -555,6 +555,7 @@ bool RackState::LoadVstPluginSynchronously(io::JamFile::VstEntry saved, const Fo
 		vst::QueueForUiThreadDestroy(replacement->GetPlugin(replacement->NumPlugins() - 1u));
 		replacement->ReplaceSlot(replacement->NumPlugins() - 1u, nullptr);
 	}
+	if (!loaded && !retainUnavailable) return false;
 	_vstChain.store(std::move(replacement), std::memory_order_release);
 	chainReady();
 	// Startup still exclusively owns this station.

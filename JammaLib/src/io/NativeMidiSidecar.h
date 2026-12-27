@@ -2,9 +2,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <istream>
 #include <optional>
 #include <ostream>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -45,7 +47,8 @@ namespace io
 		};
 
 		static bool ToStream(const Stream& stream, std::ostream& out, std::string* error = nullptr);
-		static std::optional<Stream> FromStream(std::istream& in, std::string* error = nullptr);
+		static std::optional<Stream> FromStream(std::istream& in, std::string* error = nullptr,
+			std::stop_token stop = {}, const std::function<void(std::size_t)>& reserveBytes = {});
 
 	private:
 		static bool Validate(const Stream& stream, std::string* error) noexcept;

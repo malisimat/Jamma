@@ -432,7 +432,7 @@ std::optional<std::unique_ptr<AudioDevice>> AudioDevice::Open(
 	io::UserConfig::AudioSettings settings, void* audioSink, bool generatedRig,
 	const AsioInventory* suppliedInventory, AsioOpenReport* report,
 	const std::function<void(const AudioStreamParams&)>& prepareForStart, bool exactSelection,
-	std::uint64_t settingsRevision, const char* reason)
+	std::uint64_t settingsRevision, const char* reason, bool startImmediately)
 {
 	(void)onError; // The bounded backend mailbox handles callbacks, including asynchronous faults.
 	AsioInventory discovered;
@@ -543,10 +543,17 @@ std::optional<std::unique_ptr<AudioDevice>> AudioDevice::Open(
 							throw std::runtime_error(attempt.Error);
 						if (prepareForStart) prepareForStart(params);
 						openedDevice->SetResolvedLatencies(params);
+						if (!startImmediately)
+						{
+							openedDevice->_stream->FinishPreparation();
+							if (report) report->Attempts.push_back(attempt);
+							AudioDevice::LogLatencies("prepared-paused", params, settings);
+							return openedDevice;
+						}
 						try
 						{
 							attempt.Started = openedDevice->Start();
-							if (attempt.Started)
+							if (attempt.Started && !openedDevice->ResetRequested())
 							{
 								params = openedDevice->GetAudioStreamParams();
 								if (report) { report->Attempts.push_back(attempt); report->StartedParams = params; }
@@ -554,7 +561,8 @@ std::optional<std::unique_ptr<AudioDevice>> AudioDevice::Open(
 								params.PrintParams();
 								return openedDevice;
 							}
-							attempt.Error = "stream did not start";
+							attempt.Error = openedDevice->ResetRequested()
+								? "Driver requested reset during start" : "stream did not start";
 						}
 						catch (const RtAudioError& err) { attempt.Error = err.getMessage(); }
 					}

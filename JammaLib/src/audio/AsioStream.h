@@ -29,6 +29,7 @@ namespace audio
 			void abortStream() override { stopStream(); }
 			void StopFromOwner();
 			void StartFromOwner();
+			void FinishPreparationFromOwner() noexcept;
 			void closeStream() override;
 			bool ResetRequested() const noexcept { return _resetRequested.load(std::memory_order_acquire); }
 			bool IsActive() const noexcept { return stream_.state != STREAM_CLOSED && stream_.state != STREAM_STOPPED; }
@@ -39,12 +40,13 @@ namespace audio
 			DriverQueryLatencies _queryDriverLatencies;
 			const std::thread::id _owner;
 			std::atomic<bool> _resetRequested{false};
-			bool _firstStart = true; // Lifecycle owner only.
+			bool _preparing = true; // Lifecycle owner only.
 			static_assert(std::atomic<bool>::is_always_lock_free);
 		};
 
 		AsioStream();
 		void startStream() { static_cast<Backend*>(rtapi_)->StartFromOwner(); }
+		void FinishPreparation() noexcept { static_cast<Backend*>(rtapi_)->FinishPreparationFromOwner(); }
 		void stopStream() { static_cast<Backend*>(rtapi_)->StopFromOwner(); }
 		void abortStream() { stopStream(); }
 		bool ResetRequested() const noexcept { return static_cast<const Backend*>(rtapi_)->ResetRequested(); }

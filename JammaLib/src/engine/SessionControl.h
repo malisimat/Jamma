@@ -3,6 +3,7 @@
 #include "SessionControls.h"
 #include <atomic>
 #include <functional>
+#include <future>
 #include <unordered_map>
 #include <vector>
 #include <utility>
@@ -27,13 +28,19 @@ namespace engine
 	class SessionControl : public SessionControls
 	{
 	public:
-		enum Kind { None, Audio, Midi, SavePreparing, Save, Load, ResetSession, AudioRefresh, AudioRescan, AudioReset };
+		enum Kind { None, Audio, Midi, SavePreparing, Save, LoadPicking, LoadPreflight, Load,
+			ResetSession, AudioRefresh, AudioRescan, AudioReset };
 		struct AudioRestoration { bool Success; bool AdmissionRestored; };
 		Kind Current() const { return _kind; }
 		std::uint64_t Identity() const { return _identity; }
 		// Job/startup/teardown callers retain their existing lock scopes.
 		std::mutex& LifecycleMutex() { return _lifecycleMutex; }
 		bool HoldsWriter() const { return _writer.owns_lock(); }
+		void AcquireSessionActivationWriter() { _writer = std::unique_lock(_lifecycleMutex); }
+		bool SavePublishing() const noexcept { return _savePublication.valid(); }
+		bool SessionLoadPending() const noexcept { return Current() == LoadPreflight || Current() == Load; }
+		std::optional<std::uint64_t> LoadPreflightIdentity() const noexcept
+		{ return Current() == LoadPreflight && !IsReplacing() ? std::optional{Identity()} : std::nullopt; }
 		void ReleaseWriter() { if (_writer.owns_lock()) _writer.unlock(); }
 		bool AdmissionPending() const { return _admissionPending.load(std::memory_order_acquire); }
 		bool InputClosed() const { return _inputClosed; }
@@ -54,14 +61,14 @@ namespace engine
 			std::optional<unsigned int> PreviousSampleRate;
 			std::optional<io::UserConfig::AudioSettings> ConfirmedGeneratedAudio;
 		};
-		using Restore = std::function<bool(std::string&)>;
 		struct Effects
 		{
 			// Eligibility/export run outside Scene lock; runtime application holds it.
 			// These synchronous effects never retain borrowed values or callbacks.
 			std::function<Eligibility()> CheckEligibility;
 			std::function<void(const RuntimeAvailability&)> ApplyRuntimeAvailabilityLocked;
-			std::function<io::IoSessionExporter::ExportResult(const std::wstring&, const audio::AudioStreamParams&, const Restore&, const Restore&)> CaptureSession;
+			std::function<io::IoSessionExporter::Publication(std::shared_ptr<const io::IoSessionExporter::PreparedDestination>,
+				const audio::AudioStreamParams&, io::IoSessionExporter::ExportResult&)> CaptureSession;
 			std::function<void(SessionResetMode)> ResetSessionWhileQuiescent;
 		};
 		template<class T> struct Candidate { T Value; std::uint64_t Revision = 0u; };
@@ -89,6 +96,9 @@ namespace engine
 		void BindEffects(Effects effects) { _effects = std::move(effects); }
 		void RequestSessionLoad(std::wstring path) override { RequestSessionLoad(std::move(path), _effects); }
 		void PickSessionForLoad() override { PickSessionForLoad(_effects); }
+		bool BeginLoadDecision() override;
+		void FinishLoadDecision(LoadDecision choice) override;
+		bool ConsumeSavedLoadContinuation() override { return std::exchange(_loadPickerAfterSave, false); }
 		midi::MidiConnectionResult GetMidiConnectionResult() const override { return MidiSnapshot()->Connection; }
 		void Bind(audio::AudioHost& audio, io::IoInputSubsystem& input, RigCoordinator& rig, io::UserConfig& config, std::uint64_t sceneIdentity);
 		void InitializeCandidates(io::UserConfig::AudioSettings audio, std::vector<io::UserConfig::MidiSettings> midi)
@@ -111,11 +121,12 @@ namespace engine
 			const std::vector<std::string>& connectedIds, StationAccess access);
 		// Caller holds LifecycleMutex through the conditional Scene commit/recovery tail.
 		bool InitAudio(const std::shared_ptr<ninjam::NinjamController>& ninjam, const std::shared_ptr<utils::Timer>& clock,
-			bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection, StationAccess access, const Effects& effects);
-		void InitMidi(bool generatedRig = false);
+			bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection, StationAccess access, const Effects& effects,
+			audio::AudioHost::InitialPlayback playback = audio::AudioHost::InitialPlayback::Playing);
 		void CloseMidi();
 		void CloseAudio() override;
 		void ToggleAudioPause(StationAccess access, const Effects& effects);
+		void StartPreparedSessionAudio(StationAccess access, const Effects& effects);
 		void SetOutputRecording(bool start);
 		void SetOutputRecordingMode(audio::OutputRecordingMode mode);
 		void TransferOutputRecordingTo(SessionControl& successor) noexcept;
@@ -127,15 +138,30 @@ namespace engine
 		void RequestSave(bool chooseFolder, bool asDefault, const Effects& effects);
 		void PickSessionForLoad(const Effects& effects);
 		void RequestSessionLoad(std::wstring path, const Effects& effects);
+		std::wstring TakeSessionLoadPreflightPath() override;
+		bool AdmitPreparedSessionLoad(std::wstring path, std::shared_ptr<const RigSnapshot> rig, const Effects& effects);
 		std::wstring TakeReadySessionLoad() override;
+		audio::AudioHost::InitialPlayback PlaybackForSessionLoad() const;
+		bool RequestedPlaybackForSessionLoad() const noexcept
+		{ return _playbackRequested.load(std::memory_order_acquire); }
+		void SetOfflineLoadPlaybackIntent(bool requested) noexcept
+		{ _playbackRequested.store(requested, std::memory_order_release); }
+		void RequireExplicitAudioRecovery() noexcept
+		{ _explicitAudioRecovery.store(true, std::memory_order_release); }
 		void FinishSessionLoad(bool replaced, const std::string& error, StationAccess access);
-		bool FinishOperation(std::string* restorationError, StationAccess access);
-		void CompleteSessionSave(bool success, const std::wstring& path, const std::string& error, std::wstring folder, bool asDefault);
+		bool FinishOperation(std::string* restorationError, StationAccess access, bool reportInFileStatus = true);
+		void CompleteSessionSave(bool success, const std::wstring& path, const std::string& error, std::wstring folder,
+			bool asDefault, std::optional<DefaultJamWriteResult> defaultWrite = std::nullopt);
 		const std::wstring& SessionSaveFolder() const noexcept { return _sessionSaveFolder; }
 		void ReportFileStatus(const std::string& status);
 		void ReportFileOutcome(const std::string& status) override;
 		void SetSessionSaveFolder(std::wstring folder) override { _sessionSaveFolder = std::move(folder); }
-		void SetDefaultJamSaver(std::wstring path, std::function<bool(const std::wstring&)> saver) override { _defaultJamPath = std::move(path); _defaultJamSaver = std::move(saver); }
+		void SetDefaultJamSaver(std::wstring path, DefaultJamSaver saver, DefaultJamApplied applied = {}) override
+		{
+			_defaultJamPath = std::move(path);
+			_defaultJamSaver = std::move(saver);
+			_defaultJamApplied = std::move(applied);
+		}
 		void SetCurrentJamPath(std::wstring path) override { _currentJamPath = std::move(path); }
 		const std::wstring& CurrentJamPath() const noexcept override { return _currentJamPath; }
 		bool ConsumePanelLoadRequest() override { return std::exchange(_panelLoadRequested, false); }
@@ -177,7 +203,11 @@ namespace engine
 		void RequestBoundary(io::IoInputSubsystem& input, std::uint64_t revision);
 		bool TryAcquireBoundary(io::IoInputSubsystem& input);
 		bool PauseAudio(audio::AudioHost& audio, std::string& error);
+		bool _InitInputs(bool generatedRig, bool refreshMidiOnly = false);
+		bool _ResumePausedAudio(audio::AudioHost::QuiescenceState& state, StationAccess access, std::string& error);
 		AudioRestoration RestoreAudio(audio::AudioHost& audio, std::string& error);
+		bool PlaybackRequested() const noexcept
+		{ return _playbackRequested.load(std::memory_order_acquire) && !IsReplacing(); }
 		void RestoreRunningAudio() { _pause.WasRunning = _pause.AdmissionWasOpen = true; }
 		bool LoadReady() const { return _loadReady; }
 		void MarkLoadReady() { _loadReady = true; }
@@ -211,9 +241,22 @@ namespace engine
 		std::shared_ptr<const MidiState> _displayedMidiState;
 		std::function<std::wstring(const std::wstring&)> _pickSessionDirectory;
 		std::wstring _sessionSaveFolder, _pendingSaveFolder, _pendingLoadPath;
+		std::shared_ptr<const RigSnapshot> _pendingLoadRig;
 		std::wstring _defaultJamPath, _currentJamPath;
-		std::function<bool(const std::wstring&)> _defaultJamSaver;
+		DefaultJamSaver _defaultJamSaver;
+		DefaultJamApplied _defaultJamApplied;
 		bool _pendingSaveAsDefault = false;
+		bool _loadAfterSave = false, _loadPickerAfterSave = false;
+		struct SavePublicationResult
+		{
+			io::IoSessionExporter::ExportResult File;
+			std::chrono::milliseconds Duration{};
+			DefaultJamWriteResult DefaultWrite;
+			std::chrono::milliseconds DefaultDuration{};
+		};
+		std::future<SavePublicationResult> _savePublication;
+		std::chrono::steady_clock::time_point _saveHoldStarted{};
+		std::chrono::milliseconds _saveSnapshotDuration{};
 		bool _panelLoadRequested = false;
 		std::mutex _midiLifecycleMutex;
 		std::atomic<bool> _midiRefreshRequested{ false };
@@ -260,6 +303,12 @@ namespace engine
 		void _ConfirmAudioUnavailable(StationAccess access, const Effects& effects);
 		void _ApplyAudioCandidate(const audio::AudioStreamParams& actual, DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects, std::string& error);
 		void _CaptureSession(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects);
+		void _PollSave(StationAccess access);
+		SavePublicationResult _TakeSavePublication();
+		static DefaultJamWriteResult _WriteStartupDefault(const DefaultJamSaver& saveDefault, const std::wstring& path);
+		void _RecordSaveOutcome(SavePublicationResult& publication);
+		void _FinishSave(SavePublicationResult publication, StationAccess access);
+		void _ResetWhileQuiescent(SessionResetMode mode, const Effects& effects);
 		void _RefreshMidiIfNeeded(StationAccess access, const Effects& effects, bool quitting);
 		void _ReconcileMidiDeviceRequestOnJob(StationAccess access, const Effects& effects, bool quitting);
 		bool _ValidateAudioDraft(std::string& error, const Effects& effects) const;
@@ -277,5 +326,8 @@ namespace engine
 		std::atomic<bool> _admissionPending{false}; // UI publishes; job acquires.
 		audio::AudioHost::QuiescenceState _pause{};
 		bool _paused = false, _inputClosed = false, _loadReady = false;
+		std::atomic<bool> _playbackRequested{ true }; // Window owner publishes user intent.
+		std::atomic<bool> _explicitAudioRecovery{ false }; // Loaded offline scenes do not auto-reconnect.
+		bool _manualPlaybackTransition = false; // Prevent reentry from a driver call on the window owner.
 	};
 }

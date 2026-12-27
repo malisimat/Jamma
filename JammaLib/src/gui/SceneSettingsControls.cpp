@@ -455,7 +455,8 @@ void SceneSettingsControls::SetSessionEnabled(bool enabled, bool defaultEnabled)
 
 bool SceneSettingsControls::IsOperationControl(unsigned int index)
 {
-	return index >= AudioDeviceControlIndex && index < MidiDeviceControlLimit;
+	return (index >= AudioDeviceControlIndex && index < MidiDeviceControlLimit) ||
+		index == AudioPauseControlIndex || index == ResetAllControlIndex || index == ResetWithVstsControlIndex;
 }
 
 std::optional<SceneSettingsControls::DeviceChange> SceneSettingsControls::DecodeDeviceChange(const GuiAction& action) const

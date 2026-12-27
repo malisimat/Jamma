@@ -20,6 +20,7 @@
 #include "../ninjam/NinjamSession.h"
 #include "../io/TextReadWriter.h"
 #include "../io/InitFile.h"
+#include "../io/IoSessionLoader.h"
 #include "../io/StartupConfig.h"
 #include "ConsoleCapture.h"
 #include "CrtCapture.h"
@@ -43,6 +44,10 @@
 #include <vector>
 #include <fstream>
 #include <functional>
+#include <future>
+#include <condition_variable>
+#include <list>
+#include <stop_token>
 #include <filesystem>
 #include <sstream>
 #include <string_view>
@@ -238,40 +243,13 @@ std::optional<io::InitFile> LoadIni(const std::wstring& initPath)
 	return InitFile::Read(initPath);
 }
 
-std::optional<io::JamFile> LoadJam(io::InitFile& ini, bool& readable)
+std::optional<io::JamFile> LoadJamFile(const std::wstring& path, bool* readable = nullptr)
 {
-	io::TextReadWriter txtFile;
-
-	if (ini.Jam.empty())
-	{
-		readable = false;
-		return std::nullopt;
-	}
-	std::cout << "[BOOT] Loading JAM from defaults path: " << EncodeUtf8(ini.Jam) << std::endl;
-	auto res = txtFile.Read(ini.Jam, MAX_JSON_CHARS);
-	readable = res.has_value();
-	if (!res.has_value())
-	{
-		return std::nullopt;
-	}
-	auto [jamJson, numChars, unused] = std::move(res.value());
-
-	std::stringstream ss(jamJson);
-	auto parsed = JamFile::FromStream(std::move(ss));
-	if (parsed.has_value() && !io::StartupConfig::ValidateJam(*parsed))
-		parsed.reset();
-	if (!parsed.has_value())
-		std::cerr << "[BOOT] JAM is unreadable; starting with an empty session: " << EncodeUtf8(ini.Jam) << std::endl;
-	else
-		std::cout << "[BOOT] Parsed JAM '" << parsed->Name << "' from " << EncodeUtf8(ini.Jam)
-			<< " with " << parsed->Stations.size() << " station descriptor(s)." << std::endl;
-	return parsed;
-}
-
-std::optional<io::JamFile> LoadJamFile(const std::wstring& path)
-{
+	if (readable) *readable = false;
+	if (path.empty()) return std::nullopt;
 	io::TextReadWriter reader;
-	auto contents = reader.Read(path, MAX_JSON_CHARS);
+	auto contents = reader.Read(utils::ToVerbatimPath(path), MAX_JSON_CHARS);
+	if (readable) *readable = contents.has_value();
 	if (!contents.has_value())
 	{
 		std::cerr << "[LOAD] Could not read JAM: " << EncodeUtf8(path) << std::endl;
@@ -288,6 +266,84 @@ std::optional<io::JamFile> LoadJamFile(const std::wstring& path)
 			<< " with " << parsed->Stations.size() << " station descriptor(s)." << std::endl;
 	return parsed;
 }
+
+class InteractiveLoadDialogs
+{
+public:
+	struct LoadCancelled {};
+	enum Choice : unsigned int { Cancel, SaveFirst, LoadAnyway, Locate, Skip, UseModule, OtherOptions };
+	using Prompt = std::function<Choice(std::string, std::string, std::vector<gui::GuiPopupAction>)>;
+
+	static std::optional<std::wstring> Resolve(Window& window, const io::IoSessionLoader::AssetIssue& issue,
+		const Prompt& prompt)
+	{
+		using Kind = io::IoSessionLoader::AssetKind;
+		const auto message = issue.Reason + "\n\nSaved asset: " + issue.Name + "\nUsed by: " + issue.Owner;
+		const auto owner = window.GetWindowHandle();
+		std::wstring module;
+		while (!window.CloseRequested())
+		{
+			if (!module.empty())
+			{
+				const auto choice = prompt("Use this VST for the saved slot?",
+					"Jamma cannot verify the plugin identity. The selected plugin will receive the saved state, "
+					"routing and automation.\n\nReplacement: " + utils::EncodeUtf8(module) + "\n\n" + message,
+					{{"Use VST", UseModule}, {"Other Options", OtherOptions}});
+				if (choice == UseModule) return module;
+				if (choice != OtherOptions) break;
+			}
+			const auto choice = prompt("Session asset unavailable", message,
+				{{"Locate", Locate}, {"Skip", Skip}, {"Cancel Load", Cancel}});
+			if (choice == Skip) return {};
+			if (choice != Locate || window.CloseRequested()) break;
+			auto path = issue.Kind == Kind::Vst ? utils::PickFile(L"Locate saved VST plugin", owner)
+				: utils::PickMediaFile(L"Locate saved media", issue.Kind == Kind::Midi, owner);
+			module.clear();
+			if (path.empty() || window.CloseRequested()) continue;
+			if (issue.Kind != Kind::Vst) return utils::ToVerbatimPath(path);
+			module = std::move(path);
+		}
+		throw LoadCancelled{};
+	}
+
+	struct Exchange
+	{
+		std::mutex Mutex;
+		std::condition_variable_any Ready;
+		std::optional<io::IoSessionLoader::AssetIssue> Issue;
+		std::optional<std::wstring> Answer;
+		bool Answered = false;
+
+		std::optional<std::wstring> Ask(const io::IoSessionLoader::AssetIssue& request, std::stop_token stop)
+		{
+			std::unique_lock lock(Mutex);
+			if (stop.stop_requested()) return {};
+			Issue = request;
+			Answered = false;
+			if (!Ready.wait(lock, stop, [this] { return Answered; })) return {};
+			return std::move(Answer);
+		}
+
+		void Pump(Window& window, std::stop_source& cancellation, const Prompt& prompt)
+		{
+			std::optional<io::IoSessionLoader::AssetIssue> request;
+			{
+				std::scoped_lock lock(Mutex);
+				request = std::exchange(Issue, {});
+			}
+			if (!request) return;
+			std::optional<std::wstring> answer;
+			try { answer = Resolve(window, *request, prompt); }
+			catch (const LoadCancelled&) { cancellation.request_stop(); return; }
+			{
+				std::scoped_lock lock(Mutex);
+				Answer = std::move(answer);
+				Answered = true;
+			}
+			Ready.notify_all();
+		}
+	};
+};
 
 io::JamFile EmptyJam()
 {
@@ -601,9 +657,10 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		}
 		else try
 		{
-			const bool jamExists = GetFileAttributesW(defaults->Jam.c_str()) != INVALID_FILE_ATTRIBUTES;
+			const bool jamExists = GetFileAttributesW(utils::ToVerbatimPath(defaults->Jam).c_str()) != INVALID_FILE_ATTRIBUTES;
 			bool jamReadable = false;
-			auto jamOpt = LoadJam(defaults.value(), jamReadable);
+			auto jamOpt = LoadJamFile(defaults->Jam, &jamReadable);
+			if (jamOpt && !io::StartupConfig::ValidateJam(*jamOpt)) jamOpt.reset();
 			const auto jamDecision = io::StartupConfig::Decide(
 				io::StartupConfig::Classify(jamExists, jamReadable, jamOpt.has_value()), defaults->JamOrigin);
 			jamGenerated = jamDecision.Generate;
@@ -696,7 +753,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	{
 		try
 		{
-			return Scene::FromFile(sceneParams, std::move(source), rig, jamDirectory, saveRig);
+			return Scene::FromFile(sceneParams, std::move(source), rig, utils::ToVerbatimPath(jamDirectory), saveRig);
 		}
 		catch (const std::exception& error)
 		{
@@ -1029,7 +1086,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			MessageBoxW(owner,wideMessage.c_str(),wideTitle.c_str(),MB_OK | MB_ICONWARNING);
 		});
 		if (const auto currentDefaults = LoadIni(initPath))
-			scene.value()->Controls().SetDefaultJamSaver(currentDefaults->Jam, [&](const std::wstring& savedPath) {
+			scene.value()->Controls().SetDefaultJamSaver(currentDefaults->Jam, [initPath](const std::wstring& savedPath)
+				-> SessionControls::DefaultJamWriteResult {
 			auto current = LoadIni(initPath);
 			if (!current) return false;
 			current->Jam = savedPath;
@@ -1037,9 +1095,11 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			current->JamOrigin = "user";
 			std::stringstream stream;
 			if (!io::InitFile::ToStream(*current, stream) || !UpdateIni(initPath, stream.str())) return false;
-			*defaults = *current;
-			return true;
-		});
+				return SessionControls::DefaultJamWriteResult{std::move(*current)};
+			}, [&](const io::InitFile& updated) {
+				*defaults = updated;
+				hardwareDefaults->store(std::make_shared<const io::InitFile>(updated), std::memory_order_release);
+			});
 	};
 	configureDefaultJamSave();
 	hardwareDefaults->store(std::make_shared<const io::InitFile>(*defaults), std::memory_order_release);
@@ -1052,6 +1112,35 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	bool startupCompletionArmed = false;
 	bool startupCaptureFinished = false;
 	const auto startupJobsFinished = std::make_shared<std::atomic<bool>>(false);
+	struct SessionLoadFiles
+	{
+		std::wstring Path;
+		std::optional<io::JamFile> Jam;
+		std::optional<io::IoSessionLoader::PreparedMedia> Media;
+	};
+	struct SessionLoadCandidate
+	{
+		std::shared_ptr<Scene> Replacement;
+		std::shared_ptr<const RigSnapshot> AcceptedRig;
+		io::IoSessionLoader::SkipCounts Skipped;
+		io::IoSessionLoader::SkipCounts Recovered;
+	};
+	struct SessionLoadPreflight
+	{
+		std::uint64_t Scene = 0;
+		std::uint64_t Operation = 0;
+		std::stop_source Cancellation;
+		std::shared_ptr<InteractiveLoadDialogs::Exchange> Prompts;
+		std::future<SessionLoadFiles> Result;
+		~SessionLoadPreflight() { Cancellation.request_stop(); }
+	};
+	std::list<SessionLoadPreflight> loadFiles;
+	std::optional<SessionLoadCandidate> loadCandidate;
+	const auto discardCandidate = [&] {
+		if (!loadCandidate) return;
+		loadCandidate->Replacement->Shutdown();
+		loadCandidate.reset();
+	};
 	bool consoleCreationAttempted = false;
 	bool pendingConsoleToggle = false;
 	bool explicitConsoleAction = false;
@@ -1059,9 +1148,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		if (HandleSlashCommand(text, scene.value().get())) return "Command handled";
 		return scene.value()->SendNinjamChat(text) ? "Chat sent" : "Chat not sent";
 	};
-	while (active && !window.CloseRequested())
-	{
-		if (scene.value()->JobThreadFailed()) { consoleWindow.RetainOutputForExit(*consoleLines); break; } // UI owns orderly stop and join below.
+	const auto pumpMessages = [&] {
 		// Dispatch one message before checking the budget so queued work always progresses.
 		constexpr auto messagePumpBudget = std::chrono::milliseconds(2);
 		const auto messagePumpStart = std::chrono::steady_clock::now();
@@ -1097,6 +1184,30 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			if (std::chrono::steady_clock::now() - messagePumpStart >= messagePumpBudget)
 				break;
 		}
+	};
+	using Dialog = InteractiveLoadDialogs;
+	const Dialog::Prompt prompt = [&](std::string title, std::string message, std::vector<gui::GuiPopupAction> actions) {
+		const auto decision = scene.value()->ChooseRuntimeDialog(std::move(title), std::move(message), std::move(actions));
+		const auto canPresent = [&] { return active && !window.CloseRequested() && !scene.value()->JobThreadFailed(); };
+		// VST reconstruction is synchronous on the UI thread. Keep the current
+		// Scene drawing and receiving input while its popup owns the decision.
+		while (canPresent() && !decision->has_value())
+		{
+			window.Render();
+			if (!canPresent()) break;
+			window.Swap();
+			if (decision->has_value()) break;
+			MsgWaitForMultipleObjectsEx(0, nullptr, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+			pumpMessages();
+		}
+		if (canPresent()) return static_cast<Dialog::Choice>(decision->value());
+		*decision = Dialog::Cancel;
+		return Dialog::Cancel;
+	};
+	while (active && !window.CloseRequested())
+	{
+		if (scene.value()->JobThreadFailed()) { consoleWindow.RetainOutputForExit(*consoleLines); break; } // UI owns orderly stop and join below.
+		pumpMessages();
 
 		if (!active || window.CloseRequested())
 			break;
@@ -1157,52 +1268,156 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		}
 		const bool windowLoadRequested = window.ConsumeJamLoadRequest();
 		const bool panelLoadRequested = scene.value()->Controls().ConsumePanelLoadRequest();
-		if (windowLoadRequested || panelLoadRequested)
+		if ((windowLoadRequested || panelLoadRequested) && scene.value()->Controls().BeginLoadDecision())
 		{
-			// Resolve the picker before admission/suspension; cancel changes nothing.
-			scene.value()->Controls().PickSessionForLoad();
+			const auto choice = prompt("Save the current session before loading?",
+				"The current session may contain unsaved changes.",
+				{{"Save First", Dialog::SaveFirst}, {"Load Anyway", Dialog::LoadAnyway}, {"Cancel", Dialog::Cancel}});
+			using Decision = SessionControls::LoadDecision;
+			scene.value()->Controls().FinishLoadDecision(choice == Dialog::SaveFirst ? Decision::SaveFirst :
+				choice == Dialog::LoadAnyway ? Decision::LoadAnyway : Decision::Cancel);
 		}
+		if (!active || window.CloseRequested()) break;
 		scene.value()->PumpDeviceAndFileControls();
+		if (window.CloseRequested()) break;
+		if (scene.value()->Controls().ConsumeSavedLoadContinuation())
+			scene.value()->Controls().PickSessionForLoad();
+		if (auto path = scene.value()->Controls().TakeSessionLoadPreflightPath(); !path.empty())
+		{
+			const auto identity = scene.value()->LoadPreflightIdentity();
+			try
+			{
+				const auto accepted = scene.value()->AcceptedRigSnapshot();
+				const auto runtimeRate = scene.value()->GetAudioStreamParams().SampleRate;
+				const auto rate = runtimeRate ? runtimeRate : accepted ? accepted->Rig.User.Audio.SampleRate : 0u;
+				const auto expectedSampleRate = rate ? std::optional{rate} : std::nullopt;
+				auto& job = loadFiles.emplace_back();
+				job.Scene = scene.value()->Identity();
+				job.Operation = identity.value();
+				job.Prompts = std::make_shared<InteractiveLoadDialogs::Exchange>();
+				job.Result = std::async(std::launch::async,
+					[path = std::move(path), stop = job.Cancellation.get_token(), prompts = job.Prompts, expectedSampleRate] {
+					SessionLoadFiles files;
+					files.Path = path;
+					if (stop.stop_requested()) return files;
+					files.Jam = LoadJamFile(path);
+					if (files.Jam && !stop.stop_requested())
+					{
+						// Leave headroom for the live scene, incoming Loop buffers and plugins.
+						MEMORYSTATUSEX memory{sizeof(memory)};
+						const auto budget = GlobalMemoryStatusEx(&memory)
+							? (std::min)({memory.ullAvailPhys, memory.ullAvailPageFile, memory.ullAvailVirtual}) / 2
+							: io::IoSessionLoader::DefaultPreparedMediaBudget;
+						files.Media.emplace(io::IoSessionLoader::PrepareMedia(*files.Jam, utils::ToVerbatimPath(utils::GetParentDirectory(path)),
+							stop, [&](const auto& issue) { return prompts->Ask(issue, stop); }, expectedSampleRate, budget));
+					}
+					return files;
+				});
+			}
+			catch (const std::exception& error)
+			{
+				if (!loadFiles.empty() && !loadFiles.back().Result.valid()) loadFiles.pop_back();
+				scene.value()->FinishSessionLoad(false, "Could not start session preflight: " + std::string(error.what()));
+			}
+		}
+		for (auto it = loadFiles.begin(); it != loadFiles.end();)
+		{
+			const bool current = it->Scene == scene.value()->Identity() &&
+				scene.value()->LoadPreflightIdentity() == it->Operation;
+			if (!current) it->Cancellation.request_stop();
+			else it->Prompts->Pump(window, it->Cancellation, prompt);
+			if (!active || window.CloseRequested()) break;
+			if (it->Result.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) { ++it; continue; }
+			const bool cancelled = it->Cancellation.stop_requested();
+			auto completion = std::move(it->Result);
+			it = loadFiles.erase(it);
+			if (!current) continue;
+			if (cancelled)
+			{
+				scene.value()->FinishSessionLoad(false, "Load cancelled");
+				continue;
+			}
+			std::shared_ptr<Scene> replacement;
+			try
+			{
+				auto files = completion.get();
+				if (!files.Jam || !files.Media) throw std::runtime_error("The JAM could not be read");
+				if (window.CloseRequested()) break;
+				const auto accepted = scene.value()->AcceptedRigSnapshot();
+				if (!accepted) throw std::runtime_error("The live rig is unavailable");
+				io::IoSessionLoader::SkipCounts skipped{};
+				io::IoSessionLoader::SkipCounts recovered{};
+				auto loaded = Scene::FromFile(sceneParams, std::move(*files.Jam), accepted->Rig,
+					utils::GetParentDirectory(files.Path), saveRig, &*files.Media, &skipped,
+					[&](const auto& issue) { return Dialog::Resolve(window, issue, prompt); },
+					&recovered, scene.value()->GetAudioStreamParams().SampleRate);
+				if (!loaded) throw std::runtime_error("The session could not be reconstructed");
+				replacement = std::move(*loaded);
+				if (!window.CloseRequested() && scene.value()->AdmitPreparedSessionLoad(std::move(files.Path), accepted))
+					loadCandidate.emplace(SessionLoadCandidate{std::move(replacement), accepted, skipped, recovered});
+			}
+			catch (const InteractiveLoadDialogs::LoadCancelled&)
+			{ scene.value()->FinishSessionLoad(false, "Load cancelled"); }
+			catch (const std::exception& error)
+			{ scene.value()->FinishSessionLoad(false, "Load failed; current session retained: " + std::string(error.what())); }
+			catch (...) { scene.value()->FinishSessionLoad(false, "Load failed; current session retained"); }
+			if (replacement) replacement->Shutdown();
+		}
+		if (!active || window.CloseRequested()) break;
 		const auto pendingJamPath = scene.value()->Controls().TakeReadySessionLoad();
 		if (!pendingJamPath.empty())
 		{
-			std::optional<std::shared_ptr<Scene>> replacement;
-			std::string loadError;
-			try
+			if (window.CloseRequested()) break;
+			if (!loadCandidate || loadCandidate->AcceptedRig != scene.value()->AcceptedRigSnapshot())
 			{
-				auto selectedJam = LoadJamFile(pendingJamPath);
-				if (selectedJam)
-				{
-					const auto activeRig = scene.value()->AcceptedRigSnapshot();
-					replacement = Scene::FromFile(sceneParams, std::move(*selectedJam),
-						activeRig ? activeRig->Rig : rig, utils::GetParentDirectory(pendingJamPath), saveRig);
-				}
+				scene.value()->FinishSessionLoad(false, "Load cutover changed; current session retained");
+				discardCandidate();
 			}
-			catch (const std::exception& error) { loadError = error.what(); }
-			catch (...) { loadError = "Unknown construction error"; }
-			if (!replacement)
-				scene.value()->FinishSessionLoad(false, "Load failed; current session retained: " + loadError);
 			else
 			{
-				if (defaults) replacement.value()->SetLogging(defaults->Logging);
+				auto& replacement = loadCandidate->Replacement;
+				if (defaults) replacement->SetLogging(defaults->Logging);
+				const auto playback = scene.value()->PlaybackForSessionLoad();
+				const bool requestedPlayback = scene.value()->RequestedPlaybackForSessionLoad();
+				const auto previousStream = scene.value()->GetAudioStreamParams();
 				scene.value()->FinishSessionLoad(true);
-				scene.value()->Shutdown(replacement.value().get());
+				scene.value()->Shutdown(replacement.get());
+				const bool teardownConfirmed = scene.value()->AudioTeardownConfirmed();
 				if (scene.value()->JobThreadFailed()) break; // Keep outgoing failure for owner notification below.
+				if (window.CloseRequested()) break;
 				rigDefaultSave.PollLoadedPath(scene.value()->Identity()); // Replacement carries this accepted rig.
-				window.ReplaceScene(*replacement.value());
+				window.ReplaceScene(*replacement);
 				scene = std::move(replacement);
+				const auto skipped = loadCandidate->Skipped;
+				const auto recovered = loadCandidate->Recovered;
+				loadCandidate.reset();
 				rigDefaultSave.InvalidateSavedRevision();
 				vst::DrainUiThreadDestroyQueue();
 				scene.value()->Controls().SetSessionSaveFolder(utils::GetParentDirectory(pendingJamPath));
 				scene.value()->Controls().SetCurrentJamPath(pendingJamPath);
 				configureDefaultJamSave();
-				scene.value()->InitGlobalKeyCapture();
-				// Preserve rig hardware choices and inventory across loaded content.
-				scene.value()->InitAudio(false, nullptr, true);
-				const bool started = scene.value()->GetAsioOpenReport().StartedParams.has_value();
-				scene.value()->Controls().ReportFileOutcome(started ? "Loaded session (check log for asset warnings)" : "Loaded session; audio stopped, retry available");
+				const bool activated = window.ActivatePreparedSession(playback, previousStream, teardownConfirmed,
+					requestedPlayback);
+				if (window.CloseRequested()) break;
+				if (activated) scene.value()->InitGlobalKeyCapture();
+				using Playback = audio::AudioHost::InitialPlayback;
+				std::string status = "Loaded session";
+				if (recovered.AudioLoops || recovered.MidiStreams || recovered.VstPlugins)
+					status += " (recovered " + std::to_string(recovered.AudioLoops) + " WAV, " +
+						std::to_string(recovered.MidiStreams) + " MIDI, " + std::to_string(recovered.VstPlugins) + " VST paths)";
+				if (recovered.PendingMidiRacks)
+					status += "; MIDI racks awaiting activation: " + std::to_string(recovered.PendingMidiRacks);
+				if (skipped.AudioLoops || skipped.MidiStreams || skipped.VstPlugins)
+					status += " (skipped " + std::to_string(skipped.AudioLoops) + " WAV, " +
+						std::to_string(skipped.MidiStreams) + " MIDI, " + std::to_string(skipped.VstPlugins) + " VST)";
+				if (!activated) status += "; session worker unavailable, restart to recover audio";
+				else if (!teardownConfirmed) status += "; previous audio device could not close, restart to recover audio";
+				else if (scene.value()->PlaybackForSessionLoad() == Playback::Offline) status += "; audio stopped, retry available";
+				else if (scene.value()->PlaybackForSessionLoad() == Playback::Paused) status += "; audio paused";
+				scene.value()->Controls().ReportFileOutcome(status);
 			}
 		}
+		else if (loadCandidate && !scene.value()->SessionLoadPending()) discardCandidate();
 
 		if (rigDefaultSave.Poll(*scene.value(), window.GetWindowHandle(), *defaults)) { rigReadyForDefaults = true; defaultsValid = true; hardwareDefaults->store(std::make_shared<const io::InitFile>(*defaults), std::memory_order_release); }
 		if (!rigDefaultSave.Busy() && scene.value()->ConsumeRigSaveRequest())
@@ -1233,7 +1448,10 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	// Shutdown stops the audio callback before it closes VST editor windows and
 	// releases their plugins, while this main thread's COM STA is still valid.
 	consoleCommands.Close();
+	for (auto& job : loadFiles) job.Cancellation.request_stop();
 	scene.value()->Shutdown();
+	discardCandidate();
+	loadFiles.clear();
 	consoleWindow.RetainOutputForExit(*consoleLines);
 	consoleWindow.Destroy();
 

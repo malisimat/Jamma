@@ -89,9 +89,16 @@ std::vector<std::string> GuiLabel::WrapText(const std::string& text, float width
 
 		std::string line;
 		size_t lastSpace = std::string::npos;
+		bool explicitBreak = false;
 		while (offset < text.size())
 		{
 			const char ch = text[offset];
+			if (ch == '\n')
+			{
+				++offset;
+				explicitBreak = true;
+				break;
+			}
 			if (measure(line + ch) <= width || line.empty())
 			{
 				line.push_back(ch);
@@ -109,7 +116,7 @@ std::vector<std::string> GuiLabel::WrapText(const std::string& text, float width
 			break;
 		}
 
-		if (line.empty()) break;
+		if (line.empty() && !explicitBreak) break;
 		lines.push_back(std::move(line));
 	}
 
@@ -328,10 +335,10 @@ void GuiLabel::SyncVertexArray()
 		const auto lines = WrapText(next, width, _LineCapacity(*font),
 			[&font](const std::string& text) { return font->MeasureString(text); });
 		next.clear();
-		for (const auto& line : lines)
+		for (size_t index = 0; index < lines.size(); ++index)
 		{
-			if (!next.empty()) next.push_back('\n');
-			next += line;
+			if (index != 0u) next.push_back('\n');
+			next += lines[index];
 		}
 	}
 	else if (_ellipsize)

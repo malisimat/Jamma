@@ -115,7 +115,7 @@ namespace vst
 		bool ClearInactiveRackRoutes(std::uint64_t revision);
 		bool RecoverRack(std::uint64_t revision, std::size_t retiredDestinations);
 		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, const Format& format,
-			const std::string& ownerName, const std::function<void()>& chainReady);
+			const std::string& ownerName, const std::function<void()>& chainReady, bool retainUnavailable = true);
 		// A nonempty serialized state can fail to decode. Only unpublished processors
 		// use this path. nullptr means there was no failure.
 		static const char* RestoreUnpublishedState(IVstPlugin& plugin,

@@ -22,6 +22,8 @@ namespace utils
 
 	std::wstring GetPath(PathType pathType);
 	std::wstring GetParentDirectory(std::wstring dir);
+	// Keeps an absolute drive or UNC path usable even when a child crosses MAX_PATH.
+	std::wstring ToVerbatimPath(const std::wstring& path);
 	// Relative/invalid/unavailable directories leave the dialog's normal location intact.
 	bool IsUsableDialogDirectory(const std::wstring& directory);
 	// Shows a native folder-picker dialog.
@@ -30,7 +32,8 @@ namespace utils
 	// Shows a native file-picker dialog for VST plugins.
 	// Opening a .vst3 folder selects its outer bundle; files retain normal behavior.
 	// Returns the chosen plugin path, or an empty wstring if the user cancelled.
-	std::wstring PickFile(const std::wstring& title = L"Choose VST plugin");
+	std::wstring PickFile(const std::wstring& title = L"Choose VST plugin", HWND owner = nullptr);
+	std::wstring PickMediaFile(const std::wstring& title, bool midi, HWND owner);
 	// Shows a native file-picker restricted to Jamma session manifests.
 	std::wstring PickJamFile(const std::wstring& title = L"Load JAM session");
 }

@@ -47,10 +47,17 @@ namespace audio
 			_resetRequested.store(true, std::memory_order_release);
 			return;
 		}
-		// Buffer creation can report the prepared rate before the first start.
-		// Preserve notifications raised during start itself and every later resume.
-		if (_firstStart) { _resetRequested.store(false, std::memory_order_release); _firstStart = false; }
+		FinishPreparationFromOwner();
 		startStream();
+	}
+
+	void AsioStream::Backend::FinishPreparationFromOwner() noexcept
+	{
+		if (std::this_thread::get_id() != _owner || !_preparing) return;
+		// Buffer creation may report the prepared rate. Keep later notifications
+		// even if the owner leaves this stream paused before its first start.
+		_resetRequested.store(false, std::memory_order_release);
+		_preparing = false;
 	}
 
 	void AsioStream::Backend::StopFromOwner()

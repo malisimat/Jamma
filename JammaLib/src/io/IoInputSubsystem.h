@@ -77,6 +77,7 @@ namespace io
 	private:
 		static LRESULT CALLBACK _LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) noexcept;
 		static HHOOK _globalKeyHook;
+		bool _ownsGlobalKeyHook = false;
 		static std::atomic<bool> _globalInsertDown;
 		static std::atomic<bool> _globalInsertLastDispatchedDown;
 		static std::atomic<bool> _globalPageUpDown;

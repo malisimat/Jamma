@@ -1,4 +1,5 @@
 #include "Loop.h"
+#include <filesystem>
 #include "../vst/RackState.h"
 #include <algorithm>
 #include <cmath>
@@ -345,7 +346,25 @@ Loop::Loop(LoopParams params,
 	_children.push_back(_mixer);
 }
 
-std::optional<std::shared_ptr<Loop>> Loop::FromFile(LoopParams loopParams, io::JamFile::Loop loopStruct, std::wstring dir)
+std::optional<std::vector<float>> Loop::ReadSavedSamples(
+	const io::JamFile::Loop& descriptor, const std::wstring& filename,
+	std::optional<unsigned int> expectedSampleRate, std::stop_token stop,
+	const std::function<void(std::size_t)>& reserveBytes)
+{
+	if (descriptor.Length == 0ul
+		|| descriptor.BodyPlayIndex >= descriptor.Length)
+		return std::nullopt;
+
+	constexpr auto maxLoopBodySamps = constants::MaxLoopBufferSize - constants::MaxLoopFadeSamps;
+	if (descriptor.Length > maxLoopBodySamps) return std::nullopt;
+	auto decoded = io::WavReadWriter::ReadPcm16(filename, maxLoopBodySamps, descriptor.Length,
+		expectedSampleRate, stop, reserveBytes);
+	if (!decoded) return std::nullopt;
+	return std::move(std::get<0>(*decoded));
+}
+
+std::optional<std::shared_ptr<Loop>> Loop::FromFile(LoopParams loopParams, io::JamFile::Loop loopStruct,
+	std::wstring dir, const std::vector<float>* preparedSamples)
 {
 	audio::BehaviourParams behaviour;
 	audio::WireMixBehaviourParams wire;
@@ -379,13 +398,14 @@ std::optional<std::shared_ptr<Loop>> Loop::FromFile(LoopParams loopParams, io::J
 	auto mixerParams = GetMixerParams(loopParams.Size,
 		behaviour);
 
-	loopParams.Wav = utils::EncodeUtf8(dir) + "/" + loopStruct.Name;
+	loopParams.Wav = utils::EncodeUtf8((std::filesystem::path(dir) / utils::DecodeUtf8(loopStruct.Name)).make_preferred().wstring());
 	loopParams.Id = loopStruct.Id.empty() ? utils::GetGuid() : loopStruct.Id;
 	loopParams.Channel = loopStruct.Channel;
 	auto loop = std::make_shared<Loop>(loopParams, mixerParams);
 	loop->_vstRack.RestoreCapturedMidiStreamId(loopStruct.CapturedMidiStreamId);
 
-	if (!loop->Load(io::WavReadWriter()) || loopStruct.Length == 0ul
+	const bool loaded = preparedSamples ? loop->_RestoreBodySamples(*preparedSamples) : loop->Load(io::WavReadWriter());
+	if (!loaded || loopStruct.Length == 0ul
 		|| loopStruct.Length > loop->LoopLength())
 		return std::nullopt;
 
@@ -1185,8 +1205,12 @@ bool Loop::Load(const io::WavReadWriter& readWriter)
 	if (!loadOpt.has_value())
 		return false;
 
-	const auto& buffer = std::get<0>(*loadOpt);
+	return _RestoreBodySamples(std::get<0>(*loadOpt));
+}
 
+bool Loop::_RestoreBodySamples(std::span<const float> buffer)
+{
+	constexpr auto maxLoopBodySamps = constants::MaxLoopBufferSize - constants::MaxLoopFadeSamps;
 	_loopLength.store(0, std::memory_order_relaxed);
 	_bufferBank.Init();
 
@@ -1992,9 +2016,9 @@ bool Loop::UnloadManagedVstPlugin(const std::string& identity)
 	return accepted;
 }
 
-bool Loop::LoadVstPluginSynchronously(io::JamFile::VstEntry saved)
+bool Loop::LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable)
 {
-	return _vstRack.LoadVstPluginSynchronously(std::move(saved), { _sampleRate, _blockSize, 1u, vst::HostedLayoutMode::MonoFlexible }, Id());
+	return _vstRack.LoadVstPluginSynchronously(std::move(saved), { _sampleRate, _blockSize, 1u, vst::HostedLayoutMode::MonoFlexible }, Id(), retainUnavailable);
 }
 
 void Loop::UnloadVstPlugin(std::size_t index)

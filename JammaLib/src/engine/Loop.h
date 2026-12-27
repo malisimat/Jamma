@@ -13,6 +13,7 @@
 #include <mutex>
 #include <limits>
 #include <span>
+#include <stop_token>
 #include "ActionReceiver.h"
 #include "../base/BounceWriter.h"
 #include "Tweakable.h"
@@ -96,7 +97,12 @@ namespace engine
 	public:
 		static std::optional<std::shared_ptr<Loop>> FromFile(LoopParams loopParams,
 			io::JamFile::Loop loopStruct,
-			std::wstring dir);
+			std::wstring dir,
+			const std::vector<float>* preparedSamples = nullptr);
+		static std::optional<std::vector<float>> ReadSavedSamples(
+			const io::JamFile::Loop& descriptor, const std::wstring& filename,
+			std::optional<unsigned int> expectedSampleRate = {}, std::stop_token stop = {},
+			const std::function<void(std::size_t)>& reserveBytes = {});
 		static audio::AudioMixerParams GetMixerParams(utils::Size2d loopSize,
 			audio::BehaviourParams behaviour);
 
@@ -312,7 +318,7 @@ namespace engine
 			std::vector<std::uint8_t> initialState = {});
 		// Startup-only: synchronously construct and publish one plugin before this
 		// loop can enter an audio snapshot.
-		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved);
+		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable = true);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		bool LoadManagedVstPlugin(std::wstring path, const std::string& identity = {});
@@ -520,6 +526,7 @@ namespace engine
 
 
 	private:
+		bool _RestoreBodySamples(std::span<const float> samples);
 		std::size_t _CollectAudioSourceCaptures(); // Off callback only.
 		void _InvalidateAudioSource() noexcept;
 		void _CopySpectralSourceAtAudioBoundary() noexcept;

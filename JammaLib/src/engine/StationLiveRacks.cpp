@@ -951,7 +951,8 @@ void StationLiveRacks::_CompleteCapturedRack(CapturedRack& capture, const std::s
 		capture.Retry = true;
 		if (capture.CopyForSharedPlayback) capture.Job.reset();
 		_station._PublishAudioState();
-		_rackTemplateDiagnostic = "The recorded VST rack is unavailable. The capture was retained. Use Retry VST on the recorded take.";
+		_rackTemplateDiagnostic = _station.Name() + " / MIDI channel " + std::to_string(capture.Channel + 1u) +
+			": recorded VST rack unavailable. The capture was retained. Use Retry VST on the recorded take.";
 		_ReportAutomaticRackFailure(capture.Depth, _rackTemplateDiagnostic);
 		return;
 	}

@@ -56,6 +56,7 @@ namespace audio
 		using TickCallback = std::function<void(Time streamTime, unsigned int numSamps,
 			const std::optional<io::UserConfig>& cfg,
 			const std::optional<AudioStreamParams>& params)>;
+		enum class InitialPlayback { Playing, Paused, Offline };
 
 		AudioHost(io::UserConfig userConfig);
 		~AudioHost();
@@ -66,7 +67,8 @@ namespace audio
 		// The exact shared clock is retained in the prepared callback, not copied per block.
 		// Its instance is fixed for this stream; timing geometry still changes at the boundary.
 		bool InitWithBlockAdvancement(std::shared_ptr<ninjam::NinjamController> controller,
-			std::shared_ptr<utils::Timer> clock, bool generatedRig = false, const AsioInventory* inventory = nullptr, bool exactSelection = false);
+			std::shared_ptr<utils::Timer> clock, bool generatedRig = false, const AsioInventory* inventory = nullptr,
+			bool exactSelection = false, InitialPlayback playback = InitialPlayback::Playing);
 		// Callback-only compatibility seam: caller retains the clock.
 		static void AdvanceBlock(utils::Timer* clock, unsigned int numSamps);
 		const AsioOpenReport& GetAsioOpenReport() const noexcept { return _asioOpenReport; }
@@ -74,16 +76,22 @@ namespace audio
 		// retained because replacement could not establish a teardown barrier.
 		bool LastInitReplacedStream() const noexcept { return _lastInitReplacedStream; }
 		void Close();
+		bool TeardownConfirmed();
+		void BlockAudioAfterUnconfirmedTeardown();
+		void SelectRetainedStream(const AudioStreamParams& stream);
 		struct QuiescenceState
 		{
 			bool WasRunning = false;
 			bool AdmissionWasOpen = false;
+			std::uint64_t Generation = 0;
+			std::uint64_t PreviousGeneration = 0;
 		};
 		// Serialized control owner only; caller excludes job/session/MIDI writers.
 		bool BeginQuiescence(QuiescenceState& state, std::string& error);
-		bool EndQuiescence(const QuiescenceState& state, std::string& error);
+		bool EndQuiescence(const QuiescenceState& state, std::string& error,
+			const std::function<bool()>& playbackRequested = {});
 		bool Reconfigure(const io::UserConfig::AudioSettings& settings, std::string& error,
-			std::uint64_t settingsRevision = 0u);
+			std::uint64_t settingsRevision = 0u, QuiescenceState* operation = nullptr);
 		enum class LatencyChange { Applied, Deferred, Failed };
 		bool IsLatencyOnlyChange(const io::UserConfig::AudioSettings& settings);
 		LatencyChange ApplyLatencySettings(const io::UserConfig::AudioSettings& settings,
@@ -230,7 +238,8 @@ namespace audio
 		void AdoptLocalSourceMasterAtAudioBoundary(
 			const std::vector<std::shared_ptr<engine::Station>>& stations, unsigned long length) noexcept;
 		bool _Init(std::shared_ptr<ninjam::NinjamController> controller, TickCallback tickCallback,
-			std::shared_ptr<utils::Timer> clock, bool generatedRig, const AsioInventory* inventory, bool exactSelection);
+			std::shared_ptr<utils::Timer> clock, bool generatedRig, const AsioInventory* inventory, bool exactSelection,
+			InitialPlayback playback = InitialPlayback::Playing);
 		friend class LocalMasterPromotionSafetyTestAccess;
 		bool TryEnterCallback() noexcept;
 		void PrepareStream(const AudioStreamParams& params);
@@ -345,6 +354,7 @@ namespace audio
 		AsioInventory _asioInventory; // lifecycle owner writes; UI reads under control exclusion
 		bool _backendLifetimeUncertain = false;
 		bool _backendResetObserved = false; // Serialized lifecycle owner.
+		std::uint64_t _nextQuiescenceGeneration = 0, _activeQuiescenceGeneration = 0; // Guarded by _audioMutex.
 		friend class AsioStreamTestAccess;
 		std::chrono::steady_clock::time_point _deviceChangeUntil{}, _lastDeviceHeartbeatAt{};
 		std::chrono::milliseconds _deviceStallThreshold{500};

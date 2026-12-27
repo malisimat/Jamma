@@ -37,9 +37,9 @@ bool SessionControl::PauseAudio(audio::AudioHost& audio, std::string& error)
 
 SessionControl::AudioRestoration SessionControl::RestoreAudio(audio::AudioHost& audio, std::string& error)
 {
-	const bool success = !_paused || audio.EndQuiescence(_pause, error);
-	const bool admissionRestored = _paused && success && _pause.AdmissionWasOpen;
-	_paused = false;
+	const bool held = std::exchange(_paused, false);
+	const bool success = !held || audio.EndQuiescence(_pause, error, [this] { return PlaybackRequested(); });
+	const bool admissionRestored = held && success && _pause.AdmissionWasOpen && PlaybackRequested();
 	return {success, admissionRestored};
 }
 
@@ -50,6 +50,8 @@ void SessionControl::Finish(io::IoInputSubsystem& input, std::optional<std::uint
 	ReleaseWriter();
 	_kind = None;
 	_loadReady = false;
+	_pendingLoadRig.reset();
+	_pendingLoadPath.clear();
 	_admissionPending.store(false, std::memory_order_release);
 }
 
@@ -57,6 +59,8 @@ void SessionControl::FinishReplacement()
 {
 	// Replacement keeps the old input gate closed and abandons its paused stream.
 	_paused = _loadReady = false;
+	_pendingLoadRig.reset();
+	_pendingLoadPath.clear();
 	ReleaseWriter();
 	_kind = None;
 }
@@ -82,7 +86,7 @@ void SessionControl::_RefreshMidiIfNeeded(StationAccess access, const Effects& e
 		auto failed = std::make_shared<MidiState>(*previous); failed->Connection.Inventory.Error = inventory.Error;
 		_midiState.store(failed, std::memory_order_release); return;
 	}
-	if (!midi::MidiRefreshPolicy::ShouldRefresh(previous->Connection, inventory, requested))
+	if (previous->Connection.Accepted && !midi::MidiRefreshPolicy::ShouldRefresh(previous->Connection, inventory, requested))
 	{
 		if (!previous->Connection.Inventory.Error.empty())
 		{
@@ -135,12 +139,16 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 	if (quitting) return;
 	for (const auto& station : access.Stations)
 		if (station) station->FlushPendingLostLiveMidiNotes();
+	const auto settleAdmission = [&] {
+		return !PlaybackRequested() || (!_explicitAudioRecovery.load(std::memory_order_acquire) &&
+			_audio->ReopenCallbackAdmission());
+	};
 	const auto accepted = _rig->Accepted();
 	if (!accepted)
 	{
 		// Reset can remove the rig while this job owns admission closure.
 		if (_sourceLossRecoveryGateClosed && _audio->CallbackAdmissionIsQuiescent() &&
-			_audio->ReopenCallbackAdmission()) _sourceLossRecoveryGateClosed = false;
+			settleAdmission()) _sourceLossRecoveryGateClosed = false;
 		return;
 	}
 	const auto controlBoundaryPending = [&accepted]() {
@@ -196,7 +204,7 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 			station->AcknowledgeAudioBoundary();
 			station->ReleaseRetiredAudioStates();
 		}
-	if (!pending() && _audio->ReopenCallbackAdmission()) _sourceLossRecoveryGateClosed = false;
+	if (!pending() && settleAdmission()) _sourceLossRecoveryGateClosed = false;
 }
 
 void SessionControl::PumpMidi(StationAccess access)
@@ -215,26 +223,33 @@ void SessionControl::PumpSerial(StationAccess access)
 	_input->PumpSerial(_audio->GetStreamParams(), access.Mutex);
 }
 
-bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& ninjam, const std::shared_ptr<utils::Timer>& clock, bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection, StationAccess access, const Effects& effects)
+bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& ninjam, const std::shared_ptr<utils::Timer>& clock,
+	bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection, StationAccess access, const Effects& effects,
+	audio::AudioHost::InitialPlayback playback)
 {
 	_audio->Recording().Stop();
+	_playbackRequested.store(playback != audio::AudioHost::InitialPlayback::Paused, std::memory_order_release);
 	if (inventory) _deviceInventory = *inventory;
 	_devicePageDirty = true;
 	const auto previousMidi = _midiState.load(std::memory_order_acquire);
-	// Setup audio engine which starts device
-	bool started = false;
 	{
 		std::scoped_lock lock(access.Mutex);
 		_audio->CloseCallbackAdmission();
 		_sourceLossRecoveryGateClosed = true;
-		started = _audio->InitWithBlockAdvancement(ninjam,
-			clock, generatedRig, inventory, exactSelection);
-		if (!started)
-		{
-			const auto& report = _audio->GetAsioOpenReport();
-			_Notice("Audio device",report.Attempts.empty() ? "Audio device could not be started; retry in settings" : report.Attempts.back().Error);
-		}
-		if (_audio->GetAsioInventory().EnumerationError.empty()) _deviceInventory = _audio->GetAsioInventory();
+	}
+	// The lifecycle writer excludes the job during driver and plugin calls.
+	bool started = _audio->InitWithBlockAdvancement(ninjam,
+		clock, generatedRig, inventory, exactSelection, playback);
+	if (IsReplacing()) return false;
+	if (!started && playback != audio::AudioHost::InitialPlayback::Offline)
+	{
+		const auto& report = _audio->GetAsioOpenReport();
+		_Notice("Audio device",report.Attempts.empty() ? "Audio device could not be started; retry in settings" : report.Attempts.back().Error);
+	}
+	if (_audio->GetAsioInventory().EnumerationError.empty()) _deviceInventory = _audio->GetAsioInventory();
+	if (started) started = _InitInputs(generatedRig);
+	{
+		std::scoped_lock lock(access.Mutex);
 		if (!started && !_audio->LastInitReplacedStream())
 		{
 			// Stop failure is unknown availability, not a confirmed replacement.
@@ -259,15 +274,12 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 					_audioStreamEpoch, started ? actual.Name : std::string(), started ? actual.NumInputChannels : 0u);
 	}
 
-	if (started) {
-		InitMidi(generatedRig);
-
-	}
-	else
+	if (IsReplacing()) return false;
+	if (!started)
 	{
 		_midiInputInventory.reset();
 		CloseMidi();
-		_midiState.store( std::make_shared<const MidiState>(), std::memory_order_release);
+		_midiState.store(std::make_shared<const MidiState>(), std::memory_order_release);
 	}
 	const auto midiState = _midiState.load(std::memory_order_acquire);
 	const auto actualInputs = started ? _audio->GetStreamParams().NumInputChannels : 0u;
@@ -295,55 +307,102 @@ void SessionControl::CloseAudio()
 	_audio->Recording().Stop();
 	CloseMidi();
 	_audio->Close();
+	if (_savePublication.valid())
+	{
+		// The window has closed admission and retired the device. Wait for the
+		// detached transaction before the app writes its exit defaults.
+		auto publication = _TakeSavePublication();
+		_RecordSaveOutcome(publication);
+		_paused = false;
+		Begin(None);
+	}
 }
 
 void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effects)
 {
-	if (Current() != None || HoldsWriter() || IsReplacing() || RigSaveInProgress() || RigSaveDialogOpen()) return;
-	std::unique_lock lifecycle(_lifecycleMutex, std::try_to_lock);
-	if (!lifecycle.owns_lock() || !_rig->EditsEnabled() || effects.CheckEligibility().StructuralBusy) return;
-	auto* device = _audio ? _audio->GetDevice() : nullptr;
+	if (IsReplacing() || RigSaveInProgress() || RigSaveDialogOpen() || _manualPlaybackTransition) return;
+	const bool fileOperation = Current() == Save || Current() == Load;
+	if (fileOperation && !PlaybackRequested()) return;
+	if (HoldsWriter() && fileOperation)
+	{
+		// The file operation owns the stop. A newer Pause can cancel its
+		// restart, while Resume must wait for the operation to finish.
+		_playbackRequested.store(false, std::memory_order_release);
+		return;
+	}
+	if ((Current() != None && Current() != LoadPreflight && !fileOperation) || HoldsWriter()) return;
+	_writer = std::unique_lock(_lifecycleMutex, std::try_to_lock);
+	if (!HoldsWriter()) return;
+	struct PlaybackTransition
+	{
+		SessionControl& Control;
+		~PlaybackTransition()
+		{
+			Control._manualPlaybackTransition = false;
+			Control.ReleaseWriter();
+		}
+	} transition{*this};
+	_manualPlaybackTransition = true;
+	if (!_rig->EditsEnabled() || effects.CheckEligibility().StructuralBusy) return;
+	const auto* device = _audio ? _audio->GetDevice() : nullptr;
 	if (!device || !device->IsOpen() || _audio->IsCallbackRecoveryBlocked()) return;
-	// Stop the device on the window owner; no Scene lock is held while the
-	// backend waits for the final callback. No pause state is saved in the jam.
 	const bool running = device->IsRunning();
-	if (running) _audio->Recording().Stop();
-	if (!running)
+	if (!running && fileOperation) return;
+	_playbackRequested.store(!running, std::memory_order_release);
+	std::string error;
+	audio::AudioHost::QuiescenceState state;
+	// Drain engine callbacks before touching their MIDI state and stop the
+	// driver on the window owner without holding the Scene lock.
+	if (_audio->BeginQuiescence(state, error))
+	{
+		if (running ? _audio->EndQuiescence(state, error, [this] { return PlaybackRequested(); })
+			: _ResumePausedAudio(state, access, error)) return;
+	}
+	if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
+	_SetDeviceStatus(error);
+	_Notice("Audio", error);
+}
+
+bool SessionControl::_ResumePausedAudio(audio::AudioHost::QuiescenceState& state, StationAccess access, std::string& error)
+{
+	try
 	{
 		std::scoped_lock midiLifecycle(_midiLifecycleMutex);
-		// Discard monitoring events accumulated while callbacks were stopped and
-		// release held notes before the first resumed block. Join MIDI producers
-		// before taking the Scene lock, as in the session-operation boundary.
+		// Discard events accumulated while callbacks were stopped before
+		// allowing the first resumed block to dispatch monitoring MIDI.
 		_input->SuspendMidiDispatch();
 		{
 			std::scoped_lock lock(access.Mutex);
 			for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
+			state.AdmissionWasOpen = !_sourceLossRecoveryGateClosed;
 		}
 		_input->ResumeMidiDispatch();
 	}
-	if (running)
+	catch (const std::exception& dispatchError)
 	{
-		if (!device->Pause()) _Notice("Audio", "Audio could not pause");
-		return;
+		error = "MIDI dispatch could not resume: " + std::string(dispatchError.what());
+		_playbackRequested.store(false, std::memory_order_release);
+		std::string restoreError;
+		if (!_audio->EndQuiescence(state, restoreError, [this] { return PlaybackRequested(); }))
+			error += ". " + restoreError;
+		return false;
 	}
+	state.WasRunning = true;
+	return _audio->EndQuiescence(state, error, [this] { return PlaybackRequested(); });
+}
 
+void SessionControl::StartPreparedSessionAudio(StationAccess access, const Effects& effects)
+{
+	if (IsReplacing()) return;
+	_playbackRequested.store(true, std::memory_order_release);
+	if (!_audio->GetStreamParams().SampleRate) return;
 	std::string error;
 	audio::AudioHost::QuiescenceState state;
-	bool resumed = false;
-	{
-		std::scoped_lock lock(access.Mutex);
-		if (_audio->BeginQuiescence(state, error))
-		{
-			state.WasRunning = true;
-			resumed = _audio->EndQuiescence(state, error);
-		}
-	}
-	if (!resumed)
-	{
-		if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
-		_SetDeviceStatus(error);
-		_Notice("Audio", error);
-	}
+	if (_audio->BeginQuiescence(state, error) && _ResumePausedAudio(state, access, error)) return;
+	if (PlaybackRequested()) RequireExplicitAudioRecovery();
+	if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
+	_SetDeviceStatus(error);
+	_Notice("Audio", error);
 }
 
 bool SessionControl::_RecordingStartAllowed(const audio::AudioStreamParams& actual) const
@@ -404,7 +463,7 @@ void SessionControl::_PumpOutputRecording(const audio::AudioStreamParams& actual
 	const auto operation = Current();
 	if (_audioResetPending || IsReplacing() || _audio->IsCallbackRecoveryBlocked() ||
 		!device || !device->IsRunning() ||
-		(operation != None && operation != Midi && operation != AudioRefresh &&
+		(operation != None && operation != Midi && operation != AudioRefresh && operation != LoadPreflight && operation != Load &&
 			!(operation == Audio && _audio->IsLatencyOnlyChange(_submittedAudio.Value))))
 		recorder.Stop();
 	const auto previous = recorder.Current();
@@ -498,7 +557,19 @@ void SessionControl::RequestSave(bool chooseFolder, bool asDefault, const Effect
 	ReportFileStatus("Waiting to capture session");
 }
 
-void SessionControl::CompleteSessionSave(bool success, const std::wstring& path, const std::string& error, std::wstring folder, bool asDefault)
+SessionControl::DefaultJamWriteResult SessionControl::_WriteStartupDefault(const DefaultJamSaver& saveDefault,
+	const std::wstring& path)
+{
+	if (!saveDefault) return false;
+	try { return saveDefault(path); }
+	catch (const std::exception& failure)
+	{ std::cout << "[SESSION] Startup default update failed: " << failure.what() << std::endl; }
+	catch (...) { std::cout << "[SESSION] Startup default update failed" << std::endl; }
+	return false;
+}
+
+void SessionControl::CompleteSessionSave(bool success, const std::wstring& path, const std::string& error,
+	std::wstring folder, bool asDefault, std::optional<DefaultJamWriteResult> defaultWrite)
 {
 	if (!success) { ReportFileOutcome(error); return; }
 	_sessionSaveFolder = std::move(folder);
@@ -507,20 +578,56 @@ void SessionControl::CompleteSessionSave(bool success, const std::wstring& path,
 	_currentJamPath = path;
 	if (asDefault)
 	{
-		if (_defaultJamSaver(path)) ReportFileOutcome("Saved startup jam " + utils::EncodeUtf8(path));
+		auto written = defaultWrite ? std::move(*defaultWrite) : _WriteStartupDefault(_defaultJamSaver, path);
+		if (written.Success)
+		{
+			if (written.Defaults && _defaultJamApplied) _defaultJamApplied(*written.Defaults);
+			ReportFileOutcome("Saved startup jam " + utils::EncodeUtf8(path));
+		}
 		else ReportFileOutcome("Jam saved at " + utils::EncodeUtf8(path) + "; startup default unchanged");
 	}
 	else ReportFileOutcome("Saved " + utils::EncodeUtf8(path));
+}
+
+bool SessionControl::BeginLoadDecision()
+{
+	if (Current() != None || HoldsWriter() || IsReplacing() || !_rig->EditsEnabled())
+	{
+		ReportFileOutcome("Another operation is busy");
+		return false;
+	}
+	if (_effects.CheckEligibility && _effects.CheckEligibility().CaptureBusy)
+	{
+		ReportFileOutcome("Load unavailable during capture or pending actions");
+		return false;
+	}
+	Begin(LoadPicking);
+	return true;
+}
+
+void SessionControl::FinishLoadDecision(LoadDecision choice)
+{
+	if (Current() != LoadPicking) return;
+	Begin(None);
+	if (IsReplacing()) return;
+	if (choice == LoadDecision::SaveFirst)
+	{
+		RequestSave(false, false, _effects);
+		_loadAfterSave = Current() == Save;
+	}
+	else if (choice == LoadDecision::LoadAnyway) PickSessionForLoad(_effects);
 }
 
 void SessionControl::PickSessionForLoad(const Effects& effects)
 {
 	if (Current() != SessionControl::None || !_rig->EditsEnabled()) { ReportFileOutcome("Another operation is busy"); return; }
 	if (effects.CheckEligibility().CaptureBusy) { ReportFileOutcome("Load unavailable during capture or pending actions"); return; }
-	Begin(SessionControl::Load);
-	try { _pendingLoadPath = utils::PickJamFile(); }
+	Begin(LoadPicking);
+	std::wstring selected;
+	try { selected = utils::PickJamFile(); }
 	catch (...) { Begin(SessionControl::None); throw; }
-	if (_pendingLoadPath.empty()) Begin(SessionControl::None);
+	Begin(None);
+	if (!IsReplacing()) RequestSessionLoad(std::move(selected), effects);
 }
 
 void SessionControl::RequestSessionLoad(std::wstring path, const Effects& effects)
@@ -528,7 +635,35 @@ void SessionControl::RequestSessionLoad(std::wstring path, const Effects& effect
 	if (path.empty()) return;
 	if (Current() != SessionControl::None || !_rig->EditsEnabled()) { ReportFileOutcome("Another operation is busy"); return; }
 	if (effects.CheckEligibility().CaptureBusy) { ReportFileOutcome("Load unavailable during capture or pending actions"); return; }
-	_pendingLoadPath = std::move(path); Begin(SessionControl::Load);
+	_pendingLoadPath = std::move(path);
+	NextIdentity();
+	Begin(LoadPreflight);
+	ReportFileStatus("Checking session files");
+}
+
+std::wstring SessionControl::TakeSessionLoadPreflightPath()
+{
+	return Current() == LoadPreflight ? std::exchange(_pendingLoadPath, {}) : std::wstring();
+}
+
+bool SessionControl::AdmitPreparedSessionLoad(std::wstring path, std::shared_ptr<const RigSnapshot> rig,
+	const Effects& effects)
+{
+	if (Current() != LoadPreflight || IsReplacing()) return false;
+	const auto eligibility = effects.CheckEligibility();
+	const auto* device = _audio->GetDevice();
+	if (!rig || rig != _rig->Accepted() || !_rig->EditsEnabled() || eligibility.CaptureBusy || eligibility.StructuralBusy ||
+		(device && device->ResetRequested()))
+	{
+		ReportFileOutcome("Session changed during load preparation; current session retained");
+		Begin(None);
+		return false;
+	}
+	_pendingLoadPath = std::move(path);
+	_pendingLoadRig = std::move(rig);
+	Begin(Load);
+	ReportFileStatus("Waiting to switch sessions");
+	return true;
 }
 
 std::wstring SessionControl::TakeReadySessionLoad()
@@ -536,7 +671,16 @@ std::wstring SessionControl::TakeReadySessionLoad()
 	return LoadReady() ? std::exchange(_pendingLoadPath, {}) : std::wstring();
 }
 
-bool SessionControl::FinishOperation(std::string* restorationError, StationAccess access)
+audio::AudioHost::InitialPlayback SessionControl::PlaybackForSessionLoad() const
+{
+	using Playback = audio::AudioHost::InitialPlayback;
+	const auto* device = _audio->GetDevice();
+	if (!device || !device->IsOpen() || !_audio->GetStreamParams().SampleRate ||
+		device->ResetRequested() || _audio->IsCallbackRecoveryBlocked()) return Playback::Offline;
+	return PlaybackRequested() ? Playback::Playing : Playback::Paused;
+}
+
+bool SessionControl::FinishOperation(std::string* restorationError, StationAccess access, bool reportInFileStatus)
 {
 	if (Current() == SessionControl::Audio) _audioSchedule.NextChange = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
 	std::string error;
@@ -545,7 +689,9 @@ bool SessionControl::FinishOperation(std::string* restorationError, StationAcces
 	if (!restored)
 	{
 		if (restorationError) *restorationError = error;
-		_SetDeviceStatus("Stopped: " + error); ReportFileOutcome("Audio restoration failed: " + error);
+		_SetDeviceStatus("Stopped: " + error);
+		if (reportInFileStatus) ReportFileOutcome("Audio restoration failed: " + error);
+		else _Notice("Audio", "Audio restoration failed: " + error);
 		if (_rig && _effects.ApplyRuntimeAvailabilityLocked && !_audio->GetStreamParams().SampleRate)
 			_ConfirmAudioUnavailable(access, _effects);
 	}
@@ -576,13 +722,23 @@ void SessionControl::FinishSessionLoad(bool replaced, const std::string& error, 
 		_sessionReplacing.store(true, std::memory_order_release);
 		FinishReplacement();
 	}
-	else { ReportFileOutcome(error.empty() ? "Load failed; current session retained" : error); FinishOperation(nullptr, access); }
+	else
+	{
+		ReportFileOutcome(error.empty() ? "Load failed; current session retained" : error);
+		if (Current() == LoadPreflight)
+		{
+			_pendingLoadPath.clear();
+			Begin(None);
+		}
+		else FinishOperation(nullptr, access, false);
+	}
 }
 
 void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, bool quitting)
 {
 	// VST state calls may pump native messages while Save holds the boundary.
-	if (quitting || Current() == SavePreparing || (Current() == Save && HoldsWriter())) return;
+	if (quitting || IsReplacing() || Current() == SavePreparing || Current() == LoadPicking || _manualPlaybackTransition ||
+		(HoldsWriter() && !_savePublication.valid())) return;
 	const bool deviceChange = _audioChangeHintRequested.exchange(false, std::memory_order_acq_rel) && !_manualAudioRefresh;
 	if (_audio->ObserveBackendReset(deviceChange))
 	{
@@ -590,11 +746,15 @@ void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, 
 		_audioResetPending = true;
 		_SetDeviceStatus("Audio driver requested reset; suspending unavailable device");
 		std::cout << "[ASIO] driver requested reset; suspending stream on window lifecycle owner" << std::endl;
+		if (Current() == LoadPreflight)
+			FinishSessionLoad(false, "Audio device reset during load preparation; current session retained", access);
 	}
 	const auto eligibility = effects.CheckEligibility();
 	const auto now = std::chrono::steady_clock::now();
 	const auto actual = _audio->GetStreamParams();
 	_UpdateWindowPresentation(actual, eligibility.StructuralBusy);
+	if (SavePublishing()) { _PollSave(access); return; }
+	if (Current() == LoadPreflight) { _PumpOutputRecording(actual); return; }
 	const bool scheduled = _ScheduleWindowOperation(now, actual, effects, eligibility.StructuralBusy);
 	_PumpOutputRecording(actual);
 	if (!scheduled) return;
@@ -615,9 +775,11 @@ void SessionControl::_UpdateWindowPresentation(const audio::AudioStreamParams& a
 {
 	auto* device = _audio->GetDevice();
 	const bool usable = device && device->IsOpen() && actual.SampleRate && !_audio->IsCallbackRecoveryBlocked();
-	_presentation.AudioPaused = usable && !device->IsRunning();
+	const bool fileOperation = Current() == Save || Current() == Load;
+	_presentation.AudioPaused = usable && (fileOperation ? !PlaybackRequested() : !device->IsRunning());
 	_presentation.AudioPauseEnabled = usable && !inventoryBusy
-		&& Current() == None && !_rigSaveInProgress && !_rigSaveDialogOpen && _rig->EditsEnabled();
+		&& (Current() == None || Current() == LoadPreflight || (fileOperation && PlaybackRequested()))
+		&& !_rigSaveInProgress && !_rigSaveDialogOpen && _rig->EditsEnabled();
 	const bool filesEnabled = !inventoryBusy && Current() == SessionControl::None && _rig->EditsEnabled();
 	_SetSessionEnabled(filesEnabled, filesEnabled && !_defaultJamPath.empty() && static_cast<bool>(_defaultJamSaver));
 	if (actual.BufSize && !_acceptedBufferSizes.contains(actual.Name)) { _acceptedBufferSizes[actual.Name] = {actual.BufSize}; _devicePageDirty = true; }
@@ -686,6 +848,7 @@ bool SessionControl::_ScheduleAudioRefresh(bool streamOpen)
 	// Notifications never interrupt an open stream. Explicit Rescan uses the
 	// admitted Reconfigure path, which closes it before ASIO discovery.
 	_audioRefreshRequested.exchange(false, std::memory_order_acq_rel);
+	if (!streamOpen && !_manualAudioRefresh && _explicitAudioRecovery.load(std::memory_order_acquire)) return false;
 	if (streamOpen && !_manualAudioRefresh)
 	{
 		_SetDeviceStatus("Device change detected; Rescan audio devices to refresh the list");
@@ -791,6 +954,16 @@ void SessionControl::_ApplyAdmittedOperation(const audio::AudioStreamParams& act
 			FinishOperation(nullptr, access);
 			return;
 		}
+		if (Current() == Load)
+		{
+			const auto eligibility = effects.CheckEligibility();
+			if (!_pendingLoadRig || _pendingLoadRig != _rig->Accepted() || !_rig->EditsEnabled() ||
+				eligibility.CaptureBusy || eligibility.StructuralBusy)
+			{
+				FinishSessionLoad(false, "Session changed before load cutover; current session retained", access);
+				return;
+			}
+		}
 		if (!PauseAudio(*_audio, error))
 		{
 			_SetDeviceStatus("Stopped/error: " + error); ReportFileOutcome(error);
@@ -802,9 +975,7 @@ void SessionControl::_ApplyAdmittedOperation(const audio::AudioStreamParams& act
 		// With producers excluded and callbacks drained, capture-start wins deterministically.
 		if (Current() == ResetSession)
 		{
-			if (effects.CheckEligibility().StructuralBusy || !effects.ResetSessionWhileQuiescent)
-				ReportFileOutcome("Another operation is busy; retry Reset All");
-			else { effects.ResetSessionWhileQuiescent(_resetMode); ClearJamDestination(); ReportFileOutcome("Session reset"); }
+			_ResetWhileQuiescent(_resetMode, effects);
 			FinishOperation(nullptr, access); return;
 		}
 		if (Current() != SessionControl::Midi && effects.CheckEligibility().CaptureBusy)
@@ -908,12 +1079,16 @@ void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual
 	else
 	{
 		_SetDeviceStatus("Changing audio device");
-		const bool applied = _audio->Reconfigure(requested, error, _admittedAudio.Revision);
+		const bool applied = _audio->Reconfigure(requested, error, _admittedAudio.Revision, &_pause);
 		const auto acceptedParams = _audio->GetStreamParams();
 		const auto freshInventory = _audio->GetAsioInventory();
 		if (freshInventory.EnumerationError.empty()) _deviceInventory = freshInventory;
 		_devicePageDirty = true;
-		if (applied) _AcceptAudioCandidate(actual, access, effects, refresh);
+		if (applied)
+		{
+			_AcceptAudioCandidate(actual, access, effects, refresh);
+			if (!_audio->GetStreamParams().SampleRate) return;
+		}
 		else
 		{
 			if (!acceptedParams.SampleRate)
@@ -933,6 +1108,17 @@ void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual
 
 void SessionControl::_AcceptAudioCandidate(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects, bool refresh)
 {
+	const auto previousMidi = _midiState.load(std::memory_order_acquire);
+	// A retry from offline also needs serial startup. Keep open ports on a format change.
+	if (!_InitInputs(false, actual.SampleRate != 0u))
+	{
+		CloseMidi();
+		_midiState.store(std::make_shared<const MidiState>(), std::memory_order_release);
+		_paused = false;
+		_ConfirmAudioUnavailable(access, effects);
+		return;
+	}
+	_explicitAudioRecovery.store(false, std::memory_order_release);
 	const bool preservePreferences = Current() == AudioRescan && actual.SampleRate != 0u;
 	// Rescan retains the previous running/paused state. A selected/recovered
 	// replacement starts even when the previous stream was absent.
@@ -949,18 +1135,9 @@ void SessionControl::_AcceptAudioCandidate(const audio::AudioStreamParams& actua
 	if (const auto currentRig = _rig->Accepted())
 		for (const auto& runtime : currentRig->Triggers) if (runtime.Instance)
 			runtime.Instance->ConfirmAudioAvailabilityOnJob(_audioStreamEpoch, acceptedParams.Name, acceptedParams.NumInputChannels);
-	// Failed startup skips input initialization entirely, including serial ports.
-	// Later audio changes only reprepare MIDI mappings and retain open serial ports.
-	const auto refreshedMidi = actual.SampleRate == 0u
-		? _input->Init(_audio->GetMidiClockAnchor_Ref(), acceptedParams.SampleRate)
-		: _input->RefreshMidi(_audio->GetMidiClockAnchor_Ref(), acceptedParams.SampleRate, _input->InventoryMidiInputs());
-	const auto newMidiNames = refreshedMidi.ConnectedRegistryIds;
-	const auto serialIds = _input->ConnectedSerialDeviceIds();
-	ConfirmMidiConnectionChange(midiState->Connection, refreshedMidi, newMidiNames, access);
-	_midiState.store(std::make_shared<const MidiState>(MidiState{refreshedMidi, newMidiNames, serialIds}), std::memory_order_release);
-	_midiActive.store(true, std::memory_order_release);
+	ConfirmMidiConnectionChange(previousMidi->Connection, midiState->Connection, midiState->ConnectedIds, access);
 	const bool merged = _PublishAudioAvailability(access, effects,
-		{acceptedParams.NumInputChannels, newMidiNames, serialIds, true, false, true, oldRate},
+		{acceptedParams.NumInputChannels, midiState->ConnectedIds, midiState->ConnectedSerialIds, true, false, true, oldRate},
 		preservePreferences ? std::nullopt : std::optional{settings});
 	_SetDeviceStatus(preservePreferences ? "Audio devices rescanned; current audio restored" :
 		(!merged ? "Applied; rig update unavailable" : (acceptedParams.NumOutputChannels < actual.NumOutputChannels ? "Ready; unavailable output routes disconnected" : "Ready")));
@@ -992,23 +1169,129 @@ void SessionControl::_AcceptAudioDraft(const io::UserConfig::AudioSettings& sett
 
 void SessionControl::_CaptureSession(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects)
 {
-	ReportFileStatus("Capturing/saving session");
-	const auto folder = std::move(_pendingSaveFolder);
-	const auto asDefault = _pendingSaveAsDefault;
-	const auto result = effects.CaptureSession(folder, actual,
-		[this, &access](std::string& restoreError) { return FinishOperation(&restoreError, access); },
-		[this, &access, &effects](std::string& eligibilityError) {
-			// Export has acknowledged callback quiescence. Adopt the same pending
-			// UI mute command stream before raw JAM flags are captured, even offline.
-			if (!_audio->ApplyPendingRigWhileQuiescent()) { eligibilityError = "Audio state is not ready for session capture"; return false; }
-			_input->SuspendMidiDispatch();
-			for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
-			if (effects.CheckEligibility().CaptureBusy) { eligibilityError = "Save unavailable during capture or pending actions"; return false; }
-			return true;
-		});
-	CompleteSessionSave(result.Success, result.Path, result.Error, folder, asDefault);
-	if (!result.AudioResumed) ReportFileOutcome("Save outcome: " + utils::EncodeUtf8(result.Path) + "; audio restoration failed: " + result.Error);
-	if (Current() != SessionControl::None) FinishOperation(nullptr, access);
+	using Clock = std::chrono::steady_clock;
+	SavePublicationResult outcome;
+	_saveHoldStarted = {};
+	_saveSnapshotDuration = {};
+	const auto capture = [&]() -> io::IoSessionExporter::Publication {
+		auto destination = io::IoSessionExporter::PrepareDestination(_pendingSaveFolder, true, outcome.File);
+		if (!destination) return {};
+		const auto before = effects.CheckEligibility();
+		if (before.CaptureBusy || before.StructuralBusy || before.SaveRackBusy || IsReplacing())
+		{
+			outcome.File.Error = "Session capture is unavailable; retry Save";
+			return {};
+		}
+
+		ReportFileStatus("Capturing session");
+		_saveHoldStarted = Clock::now();
+		if (!PauseAudio(*_audio, outcome.File.Error))
+		{
+			_SetDeviceStatus("Stopped: " + outcome.File.Error);
+			_Notice("Audio", outcome.File.Error);
+			outcome.File.Error = "Session capture could not start";
+			return {};
+		}
+		const auto snapshotStarted = Clock::now();
+		_input->SuspendMidiDispatch();
+		for (const auto& station : access.Stations) if (station) station->ResetLiveMidiWhileQuiescent();
+		if (!_audio->ApplyPendingRigWhileQuiescent())
+		{
+			outcome.File.Error = "Audio state is not ready for session capture";
+			return {};
+		}
+		const auto after = effects.CheckEligibility();
+		if (after.CaptureBusy || after.StructuralBusy || after.SaveRackBusy)
+		{
+			outcome.File.Error = "Save unavailable during capture or pending actions";
+			return {};
+		}
+		auto publication = effects.CaptureSession(std::move(destination), actual, outcome.File);
+		_saveSnapshotDuration = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - snapshotStarted);
+		return publication;
+	};
+
+	try
+	{
+		auto publication = capture();
+		if (publication && !IsReplacing())
+		{
+			ReportFileStatus("Writing session");
+			// Keep lifecycle admission and the audio hold on the window owner.
+			// The publication owns snapshots only and never takes either lock.
+			auto writeDefault = _pendingSaveAsDefault ? _defaultJamSaver : DefaultJamSaver{};
+			_savePublication = std::async(std::launch::async,
+				[publish = std::move(publication), writeDefault = std::move(writeDefault)]() mutable {
+				const auto start = Clock::now();
+				auto file = publish();
+				const auto committed = Clock::now();
+				auto defaultWrite = file.Success ? _WriteStartupDefault(writeDefault, file.Path) : DefaultJamWriteResult{};
+				return SavePublicationResult{
+					std::move(file), std::chrono::duration_cast<std::chrono::milliseconds>(committed - start),
+					std::move(defaultWrite), std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - committed)
+				};
+			});
+			return;
+		}
+		if (outcome.File.Error.empty()) outcome.File.Error = "Session capture cancelled";
+	}
+	catch (const std::exception& error) { outcome.File.Error = std::string("Session capture failed: ") + error.what(); }
+	catch (...) { outcome.File.Error = "Session capture failed"; }
+	_FinishSave(std::move(outcome), access);
+}
+
+void SessionControl::_PollSave(StationAccess access)
+{
+	using namespace std::chrono_literals;
+	if (!_savePublication.valid() || _savePublication.wait_for(0ms) != std::future_status::ready) return;
+	_FinishSave(_TakeSavePublication(), access);
+}
+
+SessionControl::SavePublicationResult SessionControl::_TakeSavePublication()
+{
+	SavePublicationResult outcome;
+	try { outcome = _savePublication.get(); }
+	catch (const std::exception& error) { outcome.File.Error = std::string("Session publication failed: ") + error.what(); }
+	catch (...) { outcome.File.Error = "Session publication failed"; }
+	return outcome;
+}
+
+void SessionControl::_RecordSaveOutcome(SavePublicationResult& publication)
+{
+	const auto& file = publication.File;
+	CompleteSessionSave(file.Success, file.Path, file.Error, std::move(_pendingSaveFolder),
+		std::exchange(_pendingSaveAsDefault, false), std::move(publication.DefaultWrite));
+}
+
+void SessionControl::_FinishSave(SavePublicationResult publication, StationAccess access)
+{
+	using Clock = std::chrono::steady_clock;
+	const auto operation = Identity();
+	const bool continueLoad = std::exchange(_loadAfterSave, false) && publication.File.Success;
+	_RecordSaveOutcome(publication);
+	const auto restartStarted = Clock::now();
+	FinishOperation(nullptr, access, false);
+	_loadPickerAfterSave = continueLoad && !IsReplacing();
+	const auto finished = Clock::now();
+	const auto milliseconds = [](auto duration) { return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count(); };
+	if (_saveHoldStarted != Clock::time_point{})
+		std::cout << "[SAVE scene=" << _sceneIdentity << " operation=" << operation << "]"
+			<< " snapshot_ms=" << _saveSnapshotDuration.count() << " local_write_ms=" << publication.Duration.count()
+			<< " local_default_ms=" << publication.DefaultDuration.count()
+			<< " restart_ms=" << milliseconds(finished - restartStarted)
+			<< " hold_ms=" << milliseconds(finished - _saveHoldStarted) << std::endl;
+}
+
+void SessionControl::_ResetWhileQuiescent(SessionResetMode mode, const Effects& effects)
+{
+	if (effects.CheckEligibility().StructuralBusy || !effects.ResetSessionWhileQuiescent)
+	{
+		ReportFileOutcome("Another operation is busy; retry Reset All");
+		return;
+	}
+	effects.ResetSessionWhileQuiescent(mode);
+	ClearJamDestination();
+	ReportFileOutcome("Session reset");
 }
 
 void SessionControl::_ReconcileMidiDeviceRequestOnJob(StationAccess access, const Effects& effects, bool quitting)
@@ -1085,15 +1368,36 @@ void SessionControl::PumpOnJob(StationAccess access, const Effects& effects, boo
 	if (!AdmissionPending()) _RefreshMidiIfNeeded(access, effects, quitting);
 }
 
-void SessionControl::InitMidi(bool generatedRig)
+bool SessionControl::_InitInputs(bool generatedRig, bool refreshMidiOnly)
 {
-	std::scoped_lock midiLock(_midiLifecycleMutex);
-	auto result = _input->Init(_audio->GetMidiClockAnchor_Ref(), _audio->GetStreamParams().SampleRate,
-		_midiInputInventory ? &*_midiInputInventory : nullptr, generatedRig);
-	_midiInputInventory.reset();
-	const auto ids = result.ConnectedRegistryIds;
-	_midiState.store(std::make_shared<const MidiState>(MidiState{std::move(result), ids, _input->ConnectedSerialDeviceIds()}), std::memory_order_release);
-	_midiActive.store(true, std::memory_order_release);
+	try
+	{
+		std::scoped_lock midiLock(_midiLifecycleMutex);
+		auto& clock = _audio->GetMidiClockAnchor_Ref();
+		const auto rate = _audio->GetStreamParams().SampleRate;
+		auto result = refreshMidiOnly
+			? _input->RefreshMidi(clock, rate, _input->InventoryMidiInputs())
+			: _input->Init(clock, rate, _midiInputInventory ? &*_midiInputInventory : nullptr, generatedRig);
+		_midiInputInventory.reset();
+		// Reconciliation errors are retryable by the existing inventory pump.
+		if (!result.Accepted) _Notice("MIDI", result.Error.empty() ? result.Inventory.Error : result.Error);
+		const auto ids = result.ConnectedRegistryIds;
+		_midiState.store(std::make_shared<const MidiState>(MidiState{std::move(result), ids, _input->ConnectedSerialDeviceIds()}), std::memory_order_release);
+		_midiActive.store(true, std::memory_order_release);
+		return true;
+	}
+	catch (const std::exception& error)
+	{
+		// A partial startup needs full device recovery, including on repeated failure.
+		std::string detail;
+		_audio->SuspendResetStream(detail);
+		RequireExplicitAudioRecovery();
+		const auto message = std::string("Input startup failed: ") + error.what() +
+			(detail.empty() ? ". Retry audio in settings." : ". " + detail);
+		_SetDeviceStatus(message);
+		_Notice("MIDI", message);
+		return false;
+	}
 }
 
 void SessionControl::CloseMidi()

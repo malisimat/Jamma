@@ -26,6 +26,7 @@
 #include "../gui/Workspace.h"
 #include "../gui/SceneSettingsControls.h"
 #include "../io/JamFile.h"
+#include "../io/IoSessionLoader.h"
 #include "DeviceSelectionSchedule.h"
 #include "SessionControl.h"
 #include "LocalTiming.h"
@@ -95,7 +96,7 @@ namespace engine
 
 	public:
 		Scene(SceneParams params,
-			io::UserConfig user);
+			io::UserConfig user, bool deferActivation = false);
 		~Scene()
 		{
 			Shutdown();
@@ -110,7 +111,12 @@ namespace engine
 			io::JamFile jam,
 			io::RigFile rig,
 			std::wstring dir,
-			std::function<bool(const io::RigFile&)> saveRig = {});
+			std::function<bool(const io::RigFile&)> saveRig = {},
+			io::IoSessionLoader::PreparedMedia* preparedMedia = nullptr,
+			io::IoSessionLoader::SkipCounts* skipped = nullptr,
+			const io::IoSessionLoader::AssetResolver& resolveAsset = {},
+			io::IoSessionLoader::SkipCounts* recovered = nullptr,
+			unsigned int runtimeSampleRate = 0u);
 		
 		virtual void Draw(base::DrawContext& ctx) override;
 		virtual void Draw3d(base::DrawContext& ctx, unsigned int numInstances, base::DrawPass pass) override;
@@ -156,14 +162,28 @@ namespace engine
 		// Borrow only while this Scene remains alive; do not cache across replacement.
 		SessionControls& Controls() noexcept { return _operation; }
 		void FinishSessionLoad(bool replaced, const std::string& error = {});
+		bool AdmitPreparedSessionLoad(std::wstring path, const std::shared_ptr<const RigSnapshot>& rig)
+		{ return _operation.AdmitPreparedSessionLoad(std::move(path), rig, _ControlEffects()); }
+		bool SessionLoadPending() const noexcept { return _operation.SessionLoadPending(); }
+		std::optional<std::uint64_t> LoadPreflightIdentity() const noexcept { return _operation.LoadPreflightIdentity(); }
+		audio::AudioHost::InitialPlayback PlaybackForSessionLoad() const { return _operation.PlaybackForSessionLoad(); }
+		bool RequestedPlaybackForSessionLoad() const noexcept { return _operation.RequestedPlaybackForSessionLoad(); }
+		bool AudioTeardownConfirmed() { return _audioEngine->TeardownConfirmed(); }
+		bool ActivatePreparedSession(audio::AudioHost::InitialPlayback playback,
+			const audio::AudioStreamParams& previousStream, bool previousTeardownConfirmed, bool requestedPlayback = true);
+		void OnWindowCloseRequested() noexcept { _operation.BeginReplacement(); }
 		std::uint64_t Identity() const noexcept { return _sceneIdentity; }
 		// Owned values only; off-callback workers may post, UI alone presents.
 		void ReportRuntimeNotice(std::string title, std::string message)
 		{ _workspace->Notices().Notify(std::move(title),std::move(message)); }
 		void SetRuntimeDialogFallback(gui::RuntimeDialogs::Fallback fallback)
 		{ _workspace->Notices().SetFallback(std::move(fallback)); }
+		gui::RuntimeDialogChoice ChooseRuntimeDialog(std::string title, std::string message,
+			std::vector<gui::GuiPopupAction> actions)
+		{ return _workspace->Notices().Choose(std::move(title), std::move(message), std::move(actions)); }
 		void InitAudio(bool generatedRig = false,
-			const audio::AsioInventory* inventory = nullptr, bool exactSelection = false);
+			const audio::AsioInventory* inventory = nullptr, bool exactSelection = false,
+			audio::AudioHost::InitialPlayback playback = audio::AudioHost::InitialPlayback::Playing);
 		const audio::AsioOpenReport& GetAsioOpenReport() const noexcept
 		{
 			return _audioEngine->GetAsioOpenReport();
@@ -305,6 +325,7 @@ namespace engine
 		void _HandleReclockArm();
 		void _ResetSessionWhileQuiescent(SessionResetMode mode);
 		gui::RuntimeDialogDecision _resetAllDecision;
+		void _ConsumeResetDecision();
         SessionResetMode _resetDecisionMode=SessionResetMode::PreserveStationVsts;
 		void _SetQuantisation(unsigned int quantiseSamps, utils::Timer::QuantisationType quantisation);
 		void _SetMidiQuantisationGrain(unsigned int grainSamps, const char* source);
@@ -313,6 +334,9 @@ namespace engine
 		void _ApplyGlobalMidiQuantStateToAllLoopTakes();
 		void _ForceGlobalMidiQuantStateMixedOnLocalEdit();
 		void _JobLoop(std::function<void()> onStart) noexcept;
+		void _StartJob(std::function<void()> onStart);
+		void _InitAudioWithLifecycle(bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection,
+			audio::AudioHost::InitialPlayback playback, bool loadedSession = false);
 		void _FailJobThread(const char* stage, const char* detail, const actions::JobAction* job = nullptr) noexcept;
 		void _QueueJobs(std::vector<actions::JobAction> jobs);
 		bool _CaptureIsBusy() const;
@@ -394,6 +418,8 @@ namespace engine
 		// Recording publication has separate structural ownership from camera presentation.
 		std::shared_ptr<CameraRecordingPublisher> _cameraRecordings = std::make_shared<CameraRecordingPublisher>();
 		std::thread _jobRunner;
+		bool _activationDeferred = false;
+		std::function<void()> _deferredJobStart;
 		std::mutex _jobMutex;
 		std::list<actions::JobAction> _jobList;
 		std::function<void()> _startupComplete; // Protected by _jobMutex; callback never reads.

@@ -19,6 +19,8 @@
 #include "io/IoSessionLoader.h"
 #include "io/JamFile.h"
 #include "io/NativeMidiSidecar.h"
+#include "io/WavReadWriter.h"
+#include "utils/PathUtils.h"
 #include "vst/RackMove.h"
 
 using base::AudioWriteRequest;
@@ -70,11 +72,19 @@ public:
 		audio::WireMixBehaviourParams wire;
 		wire.Channels = { channel };
 		auto loop = std::make_shared<Loop>(params, Loop::GetMixerParams(params.Size, wire));
+		RecordAudio(*loop, length, amplitudeScale);
+		loop->SetBodyPlayIndex(bodyPlayIndex);
+		return loop;
+	}
 
-		loop->Record();
+	static void RecordAudio(Loop& loop, unsigned long length, float amplitudeScale, float tailDelta = 0.0f)
+	{
+		loop.Reset();
+		loop.Record();
 		std::vector<float> samples(constants::MaxLoopFadeSamps + length, 0.0f);
 		for (unsigned long sample = 0ul; sample < length; ++sample)
 			samples[constants::MaxLoopFadeSamps + sample] = static_cast<float>(sample + 1ul) * amplitudeScale;
+		samples.back() += tailDelta;
 		AudioWriteRequest request;
 		request.samples = samples.data();
 		request.numSamps = static_cast<unsigned int>(samples.size());
@@ -82,11 +92,17 @@ public:
 		request.fadeCurrent = 0.0f;
 		request.fadeNew = 1.0f;
 		request.source = Audible::AUDIOSOURCE_ADC;
-		loop->OnBlockWrite(request, 0);
-		loop->EndWrite(static_cast<unsigned int>(samples.size()), true);
-		loop->Play(constants::MaxLoopFadeSamps, length, false);
-		loop->SetBodyPlayIndex(bodyPlayIndex);
-		return loop;
+		loop.OnBlockWrite(request, 0);
+		loop.EndWrite(static_cast<unsigned int>(samples.size()), true);
+		loop.Play(constants::MaxLoopFadeSamps, length, false);
+	}
+
+	static std::optional<io::JamFile> ReadManifest(const std::filesystem::path& path)
+	{
+		std::ifstream file(path);
+		std::stringstream bytes;
+		bytes << file.rdbuf();
+		return io::JamFile::FromStream(std::move(bytes));
 	}
 
 	static std::filesystem::path MakeDirectory()
@@ -448,11 +464,28 @@ TEST(IoSessionExporter, RoundedLogicalAudioBoundaryRetainsPhysicalTailAfterReloa
 	std::filesystem::remove_all(dir);
 }
 
-TEST(IoSessionExporter, NumberedVersionsOwnDistinctAssetsAndReloadOriginalMaterial)
+TEST(IoSessionExporter, NumberedVersionsReuseOnlyEqualEncodedMaterial)
 {
     auto station = IoSessionExporterTest::MakeStation("versions");
     auto take = IoSessionExporterTest::MakeTake("stable-take-id");
-    take->AddLoop(IoSessionExporterTest::MakeAudioLoop(43u, 0u, 13u, 0.01f));
+    auto loop = IoSessionExporterTest::MakeAudioLoop(43u, 0u, 13u, 0.01f);
+    loop->SetLogicalLengthAtAudioBoundary(42u);
+    take->AddLoop(loop);
+    LoopTake::MidiExportState midiState;
+    midiState.LoopLengthSamps = 128u;
+    auto& midiStream = midiState.Streams.emplace_back();
+    midiStream.Id = "stable-stream";
+    midiStream.Loop.LoopLengthSamps = 128u;
+    midiStream.Loop.EventCount = 2u;
+    midiStream.Loop.Events[0] = MidiEvent::MakeNoteOn(32u, 0u, 60u, 91u);
+    midiStream.Loop.Events[1] = MidiEvent::MakeNoteOff(64u, 0u, 60u);
+    auto& lane = midiStream.Loop.AutomationLanes[0];
+    lane.MatchKey = midi::AutomationMapping::MakeEditorMatchKey();
+    lane.SavedTarget.Scope = "station";
+    lane.SavedTarget.PluginId = "missing-plugin";
+    lane.Points[0] = {0.0f, 0.25f};
+    lane.PointCount = 1u;
+    ASSERT_TRUE(take->RestoreMidiFromExport(midiState));
     take->CommitChanges();
     station->AddTake(take);
     station->CommitChanges();
@@ -463,33 +496,179 @@ TEST(IoSessionExporter, NumberedVersionsOwnDistinctAssetsAndReloadOriginalMateri
     stream.SampleRate = 48000u;
     stream.NumOutputChannels = 2u;
     std::mutex mutex;
-    const auto dir = IoSessionExporterTest::MakeDirectory();
-    auto save = [&]() { return io::IoSessionExporter::ExportSessionVersionToDirectory(
+    struct DirectoryCleanup
+    {
+        std::filesystem::path Path = IoSessionExporterTest::MakeDirectory();
+        ~DirectoryCleanup() { std::error_code error; std::filesystem::remove_all(Path, error); }
+    } directory, freshDirectory;
+    const auto& dir = directory.Path;
+    const auto save = [&](const auto& destination) { return io::IoSessionExporter::ExportSessionVersionToDirectory(
         { station }, {}, quantiser, io::JamFile::GlobalMidiQuantState::Off, 0.0,
-        {}, stream, nullptr, mutex, nullptr, dir.wstring()); };
-    const auto first = save();
+        {}, stream, nullptr, mutex, nullptr, destination.wstring()); };
+    const auto savedTake = [](const io::JamFile& jam) -> const io::JamFile::LoopTake& {
+        return jam.Stations.at(0).LoopTakes.at(0);
+    };
+    const auto wav = [&](const io::JamFile& jam) { return savedTake(jam).Loops.at(0).Name; };
+    const auto midi = [&](const io::JamFile& jam) { return savedTake(jam).MidiStreams.at(0).SidecarPath; };
+    const auto verify = [&](const std::filesystem::path& manifest, const io::JamFile& jam,
+        unsigned long phase, float tail, double automation) {
+        const auto path = manifest.parent_path();
+        const auto restored = Loop::FromFile({}, savedTake(jam).Loops.at(0), path.wstring());
+        ASSERT_TRUE(restored);
+        EXPECT_EQ(42u, (*restored)->LoopLength());
+        EXPECT_EQ(phase, (*restored)->BodyPlayIndex());
+        const auto samples = (*restored)->ExportSamples(true);
+        ASSERT_EQ(43u, samples.size());
+        for (std::size_t index = 0; index < 42u; ++index)
+            EXPECT_NEAR(static_cast<float>(index + 1u) * 0.01f, samples[index], 2.0f / 32768.0f);
+        EXPECT_NEAR(tail, samples.back(), 2.0f / 32768.0f);
+        std::ifstream file(path / midi(jam), std::ios::binary);
+        const auto data = io::NativeMidiSidecar::FromStream(file);
+        ASSERT_TRUE(data);
+        ASSERT_EQ(2u, data->Events.size());
+        EXPECT_EQ(91u, data->Events[0].Data2);
+        ASSERT_EQ(1u, data->Lanes.size());
+        ASSERT_EQ(1u, data->Lanes[0].Points.size());
+        EXPECT_EQ(automation, data->Lanes[0].Points[0].Value);
+    };
+    const auto first = save(dir);
     ASSERT_TRUE(first.Success) << first.Error;
     EXPECT_TRUE(first.AudioResumed);
     EXPECT_EQ(L"session-0001.jam", std::filesystem::path(first.Path).filename().wstring());
-    const auto second = save();
+    const auto second = save(dir);
     ASSERT_TRUE(second.Success) << second.Error;
     EXPECT_EQ(L"session-0002.jam", std::filesystem::path(second.Path).filename().wstring());
-    std::ifstream firstFile(first.Path), secondFile(second.Path);
-    std::stringstream firstBytes, secondBytes;
-    firstBytes << firstFile.rdbuf(); secondBytes << secondFile.rdbuf();
-    firstFile.close(); secondFile.close();
-    const auto firstJam = io::JamFile::FromStream(std::move(firstBytes));
-    const auto secondJam = io::JamFile::FromStream(std::move(secondBytes));
+    const auto firstJam = IoSessionExporterTest::ReadManifest(first.Path);
+    const auto secondJam = IoSessionExporterTest::ReadManifest(second.Path);
     ASSERT_TRUE(firstJam); ASSERT_TRUE(secondJam);
-    const auto& firstLoop = firstJam->Stations[0].LoopTakes[0].Loops[0];
-    const auto& secondLoop = secondJam->Stations[0].LoopTakes[0].Loops[0];
-    EXPECT_NE(firstLoop.Name, secondLoop.Name);
-    EXPECT_EQ("stable-take-id", firstJam->Stations[0].LoopTakes[0].Name);
-    const auto restored = Loop::FromFile({}, firstLoop, dir.wstring());
-    ASSERT_TRUE(restored);
-    EXPECT_EQ(43u, (*restored)->LoopLength());
-    EXPECT_EQ(13u, (*restored)->BodyPlayIndex());
-    std::filesystem::remove_all(dir);
+    EXPECT_EQ(wav(*firstJam), wav(*secondJam));
+    EXPECT_EQ(midi(*firstJam), midi(*secondJam));
+    EXPECT_EQ(4u, std::distance(std::filesystem::directory_iterator(dir), std::filesystem::directory_iterator{}));
+
+    loop->SetBodyPlayIndex(17u);
+    const auto manifestOnly = save(dir);
+    ASSERT_TRUE(manifestOnly.Success) << manifestOnly.Error;
+    const auto manifestOnlyJam = IoSessionExporterTest::ReadManifest(manifestOnly.Path);
+    ASSERT_TRUE(manifestOnlyJam);
+    EXPECT_EQ(wav(*secondJam), wav(*manifestOnlyJam));
+    EXPECT_EQ(midi(*secondJam), midi(*manifestOnlyJam));
+
+    IoSessionExporterTest::RecordAudio(*loop, 43u, 0.01f, 0.1f);
+    loop->SetLogicalLengthAtAudioBoundary(42u);
+    loop->SetBodyPlayIndex(17u);
+    const auto editedTail = save(dir);
+    ASSERT_TRUE(editedTail.Success) << editedTail.Error;
+    const auto editedTailJam = IoSessionExporterTest::ReadManifest(editedTail.Path);
+    ASSERT_TRUE(editedTailJam);
+    EXPECT_NE(wav(*manifestOnlyJam), wav(*editedTailJam));
+    EXPECT_EQ(midi(*manifestOnlyJam), midi(*editedTailJam));
+
+    lane.Points[0].second = 0.75f;
+    ASSERT_TRUE(take->RestoreMidiFromExport(midiState));
+    const auto editedMidi = save(dir);
+    ASSERT_TRUE(editedMidi.Success) << editedMidi.Error;
+    const auto editedMidiJam = IoSessionExporterTest::ReadManifest(editedMidi.Path);
+    ASSERT_TRUE(editedMidiJam);
+    EXPECT_EQ(wav(*editedTailJam), wav(*editedMidiJam));
+    EXPECT_NE(midi(*editedTailJam), midi(*editedMidiJam));
+    verify(first.Path, *firstJam, 13u, 0.43f, 0.25);
+    verify(second.Path, *secondJam, 13u, 0.43f, 0.25);
+    verify(manifestOnly.Path, *manifestOnlyJam, 17u, 0.43f, 0.25);
+    verify(editedTail.Path, *editedTailJam, 17u, 0.53f, 0.25);
+    verify(editedMidi.Path, *editedMidiJam, 17u, 0.53f, 0.75);
+
+    const auto saveAs = save(freshDirectory.Path);
+    ASSERT_TRUE(saveAs.Success) << saveAs.Error;
+    EXPECT_EQ(L"session-0001.jam", std::filesystem::path(saveAs.Path).filename().wstring());
+    const auto saveAsJam = IoSessionExporterTest::ReadManifest(saveAs.Path);
+    ASSERT_TRUE(saveAsJam);
+    verify(saveAs.Path, *saveAsJam, 17u, 0.53f, 0.75);
+
+    ASSERT_TRUE(std::filesystem::remove(dir / wav(*editedMidiJam)));
+    {
+        // Corrupt without changing the file length so the byte comparison must reject it.
+        std::fstream changed(dir / midi(*editedMidiJam), std::ios::binary | std::ios::in | std::ios::out);
+        ASSERT_TRUE(changed.put('!'));
+    }
+    const auto repaired = save(dir);
+    ASSERT_TRUE(repaired.Success) << repaired.Error;
+    const auto repairedJam = IoSessionExporterTest::ReadManifest(repaired.Path);
+    ASSERT_TRUE(repairedJam);
+    EXPECT_NE(wav(*editedMidiJam), wav(*repairedJam));
+    EXPECT_NE(midi(*editedMidiJam), midi(*repairedJam));
+    verify(repaired.Path, *repairedJam, 17u, 0.53f, 0.75);
+}
+
+TEST(IoSessionExporter, NumberedSaveReopensWhenOnlyTheSidecarsCrossMaxPath)
+{
+	struct DirectoryCleanup
+	{
+		std::filesystem::path Path = IoSessionExporterTest::MakeDirectory();
+		~DirectoryCleanup()
+		{
+			std::error_code error;
+			std::filesystem::remove_all(utils::ToVerbatimPath(Path.wstring()), error);
+		}
+	} root;
+	constexpr std::size_t directoryLength = MAX_PATH - 19u;
+	if (root.Path.native().size() + 1u >= directoryLength)
+		GTEST_SKIP() << "Fixture root is too long for a manifest below MAX_PATH";
+	const auto dir = root.Path / std::wstring(directoryLength - root.Path.native().size() - 1u, L'a');
+	ASSERT_TRUE(std::filesystem::create_directory(dir));
+
+	auto station = IoSessionExporterTest::MakeStation("long path");
+	auto take = IoSessionExporterTest::MakeTake("long-path-take");
+	take->AddLoop(IoSessionExporterTest::MakeAudioLoop(43u, 0u, 13u, 0.01f));
+	take->CommitChanges();
+	station->AddTake(take);
+	station->CommitChanges();
+	Quantiser quantiser;
+	quantiser.SetClock(std::make_shared<utils::Timer>());
+	quantiser.ApplyTiming({ 16u, 128ul, 8u, 120.0f, 4u }, "long path fixture");
+	audio::AudioStreamParams stream{};
+	stream.SampleRate = 48000u;
+	stream.NumOutputChannels = 2u;
+	std::mutex sceneMutex;
+	const auto save = [&] {
+		return io::IoSessionExporter::ExportSessionVersionToDirectory({ station }, {}, quantiser,
+			io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, stream, nullptr, sceneMutex, nullptr, dir.wstring());
+	};
+	const auto result = save();
+	ASSERT_TRUE(result.Success) << result.Error;
+	const auto ordinaryManifest = dir / "session-0001.jam";
+	ASSERT_LT(ordinaryManifest.native().size(), MAX_PATH);
+	ASSERT_TRUE(result.Path.starts_with(L"\\\\?\\"));
+	ASSERT_EQ(result.Path, utils::ToVerbatimPath(ordinaryManifest.wstring()));
+	auto jam = IoSessionExporterTest::ReadManifest(result.Path);
+	ASSERT_TRUE(jam);
+	{
+		const auto& loop = jam->Stations.at(0).LoopTakes.at(0).Loops.at(0);
+		EXPECT_GE((dir / loop.Name).native().size(), MAX_PATH);
+		const auto parent = utils::GetParentDirectory(result.Path);
+		const auto restored = Loop::FromFile({}, loop, parent);
+		ASSERT_TRUE(restored);
+		EXPECT_EQ(13u, (*restored)->BodyPlayIndex());
+		const auto media = io::IoSessionLoader::PrepareMedia(*jam, parent);
+		EXPECT_TRUE(media.Stations.at(0).at(0).Audio.at(0));
+	}
+
+	// A manifest authored under the verbatim namespace may name an ordinary
+	// file whose leaf is a DOS device in a portable copy of the session.
+	auto& loop = jam->Stations.at(0).LoopTakes.at(0).Loops.at(0);
+	const auto verbatimDir = std::filesystem::path(utils::GetParentDirectory(result.Path));
+	ASSERT_TRUE(MoveFileExW((verbatimDir / loop.Name).c_str(), (verbatimDir / L"NUL.wav").c_str(), 0));
+	loop.Name = "NUL.wav";
+	std::stringstream changedManifest;
+	ASSERT_TRUE(io::JamFile::ToStream(*jam, changedManifest));
+	{
+		std::ofstream manifest(std::filesystem::path(result.Path), std::ios::trunc);
+		ASSERT_TRUE(manifest << changedManifest.str());
+	}
+	const auto next = save();
+	ASSERT_TRUE(next.Success) << next.Error;
+	const auto nextJam = IoSessionExporterTest::ReadManifest(next.Path);
+	ASSERT_TRUE(nextJam);
+	EXPECT_NE("NUL.wav", nextJam->Stations.at(0).LoopTakes.at(0).Loops.at(0).Name);
 }
 
 TEST(IoSessionExporter, NumberingSkipsGapsAndFailedExportPreservesExistingVersion)
@@ -601,21 +780,66 @@ TEST(IoSessionExporter, ConcurrentManifestClaimFailsWithoutOverwritingOrLeavingA
 {
 	auto station = IoSessionExporterTest::MakeStation("collision");
 	auto take = IoSessionExporterTest::MakeTake("stable");
-	take->AddLoop(IoSessionExporterTest::MakeAudioLoop(43u,0u,0u,0.01f)); take->CommitChanges(); station->AddTake(take); station->CommitChanges();
+	take->AddLoop(IoSessionExporterTest::MakeAudioLoop(43u, 0u, 0u, 0.01f));
+	auto edited = IoSessionExporterTest::MakeAudioLoop(43u, 1u, 0u, 0.01f);
+	take->AddLoop(edited);
+	take->CommitChanges();
+	station->AddTake(take);
+	station->CommitChanges();
 	Quantiser quantiser; quantiser.SetClock(std::make_shared<utils::Timer>());
 	quantiser.ApplyTiming({16u,128ul,8u,120.0f,4u}, "collision fixture");
 	std::mutex mutex; audio::AudioStreamParams stream{}; stream.SampleRate=48000u; stream.NumOutputChannels=2u;
-	const auto dir = IoSessionExporterTest::MakeDirectory();
-	{std::ofstream previous(dir/"session-0001.jam"); previous << "previous";}
+	struct DirectoryCleanup
+	{
+		std::filesystem::path Path = IoSessionExporterTest::MakeDirectory();
+		~DirectoryCleanup() { std::error_code error; std::filesystem::remove_all(Path, error); }
+	} directory;
+	const auto& dir = directory.Path;
+	const auto save = [&]() {
+		return io::IoSessionExporter::ExportSessionVersionToDirectory({station}, {}, quantiser,
+			io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, stream, nullptr, mutex, nullptr, dir.wstring());
+	};
+	const auto previous = save();
+	ASSERT_TRUE(previous.Success) << previous.Error;
+	IoSessionExporterTest::RecordAudio(*edited, 43u, 0.015f);
+	const auto paths = [&]() {
+		std::vector<std::filesystem::path> result;
+		for (const auto& entry : std::filesystem::directory_iterator(dir)) result.push_back(entry.path());
+		std::ranges::sort(result);
+		return result;
+	};
+	io::IoSessionExporter::ExportResult winner;
+	std::vector<std::filesystem::path> winningPaths;
 	const auto collision = io::IoSessionExporter::ExportSessionVersionToDirectory({station},{},quantiser,
 		io::JamFile::GlobalMidiQuantState::Off,0.0,{},stream,nullptr,mutex,nullptr,dir.wstring(),
-		[&](std::string&) {std::ofstream claimed(dir/"session-0002.jam"); claimed << "other saver"; return true;});
+		[&](std::string&) {
+			auto moved = dir;
+			moved += L".moved";
+			const bool renamed = MoveFileExW(dir.c_str(), moved.c_str(), 0) != FALSE;
+			EXPECT_FALSE(renamed);
+			if (renamed) EXPECT_TRUE(MoveFileExW(moved.c_str(), dir.c_str(), 0));
+			winner = save();
+			winningPaths = paths();
+			return true;
+		});
+	ASSERT_TRUE(winner.Success) << winner.Error;
 	EXPECT_FALSE(collision.Success);
 	EXPECT_NE(collision.Error.find("commit failed"), std::string::npos);
-	EXPECT_EQ(2u, std::distance(std::filesystem::directory_iterator(dir), std::filesystem::directory_iterator{}));
-	std::ifstream claim(dir/"session-0002.jam"); std::string bytes; std::getline(claim,bytes); claim.close();
-	EXPECT_EQ(bytes,"other saver");
-	std::filesystem::remove_all(dir);
+	EXPECT_EQ(winningPaths, paths());
+	EXPECT_EQ(5u, winningPaths.size());
+	const auto previousJam = IoSessionExporterTest::ReadManifest(previous.Path);
+	const auto winningJam = IoSessionExporterTest::ReadManifest(winner.Path);
+	ASSERT_TRUE(previousJam);
+	ASSERT_TRUE(winningJam);
+	const auto& previousLoops = previousJam->Stations.at(0).LoopTakes.at(0).Loops;
+	const auto& winningLoops = winningJam->Stations.at(0).LoopTakes.at(0).Loops;
+	ASSERT_EQ(2u, previousLoops.size());
+	ASSERT_EQ(2u, winningLoops.size());
+	EXPECT_EQ(previousLoops[0].Name, winningLoops[0].Name);
+	EXPECT_NE(previousLoops[1].Name, winningLoops[1].Name);
+	for (const auto* loops : {&previousLoops, &winningLoops})
+		for (const auto& loop : *loops)
+			EXPECT_TRUE(Loop::FromFile({}, loop, dir.wstring()));
 }
 TEST(IoSessionExporter, QuiescentEligibilityFailureRestoresAndWritesNothing)
 {
@@ -1171,4 +1395,185 @@ TEST(IoSessionExporter, ChildMidiRoutingExportsAndRestoresIndependentLocalState)
 		EXPECT_EQ(staged, takes[0]->GetLoops()[0]);
 		EXPECT_EQ(loopRoutes, takes[0]->GetLoops()[0]->MidiChannelRoutes());
 	}
+}
+
+TEST(IoSessionExporter, PreparedLoadKeepsDecodedMediaAndCompactsMissingLoopRoutes)
+{
+	ChosenMasterDirectory directory;
+	io::JamFile jam;
+	auto& station = jam.Stations.emplace_back();
+	station.Name = "Prepared load";
+	auto& savedTake = station.LoopTakes.emplace_back();
+	savedTake.Name = "Mixed material";
+	savedTake.HasAudioRoutes = true;
+	savedTake.AudioRoutes = {{0u}, {3u}};
+	savedTake.BusLevels = {0.25, 0.75};
+	io::JamFile::Loop savedLoop{};
+	savedLoop.Length = 64u;
+	savedLoop.Mix.Mix = io::JamFile::LoopMix::MIX_WIRE;
+	savedLoop.Level = 1.0;
+	savedLoop.Speed = 1.0;
+	savedLoop.Name = "missing.wav";
+	savedLoop.VstChain.push_back({"unavailable.dll"});
+	savedTake.Loops.push_back(savedLoop);
+	savedLoop.VstChain.clear();
+	savedLoop.Id = "surviving-loop";
+	savedLoop.Name = "kept.wav";
+	savedTake.Loops.push_back(savedLoop);
+
+	const auto wavPath = directory.Path / "kept.wav";
+	ASSERT_TRUE(io::WavReadWriter().Write(wavPath.wstring(), std::vector<float>(64u, 0.25f), 64u, 48000u));
+	const auto midiPath = directory.Path / "kept.jammidi";
+	io::NativeMidiSidecar::Stream notes;
+	notes.LogicalLength = 64u;
+	notes.Events = {{0u, 0x90u, 60u, 100u}, {32u, 0x80u, 60u, 0u}};
+	{
+		std::ofstream file(midiPath, std::ios::binary);
+		ASSERT_TRUE(io::NativeMidiSidecar::ToStream(notes, file));
+	}
+	savedTake.MidiPlayLength = 64u;
+	savedTake.MidiStreams.push_back({"missing.jammidi", 0u, "test", 64u, 0u});
+	savedTake.MidiStreams.push_back({"kept.jammidi", 0u, "test", 64u, 0u});
+
+	auto prepared = io::IoSessionLoader::PrepareMedia(jam, directory.Path.wstring());
+	ASSERT_TRUE(std::filesystem::remove(wavPath));
+	ASSERT_TRUE(std::filesystem::remove(midiPath));
+	const auto restored = io::IoSessionLoader::Reconstruct(jam, {}, directory.Path.wstring(), &prepared);
+	EXPECT_EQ(1u, restored.Skipped.AudioLoops);
+	EXPECT_EQ(1u, restored.Skipped.MidiStreams);
+	EXPECT_EQ(1u, restored.Skipped.VstPlugins);
+	ASSERT_EQ(1u, restored.Stations.size());
+	const auto takes = restored.Stations.front()->GetLoopTakeSnapshot();
+	ASSERT_EQ(1u, takes.size());
+	takes.front()->CommitChanges();
+	ASSERT_EQ(1u, takes.front()->GetLoops().size());
+	EXPECT_EQ("surviving-loop", takes.front()->GetLoops().front()->Id());
+	EXPECT_EQ(std::vector<std::vector<unsigned long>>({{3u}}), takes.front()->SnapshotAudioRoutesForExport());
+	EXPECT_EQ(std::vector<double>({0.75}), takes.front()->BusLevelsForExport());
+	const auto streams = takes.front()->GetMidiLoopSnapshot();
+	ASSERT_EQ(1u, streams.size());
+	EXPECT_EQ(2u, streams.front()->EventCount());
+
+	auto missing = io::IoSessionLoader::PrepareMedia(jam, directory.Path.wstring());
+	const auto empty = io::IoSessionLoader::Reconstruct(jam, {}, directory.Path.wstring(), &missing);
+	EXPECT_EQ(2u, empty.Skipped.AudioLoops);
+	EXPECT_EQ(2u, empty.Skipped.MidiStreams);
+	EXPECT_EQ(1u, empty.Skipped.VstPlugins);
+	ASSERT_EQ(1u, empty.Stations.size());
+	EXPECT_TRUE(empty.Stations.front()->GetLoopTakeSnapshot().empty());
+}
+
+TEST(IoSessionExporter, PreparedLoadSharesOneBudgetAcrossWavAndMidi)
+{
+	ChosenMasterDirectory directory;
+	io::JamFile jam;
+	auto& station = jam.Stations.emplace_back();
+	auto& take = station.LoopTakes.emplace_back();
+	const std::vector<float> samples(64u, 0.25f);
+	for (const auto* name : {"first.wav", "second.wav"})
+	{
+		auto& loop = take.Loops.emplace_back();
+		loop.Name = name;
+		loop.Length = static_cast<unsigned long>(samples.size());
+		ASSERT_TRUE(io::WavReadWriter().Write((directory.Path / name).wstring(), samples, loop.Length, 48000u));
+	}
+	io::NativeMidiSidecar::Stream notes;
+	notes.LogicalLength = 64u;
+	notes.Events = {{0u, 0x90u, 60u, 100u}};
+	take.MidiStreams.push_back({"notes.jammidi", 0u, "test", 64u, 0u});
+	{
+		std::ofstream file(directory.Path / "notes.jammidi", std::ios::binary);
+		ASSERT_TRUE(io::NativeMidiSidecar::ToStream(notes, file));
+	}
+
+	using Loader = io::IoSessionLoader;
+	const auto wavBytes = samples.size() * sizeof(float);
+	EXPECT_THROW(Loader::PrepareMedia(jam, directory.Path.wstring(), {}, {}, {}, wavBytes),
+		Loader::PreparedMediaBudgetExceeded);
+	EXPECT_THROW(Loader::PrepareMedia(jam, directory.Path.wstring(), {}, {}, {}, 2u * wavBytes),
+		Loader::PreparedMediaBudgetExceeded);
+
+	const auto prepared = Loader::PrepareMedia(jam, directory.Path.wstring(), {}, {}, {},
+		2u * wavBytes + sizeof(io::NativeMidiSidecar::Event));
+	const auto& media = prepared.Stations.at(0).at(0);
+	ASSERT_TRUE(media.Audio.at(0));
+	ASSERT_TRUE(media.Audio.at(1));
+	ASSERT_TRUE(media.Midi.at(0));
+}
+
+TEST(IoSessionExporter, VstRecoveryOnlyPromptsForManualAndFailedMatches)
+{
+	using Loader = io::IoSessionLoader;
+	Loader::VstRecovery recovery;
+	int prompts = 0;
+	const auto resolve = [&](const Loader::AssetIssue&) -> std::optional<std::wstring> {
+		if (++prompts == 1) return L"moved/renamed.dll";
+		return std::nullopt;
+	};
+	const auto restore = [&](const char* name) {
+		return recovery.TryRestore({Loader::AssetKind::Vst, "rack", name, "missing"}, resolve,
+			[](const std::filesystem::path& path) {
+				return path == L"moved/renamed.dll" || path == L"moved/synth.vst3";
+			});
+	};
+	ASSERT_TRUE(restore("old/first.dll"));
+	EXPECT_TRUE(restore("old/synth.vst3"));
+	EXPECT_EQ(1, prompts);
+	EXPECT_FALSE(restore("old/synth.dll"));
+	EXPECT_EQ(2, prompts);
+}
+
+TEST(IoSessionExporter, PreparedLoadRetriesInvalidLocateAndFindsExactMediaSiblings)
+{
+	ChosenMasterDirectory directory;
+	const auto located = directory.Path / "moved";
+	ASSERT_TRUE(std::filesystem::create_directory(located));
+	const auto wrongRate = directory.Path / "wrong-rate.wav";
+	const auto locatedWav = located / "renamed.wav";
+	const auto sibling = located / "sibling.jammidi";
+	const std::vector<float> samples(64u, 0.25f);
+	ASSERT_TRUE(io::WavReadWriter().Write(wrongRate.wstring(), samples, 64u, 44100u));
+	ASSERT_TRUE(io::WavReadWriter().Write(locatedWav.wstring(), samples, 64u, 48000u));
+	io::NativeMidiSidecar::Stream notes;
+	notes.LogicalLength = 64u;
+	{
+		std::ofstream file(sibling, std::ios::binary);
+		ASSERT_TRUE(io::NativeMidiSidecar::ToStream(notes, file));
+	}
+	io::JamFile jam;
+	auto& station = jam.Stations.emplace_back();
+	station.Name = "station";
+	auto& take = station.LoopTakes.emplace_back();
+	take.Name = "take";
+	auto& loop = take.Loops.emplace_back();
+	loop.Name = "original.wav";
+	loop.Length = 64u;
+	loop.Speed = 1.0;
+	loop.Level = 1.0;
+	take.MidiStreams.push_back({"sibling.jammidi", 0u, "test", 64u, 0u});
+	take.MidiStreams.push_back({"missing.jammidi", 1u, "test", 64u, 0u});
+	io::JamFile::VstEntry captured;
+	captured.Id = "captured-instrument";
+	captured.Path = "missing-captured.dll";
+	take.MidiStreams.back().Rack = io::JamFile::MidiStreamRack{{captured}, captured.Id};
+	std::vector<io::IoSessionLoader::AssetKind> prompts;
+	auto prepared = io::IoSessionLoader::PrepareMedia(jam, directory.Path.wstring(), {},
+		[&](const io::IoSessionLoader::AssetIssue& issue) -> std::optional<std::wstring> {
+			prompts.push_back(issue.Kind);
+			if (prompts.size() == 1u) return wrongRate.wstring();
+			if (prompts.size() == 2u) return locatedWav.wstring();
+			return std::nullopt;
+		}, 48000u);
+	using Kind = io::IoSessionLoader::AssetKind;
+	EXPECT_EQ((std::vector<Kind>{Kind::Wav, Kind::Wav, Kind::Midi}), prompts);
+	const auto restored = io::IoSessionLoader::Reconstruct(jam, {}, directory.Path.wstring(), &prepared,
+		[](const auto&) -> std::optional<std::wstring> {
+			ADD_FAILURE() << "A rack belonging to unavailable recorded media must not prompt.";
+			return std::nullopt;
+		});
+	EXPECT_EQ(1u, restored.Recovered.AudioLoops);
+	EXPECT_EQ(1u, restored.Recovered.MidiStreams);
+	EXPECT_EQ(1u, restored.Skipped.MidiStreams);
+	EXPECT_EQ(1u, restored.Skipped.VstPlugins);
+	EXPECT_EQ("original.wav", jam.Stations[0].LoopTakes[0].Loops[0].Name);
 }

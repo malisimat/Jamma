@@ -113,8 +113,41 @@ LoopTake::~LoopTake()
 	for (const auto& rack : _midiStreamRacks) vst::RackState::RetireChain(rack.Chain);
 }
 
-std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeParams, io::JamFile::LoopTake takeStruct, std::wstring dir)
+std::optional<io::NativeMidiSidecar::Stream> LoopTake::ReadSavedMidi(
+	const io::JamFile::MidiStream& descriptor, const std::wstring& filename,
+	std::stop_token stop, const std::function<void(std::size_t)>& reserveBytes)
 {
+	if (stop.stop_requested()) return std::nullopt;
+	std::ifstream stream(std::filesystem::path(filename), std::ios::binary);
+	std::string error;
+	auto sidecar = stream ? io::NativeMidiSidecar::FromStream(stream, &error, stop, reserveBytes) : std::nullopt;
+	if (stop.stop_requested()) return std::nullopt;
+	if (!sidecar)
+	{
+		std::cout << "Load: skipped MIDI sidecar " << descriptor.SidecarPath
+			<< (error.empty() ? "" : ": " + error) << std::endl;
+		return std::nullopt;
+	}
+	if (sidecar->LogicalLength != descriptor.LogicalLength
+		|| sidecar->AutomationGlobalSampleOrigin != descriptor.AutomationGlobalSampleOrigin
+		|| sidecar->AutomationGlobalSampleOrigin > std::numeric_limits<std::uint32_t>::max()
+		|| sidecar->LogicalLength > io::JamFile::MaxLoopLengthSamps)
+	{
+		std::cout << "Load: skipped inconsistent MIDI sidecar " << descriptor.SidecarPath << std::endl;
+		return std::nullopt;
+	}
+	return sidecar;
+}
+
+std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeParams,
+	io::JamFile::LoopTake takeStruct, std::wstring dir, PreparedMedia* prepared,
+	RestoredCounts* restored, const VstRestorer& restoreVst)
+{
+	if (prepared && (prepared->Audio.size() != takeStruct.Loops.size()
+		|| prepared->Midi.size() != takeStruct.MidiStreams.size()
+		|| prepared->AudioRecovered.size() != prepared->Audio.size()
+		|| prepared->MidiRecovered.size() != prepared->Midi.size()))
+		return std::nullopt;
 	if (!io::JamFile::ValidSavedRouting(takeStruct.VstChain, takeStruct.MidiChannelRoutes)) return std::nullopt;
 	for (const auto& loop : takeStruct.Loops)
 		if (!io::JamFile::ValidSavedRouting(loop.VstChain, loop.MidiChannelRoutes)) return std::nullopt;
@@ -140,20 +173,31 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	LoopParams loopParams;
 	loopParams.Wav = "hh";
 
-	bool hasAudioLoop = false;
-	for (auto loopStruct : takeStruct.Loops)
+	std::vector<double> preparedBusLevels;
+	RestoredCounts counts;
+	for (std::size_t index = 0u; index < takeStruct.Loops.size(); ++index)
 	{
-		auto loop = Loop::FromFile(loopParams, loopStruct, dir);
-		
+		const auto& loopStruct = takeStruct.Loops[index];
+		auto* samples = prepared ? &prepared->Audio[index] : nullptr;
+		const auto loop = samples && !*samples ? std::nullopt
+			: Loop::FromFile(loopParams, loopStruct, dir, samples ? &**samples : nullptr);
+		// The Loop owns its copied body now. Keep the engaged slot for saved routes.
+		if (samples && *samples) std::vector<float>().swap(**samples);
+
 		if (loop.has_value())
 		{
 			if (!io::JamFile::ValidSavedRouting(loopStruct.VstChain, loopStruct.MidiChannelRoutes)) return std::nullopt;
 			for (const auto& vstEntry : loopStruct.VstChain)
 			{
-				if (!loop.value()->LoadVstPluginSynchronously(vstEntry))
+				const auto load = [&](io::JamFile::VstEntry entry, bool retain) {
+					return loop.value()->LoadVstPluginSynchronously(std::move(entry), retain);
+				};
+				if (!(restoreVst ? restoreVst(vstEntry, takeStruct.Name + " / " + loopStruct.Name, load)
+					: load(vstEntry, true)))
 				{
 					std::cout << "Load: failed VST for audio loop " << loopStruct.Name << "; preserved recoverable slot." << std::endl;
 				}
+				else ++counts.VstPlugins;
 			}
 
 			loop.value()->RestoreMidiRouting(loopStruct.AllowedMidiChannels, loopStruct.MidiChannelRoutes);
@@ -163,10 +207,15 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 			{
 				slider->SetValue(loopStruct.Level, true);
 			}
-			hasAudioLoop = true;
+			if (prepared && index < takeStruct.BusLevels.size())
+				preparedBusLevels.push_back(takeStruct.BusLevels[index]);
+			++counts.AudioLoops;
 		}
 		else
+		{
+			if (prepared) prepared->AudioRecovered[index] = false;
 			std::cout << "Load: skipped audio loop " << loopStruct.Name << std::endl;
+		}
 	}
 
 	LoopTake::MidiExportState midiState;
@@ -177,25 +226,15 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	midiState.LoopLengthSamps = takeStruct.MidiPlayLength;
 	midiState.BaseIntervalSamps = quantisation.BaseIntervalSamps;
 	midiState.BaseDivisions = quantisation.BaseDivisions;
-	for (const auto& streamStruct : takeStruct.MidiStreams)
+	for (std::size_t index = 0u; index < takeStruct.MidiStreams.size(); ++index)
 	{
-		std::ifstream stream(std::filesystem::path(dir) / utils::DecodeUtf8(streamStruct.SidecarPath), std::ios::binary);
-		std::string error;
-		auto sidecar = stream ? io::NativeMidiSidecar::FromStream(stream, &error) : std::nullopt;
-		if (!sidecar.has_value())
-		{
-			std::cout << "Load: skipped MIDI sidecar " << streamStruct.SidecarPath
-				<< (error.empty() ? "" : ": " + error) << std::endl;
-			continue;
-		}
-		if (sidecar->LogicalLength != streamStruct.LogicalLength
-			|| sidecar->AutomationGlobalSampleOrigin != streamStruct.AutomationGlobalSampleOrigin
-			|| sidecar->AutomationGlobalSampleOrigin > std::numeric_limits<std::uint32_t>::max()
-			|| sidecar->LogicalLength > io::JamFile::MaxLoopLengthSamps)
-		{
-			std::cout << "Load: skipped inconsistent MIDI sidecar " << streamStruct.SidecarPath << std::endl;
-			continue;
-		}
+		const auto& streamStruct = takeStruct.MidiStreams[index];
+		const bool recovered = prepared && prepared->MidiRecovered[index];
+		if (prepared) prepared->MidiRecovered[index] = false;
+		const auto decoded = prepared ? std::nullopt : ReadSavedMidi(streamStruct,
+			(std::filesystem::path(dir) / utils::DecodeUtf8(streamStruct.SidecarPath)).make_preferred().wstring());
+		const auto& sidecar = prepared ? prepared->Midi[index] : decoded;
+		if (!sidecar) continue;
 		if (midiState.LoopLengthSamps == 0ul)
 			midiState.LoopLengthSamps = sidecar->LogicalLength;
 		if (midiState.PlayIndex >= midiState.LoopLengthSamps)
@@ -237,34 +276,44 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 					static_cast<float>(lane.Points[pointIndex].Value) };
 		}
 		midiState.Streams.push_back(std::move(restored));
+		if (prepared) prepared->MidiRecovered[index] = recovered;
 	}
 	if (!midiState.Streams.empty() && !take->RestoreMidiFromExport(midiState))
 	{
 		std::cout << "Load: skipped MIDI state for take " << takeStruct.Name << std::endl;
 		midiState.Streams.clear();
+		if (prepared) std::fill(prepared->MidiRecovered.begin(), prepared->MidiRecovered.end(), false);
 	}
 
 	if (!io::JamFile::ValidSavedRouting(takeStruct.VstChain, takeStruct.MidiChannelRoutes)) return std::nullopt;
 	for (const auto& vstEntry : takeStruct.VstChain)
 	{
-		if (!take->LoadVstPluginSynchronously(vstEntry))
+		const auto load = [&](io::JamFile::VstEntry entry, bool retain) {
+			return take->LoadVstPluginSynchronously(std::move(entry), retain);
+		};
+		if (!(restoreVst ? restoreVst(vstEntry, takeStruct.Name, load) : load(vstEntry, true)))
 		{
 			std::cout << "Load: failed VST for take " << takeStruct.Name << "; preserved recoverable slot." << std::endl;
 		}
+		else ++counts.VstPlugins;
 	}
 
 	take->RestoreMidiRouting(takeStruct.AllowedMidiChannels, takeStruct.MidiChannelRoutes);
-	// Preserve an intentionally empty take; retain the existing skip behavior
-	// when recorded content was declared but every asset failed to restore.
-	if (!hasAudioLoop && midiState.Streams.empty()
+	// Keep empty takes and interactive take racks even if every recorded asset was skipped.
+	if (!(restoreVst && !takeStruct.VstChain.empty()) && counts.AudioLoops == 0u && midiState.Streams.empty()
 		&& (!takeStruct.Loops.empty() || !takeStruct.MidiStreams.empty()))
 	{
 		std::cout << "Load: skipped empty take " << takeStruct.Name << std::endl;
 		return std::nullopt;
 	}
-	if (!take->RestoreMixerLevels(takeStruct.MasterLevel, takeStruct.BusLevels))
+	const bool compactAudioLevels = prepared && !takeStruct.Loops.empty()
+		&& takeStruct.BusLevels.size() <= takeStruct.Loops.size();
+	const auto& busLevels = compactAudioLevels ? preparedBusLevels : takeStruct.BusLevels;
+	if (!take->RestoreMixerLevels(takeStruct.MasterLevel, busLevels))
 		return std::nullopt;
     take->_restoredCompletedMaterial=take->TimingMaterialForRestore().second>0ul;
+	counts.MidiStreams = midiState.Streams.size();
+	if (restored) *restored = counts;
 	return take;
 }
 
@@ -4526,9 +4575,9 @@ bool LoopTake::UnloadManagedVstPlugin(const std::string& identity)
 	return accepted;
 }
 
-bool LoopTake::LoadVstPluginSynchronously(io::JamFile::VstEntry saved)
+bool LoopTake::LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable)
 {
-	return _vstRack.LoadVstPluginSynchronously(std::move(saved), _VstRackFormat(), Id());
+	return _vstRack.LoadVstPluginSynchronously(std::move(saved), _VstRackFormat(), Id(), retainUnavailable);
 }
 
 void LoopTake::UnloadVstPlugin(std::size_t index)

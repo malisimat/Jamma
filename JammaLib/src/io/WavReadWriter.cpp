@@ -71,7 +71,7 @@ struct WavReadWriter::Pcm16
 		return static_cast<bool>(stream.read(reinterpret_cast<char*>(&value), sizeof(value)));
 	}
 
-	static std::optional<Material> FindMaterial(std::istream& stream, std::uint64_t fileSize)
+	static std::optional<Material> FindMaterial(std::istream& stream, std::uint64_t fileSize, std::stop_token stop)
 	{
 		Container container{};
 		if (!Read(stream, container) || !container.Riff.Is("RIFF") || std::memcmp(container.Type, "WAVE", 4) != 0)
@@ -89,6 +89,7 @@ struct WavReadWriter::Pcm16
 		std::uint64_t offset = sizeof(Container);
 		while (offset < end)
 		{
+			if (stop.stop_requested()) return std::nullopt;
 			Chunk chunk{};
 			if (end - offset < sizeof(chunk) || !Read(stream, chunk))
 				return std::nullopt;
@@ -123,7 +124,15 @@ struct WavReadWriter::Pcm16
 std::optional<std::tuple<std::vector<float>, unsigned int, unsigned int>>
 	WavReadWriter::_Read(const std::wstring& fileName, unsigned int maxVals) const
 {
-	if (!maxVals)
+	return ReadPcm16(fileName, maxVals, 0u, {}, {}, {});
+}
+
+std::optional<std::tuple<std::vector<float>, unsigned int, unsigned int>>
+	WavReadWriter::ReadPcm16(const std::wstring& fileName, unsigned int maxVals, unsigned int minVals,
+		std::optional<unsigned int> expectedSampleRate, std::stop_token stop,
+		const std::function<void(std::size_t)>& reserveBytes)
+{
+	if (!maxVals || stop.stop_requested())
 		return std::nullopt;
 
 	std::ifstream stream(std::filesystem::path(fileName), std::ios::binary | std::ios::ate);
@@ -137,7 +146,8 @@ std::optional<std::tuple<std::vector<float>, unsigned int, unsigned int>>
 
 	const auto end = static_cast<std::streamoff>(stream.tellg());
 	const auto material = end < 0 || !stream.seekg(0) ? std::nullopt :
-		Pcm16::FindMaterial(stream, static_cast<std::uint64_t>(end));
+		Pcm16::FindMaterial(stream, static_cast<std::uint64_t>(end), stop);
+	if (stop.stop_requested()) return std::nullopt;
 	if (!material)
 	{
 		std::cerr << "[ERROR][WAV] invalid or unsupported PCM16 path=\"" << utils::EncodeUtf8(fileName)
@@ -146,6 +156,8 @@ std::optional<std::tuple<std::vector<float>, unsigned int, unsigned int>>
 	}
 
 	const auto sampleCount = material->Bytes / Pcm16::FrameBytes;
+	if (sampleCount < minVals || (expectedSampleRate && material->SampleRate != *expectedSampleRate))
+		return std::nullopt;
 	std::vector<float> samples;
 	if (sampleCount > maxVals || sampleCount > samples.max_size())
 	{
@@ -153,11 +165,14 @@ std::optional<std::tuple<std::vector<float>, unsigned int, unsigned int>>
 			<< "\"; material skipped" << std::endl;
 		return std::nullopt;
 	}
+	if (reserveBytes) reserveBytes(sampleCount * sizeof(float));
+	if (stop.stop_requested()) return std::nullopt;
 	samples.resize(sampleCount);
 	stream.seekg(static_cast<std::streamoff>(material->Offset));
 	std::array<std::int16_t, 4096> pcm{};
 	for (std::size_t offset = 0; offset < sampleCount;)
 	{
+		if (stop.stop_requested()) return std::nullopt;
 		const auto frames = std::min<std::size_t>(pcm.size(), sampleCount - offset);
 		if (!stream.read(reinterpret_cast<char*>(pcm.data()), frames * Pcm16::FrameBytes))
 		{

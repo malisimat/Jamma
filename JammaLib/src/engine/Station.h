@@ -303,7 +303,9 @@ namespace engine
 			io::JamFile::VstRackMode mode = io::JamFile::VstRackMode::SharedStation,
 			std::optional<io::JamFile::VstRackGroup> activeRack = {}, bool adoptLegacyRack = true,
 			std::map<std::string, std::string> sharedTemplateRoutes = {});
-		bool RestoreStationRackGroup(std::vector<io::JamFile::VstEntry> entries);
+		bool RestoreStationRackGroup(std::vector<io::JamFile::VstEntry> entries, bool retainUnavailable = true);
+		bool CanRestoreRackGroup(const std::vector<io::JamFile::VstEntry>& entries,
+			bool requireInstrument = false, const std::string& ingress = {}) const;
 
 		// VST chain management (non-RT, queued through the job thread).
 		// LoadVstPlugin queues an async load; once the load completes the plugin
@@ -314,7 +316,7 @@ namespace engine
 		void LoadVstPlugin(std::wstring path,
 			std::vector<std::uint8_t> initialState = {});
 		// Startup-only synchronous counterpart used before Scene::InitAudio().
-		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved);
+		bool LoadVstPluginSynchronously(io::JamFile::VstEntry saved, bool retainUnavailable = true);
 		void UnloadVstPlugin(size_t index);
 		vst::VstRackSlot GetVstRackSlot() const;
 		static constexpr std::size_t MaxRackPlugins = vst::RackState::MaxRackPlugins;
