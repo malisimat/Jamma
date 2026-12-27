@@ -95,7 +95,7 @@ outside the console; the loop editor consumes contextual key input.
 | **F1–F9** | Recall a mute group, or capture an empty slot |
 | **Shift+F1–F9** | Store/overwrite a mute group |
 | **Alt+F1–F9** | Clear a mute group |
-| **Backspace**, no modifiers | Invert mute on selected takes |
+| **Backspace**, no modifiers | Invert mute on selected takes. A selected frozen Station toggles its output mute and preserves the mix in its print. |
 | **PageUp** / **PageDown** | Increase/decrease MIDI channel override, clamped from unchanged through 1–16 |
 | Hold **PageUp+PageDown** | Reset MIDI channel override to unchanged |
 | Hold **Insert** | Record MIDI/plugin automation while held |

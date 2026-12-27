@@ -213,9 +213,16 @@ float Station::CameraTakeVisualScale() const noexcept
 	return _masterMixer ? static_cast<float>(_masterMixer->UnmutedLevel()) : 1.0f;
 }
 
+bool Station::HasFrozenRack() const
+{
+	const auto rack = FreezeOperation::StationChain(*this);
+	return rack && rack->Freeze().Frozen();
+}
+
 bool Station::Mute()
 {
 	bool changed = !_retainedMute->exchange(true, std::memory_order_acq_rel);
+	if (HasFrozenRack()) return changed;
 	for (const auto& take : GetLoopTakes()) if (take) changed |= take->Mute();
 	return changed;
 }
@@ -223,6 +230,7 @@ bool Station::Mute()
 bool Station::UnMute()
 {
 	bool changed = _retainedMute->exchange(false, std::memory_order_acq_rel);
+	if (changed && HasFrozenRack()) return true;
 	for (const auto& take : GetLoopTakes()) if (take) changed |= take->UnMute();
 	return changed;
 }

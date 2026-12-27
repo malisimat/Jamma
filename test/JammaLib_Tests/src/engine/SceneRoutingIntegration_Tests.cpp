@@ -4561,6 +4561,34 @@ TEST_F(SceneRoutingIntegrationTest, ReopenedStationPrintUsesFinalMidiGridBeforeF
 				EXPECT_NEAR(reference[(start + sample) % period], block[sample], 1e-5f);
 		}
 		EXPECT_TRUE(Freeze::Inspect({restored.get()}).Direct);
+		// Backspace on the selected station acts on the print, not its sources.
+		restored->Select();
+		engine::PerformanceGroupController controller;
+		actions::KeyAction key;
+		key.KeyChar = VK_BACK;
+		key.Modifiers = base::Action::MODIFIER_NONE;
+		const auto toggle = [&] {
+			key.KeyActionType = actions::KeyAction::KEY_DOWN;
+			ASSERT_TRUE(controller.HandleKey(key, {restored}, engine::GroupTargetKind::Station,
+				[](const auto& application) { application->ApplyAudio(); }));
+			key.KeyActionType = actions::KeyAction::KEY_UP;
+			ASSERT_TRUE(controller.ConsumeRelease(key));
+		};
+		toggle();
+		EXPECT_TRUE(restored->RetainedMuted());
+		EXPECT_FALSE(takes.front()->IsUserOrSourceMuted());
+		for (const auto sample : RenderStationAudioBlock(restored, 2u * period, frames))
+			EXPECT_FLOAT_EQ(0.f, sample);
+		Freeze::CheckBeforeSave(*restored);
+		ASSERT_TRUE(rack->Freeze().Frozen());
+		EXPECT_FALSE(rack->Freeze().Current()->Invalidated.load());
+		toggle();
+		EXPECT_FALSE(restored->RetainedMuted());
+		const auto resumed = RenderStationAudioBlock(restored, 2u * period + frames, frames);
+		for (unsigned int sample = 0; sample < frames; ++sample)
+			EXPECT_NEAR(reference[frames + sample], resumed[sample], 1e-5f);
+		EXPECT_TRUE(rack->Freeze().Frozen());
+		restored->DeSelect();
 		// A dormant slot supplies routing and a print, but cannot supply an
 		// instrument to REAPER. Capture must leave Jamma's playback intact.
 		audio::AudioHost exportHost(io::UserConfig{});
@@ -4579,7 +4607,7 @@ TEST_F(SceneRoutingIntegrationTest, ReopenedStationPrintUsesFinalMidiGridBeforeF
 		EXPECT_TRUE(std::ranges::any_of(std::filesystem::directory_iterator(second.Path),
 			[](const auto& file) { return file.path().extension() == ".jamfreeze"; }));
 		ASSERT_TRUE(takes.front()->Mute());
-		RenderStationBlock(restored, 2u * period, frames);
+		RenderStationBlock(restored, 2u * period + 2u * frames, frames);
 		EXPECT_TRUE(rack->Freeze().Current()->Invalidated.load());
 		lock.unlock();
 		scene->Shutdown();

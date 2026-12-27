@@ -113,6 +113,7 @@ namespace engine
 		void SetClickPressed(bool pressed, bool mute = false) noexcept { if (_stationModel) _stationModel->SetClickPressed(pressed, mute); }
 		// Presentation query: callers serialize take membership with the scene lock.
 		bool AllTakesMuted() const;
+		bool HasFrozenRack() const;
 		bool IsMuted() const override { return RetainedMuted(); }
 		bool RetainedMuted() const noexcept { return _retainedMute->load(std::memory_order_acquire); }
 		void SetRetainedMuted(bool muted) noexcept { _retainedMute->store(muted, std::memory_order_release); }

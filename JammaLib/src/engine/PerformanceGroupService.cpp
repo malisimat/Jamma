@@ -115,7 +115,12 @@ void PerformanceGroupService::SetTargetMuted(GroupMuteApplication& application, 
     for (const auto& take : station->GetLoopTakes())
         if (take && (target.Kind == GroupTargetKind::Station || take->Id() == target.TakeId)) takes.insert(take.get());
     for (auto& state : application.Stations)
-        if (target.Kind == GroupTargetKind::Station && state.Owner == station) state.Muted = muted;
+        if (target.Kind == GroupTargetKind::Station && state.Owner == station)
+        {
+            const bool wasMuted = state.Muted;
+            state.Muted = muted;
+            if ((muted || wasMuted) && station->HasFrozenRack()) return;
+        }
     const bool wholeTake = target.Kind != GroupTargetKind::AudioLoop;
     std::set<const LoopTake*> fanout;
     for (auto& state : application.Takes)
@@ -327,6 +332,14 @@ std::shared_ptr<const GroupMuteApplication> PerformanceGroupService::PrepareSele
     for (const auto& station : stations)
     {
         if (station->IsRemote()) continue;
+        // A frozen station is one rendered mix. Toggle its output gate without
+        // rewriting the child mutes (which are dependencies of the print).
+        if (station->IsSelected() && station->HasFrozenRack())
+        {
+            application->Stations.push_back({station, !station->RetainedMuted()});
+            if (application->Stations.size() + application->Takes.size() + application->Loops.size() > GroupMuteApplication::MaxTargets) return {};
+            continue;
+        }
         for (const auto& take : station->GetLoopTakes())
         {
             bool selected = station->IsSelected() || take->IsSelected();

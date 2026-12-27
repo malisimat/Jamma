@@ -30,7 +30,10 @@ encloses the visible slots and the + button. Faders outside it remain available.
 - Inspect a plug-in as usual. An edit to a baked parameter, source, route or
   upstream mix wakes the affected rack. A take fader changes the mix after
   its own print and wakes a Station that captured that mix. The Station master
-  and output routes stay downstream.
+  and output routes stay downstream. Select the Station and press Backspace
+  to silence its frozen mix without changing the child mutes. Press Backspace
+  again to hear the same print. Muting an individual contributing take
+  changes the mix and wakes the Station rack.
 - Record, Overdub and Punch proceed on their usual timing. Surviving racks
   woken for recording can freeze again after recording settles. Cancel a
   pending retry or make a manual edit to leave the rack live.

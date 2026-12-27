@@ -33,8 +33,11 @@ bool PerformanceGroupController::HandleKey(const actions::KeyAction& action,
         const auto selected = PerformanceGroupService::PrepareSelectedTakeInversion(stations, _version);
         auto application = PerformanceGroupService::PrepareRawMuteApplication(stations, _version, _pendingMute.get());
         if (!selected || !application) { _error = "Mute group target limit exceeded"; _consumed[action.KeyChar] = true; return true; }
-        if (!selected->Takes.empty())
+        if (!selected->Stations.empty() || !selected->Takes.empty())
         {
+            for (auto& state : application->Stations)
+                if (std::ranges::any_of(selected->Stations, [&](const auto& item) { return item.Owner == state.Owner; }))
+                    state.Muted = !state.Muted;
             std::set<const LoopTake*> selectedTakes;
             for (const auto& state : selected->Takes) selectedTakes.insert(state.Take.get());
             std::map<const LoopTake*, bool> inverted;
