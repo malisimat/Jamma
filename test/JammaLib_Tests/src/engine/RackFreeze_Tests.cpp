@@ -155,15 +155,21 @@ namespace test::freeze
 		Operation op;
 		ASSERT_TRUE(op.Start(session, scope, Operation::Action::Freeze));
 		bool progress = false;
-		for (auto block = 0u; block < 48u && op.Busy(); ++block)
+		std::vector<std::string> notices;
+		auto block = 0u;
+		for (; block < 48u && op.Busy(); ++block)
 		{
 			bus->BeginPlaybackRateBlock({speed, speed, 1.0, Frames}, block * Frames, nullptr, false);
 			op.Tick(session);
+			if (!op.CaptureNotice().empty()) notices.push_back(op.CaptureNotice());
 			progress |= op.Fraction(scope) > 0.f && op.Fraction(scope) < 1.f;
 			RenderStationBlock(bus, block * Frames, Frames);
 		}
 		ASSERT_FALSE(op.Busy()) << op.Status();
 		ASSERT_TRUE(progress) << op.Status();
+		EXPECT_EQ((std::vector<std::string>{"Station rack - capture started", "Station rack - capture complete (frozen)"}), notices);
+		op.Tick(session);
+		EXPECT_TRUE(op.CaptureNotice().empty());
 		const auto rack = Operation::StationChain(*bus);
 		ASSERT_TRUE(rack->Freeze().Frozen()) << op.Status();
 		const auto pass = rack->Freeze().Current();
@@ -171,6 +177,20 @@ namespace test::freeze
 		EXPECT_EQ(mixed ? 0u : 1u, pass->Audio.Layout.TakeIndex);
 		EXPECT_EQ(static_cast<unsigned int>(std::ceil(2.0 * Period / speed)), pass->Copied.load());
 		EXPECT_TRUE(std::ranges::any_of(pass->Audio.Samples, [](float value) { return value != 0.f; }));
+
+		// Silence the fake instrument. The recorded part must still reach
+		// the output from the print, without sending any more notes.
+		instrument->RenderMidiImpulses = false;
+		instrument->Events.clear();
+		bool audible = false;
+		for (auto frames = 0u; frames < pass->Copied.load(); frames += Frames, ++block)
+		{
+			bus->BeginPlaybackRateBlock({speed, speed, 1.0, Frames}, block * Frames, nullptr, false);
+			const auto output = RenderStationAudioBlock(bus, block * Frames, Frames);
+			audible |= std::ranges::any_of(output, [](float value) { return value > 0.01f; });
+		}
+		EXPECT_TRUE(audible);
+		EXPECT_TRUE(std::ranges::none_of(instrument->Events, [](const auto& event) { return event.IsNoteOn(); }));
 	}
 
 	TEST_F(RackFreeze, FractionalLapKeepsDeviceSamplesAndWrapsOnTheSourceClock)

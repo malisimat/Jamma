@@ -249,6 +249,7 @@ void FreezeOperation::Cancel()
 
 void FreezeOperation::Tick(Session stations)
 {
+	_captureNotice.clear();
 	using State = vst::RackFreeze::State;
 	for (const auto& station : stations)
 	{
@@ -366,7 +367,18 @@ void FreezeOperation::Tick(Session stations)
 		if (!pass) return _Finish(reason);
 	}
 	auto state = pass->Status.load();
-	if (state == State::Frozen && !pass->Invalidated.load()) return _Finish("frozen");
+	if (state == State::Frozen && !pass->Invalidated.load())
+	{
+		_captureNotice = target.Name + " - capture complete (frozen)";
+		return _Finish("frozen");
+	}
+	// A short lap can reach Checking between UI ticks. Announce once per
+	// request, even when an interruption forces another pass.
+	if (!target.CaptureAnnounced && (state == State::Capturing || state == State::Checking))
+	{
+		target.CaptureAnnounced = true;
+		_captureNotice = target.Name + " - capture started";
+	}
 	if (state == State::Interrupted || pass->Invalidated.load())
 	{
 		if (target.Automatic && pass->Invalidated.load() && !freeze.Refreeze()) return _Finish("edited");

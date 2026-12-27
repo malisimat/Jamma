@@ -393,7 +393,7 @@ void VstRackControls::_PumpFreeze(const Intent& intent)
 		else if (_freeze.Start(_host.Stations, scope, kind == Kind::Freeze ? Freeze::Action::Freeze : Freeze::Action::Unfreeze))
 			return;
 	}
-	_Feedback(_freeze.Status());
+	if (_host.HoverStatus) _host.HoverStatus(_freeze.Status());
 }
 
 void VstRackControls::Pump()
@@ -407,7 +407,8 @@ void VstRackControls::Pump()
 			std::scoped_lock lock(_host.Mutex);
 			_freeze.Tick(_host.Stations);
 		}
-		if (before != _freeze.Status()) _Feedback(_freeze.Status());
+		if (!_freeze.CaptureNotice().empty()) _Feedback(_freeze.CaptureNotice());
+		if (before != _freeze.Status() && _host.HoverStatus) _host.HoverStatus(_freeze.Status());
 		// PreInit may pump native window messages. Pin the work, and let the
 		// next tick recheck membership before MIDI or audio can start.
 		if (const auto load = _freeze.PendingActivation(); load && !load->Ready)

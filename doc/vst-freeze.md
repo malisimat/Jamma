@@ -1,19 +1,19 @@
 # Freeze a VST rack
 
-Click the snowflake above the blue slot frame to freeze one rack. Keep playing.
+Click the snowflake on the top edge of a rack to freeze it. Keep playing.
 The original plug-ins still process live notes. The print supplies the recorded
 part, including the effects shared by its instruments. Freezing a Station or
 LoopTake preserves the freeze choices on the racks below it.
 
 | Snowflake | Click to | What happens |
 | --- | --- | --- |
-| Blue | Freeze | Queue the selected rack for a lap of ordinary playback. |
-| Blue with an advancing orange arc | Cancel | Drop the request. A waiting request can also be cancelled before the arc starts. |
+| Teal ring | Freeze | Queue the selected rack for a lap of ordinary playback. |
+| Advancing orange arc | Cancel | Drop the request. A waiting request can also be cancelled before the arc starts. |
 | Orange with a closed ring | Unfreeze | Bring recorded playback back through the original plug-ins. |
 
 Hover for the action or recovery advice. The status bar reports capture,
-retry and failure. There is no confirmation dialog. The frame stays with
-the visible slots when scrolling. Faders outside it remain available.
+retry and failure. The console logs capture start and completion. The frame
+encloses the visible slots and the + button. Faders outside it remain available.
 
 ## While playing
 
@@ -21,8 +21,10 @@ the visible slots when scrolling. Faders outside it remain available.
   The arc resets. Release the notes and pedal and let playback run. The rack
   tries again at a wrap after half a second of quiet input. Further interruptions
   double that delay up to four seconds. Other queued racks can run in between.
-- The lap spans the longest contributing period. Unequal periods repeat together
-  at that length. Recorded automation plays through the lap. Live playing over
+- Let the playback speed settle before freezing. Jamma measures each part at
+  its current playback speed and captures one lap of the longest contributor.
+  If the parts have different periods, the whole mix repeats at that length.
+  Recorded automation plays through the lap. Live playing over
   a print can sound different through compression, distortion and long tails.
   Entry and wake use a short crossfade. A rough wrap can still be audible.
 - Inspect a plug-in as usual. An edit to a baked parameter, source, route or

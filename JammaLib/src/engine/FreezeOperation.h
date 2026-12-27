@@ -64,6 +64,8 @@ namespace engine
 		bool Includes(Scope scope) const;
 		const std::string& Status() const { return _status; }
 		std::string Progress() const;
+		// Only the capture boundaries observed on this tick belong in the log.
+		const std::string& CaptureNotice() const { return _captureNotice; }
 	private:
 		struct Target
 		{
@@ -76,6 +78,7 @@ namespace engine
 
 			unsigned int Delay = 0;
 			bool Automatic = false;
+			bool CaptureAnnounced = false;
 			std::uint64_t BeforeRetry = 0;
 		};
 		static std::vector<Target> Targets(Scope scope, bool descendants = false);
@@ -84,7 +87,7 @@ namespace engine
 		void _Finish(std::string failure = {});
 		std::vector<Target> _targets;
 		std::shared_ptr<Activation> _activation;
-		std::string _status;
+		std::string _status, _captureNotice;
 		std::uint64_t _id = 0u;
 	};
 }
