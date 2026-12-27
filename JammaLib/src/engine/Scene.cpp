@@ -2533,6 +2533,9 @@ SessionControl::Effects Scene::_ControlEffects()
 					for (const auto& take : station->GetLoopTakes())
 						if (take && take->HasCompletedTimingMaterial()) return true;
 			return false;
+		},
+		[this](std::string message) {
+			return ChooseRuntimeDialog("Export to REAPER?", std::move(message), {{"Cancel", 0u}, {"Export", 1u}});
 		}
 	};
 }

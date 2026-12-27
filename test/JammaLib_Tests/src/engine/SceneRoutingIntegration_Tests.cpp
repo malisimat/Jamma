@@ -143,6 +143,19 @@ namespace engine
 		static void ApplyPresentation(Scene& scene, SessionControl::Presentation presentation)
 		{ scene._workspace->ApplyControlPresentation(std::move(presentation), scene.shared_from_this()); }
 		static bool ControlIdle(const Scene& scene) { return scene._operation.Current() == SessionControl::None && !scene._operation.HoldsWriter(); }
+        static gui::RuntimeDialogChoice PumpReaperWarning(Scene& scene)
+        {
+            auto effects = scene._ControlEffects();
+            effects.CaptureProject = [capture = effects.CaptureProject](unsigned int rate) {
+                auto project = capture(rate);
+                project.Omissions.emplace_back("Xkey uses Freeze");
+                return project;
+            };
+            auto& control = scene._operation;
+            control.PumpOnWindow({scene._sceneMutex, scene._stations}, effects, false);
+            if (control._reaperChoice) EXPECT_FALSE(control.HoldsWriter());
+            return control._reaperChoice;
+        }
 		static bool InputGateOpen(Scene& scene) { const auto rig = scene.AcceptedRigSnapshot(); return rig && scene._inputSubsystem->TryAcceptUiRigTriggerInput(rig->Revision); }
 		static bool JobStarted(const Scene& scene) { return scene._jobRunner.joinable(); }
 		static bool AudioQuiescent(const Scene& scene) { return scene._audioEngine->CallbackAdmissionIsQuiescent(); }
@@ -3858,6 +3871,52 @@ TEST_F(SceneRoutingIntegrationTest, ReaperCommandGuardsPickerAndKeepsJamDestinat
     EXPECT_EQ(L"prior/001.jam", scene->Controls().CurrentJamPath());
     EXPECT_EQ(L"prior", Access::SaveFolder(*scene));
     job.unlock();
+    scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, ReaperWarningWaitsForGuiDecisionWithPlaybackReleased)
+{
+    using Access = engine::SourceLossIntegrationTestAccess;
+    ScopedMuteDirectory destination("reaper-warning-");
+    auto scene = FreshScene({Station("Export")}, {});
+    ASSERT_TRUE(scene);
+    Settle(scene);
+    auto job = Access::ExcludeJob(*scene);
+    auto take = AddCompletedSourceChoiceTake(scene->SnapshotStations().front());
+    take->RestoreRecordingPlaybackRate(1);
+    take->CommitChanges();
+    scene->CommitChanges();
+    Access::SetProjectGrid(*scene);
+    scene->Controls().SetCurrentJamPath(L"prior/keys.jam");
+    unsigned picks = 0;
+    Access::PickDirectory(*scene, [&](const auto&) { ++picks; return destination.Path.wstring(); });
+    job.unlock();
+    actions::GuiAction command;
+    command.ElementType = actions::GuiAction::ACTIONELEMENT_BUTTON;
+    command.Index = 7216u;
+    for (unsigned choice : {0u, 1u})
+    {
+        scene->OnAction(command);
+        gui::RuntimeDialogChoice pending;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!pending && !Access::ControlIdle(*scene) && std::chrono::steady_clock::now() < until)
+        {
+            pending = Access::PumpReaperWarning(*scene);
+            std::this_thread::yield();
+        }
+        ASSERT_TRUE(pending) << Access::FileStatus(*scene);
+        EXPECT_FALSE(pending->has_value());
+        scene->OnAction(command);
+        scene->PumpDeviceAndFileControls();
+        EXPECT_EQ(choice + 1u, picks);
+        EXPECT_TRUE(std::filesystem::is_empty(destination.Path));
+        *pending = choice;
+        scene->PumpDeviceAndFileControls();
+        EXPECT_TRUE(Access::ControlIdle(*scene));
+        EXPECT_EQ(choice == 0u, std::filesystem::is_empty(destination.Path));
+    }
+    EXPECT_TRUE(std::filesystem::is_regular_file(destination.Path / "keys 1/keys.rpp"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(destination.Path / "keys 1/Media/Loop-1.wav"));
     scene->Shutdown();
 }
 

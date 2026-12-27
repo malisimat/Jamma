@@ -4,7 +4,7 @@ Open **Session → Jam → Export to REAPER…** and pick a parent directory. Ea
 
 Finish recording, pending edits and mute previews first. Use **Stay local** and let timing settle. A local master needs a usable beat count. The picker and publication share the file-operation gate. Cancellation at the picker takes no snapshot. The lifecycle writer drains readers for capture, and plug-in state reads run outside the Scene mutex. Audio and MIDI restoration runs before the omission prompt and file writes. A restoration error and a successful publication can both be reported.
 
-If a rack uses **Freeze**, the export asks for confirmation. REAPER gets the editable sources and available plug-ins. The frozen audio stays in Jamma. When the original instrument is missing, the exported MIDI may be silent until you assign an instrument in REAPER. Cancelling leaves the Jam and its prints intact.
+If a rack uses **Freeze**, Jamma lists the omissions in its own dialog after restoring playback. Choose **Export** to write the captured project, or **Cancel** to leave the destination untouched. REAPER gets the editable sources and available plug-ins. The frozen audio stays in Jamma. When the original instrument is missing, the exported MIDI may be silent until you assign an instrument in REAPER. Cancelling leaves the Jam and its prints intact.
 
 ## Translation decisions
 

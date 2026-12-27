@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iomanip>
 #include <locale>
+#include <memory>
 #include <set>
 #include <sstream>
 
@@ -37,7 +38,7 @@ class ReaperBundle
 	const ProjectSnapshot& _project;
 	ReaperTimeline _time;
 	std::vector<Track> _tracks;
-	std::vector<std::string>& _warnings;
+	std::vector<std::string> _warnings;
 	std::vector<std::string> _omissions;
 	std::ostringstream _text;
 	std::vector<std::pair<std::string, const Leaf*>> _media;
@@ -312,17 +313,17 @@ class ReaperBundle
 	}
 
 public:
-	ReaperBundle(const ProjectSnapshot& project, std::vector<std::string>& warnings)
-		: _project(project), _time(ReaperTimeline::Calculate(project)), _warnings(warnings), _omissions(project.Omissions)
+	explicit ReaperBundle(const ProjectSnapshot& project)
+		: _project(project), _time(ReaperTimeline::Calculate(project)), _warnings(project.Warnings), _omissions(project.Omissions)
 	{
 		Layout();
 		_text.imbue(std::locale::classic());
 		_text << std::setprecision(17) << "<REAPER_PROJECT 0.1 \"7.86/win64\"\nTIMELOCKMODE 0\n"
 			"PANLAW 1\nSAMPLERATE " << project.SampleRate << " 1 0\nTEMPO " << _time.Tempo << ' '
 			<< (project.Beats <= 255 ? project.Beats : 4) << " 4 0\nPLAYRATE " << project.Rate << " 0 0.25 4\n";
-		if (project.Beats > 255) warnings.emplace_back("Using 4/4 with the original beat spacing");
+		if (project.Beats > 255) _warnings.emplace_back("Using 4/4 with the original beat spacing");
 		if (!_time.Cycle || _time.Approximate)
-			warnings.emplace_back("Loops are aligned at the Jamma transport and may drift apart over time");
+			_warnings.emplace_back("Loops are aligned at the Jamma transport and may drift apart over time");
 		_text << "CURSOR " << _time.Transport << "\nMARKER 1 " << _time.Transport << " \"Jamma transport\" 0 0 1 B 0\n";
 		std::size_t index = 0;
 		for (const auto& track : _tracks)
@@ -349,6 +350,7 @@ public:
 	}
 
 	const auto& Omissions() const { return _omissions; }
+	ProjectExporter::Result Publish(const fs::path& parent, bool accepted) const;
 
 	void Write(const fs::path& stage, const fs::path& filename) const
 	{
@@ -398,30 +400,49 @@ public:
 	}
 };
 
+ReaperProjectExporter::Publication ReaperProjectExporter::Prepare(ProjectSnapshot project, fs::path parent)
+{
+	// Bundle tracks borrow the snapshot's media and the bundle's own output
+	// channel. Keep both objects at stable addresses across UI frames.
+	auto source = std::make_shared<const ProjectSnapshot>(std::move(project));
+	auto bundle = std::make_shared<const ReaperBundle>(*source);
+	return {bundle->Omissions(), [source, bundle, parent = std::move(parent)](bool accepted) {
+		return bundle->Publish(parent, accepted);
+	}};
+}
+
 ProjectExporter::Result ReaperProjectExporter::Export(const ProjectSnapshot& project, const fs::path& parent) const
 {
-	Result result;
+	try
+	{
+		if (!fs::is_directory(parent)) throw std::runtime_error("Choose an existing export directory");
+		const ReaperBundle bundle(project);
+		const auto& omissions = bundle.Omissions();
+		return bundle.Publish(parent, omissions.empty() || (_confirm && _confirm(omissions)));
+	}
+	catch (const std::exception& e) { return {.Error = e.what()}; }
+	catch (...) { return {.Error = "Unexpected REAPER export failure"}; }
+}
+
+ProjectExporter::Result ReaperBundle::Publish(const fs::path& parent, bool accepted) const
+{
+	ProjectExporter::Result result;
 	fs::path stage;
 	bool owned = false;
 	try
 	{
+		result.Warnings = _warnings;
+		result.Warnings.insert(result.Warnings.end(), _omissions.begin(), _omissions.end());
+		if (!accepted) { result.Cancelled = true; return result; }
 		if (!fs::is_directory(parent)) throw std::runtime_error("Choose an existing export directory");
-		result.Warnings = project.Warnings;
-		ReaperBundle bundle(project, result.Warnings);
-		const auto& omissions = bundle.Omissions();
-		if (!omissions.empty())
-		{
-			result.Warnings.insert(result.Warnings.end(), omissions.begin(), omissions.end());
-			if (!_confirm || !_confirm(omissions)) { result.Cancelled = true; return result; }
-		}
-		const auto stem = ReaperBundle::Stem(project.Name);
+		const auto stem = Stem(_project.Name);
 		const fs::path filename = stem + L".rpp";
 		const auto id = utils::GetGuid();
 		if (id.empty()) throw std::runtime_error("Cannot allocate an export directory identity");
 		stage = parent / (".jamma-export-" + id);
 		owned = fs::create_directory(stage);
 		if (!owned) throw std::runtime_error("Cannot reserve a private staging directory");
-		bundle.Write(stage, filename);
+		Write(stage, filename);
 		for (unsigned int i = 1; i <= 9999; ++i)
 		{
 			const auto directory = parent / (stem + L" " + std::to_wstring(i));

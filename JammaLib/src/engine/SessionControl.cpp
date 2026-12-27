@@ -606,31 +606,43 @@ void SessionControl::_ExportReaper(const AudioStreamParams& actual, StationAcces
 	catch (...) { error = "Unexpected error during REAPER capture"; }
 
 	// Finish releases the lifecycle writer and opens input. Keep the UI gate
-	// closed across modal warnings and publication, even if restoration failed.
+	// closed across the in-app decision and publication, even if restoration failed.
 	const bool restored = FinishOperation(&restoration, access);
 	Begin(PublishingReaper);
+	if (!restored) ReportFileOutcome("REAPER capture restoration failed. " + restoration);
 	try
 	{
 		if (error.empty())
 		{
 			snapshot.Name = std::filesystem::path(_currentJamPath).stem().wstring();
-			const ReaperProjectExporter exporter([](const auto& omissions) {
+			auto publication = ReaperProjectExporter::Prepare(std::move(snapshot), folder);
+			if (!publication.Omissions.empty() && effects.AskReaperExport)
+			{
 				std::string message = "Export with these omissions?\n";
-				for (const auto& detail : omissions) message += "\n" + detail;
-				return MessageBoxW(GetActiveWindow(), utils::DecodeUtf8(message).c_str(), L"Export to REAPER",
-					MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
-			});
-			const auto result = exporter.Export(snapshot, folder);
-			for (const auto& warning : result.Warnings) std::clog << "[REAPER] " << warning << '\n';
-			if (result.Cancelled) ReportFileStatus("REAPER export cancelled");
-			else if (result.Path.empty()) error = result.Error;
-			else ReportFileOutcome("Exported " + utils::EncodeUtf8(result.Path.wstring()));
+				for (const auto& detail : publication.Omissions) message += "\n" + detail;
+				_reaperChoice = effects.AskReaperExport(std::move(message));
+			}
+			_publishReaper = std::move(publication.Finish);
+			if (!_reaperChoice) _FinishReaper(publication.Omissions.empty());
+			return;
 		}
-		if (!error.empty()) ReportFileOutcome("REAPER export failed. " + error);
-		if (!restored) ReportFileOutcome("REAPER capture restoration failed. " + restoration);
 	}
-	catch (...) { Begin(None); throw; }
+	catch (const std::exception& e) { error = e.what(); }
+	catch (...) { error = "Unexpected REAPER export failure"; }
 	Begin(None);
+	ReportFileOutcome("REAPER export failed. " + error);
+}
+
+void SessionControl::_FinishReaper(bool accepted)
+{
+	_reaperChoice.reset();
+	auto publish = std::exchange(_publishReaper, {});
+	const auto result = publish(accepted);
+	Begin(None);
+	for (const auto& warning : result.Warnings) std::clog << "[REAPER] " << warning << '\n';
+	if (result.Cancelled) ReportFileStatus("REAPER export cancelled");
+	else if (result.Path.empty()) ReportFileOutcome("REAPER export failed. " + result.Error);
+	else ReportFileOutcome("Exported " + utils::EncodeUtf8(result.Path.wstring()));
 }
 
 void SessionControl::RequestSave(bool chooseFolder, bool asDefault, const Effects& effects)
@@ -844,8 +856,14 @@ void SessionControl::FinishSessionLoad(bool replaced, const std::string& error, 
 
 void SessionControl::PumpOnWindow(StationAccess access, const Effects& effects, bool quitting)
 {
+	if (Current() == PublishingReaper)
+	{
+		if (_reaperChoice && (quitting || _reaperChoice->has_value()))
+			_FinishReaper(!quitting && **_reaperChoice == 1u);
+		return;
+	}
 	// VST state calls may pump native messages while Save holds the boundary.
-	if (quitting || IsReplacing() || Current() == SavePreparing || Current() == PublishingReaper ||
+	if (quitting || IsReplacing() || Current() == SavePreparing ||
 		Current() == LoadPicking || _manualPlaybackTransition ||
 		(HoldsWriter() && !_savePublication.valid())) return;
 	const bool deviceChange = _audioChangeHintRequested.exchange(false, std::memory_order_acq_rel) && !_manualAudioRefresh;

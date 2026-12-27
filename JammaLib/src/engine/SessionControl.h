@@ -73,6 +73,7 @@ namespace engine
 			std::function<void(SessionResetMode)> ResetSessionWhileQuiescent;
 			std::function<io::ProjectSnapshot(unsigned int)> CaptureProject;
 			std::function<bool()> HasCompletedLocal;
+			std::function<std::shared_ptr<std::optional<unsigned int>>(std::string)> AskReaperExport;
 		};
 		template<class T> struct Candidate { T Value; std::uint64_t Revision = 0u; };
 		struct Notice { std::string Title, Message; };
@@ -245,6 +246,9 @@ namespace engine
 		std::shared_ptr<const MidiState> _displayedMidiState;
 		std::function<std::wstring(const std::wstring&)> _pickSessionDirectory;
 		std::wstring _sessionSaveFolder, _pendingSaveFolder, _pendingLoadPath;
+		// Window-owned. Only the detached export survives while the popup is open.
+		std::shared_ptr<std::optional<unsigned int>> _reaperChoice;
+		std::function<io::ProjectExporter::Result(bool)> _publishReaper;
 		std::shared_ptr<const RigSnapshot> _pendingLoadRig;
 		std::wstring _defaultJamPath, _currentJamPath;
 		DefaultJamSaver _defaultJamSaver;
@@ -309,6 +313,7 @@ namespace engine
 		bool _PrepareCapture(StationAccess access, const Effects& effects, std::string& error);
 		std::string _ProjectBlocker(const Effects& effects) const;
 		void _ExportReaper(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects);
+		void _FinishReaper(bool accepted);
 		void _CaptureSession(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects);
 		void _PollSave(StationAccess access);
 		SavePublicationResult _TakeSavePublication();
