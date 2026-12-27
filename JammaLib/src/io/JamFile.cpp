@@ -947,6 +947,9 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 			const auto& take = station.LoopTakes[takeIndex];
 			if (takeIndex > 0) ss << ",";
 			ss << "{" << kvStr("id", take.Id) << "," << kvStr("name", take.Name) << ","
+				<< kvBool("muted", take.Muted) << ","
+				<< kvBool("replacementMuted", take.ReplacementMuted) << ","
+				<< kvStr("replacementSourceTakeId", take.ReplacementSourceTakeId) << ","
 				<< kvDouble("masterLevel", take.MasterLevel) << ","
 				<< quoted("busLevels") << ":[";
 			for (size_t busIndex = 0; busIndex < take.BusLevels.size(); ++busIndex)
@@ -977,6 +980,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 					<< kvUlong("mutegroups", loop.MuteGroups) << ","
 					<< kvUlong("selectgroups", loop.SelectGroups) << ","
 					<< kvBool("muted", loop.Muted) << ","
+					<< kvBool("replacementAuditioned", loop.ReplacementAuditioned) << ","
 					<< quoted("mix") << ":" << mixToJson(loop.Mix);
 				if (!loop.VstChain.empty())
 					ss << "," << quoted("vst") << ":" << vstChainToJson(loop.VstChain);
@@ -1188,6 +1192,7 @@ std::optional<JamFile::Loop> JamFile::Loop::FromJson(const Json::JsonPart& json)
 	loop.MuteGroups = static_cast<unsigned int>(Json::Value<unsigned long>(json, "mutegroups"));
 	loop.SelectGroups = static_cast<unsigned int>(Json::Value<unsigned long>(json, "selectgroups"));
 	loop.Muted = Json::Value<bool>(json, "muted");
+	loop.ReplacementAuditioned = Json::Value<bool>(json, "replacementAuditioned");
 	loop.PlaybackOffsetSamps = Reader::Offset(json, "playbackOffsetSamps");
 	if (const auto mix = Json::Get<Json::JsonPart>(json, "mix"))
 		if (auto parsed = LoopMix::FromJson(*mix)) loop.Mix = std::move(*parsed);
@@ -1261,6 +1266,9 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(const Json::JsonPar
 	if (take.Name.empty() || !Reader::MixerLevels(json, take.MasterLevel, take.BusLevels)
 		|| !Reader::AudioRoutes(json, MaxLoopsPerTake, take)) return std::nullopt;
 	take.Id = Json::Value<std::string>(json, "id");
+	take.Muted = Json::Value<bool>(json, "muted");
+	take.ReplacementMuted = Json::Value<bool>(json, "replacementMuted");
+	take.ReplacementSourceTakeId = Json::Value<std::string>(json, "replacementSourceTakeId");
 	if (const auto loops = Reader::MaterialArray(Json::Field(json, "loops")))
 	{
 		if (loops->size() > MaxLoopsPerTake) return std::nullopt;

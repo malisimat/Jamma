@@ -402,7 +402,10 @@ std::optional<std::shared_ptr<Loop>> Loop::FromFile(LoopParams loopParams, io::J
 	loop->SetMixerLevel(loopStruct.Level);
 	loop->_pitch = loopStruct.Speed;
 	if (loopStruct.Muted)
+	{
 		loop->Mute();
+		loop->_mixer->InitialiseMuteBeforePlayback();
+	}
 
 	return loop;
 }
@@ -1152,7 +1155,8 @@ io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename, const vst::Sav
 	loop.Speed = _pitch;
 	loop.MuteGroups = 0;
 	loop.SelectGroups = 0;
-	loop.Muted = IsUserOrSourceMuted(); // Parent intent is saved once on Station.
+	// Legacy combined flags still load as leaf intent. New saves keep claims on takes.
+	loop.Muted = Tweakable::IsMuted();
 
 	auto params = _mixer->GetBehaviourParams();
 	if (auto* wire = std::get_if<audio::WireMixBehaviourParams>(&params))

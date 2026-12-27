@@ -43,6 +43,10 @@ saved. Each asset contains planar float samples and a checksum. The
 dependencies. Version 1 assets remain readable. Capture uses a session
 budget of 512 MiB. Shorten the source or unfreeze another rack to free space.
 
+On reopen, Jamma restores mute and overdub state and applies the saved MIDI
+grid before recording the rack's input revisions. The first upstream edit
+can wake the print immediately, even before the first playback block.
+
 An intact print can play without the original plug-in. Restore the plug-in
 at its saved path and try Unfreeze again. Failed manual wake keeps the
 backing. An edit can invalidate that backing, leaving unavailable processing

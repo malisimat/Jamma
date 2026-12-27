@@ -1,5 +1,8 @@
 #include "gtest/gtest.h"
 #include "../vst/InertVstPlugin.h"
+#include "../engine/StationMidiInstrumentTestSupport.h"
+#include "../midi/MidiTestSinks.h"
+#include "engine/PerformanceGroupService.h"
 #include "../../TestPaths.h"
 
 #include <filesystem>
@@ -1190,6 +1193,167 @@ public:
     const std::filesystem::path Path=IoSessionExporterTest::MakeDirectory();
     ~ChosenMasterDirectory() { std::error_code ignored; std::filesystem::remove_all(Path,ignored); }
 };
+
+class ReloadMuteTest : public ::testing::Test
+{
+protected:
+	ChosenMasterDirectory Directory;
+	std::shared_ptr<Station> Bus = IoSessionExporterTest::MakeStation("saved mix");
+
+	std::shared_ptr<LoopTake> AddTake(const std::string& id, bool audio = false)
+	{
+		auto take = IoSessionExporterTest::MakeTake(id);
+		LoopTake::MidiExportState state;
+		state.LoopLengthSamps = 256u;
+		auto& stream = state.Streams.emplace_back();
+		stream.Loop.LoopLengthSamps = 256u;
+		stream.Loop.EventCount = 2u;
+		stream.Loop.Events[0] = MidiEvent::MakeNoteOn(8u, 0u, 60u, 100u);
+		stream.Loop.Events[1] = MidiEvent::MakeNoteOff(24u, 0u, 60u);
+		EXPECT_TRUE(take->RestoreMidiFromExport(state));
+		if (audio)
+			for (auto channel : {0u, 1u})
+				take->AddLoop(IoSessionExporterTest::MakeAudioLoop(256u, channel, 0u, 0.002f));
+		Bus->AddTake(take);
+		Bus->CommitChanges();
+		return take;
+	}
+
+	std::optional<io::JamFile> Save(const engine::PerformanceGroups* groups = nullptr)
+	{
+		Quantiser grid;
+		grid.SetClock(std::make_shared<utils::Timer>());
+		grid.ApplyTiming({64u, 256ul, 4u, 120.0f, 4u}, "mute reload");
+		audio::AudioStreamParams stream{};
+		stream.SampleRate = 44100u;
+		stream.NumOutputChannels = 2u;
+		std::mutex mutex;
+		if (!io::IoSessionExporter::ExportSessionToDirectory({Bus}, {}, grid,
+			io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, stream, nullptr, mutex, nullptr,
+			Directory.Path.wstring(), groups)) return {};
+		std::ifstream input(Directory.Path / "session.jam");
+		std::stringstream json;
+		json << input.rdbuf();
+		return io::JamFile::FromStream(std::move(json));
+	}
+
+	void Reopen(const io::JamFile& jam)
+	{
+		auto session = io::IoSessionLoader::Reconstruct(jam, {}, Directory.Path.wstring());
+		ASSERT_EQ(1u, session.Stations.size());
+		Bus = session.Stations.front();
+		Bus->SetupBuffers(64u);
+		Bus->SetNumDacChannels(2u);
+		Bus->CommitChanges();
+	}
+
+	static bool HasNotes(const std::shared_ptr<LoopTake>& take)
+	{
+		test::MidiLoopCapturingOutputSink sink;
+		take->ReadMidiBlock(0u, 64u, sink);
+		return std::ranges::any_of(sink.events, [](const auto& note) { return note.event.IsNoteOn(); });
+	}
+};
+
+TEST_F(ReloadMuteTest, GroupAndDirectFlagsSurviveParentUnmute)
+{
+	const auto mixed = AddTake("mixed", true);
+	const auto midi = AddTake("keys");
+	midi->Mute();
+	engine::GroupMuteApplication application;
+	application.Takes.push_back({mixed, true});
+	application.Loops.push_back({mixed->GetLoops()[1], true, mixed});
+	application.ApplyAudio();
+	engine::PerformanceGroups groups;
+	groups.Mute.Store(3u, engine::PerformanceGroupService::CaptureMuteConfiguration({Bus}));
+	Bus->SetRetainedMuted(true);
+	const auto saved = Save(&groups);
+	ASSERT_TRUE(saved);
+	EXPECT_EQ(2u, saved->MuteActiveGroup);
+	ASSERT_TRUE(saved->MuteGroups[2]);
+	EXPECT_FALSE(saved->MuteGroups[2]->Targets.front().Muted);
+	ASSERT_NO_FATAL_FAILURE(Reopen(*saved));
+	const auto takes = Bus->GetLoopTakeSnapshot();
+	ASSERT_EQ(2u, takes.size());
+	EXPECT_TRUE(Bus->RetainedMuted());
+	EXPECT_FALSE(HasNotes(takes[1]));
+	Bus->SetRetainedMuted(false);
+	EXPECT_FALSE(HasNotes(takes[0]));
+	EXPECT_FALSE(HasNotes(takes[1]));
+	ASSERT_EQ(2u, takes[0]->GetLoops().size());
+	EXPECT_FALSE(takes[0]->GetLoops()[0]->IsMuted());
+	EXPECT_TRUE(takes[0]->GetLoops()[1]->IsMuted());
+	const auto first = test::station_midi::RenderStationAudioBlock(Bus, 0u, 64u);
+	EXPECT_TRUE(std::ranges::all_of(first, [](float value) { return value == 0.f; }));
+}
+
+class ReplacementReloadTest : public ReloadMuteTest, public testing::WithParamInterface<bool> {};
+
+TEST_P(ReplacementReloadTest, CompletedClaimsAndAuditionSurviveWithoutRigUntilLastDitch)
+{
+	const auto source = AddTake("source", true);
+	AddTake("replacement")->AcquireReplacementSourceMute(source);
+	AddTake("second")->AcquireReplacementSourceMute(source);
+	source->GetLoops()[1]->Mute();
+	const bool audition = GetParam();
+	if (audition) ASSERT_TRUE(source->AllowReplacementPlayback());
+	const auto saved = Save();
+	ASSERT_TRUE(saved);
+	ASSERT_NO_FATAL_FAILURE(Reopen(*saved));
+	const auto takes = Bus->GetLoopTakeSnapshot();
+	ASSERT_EQ(3u, takes.size());
+	ASSERT_EQ(2u, takes[0]->GetLoops().size());
+	EXPECT_EQ(audition, HasNotes(takes[0]));
+	EXPECT_EQ(!audition, takes[0]->IsReplacementMuted());
+	EXPECT_EQ("source", takes[1]->SourceId());
+	const auto first = test::station_midi::RenderStationBlock(Bus, 0u, 64u);
+	const auto audible = [](float value) { return value != 0.f; };
+	EXPECT_EQ(audition, std::ranges::any_of(first->ChannelSamples(0u), audible));
+	EXPECT_FALSE(std::ranges::any_of(first->ChannelSamples(1u), audible));
+	ASSERT_TRUE(Bus->DitchTake(takes[1]));
+	EXPECT_EQ(!audition, takes[0]->IsReplacementMuted());
+	takes[0]->SetGroupMutedAudio(true);
+	ASSERT_TRUE(Bus->DitchTake(takes[2]));
+	EXPECT_FALSE(takes[0]->IsSourceMuted());
+	EXPECT_TRUE(takes[0]->IsMuted());
+	EXPECT_FALSE(takes[0]->GetLoops()[0]->IsMuted());
+	EXPECT_TRUE(takes[0]->GetLoops()[1]->IsMuted());
+}
+
+INSTANTIATE_TEST_SUITE_P(SourcePlayback, ReplacementReloadTest, testing::Bool());
+
+TEST_F(ReloadMuteTest, LeafAuditionSurvivesAndMissingSourceDoesNotCreateAClaim)
+{
+	const auto source = AddTake("source", true);
+	AddTake("replacement")->AcquireReplacementSourceMute(source);
+	ASSERT_TRUE(source->GetLoops()[0]->AllowReplacementPlayback());
+	auto saved = Save();
+	ASSERT_TRUE(saved);
+	ASSERT_NO_FATAL_FAILURE(Reopen(*saved));
+	const auto takes = Bus->GetLoopTakeSnapshot();
+	ASSERT_EQ(2u, takes.size());
+	EXPECT_TRUE(takes[0]->IsReplacementMuted());
+	EXPECT_FALSE(takes[0]->GetLoops().at(0)->IsMuted());
+	EXPECT_TRUE(takes[0]->GetLoops().at(1)->IsMuted());
+	saved->Stations[0].LoopTakes[1].ReplacementSourceTakeId = "missing";
+	ASSERT_NO_FATAL_FAILURE(Reopen(*saved));
+	EXPECT_FALSE(Bus->GetLoopTakes().at(0)->IsMuted());
+	EXPECT_TRUE(Bus->GetLoopTakes().at(1)->SourceId().empty());
+}
+
+TEST_F(ReloadMuteTest, LegacyHistoryAloneDoesNotSuppressSource)
+{
+	const auto jam = io::JamFile::FromStream(std::stringstream(R"({
+		"formatVersion":"0.3.0","name":"legacy","transport":{"initialized":false},
+		"stations":[{"name":"old","takes":[{"name":"source"},{"name":"replacement"}]}],
+		"triggerHistories":[{"triggerId":"old-key","takes":[
+			{"sourceType":1,"sourceTakeId":"source","targetTakeId":"replacement"}]}]})"));
+	ASSERT_TRUE(jam);
+	ASSERT_EQ(1u, jam->TriggerHistories.size());
+	ASSERT_NO_FATAL_FAILURE(Reopen(*jam));
+	EXPECT_FALSE(Bus->GetLoopTakes().at(0)->IsMuted());
+	EXPECT_TRUE(Bus->GetLoopTakes().at(1)->SourceId().empty());
+}
 
 TEST(IoSessionExporter, ChosenMidiTakeAudioTakeAndLeafRoundTripBeforePublicationWithoutChangingSavedClock)
 {

@@ -66,7 +66,6 @@ LoopTake::LoopTake(LoopTakeParams params,
 	_loopsNeedUpdating(false),
 	_state(STATE_INACTIVE),
 	_id(params.Id.empty() ? utils::GetGuid() : params.Id),
-	_sourceId(""),
 	_lastBufSize(constants::MaxBlockSize),
 	_fadeSamps(params.FadeSamps),
 	_recordedSampCount(0),
@@ -123,6 +122,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 
 	auto mixerParams = GetMixerParams({ 100,100 }, audio::WireMixBehaviourParams());
 	auto take = std::make_shared<LoopTake>(takeParams, mixerParams);
+	take->SetGroupMutedAudio(takeStruct.Muted); // Restore only this owner, without child fanout.
 	take->_vstRack.RestoreCapturedMidiStreamId(std::move(takeStruct.CapturedMidiStreamId));
 	take->RestoreRecordingPlaybackRate(takeStruct.RecordingPlaybackRate);
 	take->_recordingBaselinePacked.store((static_cast<std::uint64_t>(takeStruct.RecordingMasterLengthSamps) << 32u)
@@ -1956,23 +1956,8 @@ ActionResult LoopTake::OnAction(JobAction action)
 			_midiQuantisationUpdatePending.store(true, std::memory_order_release);
 			return {};
 		}
-		std::scoped_lock midiLock(_midiCaptureMutex);
-		const auto settings = ResolvedMidiQuantisation();
-		bool retry = false;
-		for (auto& midiLoop : action.MidiLoops)
-		{
-			if (midiLoop)
-				retry |= !midiLoop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled());
-		}
-		if (retry)
+		if (!_ApplyMidiQuantisation(action.MidiLoops))
 			_midiQuantisationUpdatePending.store(true, std::memory_order_release);
-
-		const auto displayLength = static_cast<std::uint32_t>(_recordedSampCount.load(std::memory_order_relaxed));
-		for (auto& midiLoop : action.MidiLoops)
-		{
-			if (midiLoop)
-				midiLoop->QueueModelUpdateFromEvents(displayLength, true);
-		}
 
 		ActionResult res;
 		res.IsEaten = true;
@@ -2010,7 +1995,8 @@ std::string LoopTake::Id() const
 
 std::string LoopTake::SourceId() const
 {
-	return _sourceId;
+	const auto source = _replacementSource.lock();
+	return source ? source->Id() : std::string{};
 }
 
 LoopTake::LoopTakeState LoopTake::TakeState() const
@@ -3289,6 +3275,7 @@ void LoopTake::AcquireReplacementSourceMute(const std::shared_ptr<LoopTake>& sou
 	if (_replacementSourceMuteControl == control)
 		return;
 	_ReleaseReplacementSourceMute();
+	_replacementSource = source;
 	_replacementSourceMuteControl = control;
 	if (_replacementSourceMuteControl)
 		_replacementSourceMuteControl->AcquireReplacement();
@@ -3300,7 +3287,26 @@ void LoopTake::_ReleaseReplacementSourceMute() noexcept
 	{
 		_replacementSourceMuteControl->ReleaseReplacement();
 		_replacementSourceMuteControl.reset();
+		_replacementSource.reset();
 	}
+}
+
+void LoopTake::RestoreMuteAfterClaims(const io::JamFile::LoopTake& saved)
+{
+	// Acquiring another claim re-arms suppression, including individual leaf auditions.
+	if (IsReplacementMuted() && !saved.ReplacementMuted) AllowReplacementPlayback();
+	if (IsUserOrSourceMuted())
+	{
+		_masterMixer->Mute();
+		_masterMixer->InitialiseMuteBeforePlayback();
+	}
+	if (!IsReplacementMuted()) return;
+	for (const auto& leaf : saved.Loops)
+		if (const auto loop = FindStagedAudioLoopById(leaf.Id))
+		{
+			if (leaf.ReplacementAuditioned) loop->AllowReplacementPlayback();
+			loop->Mixer()->InitialiseMuteBeforePlayback();
+		}
 }
 
 void LoopTake::CancelCapture(bool sourceLoss) noexcept
@@ -4050,6 +4056,28 @@ bool LoopTake::RestoreMidiFromExport(const MidiExportState& state)
 	_PublishMidiLoopSnapshot();
 	_ArrangeChildren();
 	return true;
+}
+
+bool LoopTake::FinishMidiRestore()
+{
+	// The loading owner has exclusive access. Publish before Station captures print inputs.
+	return !_midiQuantisationUpdatePending.exchange(false, std::memory_order_acq_rel)
+		|| _ApplyMidiQuantisation(_midiLoops);
+}
+
+bool LoopTake::_ApplyMidiQuantisation(const MidiLoopSnapshot& loops)
+{
+	std::scoped_lock midiLock(_midiCaptureMutex);
+	const auto settings = ResolvedMidiQuantisation();
+	const auto displayLength = static_cast<std::uint32_t>(_recordedSampCount.load(std::memory_order_relaxed));
+	bool applied = true;
+	for (const auto& loop : loops)
+	{
+		if (!loop) continue;
+		applied &= loop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled());
+		loop->QueueModelUpdateFromEvents(displayLength, true);
+	}
+	return applied;
 }
 
 void LoopTake::_PublishMidiLoopSnapshot()

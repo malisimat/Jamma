@@ -231,6 +231,7 @@ namespace audio
 		bool IsMuted() const override;
 		// Bound off callback before recorded-take mixer publication; live mixers omit it.
 		void SetStationMuteControl(const std::shared_ptr<const std::atomic<bool>>& control) noexcept;
+		void InitialiseMuteBeforePlayback() noexcept;
 		bool IsCaptureSourceMuted() const noexcept {
 			return _captureSourceMuteControl &&
 				(_captureSourceMuteControl->IsTransientMuted() ||

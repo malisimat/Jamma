@@ -635,6 +635,9 @@ namespace io
 					io::JamFile::LoopTake jamTake;
 					jamTake.Id = take->Id();
 					jamTake.Name = take->Id();
+					jamTake.Muted = take->Tweakable::IsMuted();
+					jamTake.ReplacementMuted = take->IsReplacementMuted();
+					jamTake.ReplacementSourceTakeId = take->SourceId();
 					const auto recordingGeometry = take->RecordingGeometry();
 					jamTake.RecordingMasterLengthSamps = recordingGeometry.IntervalLengthSamps;
 					jamTake.RecordingPlaybackRate = take->RecordingPlaybackRate();
@@ -666,6 +669,7 @@ namespace io
 						auto samples = loop->ExportSamples(true);
 						if (samples.empty()) continue;
 						auto jamLoop = loop->ToJamFile(wavFilename, savedState);
+						jamLoop.ReplacementAuditioned = jamTake.ReplacementMuted && !loop->Mixer()->IsCaptureSourceMuted();
 						if (loop->LoopLength()) jamLoop.BodyPlayIndex = static_cast<unsigned long>(ninjam::PositiveModulo(
 							static_cast<std::int64_t>(jamLoop.BodyPlayIndex) + take->SavedSharedPlaybackOffset(), loop->LoopLength()));
 						if (!capture(jamLoop.VstChain, loop->PreparedVstChain(), jamLoop.Id, jamTake.RecordingPlaybackRate,

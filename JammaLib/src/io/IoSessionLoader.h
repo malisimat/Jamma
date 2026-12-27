@@ -15,6 +15,7 @@ namespace io
 		{
 			std::vector<std::shared_ptr<engine::Station>> Stations;
 			std::vector<JamFile::Station> StationDescriptors;
+			bool HasFrozenRacks = false;
 			unsigned int HudAudioInputCount = 0u;
 			std::vector<std::string> HudMidiInputs;
 			engine::TriggerParams TriggerParameters;
