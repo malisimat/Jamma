@@ -2982,6 +2982,8 @@ TEST_F(SceneRoutingIntegrationTest, StartupKeepsDacCablesUntilDeviceWidthIsKnown
 	saved.AudioRoutes = {{0u}, {1u}, {}, {0u}};
 	auto scene = FreshScene({Station("Fresh"), saved}, {});
 	ASSERT_TRUE(scene);
+	// This test negotiates DAC width directly while the scene's job thread is live.
+	auto excludeJob = engine::SourceLossIntegrationTestAccess::ExcludeJob(*scene);
 	const auto stations = scene->SnapshotStations();
 	ASSERT_EQ(stations.size(), 2u);
 	for (auto& station : stations)
@@ -2997,6 +2999,7 @@ TEST_F(SceneRoutingIntegrationTest, StartupKeepsDacCablesUntilDeviceWidthIsKnown
 	ASSERT_GE(restored.size(), saved.AudioRoutes.size());
 	for (unsigned bus = 0; bus < saved.AudioRoutes.size(); ++bus)
 		EXPECT_EQ(restored[bus], saved.AudioRoutes[bus]);
+	excludeJob.unlock();
 	scene->Shutdown();
 }
 
