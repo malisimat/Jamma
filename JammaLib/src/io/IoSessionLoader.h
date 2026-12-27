@@ -77,7 +77,7 @@ namespace io
 		// A prepared load consumes the decoded media.
 		static ReconstructedSession Reconstruct(const JamFile& jam, const RigFile& rig,
 			const std::wstring& directory, PreparedMedia* prepared = nullptr,
-			const AssetResolver& resolve = {});
+			const AssetResolver& resolve = {}, unsigned int runtimeSampleRate = 0u);
 		// Exactly once on the loading thread, on a fresh rig before input/audio publication.
 		static void RestoreTriggerHistories(const std::vector<JamFile::TriggerHistory>& histories,
 			const engine::RigSnapshot& initialRig,

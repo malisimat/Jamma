@@ -303,7 +303,8 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	std::unique_lock candidateLifecycle(scene->_operation.LifecycleMutex());
 	scene->_operation.SetHardwarePreferenceSaver(std::move(saveRig));
 
-	auto loaded = IoSessionLoader::Reconstruct(jamStruct, rigStruct, dir, preparedMedia, resolveAsset);
+	const auto restoreRate = runtimeSampleRate ? runtimeSampleRate : scene->_CurrentSampleRate();
+	auto loaded = IoSessionLoader::Reconstruct(jamStruct, rigStruct, dir, preparedMedia, resolveAsset, restoreRate);
 	if (skipped) *skipped = loaded.Skipped;
 	if (recovered) *recovered = loaded.Recovered;
 	if (loaded.FatalError)
@@ -385,7 +386,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	scene->_quantisation.SetGlobalPhaseOffsetSamps(jamStruct.GlobalPhaseOffsetSamps, scene->_stations);
 	scene->_quantisation.SetDefaultMidiQuantisationFraction(jamStruct.DefaultMidiQuantFraction, scene->_stations, false);
 	scene->_quantisation.RestoreChosenMasterReference(jamStruct.ChosenMaster, jamStruct.MasterAudioLoopId,
-		scene->_stations, runtimeSampleRate ? runtimeSampleRate : scene->_CurrentSampleRate());
+		scene->_stations, restoreRate);
 	if (scene->_workspace->Settings().Subdivision())
 		scene->_workspace->Settings().Subdivision()->SetCurrentValue(
 			midi::MidiQuantisation::FractionDisplayIndex(jamStruct.DefaultMidiQuantFraction), true);

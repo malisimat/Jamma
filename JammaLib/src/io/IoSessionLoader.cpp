@@ -550,7 +550,8 @@ bool IoSessionLoader::VstRecovery::TryRestore(AssetIssue issue, const AssetResol
 }
 
 IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile& jam,
-	const RigFile& rig, const std::wstring& directory, PreparedMedia* prepared, const AssetResolver& resolve)
+	const RigFile& rig, const std::wstring& directory, PreparedMedia* prepared, const AssetResolver& resolve,
+	unsigned int runtimeSampleRate)
 {
 	ReconstructedSession result;
 	if (prepared && prepared->Stations.size() != jam.Stations.size())
@@ -647,6 +648,10 @@ IoSessionLoader::ReconstructedSession IoSessionLoader::Reconstruct(const JamFile
 	result.TriggerParameters.DebounceMs = rig.User.Trigger.DebounceMs;
 
 	StationParams stationParams;
+	// Freeze validates the clock while constructing racks, before Scene attaches
+	// the Station. Prefer the actual device rate over the Rig's requested rate.
+	const auto rate = runtimeSampleRate ? runtimeSampleRate : rig.User.Audio.SampleRate;
+	if (rate) stationParams.SampleRate = static_cast<float>(rate);
 	stationParams.Index = 0;
 	stationParams.Position = { 20, 20 };
 	stationParams.ModelPosition = { -50, -20 };

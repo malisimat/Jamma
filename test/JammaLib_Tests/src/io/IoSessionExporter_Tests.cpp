@@ -2518,6 +2518,60 @@ TEST(IoSessionExporter, PreparedLoadKeepsDecodedMediaAndCompactsMissingLoopRoute
 	EXPECT_TRUE(empty.Stations.front()->GetLoopTakeSnapshot().empty());
 }
 
+TEST(IoSessionExporter, RestoredStereoBalanceEditInvalidatesFrozenStationEffects)
+{
+	ChosenMasterDirectory directory;
+	auto station = IoSessionExporterTest::MakeStation("Stereo bus");
+	station->SetSampleRate(48000.f);
+	station->SetNumBusChannels(2);
+	auto take = station->AddTake();
+	for (unsigned i = 0; i < 2; ++i)
+		take->AddLoop(IoSessionExporterTest::MakeAudioLoop(128, i, 0, .002f));
+	auto effect = std::make_shared<ExportStateProbe>();
+	effect->SetStateId("bus-fx");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(effect);
+	station->RestoreFrozen({{"not-installed.dll", false, {}, "bus-fx"}}, chain);
+	station->CommitChanges();
+	ASSERT_TRUE(take->RestoreAudioRoutes({{0}, {1}}));
+	ASSERT_TRUE(take->ToggleStereoLink(0));
+	ASSERT_TRUE(take->SetChannelControl(0, .75));
+	ASSERT_TRUE(take->SetChannelControl(1, -.5));
+	auto pass = chain->Freeze().Prepare({128u, 2u, 0u, 0, 0, false, true, 0u, 0u}, 1u, 8192u);
+	ASSERT_TRUE(pass);
+	pass->Audio.Samples[45] = .375f;
+	pass->Status.store(vst::RackFreeze::State::Frozen);
+	Quantiser grid;
+	grid.SetClock(std::make_shared<utils::Timer>());
+	grid.ApplyTiming({32u,128ul,4u,120.f,4u}, "stereo print");
+	std::mutex mutex;
+	audio::AudioStreamParams format{};
+	format.SampleRate = 48000u;
+	format.NumOutputChannels = 2;
+	const auto result = io::IoSessionExporter::ExportSessionVersionToDirectory({station}, {}, grid,
+		io::JamFile::GlobalMidiQuantState::Off, 0., {}, format, nullptr, mutex, nullptr, directory.Path.wstring());
+	ASSERT_TRUE(result.Success) << result.Error;
+	auto jam = IoSessionExporterTest::ReadManifest(result.Path);
+	ASSERT_TRUE(jam);
+	auto media = io::IoSessionLoader::PrepareMedia(*jam, directory.Path.wstring());
+	auto session = io::IoSessionLoader::Reconstruct(*jam, {}, directory.Path.wstring(), &media, {}, format.SampleRate);
+	ASSERT_EQ(1u, session.Stations.size());
+	EXPECT_EQ(0u, session.Skipped.VstPlugins);
+	auto restored = session.Stations.front();
+	restored->CommitChanges();
+	auto rack = engine::FreezeOperation::StationChain(*restored);
+	ASSERT_TRUE(rack && rack->Freeze().Frozen());
+	auto print = rack->Freeze().Current();
+	ASSERT_EQ(pass->Audio.Samples, print->Audio.Samples);
+	auto linked = restored->GetLoopTakeSnapshot().at(0);
+	EXPECT_EQ(take->GetStereoLinks(), linked->GetStereoLinks());
+	engine::FreezeOperation::CheckBeforeSave(*restored);
+	EXPECT_FALSE(print->Invalidated.load());
+	ASSERT_TRUE(linked->SetChannelControl(1, .5));
+	engine::FreezeOperation::CheckBeforeSave(*restored);
+	EXPECT_TRUE(print->Invalidated.load());
+}
+
 TEST(IoSessionExporter, PreparedLoadDoesNotPairSurvivingStereoSideWithItsNeighbour)
 {
 	ChosenMasterDirectory directory;
