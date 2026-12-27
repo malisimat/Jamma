@@ -242,6 +242,7 @@ namespace engine
 		bool IsMuted() const override { return IsUserOrSourceMuted() || IsStationMuted(); }
 		bool IsStationMuted() const noexcept { return _stationMuteControl && _stationMuteControl->load(std::memory_order_acquire); }
 		bool IsSourceMuted() const noexcept { return _captureSourceMuteControl->IsMuted(); }
+		bool IsPunchMuted() const noexcept { return _captureSourceMuteControl->IsTransientMuted(); }
 		bool IsReplacementMuted() const noexcept { return _captureSourceMuteControl->IsReplacementMuted(); }
 		// Structural owner binds before Station membership publication. No parent pointer/cycle.
 		void SetStationMuteControl(const std::shared_ptr<const std::atomic<bool>>& control);
@@ -496,8 +497,7 @@ namespace engine
 		bool RecordMidiEvent(const midi::MidiEvent& ev,
 			const std::string& device,
 			std::uint32_t globalSampleNow) noexcept;
-		std::vector<midi::MidiEvent> BuildMidiPunchInLiveTransitionEvents(std::uint32_t punchSample) const;
-		std::vector<midi::MidiEvent> BuildMidiPunchOutLiveTransitionEvents(std::uint32_t punchSample) const;
+		std::vector<midi::MidiEvent> BuildMidiPunchOutLiveReleases(std::uint32_t deviceSample) const;
 		float RecordedMidiVelocityScale() const noexcept { return _masterMixer->UnmutedVelocityScale(); }
 		unsigned int ReadPreparedMidiBlock(std::span<const std::shared_ptr<midi::MidiLoop>> sources,
 			std::uint32_t globalSample, std::uint32_t numSamples,

@@ -443,12 +443,11 @@ ActionResult Station::TriggerOperation::Punch()
 	}
 	if (_action.ApplyToTargetTake && _target)
 	{
-		if (_action.ApplyToTargetMidi)
+		if (!entering && _action.ApplyToTargetMidi)
 		{
-			const auto sample = static_cast<std::uint32_t>(_action.SampleCount);
-			const auto events = entering ? _target->BuildMidiPunchInLiveTransitionEvents(sample)
-				: _target->BuildMidiPunchOutLiveTransitionEvents(sample);
-			for (const auto& event : events) _station.TryEnqueueSyntheticLiveMidi(event);
+			const auto sample = _action.MidiSample.value_or(static_cast<std::uint32_t>(_action.SampleCount));
+			for (const auto& event : _target->BuildMidiPunchOutLiveReleases(sample))
+				_station.TryEnqueueSyntheticLiveMidi(event);
 		}
 		if (entering) _target->PunchIn(_action.ApplyToTargetAudio, _action.ApplyToTargetMidi, _action.MidiSample);
 		else _target->PunchOut(_action.ApplyToTargetAudio, _action.ApplyToTargetMidi, _action.MidiSample);

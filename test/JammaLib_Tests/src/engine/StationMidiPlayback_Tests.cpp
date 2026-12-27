@@ -1637,6 +1637,49 @@ TEST(StationMidiInstrument, EmptyRetainedMuteAllowsMidiCaptureAndLiveMonitoringB
 	EXPECT_EQ(1,std::count_if(plugin->ProcessedEvents.begin(),plugin->ProcessedEvents.end(),[](const auto& e){return e.IsNoteOn() && e.data1==67u && e.sampleOffset==400u;}));
 }
 
+TEST(StationMidiInstrument, PunchOutChasesOnlySoundingRecordedNotesAndPedalAfterARejectedRelease)
+{
+	auto station = MakeStation("punch-chase");
+	auto plugin = AddPlugin(station, L"punch-chase.dll");
+	auto source = MakeMidiTake("punch-source");
+	source->Record({}, station->Name(), {0u}, {"Keys"});
+	source->Play(0u, 1024u, 0u);
+	const std::array events{
+		MidiEvent{0u, 0xb0u, 64u, 127u}, MidiEvent::MakeNoteOn(10u, 0u, 60u, 90u),
+		MidiEvent::MakeNoteOff(160u, 0u, 60u), MidiEvent::MakeNoteOn(200u, 0u, 67u, 80u),
+		MidiEvent::MakeNoteOff(530u, 0u, 67u), MidiEvent{560u, 0xb0u, 64u, 0u}};
+	source->GetMidiLoops().front()->ReplaceRecordedEvents(events.data(), events.size(), 1024u);
+	station->AddTake(source);
+	station->CommitChanges();
+	RenderStationBlock(station, 0u);
+	ASSERT_EQ(2u, plugin->ProcessedEvents.size());
+	source->AcquireTriggerSourceMuteAudio();
+	plugin->MaxAcceptedPerBlock = 0u;
+	RenderStationBlock(station, 128u);
+	plugin->MaxAcceptedPerBlock = 100u;
+	RenderStationBlock(station, 256u);
+	const auto& heard = plugin->ProcessedEvents;
+	ASSERT_EQ(4u, heard.size());
+	EXPECT_TRUE(std::ranges::any_of(heard, [](const auto& event) {
+		return event.IsNoteOff() && event.data1 == 60u && event.sampleOffset == 256u;
+	}));
+	source->ReleaseTriggerSourceMuteAudio();
+	RenderStationBlock(station, 384u);
+	ASSERT_EQ(6u, heard.size());
+	EXPECT_EQ(64u, heard[4].data1);
+	EXPECT_EQ(127u, heard[4].data2);
+	EXPECT_TRUE(heard[5].IsNoteOn());
+	EXPECT_EQ(67u, heard[5].data1);
+	EXPECT_EQ(384u, heard[5].sampleOffset);
+	RenderStationBlock(station, 512u);
+	ASSERT_EQ(8u, heard.size());
+	EXPECT_TRUE(heard[6].IsNoteOff());
+	EXPECT_EQ(67u, heard[6].data1);
+	EXPECT_EQ(530u, heard[6].sampleOffset);
+	EXPECT_EQ(64u, heard[7].data1);
+	EXPECT_EQ(0u, heard[7].data2);
+}
+
 TEST(StationMidiInstrument, RetainedParentMuteCleansHeldChordAndPedalWithRejectedReleaseRetry)
 {
 	auto station=MakeStation("parent-held"); auto plugin=AddPlugin(station,L"fake-parent-held.dll"); auto take=MakeMidiTake("parent-held-take");

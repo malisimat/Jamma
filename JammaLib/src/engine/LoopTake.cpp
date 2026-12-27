@@ -2716,14 +2716,9 @@ bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
 	return recorded;
 }
 
-std::vector<midi::MidiEvent> LoopTake::BuildMidiPunchInLiveTransitionEvents(std::uint32_t punchSample) const
+std::vector<midi::MidiEvent> LoopTake::BuildMidiPunchOutLiveReleases(std::uint32_t deviceSample) const
 {
-	return _midiOverdubSession.BuildLiveTransitionEvents(punchSample, true);
-}
-
-std::vector<midi::MidiEvent> LoopTake::BuildMidiPunchOutLiveTransitionEvents(std::uint32_t punchSample) const
-{
-	return _midiOverdubSession.BuildLiveTransitionEvents(punchSample, false);
+	return _midiOverdubSession.BuildPunchOutLiveReleases(deviceSample);
 }
 
 unsigned int LoopTake::ReadMidiBlock(std::uint32_t globalSample,

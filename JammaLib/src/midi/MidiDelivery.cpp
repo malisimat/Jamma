@@ -518,6 +518,11 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 			binding->AppliedRetirements = route.Retirements;
 			binding->CancelChannelsThisBlock = removed;
 			binding->AllowedChannels = channels;
+			// Punch-in flushes recorded voices. On the first audible block, chase
+			// the actual playback cursor on this route so the recorded note-off
+			// still owns the release. A synthetic live attack would strand it.
+			if (channels && !binding->WaitForLiveRelease && binding->Take->IsPunchMuted())
+				binding->RetryRouteChase = true;
 			if (removed)
 			{
 				// Channel cables retire only this binding's removed channels. A source-wide

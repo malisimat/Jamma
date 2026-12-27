@@ -882,7 +882,7 @@ TEST(StationMidiInstrument, OverdubStartPassesSourceMidiToTargetTake)
 	EXPECT_EQ(90u, event.sampleOffset);
 }
 
-TEST(StationMidiInstrument, PunchBoundariesEmitLiveMidiTransitionsForSourceAndLiveHeldNotes)
+TEST(StationMidiInstrument, PunchRestoresRecordedOwnershipAndReleasesTheOriginalNoteAtItsEnd)
 {
 	auto station = MakeStation("station-punch-live-boundary");
 	auto plugin = AddPlugin(station, L"fake-punch-live.dll");
@@ -906,18 +906,28 @@ TEST(StationMidiInstrument, PunchBoundariesEmitLiveMidiTransitionsForSourceAndLi
 	EXPECT_FALSE(targetTake->RecordMidiEvent(MidiEvent::MakeNoteOn(15u, 3u, 62u, 110u), "Keys", 15u));
 	targetTake->EndMultiWrite(5u, true, base::Audible::AUDIOSOURCE_ADC);
 
+	RenderStationBlock(station, 0u, 20u);
+	ASSERT_EQ(1u, plugin->Events.size());
+	ASSERT_TRUE(plugin->Events.front().IsNoteOn());
+	ASSERT_EQ(60u, plugin->Events.front().data1);
+	plugin->Events.clear();
+	plugin->RealtimeFlags.clear();
+
+	// The trigger owns the source mute on audio. Its structural command only
+	// updates the target and must not create a second, live owner for the source.
+	sourceTake->AcquireTriggerSourceMuteAudio();
 	TriggerAction punchIn;
 	punchIn.ActionType = TriggerAction::TRIGGER_PUNCHIN_START;
 	punchIn.TargetId = targetTake->Id();
 	punchIn.SourceId = sourceTake->Id();
 	punchIn.SampleCount = 20u;
 	punchIn.ApplyToTargetTake = true;
-	punchIn.ApplyToSourceTake = true;
+	punchIn.ApplyToSourceTake = false;
 	punchIn.ApplyToTargetAudio = false;
 	punchIn.ApplyToTargetMidi = true;
 	station->OnAction(punchIn);
 
-	RenderStationBlock(station, 20u);
+	RenderStationBlock(station, 20u, 20u);
 	ASSERT_EQ(1u, plugin->Events.size());
 	EXPECT_TRUE(plugin->Events[0].IsNoteOff());
 	EXPECT_EQ(60u, plugin->Events[0].data1);
@@ -927,26 +937,34 @@ TEST(StationMidiInstrument, PunchBoundariesEmitLiveMidiTransitionsForSourceAndLi
 	plugin->RealtimeFlags.clear();
 	targetTake->EndMultiWrite(20u, true, base::Audible::AUDIOSOURCE_ADC);
 
+	sourceTake->ReleaseTriggerSourceMuteAudio();
 	TriggerAction punchOut;
 	punchOut.ActionType = TriggerAction::TRIGGER_PUNCHIN_END;
 	punchOut.TargetId = targetTake->Id();
 	punchOut.SourceId = sourceTake->Id();
 	punchOut.SampleCount = 40u;
 	punchOut.ApplyToTargetTake = true;
-	punchOut.ApplyToSourceTake = true;
+	punchOut.ApplyToSourceTake = false;
 	punchOut.ApplyToTargetAudio = false;
 	punchOut.ApplyToTargetMidi = true;
 	station->OnAction(punchOut);
 
-	RenderStationBlock(station, 40u);
-	ASSERT_GE(plugin->Events.size(), 2u);
+	RenderStationBlock(station, 40u, 20u);
+	ASSERT_EQ(2u, plugin->Events.size());
 	EXPECT_TRUE(plugin->Events[0].IsNoteOff());
 	EXPECT_EQ(62u, plugin->Events[0].data1);
 	EXPECT_TRUE(plugin->Events[1].IsNoteOn());
 	EXPECT_EQ(60u, plugin->Events[1].data1);
 	EXPECT_EQ(100u, plugin->Events[1].data2);
 	EXPECT_TRUE(plugin->RealtimeFlags[0]);
-	EXPECT_TRUE(plugin->RealtimeFlags[1]);
+	EXPECT_FALSE(plugin->RealtimeFlags[1]);
+
+	plugin->Events.clear();
+	RenderStationBlock(station, 60u, 40u);
+	ASSERT_EQ(1u, plugin->Events.size());
+	EXPECT_TRUE(plugin->Events.front().IsNoteOff());
+	EXPECT_EQ(60u, plugin->Events.front().data1);
+	EXPECT_EQ(90u, plugin->Events.front().sampleOffset);
 }
 
 TEST(StationMidiInstrument, AudioOnlyTriggerDoesNotCreateMidiStreams)

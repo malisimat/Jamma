@@ -59,6 +59,8 @@ JAM Station `muted` saves retained intent, defaults to false when absent, and is
 
 ## Saved takes and overdubs
 
+Punch-in releases the recorded source's notes and sustain pedal through their playback routes. On punch-out each route resumes the notes and pedal active at the current loop position. Those notes retain recorded ownership so their later note-offs reach the instrument. The live input path only sends releases for held live notes at punch-out.
+
 Each take and audio Loop saves its own performer mute in `muted`. A take gates its recorded MIDI. Older JAMs without a take flag load that take unmuted. A legacy audio Loop's combined flag remains a performer mute because the file cannot distinguish why it was silent.
 
 A completed replacement saves `replacementSourceTakeId`. The source saves `replacementMuted`, and an individually auditioned audio Loop saves `replacementAuditioned`. Loading restores all claims before applying auditions, even if the current Rig has different triggers. Trigger history alone never creates a claim. Ditch releases only the discarded replacement's claim and leaves performer mutes intact.

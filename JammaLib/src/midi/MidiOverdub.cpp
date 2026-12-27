@@ -430,58 +430,17 @@ MidiNoteSnapshot MidiOverdubSession::_SnapshotSource(const LoopState& loopState,
 	return stateSnapshot;
 }
 
-std::vector<MidiEvent> MidiOverdubSession::BuildLiveTransitionEvents(std::uint32_t punchSample,
-	bool isPunchInTransition) const
+std::vector<MidiEvent> MidiOverdubSession::BuildPunchOutLiveReleases(std::uint32_t deviceSample) const
 {
-	MidiNoteSnapshot sourceSnapshot;
 	std::bitset<MidiNote::TotalNoteSlots> liveHeld;
 	for (const auto& loop : _loops)
-	{
-		const auto source = _SnapshotSource(loop, punchSample);
 		liveHeld |= loop.LiveHeld.Held;
-		for (std::size_t slot = 0u; slot < MidiNote::TotalNoteSlots; ++slot)
-		{
-			if (source.Held.test(slot))
-			{
-				sourceSnapshot.Held.set(slot);
-				if (0u == sourceSnapshot.Velocity[slot])
-					sourceSnapshot.Velocity[slot] = source.Velocity[slot];
-			}
-
-		}
-	}
 
 	std::vector<MidiEvent> events;
 	for (std::uint8_t channel = 0u; channel < 16u; ++channel)
-	{
 		for (std::uint8_t note = 0u; note < 128u; ++note)
-		{
-			const auto slot = MidiNote::NoteSlot(channel, note);
-			if (isPunchInTransition)
-			{
-				if (sourceSnapshot.Held.test(slot) && !liveHeld.test(slot))
-					events.push_back(MidiEvent::MakeNoteOff(punchSample, channel, note));
-				continue;
-			}
-
-			if (liveHeld.test(slot))
-				events.push_back(MidiEvent::MakeNoteOff(punchSample, channel, note));
-		}
-	}
-
-	if (isPunchInTransition)
-		return events;
-
-	for (std::uint8_t channel = 0u; channel < 16u; ++channel)
-	{
-		for (std::uint8_t note = 0u; note < 128u; ++note)
-		{
-			const auto slot = MidiNote::NoteSlot(channel, note);
-			if (sourceSnapshot.Held.test(slot))
-				events.push_back(MidiEvent::MakeNoteOn(punchSample, channel, note, sourceSnapshot.Velocity[slot]));
-		}
-	}
-
+			if (liveHeld.test(MidiNote::NoteSlot(channel, note)))
+				events.push_back(MidiEvent::MakeNoteOff(deviceSample, channel, note));
 	return events;
 }
 

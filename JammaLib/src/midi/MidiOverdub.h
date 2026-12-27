@@ -54,7 +54,7 @@ namespace midi
 		bool AppendLiveEvent(std::size_t index, MidiEvent event, bool discardBeforePunch) noexcept;
 		void OpenPunch(std::uint32_t punchSample) noexcept;
 		void ClosePunch(std::uint32_t punchSample) noexcept;
-		std::vector<MidiEvent> BuildLiveTransitionEvents(std::uint32_t punchSample, bool isPunchInTransition) const;
+		std::vector<MidiEvent> BuildPunchOutLiveReleases(std::uint32_t deviceSample) const;
 
 		template<typename MapOffset>
 		bool MapCaptureOffsets(MapOffset mapOffset) noexcept
