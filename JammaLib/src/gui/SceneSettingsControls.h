@@ -61,13 +61,14 @@ namespace gui
 		struct LoadSession {};
 		struct RefreshMidi {};
 		struct RefreshAudio {};
+		struct ApplyAudio {};
 		struct AudioDeviceChange { std::string Name; };
 		enum class AudioField { Inputs, Outputs, SampleRate, BufferSize };
 		struct AudioValueChange { AudioField Field; unsigned int Value; };
 		struct AudioLatencyModeChange { bool Output; bool Manual; };
 		struct AudioLatencySamplesChange { bool Output; std::optional<int> Samples; };
 		struct MidiDeviceChange { std::size_t Choice; std::string Name, RegistryId; bool Enabled; };
-		using DeviceChange = std::variant<SaveSession, ExportReaper, LoadSession, RefreshMidi, RefreshAudio,
+		using DeviceChange = std::variant<SaveSession, ExportReaper, LoadSession, RefreshMidi, RefreshAudio, ApplyAudio,
 			AudioDeviceChange, AudioValueChange, AudioLatencyModeChange, AudioLatencySamplesChange, MidiDeviceChange>;
 		struct DevicePages { std::vector<GuiSettingEntry> Audio, Midi; };
 		using Change = std::variant<ViewModeChange, GlobalQuantisationChange, ChannelChange,
@@ -81,14 +82,18 @@ namespace gui
 			unsigned int activeSampleRate);
 		std::uint64_t AudioDraftRevision() const noexcept { return _audioDraftRevision; }
 		std::uint64_t MidiDraftRevision() const noexcept { return _midiDraftRevision; }
-		void AcceptAudioDraft(io::UserConfig::AudioSettings value, std::uint64_t revision) { if (revision == _audioDraftRevision) _audioDraft = std::move(value); }
+		void AcceptAudioDraft(io::UserConfig::AudioSettings value, std::uint64_t revision);
+		void RevertAudioDraft();
+		bool AudioDraftChanged() const noexcept { return _audioDraft != _acceptedAudio || !AudioDraftComplete(); }
+		void RefreshAudioApply(bool pending);
+		const auto& AudioApplyButton() const { return _audioApplyButton; }
 		void AcceptMidiDraft(std::vector<io::UserConfig::MidiSettings> value, std::uint64_t revision) { if (revision == _midiDraftRevision) _midiDraft = std::move(value); }
 		const io::UserConfig::AudioSettings& AudioDraft() const noexcept { return _audioDraft; }
 		bool AudioDraftComplete() const noexcept;
 		void SetActiveAudio(std::optional<audio::AudioStreamParams> params);
 		const std::vector<io::UserConfig::MidiSettings>& MidiDraft() const noexcept { return _midiDraft; }
 		void SetAudioDraftFromStream(const audio::AudioStreamParams& params);
-		void SetAudioDraft(io::UserConfig::AudioSettings value) { _audioDraft = std::move(value); }
+		void SetAudioDraft(io::UserConfig::AudioSettings value);
 		void SetMidiDraft(std::vector<io::UserConfig::MidiSettings> value) { _midiDraft = std::move(value); }
 		SceneSettingsControls(std::uint8_t channel, double offset, io::JamFile::GlobalMidiQuantState quantisation);
 		std::vector<GuiSettingEntry> SettingsEntries() const;
@@ -133,10 +138,13 @@ namespace gui
 
 	private:
 		std::uint64_t _audioDraftRevision = 0u, _midiDraftRevision = 0u;
-		io::UserConfig::AudioSettings _audioDraft{};
+		io::UserConfig::AudioSettings _audioDraft{}, _acceptedAudio{};
+		std::shared_ptr<GuiButton> _audioApplyButton;
+		bool _audioApplyPending = false;
 		std::vector<io::UserConfig::MidiSettings> _midiDraft;
 		static constexpr unsigned int AudioDeviceControlIndex = 7200u;
 		static constexpr unsigned int AudioInputControlIndex = 7201u;
+		static constexpr unsigned int ApplyAudioControlIndex = 7205u;
 		static constexpr unsigned int RefreshMidiControlIndex = 7206u;
 		static constexpr unsigned int RefreshAudioControlIndex = 7207u;
 		static constexpr unsigned int AudioLatencyModeControlIndex = 7220u;
@@ -187,11 +195,10 @@ namespace gui
 		std::vector<unsigned int> _audioRateChoices;
 		std::string _audioRateDeviceName;
 		std::array<std::shared_ptr<GuiNumericInput>, 4> _audioInputs;
-		class LatencySamplesInput;
 		struct LatencyRow
 		{
 			std::shared_ptr<GuiDropDown> Mode;
-			std::shared_ptr<GuiTextBox> Samples;
+			std::shared_ptr<GuiNumericInput> Samples;
 			std::shared_ptr<GuiLabel> Milliseconds;
 			std::shared_ptr<GuiCommandReceiver> ModeBinding, SamplesBinding;
 			bool AwaitingSamples = false;

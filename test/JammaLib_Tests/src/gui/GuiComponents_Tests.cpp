@@ -1203,7 +1203,30 @@ TEST(GuiNumericInput, RejectsNonNumericCharacters) {
 	ASSERT_TRUE(ni->RequestFocus());
 
 	ni->OnAction(MakeKey('A')); // letter rejected
+	ni->OnAction(MakeKey(0xBE)); // decimal point rejected
+	ni->OnAction(MakeKey(0xBD)); // minus sign rejected
+	ni->OnAction(MakeKey('1', KeyAction::KEY_DOWN, Action::MODIFIER_SHIFT)); // shifted digit rejected
 	EXPECT_EQ("1", ni->Text());
+}
+
+TEST(GuiNumericInput, OrdinaryDragSelectsTextForReplacementWithoutChangingTheValue)
+{
+	GuiNumericInputParams params;
+	params.Min = 0; params.Max = 100; params.InitValue = 50;
+	params.Decimals = 0;
+	params.Size = { 100, 40 };
+	auto input = std::make_shared<GuiNumericInput>(params);
+	ASSERT_TRUE(input->RequestFocus());
+	input->OnAction(MakeTouch(TouchAction::TOUCH_DOWN, { 90, 10 }));
+	auto move = MakeTouchMove({ -1, 20 });
+	EXPECT_TRUE(input->OnAction(move).IsEaten);
+	EXPECT_DOUBLE_EQ(50, input->Value());
+	input->OnAction(MakeTouch(TouchAction::TOUCH_UP, { -1, 20 }));
+	ASSERT_TRUE(input->HasSelection());
+	input->OnAction(MakeKey('7'));
+	EXPECT_EQ("7", input->Text());
+	input->OnAction(MakeKey(0x0D));
+	EXPECT_DOUBLE_EQ(7, input->Value());
 }
 
 TEST(GuiNumericInput, WheelDoesNotStartDragOrRequestFocus) {
@@ -1219,7 +1242,9 @@ TEST(GuiNumericInput, WheelDoesNotStartDragOrRequestFocus) {
 	EXPECT_FALSE(input->HasFocus());
 	input->OnAction(MakeTouchMove({ 10, 20 }));
 	EXPECT_DOUBLE_EQ(50.0, input->Value());
-	input->OnAction(MakeTouch(TouchAction::TOUCH_DOWN, { 10, 10 }));
+	auto sliderDown = MakeTouch(TouchAction::TOUCH_DOWN, { 10, 10 });
+	sliderDown.Modifiers = Action::MODIFIER_ALT;
+	input->OnAction(sliderDown);
 	input->OnAction(MakeTouchMove({ 10, 20 }));
 	EXPECT_DOUBLE_EQ(60.0, input->Value());
 }
@@ -1231,10 +1256,36 @@ TEST(GuiNumericInput, VerticalDragAdjustsValue) {
 	np.Size = { 100, 24 }; np.MinSize = { 100, 24 };
 	auto ni = std::make_shared<GuiNumericInput>(np);
 
-	ni->OnAction(MakeTouch(TouchAction::TOUCH_DOWN, { 10, 10 }));
+	auto down = MakeTouch(TouchAction::TOUCH_DOWN, { 10, 10 });
+	down.Modifiers = Action::MODIFIER_ALT;
+	ni->OnAction(down);
 	ni->OnAction(MakeTouchMove({ 10, 20 })); // dy = +10 -> +10 * step
 
 	EXPECT_DOUBLE_EQ(60.0, ni->Value());
+}
+
+TEST(GuiNumericInput, AltDragUsesConfiguredPixelsPerStep)
+{
+	GuiNumericInputParams params;
+	params.Min = 0; params.Max = 100; params.InitValue = 50; params.Step = 2.0;
+	params.PixelsPerStep = 3;
+	params.Decimals = 0; params.Size = { 100, 40 };
+	auto input = std::make_shared<GuiNumericInput>(params);
+	auto down = MakeTouch(TouchAction::TOUCH_DOWN, { 10, 10 });
+	down.Modifiers = Action::MODIFIER_ALT;
+	input->OnAction(down);
+	input->OnAction(MakeTouchMove({ 10, 12 }));
+	EXPECT_DOUBLE_EQ(50, input->Value());
+	input->OnAction(MakeTouchMove({ 10, 13 }));
+	EXPECT_DOUBLE_EQ(52, input->Value());
+	input->OnAction(MakeTouchMove({ 10, 15 }));
+	EXPECT_DOUBLE_EQ(52, input->Value());
+	input->OnAction(MakeTouchMove({ 10, 16 }));
+	EXPECT_DOUBLE_EQ(54, input->Value());
+	input->OnAction(MakeTouchMove({ 10, 8 }));
+	EXPECT_DOUBLE_EQ(50, input->Value());
+	input->OnAction(MakeTouchMove({ 10, 7 }));
+	EXPECT_DOUBLE_EQ(48, input->Value());
 }
 
 // GuiDropDown selection tests
@@ -1522,6 +1573,9 @@ TEST(GuiMainPanel, AudioParametersShareInlineRowsAndRetainCommandsAfterReplaceme
 	controls.SetAudioDraft(draft);
 	audio::AsioInventory inventory;
 	const auto pages = controls.BuildDevicePages(inventory, draft, {}, {}, {}, popups, owner);
+	ASSERT_FALSE(pages.Audio.empty());
+	EXPECT_EQ(controls.AudioApplyButton(), pages.Audio.front().Control);
+	EXPECT_FALSE(controls.AudioApplyButton()->IsEnabled());
 	gui::GuiMainPanelParams params;
 	params.Size = { 1200u, 900u };
 	params.Settings = pages.Audio;
@@ -1571,7 +1625,7 @@ TEST(GuiMainPanel, AudioParametersShareInlineRowsAndRetainCommandsAfterReplaceme
 	const auto inputLatency = std::ranges::find(pages.Audio, "Input latency (samples)", &gui::GuiSettingEntry::Label);
 	ASSERT_NE(pages.Audio.end(), inputLatency);
 	const auto mode = std::dynamic_pointer_cast<gui::GuiDropDown>(inputLatency->Control->TryGetChild(0u));
-	const auto samples = std::dynamic_pointer_cast<gui::GuiTextBox>(inputLatency->Control->TryGetChild(1u));
+	const auto samples = std::dynamic_pointer_cast<gui::GuiNumericInput>(inputLatency->Control->TryGetChild(1u));
 	ASSERT_TRUE(mode);
 	ASSERT_TRUE(samples);
 	const auto edit = [&]() {
@@ -1587,8 +1641,11 @@ TEST(GuiMainPanel, AudioParametersShareInlineRowsAndRetainCommandsAfterReplaceme
 
 	owner->LastAction.reset();
 	samples->RequestFocus();
-	samples->SetText("1.5", true);
+	samples->OnAction(MakeKey('Z'));
+	samples->OnAction(MakeKey(0xBE));
+	EXPECT_TRUE(samples->Text().empty());
 	EXPECT_FALSE(owner->LastAction);
+	samples->SetText("2147483648", true);
 	samples->FinalizeEdits();
 	ASSERT_TRUE(owner->LastAction);
 	EXPECT_EQ(DraftChange::None, edit());
@@ -1601,9 +1658,13 @@ TEST(GuiMainPanel, AudioParametersShareInlineRowsAndRetainCommandsAfterReplaceme
 	EXPECT_TRUE(controls.AudioDraftComplete());
 	EXPECT_EQ(0, controls.AudioDraft().ManualInputLatency);
 	EXPECT_FALSE(controls.AudioDraft().ManualOutputLatency);
+	controls.RefreshAudioApply(false);
+	EXPECT_TRUE(controls.AudioApplyButton()->IsEnabled());
 
 	mode->SetSelectedIndex(0, true);
 	EXPECT_EQ(DraftChange::Latency, edit());
+	controls.RefreshAudioApply(false);
+	EXPECT_FALSE(controls.AudioApplyButton()->IsEnabled());
 	audio::AudioStreamParams active{};
 	active.SampleRate = 44100u;
 	active.LatencyReport.InputSamples = 321u;
@@ -1611,6 +1672,7 @@ TEST(GuiMainPanel, AudioParametersShareInlineRowsAndRetainCommandsAfterReplaceme
 	mode->SetSelectedIndex(1, true);
 	EXPECT_EQ(DraftChange::Latency, edit());
 	EXPECT_EQ(321, controls.AudioDraft().ManualInputLatency);
+	EXPECT_DOUBLE_EQ(321, samples->Value());
 }
 
 TEST(GuiFocusManager, MovingOrClearingFocusFinalizesNumericEdits) {

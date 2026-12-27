@@ -13,15 +13,6 @@
 using namespace gui;
 using actions::GuiAction;
 
-class SceneSettingsControls::LatencySamplesInput final : public GuiTextBox
-{
-public:
-	using GuiTextBox::GuiTextBox;
-protected:
-	// A latency candidate is emitted by the inherited commit handler only.
-	void _OnTextChanged() override { _SyncLabel(); }
-};
-
 GuiRadioParams GuiMidiChannelOverride::_Params(std::uint8_t channel)
 {
 	GuiRadioParams params;
@@ -221,6 +212,8 @@ SceneSettingsControls::SceneSettingsControls(std::uint8_t channel, double offset
 
 	_deviceStatus = _StatusLabel("Ready", 66u);
 	_activeAudioStatus = _StatusLabel("Audio stopped", 44u);
+	_audioApplyButton = _SessionButton("Apply");
+	RefreshAudioApply(false);
 	_activeLatencyStatus = _StatusLabel("No active latency", 44u);
 	_fileStatus = _StatusLabel("Choose a folder on first Save", 44u);
 	_saveButton = _SessionButton("Save");
@@ -473,6 +466,7 @@ std::optional<SceneSettingsControls::DeviceChange> SceneSettingsControls::Decode
 	case LoadSessionControlIndex: return LoadSession{};
 	case RefreshMidiControlIndex: return RefreshMidi{};
 	case RefreshAudioControlIndex: return RefreshAudio{};
+	case ApplyAudioControlIndex: return ApplyAudio{};
 	case AudioDeviceControlIndex:
 		if (const auto value = std::get_if<GuiAction::GuiInt>(&action.Data);
 			value && value->Value >= 0 && static_cast<std::size_t>(value->Value) < _audioChoiceNames.size())
@@ -509,8 +503,15 @@ std::optional<SceneSettingsControls::DeviceChange> SceneSettingsControls::Decode
 	if (action.Index >= AudioInputControlIndex && action.Index < AudioInputControlIndex + _audioInputs.size())
 	{
 		const auto index = action.Index - AudioInputControlIndex;
-		if (_audioInputs[index])
-			return AudioValueChange{ static_cast<AudioField>(index), static_cast<unsigned int>(_audioInputs[index]->Value()) };
+		if (!_audioInputs[index]) return std::nullopt;
+		// The text changes before focus loss commits the numeric value. Reflect
+		// that edit in Apply immediately, without reformatting under the caret.
+		const auto& text = _audioInputs[index]->Text();
+		unsigned int value = 0;
+		const auto* end = text.data() + text.size();
+		const auto parsed = std::from_chars(text.data(), end, value);
+		if (parsed.ec == std::errc{} && parsed.ptr == end)
+			return AudioValueChange{ static_cast<AudioField>(index), value };
 		return std::nullopt;
 	}
 	if (action.Index >= MidiDeviceControlIndex && action.Index < MidiDeviceControlLimit)
@@ -539,6 +540,7 @@ SceneSettingsControls::DevicePages SceneSettingsControls::BuildDevicePages(
 {
 	std::vector<GuiSettingEntry> entries;
 	std::vector<GuiSettingEntry> midiEntries;
+	entries.push_back({SettingsPage::Audio, "", _audioApplyButton, ApplyAudioControlIndex});
 	for (auto entry : SettingsEntries())
 		if (entry.Page == SettingsPage::Midi) midiEntries.push_back(std::move(entry));
 	_audioChoiceNames.clear();
@@ -627,10 +629,17 @@ SceneSettingsControls::DevicePages SceneSettingsControls::BuildDevicePages(
 		latency.ModeBinding = std::make_shared<GuiCommandReceiver>(AudioLatencyModeControlIndex + index, receiver);
 		latency.Mode->SetReceiver(latency.ModeBinding);
 
-		auto samples = GuiTextBoxParams::PanelInput(105u);
-		samples.HorizontalPadding = GuiStyle::LeftAlignedTextPadding;
-		if (latency.InvalidSamples && latency.Samples) samples.Text = latency.Samples->Text();
-		latency.Samples = std::make_shared<LatencySamplesInput>(samples);
+		auto samples = GuiNumericInputParams::PanelInput(105u);
+		samples.IntegerOnly = true;
+		samples.RejectOutOfRange = true;
+		samples.Max = static_cast<double>((std::numeric_limits<int>::max)());
+		samples.Decimals = 0;
+		samples.Step = 1.0;
+		// Blank Manual is an incomplete draft, never an implicit zero override.
+		samples.OnInvalidValue = [this, index] { _latencyRows[index].Samples->SetText(""); };
+		const auto invalidText = latency.InvalidSamples && latency.Samples ? latency.Samples->Text() : "";
+		latency.Samples = std::make_shared<GuiNumericInput>(samples);
+		if (latency.InvalidSamples) latency.Samples->SetText(invalidText);
 		latency.SamplesBinding = std::make_shared<GuiCommandReceiver>(AudioLatencySamplesControlIndex + index, receiver);
 		latency.Samples->SetReceiver(latency.SamplesBinding);
 
@@ -704,6 +713,7 @@ SceneSettingsControls::DraftChange SceneSettingsControls::EditDeviceDraft(const 
 {
 	if (const auto value = std::get_if<AudioDeviceChange>(&command))
 	{
+		if (_audioDraft.Name == value->Name) return DraftChange::None;
 		_audioDraft.Name = value->Name;
 		// A pending rate edit belongs to the old device. Start the new request
 		// from the running rate before choosing a supported fallback.
@@ -732,10 +742,12 @@ SceneSettingsControls::DraftChange SceneSettingsControls::EditDeviceDraft(const 
 				std::find(_audioRateChoices.begin(), _audioRateChoices.end(), change.Value) == _audioRateChoices.end())
 				return DraftChange::None;
 		}
+		const auto previous = _audioDraft;
 		if (change.Field == Field::Inputs) _audioDraft.NumChannelsIn = change.Value;
 		if (change.Field == Field::Outputs) _audioDraft.NumChannelsOut = change.Value;
 		if (change.Field == Field::SampleRate) _audioDraft.SampleRate = change.Value;
 		if (change.Field == Field::BufferSize) _audioDraft.BufSize = change.Value;
+		if (previous == _audioDraft) return DraftChange::None;
 		++_audioDraftRevision;
 		_RefreshLatencyDraft(_audioDraft, false);
 		return change.Field == AudioField::Inputs || change.Field == AudioField::Outputs ? DraftChange::Channels : DraftChange::Format;
@@ -755,7 +767,11 @@ SceneSettingsControls::DraftChange SceneSettingsControls::EditDeviceDraft(const 
 		row.AwaitingSamples = mode->Manual && !samples;
 		row.InvalidSamples = false;
 		++_audioDraftRevision;
-		if (row.Samples) row.Samples->SetText(samples ? std::to_string(*samples) : "");
+		if (row.Samples)
+		{
+			row.Samples->SetValue(samples.value_or(0));
+			if (!samples) row.Samples->SetText("");
+		}
 		_RefreshLatencyDraft(_audioDraft, false);
 		_RefreshDeviceStatus();
 		return DraftChange::Latency;
@@ -774,7 +790,6 @@ SceneSettingsControls::DraftChange SceneSettingsControls::EditDeviceDraft(const 
 		row.AwaitingSamples = false;
 		const bool changed = samples != edit->Samples;
 		samples = edit->Samples;
-		if (row.Samples) row.Samples->SetText(std::to_string(*samples));
 		_RefreshLatencyDraft(_audioDraft, false);
 		_RefreshDeviceStatus();
 		if (!changed) return DraftChange::None;
@@ -810,7 +825,44 @@ SceneSettingsControls::DraftChange SceneSettingsControls::EditDeviceDraft(const 
 
 bool SceneSettingsControls::AudioDraftComplete() const noexcept
 {
-	return std::ranges::none_of(_latencyRows, &LatencyRow::AwaitingSamples);
+	return std::ranges::none_of(_latencyRows, [](const LatencyRow& row) {
+		return row.AwaitingSamples || row.InvalidSamples;
+	});
+}
+
+void SceneSettingsControls::SetAudioDraft(io::UserConfig::AudioSettings value)
+{
+	_acceptedAudio = std::move(value);
+	_audioDraft = _acceptedAudio;
+	for (auto& row : _latencyRows) row.AwaitingSamples = row.InvalidSamples = false;
+	RefreshAudioApply(false);
+}
+
+void SceneSettingsControls::AcceptAudioDraft(io::UserConfig::AudioSettings value, std::uint64_t revision)
+{
+	// An older stream result advances the baseline without consuming later edits.
+	if (revision == _audioDraftRevision || (!_audioApplyPending && !AudioDraftChanged()))
+		SetAudioDraft(std::move(value));
+	else
+		_acceptedAudio = std::move(value);
+}
+
+void SceneSettingsControls::RevertAudioDraft()
+{
+	++_audioDraftRevision;
+	SetAudioDraft(_acceptedAudio);
+	_RefreshDeviceStatus();
+}
+
+void SceneSettingsControls::RefreshAudioApply(bool pending)
+{
+	_audioApplyPending = pending;
+	const bool changed = AudioDraftChanged();
+	const bool enabled = changed && !pending && AudioDraftComplete();
+	_audioApplyButton->SetEnabled(enabled);
+	const char* label = pending ? "Applying..." : enabled ? "Apply changes" : "Apply";
+	if (_audioApplyButton->Text() != label) _audioApplyButton->SetText(label);
+	_audioApplyButton->SetTextHighlight(enabled ? std::optional{glm::vec3{1.f, 0.82f, 0.35f}} : std::nullopt);
 }
 
 void SceneSettingsControls::SetActiveAudio(std::optional<audio::AudioStreamParams> params)
@@ -861,7 +913,8 @@ void SceneSettingsControls::_RefreshLatencyDraft(const io::UserConfig::AudioSett
 		if (!manual || (updateManualText && !row.InvalidSamples))
 		{
 			const auto text = samples ? std::to_string(*samples) : manual ? "" : "--";
-			if (row.Samples->Text() != text) row.Samples->SetText(text);
+			if (samples && manual) row.Samples->SetValue(*samples);
+			else if (row.Samples->Text() != text) row.Samples->SetText(text);
 		}
 		char time[32] = "-- ms";
 		if (samples && draft.SampleRate)

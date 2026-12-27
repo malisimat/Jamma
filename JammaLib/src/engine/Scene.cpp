@@ -146,6 +146,9 @@ Scene::Scene(SceneParams params,
 		[this]() { _workspace->OnLoopGridEditorOpened({ _sceneMutex, _stations }, _WorkspaceInputPresentation()); });
 	_workspace->Settings().SetAudioDraft(user.Audio);
 	_workspace->Settings().SetMidiDraft(user.Midi.Devices);
+	_workspace->MainPanel()->SetPageChangeGuard([this](SettingsPage current, SettingsPage requested) {
+		return _RequestSettingsPage(current, requested);
+	});
 
 	_PublishAudioStations();
 
@@ -552,6 +555,8 @@ ActionResult Scene::OnAction(GuiAction action)
 		{ _operation.RefreshMidiFromWindow(); return ActionResult::NoAction(); }
 		if (std::holds_alternative<SceneSettingsControls::RefreshAudio>(*deviceChange))
 		{ _operation.RefreshAudioFromWindow(); return ActionResult::NoAction(); }
+		if (std::holds_alternative<SceneSettingsControls::ApplyAudio>(*deviceChange))
+		{ _ApplyAudioSettings(); return ActionResult::NoAction(); }
 	}
 	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON &&
 		(action.Index == GuiMainPanel::SaveRigDefaultControlIndex || action.Index == GuiMainPanel::SaveRigControlIndex || action.Index == GuiMainPanel::SaveRigAsControlIndex))
@@ -585,14 +590,8 @@ ActionResult Scene::OnAction(GuiAction action)
 		const auto draft = _workspace->Settings().EditDeviceDraft(*deviceChange, _operation.DeviceInventory(),
 			rig ? rig->Rig.User.Serial.Devices : _userConfig.Serial.Devices, !_SessionHasTakes(), _CurrentSampleRate());
 		using Draft = SceneSettingsControls::DraftChange;
-		if ((draft == Draft::Device || draft == Draft::Channels || draft == Draft::Format || draft == Draft::Latency) &&
-			_workspace->Settings().AudioDraftComplete())
-		{
-			_operation.SubmitAudio(_workspace->Settings().AudioDraft(), _workspace->Settings().AudioDraftRevision(), draft == Draft::Device ? DeviceSelectionSchedule::Edit::Device :
-				draft == Draft::Channels ? DeviceSelectionSchedule::Edit::Channels : DeviceSelectionSchedule::Edit::Format);
-		}
-		else if (draft == Draft::Device || draft == Draft::Channels || draft == Draft::Format || draft == Draft::Latency)
-			_operation.HoldIncompleteAudioDraft(_workspace->Settings().AudioDraftRevision());
+		if (draft == Draft::Device) _operation.InvalidateDevicePages();
+		_workspace->Settings().RefreshAudioApply(_operation.AudioApplyPending());
 		if (draft == Draft::Midi) _operation.SubmitMidi(_workspace->Settings().MidiDraft(), _workspace->Settings().MidiDraftRevision());
 		if (draft != Draft::None) return ActionResult::NoAction();
 	}
@@ -2561,10 +2560,68 @@ void Scene::_ApplyRuntimeAvailabilityLocked(const SessionControl::RuntimeAvailab
 	}
 }
 
+bool Scene::_RequestSettingsPage(SettingsPage current, SettingsPage requested)
+{
+	if (current != SettingsPage::Audio || current == requested) return true;
+	if (_audioLeavePage) return false;
+	_workspace->MainPanel()->FinalizePageSettings(SettingsPage::Audio);
+	const auto& settings = _workspace->Settings();
+	if (!settings.AudioDraftChanged() && !_operation.AudioApplyPending()) return true;
+	_audioLeavePage = requested;
+	if (!_operation.AudioApplyPending())
+	{
+		const bool valid = settings.AudioDraftComplete();
+		std::vector<GuiPopupAction> choices{{"Stay", 0u}, {"Revert", 1u}};
+		if (valid) choices.push_back({"Apply", 2u});
+		_audioLeaveChoice = ChooseRuntimeDialog("Audio settings",
+			valid ? "Apply your audio changes before switching tabs?" :
+				"Manual latency needs a valid sample count. Stay to finish editing or revert your changes.",
+			std::move(choices));
+	}
+	return false;
+}
+
+void Scene::_ApplyAudioSettings()
+{
+	if (_operation.AudioApplyPending()) return;
+	_workspace->MainPanel()->FinalizePageSettings(SettingsPage::Audio);
+	auto& settings = _workspace->Settings();
+	if (!settings.AudioDraftChanged() || !settings.AudioDraftComplete()) return;
+	_operation.SubmitAudio(settings.AudioDraft(), settings.AudioDraftRevision());
+	settings.RefreshAudioApply(true);
+}
+
+void Scene::_PumpAudioSettings()
+{
+	if (!_audioLeavePage) return;
+	auto& settings = _workspace->Settings();
+	if (_audioLeaveChoice)
+	{
+		if (!_audioLeaveChoice->has_value()) return;
+		const auto choice = **_audioLeaveChoice;
+		_audioLeaveChoice.reset();
+		if (choice == 1u)
+		{
+			settings.RevertAudioDraft();
+			_operation.InvalidateDevicePages();
+		}
+		else if (choice == 2u) _ApplyAudioSettings();
+		else { _audioLeavePage.reset(); return; }
+	}
+	// Only leave after acceptance. A rejected request keeps the draft editable.
+	if (_operation.AudioApplyPending()) return;
+	const auto page = *_audioLeavePage;
+	_audioLeavePage.reset();
+	if (!settings.AudioDraftChanged()) _workspace->MainPanel()->SetPage(page);
+}
+
 void Scene::PumpDeviceAndFileControls()
 {
-	_operation.PumpOnWindow({ _sceneMutex, _stations }, _ControlEffects(), _isSceneQuitting.load(std::memory_order_acquire));
+	const bool quitting = _isSceneQuitting.load(std::memory_order_acquire);
+	if (!quitting) _PumpAudioSettings();
+	_operation.PumpOnWindow({ _sceneMutex, _stations }, _ControlEffects(), quitting);
 	_workspace->ApplyControlPresentation(_operation.TakePresentation(), ActionReceiver::shared_from_this());
+	_workspace->Settings().RefreshAudioApply(_operation.AudioApplyPending());
 }
 
 void Scene::_PumpSourceLossRecovery()

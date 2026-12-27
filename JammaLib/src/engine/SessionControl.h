@@ -107,9 +107,11 @@ namespace engine
 		void Bind(audio::AudioHost& audio, io::IoInputSubsystem& input, RigCoordinator& rig, io::UserConfig& config, std::uint64_t sceneIdentity);
 		void InitializeCandidates(io::UserConfig::AudioSettings audio, std::vector<io::UserConfig::MidiSettings> midi)
 		{ _submittedAudio.Value = std::move(audio); _submittedMidi.Value = std::move(midi); }
-		void SubmitAudio(io::UserConfig::AudioSettings value, std::uint64_t revision, DeviceSelectionSchedule::Edit edit)
-		{ _audioDraftComplete = true; _submittedAudio = {std::move(value), revision}; _audioSchedule.Changed(edit); _devicePageDirty |= edit == DeviceSelectionSchedule::Edit::Device; }
-		void HoldIncompleteAudioDraft(std::uint64_t revision);
+		void SubmitAudio(io::UserConfig::AudioSettings value, std::uint64_t revision)
+		{ _submittedAudio = {std::move(value), revision}; _audioSchedule.Submitted(); }
+		bool AudioApplyPending() const noexcept
+		{ return Current() == Audio || _audioSchedule.Eligible(); }
+		void InvalidateDevicePages() noexcept { _devicePageDirty = true; }
 		void SubmitMidi(std::vector<io::UserConfig::MidiSettings> value, std::uint64_t revision)
 		{ _submittedMidi = {std::move(value), revision}; _midiDraftPending = true; }
 		void RequestMidiRefresh() noexcept override { _midiRefreshRequested.store(true, std::memory_order_release); }
@@ -293,23 +295,22 @@ namespace engine
 		io::UserConfig* _config = nullptr;
 		std::uint64_t _sceneIdentity = 0u;
 		Candidate<io::UserConfig::AudioSettings> _submittedAudio, _admittedAudio;
-		bool _audioDraftComplete = true;
 		Candidate<std::vector<io::UserConfig::MidiSettings>> _submittedMidi;
 		Presentation _presentation;
 		std::uint64_t _admittedMidiRevision = 0u;
 		void _UpdateWindowPresentation(const audio::AudioStreamParams& actual, bool inventoryBusy);
-		bool _ScheduleWindowOperation(DeviceSelectionSchedule::Clock::time_point now, const audio::AudioStreamParams& actual, const Effects& effects, bool inventoryBusy);
+		bool _ScheduleWindowOperation(const audio::AudioStreamParams& actual, const Effects& effects, bool inventoryBusy);
 		bool _ScheduleAudioRefresh(bool streamOpen);
 		void _CompleteMidiRequest();
 		void _AcceptAudioCandidate(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects, bool refresh);
 		bool _PublishAudioAvailability(StationAccess access, const Effects& effects,
 			const RuntimeAvailability& availability, const std::optional<io::UserConfig::AudioSettings>& settings);
 		void _AcceptAudioDraft(const io::UserConfig::AudioSettings& settings, bool refresh, bool preservePreferences);
-		bool _AdmitBoundary(StationAccess access, DeviceSelectionSchedule::Clock::time_point now);
-		void _ApplyAdmittedOperation(const audio::AudioStreamParams& actual, DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects);
-		void _ApplyLatencyCandidate(DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects);
+		bool _AdmitBoundary(StationAccess access);
+		void _ApplyAdmittedOperation(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects);
+		void _ApplyLatencyCandidate(StationAccess access, const Effects& effects);
 		void _ConfirmAudioUnavailable(StationAccess access, const Effects& effects);
-		void _ApplyAudioCandidate(const audio::AudioStreamParams& actual, DeviceSelectionSchedule::Clock::time_point now, StationAccess access, const Effects& effects, std::string& error);
+		void _ApplyAudioCandidate(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects, std::string& error);
 		bool _PrepareCapture(StationAccess access, const Effects& effects, std::string& error);
 		std::string _ProjectBlocker(const Effects& effects) const;
 		void _ExportReaper(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects);

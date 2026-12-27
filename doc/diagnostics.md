@@ -131,7 +131,9 @@ and [Close callback behavior](https://learn.microsoft.com/en-us/windows/win32/ap
 ## Audio latency selection
 
 The Audio page shows accepted input/output latency separately from its draft
-Auto/Manual editors. Manual values are whole samples and remain fixed across
+Auto/Manual editors. Press **Apply changes** to submit device, format, channel
+or latency edits. Waiting or pressing Enter alone leaves the stream unchanged.
+Manual values are whole samples and remain fixed across
 sample-rate, buffer and device changes; milliseconds use the accepted rate.
 Absent per-direction rig overrides mean Auto. Legacy numeric latencies do not
 create Manual overrides, and loading an older rig does not rewrite it.

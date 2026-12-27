@@ -303,6 +303,11 @@ namespace engine
 		gui::Workspace::InputPresentation _WorkspaceInputPresentation() const;
 		void _CompleteWorkspaceInput();
 		SessionControl::Effects _ControlEffects();
+		bool _RequestSettingsPage(gui::SettingsPage current, gui::SettingsPage requested);
+		void _ApplyAudioSettings();
+		void _PumpAudioSettings();
+		gui::RuntimeDialogChoice _audioLeaveChoice;
+		std::optional<gui::SettingsPage> _audioLeavePage;
 		void _ApplyRuntimeAvailabilityLocked(const SessionControl::RuntimeAvailability& update);
 		std::optional<actions::ActionResult> _HandleKeyboardCommand(gui::Workspace::KeyboardCommand command, const actions::KeyAction& action,
 			const ManualTriggerRouting::PhysicalEdge& keyEdge, bool groupsEnabled, bool contextual, bool suppressedKey);

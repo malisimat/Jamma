@@ -142,9 +142,14 @@ buttons choose allowed channels independently of the global channel override.
 
 Click panel handles to expand/collapse and Audio/MIDI/Timing/File to switch
 settings. Wheel and scroll bars browse overflowing panels. Numeric fields accept
-typed values committed with Enter or vertical dragging. Arrows/Home/End move the
-caret, Shift selects, and Backspace/Delete remove text. Audio settings choose
-device, channels, sample rate and buffer; use the displayed Start/retry controls.
+digits. Drag to select text, or hold **Alt** and drag vertically to adjust the
+value. Arrows/Home/End move the caret, Shift selects, and Backspace/Delete remove
+text. Press Enter or leave the field to finish an edit.
+
+Audio settings stay in the panel until you press **Apply changes** at the top.
+The button highlights when a change is ready. Switching tabs with pending edits
+offers **Apply**, **Revert**, or **Stay**. Escape keeps the edits on the Audio tab.
+When Manual latency needs a sample count, enter it before applying.
 MIDI refresh and Save rig as default are explicit actions.
 
 Station **+** buttons add at either end. Hold Ctrl to reveal station bins, then

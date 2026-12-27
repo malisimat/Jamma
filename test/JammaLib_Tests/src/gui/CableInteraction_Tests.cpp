@@ -538,6 +538,33 @@ TEST_F(HudCableInteractionTests, ActiveCableDragUsesMovedInputSocketsThroughColl
 	EXPECT_FALSE(Hud->HasCableDrag());
 }
 
+TEST(GuiMainPanel, PageGuardCanVetoUserNavigationAndProgrammaticNavigationBypassesIt)
+{
+	gui::GuiMainPanelParams params;
+	params.Size = {800u, 600u};
+	auto panel = std::make_shared<gui::GuiMainPanel>(params);
+	panel->Init();
+	unsigned int requests = 0u;
+	panel->SetPageChangeGuard([&](gui::SettingsPage current, gui::SettingsPage requested) {
+		++requests;
+		EXPECT_EQ(gui::SettingsPage::Timing, current);
+		EXPECT_EQ(gui::SettingsPage::Audio, requested);
+		return false;
+	});
+
+	actions::GuiAction request;
+	request.Index = 1u;
+	request.ElementType = actions::GuiAction::ACTIONELEMENT_RADIO;
+	request.Data = actions::GuiAction::GuiInt{static_cast<int>(gui::SettingsPage::Audio)};
+	EXPECT_TRUE(panel->OnAction(request).IsEaten);
+	EXPECT_EQ(1u, requests);
+	EXPECT_EQ(gui::SettingsPage::Timing, panel->Page());
+
+	panel->SetPage(gui::SettingsPage::Midi);
+	EXPECT_EQ(gui::SettingsPage::Midi, panel->Page());
+	EXPECT_EQ(1u, requests);
+}
+
 TEST_F(HudCableInteractionTests, PointerClearingCancelsClippedBodyDragWithoutSubmittingEdit)
 {
 	BeginBodyDrag(); ASSERT_TRUE(Hud->HasCableDrag());

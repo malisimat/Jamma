@@ -491,7 +491,18 @@ ActionResult GuiMainPanel::OnAction(GuiAction action)
 {
 	if (const auto value = std::get_if<GuiAction::GuiInt>(&action.Data))
 	{
-		if (action.Index == _PageCommand) SetPage(static_cast<SettingsPage>(value->Value));
+		if (action.Index == _PageCommand)
+		{
+			if (value->Value < 0 || value->Value > static_cast<int>(SettingsPage::Session))
+				return ActionResult::NoAction();
+			const auto requested = static_cast<SettingsPage>(value->Value);
+			if (requested != _page && _pageChangeGuard && !_pageChangeGuard(_page, requested))
+			{
+				_tabs->SetCurrentValue(static_cast<unsigned int>(_page), true);
+				return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
+			}
+			SetPage(requested);
+		}
 		else if (action.Index == _ExpandCommand) SetExpanded(value->Value == GuiToggleParams::TOGGLE_ON);
 		else return ActionResult::NoAction();
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };

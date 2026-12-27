@@ -194,6 +194,8 @@ void GuiTextBox::_MoveCaret(int delta, bool select)
 
 unsigned int GuiTextBox::_CaretFromLocalX(int localX) const
 {
+	// Captured drags can cross the left edge before the font is available.
+	if (localX < 0) return 0u;
 	auto font = _label->ResolvedFont();
 	if (!font || _text.empty())
 		return (unsigned int)_text.size();

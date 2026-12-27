@@ -57,6 +57,10 @@ namespace gui
 		std::optional<std::pair<bool, std::size_t>> HoveredPerformanceGroup() const;
 		void ClearPerformanceGroupPointerState();
 		void SetPage(SettingsPage page);
+		// Programmatic SetPage bypasses this guard. A caller can defer navigation,
+		// resolve its own dialog, then call SetPage with the accepted destination.
+		void SetPageChangeGuard(std::function<bool(SettingsPage, SettingsPage)> guard)
+			{ _pageChangeGuard = std::move(guard); }
 		SettingsPage Page() const { return _page; }
 		void SetExpanded(bool expanded);
 		bool IsExpanded() const { return _expanded; }
@@ -111,6 +115,7 @@ namespace gui
 		bool _expanded = true;
 		float _transition = 1.0f;
 		SettingsPage _page;
+		std::function<bool(SettingsPage, SettingsPage)> _pageChangeGuard;
 		utils::Size2d _viewport{};
 		utils::Rect2d _occupiedTopStrip{};
 		std::optional<utils::Rect2d> _occupiedSelection;

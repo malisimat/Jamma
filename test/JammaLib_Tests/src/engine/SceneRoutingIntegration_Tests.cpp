@@ -264,11 +264,53 @@ namespace engine
             scene._workspace->ApplyControlPresentation(scene._operation.TakePresentation(), scene.shared_from_this());
         }
         static io::UserConfig::AudioSettings SubmittedAudio(const Scene& scene) { return scene._operation._submittedAudio.Value; }
+		static bool AudioApplyPending(const Scene& scene) { return scene._operation.AudioApplyPending(); }
+		static bool AudioDraftChanged(const Scene& scene) { return scene._workspace->Settings().AudioDraftChanged(); }
+		static bool AudioDraftComplete(const Scene& scene) { return scene._workspace->Settings().AudioDraftComplete(); }
+		static std::shared_ptr<gui::GuiNumericInput> AudioInput(Scene& scene, std::size_t index)
+		{ return scene._workspace->Settings().AudioInput(index); }
+		static bool AudioApplyEnabled(const Scene& scene)
+		{ return scene._workspace->Settings().AudioApplyButton()->IsEnabled(); }
+		static gui::RuntimeDialogChoice AudioLeaveChoice(const Scene& scene) { return scene._audioLeaveChoice; }
+		static std::optional<gui::SettingsPage> AudioLeavePage(const Scene& scene) { return scene._audioLeavePage; }
+		static void RequestSettingsPage(Scene& scene, gui::SettingsPage page)
+		{
+			actions::GuiAction action;
+			action.ElementType = actions::GuiAction::ACTIONELEMENT_RADIO;
+			action.Index = 1u;
+			action.Data = actions::GuiAction::GuiInt{static_cast<int>(page)};
+			EXPECT_TRUE(scene._workspace->MainPanel()->OnAction(action).IsEaten);
+		}
+		static void ApplyAudio(Scene& scene)
+		{
+			actions::GuiAction action;
+			action.ElementType = actions::GuiAction::ACTIONELEMENT_BUTTON;
+			action.Index = 7205u;
+			scene.OnAction(action);
+		}
+		static void ResolveAudioLeave(Scene& scene, unsigned int choice)
+		{
+			ASSERT_TRUE(scene._audioLeaveChoice);
+			*scene._audioLeaveChoice = choice;
+		}
+		static void PumpAudioSettings(Scene& scene) { scene._PumpAudioSettings(); }
+		static void CompleteAudioApply(Scene& scene, bool accepted)
+		{
+			auto& operation = scene._operation;
+			operation._audioSchedule.Attempted(operation._audioSchedule.Revision);
+			if (accepted)
+			{
+				const auto& candidate = operation._submittedAudio;
+				ApplyPresentation(scene, AudioCompletion(scene, candidate.Value, candidate.Revision));
+			}
+			scene._workspace->Settings().RefreshAudioApply(false);
+			scene._PumpAudioSettings();
+		}
 		static bool ScheduleAudioRefresh(Scene& scene, SessionControl::Eligibility eligibility = {}, bool inventoryBusy = false)
 		{
 			SessionControl::Effects effects;
 			effects.CheckEligibility = [eligibility] { return eligibility; };
-			return scene._operation._ScheduleWindowOperation(std::chrono::steady_clock::now(), scene._audioEngine->GetStreamParams(), effects, inventoryBusy);
+			return scene._operation._ScheduleWindowOperation(scene._audioEngine->GetStreamParams(), effects, inventoryBusy);
 		}
 		static bool AudioRefreshPending(const Scene& scene) { return scene._operation._audioRefreshRequested.load(); }
 		static bool AudioRefreshOperation(const Scene& scene) { return scene._operation.Current() == SessionControl::AudioRefresh; }
@@ -299,7 +341,7 @@ namespace engine
 			// RtAudio object. Exercise request choice/failure scheduling hermetically.
 			scene._audioEngine->_backendLifetimeUncertain = true;
 			std::string error;
-			scene._operation._ApplyAudioCandidate(actual, std::chrono::steady_clock::now(),
+			scene._operation._ApplyAudioCandidate(actual,
 				{scene._sceneMutex, scene._stations}, scene._operation._effects, error);
 			EXPECT_FALSE(error.empty());
 			scene._audioEngine->_backendLifetimeUncertain = false;
@@ -859,6 +901,106 @@ TEST_F(SceneRoutingIntegrationTest, StartedAudioSelectionShowsResolvedDeviceAndN
 	scene->Shutdown();
 }
 
+TEST_F(SceneRoutingIntegrationTest, AudioDraftRequiresApplyAndTabLeaveCanStayRevertOrApply)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({ Station("Local") }, {});
+	ASSERT_TRUE(scene);
+	{
+		auto excludeJob = Access::ExcludeJob(*scene);
+		audio::AsioInventory inventory;
+		inventory.Devices = {{0u, "Test ASIO", true, "", 2u, 2u, {44100u}, 44100u}};
+		Access::StartedAudioSelection(*scene, inventory, {"Test ASIO", 44100u, 2u, 128u, 0u, 0u, 2u, 2u});
+		auto panel = Access::SettingsPanel(*scene);
+		panel->SetPage(gui::SettingsPage::Audio);
+		EXPECT_FALSE(Access::AudioDraftChanged(*scene));
+		EXPECT_FALSE(Access::AudioApplyEnabled(*scene));
+
+		Access::RequestSettingsPage(*scene, gui::SettingsPage::Timing);
+		EXPECT_EQ(gui::SettingsPage::Timing, panel->Page());
+		EXPECT_FALSE(Access::AudioLeaveChoice(*scene));
+
+		panel->SetPage(gui::SettingsPage::Audio);
+		auto inputCount = Access::AudioInput(*scene, 0u);
+		ASSERT_TRUE(inputCount);
+		ASSERT_TRUE(inputCount->RequestFocus());
+		inputCount->SetText(inputCount->Value() == 1.0 ? "2" : "1", false);
+		EXPECT_FALSE(Access::AudioDraftChanged(*scene));
+		EXPECT_FALSE(Access::AudioApplyPending(*scene));
+		EXPECT_EQ(Access::ConfiguredAudio(*scene), Access::SubmittedAudio(*scene));
+
+		Access::RequestSettingsPage(*scene, gui::SettingsPage::Timing);
+		ASSERT_TRUE(Access::AudioLeaveChoice(*scene));
+		ASSERT_EQ(gui::SettingsPage::Audio, panel->Page());
+		ASSERT_EQ(gui::SettingsPage::Timing, Access::AudioLeavePage(*scene));
+		ASSERT_TRUE(Access::AudioDraftChanged(*scene));
+		ASSERT_TRUE(Access::AudioApplyEnabled(*scene));
+		EXPECT_FALSE(Access::AudioApplyPending(*scene));
+		Access::ResolveAudioLeave(*scene, 0u); // Stay
+		Access::PumpAudioSettings(*scene);
+		EXPECT_EQ(gui::SettingsPage::Audio, panel->Page());
+		EXPECT_FALSE(Access::AudioLeavePage(*scene));
+		ASSERT_TRUE(Access::AudioDraftChanged(*scene));
+		EXPECT_EQ(Access::ConfiguredAudio(*scene), Access::SubmittedAudio(*scene));
+
+		Access::RequestSettingsPage(*scene, gui::SettingsPage::Timing);
+		ASSERT_TRUE(Access::AudioLeaveChoice(*scene));
+		Access::ResolveAudioLeave(*scene, 1u); // Revert
+		Access::PumpAudioSettings(*scene);
+		EXPECT_EQ(gui::SettingsPage::Timing, panel->Page());
+		EXPECT_FALSE(Access::AudioDraftChanged(*scene));
+		EXPECT_FALSE(Access::AudioApplyPending(*scene));
+
+		panel->SetPage(gui::SettingsPage::Audio);
+		actions::GuiAction manualLatency;
+		manualLatency.ElementType = actions::GuiAction::ACTIONELEMENT_RADIO;
+		manualLatency.Index = 7220u;
+		manualLatency.Data = actions::GuiAction::GuiInt{1};
+		scene->OnAction(manualLatency);
+		ASSERT_TRUE(Access::AudioDraftChanged(*scene));
+		EXPECT_FALSE(Access::AudioDraftComplete(*scene));
+		EXPECT_FALSE(Access::AudioApplyEnabled(*scene));
+		Access::RequestSettingsPage(*scene, gui::SettingsPage::Timing);
+		ASSERT_TRUE(Access::AudioLeaveChoice(*scene));
+		Access::ResolveAudioLeave(*scene, 2u); // An invalid apply request must be ignored.
+		Access::PumpAudioSettings(*scene);
+		EXPECT_EQ(gui::SettingsPage::Audio, panel->Page());
+		EXPECT_FALSE(Access::AudioApplyPending(*scene));
+		EXPECT_FALSE(Access::AudioLeavePage(*scene));
+		Access::RequestSettingsPage(*scene, gui::SettingsPage::Timing);
+		ASSERT_TRUE(Access::AudioLeaveChoice(*scene));
+		Access::ResolveAudioLeave(*scene, 1u);
+		Access::PumpAudioSettings(*scene);
+		EXPECT_EQ(gui::SettingsPage::Timing, panel->Page());
+
+		panel->SetPage(gui::SettingsPage::Audio);
+		Access::RefreshDevicePage(*scene);
+		inputCount = Access::AudioInput(*scene, 0u);
+		inputCount->SetValue(1.0, true);
+		Access::ApplyAudio(*scene);
+		ASSERT_TRUE(Access::AudioApplyPending(*scene));
+		EXPECT_EQ(gui::SettingsPage::Audio, panel->Page());
+		Access::RequestSettingsPage(*scene, gui::SettingsPage::Timing);
+		EXPECT_TRUE(Access::AudioApplyPending(*scene));
+		EXPECT_FALSE(Access::AudioLeaveChoice(*scene));
+		EXPECT_EQ(gui::SettingsPage::Audio, panel->Page());
+		Access::CompleteAudioApply(*scene, false);
+		EXPECT_EQ(gui::SettingsPage::Audio, panel->Page());
+		EXPECT_TRUE(Access::AudioApplyEnabled(*scene));
+		Access::RequestSettingsPage(*scene, gui::SettingsPage::Timing);
+		ASSERT_TRUE(Access::AudioLeaveChoice(*scene));
+		Access::ResolveAudioLeave(*scene, 2u);
+		Access::PumpAudioSettings(*scene);
+		ASSERT_TRUE(Access::AudioApplyPending(*scene));
+		EXPECT_EQ(1u, Access::SubmittedAudio(*scene).NumChannelsIn);
+		Access::CompleteAudioApply(*scene, true);
+		EXPECT_EQ(gui::SettingsPage::Timing, panel->Page());
+		EXPECT_FALSE(Access::AudioDraftChanged(*scene));
+		EXPECT_FALSE(Access::AudioApplyEnabled(*scene));
+	}
+	scene->Shutdown();
+}
+
 TEST_F(SceneRoutingIntegrationTest, SampleRateChoicesFollowDeviceAndSupersedePendingRate)
 {
 	using Access = engine::SourceLossIntegrationTestAccess;
@@ -874,26 +1016,27 @@ TEST_F(SceneRoutingIntegrationTest, SampleRateChoicesFollowDeviceAndSupersedePen
 		Access::StartedAudioSelection(*scene, inventory, actual);
 		EXPECT_EQ("44100 Hz", Access::SampleRateText(*scene));
 		Access::ChooseSampleRate(*scene, 1);
-		EXPECT_EQ(48000u, Access::SubmittedAudio(*scene).SampleRate);
+		EXPECT_EQ(48000u, Access::AudioDraft(*scene).SampleRate);
 		const auto pendingRevision = Access::AudioRevision(*scene);
 		Access::ChooseAudio(*scene, 2);
 		EXPECT_GT(Access::AudioRevision(*scene), pendingRevision);
 		// C also supports 48000 Hz, but a pending edit on A must not carry over.
-		EXPECT_EQ(44100u, Access::SubmittedAudio(*scene).SampleRate);
+		EXPECT_EQ(44100u, Access::AudioDraft(*scene).SampleRate);
 		Access::RefreshDevicePage(*scene);
 		EXPECT_EQ("44100 Hz", Access::SampleRateText(*scene));
 		Access::ChooseSampleRate(*scene, 1);
 
 		Access::ChooseAudio(*scene, 1);
-		EXPECT_EQ("Device B", Access::SubmittedAudio(*scene).Name);
-		EXPECT_EQ(96000u, Access::SubmittedAudio(*scene).SampleRate);
+		EXPECT_EQ("Device B", Access::AudioDraft(*scene).Name);
+		EXPECT_EQ(96000u, Access::AudioDraft(*scene).SampleRate);
 		// The old dropdown can still send an action until the next UI refresh.
 		Access::ChooseSampleRate(*scene, 0);
-		EXPECT_EQ(96000u, Access::SubmittedAudio(*scene).SampleRate);
+		EXPECT_EQ(96000u, Access::AudioDraft(*scene).SampleRate);
 		Access::RefreshDevicePage(*scene);
 		EXPECT_EQ("96000 Hz", Access::SampleRateText(*scene));
 		Access::ChooseSampleRate(*scene, 0);
-		EXPECT_EQ(32000u, Access::SubmittedAudio(*scene).SampleRate);
+		EXPECT_EQ(32000u, Access::AudioDraft(*scene).SampleRate);
+		EXPECT_EQ(44100u, Access::SubmittedAudio(*scene).SampleRate);
 	}
 	scene->Shutdown();
 }
@@ -913,14 +1056,17 @@ TEST_F(SceneRoutingIntegrationTest, DeviceWithIncompatibleRateKeepsRunningRateVi
 		auto station = scene->SnapshotStations().front();
 		station->AddTake();
 		scene->CommitChanges();
+		const auto beforeSelection = Access::SubmittedAudio(*scene);
 		Access::ChooseAudio(*scene, 1);
-		EXPECT_EQ(44100u, Access::SubmittedAudio(*scene).SampleRate);
+		EXPECT_EQ("Device B", Access::AudioDraft(*scene).Name);
+		EXPECT_EQ(44100u, Access::AudioDraft(*scene).SampleRate);
+		EXPECT_EQ(beforeSelection, Access::SubmittedAudio(*scene));
 		Access::RefreshDevicePage(*scene);
 		EXPECT_EQ("44100 Hz (unavailable)", Access::SampleRateText(*scene));
 		const auto revision = Access::AudioRevision(*scene);
 		Access::ChooseSampleRate(*scene, 1);
 		EXPECT_EQ(revision, Access::AudioRevision(*scene));
-		EXPECT_EQ(44100u, Access::SubmittedAudio(*scene).SampleRate);
+		EXPECT_EQ(44100u, Access::AudioDraft(*scene).SampleRate);
 	}
 	scene->Shutdown();
 }
@@ -3053,7 +3199,11 @@ TEST_F(SceneRoutingIntegrationTest, UnavailableDropdownSelectionCanReachFreshDis
 		inventory.Devices = {{0u, "Current backup", true, "", 2u, 2u, {44100u}, 44100u},
 			{1u, "Preferred", false, "Powered off at startup"}};
 		Access::StartedAudioSelection(*scene, inventory, {"Current backup", 44100u, 2u, 128u, 0u, 0u, 2u, 2u});
+		const auto beforeSelection = Access::SubmittedAudio(*scene);
 		Access::ChooseAudio(*scene, 1);
+		EXPECT_EQ("Preferred", Access::AudioDraft(*scene).Name);
+		EXPECT_EQ(beforeSelection, Access::SubmittedAudio(*scene));
+		Access::ApplyAudio(*scene);
 		EXPECT_EQ("Preferred", Access::SubmittedAudio(*scene).Name);
 		std::string error;
 		EXPECT_TRUE(Access::ValidateAudioDraft(*scene, false, error));

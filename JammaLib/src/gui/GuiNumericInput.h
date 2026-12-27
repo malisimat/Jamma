@@ -11,7 +11,8 @@ namespace gui
 
 		double Min       = 0.0;
 		double Max       = 1.0;
-		double Step      = 0.01;   // value change per pixel of drag.
+		double Step      = 0.01;   // value change per drag step.
+		int PixelsPerStep = 1;
 		double InitValue = 0.0;
 		bool IntegerOnly = false;
 		bool RejectOutOfRange = false;
@@ -33,9 +34,9 @@ namespace gui
 
 	// Numeric entry composed from GuiTextBox plus drag/step adjustment.
 	//
-	// Typing is restricted to digits, sign and decimal point.  Vertical dragging
-	// adjusts the value by Step per pixel.  The value is parsed and clamped on
-	// commit (Enter or focus loss); parse failures revert to the last valid value.
+	// Typing accepts digits only. Ordinary dragging selects text. Hold Alt to
+	// adjust by Step every PixelsPerStep pixels. Values remain programmatically
+	// formattable with a sign or decimal point where their domain requires it.
 	class GuiNumericInput : public GuiTextBox
 	{
 	public:
@@ -68,11 +69,13 @@ namespace gui
 		double _min;
 		double _max;
 		double _step;
+		int _pixelsPerStep;
 		int    _decimals;
 		double _value;
 
 		bool              _dragging;
 		bool              _dragMoved;
+		bool              _selectingText;
 		utils::Position2d _dragStart;
 		double            _dragStartValue;
 	};

@@ -24,10 +24,12 @@ GuiNumericInput::GuiNumericInput(GuiNumericInputParams params) :
 	_min(params.Min),
 	_max(params.Max),
 	_step(params.Step),
+	_pixelsPerStep(std::max(1, params.PixelsPerStep)),
 	_decimals(std::max(0, params.Decimals)),
 	_value(0.0),
 	_dragging(false),
 	_dragMoved(false),
+	_selectingText(false),
 	_dragStart{ 0, 0 },
 	_dragStartValue(0.0)
 {
@@ -64,7 +66,7 @@ void GuiNumericInput::_ApplyValue(double v, bool notify)
 
 bool GuiNumericInput::_AcceptChar(char c) const
 {
-	return (c >= '0' && c <= '9') || (c == '.') || (c == '-') || (c == '+');
+	return c >= '0' && c <= '9';
 }
 
 void GuiNumericInput::_OnCommit()
@@ -96,7 +98,8 @@ ActionResult GuiNumericInput::OnAction(TouchAction action)
 	if (!IsVisible() || !IsEnabled()) return ActionResult::NoAction();
 	if (TouchAction::TouchState::TOUCH_DOWN == action.State && HitTest(action.Position))
 	{
-		_dragging = true;
+		_dragging = (action.Modifiers & base::Action::MODIFIER_ALT) != 0;
+		_selectingText = !_dragging;
 		_dragMoved = false;
 		_dragStart = action.Position;
 		_dragStartValue = _value;
@@ -104,6 +107,7 @@ ActionResult GuiNumericInput::OnAction(TouchAction action)
 	else if (TouchAction::TouchState::TOUCH_UP == action.State)
 	{
 		_dragging = false;
+		_selectingText = false;
 	}
 
 	return GuiTextBox::OnAction(action);
@@ -112,17 +116,31 @@ ActionResult GuiNumericInput::OnAction(TouchAction action)
 ActionResult GuiNumericInput::OnAction(TouchMoveAction action)
 {
 	if (!IsVisible() || !IsEnabled()) return ActionResult::NoAction();
+	if (TouchMoveAction::Provenance::CaptureCancellation == action.Origin)
+	{
+		_dragging = false;
+		_dragMoved = false;
+		_selectingText = false;
+		return ActionResult::NoAction();
+	}
 	if (_dragging)
 	{
 		const int dy = action.Position.Y - _dragStart.Y;
-		if (std::abs(dy) > 2)
+		if (std::abs(dy) >= _pixelsPerStep)
 			_dragMoved = true;
 
 		if (_dragMoved)
 		{
-			_ApplyValue(_dragStartValue + (double)dy * _step, true);
+			const int steps = dy / _pixelsPerStep;
+			const double next = _Clamp(_dragStartValue + static_cast<double>(steps) * _step);
+			if (_value != next) _ApplyValue(next, true);
 			return { true, std::to_string(_index), "", ACTIONRESULT_DEFAULT, nullptr, std::weak_ptr<base::GuiElement>() };
 		}
+	}
+	else if (_selectingText)
+	{
+		_SetCaret(_CaretFromLocalX(action.Position.X), true);
+		return { true, std::to_string(_index), "", ACTIONRESULT_DEFAULT, nullptr, std::weak_ptr<base::GuiElement>() };
 	}
 
 	return GuiTextBox::OnAction(action);
@@ -139,4 +157,5 @@ void GuiNumericInput::ClearPointerState()
 	GuiTextBox::ClearPointerState();
 	_dragging = false;
 	_dragMoved = false;
+	_selectingText = false;
 }
