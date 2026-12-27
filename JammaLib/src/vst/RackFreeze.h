@@ -34,12 +34,14 @@ namespace vst
 			unsigned int Rate = 44100u;
 			std::uint64_t Inputs = 0;
 			bool SeparateInput = false;
+			double Step = 1.0; // Source samples per device frame at capture.
+			unsigned int CaptureFrames() const noexcept;
 		};
 		struct Print
 		{
 			Format Layout{};
 			double Origin = 0.0;
-			std::vector<float> Samples; // Planar, exactly Length frames per channel.
+			std::vector<float> Samples; // Planar, one device-rate lap per channel.
 			std::vector<int> SuffixLatency;
 			unsigned int Reference = 0u;
 		};

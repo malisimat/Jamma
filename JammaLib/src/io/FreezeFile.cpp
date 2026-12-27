@@ -203,10 +203,11 @@ bool FreezeFile::Capture(std::vector<Asset>& assets, Entries& entries, const std
 	const auto file = prefix + "print" + std::to_string(assets.size()) + ".jamfreeze";
 	std::ostringstream out;
 	out.imbue(std::locale::classic());
-	out << "JAMF32LE 2 " << file << ' ' << std::quoted(owner) << ' ' << rate << ' ' << std::setprecision(17)
+	out << (layout.Step == 1.0 ? "JAMF32LE 2 " : "JAMF32LE 3 ") << file << ' ' << std::quoted(owner) << ' ' << rate << ' ' << std::setprecision(17)
 		<< baseline << ' ' << layout.Length << ' ' << layout.Channels << ' ' << layout.Offset << ' '
 		<< layout.Latency << ' ' << layout.Midi << ' ' << layout.Bus << ' ' << layout.TakeIndex << ' ' << layout.LoopIndex
 		<< ' ' << print.Origin << ' ' << print.Reference << ' ' << Checksum(children.data(), children.size()) << ' ' << entries.size() << ' ' << layout.Grouped;
+	if (layout.Step != 1.0) out << ' ' << layout.Step;
 	for (auto i = 0u; i < entries.size(); ++i)
 	{
 		const auto plugin = rack->GetPlugin(i);
@@ -241,17 +242,20 @@ std::shared_ptr<vst::VstChain> FreezeFile::Read(const Entries& entries, const st
 	if (!(stream >> tag >> version >> file >> std::quoted(identity) >> pass->SampleRate >> baseline
 		>> layout.Length >> layout.Channels >> layout.Offset >> layout.Latency >> layout.Midi >> layout.Bus
 		>> layout.TakeIndex >> layout.LoopIndex >> audio.Origin >> audio.Reference >> dependencies >> count)
-		|| tag != "JAMF32LE" || (version != 1 && version != 2) || identity != owner || !pass->SampleRate || !(baseline > 0.0)
+		|| tag != "JAMF32LE" || (version < 1 || version > 3) || identity != owner || !pass->SampleRate || !(baseline > 0.0)
 		|| count != entries.size() || count > vst::RackState::MaxRackPlugins
 		|| !layout.Length || !layout.Channels || layout.Channels > 256 || layout.Latency < 0 || layout.Latency > 262144
-		|| audio.Reference > 262144u || !(audio.Origin >= 0.0 && audio.Origin < 1.0)
-		|| layout.Length > engine::FreezeOperation::SessionBytes / sizeof(float) / layout.Channels
+		|| audio.Reference > 262144u
 		|| !file.ends_with(".jamfreeze") || file.size() > 180 || file.find('.') != file.size() - 10u
 		|| file.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") != std::string::npos)
 		return {};
 	const auto& expected = version == 1 ? legacyChildren : children;
 	pass->Incomplete = dependencies != Checksum(expected.data(), expected.size());
-	if (version == 2 && !(stream >> layout.Grouped)) return {};
+	if (version >= 2 && !(stream >> layout.Grouped)) return {};
+	if (version >= 3 && !(stream >> layout.Step)) return {};
+	const auto captured = layout.CaptureFrames();
+	if (!captured || captured > engine::FreezeOperation::SessionBytes / sizeof(float) / layout.Channels
+		|| !(audio.Origin >= 0.0 && audio.Origin < layout.Length && audio.Origin < layout.Step + 1e-6)) return {};
 	layout.Rate = pass->SampleRate;
 	pass->FadePosition = (std::max)(1u, layout.Rate / 200u);
 	auto rack = std::make_shared<vst::VstChain>();
@@ -263,7 +267,7 @@ std::shared_ptr<vst::VstChain> FreezeFile::Read(const Entries& entries, const st
 			>> slot->Output >> slot->Width >> slot->Delay >> suffix) || identity != entry.Id || role < 1 || role > 2
 			|| !slot->Width || slot->Width > 256u || slot->Delay < 0 || slot->Delay > 262144 || suffix < 0 || suffix > 262144)
 			return {};
-		if (version == 2)
+		if (version >= 2)
 		{
 			std::string group;
 			bool enabled, midiEnabled;
@@ -290,7 +294,7 @@ std::shared_ptr<vst::VstChain> FreezeFile::Read(const Entries& entries, const st
 	for (auto i = 0u; i < count; ++i)
 		if ((layout.Grouped ? rack->PrintLatency(i) : rack->GetLatencySamplesFrom(i)) != audio.SuffixLatency[i]) return {};
 	const auto path = std::filesystem::path(directory) / utils::DecodeUtf8(file);
-	const auto frames = std::size_t{layout.Length} * layout.Channels;
+	const auto frames = std::size_t{captured} * layout.Channels;
 	const auto size = header.size() + 1u + frames * sizeof(float);
 	std::error_code error;
 	const auto attrs = GetFileAttributesW(path.c_str());
@@ -311,7 +315,7 @@ std::shared_ptr<vst::VstChain> FreezeFile::Read(const Entries& entries, const st
 	pass->Missing = audio.Samples.empty();
 	if (pass->Missing) std::cerr << "Missing or damaged frozen rack: " << owner << " (" << file << ")\n";
 	pass->Status.store(vst::RackFreeze::State::Frozen);
-	pass->Copied.store(layout.Length);
+	pass->Copied.store(captured);
 	rack->Freeze()._pass.store(pass);
 	if (rate > 0.0f)
 	{

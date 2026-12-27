@@ -7,7 +7,7 @@ uniform vec4 RackFrame;   // quad size, centre of the top-edge control
 uniform vec3 FreezeBadge; // radius, progress (-1 idle, 1 adopted), hover
 
 const float stroke = 3.0; // Same solid edge as the VST slot nine-patch.
-const vec3 blue = vec3(0.20, 0.57, 0.95);
+const vec3 slotBorder = vec3(81.0, 201.0, 189.0) / 255.0; // vst_closed.tga
 const vec3 orange = vec3(1.0, 0.53, 0.12);
 
 float coverage(float d)
@@ -33,7 +33,7 @@ void main()
         vec2 upper = vec2(RackFrame.x - stroke * 0.5, RackFrame.w);
         vec2 q = abs(pixel - (upper + lower) * 0.5) - (upper - lower) * 0.5 + 6.0;
         float edge = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 6.0;
-        ColorOUT = vec4(blue, 0.77 * Opacity * coverage(abs(edge) - stroke * 0.5));
+        ColorOUT = vec4(slotBorder, Opacity * coverage(abs(edge) - stroke * 0.5));
         return;
     }
 
@@ -42,7 +42,7 @@ void main()
     // A small start mark acknowledges the request while waiting for a wrap.
     float sweep = progress < 0.0 ? 0.0 : progress == 1.0 ? 1.0 :
         coverage((fract(turns) - max(0.028, progress)) * 6.2831853 * radius);
-    vec3 border = mix(blue, orange, sweep);
+    vec3 border = mix(slotBorder, orange, sweep);
     vec3 fill = mix(vec3(0.13, 0.15, 0.18), vec3(0.22, 0.26, 0.31), FreezeBadge.z);
     vec3 color = mix(fill, border, ring);
 

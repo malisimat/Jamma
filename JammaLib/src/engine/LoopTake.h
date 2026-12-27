@@ -750,6 +750,8 @@ namespace engine
 		std::atomic<std::uint64_t> _recordingBaselinePacked{ 0u };
 		std::atomic<double> _recordingPlaybackRate{ 1.0 };
 		std::atomic_bool _recordingPlaybackRatePending{ false };
+		// Structural freeze preparation sizes the print from the last settled audio clock.
+		std::atomic<double> _settledSourceStep{ 1.0 };
 		audio::PlaybackRateBlock _playbackRateBlock;
 		// Callback-only readers share the exact recurrence result for their query edge.
 		mutable std::optional<unsigned int> _midiProgressFrame;

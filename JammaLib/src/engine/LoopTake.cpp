@@ -612,6 +612,8 @@ void LoopTake::BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std
 		_playbackRateBlock.InitialSourcePhaseError = _sourcePhaseError;
 		_playbackRateBlock.HasSourceTransition = _sourceTransitionActive || _sourcePhaseError != 0.0;
 	}
+	if (_playbackRateBlock.IsConstant())
+		_settledSourceStep.store(_playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale, std::memory_order_relaxed);
 	if (!_sourceRateHistory.Append(deviceStart, _playbackRateBlock))
 	{
 		// A capture consumer exceeded its prepared physical history window. Retire
@@ -1142,8 +1144,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		{
 			const auto complete = rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
 			freeze.RememberPlayback(sampsToRead, complete && !IsMuted() && !indexOffset && HasSettledPlayback()
-				&& PlaybackRateAligned() && _playbackRateBlock.IsConstant()
-				&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0);
+				&& PlaybackRateAligned() && _playbackRateBlock.IsConstant());
 			return;
 		}
 		if (prepared && freeze.Layout().Bus)
@@ -1164,8 +1165,8 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		const auto processed = rack.ProcessRack(buffers.data(), instruments.data(), width, sampsToRead);
 		const auto revision = source ? source->PublishedStateAtAudioBoundary() : std::nullopt;
 		freeze.Observe({length, width, revision ? revision->Revision : 0u, 0, rack.GetLatencySamples(), true},
-			phase, revision && !IsMuted() && HasSettledPlayback() && _playbackRateBlock.IsConstant()
-			&& _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0, processed, buffers, sampsToRead, &_playbackRateBlock);
+			phase, revision && !IsMuted() && HasSettledPlayback() && PlaybackRateAligned() && _playbackRateBlock.IsConstant(),
+			processed, buffers, sampsToRead, &_playbackRateBlock);
 	};
 	// Print additive instruments on silence, then sum the independent audio
 	// and stream lanes. The instrument scratch is free again after processing.
@@ -1260,7 +1261,7 @@ void LoopTake::ProcessPrintedBus(const RenderState& prepared, vst::VstChain& rac
 	if (!layout.Grouped) layout.Latency = rack.GetLatencySamples();
 	if (loop) layout.Length = loop->LoopLength();
 	freeze.Observe(layout, phase, stable && HasSettledPlayback() && PlaybackRateAligned()
-		&& _playbackRateBlock.IsConstant() && _playbackRateBlock.InitialRate * _playbackRateBlock.SourceScale == 1.0,
+		&& _playbackRateBlock.IsConstant(),
 		complete, buffers, frames, &_playbackRateBlock);
 }
 

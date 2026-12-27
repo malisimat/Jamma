@@ -217,6 +217,7 @@ namespace gui
 		graphics::Image _freezeFrame{graphics::ImageParams{{}, {}, "rack_freeze", false, false, false}};
 		static constexpr int _FrameMargin = 5;
 		int _FrameFooter() const noexcept { return _model.FreezeAction ? _FrameMargin + 3 : 0; }
+		int _FrameBottom() const;
 		void _DrawFreeze(graphics::GlDrawContext& context);
 		unsigned int _FreezeHeight() const;
 		std::shared_ptr<Button> _append, _recover, _clearRoutes, _diagnostic, _previous, _next;

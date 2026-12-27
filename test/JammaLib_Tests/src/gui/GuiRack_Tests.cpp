@@ -203,6 +203,10 @@ TEST(GuiRack, UnchangedSlotPresentationKeepsPressAndRefreshesCommandOwner)
 		ASSERT_EQ(fx, view->FreezeButton());
 		ASSERT_TRUE(fx && fx->IsEnabled() && fx->IsVisible());
 		EXPECT_TRUE(view->SlotButton(0u)->IsEnabled());
+		const auto append = view->AppendButton();
+		ASSERT_TRUE(append->IsVisible());
+		EXPECT_LT(append->Position().Y + static_cast<int>(append->GetSize().Height), view->SlotScroll()->Position().Y);
+		EXPECT_EQ(8, append->Position().Y + static_cast<int>(view->BottomExtension()));
 		fx->ApplyHoverState(true);
 		EXPECT_NE(std::string::npos, status.find("Rack action"));
 		action.Position = {5, 5};

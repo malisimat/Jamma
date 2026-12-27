@@ -11,6 +11,7 @@ namespace test::freeze
 	class RackFreeze : public ::testing::Test
 	{
 	protected:
+		static void PrintReopened(double speed, bool mixed = false);
 		static constexpr unsigned int Period = 256u;
 		static constexpr unsigned int Frames = 64u;
 		struct Replay
@@ -100,6 +101,17 @@ namespace test::freeze
 
 	TEST_F(RackFreeze, ReopenedMidiTakesCanPrintOneStationInstrument)
 	{
+		for (const double speed : {1.0, 1.177, 0.75}) ASSERT_NO_FATAL_FAILURE(PrintReopened(speed));
+	}
+
+	TEST_F(RackFreeze, MixedRecordingRatesUseLongestAudibleTake)
+	{
+		PrintReopened(1.177, true);
+	}
+
+	void RackFreeze::PrintReopened(double speed, bool mixed)
+	{
+		SCOPED_TRACE(speed);
 		using Operation = engine::FreezeOperation;
 		struct Fixture
 		{
@@ -123,6 +135,7 @@ namespace test::freeze
 				ASSERT_TRUE(io::NativeMidiSidecar::ToStream(stream, output));
 			}
 			io::JamFile::LoopTake saved{};
+			saved.RecordingPlaybackRate = mixed ? (length == Period ? 2.0 : 0.75) : 1.0;
 			saved.MidiPlayLength = length;
 			saved.MidiPlayIndex = 17;
 			saved.MidiSourcePosition = length * 3 + 17;
@@ -144,17 +157,53 @@ namespace test::freeze
 		bool progress = false;
 		for (auto block = 0u; block < 48u && op.Busy(); ++block)
 		{
+			bus->BeginPlaybackRateBlock({speed, speed, 1.0, Frames}, block * Frames, nullptr, false);
 			op.Tick(session);
 			progress |= op.Fraction(scope) > 0.f && op.Fraction(scope) < 1.f;
 			RenderStationBlock(bus, block * Frames, Frames);
 		}
 		ASSERT_FALSE(op.Busy()) << op.Status();
-		ASSERT_TRUE(progress);
+		ASSERT_TRUE(progress) << op.Status();
 		const auto rack = Operation::StationChain(*bus);
 		ASSERT_TRUE(rack->Freeze().Frozen()) << op.Status();
 		const auto pass = rack->Freeze().Current();
-		EXPECT_EQ(2u * Period, pass->Audio.Layout.Length);
+		EXPECT_EQ(mixed ? Period : 2u * Period, pass->Audio.Layout.Length);
+		EXPECT_EQ(mixed ? 0u : 1u, pass->Audio.Layout.TakeIndex);
+		EXPECT_EQ(static_cast<unsigned int>(std::ceil(2.0 * Period / speed)), pass->Copied.load());
 		EXPECT_TRUE(std::ranges::any_of(pass->Audio.Samples, [](float value) { return value != 0.f; }));
+	}
+
+	TEST_F(RackFreeze, FractionalLapKeepsDeviceSamplesAndWrapsOnTheSourceClock)
+	{
+		using Freeze = vst::RackFreeze;
+		Freeze freeze;
+		Freeze::Format layout{8u, 1u, 0u};
+		layout.Step = 1.5;
+		layout.Rate = 200u; // One-frame fade for exact sample comparisons.
+		auto pass = freeze.Prepare(layout, 1u, 4096u);
+		ASSERT_TRUE(pass);
+		const audio::PlaybackRateBlock rate{1.5, 1.5};
+		float samples[18]{};
+		float* channels[]{samples};
+		for (auto i = 0u; i < 18u; ++i) samples[i] = static_cast<float>(i % 6u);
+		freeze.Observe(layout, 0.0, true, true, channels, 18u, &rate);
+		ASSERT_TRUE(freeze.Validate(1u));
+		EXPECT_EQ(1.0, pass->Audio.Origin);
+		EXPECT_EQ(6u, pass->Copied.load());
+		freeze.Observe(layout, 3.0, true, true, channels, 1u, &rate);
+		ASSERT_TRUE(freeze.Frozen());
+		EXPECT_NEAR(4.0 / 3.0, samples[0], 1e-6);
+		ASSERT_TRUE(freeze.Read(channels, 17u, 1.0, rate));
+		for (auto i = 0u; i < 6u; ++i) EXPECT_FLOAT_EQ(static_cast<float>(i), samples[i]);
+		EXPECT_NEAR(2.0 / 3.0, samples[6], 1e-6);
+		EXPECT_NEAR(0.0, samples[16], 1e-6);
+		freeze.Discard();
+		pass = freeze.Prepare(layout, 2u, 4096u);
+		ASSERT_TRUE(pass);
+		freeze.Observe(layout, 0.0, true, true, channels, 7u, &rate);
+		ASSERT_EQ(Freeze::State::Capturing, freeze.AudioState());
+		freeze.Observe(layout, 2.5, true, true, channels, 1u);
+		EXPECT_EQ(Freeze::State::Changed, freeze.AudioState());
 	}
 
 	TEST_F(RackFreeze, TargetsOneStreamAndLeavesSharedSynthPlaying)

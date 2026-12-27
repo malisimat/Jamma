@@ -689,8 +689,11 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	station->RestoreFrozen({{"not-installed.dll", false, {}, "keys", true, true, "g1"},
 		{"not-installed.dll", false, {}, "bass", true, true, "g2"},
 		{"not-installed.dll", false, {}, "delay"}}, parent);
-	auto busPass = parent->Freeze().Prepare({128u, 2u, 0u, 0, 0, false, true, 0u, 0u, true}, 2u, 8192u);
+	vst::RackFreeze::Format layout{128u, 2u, 0u, 0, 0, false, true, 0u, 0u, true};
+	layout.Step = 1.177;
+	auto busPass = parent->Freeze().Prepare(layout, 2u, 8192u);
 	ASSERT_TRUE(busPass);
+	busPass->Audio.Origin = 1.05;
 	busPass->Audio.Samples[130] = -0.63548f;
 	busPass->Status.store(vst::RackFreeze::State::Frozen);
 	take->AddLoop(leaf);
@@ -757,6 +760,8 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	ASSERT_TRUE(restoredBus && restoredBus->Freeze().Frozen());
 	EXPECT_FALSE(restoredBus->Freeze().Current()->Incomplete);
 	EXPECT_TRUE(restoredBus->Freeze().Layout().Grouped);
+	EXPECT_EQ(layout.Step, restoredBus->Freeze().Layout().Step);
+	EXPECT_EQ(busPass->Audio.Origin, restoredBus->Freeze().Current()->Audio.Origin);
 	EXPECT_EQ("g2", restoredBus->SlotGroupId(1));
 	EXPECT_TRUE(restoredBus->Freeze().Current()->MissingPlugin);
 	auto changed = jam->Stations.front().VstChain;

@@ -208,7 +208,7 @@ std::shared_ptr<GuiButton> GuiVstRack::AppendButton() const { return _append; }
 std::shared_ptr<GuiToggle> GuiVstRack::ChannelsExpander() const { return _collapse; }
 unsigned int GuiVstRack::BottomExtension() const noexcept
 {
-	int bottom = _scroll->IsVisible() ? std::min(0, _scroll->Position().Y - _FrameFooter()) : 0;
+	int bottom = _scroll->IsVisible() ? std::min(0, _FrameBottom()) : 0;
 	for (const auto& control : {
 		std::static_pointer_cast<base::GuiElement>(_append), std::static_pointer_cast<base::GuiElement>(_recover),
 		std::static_pointer_cast<base::GuiElement>(_clearRoutes), std::static_pointer_cast<base::GuiElement>(_diagnostic),
@@ -216,6 +216,12 @@ unsigned int GuiVstRack::BottomExtension() const noexcept
 		if (control->IsVisible()) bottom = std::min(bottom, control->Position().Y);
 	return static_cast<unsigned int>(-bottom);
 }
+int GuiVstRack::_FrameBottom() const
+{
+	const auto last = _model.FreezeAction && _append->IsVisible() ? _append->Position().Y : _scroll->Position().Y;
+	return last - _FrameFooter();
+}
+
 void GuiVstRack::SetBottomInset(unsigned int height)
 {
 	if (_bottomInset == height) return;
@@ -553,7 +559,8 @@ void GuiVstRack::_LayoutRows()
 	{
 		if (control == _append)
 		{
-			control->SetPosition({std::max(0, (static_cast<int>(_width) - static_cast<int>(_rowHeight)) / 2), bottom + 4});
+			control->SetPosition({std::max(0, (static_cast<int>(_width) - static_cast<int>(_rowHeight)) / 2),
+				bottom + (_model.FreezeAction ? _FrameFooter() : 4)});
 			control->SetSize({_rowHeight, _rowHeight});
 		}
 		else { control->SetPosition({0, bottom}); control->SetSize({_width, _rowHeight}); }
@@ -1234,8 +1241,8 @@ void GuiVstRack::_DrawFreeze(graphics::GlDrawContext& context)
 	const auto area = _scroll->GetSize();
 	const auto button = _freezeButton->GetSize();
 	const auto p = _freezeButton->Position();
-	const auto bottom = _scroll->Position().Y - _FrameMargin;
-	const utils::Size2d size{area.Width + 2u * _FrameMargin, area.Height + button.Height + _FrameMargin};
+	const auto bottom = _FrameBottom();
+	const utils::Size2d size{area.Width + 2u * _FrameMargin, static_cast<unsigned int>(p.Y - bottom) + button.Height};
 	_freezeFrame.SetSize(size);
 	// The hit area stays generous. Its centre defines both the badge and
 	// the top edge, so the two stay aligned as the viewport changes.

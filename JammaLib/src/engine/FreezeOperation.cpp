@@ -34,7 +34,11 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 	layout.SeparateInput = layout.Bus && !chain.ProcessesBusInput(layout.Grouped);
 	layout.Channels = state->VstRenderChannels;
 	const auto add = [&](unsigned int length, unsigned int take, unsigned int loop = UINT_MAX) {
-		if (length <= layout.Length) return;
+		// Compare audible durations. Different recording baselines can make a
+		// shorter source the longest contributor to this best-effort lap.
+		const auto step = state->OwnedLoopTakes[take]->_settledSourceStep.load(std::memory_order_relaxed);
+		if (!length || length / step <= layout.Length / layout.Step) return;
+		layout.Step = step;
 		layout.Length = length;
 		layout.TakeIndex = take;
 		layout.LoopIndex = loop;
@@ -215,7 +219,7 @@ float FreezeOperation::Fraction(Scope scope) const
 {
 	for (const auto& target : _targets)
 		if (target.Owner == scope && target.Attempt)
-			return static_cast<float>(target.Attempt->Copied.load()) / target.Attempt->Audio.Layout.Length;
+			return static_cast<float>(target.Attempt->Copied.load()) / target.Attempt->Audio.Layout.CaptureFrames();
 	return 0.0f;
 }
 

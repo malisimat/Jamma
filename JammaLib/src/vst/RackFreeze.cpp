@@ -8,10 +8,17 @@
 
 using namespace vst;
 
+unsigned int RackFreeze::Format::CaptureFrames() const noexcept
+{
+	if (!(Step > 0.0) || !std::isfinite(Step)) return 0u;
+	const auto frames = std::ceil(Length / Step);
+	return frames <= UINT_MAX ? static_cast<unsigned int>(frames) : 0u;
+}
+
 std::shared_ptr<RackFreeze::Pass> RackFreeze::Prepare(Format layout, std::uint64_t id, std::size_t available)
 {
 	const auto width = layout.Channels;
-	const auto length = layout.Length;
+	const auto length = layout.CaptureFrames();
 	if (!length || !width || !id || Active() || layout.Latency < 0
 		|| layout.Latency > static_cast<int>(audio::PlaybackDelay::MaxDelaySamps)
 		|| (std::uint64_t{length} + 2u * Pass::Window) > available / sizeof(float) / width) return {};
@@ -171,7 +178,7 @@ void RackFreeze::Boundary(bool, bool interrupted, const audio::DacRenderContext:
 	if (_priorFrames && state == State::Waiting && pass->Expected < 0.0 && !pass->Retried.load())
 	{
 		// Always observe a fresh pre-wrap seam window, even on a long-running rack.
-		const auto length = pass->Audio.Layout.Length;
+		const auto length = pass->Audio.Layout.CaptureFrames();
 		pass->History = (std::min)(_priorFrames, length - (std::min)(length, Pass::Window));
 	}
 	if (state == State::RestoreRequested)
@@ -236,44 +243,46 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 			pass.Status.compare_exchange_strong(state, failure);
 	};
 	const auto& target = pass.Audio.Layout;
-	const auto length = target.Length;
-	if (!stable || layout.Length != length || layout.Channels != target.Channels
+	const auto step = rate ? rate->InitialRate * rate->SourceScale / baseline : 1.0;
+	if (!stable || (rate && !rate->IsConstant()) || step != target.Step || layout.Length != target.Length || layout.Channels != target.Channels
 		|| channels.size() != target.Channels || layout.Source != target.Source
 		|| layout.Offset != target.Offset || layout.Latency != target.Latency || !processed)
 	{
 		reject(processed ? State::Changed : State::Skipped);
 		return;
 	}
-	if (!(phase >= 0.0 && phase < length) || (pass.Expected >= 0.0 && std::abs(phase - pass.Expected) > 1e-7))
+	const auto difference = std::abs(phase - pass.Expected);
+	if (!(phase >= 0.0 && phase < target.Length) || (pass.Expected >= 0.0
+		&& (std::min)(difference, target.Length - difference) > audio::SourcePhaseCorrection::PositionTolerance))
 	{
 		reject(State::Discontinuity);
 		return;
 	}
-	pass.Expected = std::fmod(phase + frames, length);
+	pass.Expected = std::fmod(phase + frames * step, target.Length);
 	if (state == State::Checking) return;
 	if (state == State::Switching)
 	{
 		if (pass.Invalidated.load()) return reject(State::Changed);
 		if (pass.Status.compare_exchange_strong(state, State::FadingIn))
 		{
-			Render(pass.Audio, channels, frames, phase, {}, 1.0, &pass);
+			Render(pass.Audio, channels, frames, phase, rate ? *rate : audio::PlaybackRateBlock{}, baseline, &pass);
 			state = State::FadingIn;
 			if (pass.FadePosition >= (std::max)(1u, target.Rate / 200u))
 				pass.Status.compare_exchange_strong(state, target.Midi ? State::Releasing : State::Frozen);
 		}
 		return;
 	}
+	const auto length = target.CaptureFrames();
 	const auto window = (std::min)(length, Pass::Window);
 	unsigned int start = 0u;
 	if (state == State::Waiting)
 	{
 		// Wait for one continuous source period, then the first sample on or
 		// after a wrap. Keep just the final window of preceding live audio.
-		const auto head = static_cast<unsigned int>(phase);
 		const auto left = length - pass.History;
-		const auto untilWrap = (length - head) % length;
-		const auto offset = std::uint64_t{untilWrap} + (untilWrap < left ? length : 0u);
-		start = static_cast<unsigned int>((std::min)(offset, std::uint64_t{frames}));
+		const auto readyPhase = std::fmod(phase + left * step, target.Length);
+		const auto untilWrap = readyPhase < step ? 0.0 : std::ceil((target.Length - readyPhase) / step);
+		start = static_cast<unsigned int>((std::min)(left + untilWrap, static_cast<double>(frames)));
 		const auto keep = (std::min)(window, start);
 		for (auto channel = 0u; keep && channel < target.Channels; ++channel)
 		{
@@ -283,7 +292,7 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 		}
 		pass.History += (std::min)(left, start);
 		if (start == frames) return;
-		pass.Audio.Origin = phase - head;
+		pass.Audio.Origin = std::fmod(phase + start * step, target.Length);
 		if (!pass.Status.compare_exchange_strong(state, State::Capturing)) return;
 		state = State::Capturing;
 	}
@@ -304,7 +313,7 @@ void RackFreeze::Observe(Format layout, double phase, bool stable, bool processe
 bool RackFreeze::CleanSeam(Pass& pass) noexcept
 {
 	auto& print = pass.Audio;
-	const auto length = print.Layout.Length;
+	const auto length = print.Layout.CaptureFrames();
 	const auto window = (std::min)(length, Pass::Window);
 	if (!length || !print.Layout.Channels || print.Samples.size() != std::size_t{length} * print.Layout.Channels
 		|| pass.Before.size() != std::size_t{Pass::Window} * print.Layout.Channels || pass.After.size() != pass.Before.size()
@@ -388,16 +397,19 @@ void RackFreeze::Render(const Print& print, std::span<float* const> channels, un
 		for (auto* channel : channels) std::fill_n(channel, frames, 0.0f);
 		return;
 	}
-	const auto length = print.Layout.Length;
-	auto position = std::fmod(phase - print.Origin, length);
-	if (position < 0.0) position += length;
+	const auto length = print.Layout.CaptureFrames();
+	// The stored last frame may cover only part of a sample. Wrap on
+	// the exact source period so rounding never moves the next downbeat.
+	const auto period = print.Layout.Length / print.Layout.Step;
+	auto position = std::fmod(phase - print.Origin, print.Layout.Length) / print.Layout.Step;
+	if (position < 0.0) position += period;
 	auto cursor = rate.Cursor();
 	for (auto frame = 0u; frame < frames; ++frame)
 	{
-		if (position >= length) position = std::fmod(position, length);
+		if (position >= period) position = std::fmod(position, period);
 		const auto first = static_cast<unsigned int>(position);
 		const auto next = first + 1u < length ? first + 1u : 0u;
-		const auto fraction = static_cast<float>(position - first);
+		const auto fraction = static_cast<float>((position - first) / (next ? 1.0 : period - first));
 		const auto duration = (std::max)(1u, print.Layout.Rate / 200u);
 		if (fade)
 		{
@@ -412,7 +424,7 @@ void RackFreeze::Render(const Print& print, std::span<float* const> channels, un
 			auto& output = channels[channel][frame];
 			output = add ? output + sample : !fade ? sample : std::lerp(output, sample, gain);
 		}
-		position += cursor.Next() / baseline;
+		position += cursor.Next() / (baseline * print.Layout.Step);
 	}
 }
 
