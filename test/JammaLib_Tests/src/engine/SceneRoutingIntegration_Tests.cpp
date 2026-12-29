@@ -1606,6 +1606,9 @@ TEST_F(SceneRoutingIntegrationTest, FreshScenesResolveReorderedAndAdditionalStat
 	additional->Shutdown();
 }
 
+static std::shared_ptr<engine::LoopTake> AddCompletedSourceChoiceTake(
+	const std::shared_ptr<engine::Station>& station, bool includeMidi, bool includeAudio, bool siblingMidi);
+
 TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithSharedStation)
 {
 	// Restoration must pin real saved material; nonexistent IDs are correctly
@@ -1682,10 +1685,13 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 	scene->CommitChanges();
 	LayoutHud(hud);
 	const auto source = restoredStations[0]->GetLoopTakeSnapshot().front();
+	std::shared_ptr<engine::LoopTake> armed;
 	Access::WhileSceneLocked(*scene, [&] {
 		ASSERT_TRUE(Access::ApplyMuteBoundary(*scene)); // Let the job pump acknowledge manual fences without a device.
-		source->BeginCaptureAudioBoundary(0u, 0u, 0u);
-		ASSERT_TRUE(rig->Triggers[1].Instance->BindNextOverdubSource(restoredStations[0], source));
+		// An idle restored take can carry history but cannot be armed.
+		armed = AddCompletedSourceChoiceTake(restoredStations[1], true, false, false);
+		ASSERT_TRUE(rig->Triggers[0].Instance->BindNextOverdubSource(restoredStations[1], armed))
+			<< rig->Triggers[0].Instance->NextOverdubSourceStatus();
 	});
 	auto& manual = Access::Manual(*scene);
 	const std::vector<std::string> selected{"drums-id", "bass-first-id"};
@@ -1700,7 +1706,13 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 		}
 		return false;
 	};
-	scene->OnJobTick(utils::Timer::GetTime());
+	// Acknowledge just the Manual fence while quiescent. Only the real job
+	// thread may acknowledge the rig input gate.
+	Access::WhileSceneLocked(*scene, [&] {
+		for (const auto& row : rig->Triggers)
+			row.Instance->OnTick(utils::Timer::GetTime(), 0u, io::UserConfig{}, {}, rig->Revision);
+		manual.Pump();
+	});
 	ASSERT_TRUE(applied(rig->Revision));
 	actions::KeyAction ctrl;
 	ctrl.KeyChar = VK_CONTROL;
@@ -1770,7 +1782,7 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 		EXPECT_EQ(previous.BoundReceiver, moved->Triggers[i].BoundReceiver);
 		EXPECT_EQ(rig->Rig.Triggers[order[i]], moved->Rig.Triggers[i]);
 	}
-	Access::WhileSceneLocked(*scene, [&] { EXPECT_EQ(source, moved->Triggers[2].Instance->NextOverdubSource()); });
+	Access::WhileSceneLocked(*scene, [&] { EXPECT_EQ(armed, moved->Triggers[1].Instance->NextOverdubSource()); });
 	EXPECT_EQ("bass-target", moved->Triggers[2].Instance->GetTakes().at(0).TargetTakeId);
 	std::stringstream saved;
 	const auto committed = scene->CaptureCommittedRig();
