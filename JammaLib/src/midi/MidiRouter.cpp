@@ -975,6 +975,14 @@ bool MidiRouter::TryAcceptUiRigTriggerInput(std::uint64_t revision) const noexce
 void MidiRouter::CloseRigTriggerInputForever() noexcept
 {
 	_rigTriggerInputGate.CloseForever();
+	// Session retirement runs under the Scene writer lock. Only the owner
+	// of the key press can disarm the process-wide legacy writer. A rejected
+	// load candidate must leave the running session's gesture alone.
+	if (_automationRecordKeyHeld)
+	{
+		_automationRecordKeyHeld = false;
+		_automationRecordHeld.store(false, std::memory_order_release);
+	}
 }
 
 bool MidiRouter::RigTriggerInputReadyForShutdown() const noexcept

@@ -45,7 +45,7 @@ FxPanel::FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::Perf
 	_activity = _Button("Sending: none", 0, 116, 600);
 	_depth = _Button("Whole Station", 612, 116, 228);
 	_edit = _Button("Edit defaults", 776, 0, 150);
-	_notice = _Button("", 0, 154, 850);
+	_notice = _Button(" ", 0, 154, 850);
 	const char* labels[] = {"Off", "Send", "Trim", "Use last touch", "Set low", "Set high", "Save default"};
 	for (unsigned i = 0; i < _assign.size(); ++i)
 		_assign[i] = _Button(labels[i], static_cast<int>(i * 132), 154, 128);
@@ -348,7 +348,8 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	_edit->SetEnabled(editable);
 	_activity->SetText("Sending:" + (active.empty() ? std::string(" none") : active));
 	_notice->SetVisible(!_editing && !_knobs.Status.empty() && !_knobs.Setup());
-	_notice->SetText(_knobs.Status);
+	// Retain the initialized label and its parent when the notice hides.
+	if (_notice->IsVisible()) _notice->SetText(_knobs.Status);
 	for (unsigned i = 0; i < _assign.size(); ++i)
 	{
 		_assign[i]->SetVisible(_editing);

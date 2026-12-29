@@ -40,6 +40,20 @@ TEST(MidiRouterAutomationKeys, BracketVirtualKeysCycleAndWrapInsteadOfWindowsOrM
 	}
 }
 
+TEST(MidiRouterAutomationKeys, OnlyRetiringThePressedSessionReleasesInsert)
+{
+	auto owner = std::make_unique<midi::MidiRouter>();
+	auto candidate = std::make_unique<midi::MidiRouter>();
+	actions::KeyAction action{};
+	action.KeyActionType = actions::KeyAction::KEY_DOWN;
+	action.KeyChar = VK_INSERT;
+	ASSERT_TRUE(owner->HandleAutomationKey(action, {}, {}, {}).IsEaten);
+	candidate->CloseRigTriggerInputForever();
+	EXPECT_TRUE(midi::MidiRouter::IsAutomationRecordHeld());
+	owner->CloseRigTriggerInputForever();
+	EXPECT_FALSE(midi::MidiRouter::IsAutomationRecordHeld());
+}
+
 static actions::KeyAction AltPageKey(unsigned int keyChar, KeyActionType keyActionType)
 {
 	actions::KeyAction action{};

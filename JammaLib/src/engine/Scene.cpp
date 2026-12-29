@@ -2438,7 +2438,11 @@ ActionResult Scene::OnAction(KeyAction action)
 		// These shortcut owners admitted their holds before a modal/text context.
 		// Cleanup is explicit and never invokes ordinary trigger matching.
 		std::scoped_lock lock(_sceneMutex);
-		if (action.KeyChar == VK_INSERT) _inputSubsystem->HandleAutomationKey(action, _stations, {}, {});
+		if (action.KeyChar == VK_INSERT)
+		{
+			_workspace->FlushFxLocked();
+			_inputSubsystem->HandleAutomationKey(action, _stations, {}, {});
+		}
 		if (action.KeyChar == VK_PRIOR || action.KeyChar == VK_NEXT) _inputSubsystem->HandleChannelOverrideKey(action, _stations);
 		if ((action.KeyChar == 192u || action.KeyChar == 96u) && _workspace->Hud()) _workspace->Hud()->SetCableRevealHeld(false);
 	}
