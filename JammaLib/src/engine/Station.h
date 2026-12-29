@@ -494,12 +494,17 @@ namespace engine
 		private:
 			friend class Station;
 			std::vector<std::shared_ptr<LoopTake>> Survivors;
+			std::vector<std::unique_lock<std::mutex>> CaptureLocks;
+			std::vector<std::shared_ptr<vst::VstChain>> RemovedRacks;
+			std::unique_lock<std::mutex> HeldLock;
 			std::shared_ptr<AudioState> Next;
 			std::shared_ptr<const std::vector<std::weak_ptr<LoopTake>>> Snapshot;
 			midi::AutomationPlayback::Prepared Automation;
 		};
 
 	protected:
+		void _ResetMixerControls();
+		void _ResetMixerGains();
 		void _CommitAudioState(const std::shared_ptr<AudioState>& state);
 		using LoopTakeSnapshot = std::vector<std::weak_ptr<LoopTake>>;
 

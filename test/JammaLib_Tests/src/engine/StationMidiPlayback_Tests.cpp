@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cmath>
+#include "graphics/MidiModel.h"
 #include "audio/PlaybackDelay.h"
 #include "audio/PlaybackRate.h"
 #include "midi/MidiDelivery.h"
@@ -1359,6 +1360,8 @@ TEST(StationMidiInstrument, RemovingStreamRetriesItsHeldNoteAndPedalThroughOldBi
 	ASSERT_EQ(2u, plugin->ParamSetCalls);
 	ASSERT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.IsNoteOn(); }));
 	plugin->ProcessedEvents.clear();
+	const auto firstSlot = static_cast<unsigned char>(streams[0]->Model()->Index());
+	ASSERT_EQ(streams[0]->Model(), take->TryGetChild(firstSlot));
 	auto edit = take->PrepareChildRemoval({}, {streams[0]});
 	ASSERT_TRUE(edit);
 	engine::Station::Removal batch;
@@ -1372,6 +1375,8 @@ TEST(StationMidiInstrument, RemovingStreamRetriesItsHeldNoteAndPedalThroughOldBi
 	EXPECT_EQ(2u, plugin->LastParamIndex);
 	EXPECT_FLOAT_EQ(0.75f, plugin->LastParamValue);
 	station->FinishRemoval(batch);
+	EXPECT_EQ(nullptr, streams[0]->Model()->Parent());
+	EXPECT_EQ(streams[1]->Model(), take->TryGetChild(firstSlot));
 	plugin->MaxAcceptedPerBlock = 32;
 	RenderStationBlock(station, 256);
 	RenderStationBlock(station, 384);

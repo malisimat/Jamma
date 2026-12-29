@@ -1,4 +1,5 @@
 #include "CaptureHistory.h"
+#include <cassert>
 #include <algorithm>
 #include "MidiBlockTiming.h"
 #include "MidiDelivery.h"
@@ -175,9 +176,9 @@ std::optional<std::pair<std::uint8_t, std::string>> CaptureHistory::LatestNoteOn
 	return std::nullopt;
 }
 
-void CaptureHistory::ClearSources() noexcept
+void CaptureHistory::ClearSources(MidiDelivery& delivery, const std::unique_lock<std::mutex>& reservation) noexcept
 {
-	std::scoped_lock lock(_liveHeldMidiMutex);
+	assert(reservation.owns_lock() && reservation.mutex() == &_liveHeldMidiMutex);
 	// A full synthetic queue must not lose the releases of a Station
 	// that may stay live after a rejected membership transition.
 	for (const auto& source : _liveHeldMidi)
@@ -188,6 +189,7 @@ void CaptureHistory::ClearSources() noexcept
 	_recentPhysicalMidi.clear();
 	_midiHistoryDroppedThroughSample.reset();
 	_anonymousLiveHeldMidi = {};
+	_FlushPendingReleasesLocked(delivery);
 }
 
 void CaptureHistory::LoseDevice(const std::string& deviceName) noexcept
@@ -230,10 +232,15 @@ void CaptureHistory::LoseDevice(const std::string& deviceName) noexcept
 
 void CaptureHistory::FlushPendingReleases(MidiDelivery& delivery) noexcept
 {
+	std::scoped_lock lock(_liveHeldMidiMutex);
+	_FlushPendingReleasesLocked(delivery);
+}
+
+void CaptureHistory::_FlushPendingReleasesLocked(MidiDelivery& delivery) noexcept
+{
 	delivery.FlushPendingLostPlaybackMidi();
 	// Job producer only. Retain release bits across a full synthetic queue;
 	// a surviving endpoint taking ownership of the same note suppresses release.
-	std::scoped_lock lock(_liveHeldMidiMutex);
 	for (auto channel = 0u; channel < 16u; ++channel)
 		if (_pendingLostSustain.test(channel))
 		{

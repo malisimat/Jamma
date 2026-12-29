@@ -126,9 +126,26 @@ std::vector<double> Station::BusLevelsForExport() const
 
 void Station::ResetMixerLevels()
 {
+	_ResetMixerControls();
+	_ResetMixerGains();
+	_RefreshMix();
+}
+
+void Station::_ResetMixerGains()
+{
 	// Keep route rows and manual exclusions. A neutral balance makes equal
 	// channel gains valid even when the last take had been panned hard.
 	for (auto& link : _stereoLinks) link.Balance = 0.f;
+	if (_masterMixer) _masterMixer->SetUnmutedLevel(AudioMixer::DefaultLevel);
+	for (const auto& mixer : _backAudioMixers)
+		if (mixer) mixer->SetUnmutedLevel(AudioMixer::DefaultLevel);
+	if (_flipAudioBuffer)
+		for (const auto& mixer : _audioMixers)
+			if (mixer) mixer->SetUnmutedLevel(AudioMixer::DefaultLevel);
+}
+
+void Station::_ResetMixerControls()
+{
 	const auto endGesture = [](const auto& slider) {
 		if (!slider) return;
 		slider->ClearPointerState();
@@ -137,7 +154,7 @@ void Station::ResetMixerLevels()
 	endGesture(_guiRack->GetMasterSlider());
 	for (unsigned i = 0; i < _backAudioMixers.size(); ++i)
 		endGesture(_guiRack->GetChannelSlider(i));
-	RestoreMixerLevels(AudioMixer::DefaultLevel, std::vector<double>(_backAudioMixers.size(), AudioMixer::DefaultLevel));
+	if (auto master = _guiRack->GetMasterSlider()) master->SetValue(AudioMixer::DefaultLevel, true);
 }
 
 bool Station::RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels)
@@ -1329,9 +1346,23 @@ bool Station::PrepareRemoval(Removal& batch)
 	// decide structural membership or to retire an unrequested sibling.
 	batch.Survivors = _backLoopTakes;
 	for (const auto& take : batch.Whole) std::erase(batch.Survivors, take);
-	if (!_PublishAudioState(nullptr, nullptr, nullptr, &batch)) return false;
+	// MIDI device refresh can enqueue source-loss releases outside the Scene lock.
+	// Serialize its producer through routing preparation and the final queue append.
+	batch.HeldLock = _captureHistory.ReserveSources();
+	if (!batch.HeldLock || !_PublishAudioState(nullptr, nullptr, nullptr, &batch)) return false;
 	if (!batch.Whole.empty())
+	{
 		batch.Snapshot = std::make_shared<const LoopTakeSnapshot>(batch.Survivors.begin(), batch.Survivors.end());
+		if (const auto prior = _AudioStateSnapshot())
+			for (const auto& rack : prior->Midi.Racks)
+				if (rack.Chain && std::ranges::any_of(batch.Whole, [&](const auto& take) { return take.get() == rack.Take; }))
+					batch.RemovedRacks.push_back(rack.Chain);
+		if (batch.Survivors.empty())
+		{
+			batch.Next->Mix = std::make_shared<RackMix>();
+			batch.Next->Mix->Publish(std::vector<double>(_stereoLinks.empty() ? 0u : _backAudioMixers.size(), AudioMixer::DefaultLevel));
+		}
+	}
 	batch.Automation = _automationPlayback.PrepareRemoval([&](const auto& take, const auto& stream, const auto* plugin) {
 		if (std::ranges::find(batch.Whole, take) != batch.Whole.end()) return false;
 		const auto partial = batch.Partial.find(take);
@@ -1340,6 +1371,10 @@ bool Station::PrepareRemoval(Removal& batch)
 		return std::ranges::find(edit.Streams, stream) != edit.Streams.end() &&
 			std::ranges::none_of(edit.Retired, [&](const auto& chain) { return chain->ContainsPlugin(plugin); });
 	});
+	// No capture writer may stall publication while callbacks are excluded.
+	_retiredAudioStates.reserve(_retiredAudioStates.size() + 1);
+	for (const auto& [take, edit] : batch.Partial)
+		if (!batch.CaptureLocks.emplace_back(take->ReserveChildRemoval())) return false;
 	return true;
 }
 
@@ -1348,32 +1383,51 @@ void Station::CommitRemoval(Removal& batch)
 	// No eligibility checks or fallible routing preparations beyond this point.
 	if (!batch.Whole.empty())
 	{
-		FlushLiveHeldMidiNotes();
+		_captureHistory.ClearSources(_midiDelivery, batch.HeldLock);
+		FreezeOperation::WakeForMembership(*this);
 		for (const auto& take : batch.Whole) _RetireTake(take, TakeRemoval::BatchDitch);
 		_backLoopTakes = std::move(batch.Survivors);
-		if (_backLoopTakes.empty()) ResetMixerLevels();
-		_CommitStagedChildren(_loopTakes, _backLoopTakes);
+		if (_backLoopTakes.empty())
+		{
+			_ResetMixerGains();
+			_mix = batch.Next->Mix;
+		}
+		_loopTakes = _backLoopTakes;
 		_loopTakeSnapshot.store(std::move(batch.Snapshot));
 	}
 	for (const auto& [take, edit] : batch.Partial) take->CommitChildRemoval(*edit);
+	batch.CaptureLocks.clear();
 	_midiDelivery.CommitPrepared(batch.Next->Midi);
+	batch.HeldLock.unlock();
 	_CommitAudioState(batch.Next);
 	_automationPlayback.PublishRemoval(std::move(batch.Automation));
-	FreezeOperation::CheckBeforeSave(*this);
 	_loopTakeRevision.fetch_add(1u, std::memory_order_release);
 }
 
 void Station::FinishRemoval(const Removal& batch)
 {
+	FreezeOperation::CheckBeforeSave(*this);
 	for (const auto& [take, edit] : batch.Partial) take->FinishChildRemoval(*edit);
 	if (!batch.Whole.empty())
 	{
-		for (const auto& take : batch.Whole) take->DetachGuiOwnershipForRetirement();
+		// Discarding the last print can free a large sample buffer.
+		for (const auto& rack : batch.RemovedRacks) rack->Freeze().Discard();
+		_RemoveStagedChildren(batch.Whole);
+		for (const auto& take : batch.Whole)
+		{
+			_liveRacks.RemoveTake(take, false);
+			take->DetachGuiOwnershipForRetirement();
+		}
+		if (_backLoopTakes.empty())
+		{
+			_ResetMixerControls();
+			_guiRack->SetStereoLinks(_stereoLinks, _ChannelLevels());
+		}
 		_ArrangeChildren();
 	}
 	RebuildAutomationDispatch();
 	_PruneSharedTemplateRoutes();
-	RefreshStereoAvailability();
+	if (!_backLoopTakes.empty()) RefreshStereoAvailability();
 }
 
 bool Station::DitchTake(const std::shared_ptr<LoopTake>& take) noexcept
@@ -1910,8 +1964,7 @@ void Station::CompleteMidiIngressPump(std::uint32_t deviceSample, bool overflow)
 
 void Station::FlushLiveHeldMidiNotes() noexcept
 {
-	_captureHistory.ClearSources();
-	FlushPendingLostLiveMidiNotes();
+	_captureHistory.ClearSources(_midiDelivery);
 }
 
 void Station::FlushLiveHeldMidiNotesForDevice(const std::string& deviceName) noexcept
@@ -2384,11 +2437,16 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 		return prepared.Chain.get() == requiredChain && (!prepared.RecordedOnly || prepared.RecordedSource);
 	})) return false;
 	state->Midi.Generation = state->Generation;
-	if (!_midiDelivery.Prepare(state->Midi, previous ? &previous->Midi : nullptr,
-		legacyChain, state->OwnedLoopTakes, stationMask, stationRoutes, renderWidth, childRacks, sources, batch != nullptr))
+	{
+		// Ordinary publications also inspect the pending MIDI release queue.
+		// A removal already holds this reservation across all prepared Stations.
+		auto sourcesLock = batch ? std::unique_lock<std::mutex>{} : _captureHistory.LockSources();
+		if (!_midiDelivery.Prepare(state->Midi, previous ? &previous->Midi : nullptr,
+			legacyChain, state->OwnedLoopTakes, stationMask, stationRoutes, renderWidth, childRacks, sources, batch != nullptr))
 		{
-		_midiRoutingDiagnostic = "Routing update is too large. Remove a plugin, take or MIDI route and try again. Previous routing remains active.";
-		return false;
+			_midiRoutingDiagnostic = "Routing update is too large. Remove a plugin, take or MIDI route and try again. Previous routing remains active.";
+			return false;
+		}
 	}
 	_midiRoutingDiagnostic = state->LatencySuspendedLiveGroups.empty() ? "" : "A live rack is paused because it exceeds the playback latency budget.";
 
@@ -2699,8 +2757,6 @@ void Station::_AdmitCapturedRack(const TriggerAction& action, const std::shared_
 
 void Station::_RetireTake(const std::shared_ptr<LoopTake>& take, TakeRemoval reason) noexcept
 {
-	FreezeOperation::WakeForMembership(*this, take.get());
-	const bool returnedRack = _liveRacks.RemoveTake(take, reason == TakeRemoval::PerformanceDitch);
 	_CancelMasterRecordingSeedOnOwner(take.get());
 	if (reason == TakeRemoval::BatchDitch)
 	{
@@ -2709,6 +2765,8 @@ void Station::_RetireTake(const std::shared_ptr<LoopTake>& take, TakeRemoval rea
 		take->CancelCapture();
 		return;
 	}
+	FreezeOperation::WakeForMembership(*this, take.get());
+	const bool returnedRack = _liveRacks.RemoveTake(take, reason == TakeRemoval::PerformanceDitch);
 	const bool flushLiveHeld = reason != TakeRemoval::SourceLoss && !returnedRack;
 	if (flushLiveHeld)
 		FlushLiveHeldMidiNotes();

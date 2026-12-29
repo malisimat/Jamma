@@ -140,7 +140,7 @@ std::optional<LoopTake::ChildEdit> LoopTake::PrepareChildRemoval(
 
 void LoopTake::CommitChildRemoval(ChildEdit& edit)
 {
-	std::scoped_lock lock(_midiCaptureMutex);
+	// Station reserved capture before closing callback admission.
 	const auto& state = *edit.Audio;
 	if (_loops != state.Loops)
 	{
@@ -162,7 +162,7 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 		_capturePairs = std::move(edit.CapturePairs);
 		_stereoLinks = std::move(edit.Links);
 		// Panned sources query the committed input count while rendering.
-		_CommitStagedChildren(_loops, _backLoops);
+		_loops = _backLoops;
 	}
 	if (_midiLoops != edit.Streams)
 	{
@@ -198,6 +198,7 @@ void LoopTake::FinishChildRemoval(const ChildEdit& edit)
 	std::scoped_lock lock(_midiCaptureMutex);
 	for (const auto& stream : edit.RemovedMidi)
 		if (auto model = stream->Model()) { model->DeSelect(); RemoveChild(model); model->SetParent(nullptr); }
+	_RemoveStagedChildren(edit.RemovedAudio);
 	if (!edit.RemovedAudio.empty())
 	{
 		for (const auto& loop : edit.RemovedAudio)

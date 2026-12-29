@@ -310,9 +310,16 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 	std::unordered_set<const MidiPlaybackBinding*> active;
 	for (const auto& routes : state.MidiPlaybackRoutes)
 		for (const auto& route : routes) active.insert(route.get());
+	std::unordered_set<const MidiPlaybackBinding*> pending;
+	for (const auto& binding : _pendingLostPlaybackMidi) pending.insert(binding.get());
 	for (const auto& binding : _midiPlaybackBindings)
-		if (!active.contains(binding.get())) state.InactiveBindings.push_back(binding);
-	if (!deferCommit) CommitPrepared(state);
+		if (!active.contains(binding.get())) state.InactiveBindings.push_back({binding, !pending.contains(binding.get())});
+	if (deferCommit)
+	{
+		_midiPlaybackBindings.reserve(_midiPlaybackBindings.size() + state.NewBindings.size());
+		_pendingLostPlaybackMidi.reserve(_pendingLostPlaybackMidi.size() + state.InactiveBindings.size());
+	}
+	else CommitPrepared(state);
 	return true;
 }
 
@@ -320,11 +327,10 @@ void MidiDelivery::CommitPrepared(PreparedState& state)
 {
 	_midiPlaybackBindings.insert(_midiPlaybackBindings.end(), state.NewBindings.begin(), state.NewBindings.end());
 	state.NewBindings.clear();
-	for (const auto& binding : state.InactiveBindings)
+	for (const auto& [binding, queueRelease] : state.InactiveBindings)
 	{
 		binding->RoutingActive.store(false, std::memory_order_release);
-		if (!binding->ReleaseQueued && !binding->ReleaseConsumed.load(std::memory_order_acquire)
-			&& std::find(_pendingLostPlaybackMidi.begin(), _pendingLostPlaybackMidi.end(), binding) == _pendingLostPlaybackMidi.end())
+		if (queueRelease && !binding->ReleaseQueued && !binding->ReleaseConsumed.load(std::memory_order_acquire))
 		{
 			binding->EmitSourceLossRelease = true;
 			_pendingLostPlaybackMidi.push_back(binding);

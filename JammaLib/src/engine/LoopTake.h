@@ -645,6 +645,8 @@ namespace engine
 		};
 		std::optional<ChildEdit> PrepareChildRemoval(const std::vector<std::shared_ptr<Loop>>& audio,
 			const std::vector<std::shared_ptr<midi::MidiLoop>>& midi) const;
+		// Hold through CommitChildRemoval. Audio uses only the published snapshots.
+		std::unique_lock<std::mutex> ReserveChildRemoval() { return std::unique_lock(_midiCaptureMutex, std::try_to_lock); }
 		void CommitChildRemoval(ChildEdit& edit);
 		void FinishChildRemoval(const ChildEdit& edit);
 

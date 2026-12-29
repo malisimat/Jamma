@@ -2188,11 +2188,15 @@ void Scene::_ConfirmTakeDitch()
 		// The Scene lock pins structural identity. Recheck callback-owned
 		// capture state after admission closes, before the first cancellation.
 		if (!current() || !_audioEngine->EditBetweenBlocks(std::move(inventory), [&] {
-			if (_quantisation.LocalMasterTimingPending() || (!edits.empty() && _CaptureIsBusyLocked())) return false;
+			if (_quantisation.LocalMasterTimingPending()) return false;
+			// Other UI busy flags are pinned by the Scene lock. Check the
+			// trigger and take flags directly without copying each snapshot.
+			if (!edits.empty()) for (const auto& runtime : accepted->Triggers)
+				if (runtime.Instance && !runtime.Instance->CanApplyCaptureRouting()) return false;
 			for (const auto& owner : _stations)
 				if (!owner->IsRemote()) for (const auto& take : owner->GetLoopTakes())
 					if (take && (take->IsArmed() || take->HasPendingTriggerCapture()) &&
-						std::ranges::find(ditched, take) == ditched.end()) return false;
+						(!edits.empty() || std::ranges::find(ditched, take) == ditched.end())) return false;
 			// A trigger losing a live source would also ditch its dependent
 			// recording on the next block, outside the confirmed scope.
 			for (const auto& runtime : accepted->Triggers)
@@ -2202,18 +2206,19 @@ void Scene::_ConfirmTakeDitch()
 			return true;
 		}, [&] {
 			for (auto& [owner, batch] : batches) owner->CommitRemoval(batch);
-			for (const auto& take : ditched)
-			{
-				_quantisation.DetachTakeMaster(take);
-				take->DeSelect();
-			}
-			if (!edits.empty()) _quantisation.ReconcileMasterMembership(_stations);
 		}))
 		{
 			_workspace->SetFeedback("Audio busy or material changed. Finish other recordings and review deletion again.");
 			return;
 		}
 		_performanceGroups.Acknowledge(_audioEngine->GroupMuteReceipt());
+		// Master identity is Scene-owned. The callback retains its accepted clock geometry.
+		for (const auto& take : ditched)
+		{
+			_quantisation.DetachTakeMaster(take);
+			take->DeSelect();
+		}
+		if (!edits.empty()) _quantisation.ReconcileMasterMembership(_stations);
 		for (auto& [owner, batch] : batches) owner->FinishRemoval(batch);
 		for (const auto& request : target.Requests) request.Forget(_performanceGroups.Groups());
 		_performanceGroups.PrepareForTopology(_stations);
