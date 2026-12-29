@@ -597,6 +597,9 @@ namespace engine
 		static void RequestLoop(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take,
 			const std::shared_ptr<Loop>& loop)
 		{ scene._RequestTakeDitch({false, {}, station, take, loop}); }
+		static void RequestStream(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take,
+			const std::shared_ptr<midi::MidiLoop>& stream)
+		{ scene._RequestTakeDitch({false, {}, station, take, {}, stream}); }
 		static void AnswerDitch(Scene& scene, bool yes)
 		{
 			actions::GuiAction action;
@@ -3015,6 +3018,63 @@ TEST_F(SceneRoutingIntegrationTest, TakeBinPublishesAllStationsTogetherOnlyAfter
 		EXPECT_EQ(3u, oldA->OwnedLoopTakes.size());
 		ASSERT_FALSE(oldB->OwnedLoopTakes.empty());
 		EXPECT_EQ(2u, oldB->TakeRenders.at(0)->Audio->Loops.size());
+		EXPECT_EQ(2u, scene->SnapshotStations().size());
+	}
+	scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, SelectedLoopBinExhaustsOnlyTheFullySelectedTake)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B")}, {});
+	ASSERT_TRUE(scene);
+	auto stations = scene->SnapshotStations();
+	auto a = stations[0]->AddTake(), b = stations[1]->AddTake();
+	auto left = a->AddLoop(0, stations[0]->Id());
+	auto right = a->AddLoop(1, stations[0]->Id());
+	auto audio = b->AddLoop(0, stations[1]->Id());
+	engine::LoopTake::MidiExportState midiState;
+	midiState.LoopLengthSamps = 128;
+	auto& stream = midiState.Streams.emplace_back();
+	stream.Device = "keys";
+	stream.Loop.LoopLengthSamps = 128;
+	stream.Loop.EventCount = 1;
+	stream.Loop.Events[0] = midi::MidiEvent::MakeNoteOn(1, 0, 64, 100);
+	stream.Id = "keep";
+	midiState.Streams.push_back(stream);
+	midiState.Streams.back().Id = "remove";
+	ASSERT_TRUE(b->RestoreMidiFromExport(midiState));
+	scene->CommitChanges();
+	{
+		auto excludeJob = Access::ExcludeJob(*scene);
+		Access::SetDepth(*scene, engine::Scene::VIEW_LOOP);
+		auto midi = b->GetMidiLoops().front();
+		left->Select();
+		right->Select();
+		audio->Select();
+		Access::RequestLoop(*scene, stations[0], a, left);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		Access::AnswerDitch(*scene, false);
+		EXPECT_EQ(2u, a->GetLoops().size());
+		Access::RequestLoop(*scene, stations[0], a, right);
+		auto staged = b->AddLoop(1, stations[1]->Id());
+		Access::AnswerDitch(*scene, true);
+		EXPECT_FALSE(a->IsCaptureCancelled());
+		EXPECT_EQ(1u, stations[0]->NumTakes());
+		stations[1]->CommitChanges();
+		auto restore = b->PrepareChildRemoval({staged}, {});
+		ASSERT_TRUE(restore && stations[1]->RemoveChildren(b, *restore));
+		auto removedStream = b->GetMidiLoops().back();
+		removedStream->Model()->Select();
+		Access::RequestStream(*scene, stations[1], b, removedStream);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		left->DeSelect();
+		Access::AnswerDitch(*scene, true);
+		EXPECT_EQ(0u, stations[0]->NumTakes());
+		EXPECT_EQ(1u, stations[1]->NumTakes());
+		EXPECT_TRUE(b->GetLoops().empty());
+		ASSERT_EQ(1u, b->GetMidiLoops().size());
+		EXPECT_EQ(midi, b->GetMidiLoops().front());
 		EXPECT_EQ(2u, scene->SnapshotStations().size());
 	}
 	scene->Shutdown();

@@ -2155,8 +2155,13 @@ void Workspace::OpenTakeDitch(TakeDitchTarget target, bool chooseMidi,
 	_takeDitchTarget = std::move(target);
 	_takeDitchTarget.Choosing = chooseMidi;
 	const auto& request = _takeDitchTarget.Requests.front();
-	if (_takeDitchDialog) _takeDitchDialog->ReleaseResources();
-	_takeDitchDialog = std::make_shared<GuiPopup>();
+	if (_takeDitchDialog) _takeDitchDialog->Retire();
+	auto params = GuiPopupParams::PanelDefault();
+	const auto& requests = _takeDitchTarget.Requests;
+	const bool multiple = requests.size() > 1 || request.LoopCount() > 1;
+	if (chooseMidi || multiple) params.Size = {640, 384};
+	_takeDitchDialog = std::make_shared<GuiPopup>(params);
+	_takeDitchDialog->FitToViewport(_size);
 	if (chooseMidi)
 	{
 		_takeDitchDialog->SetTitle("Choose MIDI stream");
@@ -2174,27 +2179,44 @@ void Workspace::OpenTakeDitch(TakeDitchTarget target, bool chooseMidi,
 					return;
 				}
 		}, {});
-		_takeDitchDialog->SetRowText(request.Label, "Choose a stream to review deletion");
+		_takeDitchDialog->SetRowText(request.Label + " / " + request.Owner->Name(), "Choose a stream to review deletion");
 	}
-	else if (_takeDitchTarget.Requests.size() > 1)
+	else if (multiple)
 	{
-		const auto& requests = _takeDitchTarget.Requests;
-		const auto count = std::to_string(requests.size()) + " takes";
-		auto names = requests.front().Label + ", " + requests[1].Label;
-		if (requests.size() > 2) names += " and " + std::to_string(requests.size() - 2) + " more";
-		_takeDitchDialog->SetTitle("Ditch " + count + "?");
-		_takeDitchDialog->SetBodyLines({names, "All their Loops and rack settings will be lost.",
-			"Active recordings cancelled. Cannot undo."});
+		const bool loops = request.LoopCount() != 0;
+		std::vector<GuiPopupRow> rows;
+		size_t exhausted = 0;
+		for (const auto& item : requests)
+		{
+			if (!loops) rows.push_back({item.Label + " / " + item.Owner->Name(), {}, false, false, false, false});
+			else
+			{
+				if (item.Whole()) ++exhausted;
+				for (const auto& child : item.Children)
+					if (item.Includes(child))
+						rows.push_back({(item.Whole() ? "Ditch take | " : "") + item.Label + " / " + child.Label + " / " + item.Owner->Name(),
+							{}, false, false, false, false});
+			}
+		}
+		const auto count = std::to_string(rows.size()) + (loops ? " Loops" : " takes");
+		auto detail = loops ? (exhausted ? std::to_string(exhausted) + " take(s) also removed with their racks" :
+			"Unlisted Loops and their takes will be kept") : "Includes all their Loops and rack settings";
+		_takeDitchDialog->SetTitle("Delete " + count + "?");
 		_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex},
-			{"Ditch " + count, GuiStationControls::ConfirmTakeDitchControlIndex}}, true});
+			{"Delete " + count, GuiStationControls::ConfirmTakeDitchControlIndex}}, true});
+		_takeDitchDialog->SetRows(rows, {}, {});
+		_takeDitchDialog->SetRowText(detail, "Active recordings in deleted takes will be cancelled. Cannot undo.");
 	}
 	else
 	{
-		const bool leaf = !request.Audio.empty() || !request.Midi.empty();
+		const bool leaf = request.LoopCount() != 0;
+		auto label = request.Label;
+		for (const auto& child : request.Children)
+			if (request.Includes(child)) label += " / " + child.Label;
 		_takeDitchDialog->SetTitle(leaf ? "Delete this Loop?" : "Ditch this take?");
-		_takeDitchDialog->SetBodyLines({request.Label, !leaf ? "All Loops and active recording will be lost." :
-			request.Whole() ? "Last Loop. Its take will also be removed." : "Other Loops in the take will be kept.",
-			"This cannot be undone."});
+		_takeDitchDialog->SetBodyLines({label + " / " + request.Owner->Name(), !leaf ? "All Loops and rack settings will be lost." :
+			request.Whole() ? "Last Loop. Its take and rack will also be removed." : "Other Loops in the take will be kept.",
+			request.Whole() ? "Recording cancelled. Cannot undo." : "This cannot be undone."});
 		_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex},
 			{leaf ? "Delete Loop" : "Ditch take", GuiStationControls::ConfirmTakeDitchControlIndex}}, true});
 	}
@@ -2205,6 +2227,7 @@ void Workspace::OpenTakeDitch(TakeDitchTarget target, bool chooseMidi,
 
 void Workspace::OpenStationRemoval(const std::string& name, const std::shared_ptr<base::ActionReceiver>& receiver)
 {
+	if (_stationDeleteDialog) _stationDeleteDialog->Retire();
 	_stationDeleteDialog = std::make_shared<GuiPopup>();
 	_stationDeleteDialog->SetTitle("Delete " + name + "?");
 	_stationDeleteDialog->SetBodyLines({"All takes and station configuration will be removed.", "Active recordings will be cancelled.", "This cannot be undone."});
@@ -2324,8 +2347,8 @@ void Workspace::ClearReceivers()
 		_racks->StationViews()->DetachGuiOwnershipForRetirement();
 	}
 	_selector->SetReceiver({});
-	if (_stationDeleteDialog) _stationDeleteDialog->SetButtonReceiver({});
-	if (_takeDitchDialog) _takeDitchDialog->SetButtonReceiver({});
+	if (_stationDeleteDialog) _stationDeleteDialog->Retire();
+	if (_takeDitchDialog) _takeDitchDialog->Retire();
 	_takeDitchTarget = {};
 }
 

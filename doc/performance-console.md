@@ -174,10 +174,13 @@ A bin on an unselected take affects only that take. Changing the selection
 while confirming keeps the original targets. A changed recording or membership
 can require fresh confirmation. At Loop depth use a numbered
 audio bin or **M** for MIDI. Choose the device and channel when streams share
-a ring. The dialog warns when removing the last Loop also removes its take.
+a ring. Clicking a selected Loop lists the selected audio and MIDI Loops
+across Stations. Only the listed Loops are deleted, even in a stereo pair.
+The dialog flags each take that loses its last Loop and disappears too.
 Cancel or press Escape to keep it. Deletion cannot be undone. Finish recording
 before editing part of a take. Disconnect custom feeds into a lane before
 deleting it.
+
 Trigger **+** adds a trigger and **x** asks to delete it. Click input cards to
 inspect full identities; Esc closes popups.
 

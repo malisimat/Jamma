@@ -22,16 +22,34 @@ namespace engine
 		std::vector<std::shared_ptr<midi::MidiLoop>> Midi;
 		std::string Label;
 		bool Recording = false;
-		static TakeRemovalRequest Capture(const std::shared_ptr<Station>& owner, const std::shared_ptr<LoopTake>& take)
+		static TakeRemovalRequest Capture(const std::shared_ptr<Station>& owner, const std::shared_ptr<LoopTake>& take,
+			const std::vector<std::shared_ptr<Station>>& stations)
 		{
 			TakeRemovalRequest request{owner, take, owner->Id(), take->Id()};
 			request.Children = Inventory(*take);
 			request.Recording = take->IsArmed();
 			const auto& takes = owner->GetLoopTakes();
-			request.Label = owner->Name() + " / take " + std::to_string(std::ranges::find(takes, take) - takes.begin() + 1);
+			request.Label = "Station " + std::to_string(std::ranges::find(stations, owner) - stations.begin() + 1) +
+				" / take " + std::to_string(std::ranges::find(takes, take) - takes.begin() + 1);
 			return request;
 		}
-		bool Whole() const { return Audio.size() + Midi.size() == Children.size() || (Audio.empty() && Midi.empty()); }
+		bool Include(const std::shared_ptr<Loop>& audio, const std::shared_ptr<midi::MidiLoop>& midi)
+		{
+			if (!audio && !midi) return false;
+			if (std::ranges::none_of(Children, [&](const auto& child) {
+				return child.Audio == audio && child.Midi == midi;
+			})) return false;
+			if (audio) Audio.push_back(audio);
+			else Midi.push_back(midi);
+			return true;
+		}
+		bool Includes(const Child& child) const
+		{
+			return child.Audio ? std::ranges::find(Audio, child.Audio) != Audio.end() :
+				std::ranges::find(Midi, child.Midi) != Midi.end();
+		}
+		size_t LoopCount() const { return Audio.size() + Midi.size(); }
+		bool Whole() const { return LoopCount() == Children.size() || LoopCount() == 0; }
 
 		static std::vector<Child> Inventory(const LoopTake& take)
 		{

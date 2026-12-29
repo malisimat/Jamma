@@ -4,6 +4,7 @@
 #include "Scene.h"
 #include "../io/ProjectCapture.h"
 #include "../audio/PlaybackDelay.h"
+#include "../graphics/MidiModel.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -2053,18 +2054,28 @@ void Scene::_RequestTakeDitch(gui::GuiStationControls::Intent intent)
 	if (!intent.Audio && !intent.Midi && !intent.ChooseMidi && _workspace->SelectionDepth() == DEPTH_LOOPTAKE)
 		for (const auto& item : HierarchySelection::SelectedFor(HierarchySelection::BorrowLocked(_stations),
 			DEPTH_LOOPTAKE, intent.Take))
-			requests.push_back(TakeRemovalRequest::Capture(item.Owner, item.Take));
-	if (requests.empty()) requests.push_back(TakeRemovalRequest::Capture(intent.TakeStation, intent.Take));
-	auto& request = requests.front();
-	if (intent.Audio || intent.Midi)
+			requests.push_back(TakeRemovalRequest::Capture(item.Owner, item.Take, _stations));
+	const bool leaf = intent.Audio || intent.Midi;
+	if (!leaf && !intent.ChooseMidi && _workspace->SelectionDepth() == DEPTH_LOOP) return;
+	if (leaf && _workspace->SelectionDepth() == DEPTH_LOOP)
 	{
-		const auto child = std::ranges::find_if(request.Children, [&](const auto& entry) {
-			return entry.Audio == intent.Audio && entry.Midi == intent.Midi;
-		});
-		if (child == request.Children.end()) return;
-		if (intent.Audio) request.Audio.push_back(intent.Audio);
-		else request.Midi.push_back(intent.Midi);
-		request.Label += " / " + child->Label;
+		if ((intent.Audio && std::ranges::find(intent.Take->GetLoops(), intent.Audio) == intent.Take->GetLoops().end()) ||
+			(intent.Midi && std::ranges::find(intent.Take->GetMidiLoops(), intent.Midi) == intent.Take->GetMidiLoops().end())) return;
+		std::shared_ptr<GuiElement> grabbed = intent.Audio;
+		if (intent.Midi) grabbed = intent.Midi->Model();
+		// Selection traversal is already in Station, take, then child order.
+		for (const auto& item : HierarchySelection::SelectedFor(HierarchySelection::BorrowLocked(_stations),
+			DEPTH_LOOP, grabbed))
+		{
+			if (requests.empty() || requests.back().Take != item.Take)
+				requests.push_back(TakeRemovalRequest::Capture(item.Owner, item.Take, _stations));
+			if (!requests.back().Include(item.Audio, item.Midi)) return;
+		}
+	}
+	if (requests.empty())
+	{
+		requests.push_back(TakeRemovalRequest::Capture(intent.TakeStation, intent.Take, _stations));
+		if (leaf && !requests.front().Include(intent.Audio, intent.Midi)) return;
 	}
 	_workspace->OpenTakeDitch({std::move(requests), accepted->Revision}, intent.ChooseMidi, ActionReceiver::shared_from_this());
 }

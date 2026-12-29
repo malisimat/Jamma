@@ -266,6 +266,19 @@ void GuiPopup::ConfigureButtons(const GuiPopupButtonConfig& config)
 	_LayoutContents();
 }
 
+void GuiPopup::Retire()
+{
+	SetButtonReceiver({});
+	ReleaseResources();
+	if (_rowScroll)
+	{
+		// The scroll host is owned separately from the ordinary GUI tree.
+		if (auto content = _rowScroll->Content()) content->DetachGuiOwnershipForRetirement();
+		_rowScroll->SetContent(nullptr);
+	}
+	DetachGuiOwnershipForRetirement();
+}
+
 void GuiPopup::SetButtonReceiver(std::shared_ptr<base::ActionReceiver> receiver)
 {
 	_buttonReceiver = std::move(receiver);
@@ -314,8 +327,9 @@ void GuiPopup::SetRows(const std::vector<GuiPopupRow>& rows, std::function<void(
 		const int gap = inset;
 		const int primaryWidth = compact ? (std::min)(52, static_cast<int>(width) / 3)
 			: std::clamp(static_cast<int>(width / 4u), 36, 92);
-		const int detailX = compact ? inset + primaryWidth + gap : 4;
-		const int detailWidth = compact ? (std::max)(0, static_cast<int>(width) - detailX - inset)
+		const bool summary = rows[i].PrimaryAction.empty() && !rows[i].ShowRemove;
+		const int detailX = compact && !summary ? inset + primaryWidth + gap : 4;
+		const int detailWidth = summary ? (std::max)(0, static_cast<int>(width) - 8) : compact ? (std::max)(0, static_cast<int>(width) - detailX - inset)
 			: (std::max)(40, static_cast<int>(width) - primaryWidth - 28 - 20);
 		const int removeWidth = compact ? (std::min)(28, detailWidth) : 28;
 		base::GuiElementParams box;
@@ -350,6 +364,7 @@ void GuiPopup::SetRows(const std::vector<GuiPopupRow>& rows, std::function<void(
 		// Zero width means dynamic sizing to GuiLabel; an empty frame must stay hidden.
 		detailLabel->SetVisible(textWidth > 0u);
 		content->AddChild(detailLabel);
+		if (summary) continue;
 		auto buttonParams = GuiButtonParams::PanelButton(static_cast<unsigned int>(primaryWidth));
 		// The primary action spans the row even when details and removal stack beside it.
 		buttonParams.MinSize = {0u,1u}; buttonParams.Size = {static_cast<unsigned int>(primaryWidth),rowHeight - 8u};
