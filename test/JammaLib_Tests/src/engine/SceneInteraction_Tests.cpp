@@ -944,17 +944,20 @@ TEST(Scene, MovingStationGripPreviewsOnlyAndConsumesLostCaptureRelease)
 	EXPECT_EQ(48u, controls.Grips().front().Button->GetSize().Width);
 	EXPECT_EQ(48u, controls.Grips().front().Button->GetSize().Height);
 	const auto start = controls.Grips().front().Button->Position() + utils::Position2d{5, 5};
+	const auto grip = controls.Grips().front().Button;
 	const auto end = start + utils::Position2d{350, 0};
 	gui::MoveGesture gesture;
 	auto down = MakeSceneTouch(TouchAction::TOUCH_DOWN, start, 0, LeftMouseButtonMask);
 	auto up = MakeSceneTouch(TouchAction::TOUCH_UP, end, 0, 0);
 	ASSERT_TRUE(gesture.Press(down, base::DEPTH_LOOP, {a, b}, controls, *hud));
+	EXPECT_EQ(gui::GuiMoveGrip::STATE_DOWN, grip->GestureState());
 	gesture.Move(MakeSceneTouchMove(end, LeftMouseButtonMask), *hud);
 	EXPECT_FLOAT_EQ(300, a->PresentationModelPosition().X);
 	EXPECT_FLOAT_EQ(-300, a->ModelPosition().X);
 	EXPECT_FALSE(gesture.Current(base::DEPTH_LOOP, {a, MakeTestStation("B")}, *hud));
 	gesture.Move(MakeSceneTouchMove(end, 0), *hud);
 	EXPECT_FALSE(gesture.Captured());
+	EXPECT_EQ(gui::GuiMoveGrip::STATE_NORMAL, grip->GestureState());
 	EXPECT_TRUE(gesture.ConsumeRelease(up));
 	gesture.Advance(0.2f, params.Size, *hud);
 	EXPECT_FLOAT_EQ(-300, a->PresentationModelPosition().X);
@@ -962,6 +965,43 @@ TEST(Scene, MovingStationGripPreviewsOnlyAndConsumesLostCaptureRelease)
 	ASSERT_TRUE(gesture.Press(down, base::DEPTH_STATION, {a, b}, controls, *hud));
 	gesture.Move(MakeSceneTouchMove(end, LeftMouseButtonMask), *hud);
 	EXPECT_FALSE(gesture.Release(up)); // Both selected at Station depth.
+	EXPECT_EQ(gui::GuiMoveGrip::STATE_NORMAL, grip->GestureState());
+}
+
+TEST(Scene, ProjectedGripUnderSettingsBecomesReachableWhenCtrlSuppressesSettings)
+{
+	class GripScene : public TestScene
+	{
+	public:
+		gui::Workspace& Workspace() { return *_workspace; }
+	};
+	GripScene scene;
+	scene.PauseJobForTest();
+	auto& workspace = scene.Workspace();
+	const auto panel = workspace.MainPanel();
+	const auto handle = panel->TryGetChild(1u);
+	ASSERT_TRUE(handle);
+	const auto point = handle->GlobalPosition() + utils::Position2d{ 5, 5 };
+	ASSERT_TRUE(panel->RouteHitTest(panel->GlobalToLocal(point)));
+
+	const auto first = MakeTestStation("first"), second = MakeTestStation("second");
+	first->SetModelPosition({ -300, 0, 0 });
+	second->SetModelPosition({ 300, 0, 0 });
+	auto& controls = gui::WorkspaceTestAccess::StationControls(workspace);
+	const auto projection = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f));
+	controls.Update({ first, second }, projection, { 1400u, 900u }, true, false, false, true);
+	ASSERT_EQ(2u, controls.Grips().size());
+	const auto grip = controls.Grips().front().Button;
+	grip->SetPosition(point - utils::Position2d{ 24, 24 });
+	ASSERT_TRUE(controls.GripAt(point));
+	EXPECT_FALSE(gui::WorkspaceTestAccess::HitMoveGrip(workspace, point));
+
+	KeyAction ctrl;
+	ctrl.KeyChar = 17u;
+	ctrl.KeyActionType = KeyAction::KEY_DOWN;
+	scene.OnAction(ctrl);
+	ASSERT_TRUE(workspace.EditControlsSuppressed());
+	EXPECT_EQ(grip, gui::WorkspaceTestAccess::HitMoveGrip(workspace, point));
 }
 
 TEST(Scene, TakeGripMovesOnlySelectedSiblingsAndRejectsChangedMembership)

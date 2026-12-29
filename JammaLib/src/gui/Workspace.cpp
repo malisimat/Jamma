@@ -645,6 +645,15 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 		else
 			_muteMarquee.UpdateLocked(context);
 	}
+	std::shared_ptr<GuiMoveGrip> hoveredGrip;
+	if (presentation.StationControlsAvailable && !_move.Busy() && !_undoingMove &&
+		!presentation.Quitting && !presentation.RigSaveInProgress && !PopupOpen() &&
+		!IsEditingText() && !_editor->IsEngaged() && _MoveGripPointerAvailable())
+	{
+		const auto hit = _HitMoveGrip(_cursorPos);
+		if (hit.Trigger ? _TriggerMoveModifier() : _ctrlHeld) hoveredGrip = hit.Grip;
+	}
+	_SetHoveredMoveGrip(hoveredGrip);
 	return stationsMoved || cameraMoved;
 }
 
@@ -767,6 +776,45 @@ bool Workspace::_MoveBlocked(const InputPresentation& presentation) const
 		presentation.QuantisationResetRequested || PopupOpen() || IsEditingText() || _editor->IsEngaged();
 }
 
+bool Workspace::_MoveGripPointerAvailable() const
+{
+	return !_move.Captured() && !_pointer.HasCapture() && !_muteMarquee.HandlesInput() &&
+		!_overdubSourceDrag && !_interaction.OwnsPointer() && !CameraDragging() &&
+		!_isSceneTouching && !_selector->OwnsBackgroundClick() && !_stationControls.HasPress() &&
+		_hudPanel && !_hudPanel->HasCableDrag() && !_hudPanel->HasLabelPress();
+}
+
+bool Workspace::_CtrlHandleAt(utils::Position2d point) const
+{
+	return _ctrlHeld && !_vstCtrlHover && _interaction.EditModeActive() &&
+		_ctrlHandleOverlay.HitTestButton(point) >= 0;
+}
+
+Workspace::MoveGripHit Workspace::_HitMoveGrip(utils::Position2d point) const
+{
+	if (!EditControlsSuppressed())
+	{
+		// Settings panels are painted above the HUD and both are above projected grips.
+		if ((_selectionPanel && _selectionPanel->RouteHitTest(_selectionPanel->GlobalToLocal(point))) ||
+			(_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(point)))) return {};
+		if (const auto trigger = _hudPanel->TriggerGripAt(point))
+			return { _hudPanel->TriggerGrip(*trigger), true };
+		if (_hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(point))) return {};
+	}
+	if (!_vstCtrlHover && !_CtrlHandleAt(point))
+		if (const auto grip = _stationControls.GripAt(point)) return { grip->Button, false };
+	return {};
+}
+
+void Workspace::_SetHoveredMoveGrip(const std::shared_ptr<GuiMoveGrip>& grip)
+{
+	const auto previous = _hoveredMoveGrip.lock();
+	if (previous == grip) return;
+	if (previous) previous->SetGestureState(GuiMoveGrip::STATE_NORMAL);
+	_hoveredMoveGrip = grip;
+	if (grip) grip->SetGestureState(GuiMoveGrip::STATE_OVER);
+}
+
 actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
 {
 	if (_move.Captured())
@@ -783,13 +831,9 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 		return {true};
 	}
 	if (_move.ConsumeRelease(action)) return {true};
-	const bool onTriggerGrip = _hudPanel && _hudPanel->TriggerGripAt(action.Position);
-	if ((_ctrlHeld || onTriggerGrip || _move.Busy() || _undoingMove) && !_MoveBlocked(presentation) && (!_vstCtrlHover || onTriggerGrip) && !_pointer.HasCapture() &&
-		!_muteMarquee.HandlesInput() && !_overdubSourceDrag && !_interaction.OwnsPointer() && !CameraDragging() &&
-		!_isSceneTouching && !_selector->OwnsBackgroundClick() && _hudPanel && !_hudPanel->HasCableDrag() &&
-		!_hudPanel->HasLabelPress())
+	if (!_MoveBlocked(presentation) && _MoveGripPointerAvailable())
 	{
-		if (_ctrlHeld && !_vstCtrlHover && _ctrlHandleOverlay.HitTestButton(action.Position) >= 0)
+		if (_CtrlHandleAt(action.Position))
 		{
 			action.SetActionTime(Timer::GetTime());
 			action.SetUserConfig(presentation.Config);
@@ -798,13 +842,17 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 			if (auto result = _RouteQuantisationTouch(action, access, presentation)) return *result;
 		}
 		std::scoped_lock lock(access.Mutex);
-		if (_move.Press(action, _selector->CurrentSelectDepth(), access.Stations, _stationControls, *_hudPanel,
-			!_undoingMove && (onTriggerGrip ? _TriggerMoveModifier() : _ctrlHeld)))
+		if (const auto hit = _HitMoveGrip(action.Position); hit.Grip)
 		{
-			_cursorPos = action.Position;
-			_pointer.InvalidateHover();
-			_camera.HumanActivity(Timer::GetTime());
-			return {true};
+			_SetHoveredMoveGrip({});
+			if (_move.Press(action, _selector->CurrentSelectDepth(), access.Stations, _stationControls, *_hudPanel,
+				!_undoingMove && (hit.Trigger ? _TriggerMoveModifier() : _ctrlHeld), hit.Trigger))
+			{
+				_cursorPos = action.Position;
+				_pointer.InvalidateHover();
+				_camera.HumanActivity(Timer::GetTime());
+				return {true};
+			}
 		}
 	}
 	if (_muteMarquee.HandlesInput())
@@ -2017,6 +2065,7 @@ void Workspace::ReleaseQuantisationInput(StationAccess access, const InputPresen
 void Workspace::ReleaseQuantisationInputLocked(StationAccess access, const InputPresentation& presentation)
 {
 	_move.Cancel();
+	_SetHoveredMoveGrip({});
     if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({});
 	_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
 	_CancelOverdubSourceDrag();

@@ -2195,13 +2195,19 @@ void GuiHud::ShowMoveGrips(bool show)
 
 std::optional<int> GuiHud::TriggerGripAt(Position2d point) const
 {
-	if (!_showMoveGrips || !TriggerViewport().Contains(point)) return {};
+	if (!_showMoveGrips || !IsVisible() || !IsEnabled() || !_triggerRail || !_triggerRail->IsVisible() ||
+		!TriggerViewport().Contains(point)) return {};
 	const auto hit = std::find_if(_triggerCards.begin(), _triggerCards.end(), [&](const auto& card) {
 		const auto& grip = card->Grip();
-		return grip->HitTest(grip->GlobalToLocal(point));
+		return card->IsVisible() && grip->IsVisible() && grip->HitTest(grip->GlobalToLocal(point));
 	});
 	if (hit == _triggerCards.end()) return {};
 	return static_cast<int>(hit - _triggerCards.begin());
+}
+
+std::shared_ptr<GuiMoveGrip> GuiHud::TriggerGrip(size_t index) const
+{
+	return index < _triggerCards.size() ? _triggerCards[index]->Grip() : nullptr;
 }
 
 bool GuiHud::CaptureTriggerMove(Position2d point, MoveGesture::Request& request, int& grabbed) const

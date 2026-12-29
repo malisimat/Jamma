@@ -96,4 +96,22 @@ namespace gui
 		std::optional<glm::vec3> _textHighlight;
 		std::shared_ptr<GuiLabel> _label;
 	};
+
+	// Grip artwork follows the move owner independently of ordinary button dispatch.
+	class GuiMoveGrip final : public GuiButton
+	{
+	public:
+		using GuiButton::GuiButton;
+		void SetGestureState(GuiElementState state) { _gestureState = state; }
+		GuiElementState GestureState() const { return _gestureState; }
+
+	protected:
+		graphics::Image& _CurrentTexture() override
+		{
+			return _ResolveStateTexture(_gestureState, _texture, _overTexture, _downTexture, _outTexture);
+		}
+
+	private:
+		GuiElementState _gestureState = STATE_NORMAL;
+	};
 }

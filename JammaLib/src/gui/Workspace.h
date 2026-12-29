@@ -298,6 +298,16 @@ namespace gui
 		};
 		std::shared_ptr<MoveUndo> _undoingMove;
 		MoveGesture _move;
+		struct MoveGripHit
+		{
+			std::shared_ptr<GuiMoveGrip> Grip;
+			bool Trigger = false;
+		};
+		std::weak_ptr<GuiMoveGrip> _hoveredMoveGrip;
+		bool _MoveGripPointerAvailable() const;
+		bool _CtrlHandleAt(utils::Position2d point) const;
+		MoveGripHit _HitMoveGrip(utils::Position2d point) const;
+		void _SetHoveredMoveGrip(const std::shared_ptr<GuiMoveGrip>& grip);
 		bool _TriggerMoveModifier() const;
 		bool _MovingStationOrTake() const { return _move.Captured() && _move.List() != MoveGesture::Kind::Triggers; }
 		bool _MoveBlocked(const InputPresentation& presentation) const;

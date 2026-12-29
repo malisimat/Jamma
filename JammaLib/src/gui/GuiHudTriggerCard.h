@@ -48,7 +48,8 @@ namespace gui
 		std::weak_ptr<engine::Trigger> _trigger;
 		std::array<std::shared_ptr<GuiHudLearnButton>, 2u> _learnButtons;
 		std::array<std::shared_ptr<GuiHudTriggerPedal>, 2u> _pedals;
-		std::shared_ptr<GuiButton> _grip, _close;
+		std::shared_ptr<GuiMoveGrip> _grip;
+		std::shared_ptr<GuiButton> _close;
 		std::shared_ptr<GuiButton> _edit;
 		std::shared_ptr<GuiTriggerRename> _rename;
 		std::shared_ptr<GuiToggle> _manual;

@@ -27,7 +27,7 @@ namespace gui
 			std::weak_ptr<engine::Station> Station;
 			std::weak_ptr<engine::LoopTake> Take;
 			bool IsTake;
-			std::shared_ptr<GuiButton> Button;
+			std::shared_ptr<GuiMoveGrip> Button;
 			utils::Position2d Centre() const
 			{ return Button->Position() + utils::Position2d{24, static_cast<int>(Button->GetSize().Height / 2)}; }
 		};
@@ -35,9 +35,12 @@ namespace gui
 		{
 			for (auto& grip : _grips) grip.Button->DetachGuiOwnershipForRetirement();
 		}
+		bool HasPress() const { return _pressed.has_value(); }
 		const Grip* GripAt(utils::Position2d point) const
 		{
-			if (_pressed) return nullptr;
+			if (HasPress() || std::any_of(_controls.begin(), _controls.end(), [&](const auto& control) {
+				return HitButton(*control.Button, control.Button->ParentToLocal(point));
+			})) return nullptr;
 			const Grip* nearest = nullptr;
 			int best = 0;
 			for (const auto& grip : _grips)
@@ -66,7 +69,7 @@ namespace gui
 				{
 					auto params = GuiButtonParams::MoveGrip(48u, "move_grip");
 					params.MinSize.Height = 1u;
-					button = std::make_shared<GuiButton>(params);
+					button = std::make_shared<GuiMoveGrip>(params);
 					button->Init();
 					if (_resources) button->InitResources(*_resources, false);
 				}

@@ -71,7 +71,7 @@ bool MoveGesture::ConsumeRelease(const TouchAction& action)
 }
 
 bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, const Stations& stations,
-	const GuiStationControls& controls, GuiHud& hud, bool enabled)
+	const GuiStationControls& controls, GuiHud& hud, bool enabled, bool allowTrigger)
 {
 	if (Captured() || action.State != TouchAction::TOUCH_DOWN ||
 		(action.Touch == TouchAction::TOUCH_MOUSE && action.Index != 0)) return false;
@@ -79,7 +79,7 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 	// earlier move is settling or awaiting acknowledgement.
 	if (!enabled || Busy())
 	{
-		if (!hud.TriggerGripAt(action.Position) && !controls.GripAt(action.Position)) return false;
+		if (!(allowTrigger && hud.TriggerGripAt(action.Position)) && !controls.GripAt(action.Position)) return false;
 		_press = action;
 		_consumeRelease = true;
 		return true;
@@ -87,10 +87,16 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 	_request = {};
 	_request.RigRevision = hud.CurrentRigRevision();
 	_grabbed = -1;
-	if (!hud.CaptureTriggerMove(action.Position, _request, _grabbed))
+	std::shared_ptr<GuiMoveGrip> pressedGrip;
+	if (allowTrigger && hud.CaptureTriggerMove(action.Position, _request, _grabbed))
+	{
+		if (_grabbed >= 0) pressedGrip = hud.TriggerGrip(_grabbed);
+	}
+	else
 	{
 		const auto hit = controls.GripAt(action.Position);
 		if (!hit) return false;
+		pressedGrip = hit->Button;
 		const auto parent = hit->Station.lock();
 		if (!parent) { _press = action; _consumeRelease = true; return true; }
 		if (hit->IsTake)
@@ -145,6 +151,8 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 	_edgeTime = 0;
 	_reversingEdge = 0;
 	_state = State::Pressed;
+	_pressedGrip = pressedGrip;
+	if (pressedGrip) pressedGrip->SetGestureState(GuiMoveGrip::STATE_DOWN);
 	return true;
 }
 
@@ -205,6 +213,7 @@ std::optional<MoveGesture::Request> MoveGesture::Release(const TouchAction& acti
 {
 	if (action.Touch != _press.Touch || action.Index != _press.Index || action.State != TouchAction::TOUCH_UP) return {};
 	_consumeRelease = false;
+	_ClearGrip();
 	if (!_slots->Delta()) { Cancel(); return {}; }
 	_request.Order = _slots->Current();
 	_state = State::AwaitingAcceptance;
@@ -215,9 +224,16 @@ std::optional<MoveGesture::Request> MoveGesture::Release(const TouchAction& acti
 void MoveGesture::Cancel()
 {
 	if (!Captured()) return;
+	_ClearGrip();
 	_state = State::Idle;
 	_Target(true);
 	if (_drawn == _target) _slots.reset();
+}
+
+void MoveGesture::_ClearGrip()
+{
+	if (const auto grip = _pressedGrip.lock()) grip->SetGestureState(GuiMoveGrip::STATE_NORMAL);
+	_pressedGrip.reset();
 }
 
 void MoveGesture::Complete(bool accepted, GuiHud& hud)

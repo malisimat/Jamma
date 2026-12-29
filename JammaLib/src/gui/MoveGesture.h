@@ -9,6 +9,7 @@ namespace engine { class Station; class LoopTake; }
 namespace gui
 {
 	class GuiHud;
+	class GuiMoveGrip;
 	class GuiStationControls;
 
 	class MoveGesture
@@ -48,7 +49,7 @@ namespace gui
 		Kind List() const { return _request.List; }
 		bool ConsumeRelease(const actions::TouchAction& action);
 		bool Press(const actions::TouchAction& action, base::SelectDepth depth, const Stations& stations,
-			const GuiStationControls& controls, GuiHud& hud, bool enabled = true);
+			const GuiStationControls& controls, GuiHud& hud, bool enabled = true, bool allowTrigger = true);
 		bool Current(base::SelectDepth depth, const Stations& stations, const GuiHud& hud) const;
 		void Move(const actions::TouchMoveAction& action, GuiHud& hud);
 		std::optional<Request> Release(const actions::TouchAction& action);
@@ -60,11 +61,13 @@ namespace gui
 		enum class State { Idle, Pressed, Dragging, AwaitingAcceptance };
 		void _Target(bool restore);
 		void _Apply(GuiHud& hud, bool reset);
+		void _ClearGrip();
 		int _Axis(utils::Position2d p) const;
 		State _state = State::Idle;
 		Request _request;
 		base::SelectDepth _depth = base::DEPTH_STATION;
 		actions::TouchAction _press;
+		std::weak_ptr<GuiMoveGrip> _pressedGrip;
 		std::optional<MoveSlots> _slots;
 		int _grabbed = 0, _pointer = 0, _reversingEdge = 0;
 		bool _consumeRelease = false;

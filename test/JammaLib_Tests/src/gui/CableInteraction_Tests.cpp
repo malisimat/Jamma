@@ -17,6 +17,7 @@
 using gui::CableInteraction;
 
 #include "GuiHudTestAccess.h"
+#include "../engine/SceneTestFixture.h"
 
 TEST(CableGeometry, BoundaryResolutionKeepsVisiblePointsAndClampsEveryEdge)
 {
@@ -436,6 +437,47 @@ protected:
 	std::vector<CableInteraction::Cable> Cables;
 	utils::Position2d ReplacementSocket{};
 };
+
+TEST_F(HudCableInteractionTests, TriggerGripYieldsToOverlappingSettingsAndClearsPressedArtworkOnCancel)
+{
+	class GripScene : public test::TestScene
+	{
+	public:
+		gui::Workspace& Workspace() { return *_workspace; }
+	};
+	GripScene scene;
+	scene.PauseJobForTest();
+	auto& workspace = scene.Workspace();
+	gui::WorkspaceTestAccess::ReplaceHud(workspace, Hud);
+	Hud->ShowMoveGrips(true);
+
+	std::shared_ptr<gui::GuiMoveGrip> grip;
+	utils::Position2d point{};
+	for (size_t index = 0; index < Routing->Triggers.size(); ++index)
+	{
+		const auto candidate = Hud->TriggerGrip(index);
+		ASSERT_TRUE(candidate);
+		point = candidate->GlobalPosition() + utils::Position2d{ 11, 11 };
+		if (Hud->TriggerGripAt(point) == static_cast<int>(index)) { grip = candidate; break; }
+	}
+	ASSERT_TRUE(grip);
+	const auto panel = workspace.MainPanel();
+	const auto handle = panel->TryGetChild(1u);
+	ASSERT_TRUE(handle);
+	panel->SetPosition(panel->Position() + point - (handle->GlobalPosition() + utils::Position2d{ 5, 5 }));
+	ASSERT_TRUE(panel->RouteHitTest(panel->GlobalToLocal(point)));
+	EXPECT_FALSE(gui::WorkspaceTestAccess::HitMoveGrip(workspace, point));
+	panel->SetVisible(false);
+	EXPECT_EQ(grip, gui::WorkspaceTestAccess::HitMoveGrip(workspace, point));
+
+	gui::MoveGesture move;
+	auto press = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN, point, 0, test::LeftMouseButtonMask);
+	ASSERT_TRUE(move.Press(press, base::DEPTH_STATION, {}, gui::WorkspaceTestAccess::StationControls(workspace), *Hud));
+	ASSERT_TRUE(move.Captured());
+	EXPECT_EQ(gui::GuiMoveGrip::STATE_DOWN, grip->GestureState());
+	move.Cancel();
+	EXPECT_EQ(gui::GuiMoveGrip::STATE_NORMAL, grip->GestureState());
+}
 
 TEST_F(HudCableInteractionTests, GapButtonSubmitsOnlyTheAcceptedRigAndUnlinksOnNextClick)
 {

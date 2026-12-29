@@ -20,6 +20,7 @@ namespace gui
 		static bool QuantisationEditModeActive(const Workspace& owner) { return owner._interaction.EditModeActive(); }
 		static bool HasCapture(const Workspace& owner) { return owner._pointer.HasCapture(); }
 		static auto& StationControls(Workspace& owner) { return owner._stationControls; }
+		static auto HitMoveGrip(const Workspace& owner, utils::Position2d point) { return owner._HitMoveGrip(point).Grip; }
 		static void SetProjection(Workspace& owner, glm::mat4 projection) { owner._viewProj = projection; }
 		static void ReplaceHud(Workspace& owner, std::shared_ptr<GuiHud> hud)
 		{
