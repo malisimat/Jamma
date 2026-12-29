@@ -894,6 +894,15 @@ TEST(MidiLoop, ArpRepeatsAcrossChordsAndRetriggersAtWrapWithoutEditingDryNotes) 
 	EXPECT_TRUE(sink.events.front().IsNoteOff());
 	EXPECT_EQ(87, sink.events.back().data2);
 	EXPECT_EQ(raw.size(), loop->EventCount());
+	pattern.Gate = 50;
+	ASSERT_TRUE(loop->SetArp(pattern));
+	auto edit = std::make_unique<MidiLoop::EditState>();
+	ASSERT_TRUE(loop->SnapshotForEdit(*edit));
+	edit->Events[0].data2 = 100;
+	ASSERT_TRUE(loop->PublishEdit(*edit));
+	sink.Clear();
+	loop->ReadBlock(1102, 1, sink);
+	EXPECT_TRUE(sink.events.empty());
 }
 
 TEST(MidiLoop, ArpDeliveryPinsGridAndRejectsDenseOrExhaustedPublication) {
@@ -917,6 +926,16 @@ TEST(MidiLoop, ArpDeliveryPinsGridAndRejectsDenseOrExhaustedPublication) {
 	EXPECT_FALSE(loop->SetQuantisation(grid));
 	EXPECT_TRUE(loop->ArpTooDense());
 	EXPECT_EQ(prior, loop->Revision());
+	auto bypass = lesson.Finish();
+	bypass.Enabled = false;
+	ASSERT_TRUE(loop->SetArp(bypass));
+	EXPECT_FALSE(loop->SetArp(lesson.Finish()));
+	EXPECT_TRUE(loop->ArpTooDense());
+	grid.GrainSamps = 2000;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	ASSERT_TRUE(loop->SetArp(lesson.Finish()));
+	grid.GrainSamps = 16;
+	EXPECT_FALSE(loop->SetQuantisation(grid));
 
 	loop->BeginDeliveryBlock();
 	grid.GrainSamps = 4000;
@@ -935,4 +954,54 @@ TEST(MidiLoop, ArpDeliveryPinsGridAndRejectsDenseOrExhaustedPublication) {
 	ASSERT_EQ(2u, sink.events.size());
 	EXPECT_TRUE(sink.events.front().IsNoteOff());
 	EXPECT_EQ(80, sink.events.back().data2);
+}
+
+TEST(MidiLoop, ArpShiftedReleaseAtZeroDoesNotResurrectThePreviousLap) {
+	auto loop = std::make_unique<MidiLoop>(44100.f, 0);
+	const std::array raw{MidiEvent::MakeNoteOn(6000, 0, 60, 80), MidiEvent::MakeNoteOff(7000, 0, 60)};
+	loop->ReplaceRecordedEvents(raw.data(), raw.size(), 8000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 2000;
+	grid.Fraction = MidiQuantisationFraction::Half;
+	grid.PhaseOffsetSamps = 1000;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 99));
+	ASSERT_TRUE(loop->SetArp(lesson.Finish()));
+	const auto projected = loop->ProjectPlaybackEvents();
+	ASSERT_EQ(2u, projected.size());
+	EXPECT_EQ(7000u, projected.front().sampleOffset);
+	EXPECT_EQ(7750u, projected.back().sampleOffset);
+}
+
+TEST(MidiLoop, ArpBypassChasesPedalTailsEvenAfterSkippedDryPublication) {
+	auto loop = std::make_unique<MidiLoop>(44100.f, 0);
+	const std::array raw{MidiEvent::MakeNoteOn(0, 0, 60, 80), MidiEvent{100, 0xb0, 64, 127},
+		MidiEvent::MakeNoteOff(200, 0, 60), MidiEvent{500, 0xb0, 64, 0}};
+	loop->ReplaceRecordedEvents(raw.data(), raw.size(), 8000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 2000;
+	grid.Fraction = MidiQuantisationFraction::Half;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 99));
+	ASSERT_TRUE(loop->SetArp(lesson.Finish()));
+	MidiLoopCapturingSink sink;
+	loop->ReadBlock(0, 300, sink);
+	ASSERT_TRUE(loop->SetArp({}));
+	auto edit = std::make_unique<MidiLoop::EditState>();
+	ASSERT_TRUE(loop->SnapshotForEdit(*edit));
+	edit->Events[0].data2 = 70;
+	ASSERT_TRUE(loop->PublishEdit(*edit));
+	sink.Clear();
+	loop->ReadBlock(300, 201, sink);
+	ASSERT_EQ(5u, sink.events.size());
+	EXPECT_TRUE(sink.events[0].IsNoteOff());
+	EXPECT_EQ(64, sink.events[1].data1);
+	EXPECT_EQ(127, sink.events[1].data2);
+	EXPECT_EQ(70, sink.events[2].data2);
+	EXPECT_TRUE(sink.events[3].IsNoteOff());
+	EXPECT_EQ(300u, sink.events[3].sampleOffset);
+	EXPECT_EQ(500u, sink.events[4].sampleOffset);
+	EXPECT_EQ(0, sink.events[4].data2);
 }

@@ -850,6 +850,49 @@ public:
 		}
 	}
 
+	static void CheckArpBypassWithDelayedPedalTail()
+	{
+		PreparedState state;
+		auto loop = std::make_shared<midi::MidiLoop>();
+		const std::array source{MidiEvent::MakeNoteOn(0, 0, 60, 80), MidiEvent{100, 0xb0, 64, 127},
+			MidiEvent::MakeNoteOff(200, 0, 60), MidiEvent{500, 0xb0, 64, 0}};
+		loop->ReplaceRecordedEvents(source.data(), source.size(), 8000);
+		midi::MidiQuantisationSettings grid;
+		grid.GrainSamps = 2000;
+		grid.Fraction = midi::MidiQuantisationFraction::Half;
+		ASSERT_TRUE(loop->SetQuantisation(grid));
+		midi::ArpLesson lesson;
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 99));
+		ASSERT_TRUE(loop->SetArp(lesson.Finish()));
+		auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+		plugin->Load(L"", 44100.f, 512u, 2u);
+		auto destination = std::make_shared<MidiDestination>();
+		destination->Plugin = plugin;
+		destination->ActiveCompensationDelaySamps = 50u;
+		auto binding = std::make_shared<MidiPlaybackBinding>();
+		binding->Take = MakeMidiTake("arp-tail");
+		binding->Loop = loop;
+		binding->Destination = destination;
+		state.MidiPlaybackRoutes.push_back({binding});
+		state.MidiDestinations.push_back(destination);
+		CompleteFixtureTopology(state);
+		MidiPlaybackSink output(state);
+		midi::MidiIndexedOutputSink sink(output, 0u, 0u, 0u);
+		_InvalidateScheduledMidiAtBlockStart(state, 0);
+		loop->ReadBlock(0, 300, sink);
+		_DrainScheduledMidi(state, 0, 300);
+		ASSERT_TRUE(binding->AudibleHeld.test(60));
+		ASSERT_TRUE(loop->SetArp({}));
+		_InvalidateScheduledMidiAtBlockStart(state, 300);
+		loop->ReadBlock(300, 201, sink);
+		_DrainScheduledMidi(state, 300, 251);
+		EXPECT_FALSE(binding->AudibleHeld.any());
+		EXPECT_FALSE(binding->AudibleSustain.any());
+		EXPECT_FALSE(binding->Held.any());
+		EXPECT_EQ(0u, destination->ScheduledCount);
+		EXPECT_EQ(2, std::count_if(plugin->Events.begin(), plugin->Events.end(), [](const auto& e) { return e.IsNoteOn(); }));
+	}
+
 	static void CheckCircularQueuedReleaseExtension()
 	{
 		PreparedState state; auto take = MakeMidiTake("edit-circular-queue"); auto loop = std::make_shared<midi::MidiLoop>();
@@ -1270,6 +1313,7 @@ TEST(StationMidiInstrument, OrdinaryEditReconcilesDelayedArticulationsInMappedDe
 	PlaybackReviewDelivery::CheckOrdinaryEditDelayedQueue();
 	PlaybackReviewDelivery::CheckOrdinaryEditPartialFanoutRetry();
 	PlaybackReviewDelivery::CheckCircularQueuedReleaseExtension();
+	PlaybackReviewDelivery::CheckArpBypassWithDelayedPedalTail();
 }
 
 TEST(StationMidiInstrument, FullDelayedDestinationRetainsReleaseUntilRetry)

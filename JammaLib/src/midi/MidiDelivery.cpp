@@ -321,6 +321,20 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 	return true;
 }
 
+bool MidiDelivery::_Precedes(const MidiDestination::ScheduledMidi& left,
+	const MidiDestination::ScheduledMidi& right) noexcept
+{
+	if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
+	const auto delta = MidiSampleDelta(left.Event.sampleOffset, right.Event.sampleOffset);
+	if (delta != 0) return delta < 0;
+	// Edited endpoints normally precede retriggers. Synthetic pedal tails and
+	// rate-compressed ARP gates already arrive in articulation order.
+	const bool earlyLeft = left.Event.IsNoteOff() && !left.Voice.OrderedRelease;
+	const bool earlyRight = right.Event.IsNoteOff() && !right.Voice.OrderedRelease;
+	if (earlyLeft != earlyRight) return earlyLeft;
+	return left.Sequence < right.Sequence;
+}
+
 bool MidiDelivery::_TryDeliverMidi(MidiDestination& destination, const MidiEvent& event,
 	bool isRealtime, MidiPlaybackBinding* owner, const midi::MidiVoiceEvent& voice) noexcept
 {
@@ -351,20 +365,11 @@ bool MidiDelivery::_TryDeliverMidi(MidiDestination& destination, const MidiEvent
 	entry.Owner = owner;
 	if (owner) owner->QueuedEvents.fetch_add(1u, std::memory_order_release);
 	entry.Sequence = ++destination.ScheduleSequence;
-	auto precedes = [](const MidiDestination::ScheduledMidi& left,
-		const MidiDestination::ScheduledMidi& right) noexcept {
-                if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
-		const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset,
-			right.Event.sampleOffset);
-		if (delta != 0) return delta < 0;
-		if (left.Event.IsNoteOff() != right.Event.IsNoteOff()) return left.Event.IsNoteOff();
-		return left.Sequence < right.Sequence;
-	};
 	auto index = destination.ScheduledCount++;
 	while (index > 0u)
 	{
 		const auto parent = (index - 1u) / 2u;
-		if (!precedes(entry, scheduled[parent])) break;
+		if (!_Precedes(entry, scheduled[parent])) break;
 		destination.Scheduled[index] = scheduled[parent];
 		index = parent;
 	}
@@ -378,15 +383,6 @@ void MidiDelivery::_DrainScheduledMidi(const PreparedState& state,
 	for (const auto& destination : state.MidiDestinations)
 	{
 		if (!destination) continue;
-		auto precedes = [](const MidiDestination::ScheduledMidi& left,
-			const MidiDestination::ScheduledMidi& right) noexcept {
-                if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
-			const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset,
-				right.Event.sampleOffset);
-			if (delta != 0) return delta < 0;
-			if (left.Event.IsNoteOff() != right.Event.IsNoteOff()) return left.Event.IsNoteOff();
-			return left.Sequence < right.Sequence;
-		};
 		while (destination->ScheduledCount > 0u
             && !destination->Scheduled[0].PendingSourceEndpoint
 			&& midi::ClassifyMidiSampleInBlock(destination->Scheduled[0].Event.sampleOffset,
@@ -399,8 +395,8 @@ void MidiDelivery::_DrainScheduledMidi(const PreparedState& state,
 			{
 				auto child = parent * 2u + 1u;
 				if (child + 1u < destination->ScheduledCount
-					&& precedes(destination->Scheduled[child + 1u], destination->Scheduled[child])) ++child;
-				if (!precedes(destination->Scheduled[child], last)) break;
+					&& _Precedes(destination->Scheduled[child + 1u], destination->Scheduled[child])) ++child;
+				if (!_Precedes(destination->Scheduled[child], last)) break;
 				destination->Scheduled[parent] = destination->Scheduled[child];
 				parent = child;
 			}
@@ -438,15 +434,6 @@ std::bitset<midi::MidiNote::TotalNoteSlots> MidiDelivery::_CancelScheduledMidiFo
 		owner->QueuedEvents.fetch_sub(1u, std::memory_order_release);
 		destination.Scheduled[index] = destination.Scheduled[--destination.ScheduledCount];
 	}
-	auto precedes = [](const MidiDestination::ScheduledMidi& left,
-		const MidiDestination::ScheduledMidi& right) noexcept {
-                if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
-		const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset,
-			right.Event.sampleOffset);
-		if (delta != 0) return delta < 0;
-		if (left.Event.IsNoteOff() != right.Event.IsNoteOff()) return left.Event.IsNoteOff();
-		return left.Sequence < right.Sequence;
-	};
 	for (auto root = destination.ScheduledCount / 2u; root > 0u;)
 	{
 		--root;
@@ -456,8 +443,8 @@ std::bitset<midi::MidiNote::TotalNoteSlots> MidiDelivery::_CancelScheduledMidiFo
 		{
 			auto child = parent * 2u + 1u;
 			if (child + 1u < destination.ScheduledCount
-				&& precedes(destination.Scheduled[child + 1u], destination.Scheduled[child])) ++child;
-			if (!precedes(destination.Scheduled[child], entry)) break;
+				&& _Precedes(destination.Scheduled[child + 1u], destination.Scheduled[child])) ++child;
+			if (!_Precedes(destination.Scheduled[child], entry)) break;
 			destination.Scheduled[parent] = destination.Scheduled[child];
 			parent = child;
 		}
@@ -671,14 +658,6 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 		if (retained != destination->ScheduledCount || reconciled)
 		{
 			destination->ScheduledCount = retained;
-			auto precedes = [](const MidiDestination::ScheduledMidi& left,
-				const MidiDestination::ScheduledMidi& right) noexcept {
-                if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
-				const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset, right.Event.sampleOffset);
-				if (delta != 0) return delta < 0;
-				if (left.Event.IsNoteOff() != right.Event.IsNoteOff()) return left.Event.IsNoteOff();
-				return left.Sequence < right.Sequence;
-			};
 			for (auto root = retained / 2u; root > 0u;)
 			{
 				--root;
@@ -687,8 +666,8 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 				while (parent * 2u + 1u < retained)
 				{
 					auto child = parent * 2u + 1u;
-					if (child + 1u < retained && precedes(destination->Scheduled[child + 1u], destination->Scheduled[child])) ++child;
-					if (!precedes(destination->Scheduled[child], entry)) break;
+					if (child + 1u < retained && _Precedes(destination->Scheduled[child + 1u], destination->Scheduled[child])) ++child;
+					if (!_Precedes(destination->Scheduled[child], entry)) break;
 					destination->Scheduled[parent] = destination->Scheduled[child];
 					parent = child;
 				}

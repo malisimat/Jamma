@@ -35,6 +35,7 @@ namespace midi
 		std::uint64_t Token = 0u;
 		std::uint32_t Start = 0u, Duration = 0u, LoopLength = 0u;
         double SourceFrameResidual = 0.0;
+		bool OrderedRelease = false; // Keep after its attack if both map to one device frame.
 	};
 
 	// Sink for MIDI playback. Implementations should not allocate or block.
@@ -264,6 +265,7 @@ namespace midi
 			std::bitset<TotalNoteSlots> Continuing;
 			std::bitset<TotalNoteSlots> MergedContinuing;
 			std::bitset<16> Sustain;
+			std::array<std::bitset<128>, 16> Sustained;
 			std::array<std::uint8_t, TotalNoteSlots> Velocity{};
 			std::array<std::uint8_t, TotalNoteSlots> Flags{};
 			std::array<std::uint16_t, TotalNoteSlots> ContinuationRoot{};
@@ -292,7 +294,7 @@ namespace midi
 			std::vector<VoiceToken> SourceTokens;
 			std::optional<ArpPattern> Pattern;
 			MidiQuantisationSettings TakeGrid{};
-			bool ChaseChange = false;
+			bool IsArpView = false;
 			bool Musical = false;
 			std::uint32_t SafeSpan = 0;
 			std::array<MidiEvent, DefaultCapacity> Raw{};
@@ -619,6 +621,8 @@ namespace midi
 		std::optional<bool> _preparedOwnerForcedQuantisationEnabled;
 		std::uint64_t _preparedOwnerTransportStartSamps = 0u;
 		mutable std::atomic<std::uint32_t> _playbackReaders{ 0u };
+		bool _callbackArp = false, _chaseArpTransition = false;
+		std::bitset<TotalNoteSlots> _chasedTails;
 		std::uint64_t _callbackRevision = 0u;
 		std::uint64_t _callbackRecoveryEpoch = 0u;
 		std::uint64_t _nextRecoveryEpoch = 0u, _nextVoiceToken = 0u; // Serialized publication owner.
@@ -660,6 +664,13 @@ namespace midi
 		MidiQuantisationSettings _quantisation;
 		bool _takePhaseTrajectory = false;
 		MidiQuantisationSettings _inheritedQuantisation;
+		struct RejectedGrid
+		{
+			MidiQuantisationSettings Inherited;
+			std::uint64_t Start;
+			std::optional<bool> Forced;
+		};
+		std::optional<RejectedGrid> _rejectedGrid;
 		QuantisationOverride _loopQuantisationOverride;
 		std::optional<bool> _forcedQuantisationEnabled;
 		std::uint64_t _quantisationTransportStartSamps = 0u;

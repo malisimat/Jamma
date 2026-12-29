@@ -273,6 +273,8 @@ namespace midi
 			MidiPlaybackBinding& owner, bool isRealtime) noexcept;
 		static void _DropRecordedAudibleOwner(MidiDestination& destination, MidiPlaybackBinding& owner,
 			bool emitRelease = true, std::uint16_t channels = 0xffffu) noexcept;
+		static bool _Precedes(const MidiDestination::ScheduledMidi& left,
+			const MidiDestination::ScheduledMidi& right) noexcept;
 		static void _DrainScheduledMidi(const PreparedState& state, std::uint32_t blockStartSample, unsigned int numSamps) noexcept;
 		static std::bitset<midi::MidiNote::TotalNoteSlots> _CancelScheduledMidiForOwner(
 			MidiDestination& destination, MidiPlaybackBinding* owner) noexcept;

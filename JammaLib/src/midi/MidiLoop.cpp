@@ -137,6 +137,7 @@ MidiLoop::MidiLoop(float sampleRate, unsigned int midiSeamMergeWindowMs) noexcep
 void MidiLoop::StartRecord() noexcept
 {
 	_arp.reset();
+	_rejectedGrid.reset();
 	_completedLengthForEditor.store(0u, std::memory_order_release);
 	_eventCount = 0;
 	_loopLengthSamps = 0;
@@ -370,6 +371,7 @@ void MidiLoop::PrepareRecordedCapture(std::uint32_t length, std::uint8_t channel
 void MidiLoop::Reset() noexcept
 {
 	_arp.reset();
+	_rejectedGrid.reset();
 	_completedLengthForEditor.store(0u, std::memory_order_release);
 	_eventCount = 0;
 	_loopLengthSamps = 0;
@@ -1000,10 +1002,13 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
 	{
 		if (_callbackRecoveryEpoch != snapshot->RecoveryEpoch)
 		{
-			if (snapshot->ChaseChange) _relocationChaseRequested = true;
+			// A dry edit can supersede a bypass before either reaches this reader.
+			_chaseArpTransition = _callbackArp || snapshot->IsArpView;
+			if (_chaseArpTransition) _relocationChaseRequested = true;
 			else FlushHeldNotes(globalSample, sink);
 		}
 		else ReconcileHeldVoices(globalSample, *snapshot, sink);
+		_callbackArp = snapshot->IsArpView;
 		_callbackRecoveryEpoch = snapshot->RecoveryEpoch;
 		_callbackRevision = snapshot->Revision;
 	}
@@ -1016,6 +1021,7 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
 			return; // Retry before reconstructing a new voice.
 		}
 		_heldFlushRequested.exchange(false, std::memory_order_seq_cst);
+		_chasedTails.reset();
 		_relocationChaseRetry = !ChaseAtCursor(globalSample, *snapshot, sink);
 		_relocationChaseRequested = false;
 	}
@@ -1166,6 +1172,7 @@ void MidiLoop::EmitEventsInRange(std::uint32_t lo,
 			const auto& description = snapshot.Owners[owner];
 			provenance = {snapshot.Tokens[description.SourceOn], description.Start, description.Duration, snapshot.LoopLengthSamps};
 		}
+		provenance.OrderedRelease = snapshot.IsArpView && out.IsNoteOff();
 		if (!sink.TryOnVoiceEvent(out, provenance))
 		{
 			if (src.MessageType() == 0xb0u && src.data1 == 64u && src.data2 < 64u && _sustainHeld.test(src.Channel()))
@@ -1265,7 +1272,9 @@ void MidiLoop::FlushHeldNotes(std::uint32_t atGlobalSample, IMidiSink& sink,
 			const auto velocity = _pendingReleases.test(slot) ? _pendingReleaseVelocity[slot] : 0u;
 			MidiEvent off = MidiEvent::MakeNoteOff(
 				static_cast<std::uint32_t>(atGlobalSample), channel, note, velocity);
-			if (!sink.TryOnEvent(off))
+			MidiVoiceEvent release;
+			release.OrderedRelease = _callbackArp && policy == HeldFlushPolicy::Seam;
+			if (!sink.TryOnVoiceEvent(off, release))
 			{
 				_pendingReleaseVelocity[slot] = velocity;
 				_pendingReleases.set(slot);
@@ -1298,7 +1307,9 @@ bool MidiLoop::SetLoopQuantisationOverride(const QuantisationOverride& value)
 {
 	const auto previous = _loopQuantisationOverride;
 	_loopQuantisationOverride = value;
-	if (SetQuantisation(_inheritedQuantisation, _quantisationTransportStartSamps, _forcedQuantisationEnabled))
+	const auto grid = _rejectedGrid.value_or(RejectedGrid{_inheritedQuantisation,
+		_quantisationTransportStartSamps, _forcedQuantisationEnabled});
+	if (SetQuantisation(grid.Inherited, grid.Start, grid.Forced))
 		return true;
 	_loopQuantisationOverride = previous;
 	return false;
@@ -1344,6 +1355,7 @@ void MidiLoop::CompletePreparedQuantisationOnOwner() noexcept
 {
 	if (!_preparedOwnerPending || !_preparedGridActivated.load(std::memory_order_seq_cst)) return;
 	_preparedOwnerPending = false;
+	_rejectedGrid.reset();
 	_quantisation = _preparedOwnerQuantisation;
 	_inheritedQuantisation = _preparedOwnerInheritedQuantisation;
 	_forcedQuantisationEnabled = _preparedOwnerForcedQuantisationEnabled;
@@ -1427,7 +1439,7 @@ bool MidiLoop::SetQuantisation(const MidiQuantisationSettings& inherited,
 	if (forcedEnabled) settings.Enabled = *forcedEnabled;
 	if ((!_arp || inherited == _inheritedQuantisation) && settings == _quantisation && transportStartSamps == _quantisationTransportStartSamps)
 	{
-		if (!_prepareNextPublication) _arpTooDense.store(false);
+		if (!_prepareNextPublication) { _arpTooDense.store(false); _rejectedGrid.reset(); }
 		_inheritedQuantisation = inherited;
 		_forcedQuantisationEnabled = forcedEnabled;
 		return true;
@@ -1440,7 +1452,12 @@ bool MidiLoop::SetQuantisation(const MidiQuantisationSettings& inherited,
 		!PublishCompletedEvents(_events.data(), _eventCount, _loopLengthSamps,
 			_revision + 1u, settings, transportStartSamps, false, false, true,
 			sharedPhaseOnly ? PublicationKind::EditorEdit : PublicationKind::Recovery, nullptr, &inherited))
+	{
+		if (!_prepareNextPublication && _arpTooDense.load())
+			_rejectedGrid = RejectedGrid{inherited, transportStartSamps, forcedEnabled};
 		return false;
+	}
+	if (!_prepareNextPublication) _rejectedGrid.reset();
 	_quantisation = settings;
 	_inheritedQuantisation = inherited;
 	_forcedQuantisationEnabled = forcedEnabled;
@@ -1876,8 +1893,6 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 	snapshot.Generated.reset();
 	snapshot.Pattern = _arp;
 	snapshot.TakeGrid = takeGrid ? *takeGrid : (current ? current->TakeGrid : _inheritedQuantisation);
-	snapshot.ChaseChange = _arp.has_value() || (current && current->Pattern.has_value());
-	snapshot.RecoveryEpoch = kind == PublicationKind::EditorEdit && current && !_arp ? current->RecoveryEpoch : ++_nextRecoveryEpoch;
 	snapshot.RawOwners.fill(0u); snapshot.PlaybackOwners.fill(0u); snapshot.Owners.clear(); snapshot.Voices.clear();
 	snapshot.EventCount = count;
 	snapshot.PlaybackEventCount = count;
@@ -1920,6 +1935,11 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 			return false;
 		}
 	}
+	// A stored, bypassed phrase must preserve ordinary editor token reconciliation.
+	snapshot.RecoveryEpoch = kind == PublicationKind::EditorEdit && current && !current->Generated && !snapshot.Generated
+		? current->RecoveryEpoch : ++_nextRecoveryEpoch;
+	if (snapshot.Generated) snapshot.Generated->RecoveryEpoch = snapshot.RecoveryEpoch;
+	if (_rejectedGrid && !takeGrid) _arpTooDense.store(true);
 	_playbackBufferUsed[slot] = true;
 	if (_prepareNextPublication)
 		_preparedPlaybackSnapshot.store(&snapshot, std::memory_order_seq_cst);
@@ -1946,11 +1966,16 @@ void MidiLoop::AdvanceChaseState(ChaseState& state, const MidiEvent& event,
 	std::uint8_t startKind, std::uint16_t root, std::uint16_t owner) noexcept
 {
 	if (event.MessageType() == 0xb0u && event.data1 == 64u)
+	{
 		state.Sustain.set(event.Channel(), event.data2 >= 64u);
+		if (event.data2 < 64u) state.Sustained[event.Channel()].reset();
+	}
 	if (!event.IsNoteOn() && !event.IsNoteOff()) return;
 	const auto slot = NoteSlot(event.Channel(), event.data1);
 	if (event.IsNoteOff())
 	{
+		if (state.Held.test(slot) && state.Sustain.test(event.Channel()))
+			state.Sustained[event.Channel()].set(event.data1 & 127u);
 		state.Held.reset(slot);
 		state.Continuing.reset(slot);
 		state.MergedContinuing.reset(slot);
@@ -1958,6 +1983,7 @@ void MidiLoop::AdvanceChaseState(ChaseState& state, const MidiEvent& event,
 	}
 	if (ShouldSuppressContinuedAttack(state.Continuing.test(slot), state.MergedContinuing.test(slot),
 		startKind, state.ContinuationRoot[slot], root)) return;
+	state.Sustained[event.Channel()].reset(event.data1 & 127u);
 	state.Held.set(slot);
 	state.Continuing.set(slot, startKind == NaturalContinuation || startKind == MergedContinuation);
 	state.MergedContinuing.set(slot, startKind == MergedContinuation);
@@ -1982,6 +2008,10 @@ void MidiLoop::BuildChaseHead(PlaybackSnapshot& snapshot, bool quantised) noexce
 				AdvanceChaseState(head, events[i], unmatched[i],
 					quantised ? snapshot.QuantisedContinuationRoots[i] : 0u,
 					quantised ? snapshot.PlaybackOwners[i] : snapshot.RawOwners[i]);
+		if (head.Sustain.any())
+			for (unsigned slot = 0; slot < TotalNoteSlots; ++slot)
+				if (head.Held[slot] && !head.Continuing[slot] && head.Sustain[slot / 128])
+					head.Sustained[slot / 128].set(slot % 128);
 		head.Held &= head.Continuing; // Ordinary paired voices release at the seam.
 	}
 }
@@ -1995,13 +2025,13 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 	const auto& unmatched = quantised ? snapshot.QuantisedUnmatchedStarts : snapshot.RawUnmatchedStarts;
 	const auto offset = sample % snapshot.LoopLengthSamps;
 	bool accepted = true;
-	for (std::size_t i = 0u; (offset > 0u || snapshot.ChaseChange) && i < (quantised ? snapshot.PlaybackEventCount : snapshot.EventCount); ++i)
-		if (events[i].sampleOffset < offset || (snapshot.ChaseChange && events[i].sampleOffset == offset
+	for (std::size_t i = 0u; (offset > 0u || _chaseArpTransition) && i < (quantised ? snapshot.PlaybackEventCount : snapshot.EventCount); ++i)
+		if (events[i].sampleOffset < offset || (_chaseArpTransition && events[i].sampleOffset == offset
 			&& (events[i].IsNoteOff() || (events[i].MessageType() == 0xb0 && events[i].data1 == 64 && events[i].data2 < 64))))
 			AdvanceChaseState(state, events[i], unmatched[i],
 				quantised ? snapshot.QuantisedContinuationRoots[i] : 0u,
 			quantised ? snapshot.PlaybackOwners[i] : snapshot.RawOwners[i]);
-	if (routeChase || snapshot.ChaseChange)
+	if (routeChase || _chaseArpTransition)
 		for (std::uint8_t channel = 0u; channel < 16u; ++channel)
 			if (routeChase ? (_sustainHeld.test(channel) || state.Sustain.test(channel)) : (state.Sustain.test(channel) && !_sustainHeld.test(channel)))
 			{
@@ -2014,7 +2044,9 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 		for (std::uint8_t note = 0u; note < 128u; ++note)
 		{
 			const auto slot = NoteSlot(channel, note);
-			if (!state.Held.test(slot) || (!routeChase && _held.test(slot))) continue;
+			const bool tail = !routeChase && _chaseArpTransition && state.Sustained[channel][note]
+				&& _sustainHeld[channel] && !_chasedTails[slot];
+			if ((!state.Held.test(slot) && !tail) || (!routeChase && _held.test(slot))) continue;
 			const auto attack = MidiEvent::MakeNoteOn(sample, channel, note,
 				state.Velocity[slot]).WithFlags(state.Flags[slot]);
 			MidiVoiceEvent provenance;
@@ -2024,6 +2056,16 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 				provenance = {snapshot.Tokens[description.SourceOn], description.Start, description.Duration, snapshot.LoopLengthSamps};
 			}
 			if (!sink.TryOnVoiceEvent(attack, provenance)) { accepted = false; continue; }
+			if (tail)
+			{
+				// Reconstruct pedal-only sound without leaving a physically held key.
+				_chasedTails.set(slot);
+				MidiVoiceEvent release;
+				release.OrderedRelease = true;
+				if (sink.TryOnVoiceEvent(MidiEvent::MakeNoteOff(sample, channel, note), release)) continue;
+				_pendingReleaseVelocity[slot] = 0;
+				_pendingReleases.set(slot);
+			}
 			if (_held.test(slot)) continue; // Another binding may already own the source voice.
 			_held.set(slot);
 			_continuing.set(slot, state.Continuing.test(slot));
@@ -2289,14 +2331,25 @@ bool MidiLoop::SetArp(const std::optional<ArpPattern>& pattern)
 	if (_preparedOwnerPending) return false;
 	const auto previous = _arp;
 	_arp = pattern;
+	// A rejected DIV left the last good image active. Retry the requested
+	// geometry and source snapping together when a new phrase or bypass fits.
+	const auto grid = _rejectedGrid.value_or(RejectedGrid{_inheritedQuantisation,
+		_quantisationTransportStartSamps, _forcedQuantisationEnabled});
+	auto settings = ResolveQuantisation(grid.Inherited, _loopQuantisationOverride);
+	if (grid.Forced) settings.Enabled = *grid.Forced;
 	if (!PublishCompletedEvents(_events.data(), _eventCount, _loopLengthSamps, _revision + 1,
-		_quantisation, _quantisationTransportStartSamps, false, true, true,
-		PublicationKind::Recovery, nullptr, &_inheritedQuantisation))
+		settings, grid.Start, false, false, true,
+		_rejectedGrid ? PublicationKind::Recovery : PublicationKind::EditorEdit, nullptr, &grid.Inherited))
 	{
 		_arp = previous;
 		return false;
 	}
 	++_revision;
+	_quantisation = settings;
+	_inheritedQuantisation = grid.Inherited;
+	_forcedQuantisationEnabled = grid.Forced;
+	_quantisationTransportStartSamps = grid.Start;
+	_rejectedGrid.reset();
 	++_arpRevision;
 	return true;
 }
@@ -2313,16 +2366,12 @@ bool MidiLoop::BuildArpView(PlaybackSnapshot& dry)
 	auto& view = *image;
 	view.LoopLengthSamps = length;
 	view.Revision = dry.Revision;
-	view.RecoveryEpoch = dry.RecoveryEpoch;
-	view.ChaseChange = true;
+	view.IsArpView = true;
 	view.PlaybackViewActive = true;
 
-	// Include sounding continuations even when the seam merger suppresses
-	// every attack of an indefinitely held component.
-	for (unsigned slot = 0; slot < TotalNoteSlots; ++slot)
-		if (state.Held[slot])
-			input.push_back({MidiEvent::MakeNoteOn(0, static_cast<std::uint8_t>(slot / 128),
-				static_cast<std::uint8_t>(slot % 128), state.Velocity[slot]), state.Owner[slot]});
+	// Only seed indefinitely held components. A real tail attack already
+	// establishes wrap state, including when its release lands exactly at zero.
+	auto seed = state.Held;
 	for (std::size_t i = 0; i < count; ++i)
 	{
 		const auto e = active ? dry.Quantised[i] : dry.Raw[i];
@@ -2334,13 +2383,17 @@ bool MidiLoop::BuildArpView(PlaybackSnapshot& dry)
 			state.MergedContinuing[slot], kinds[i], state.ContinuationRoot[slot], root)) continue;
 		if (e.IsNoteOff() && (!state.Held[slot] || (state.Owner[slot] != owner &&
 			!(owner && dry.Owners[owner].Ambiguous)))) continue;
+		if (e.IsNoteOn() || e.IsNoteOff()) seed.reset(slot);
 		if (e.IsNoteOn() || e.IsNoteOff() || (e.MessageType() == 0xb0 && e.data1 == 64))
 			input.push_back({e, e.IsNoteOff() ? state.Owner[slot] : owner});
 		else view.Quantised[view.PlaybackEventCount++] = e;
 		AdvanceChaseState(state, e, kinds[i], root, owner);
 	}
 	for (unsigned slot = 0; slot < TotalNoteSlots; ++slot)
-		if (state.Held[slot] && !state.Continuing[slot])
+		if (seed[slot])
+			input.push_back({MidiEvent::MakeNoteOn(0, static_cast<std::uint8_t>(slot / 128),
+				static_cast<std::uint8_t>(slot % 128), state.Velocity[slot]), state.Owner[slot]});
+		else if (state.Held[slot] && !state.Continuing[slot])
 			input.push_back({MidiEvent::MakeNoteOff(0, static_cast<std::uint8_t>(slot / 128),
 				static_cast<std::uint8_t>(slot % 128)), state.Owner[slot]});
 
