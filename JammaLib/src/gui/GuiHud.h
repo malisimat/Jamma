@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "GuiPanel.h"
+#include "MoveGesture.h"
 #include "GuiStackPanel.h"
 #include "GuiVu.h"
 #include "CableInteraction.h"
@@ -141,6 +142,12 @@ namespace gui
 		void SetOverdubSourceFeedback(std::string text);
 		const std::string& OverdubSourceFeedback() const noexcept { return _overdubSourceFeedback; }
 		std::uint64_t CurrentRigRevision() const { return _currentRigRevision ? _currentRigRevision() : _displayedRevision; }
+		void ShowMoveGrips(bool show);
+		bool CaptureTriggerMove(utils::Position2d point, MoveGesture::Request& request, int& grabbed) const;
+		bool MatchesTriggerMove(const MoveGesture::Request& request) const;
+		void PreviewTriggerMove(const std::vector<float>& offsets);
+		utils::Rect2d TriggerViewport() const { return _ContentClip(_triggerScroll); }
+		int ScrollTriggers(int pixels);
 		bool HasCableDrag() const noexcept { return _cableDrag.has_value(); }
 		bool IsApplying() const { return _RoutingEditAvailability() == RoutingEditAvailability::Applying; }
 		static int RevealScrollOffset(int currentOffset, int viewportHeight,
@@ -302,6 +309,7 @@ namespace gui
 		std::vector<std::string> _overdubSourceHints;
 		std::string _clockStatusText = "Clock OFF | Subdiv --";
 		std::string _performanceGroupFeedback; // UI/job owner under Scene serialization
+		bool _showMoveGrips = false;
 		float _editModeAlpha = 0.0f;
 		std::shared_ptr<GuiPopup> _deletePopup;
 		// UI-owned read-only identity popup. Routing rebuilds do not mutate it;

@@ -295,6 +295,7 @@ utils::Position3d Station::TopCapModelPosition() const
 utils::Position3d Station::PresentationModelPosition() const
 {
 	auto position = ModelPosition();
+	position.X += _movePreview;
 	position.X += _stationModel ? _stationModel->PresentationOffsetX() : 0.0f;
 	return position;
 }

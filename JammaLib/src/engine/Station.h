@@ -122,6 +122,7 @@ namespace engine
 		utils::Position3d TopCapModelPosition() const;
 		// Graphics/window owner only. Engine topology and serialization use ModelPosition.
 		utils::Position3d PresentationModelPosition() const;
+		void SetMovePreview(float offset) noexcept { _movePreview = offset; }
 		void BeginPresentationMove(float startX);
 		bool AdvancePresentationMove(float elapsedSeconds);
 		void FinishPresentationMove() noexcept;
@@ -392,6 +393,7 @@ namespace engine
 		static constexpr unsigned int _DefaultNumBusChannels = 8;
 
 		static constexpr float _StationModelHeight = 470.0f;
+		float _movePreview = 0.0f; // UI only, independent of membership settlement.
 		static constexpr float _StationModelYOffset = _StationModelHeight * 0.5f;
 
 		static unsigned int _CalcTakeHeight(unsigned int stationHeight, unsigned int numTakes);

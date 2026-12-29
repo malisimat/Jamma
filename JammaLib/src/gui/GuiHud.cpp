@@ -134,7 +134,7 @@ void GuiHud::Draw(base::DrawContext& ctx)
 	{
 		auto controlsOpacity = ctx.WithOpacity(1.0f - _editModeAlpha);
 		for (auto& child : _children)
-			if (child != _statusPanel) child->Draw(ctx);
+			if (child != _statusPanel && (!_showMoveGrips || child != _triggerRail)) child->Draw(ctx);
 
 		_DrawCables(ctx);
 
@@ -171,6 +171,7 @@ void GuiHud::Draw(base::DrawContext& ctx)
 		_LayoutCableMonitors();
 		_cableMonitors.Draw(ctx);
 	}
+	if (_showMoveGrips && _triggerRail) _triggerRail->Draw(ctx);
 	// The status bar keeps its incoming opacity while the surrounding controls fade.
 	if (_statusPanel) _statusPanel->Draw(ctx);
 
@@ -2151,4 +2152,60 @@ void GuiHud::SetPerformanceGroupFeedback(const std::string& text)
 	else if (!text.empty()) _routingStatusLabel->SetString(text);
 	else if (!_quantisationFeedback.empty()) _routingStatusLabel->SetString(_quantisationFeedback);
 	else _lastRoutingEditAvailability.reset();
+}
+
+void GuiHud::ShowMoveGrips(bool show)
+{
+	_showMoveGrips = show && _triggerCards.size() > 1 && _displayedRevision == CurrentRigRevision();
+	for (const auto& card : _triggerCards) card->Grip()->SetVisible(_showMoveGrips);
+}
+
+bool GuiHud::CaptureTriggerMove(Position2d point, MoveGesture::Request& request, int& grabbed) const
+{
+	if (!_showMoveGrips || !TriggerViewport().Contains(point) || _displayedRevision != CurrentRigRevision() ||
+		_triggerCards.size() != _displayedRig.Triggers.size() || _triggers.size() != _triggerCards.size()) return false;
+	const auto hit = std::find_if(_triggerCards.begin(), _triggerCards.end(), [&](const auto& card) {
+		const auto& grip = card->Grip();
+		return grip->HitTest(grip->GlobalToLocal(point));
+	});
+	if (hit == _triggerCards.end()) return false;
+	grabbed = static_cast<int>(hit - _triggerCards.begin());
+	request.List = MoveGesture::Kind::Triggers;
+	const auto manual = _manualSelection ? _manualSelection() : nullptr;
+	for (size_t i = 0; i < _triggerCards.size(); ++i)
+	{
+		const auto& id = _displayedRig.Triggers[i].Id;
+		const bool selected = manual && manual->RigRevision == _displayedRevision &&
+			std::find(manual->Selected.begin(), manual->Selected.end(), id) != manual->Selected.end();
+		request.Items.push_back({id, _triggers[i], -static_cast<float>(_triggerCards[i]->Grip()->GlobalPosition().Y + 10), selected});
+	}
+	return true;
+}
+
+bool GuiHud::MatchesTriggerMove(const MoveGesture::Request& request) const
+{
+	if (_displayedRevision != request.RigRevision || _triggers.size() != request.Items.size() ||
+		_displayedRig.Triggers.size() != request.Items.size()) return false;
+	for (size_t i = 0; i < _triggers.size(); ++i)
+		if (_displayedRig.Triggers[i].Id != request.Items[i].Id || _triggers[i].expired() ||
+			_triggers[i].lock() != request.Items[i].Owner.lock()) return false;
+	return true;
+}
+
+void GuiHud::PreviewTriggerMove(const std::vector<float>& offsets)
+{
+	if (!_triggerList || offsets.size() != _triggerCards.size()) return;
+	// Stack layout can run again during resource initialisation. Offset the
+	// card's presented position so its socket children follow every layout.
+	const int spacing = TriggerCard::Height + _RightRailSpacing;
+	for (size_t i = 0; i < offsets.size(); ++i)
+		_triggerCards[i]->SetPreviewOffset(-static_cast<int>(std::lround(offsets[i] * spacing)));
+	_cablesDirty = true;
+}
+
+int GuiHud::ScrollTriggers(int pixels)
+{
+	const int before = _triggerScroll->ScrollOffset();
+	_triggerScroll->SetScrollOffset(before + pixels);
+	return _triggerScroll->ScrollOffset() - before;
 }

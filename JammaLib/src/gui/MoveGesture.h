@@ -1,0 +1,64 @@
+#pragma once
+#include "MoveSlots.h"
+#include "../actions/TouchMoveAction.h"
+#include "../base/Jammable.h"
+#include <optional>
+
+namespace engine { class Station; class LoopTake; }
+
+namespace gui
+{
+	class GuiHud;
+	class GuiStationControls;
+
+	class MoveGesture
+	{
+	public:
+		using Stations = std::vector<std::shared_ptr<engine::Station>>;
+		enum class Kind { Stations, Takes, Triggers };
+		struct Item
+		{
+			std::string Id;
+			std::weak_ptr<void> Owner;
+			float Centre;
+			bool Selected;
+		};
+		struct Request
+		{
+			Kind List = Kind::Stations;
+			std::vector<Item> Items;
+			std::vector<int> Order;
+			std::weak_ptr<engine::Station> Parent;
+			std::vector<std::weak_ptr<engine::Station>> Remote;
+			std::uint64_t RigRevision = 0, Membership = 0, DisplayRevision = 0;
+			bool Matches(const Stations& stations) const;
+		};
+		bool Captured() const { return _state == State::Pressed || _state == State::Dragging; }
+		bool Pending() const { return _state == State::AwaitingAcceptance; }
+		bool Busy() const { return _slots.has_value(); }
+		Kind List() const { return _request.List; }
+		bool ConsumeRelease(const actions::TouchAction& action);
+		bool Press(const actions::TouchAction& action, base::SelectDepth depth, const Stations& stations,
+			const GuiStationControls& controls, GuiHud& hud);
+		bool Current(base::SelectDepth depth, const Stations& stations, const GuiHud& hud) const;
+		void Move(const actions::TouchMoveAction& action, GuiHud& hud);
+		std::optional<Request> Release(const actions::TouchAction& action);
+		void Cancel();
+		void Complete(bool accepted, GuiHud& hud);
+		bool Advance(float elapsed, utils::Size2d viewport, GuiHud& hud);
+	private:
+		enum class State { Idle, Pressed, Dragging, AwaitingAcceptance };
+		void _Target(bool restore);
+		void _Apply(GuiHud& hud, bool reset);
+		int _Axis(utils::Position2d p) const;
+		State _state = State::Idle;
+		Request _request;
+		base::SelectDepth _depth = base::DEPTH_STATION;
+		actions::TouchAction _press;
+		std::optional<MoveSlots> _slots;
+		int _grabbed = 0, _pointer = 0;
+		bool _consumeRelease = false;
+		float _edgeTime = 0, _elapsed = 0, _spacing = 0;
+		std::vector<float> _from, _drawn, _target;
+	};
+}

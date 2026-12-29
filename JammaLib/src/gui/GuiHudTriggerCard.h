@@ -19,6 +19,14 @@ namespace gui
 		explicit TriggerCard(std::weak_ptr<engine::Trigger> trigger);
 		static std::shared_ptr<TriggerCard> Build(GuiHud& hud, std::size_t index);
 
+		void SetPreviewOffset(int pixels) { _previewY = pixels; }
+		utils::Position2d Position() const override
+		{
+			auto p = GuiButton::Position();
+			p.Y += _previewY;
+			return p;
+		}
+		const auto& Grip() const { return _grip; }
 		void Draw(base::DrawContext& ctx) override;
 		void PresentControls(bool canClose, bool canEdit, bool applying, bool manualActive, bool selected);
 		void SetAltLearnHeld(bool held);
@@ -36,10 +44,11 @@ namespace gui
 		friend class GuiHudTestAccess;
 		static GuiButtonParams _Params();
 		glm::vec3 _TriggerTint() const;
+		int _previewY = 0;
 		std::weak_ptr<engine::Trigger> _trigger;
 		std::array<std::shared_ptr<GuiHudLearnButton>, 2u> _learnButtons;
 		std::array<std::shared_ptr<GuiHudTriggerPedal>, 2u> _pedals;
-		std::shared_ptr<GuiButton> _close;
+		std::shared_ptr<GuiButton> _grip, _close;
 		std::shared_ptr<GuiButton> _edit;
 		std::shared_ptr<GuiTriggerRename> _rename;
 		std::shared_ptr<GuiToggle> _manual;

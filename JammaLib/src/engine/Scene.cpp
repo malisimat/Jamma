@@ -2300,6 +2300,11 @@ void Scene::_CompleteWorkspaceInput()
 		_performanceGroups.SetAllMuted(*commands.MuteAll, _stations,
 			[this](auto application) { _PublishGroupMuteApplication(std::move(application)); });
 	}
+	if (commands.Move)
+	{
+		std::scoped_lock lock(_sceneMutex);
+		_workspace->CompleteMoveLocked(false, "Move unavailable");
+	}
 	if (commands.StationControl)
 	{
 		if (commands.StationControl->Take) _RequestTakeDitch(std::move(*commands.StationControl));
@@ -2334,7 +2339,7 @@ void Scene::ApplyDeferredHoverUpdates()
 ActionResult Scene::OnAction(KeyAction action)
 {
 	const bool freshLearnKey = _workspace->PrepareKeyboard(action, { _sceneMutex, _stations });
-	const bool contextual = _operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
+	const bool contextual = _workspace->MoveOwnsKey(action.KeyChar) || _operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
 		_workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged();
 	const auto inputRig = _rigCoordinator.Accepted();
 	const bool admissionOpen = !_isSceneQuitting.load(std::memory_order_acquire) && inputRig &&

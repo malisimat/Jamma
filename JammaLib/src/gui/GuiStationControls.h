@@ -22,14 +22,45 @@ namespace gui
 			std::shared_ptr<engine::Station> TakeStation;
 			std::shared_ptr<engine::LoopTake> Take;
 		};
+		struct Grip
+		{
+			std::weak_ptr<engine::Station> Station;
+			std::weak_ptr<engine::LoopTake> Take;
+			bool IsTake;
+			std::shared_ptr<GuiButton> Button;
+		};
+		const Grip* GripAt(utils::Position2d point) const
+		{
+			if (_pressed) return nullptr;
+			for (const auto& grip : _grips)
+				if (HitButton(*grip.Button, grip.Button->ParentToLocal(point))) return &grip;
+			return nullptr;
+		}
+		const auto& Grips() const { return _grips; }
 		void Update(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const glm::mat4& view, utils::Size2d viewport, bool ctrl,
-			bool stationDitchVisible, bool takeDitchVisible, bool enabled)
+			bool stationDitchVisible, bool takeDitchVisible, bool enabled, bool takeGrips = false, bool moving = false)
 		{
 			_enabled = enabled;
 			if (!ctrl) CancelBinPress();
 			const auto locals = engine::StationManagement::LocalCount(stations);
 			std::vector<Control> next;
+			std::vector<Grip> grips;
+			const auto grip = [&](utils::Position2d bin, const auto& station, std::shared_ptr<engine::LoopTake> take)
+			{
+				auto button = grips.size() < _grips.size() ? _grips[grips.size()].Button : nullptr;
+				if (!button)
+				{
+					auto params = GuiButtonParams::PanelButton(40u);
+					params.Size = params.MinSize = {40u, 36u};
+					params.Text = ":::";
+					params.TintColor = {0.25f, 0.55f, 0.65f};
+					button = std::make_shared<GuiButton>(params);
+					if (_resources) button->InitResources(*_resources, false);
+				}
+				button->SetPosition({bin.X - 44, bin.Y + 6});
+				grips.push_back({station, take, take != nullptr, button});
+			};
 			const auto add = [&](utils::Position3d p, Intent intent, bool bin, bool active)
 			{
 				const auto projected = CableInteraction::ProjectAnchor(view * glm::vec4(p.X, p.Y, p.Z, 1.0f), viewport);
@@ -54,13 +85,17 @@ namespace gui
 				{
 					if (!first) first = station;
 					last = station;
-					if (ctrl && stationDitchVisible)
+					if (ctrl && (stationDitchVisible || enabled || moving))
 					{
 						auto p = station->TopCapModelPosition(); p.Y += 65.0f;
-						add(p, {false, station, {}, {}}, true, locals > 1u);
-						if (!next.empty() && next.back().Action.Remove == station)
-							if (auto label = station->GetGuiRack()->StationLabel())
-								next.back().Button->SetPosition(label->BinPosition(next.back().Button->Position()));
+						if (stationDitchVisible) add(p, {false, station, {}, {}}, true, locals > 1u);
+						if (const auto anchor = CableInteraction::ProjectAnchor(view * glm::vec4(p.X, p.Y, p.Z, 1.0f), viewport))
+						{
+							utils::Position2d bin{static_cast<int>(anchor->x) - 24, static_cast<int>(anchor->y) - 24};
+							if (auto label = station->GetGuiRack()->StationLabel()) bin = label->BinPosition(bin);
+							if (stationDitchVisible) next.back().Button->SetPosition(bin);
+							if ((enabled || moving) && locals > 1u) grip(bin, station, nullptr);
+						}
 					}
 					if (ctrl && takeDitchVisible)
 					{
@@ -72,6 +107,9 @@ namespace gui
 							auto p = stationPosition + take->ModelPosition() * utils::Position3d{stationScale, stationScale, stationScale};
 							p.Y += 65.0f * stationScale;
 							add(p, {false, {}, station, take}, true, !take->IsCaptureCancelled());
+							if (takeGrips && (enabled || moving) && !take->IsCaptureCancelled() &&
+								station->GetLoopTakes().size() > 1 && !next.empty() && next.back().Action.Take == take)
+								grip(next.back().Button->Position(), station, take);
 						}
 					}
 				}
@@ -89,12 +127,15 @@ namespace gui
 			for (auto& old : _controls)
 				if (std::none_of(next.begin(), next.end(), [&](const auto& current) { return current.Button == old.Button; }))
 					old.Button->ReleaseResources();
+			for (auto i = grips.size(); i < _grips.size(); ++i) _grips[i].Button->ReleaseResources();
+			_grips = std::move(grips);
 			_controls = std::move(next);
 		}
 		void InitResources(resources::ResourceLib& resources)
-		{ _resources = &resources; for (auto& c : _controls) c.Button->InitResources(resources, false); }
+		{ _resources = &resources; for (auto& g : _grips) g.Button->InitResources(resources, false); for (auto& c : _controls) c.Button->InitResources(resources, false); }
 		void Draw(base::DrawContext& ctx)
 	{
+		for (auto& g : _grips) g.Button->Draw(ctx);
 		for (auto& c : _controls)
 		{
 			auto opacity = ctx.WithOpacity(c.Button->IsEnabled() ? 1.0f : 0.35f);
@@ -143,7 +184,7 @@ namespace gui
 		}
 		void CancelBinPress() { if (_pressed && _pressed->Bin) { _cancelledRelease = true; Cancel(); } }
 		void Cancel() { if (_pressed) { _cancelledRelease = true; _pressed->Button->ClearPointerState(); } _pressed.reset(); }
-		void ReleaseResources() { Cancel(); for (auto& c : _controls) c.Button->ReleaseResources(); _resources = nullptr; }
+		void ReleaseResources() { Cancel(); for (auto& g : _grips) g.Button->ReleaseResources(); for (auto& c : _controls) c.Button->ReleaseResources(); _resources = nullptr; }
 	private:
 		static bool HitButton(const GuiButton& button, utils::Position2d position)
 	{
@@ -162,6 +203,7 @@ namespace gui
 			return std::make_shared<GuiButton>(p);
 		}
 		struct Control { std::shared_ptr<GuiButton> Button; Intent Action; bool Bin; };
+		std::vector<Grip> _grips;
 		std::vector<Control> _controls;
 		std::optional<Control> _pressed;
 		resources::ResourceLib* _resources = nullptr; // Render-thread resource owner.

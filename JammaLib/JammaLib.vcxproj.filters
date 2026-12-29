@@ -659,6 +659,12 @@
     <ClInclude Include="src\gui\MuteMarquee.h">
       <Filter>src\gui</Filter>
     </ClInclude>
+    <ClInclude Include="src\gui\MoveSlots.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\MoveGesture.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
     <ClInclude Include="src\gui\QuantiserController.h">
       <Filter>src\gui</Filter>
     </ClInclude>
@@ -1277,6 +1283,9 @@
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\MuteMarquee.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\MoveGesture.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\QuantiserController.cpp">

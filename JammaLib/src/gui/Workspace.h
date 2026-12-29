@@ -106,6 +106,7 @@ namespace gui
 		{
 			std::optional<GuiStationControls::Intent> StationControl;
 			std::optional<bool> MuteAll;
+			std::optional<MoveGesture::Request> Move;
 			bool CancelTakeDitch = false, CancelStationRemoval = false;
 		};
 		void InitializeMuteGestures(engine::PerformanceGroupController& controller, engine::PerformanceGroupController::Publish publish)
@@ -146,7 +147,11 @@ namespace gui
 		base::PointerCursor CursorHint(bool altHeld) const;
 		bool NeedsOverdubSourceReleasePick() const noexcept { return _overdubSourceDrag && !_overdubSourceDrag->Clear; }
 		bool OverdubSourceDragActive() const noexcept { return _overdubSourceDrag.has_value(); }
-		bool HasPointerCapture() const noexcept { return _pointer.HasCapture(); }
+		bool MoveOwnsKey(unsigned int key) const
+		{
+			return (_move.Captured() && (key == 27u || key == 9u || key == 'E')) || (_move.Busy() && key == 'Z');
+		}
+		bool HasPointerCapture() const noexcept { return _pointer.HasCapture() || _move.Captured(); }
 		bool QuantisationOwnsPointer() const noexcept { return _interaction.OwnsPointer(); }
 		void CommitFocus() { _focusManager.ClearFocus(); }
 		void CancelBackgroundClick(StationAccess access);
@@ -175,7 +180,7 @@ namespace gui
 		void SynchronizeTempoPrompt(const std::optional<ninjam::NinjamTempoProposal>& prompt) { _tempoPrompt.Synchronize(prompt, _popupManager, _size); }
 		glm::mat4 ViewProjection() const noexcept { return _viewProj; }
 		bool RequestFocus(const std::shared_ptr<base::GuiElement>& editor) { return _focusManager.RequestFocus(editor); }
-		void OpenPopup(std::shared_ptr<base::GuiElement> popup) { _muteMarquee.RequestCancel(); _CancelOverdubSourceDrag(); if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({}); if (_editor) _editor->CancelInput(); _popupManager.Open(std::move(popup)); }
+		void OpenPopup(std::shared_ptr<base::GuiElement> popup) { _move.Cancel(); _muteMarquee.RequestCancel(); _CancelOverdubSourceDrag(); if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({}); if (_editor) _editor->CancelInput(); _popupManager.Open(std::move(popup)); }
 		void ClosePopups() { _popupManager.CloseAll(); }
 		void CloseTopPopup() { _popupManager.Close(); }
 		bool IsSelectionMutePressed() const { return _selector->IsMutePressed(); }
@@ -183,6 +188,12 @@ namespace gui
 		bool OwnsBackgroundClick() const { return _selector->OwnsBackgroundClick(); }
 		const std::shared_ptr<GuiPopup>& StationRemovalConfirmation() const { return _stationDeleteDialog; }
 		void ApplyControlPresentation(engine::SessionControl::Presentation presentation, const std::shared_ptr<base::ActionReceiver>& receiver);
+		void CompleteMoveLocked(bool accepted, std::string reason = {})
+		{
+			_move.Complete(accepted, *_hudPanel);
+			if (!reason.empty()) SetFeedback(std::move(reason));
+			_pointer.InvalidateHover();
+		}
 		InputCommands TakeInputCommands() { return std::exchange(_inputCommands, {}); }
 		actions::ActionResult OnTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
 		actions::ActionResult OnMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
@@ -281,6 +292,8 @@ namespace gui
 		void _CancelOverdubSourceDrag();
 		bool _OverdubSourceDragCurrentLocked(const std::vector<std::shared_ptr<engine::Station>>& stations) const;
 		std::optional<actions::ActionResult> _RouteOverdubSourceTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
+		MoveGesture _move;
+		bool _MoveBlocked(const InputPresentation& presentation) const;
 		MuteMarquee _muteMarquee;
 		MuteMarquee::Context _MarqueeContext(const MuteMarquee::Stations& stations) const;
 		engine::PerformanceGroupController* _muteController = nullptr; // Scene lifetime; only borrowed under its mutex.

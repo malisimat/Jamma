@@ -28,6 +28,7 @@ base::PointerCursor Workspace::CursorHint(bool altHeld) const
 {
 	using Cursor = base::PointerCursor;
 	if (!_editor) return Cursor::Arrow;
+	if (_move.Captured()) return Cursor::Move;
 	const auto button = _interaction.OwnsPointer() ? _ctrlHandleOverlay.ActiveButton()
 		: _ctrlHeld && _interaction.EditModeActive() && !_editor->IsEngaged() && !PopupOpen() ? _ctrlHandleOverlay.HitTestButton(_cursorPos) : -1;
 	if (button >= 0) return button == 0 ? Cursor::Horizontal : Cursor::Vertical;
@@ -538,8 +539,8 @@ void Workspace::InitDynamicResourcesLocked(ResourceLib& resourceLib, const std::
 	const auto depth = _selector->CurrentSelectDepth();
 	const bool stationDitchVisible = depth == base::DEPTH_STATION;
 	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE || depth == base::DEPTH_LOOP;
-	_stationControls.Update(stations, _viewProj, _size, ctrlHeld, stationDitchVisible, takeDitchVisible,
-		controlsAvailable);
+	_stationControls.Update(stations, _viewProj, _size, ctrlHeld || _move.Captured(), stationDitchVisible, takeDitchVisible,
+		controlsAvailable, depth == DEPTH_LOOPTAKE, _move.Captured());
 	_stationControls.InitResources(resourceLib);
 	// Confirmation dialogs are created in response to input, after the initial
 	// resource pass. Initialise them on the render thread before drawing.
@@ -568,7 +569,16 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	const bool mainChanged = _mainPanel && _mainPanel->AdvanceAnimation(elapsed);
 	const bool selectionChanged = _selectionPanel && _selectionPanel->AdvanceAnimation(elapsed);
 	if (mainChanged || selectionChanged) _pointer.InvalidateHover();
-	bool stationsMoved = false;
+	if (_move.Captured() && (presentation.Quitting || presentation.RigSaveInProgress || presentation.StationChangePending ||
+		PopupOpen() || IsEditingText() || _editor->IsEngaged() || !_move.Current(_selector->CurrentSelectDepth(), stations, *_hudPanel)))
+	{
+		_move.Cancel();
+		_pointer.InvalidateHover();
+	}
+	const bool moving = _move.Advance(elapsed, _size, *_hudPanel);
+	_hudPanel->ShowMoveGrips((presentation.CtrlHeld && presentation.StationControlsAvailable && !_move.Busy()) ||
+		(_move.Busy() && _move.List() == MoveGesture::Kind::Triggers));
+	bool stationsMoved = moving;
 	for (const auto& station : stations) stationsMoved |= station->AdvancePresentationMove(elapsed);
 	const auto previousViewProjection = _viewProj;
 	UpdateViewProjectionLocked(stations);
@@ -587,8 +597,8 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 				!station->IsRemote() && !_popupManager.IsOpen() && !_editor->IsEngaged() && !presentation.StationChangePending && !presentation.RigSaveInProgress,
 				!presentation.RigEditsEnabled);
 		}
-	_stationControls.Update(stations, _viewProj, _size, presentation.CtrlHeld, stationDitchVisible, takeDitchVisible,
-		presentation.StationControlsAvailable);
+	_stationControls.Update(stations, _viewProj, _size, presentation.CtrlHeld || _move.Captured(), stationDitchVisible, takeDitchVisible,
+		presentation.StationControlsAvailable, depth == DEPTH_LOOPTAKE, _move.Captured());
 	if (stationsMoved || cameraMoved)
 	{
 		_pointer.InvalidateHover();
@@ -743,8 +753,42 @@ std::optional<ActionResult> Workspace::_RouteOverdubSourceTouch(TouchAction acti
 	return ActionResult{true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, _hudPanel};
 }
 
+bool Workspace::_MoveBlocked(const InputPresentation& presentation) const
+{
+	return presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen ||
+		presentation.QuantisationResetRequested || PopupOpen() || IsEditingText() || _editor->IsEngaged();
+}
+
 actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
 {
+	if (_move.Captured())
+	{
+		std::scoped_lock lock(access.Mutex);
+		_cursorPos = action.Position;
+		if (_MoveBlocked(presentation) || !_move.Current(_selector->CurrentSelectDepth(), access.Stations, *_hudPanel))
+		{
+			_move.Cancel();
+			_move.ConsumeRelease(action);
+		}
+		else _inputCommands.Move = _move.Release(action);
+		if (!_move.Captured()) _pointer.InvalidateHover();
+		return {true};
+	}
+	if (_move.ConsumeRelease(action)) return {true};
+	if (_ctrlHeld && !_MoveBlocked(presentation) && !_move.Busy() && !_vstCtrlHover && !_pointer.HasCapture() &&
+		!_muteMarquee.HandlesInput() && !_overdubSourceDrag && !_interaction.OwnsPointer() && !CameraDragging() &&
+		!_isSceneTouching && !_selector->OwnsBackgroundClick() && _hudPanel && !_hudPanel->HasCableDrag() &&
+		!_hudPanel->HasLabelPress() && _ctrlHandleOverlay.HitTestButton(action.Position) < 0)
+	{
+		std::scoped_lock lock(access.Mutex);
+		if (_move.Press(action, _selector->CurrentSelectDepth(), access.Stations, _stationControls, *_hudPanel))
+		{
+			_cursorPos = action.Position;
+			_pointer.InvalidateHover();
+			_camera.HumanActivity(Timer::GetTime());
+			return {true};
+		}
+	}
 	if (_muteMarquee.HandlesInput())
 	{
 		std::scoped_lock lock(access.Mutex);
@@ -773,6 +817,16 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 
 actions::ActionResult Workspace::OnMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
 {
+	if (_move.Captured())
+	{
+		std::scoped_lock lock(access.Mutex);
+		_cursorPos = action.Position;
+		if (_MoveBlocked(presentation) || !_move.Current(_selector->CurrentSelectDepth(), access.Stations, *_hudPanel))
+			_move.Cancel();
+		else _move.Move(action, *_hudPanel);
+		_pointer.InvalidateHover();
+		return {true};
+	}
 	if (_muteMarquee.HandlesInput())
 	{
 		if (action.Touch != TouchAction::TOUCH_MOUSE) return {true};
@@ -1693,6 +1747,11 @@ QuantisationInteractionContext Workspace::InteractionContextLocked(unsigned int 
 actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess access, const InputPresentation& presentation,
 	bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard)
 {
+	if (MoveOwnsKey(action.KeyChar))
+	{
+		if (action.KeyChar == 27u) { _move.Cancel(); InvalidateHover2d(); }
+		return {true};
+	}
 	if (_racks->ConsumeTemplateRelease(action)) return {true};
 	if (_overdubSourceDrag)
 	{
@@ -1722,7 +1781,7 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 			_popupManager.IsOpen() || _focusManager.IsEditingText() || (*_editor).IsEditingText();
 		{
 			std::scoped_lock lock(access.Mutex);
-			const bool rackCtrl = _ctrlHeld && !contextualText && !_editor->IsEngaged() &&
+			const bool rackCtrl = !_move.Captured() && _ctrlHeld && !contextualText && !_editor->IsEngaged() &&
 				!_interaction.OwnsPointer() && !_pointer.Captured() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
 			_UpdateVstCtrlHoverLocked(access.Stations, rackCtrl);
 			_interaction.OnCtrlModifierChanged(_ctrlHeld && !contextualText && !_vstCtrlHover && !hudCapture, action.GetActionTime(),
@@ -1931,6 +1990,7 @@ void Workspace::ReleaseQuantisationInput(StationAccess access, const InputPresen
 
 void Workspace::ReleaseQuantisationInputLocked(StationAccess access, const InputPresentation& presentation)
 {
+	_move.Cancel();
     if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({});
 	_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
 	_CancelOverdubSourceDrag();
@@ -1995,6 +2055,7 @@ void Workspace::UpdateSelectDepth(unsigned int depth, StationAccess access, cons
 		depth = (unsigned int)DEPTH_LOOP;
 
 	auto selectDepth = (SelectDepth)depth;
+	if (_selector->CurrentSelectDepth() != selectDepth) _move.Cancel();
 	_selector->SetSelectDepth(selectDepth);
 
 	for (auto& station : access.Snapshot())
@@ -2059,6 +2120,7 @@ void Workspace::OpenStationRemoval(const std::string& name, const std::shared_pt
 void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shared_ptr<Station>>& stations,
 	const std::shared_ptr<Station>& removed, const std::shared_ptr<Station>& added, std::size_t affectedBindings)
 {
+	_move.Cancel();
 	_muteMarquee.CancelLocked(_MarqueeContext(stations));
 	_CancelOverdubSourceDrag();
 	_selector->ClearBackgroundClick();

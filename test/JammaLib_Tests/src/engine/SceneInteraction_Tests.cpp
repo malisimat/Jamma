@@ -2,6 +2,7 @@
 #include "SceneTestFixture.h"
 #include "../gui/LoopGridEditorTestAccess.h"
 
+#include <glm/ext.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -872,4 +873,91 @@ TEST(SceneReset, ConnectedEmptyPreservesTimingAndEachDisconnectClearsOnce) {
 	scene.PumpEmptyLocalContentForTest();
 	EXPECT_FALSE(scene.HasTimingForTest());
 	EXPECT_TRUE(scene.IsSceneResetForTest());
+}
+
+TEST(MoveSlots, EverySmallSubsetPreservesMembershipBothRelativeOrdersAndGaps)
+{
+	for (int n = 1; n <= 8; ++n)
+		for (int mask = 1; mask < (1 << n); ++mask)
+		{
+			std::vector<int> moving, others;
+			for (int i = 0; i < n; ++i) ((mask >> i) & 1 ? moving : others).push_back(i);
+			for (int d = -n; d <= n; ++d)
+			{
+				const auto order = gui::MoveSlots::Order(n, moving, d);
+				std::vector<int> moved, rest;
+				for (int i = 0; i < n; ++i)
+				{
+					ASSERT_GE(order[i], 0);
+					ASSERT_LT(order[i], n);
+					((mask >> order[i]) & 1 ? moved : rest).push_back(order[i]);
+					if (!d) EXPECT_EQ(i, order[i]);
+				}
+				EXPECT_EQ(moving, moved);
+				EXPECT_EQ(others, rest);
+				if (d == n) EXPECT_TRUE(std::equal(moving.rbegin(), moving.rend(), order.rbegin()));
+				if (d == -n) EXPECT_TRUE(std::equal(moving.begin(), moving.end(), order.begin()));
+			}
+		}
+}
+
+TEST(MoveSlots, ReversesImmediatelyAfterCompressionFromEitherGripAndResistsJitter)
+{
+	for (const int grip : {1, 3})
+	{
+		gui::MoveSlots slots({0, 100, 200, 300, 400, 500, 600, 700}, {1, 3}, grip);
+		EXPECT_FALSE(slots.Travel(51));
+		EXPECT_TRUE(slots.Travel(4));
+		EXPECT_FALSE(slots.Travel(-6));
+		slots.Travel(251);
+		EXPECT_EQ((std::vector<int>{0, 2, 4, 5, 1, 6, 3, 7}), slots.Current());
+		slots.Travel(100);
+		const std::vector<int> nearEnd{0, 2, 4, 5, 6, 1, 7, 3};
+		EXPECT_EQ(nearEnd, slots.Current());
+		slots.Travel(1000);
+		EXPECT_FLOAT_EQ(grip == 1 ? 6.0f : 7.0f, slots.GrabbedPosition());
+		EXPECT_EQ((std::vector<int>{0, 2, 4, 5, 6, 7, 1, 3}), slots.Current());
+		slots.Travel(-100);
+		EXPECT_EQ(nearEnd, slots.Current());
+		slots.Travel(-400);
+		EXPECT_EQ((std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7}), slots.Current());
+		slots.Travel(-1000);
+		EXPECT_FLOAT_EQ(grip == 1 ? 0.0f : 1.0f, slots.GrabbedPosition());
+		EXPECT_EQ((std::vector<int>{1, 3, 0, 2, 4, 5, 6, 7}), slots.Current());
+	}
+}
+
+TEST(Scene, MovingStationGripPreviewsOnlyAndConsumesLostCaptureRelease)
+{
+	const auto a = MakeTestStation("A"), b = MakeTestStation("B");
+	a->SetModelPosition({-300, 0, 0});
+	b->SetModelPosition({300, 0, 0});
+	a->Select();
+	b->Select();
+	gui::GuiHudParams params;
+	params.Size = {1000, 800};
+	auto hud = std::make_shared<gui::GuiHud>(params);
+	gui::GuiStationControls controls;
+	const auto view = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f));
+	controls.Update({a, b}, view, params.Size, true, false, false, true);
+	ASSERT_EQ(2u, controls.Grips().size());
+	const auto start = controls.Grips().front().Button->Position() + utils::Position2d{5, 5};
+	const auto end = start + utils::Position2d{350, 0};
+	gui::MoveGesture gesture;
+	auto down = MakeSceneTouch(TouchAction::TOUCH_DOWN, start, 0, LeftMouseButtonMask);
+	auto up = MakeSceneTouch(TouchAction::TOUCH_UP, end, 0, 0);
+	ASSERT_TRUE(gesture.Press(down, base::DEPTH_LOOP, {a, b}, controls, *hud));
+	gesture.Move(MakeSceneTouchMove(end, LeftMouseButtonMask), *hud);
+	EXPECT_FLOAT_EQ(300, a->PresentationModelPosition().X);
+	EXPECT_FLOAT_EQ(-300, a->ModelPosition().X);
+	EXPECT_FALSE(gesture.Current(base::DEPTH_LOOP, {a, MakeTestStation("B")}, *hud));
+	gesture.Move(MakeSceneTouchMove(end, 0), *hud);
+	EXPECT_FALSE(gesture.Captured());
+	EXPECT_TRUE(gesture.ConsumeRelease(up));
+	gesture.Advance(0.2f, params.Size, *hud);
+	EXPECT_FLOAT_EQ(-300, a->PresentationModelPosition().X);
+	EXPECT_TRUE(a->IsSelected() && b->IsSelected());
+	ASSERT_TRUE(gesture.Press(down, base::DEPTH_STATION, {a, b}, controls, *hud));
+	gesture.Move(MakeSceneTouchMove(end, LeftMouseButtonMask), *hud);
+	EXPECT_FALSE(gesture.Release(up)); // Both selected at Station depth.
 }
