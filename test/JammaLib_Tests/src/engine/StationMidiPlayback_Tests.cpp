@@ -855,7 +855,8 @@ public:
 		PreparedState state;
 		auto loop = std::make_shared<midi::MidiLoop>();
 		const std::array source{MidiEvent::MakeNoteOn(0, 0, 60, 80), MidiEvent{100, 0xb0, 64, 127},
-			MidiEvent::MakeNoteOff(200, 0, 60), MidiEvent{500, 0xb0, 64, 0}};
+			MidiEvent::MakeNoteOff(200, 0, 60), MidiEvent{275, 0xe0, 13, 70},
+			MidiEvent{276, 0xb0, 1, 45}, MidiEvent{500, 0xb0, 64, 0}};
 		loop->ReplaceRecordedEvents(source.data(), source.size(), 8000);
 		midi::MidiQuantisationSettings grid;
 		grid.GrainSamps = 2000;
@@ -886,6 +887,12 @@ public:
 		_InvalidateScheduledMidiAtBlockStart(state, 300);
 		loop->ReadBlock(300, 201, sink);
 		_DrainScheduledMidi(state, 300, 251);
+		EXPECT_EQ(1, std::count_if(plugin->Events.begin(), plugin->Events.end(), [](const auto& e) {
+			return e.sampleOffset == 350 && e.status == 0xe0 && e.data1 == 13 && e.data2 == 70;
+		}));
+		EXPECT_EQ(1, std::count_if(plugin->Events.begin(), plugin->Events.end(), [](const auto& e) {
+			return e.sampleOffset == 350 && e.status == 0xb0 && e.data1 == 1 && e.data2 == 45;
+		}));
 		EXPECT_FALSE(binding->AudibleHeld.any());
 		EXPECT_FALSE(binding->AudibleSustain.any());
 		EXPECT_FALSE(binding->Held.any());

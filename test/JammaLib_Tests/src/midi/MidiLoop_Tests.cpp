@@ -954,6 +954,15 @@ TEST(MidiLoop, ArpDeliveryPinsGridAndRejectsDenseOrExhaustedPublication) {
 	ASSERT_EQ(2u, sink.events.size());
 	EXPECT_TRUE(sink.events.front().IsNoteOff());
 	EXPECT_EQ(80, sink.events.back().data2);
+
+	loop->StartRecord();
+	grid.GrainSamps = 16;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	loop->InheritArp(lesson.Finish());
+	loop->ReplaceRecordedEvents(raw.data(), raw.size(), 8000);
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	EXPECT_TRUE(loop->ArpTooDense());
+	EXPECT_EQ(80, loop->ProjectPlaybackEvents().front().data2);
 }
 
 TEST(MidiLoop, ArpShiftedReleaseAtZeroDoesNotResurrectThePreviousLap) {
@@ -972,6 +981,15 @@ TEST(MidiLoop, ArpShiftedReleaseAtZeroDoesNotResurrectThePreviousLap) {
 	ASSERT_EQ(2u, projected.size());
 	EXPECT_EQ(7000u, projected.front().sampleOffset);
 	EXPECT_EQ(7750u, projected.back().sampleOffset);
+
+	grid.PhaseOffsetSamps = 0;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	const std::array tail{MidiEvent{0, 0xb0, 64, 127}, MidiEvent{2000, 0xb0, 64, 0},
+		MidiEvent::MakeNoteOn(6000, 0, 60, 80)};
+	loop->ReplaceRecordedEvents(tail.data(), tail.size(), 8000);
+	const auto clipped = loop->ProjectPlaybackEvents();
+	ASSERT_EQ(4u, clipped.size());
+	EXPECT_EQ(6000u, clipped.front().sampleOffset);
 }
 
 TEST(MidiLoop, ArpBypassChasesPedalTailsEvenAfterSkippedDryPublication) {

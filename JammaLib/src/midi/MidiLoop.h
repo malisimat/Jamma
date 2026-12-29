@@ -440,7 +440,8 @@ namespace midi
 		bool SetArp(const std::optional<ArpPattern>& pattern);
 		std::optional<ArpPattern> Arp() const noexcept;
 		std::uint64_t ArpRevision() const noexcept { return _arpRevision.load(); }
-		bool ArpTooDense() const noexcept { return _arpTooDense.load(); }
+		bool ArpTooDense() const noexcept;
+		bool LastPreparationTooDense() const noexcept { return _arpTooDense.load(); }
 		bool ArpRateOverflow() const noexcept { return _arpRateOverflow.load(); }
 		bool ArpApplying() const noexcept { const auto state = PublishedStateAtAudioBoundary(); return state && _heardRevision.load() != state->Revision; }
 		bool ArpWaitingForGrid() const noexcept;
@@ -554,6 +555,8 @@ namespace midi
 			std::uint8_t startKind, std::uint16_t soundingRoot, std::uint16_t attackRoot) noexcept;
 		static void AdvanceChaseState(ChaseState& state, const MidiEvent& event,
 			std::uint8_t startKind, std::uint16_t root, std::uint16_t owner) noexcept;
+		static std::size_t ControllerSlot(const MidiEvent& event) noexcept;
+		static void ChaseControllers(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept;
 		static void BuildChaseHead(PlaybackSnapshot& snapshot, bool quantised) noexcept;
 		bool ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink, bool routeChase = false) noexcept;
 		class OwnerPublicationGuard

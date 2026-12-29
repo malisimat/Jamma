@@ -1022,6 +1022,7 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
 		}
 		_heldFlushRequested.exchange(false, std::memory_order_seq_cst);
 		_chasedTails.reset();
+		if (_chaseArpTransition) ChaseControllers(globalSample, *snapshot, sink);
 		_relocationChaseRetry = !ChaseAtCursor(globalSample, *snapshot, sink);
 		_relocationChaseRequested = false;
 	}
@@ -2016,6 +2017,60 @@ void MidiLoop::BuildChaseHead(PlaybackSnapshot& snapshot, bool quantised) noexce
 	}
 }
 
+std::size_t MidiLoop::ControllerSlot(const MidiEvent& event) noexcept
+{
+	// Reconstruct absolute values only. Never replay channel-mode commands,
+	// RPN/NRPN selectors and data entry, or the separately owned pedal.
+	const auto base = 128u * event.Channel();
+	switch (event.MessageType())
+	{
+	case 0xb0:
+		if (event.data1 < 120 && event.data1 != 64 && event.data1 != 6 && event.data1 != 38
+			&& (event.data1 < 96 || event.data1 > 101))
+			return base + event.data1;
+		break;
+	case 0xd0: return base + 120; // Channel pressure.
+	case 0xe0: return base + 121; // Pitch bend.
+	}
+	return TotalNoteSlots;
+}
+
+void MidiLoop::ChaseControllers(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept
+{
+	const auto* events = snapshot.PlaybackViewActive ? snapshot.Quantised.data() : snapshot.Raw.data();
+	const auto count = snapshot.PlaybackViewActive ? snapshot.PlaybackEventCount : snapshot.EventCount;
+	const auto offset = sample % snapshot.LoopLengthSamps;
+	// Both views are in playback order. Mark the last assignment in the
+	// circular lap and replay in source order before reconstructing notes.
+	std::bitset<TotalNoteSlots> seen;
+	std::bitset<2 * DefaultCapacity> replay;
+	std::size_t split = 0;
+	while (split < count && events[split].sampleOffset <= offset) ++split;
+	auto mark = [&](std::size_t begin, std::size_t end) {
+		while (end > begin)
+		{
+			const auto& event = events[--end];
+			const auto slot = ControllerSlot(event);
+			if (slot == TotalNoteSlots || seen[slot] || event.sampleOffset >= snapshot.LoopLengthSamps) continue;
+			seen.set(slot);
+			if (event.sampleOffset != offset) replay.set(end); // Exact cursor events play normally.
+		}
+	};
+	mark(0, split);
+	mark(split, count);
+	auto emit = [&](std::size_t begin, std::size_t end) {
+		for (auto i = begin; i < end; ++i)
+			if (replay[i])
+			{
+				auto event = events[i];
+				event.sampleOffset = sample;
+				sink.TryOnEvent(event);
+			}
+	};
+	emit(split, count);
+	emit(0, split);
+}
+
 bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot,
 	IMidiSink& sink, bool routeChase) noexcept
 {
@@ -2465,6 +2520,18 @@ std::optional<MidiLoop::PlaybackPublication> MidiLoop::DeliveryState() const noe
 	return PlaybackPublication{_deliveryImage->Revision, _deliveryImage->RecoveryEpoch};
 }
 
+bool MidiLoop::ArpTooDense() const noexcept
+{
+	if (LastPreparationTooDense()) return true;
+	// A mandatory recording replacement may publish dry while retaining
+	// an enabled phrase. An unchanged grid notification cannot make it audible.
+	const auto* dry = AcquirePlaybackSnapshot();
+	if (!dry) return false;
+	const bool fallback = dry->Pattern && dry->Pattern->Enabled && dry->TakeGrid.GridInterval() && !dry->Generated;
+	ReleasePlaybackSnapshot();
+	return fallback;
+}
+
 bool MidiLoop::ArpWaitingForGrid() const noexcept
 {
 	const auto* dry = AcquirePlaybackSnapshot();
@@ -2485,12 +2552,19 @@ bool MidiLoop::FitsDeliveryBudget(const PlaybackSnapshot& view, std::uint32_t wi
 	std::vector<std::uint64_t> times;
 	for (const auto& owner : view.Owners)
 		if (std::uint64_t(owner.Start) + owner.Duration == length) times.push_back(0);
+	std::bitset<TotalNoteSlots> controllers;
 	for (std::size_t i = 0; i < view.PlaybackEventCount; ++i)
+	{
 		times.push_back(view.Quantised[i].sampleOffset);
+		const auto slot = ControllerSlot(view.Quantised[i]);
+		if (slot != TotalNoteSlots) controllers.set(slot);
+	}
 	const auto count = times.size();
 	// VST queues have 256 events, 64 reserved releases. Leave headroom
 	// for an eleven-note chase and retirement before accepting a new image.
-	constexpr unsigned limit = 256 - 64 - 22;
+	constexpr unsigned available = 256 - 64 - 22;
+	if (controllers.count() > available) return false;
+	const auto limit = available - controllers.count();
 	const auto whole = window / length * count;
 	if (whole > limit) return false;
 	if (window % length == 0) return true;

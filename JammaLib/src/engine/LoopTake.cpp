@@ -4195,7 +4195,7 @@ bool LoopTake::_ApplyMidiQuantisation(const MidiLoopSnapshot& loops)
 	{
 		if (!loop) continue;
 		if (!loop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled())
-			&& !loop->ArpTooDense()) applied = false;
+			&& !loop->LastPreparationTooDense()) applied = false;
 		loop->QueueModelUpdateFromEvents(displayLength, true);
 	}
 	return applied;
@@ -4220,7 +4220,7 @@ void LoopTake::_PublishMidiLoopSnapshot()
 	for (const auto& loop : *state)
 		if (loop)
 			while (!loop->SetQuantisation(settings, transportStart,
-				_ForcedMidiQuantisationEnabled()) && !loop->ArpTooDense())
+				_ForcedMidiQuantisationEnabled()) && !loop->LastPreparationTooDense())
 				std::this_thread::yield();
 	_midiLoopSnapshot.store(std::move(state), std::memory_order_release);
 	_promotionTopologyGate.store(0u, std::memory_order_seq_cst);
