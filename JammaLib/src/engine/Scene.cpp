@@ -734,6 +734,13 @@ void Scene::OnJobTick(Time curTime)
 	}
 	_AdvanceRigPublication();
 	_operation.PumpMidi({ _sceneMutex, _stations });
+	{
+		std::scoped_lock lock(_sceneMutex);
+		if (const auto rig = _rigCoordinator.Accepted())
+			_workspace->Arp().Pump(_sceneMutex, _stations, *rig, *_inputSubsystem, _operation.HoldsWriter() ||
+				!_inputSubsystem->ArpGateOpen(rig->Revision));
+		else _workspace->Arp().Reset();
+	}
 	_operation.PumpSerial({ _sceneMutex, _stations });
 	_ConsumeTriggerOutcomes();
 	_UpdateRecordedPlaybackCompensation();
@@ -1216,6 +1223,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
 		_performanceGroups.ResetKeys();
 		_performanceGroups.CancelPending();
 		_audioEngine->PublishGroupMuteApplication(nullptr);
+		_workspace->Arp().Reset(true);
 		_workspace->OnFocusLostLocked({ _sceneMutex, _stations }, _WorkspaceInputPresentation());
 		for (const auto& station : _stations)
 		{
@@ -1958,6 +1966,7 @@ void Scene::OnInputFocusLost()
 		else _inputSubsystem->HandleChannelOverrideKey(release, _stations);
 	}
 	_performanceGroups.ResetKeys();
+	_workspace->Arp().Reset();
 	_workspace->OnFocusLostLocked({ _sceneMutex, _stations }, _WorkspaceInputPresentation());
 }
 
@@ -2309,6 +2318,11 @@ void Scene::_CompleteWorkspaceInput()
 
 ActionResult Scene::OnAction(TouchAction action)
 {
+	if (!_operation.HoldsWriter() && !_operation.RigSaveDialogOpen() && !_workspace->PopupOpen())
+	{
+		std::scoped_lock lock(_sceneMutex);
+		if (_workspace->Arp().Touch(action)) return {true};
+	}
 	const auto result = _workspace->OnTouch(action, { _sceneMutex, _stations }, _WorkspaceInputPresentation());
 	_CompleteWorkspaceInput();
 	return result;
@@ -2336,6 +2350,10 @@ ActionResult Scene::OnAction(KeyAction action)
 	const bool freshLearnKey = _workspace->PrepareKeyboard(action, { _sceneMutex, _stations });
 	const bool contextual = _operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
 		_workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged();
+	{
+		std::scoped_lock lock(_sceneMutex);
+		if (_workspace->Arp().Key(action, contextual)) return {true};
+	}
 	const auto inputRig = _rigCoordinator.Accepted();
 	const bool admissionOpen = !_isSceneQuitting.load(std::memory_order_acquire) && inputRig &&
 		_inputSubsystem->TryAcceptUiRigTriggerInput(inputRig->Revision);

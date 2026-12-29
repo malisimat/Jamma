@@ -656,6 +656,7 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 				ingress.data2 = data2;
 				ingress.flags = 0u;
 				const auto rigRevision = notification->RigRevision.load(std::memory_order_acquire);
+				if (endpoint->Arp->Divert(ingress, rigRevision)) return;
 				const auto liveEvent = DeriveStationEvent(ingress,
 					_LiveMidiConfigAffectsLive(inputConfig) ? _LiveMidiConfigForcedChannel(inputConfig) : 0u);
 				endpoint->Ingress.Push({ ingress, rigRevision, timestamp.EventMicros,
@@ -1730,4 +1731,13 @@ void MidiRouter::_DispatchAvailableLiveMidi() noexcept
 
 	if (_liveMidiDispatchNotification && _liveMidiDispatchNotification->WorkEvent)
 		SetEvent(_liveMidiDispatchNotification->WorkEvent);
+}
+
+midi::MidiRouter::ArpPorts midi::MidiRouter::TeachingInputs() const
+{
+	ArpPorts ports;
+	if (const auto endpoints = _midiInputs.load())
+		for (const auto& endpoint : *endpoints)
+			if (endpoint) ports.emplace_back(endpoint->ConfiguredName, endpoint->Arp);
+	return ports;
 }

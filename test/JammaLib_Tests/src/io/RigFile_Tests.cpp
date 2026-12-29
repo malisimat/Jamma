@@ -529,3 +529,18 @@ TEST(RigFile, MidiSeamWindowDefaultsValidatesAndRoundTrips)
 		EXPECT_FALSE(RigFile::FromStream(std::stringstream(json))) << value;
 	}
 }
+
+TEST(RigFile, ArpReservesBothPedalEdgesWithoutReplacingTriggers)
+{
+	auto rig = RigFileTest::Read(RigFileTest::Trigger("[" + RigFileTest::Midi("cc", 81, "1") + "]"));
+	ASSERT_TRUE(rig);
+	rig->User.Midi.ArpDevice = "TriggerPad";
+	rig->User.Midi.ArpCC = 81;
+	EXPECT_FALSE(RigFile::Validate(*rig));
+	rig->User.Midi.ArpCC = 82;
+	std::stringstream out;
+	ASSERT_TRUE(RigFile::ToJsonStream(*rig, out));
+	const auto loaded = RigFile::FromStream(std::move(out));
+	ASSERT_TRUE(loaded);
+	EXPECT_EQ(loaded->User.Midi, rig->User.Midi);
+}

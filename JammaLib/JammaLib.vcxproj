@@ -274,6 +274,7 @@
     <ClInclude Include="src\gui\QuantiserController.h" />
     <ClInclude Include="src\gui\SceneSelector.h" />
     <ClInclude Include="src\gui\GuiRadio.h" />
+    <ClInclude Include="src\gui\ArpControls.h" />
     <ClInclude Include="src\gui\GuiPerformanceGroupRow.h" />
     <ClInclude Include="src\gui\GuiRack.h" />
     <ClInclude Include="src\gui\GuiVstRack.h" />
@@ -458,6 +459,7 @@
     <ClInclude Include="src\midi\AutomationPlayback.h" />
     <ClInclude Include="src\midi\CaptureHistory.h" />
     <ClInclude Include="src\midi\MidiDelivery.h" />
+    <ClInclude Include="src\midi\ArpInput.h" />
     <ClInclude Include="src\midi\MidiArp.h" />
     <ClInclude Include="src\midi\MidiLoop.h" />
     <ClInclude Include="src\midi\MidiOverdub.h" />
@@ -528,6 +530,7 @@
     <ClCompile Include="src\gui\QuantiserController.cpp" />
     <ClCompile Include="src\gui\SceneSelector.cpp" />
     <ClCompile Include="src\gui\GuiRadio.cpp" />
+    <ClCompile Include="src\gui\ArpControls.cpp" />
     <ClCompile Include="src\gui\GuiPerformanceGroupRow.cpp" />
     <ClCompile Include="src\gui\GuiRack.cpp" />
     <ClCompile Include="src\gui\GuiVstRack.cpp" />

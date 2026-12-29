@@ -511,6 +511,17 @@ namespace engine
 		std::vector<std::shared_ptr<midi::MidiLoop>> GetMidiLoopSnapshot() const;
 		// Job-side completed-loop edit boundary. Capture, finalisation and quantisation
 		// share _midiCaptureMutex; the audio callback reads only the loop snapshot.
+		struct ArpStream
+		{
+			std::shared_ptr<midi::MidiLoop> Loop;
+			std::string Device;
+			unsigned Channel;
+			std::uint64_t Close;
+			std::optional<std::uint32_t> Attack;
+			bool Closing;
+		};
+		std::vector<ArpStream> ArpStreams() const;
+		bool PublishArp(const std::shared_ptr<midi::MidiLoop>& loop, const std::optional<midi::ArpPattern>& pattern);
 		bool PublishMidiEdit(const std::shared_ptr<midi::MidiLoop>& loop,
 			const midi::MidiLoop::EditState& edit,
 			std::uint64_t* acceptedRevision = nullptr, midi::MidiLoop::EditState* accepted = nullptr);
@@ -663,7 +674,7 @@ namespace engine
 		gui::GuiRackParams _GetRackParams(utils::Size2d size);
 		bool _RecordMidiEventUnlocked(const midi::MidiEvent& ev,
 			const std::string& device,
-			std::uint32_t globalSampleNow) noexcept;
+			std::uint32_t globalSampleNow, bool seed = false) noexcept;
 		std::optional<bool> _ForcedMidiQuantisationEnabled() const noexcept;
 		void _RequestMidiQuantisationUpdate() noexcept;
 		void _UpdateLoops();
@@ -873,7 +884,9 @@ namespace engine
         // Capture mutex/job owner owns provisional events and close intent. Callback
         // observes only the pending scalar; cancellation uses existing take lifetime.
         std::atomic<bool> _midiTriggerCapturePending{ false };
-        bool _midiCaptureCloseRequested = false;
+        std::uint64_t _arpClose = 0;
+		std::vector<std::vector<std::uint32_t>> _arpAttacks;
+		bool _midiCaptureCloseRequested = false;
         unsigned long _midiCaptureFinalLength = 0ul;
         unsigned long _midiCaptureFinalIndex = 0ul;
         LoopTakeState _midiCaptureFinalState = STATE_RECORDING;

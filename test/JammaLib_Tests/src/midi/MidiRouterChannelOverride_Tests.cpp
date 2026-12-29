@@ -234,3 +234,39 @@ TEST(MidiRouterChannelOverride, StaleAndUntaggedIngressCannotCrossRoutingRevisio
 	EXPECT_FALSE(midi::MidiRouter::IsCurrentRigIngressRevision(13u, 12u));
 	EXPECT_FALSE(midi::MidiRouter::IsCurrentRigIngressRevision(0u, 12u));
 }
+
+TEST(MidiRouter, ArpPedalGatesBothConsumersBeforePumpAndOwnsTrailingReleases)
+{
+	midi::ArpInput keys, other;
+	keys.Controller = 81;
+	keys.Prepare(1, 7);
+	auto send = [&](midi::MidiEvent event) { return keys.Divert(event, 7); };
+	const midi::MidiEvent pedal{0, 0xb0, 81, 127};
+	const auto on = midi::MidiEvent::MakeNoteOn(0, 3, 60, 117);
+	EXPECT_TRUE(send(pedal));
+	EXPECT_TRUE(send(pedal));
+	EXPECT_TRUE(send(on));
+	EXPECT_TRUE(send({0, 0xb3, 64, 127}));
+	EXPECT_FALSE(other.Divert(on, 7));
+	EXPECT_TRUE(send({0, 0xb0, 81, 0}));
+	EXPECT_TRUE(send(pedal));
+	ASSERT_EQ(midi::ArpInput::Finished, keys.State());
+	EXPECT_FALSE(send(midi::MidiEvent::MakeNoteOn(0, 4, 60, 50)));
+	EXPECT_TRUE(send(midi::MidiEvent::MakeNoteOn(0, 3, 60, 0)));
+	EXPECT_TRUE(send({0, 0xb3, 64, 0}));
+	midi::ArpInput::Item item;
+	ASSERT_TRUE(keys.Notes.Pop(item));
+	EXPECT_EQ(117, item.Event.data2);
+	EXPECT_FALSE(keys.Notes.Pop(item));
+	keys.Prepare(2, 7);
+	keys.Toggle();
+	EXPECT_EQ(midi::ArpInput::Busy, keys.State());
+	EXPECT_FALSE(send(midi::MidiEvent::MakeNoteOff(0, 4, 60)));
+	keys.Prepare(3, 7);
+	keys.Toggle();
+	for (unsigned i = 0; i < 256; ++i) ASSERT_TRUE(send(on));
+	EXPECT_EQ(midi::ArpInput::Failed, keys.State());
+	keys.Cancel();
+	EXPECT_TRUE(send(midi::MidiEvent::MakeNoteOff(0, 3, 60)));
+	EXPECT_FALSE(send(on));
+}

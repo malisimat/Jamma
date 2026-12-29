@@ -182,6 +182,8 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 		_mainPanel->Draw(ctx);
 		_selectionPanel->Draw(ctx);
 	}
+	_arp.TransferUndo(_undoHistory);
+	if (!_popupManager.IsOpen()) _arp.Draw(ctx, _size, _cursorPos, _editor->TargetMidiLoop());
 	_popupManager.Draw(ctx);
 
 	_compositor.EndOverlay(glCtx);
@@ -424,6 +426,7 @@ void Workspace::InitResourcesLocked(ResourceLib& resourceLib, bool forceInit,
 {
 
 	_compositor.InitResources(resourceLib, forceInit);
+	_arp.Init(resourceLib, forceInit);
 	_editor->InitResources(resourceLib, forceInit);
 	_selector->InitResources(resourceLib, forceInit);
 	for (auto& child : _guiChildren)
@@ -443,6 +446,7 @@ void Workspace::ReleaseResources()
 {
 	_runtimeRendererReady = false;
 	_runtimeDialogs.ReleaseResources();
+	_arp.Release();
 	_compositor.ReleaseResources();
 	_editor->ReleaseResources();
 	_selector->ReleaseResources();
@@ -1870,6 +1874,7 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 
 	if ((90 == action.KeyChar) && (actions::KeyAction::KEY_UP == action.KeyActionType) && (Action::MODIFIER_CTRL & action.Modifiers))
 	{
+		{ std::scoped_lock lock(access.Mutex); _arp.TransferUndo(_undoHistory); }
 		return { _undoHistory.Undo() };
 	}
 
@@ -2066,6 +2071,7 @@ void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shar
 	{
 		_camera.ForgetStation(removed);
 		_popupManager.CloseOwnedBy(removed);
+		_arp.Reset(true);
 		_undoHistory.Clear(); // Retained undo cannot resurrect outgoing hierarchy.
 	}
 	for (size_t i = 0u; i < stations.size(); ++i)

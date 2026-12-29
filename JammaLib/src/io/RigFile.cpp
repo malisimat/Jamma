@@ -273,9 +273,14 @@ public:
 		l.SeedUsesPowers = quantisation == "power";
 		if (!Keys(*trigger, "$.settings.trigger", {"preDelaySamps", "debounceMs"}) ||
 			!Scalar(*trigger, "debounceMs", "$.settings.trigger", rig.User.Trigger.DebounceMs)) return std::nullopt;
-		if (!Keys(*midiSettings, "$.settings.midi", {"channelOverrideTriggers", "channelOverrideLive"}) ||
+		if (!Keys(*midiSettings, "$.settings.midi", {"channelOverrideTriggers", "channelOverrideLive", "arpDevice", "arpCC"}) ||
 			!Scalar(*midiSettings, "channelOverrideTriggers", "$.settings.midi", rig.User.Midi.ChannelOverrideTriggers) ||
 			!Scalar(*midiSettings, "channelOverrideLive", "$.settings.midi", rig.User.Midi.ChannelOverrideLive)) return std::nullopt;
+		if (midiSettings->KeyValues.contains("arpDevice") || midiSettings->KeyValues.contains("arpCC"))
+		{
+			if (!Scalar(*midiSettings, "arpDevice", "$.settings.midi", rig.User.Midi.ArpDevice) ||
+				!Scalar(*midiSettings, "arpCC", "$.settings.midi", rig.User.Midi.ArpCC)) return std::nullopt;
+		}
 		if (trigger->KeyValues.contains("preDelaySamps"))
 		{
 			unsigned int legacy = 0u;
@@ -393,6 +398,22 @@ std::optional<RigFile> RigFile::Normalize(const RigFile& rig, Diagnostics* diagn
 			!require(Reader::ValidText(device.Port), path + ".port", "Port must be nonempty UTF-8 without NUL") ||
 			!require(device.BaudRate > 0u, path + ".baudrate", "Baud rate must be positive")) return std::nullopt;
 		serialIds.insert(device.Name);
+	}
+	const auto& pedal = rig.User.Midi;
+	if (!pedal.ArpDevice.empty() || pedal.ArpCC != 128)
+	{
+		if (!require(midiIds.contains(pedal.ArpDevice) && pedal.ArpCC < 128 && pedal.ArpCC != 64,
+			"$.settings.midi.arpCC", "Choose a registered MIDI device and a non-sustain controller")) return std::nullopt;
+		for (const auto& trigger : rig.Triggers)
+			for (const auto* list : {&trigger.ControlBindings.Activate, &trigger.ControlBindings.Ditch})
+				for (const auto& binding : *list)
+					if (binding.Source == BindingSource::Midi && binding.Device == pedal.ArpDevice &&
+						((binding.Press.Kind == CC && binding.Press.Code == pedal.ArpCC) ||
+						 (binding.Release.Kind == CC && binding.Release.Code == pedal.ArpCC)))
+					{
+						require(false, "$.settings.midi.arpCC", "ARP controller conflicts with a trigger");
+						return std::nullopt;
+					}
 	}
 	RigFile candidate = rig;
 	std::ranges::sort(candidate.StereoLinks);
@@ -558,6 +579,11 @@ bool RigFile::ToJsonStream(const RigFile& rig, std::stringstream& ss, Diagnostic
 		{"seedBpmMin", integer(l.SeedBpmMin)}, {"seedQuantisation", std::string(l.SeedUsesPowers ? "power" : "multiple")}}};
 	Part triggerSettings{{{"debounceMs", integer(user.Trigger.DebounceMs)}}};
 	Part midiSettings{{{"channelOverrideTriggers", user.Midi.ChannelOverrideTriggers}, {"channelOverrideLive", user.Midi.ChannelOverrideLive}}};
+	if (!user.Midi.ArpDevice.empty())
+	{
+		midiSettings.KeyValues["arpDevice"] = user.Midi.ArpDevice;
+		midiSettings.KeyValues["arpCC"] = integer(user.Midi.ArpCC);
+	}
 	Part devices{{{"audio", audio}, {"midi", array(std::move(midi))}, {"serial", array(std::move(serial))}}};
 	Part settings{{{"loop", loop}, {"trigger", triggerSettings}, {"midi", midiSettings}}};
 	std::vector<Part> triggers;

@@ -1,0 +1,91 @@
+#pragma once
+#include <bitset>
+#include "MidiQueue.h"
+
+namespace midi
+{
+	// One producer per physical input. The queue and release ownership live
+	// with the endpoint, even after the scene drops its lesson.
+	class ArpInput
+	{
+	public:
+		enum Phase : unsigned { Idle, Ready, Learning, Finished, Failed, Busy, Choose };
+		struct Item { std::uint64_t Lesson; MidiEvent Event; };
+		std::atomic<unsigned> Controller{128};
+		std::atomic<std::uint64_t> Rig{0};
+		MidiQueue<256, Item> Notes;
+		Phase State() const noexcept { return static_cast<Phase>(_state.load() & 7); }
+		bool Overflowed(std::uint64_t id) const noexcept { return _overflow.load() == id; }
+		bool Settled() const noexcept { return !_writing.load(); }
+		void Prepare(std::uint64_t id, std::uint64_t rig) noexcept
+		{
+			Item stale;
+			for (unsigned n = 0; n < Notes.capacity && Notes.Pop(stale); ++n) {}
+			Rig.store(rig);
+			_state.store(id * 8 + Ready);
+		}
+		void Cancel() noexcept { _state.store(Idle); }
+		void Toggle() noexcept
+		{
+			auto value = _state.load();
+			const auto phase = value & 7;
+			const auto next = phase == Learning ? Finished : phase == Ready ?
+				(_live.load() ? Busy : Learning) : phase == Idle ? Choose : Idle;
+			if (next != Idle) _state.compare_exchange_strong(value, (value & ~7ull) | next);
+		}
+
+		// Called before either ingress push. _writing brackets the state
+		// sample and enqueue, so Finished + Settled is the final watermark.
+		bool Divert(MidiEvent event, std::uint64_t rig) noexcept
+		{
+			const bool cc = event.MessageType() == 0xb0;
+			if (cc && event.data1 == Controller.load() && Rig.load() == rig)
+			{
+				const bool down = event.data2 >= 64;
+				if (down && !_switch) Toggle();
+				_switch = down;
+				return true;
+			}
+			const bool pedal = cc && event.data1 == 64;
+			if (!pedal && !event.IsNoteOn() && !event.IsNoteOff()) return false;
+			const auto slot = pedal ? 2048u + event.Channel() : 128u * event.Channel() + (event.data1 & 127u);
+			const bool down = pedal ? event.data2 >= 64 : event.IsNoteOn();
+			_writing.store(true);
+			auto value = _state.load();
+			const bool active = (value & 7) == Learning && Rig.load() == rig;
+			const bool owned = _owned[slot];
+			const bool capture = active && !_ordinary[slot] && (down || owned);
+			if (capture || (owned && !down))
+			{
+				_owned[slot] = down;
+				if (capture && !pedal && !Notes.Push({value >> 3, event}))
+				{
+					_overflow.store(value >> 3);
+					_state.compare_exchange_strong(value, (value & ~7ull) | Failed);
+				}
+				_live.store(_owned.any() || _ordinary.any());
+			}
+			else
+			{
+				_owned.reset(slot);
+				_ordinary[slot] = down;
+				_live.store(_owned.any() || _ordinary.any());
+				// A UI arm racing an already classified physical attack must
+				// never steal its eventual release.
+				if (down && !active)
+				{
+					auto current = _state.load();
+					if ((current & 7) == Learning)
+						_state.compare_exchange_strong(current, (current & ~7ull) | Busy);
+				}
+			}
+			_writing.store(false);
+			return capture || (owned && !down);
+		}
+	private:
+		std::bitset<2064> _owned, _ordinary;
+		bool _switch = false;
+		std::atomic<bool> _live{false}, _writing{false};
+		std::atomic<std::uint64_t> _state{Idle}, _overflow{0};
+	};
+}

@@ -17,6 +17,9 @@ namespace io
 	class IoInputSubsystem
 	{
 	public:
+		auto TeachingInputs() const { return _midiRouter.TeachingInputs(); }
+		bool ArpGateOpen(std::uint64_t revision) const { return _midiRouter.ArpGateOpen(revision); }
+		bool ArpBlocked() const { return _midiRouter.ArpBlocked(); }
 		void RequestTriggerLearn(TriggerBindingLearn::Request request) { _midiRouter.RequestTriggerLearn(request); }
 		void EndTriggerLearn() { _midiRouter.EndTriggerLearn(); }
 		std::shared_ptr<const TriggerBindingLearn::Observation> TriggerLearnObservation() const { return _midiRouter.TriggerLearnObservation(); }

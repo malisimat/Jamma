@@ -3,6 +3,7 @@
 #include <chrono>
 #include <map>
 #include "SceneSelector.h"
+#include "ArpControls.h"
 #include "MuteMarquee.h"
 #include "QuantiserController.h"
 #include "../io/IoInputSubsystem.h"
@@ -113,6 +114,7 @@ namespace gui
 		void InitializeEditor(std::mutex& mutex, const std::vector<std::shared_ptr<engine::Station>>& stations, std::function<void()> onOpened);
 		midi::LoopGridEditor& Editor() noexcept { return *_editor; }
 		const midi::LoopGridEditor& Editor() const noexcept { return *_editor; }
+		ArpControls& Arp() { return _arp; }
 		actions::ActionUndoHistory& Undo() noexcept { return _undoHistory; }
 		QuantisationInteractionContext InteractionContextLocked(unsigned int sampleRate) const;
 		enum class KeyboardCommand { TapTempo, ObserveTriggerLearnKey, ApplyKey };
@@ -252,6 +254,7 @@ namespace gui
 		QuantisationInteractionContext _InteractionContext(StationAccess access, unsigned int sampleRate) const;
 		static bool _HasSelectionLocked(StationAccess access);
 
+		ArpControls _arp;
 		actions::ActionUndoHistory _undoHistory;
 		InputCommands _inputCommands;
 		TakeDitchTarget _takeDitchTarget;

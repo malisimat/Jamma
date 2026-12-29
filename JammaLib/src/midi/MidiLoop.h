@@ -293,6 +293,7 @@ namespace midi
 			std::optional<ArpPattern> Pattern;
 			MidiQuantisationSettings TakeGrid{};
 			bool ChaseChange = false;
+			bool Musical = false;
 			std::uint32_t SafeSpan = 0;
 			std::array<MidiEvent, DefaultCapacity> Raw{};
 			VoiceTokens Tokens{};
@@ -436,6 +437,8 @@ namespace midi
 		bool ArpRateOverflow() const noexcept { return _arpRateOverflow.load(); }
 		bool ArpApplying() const noexcept { const auto state = PublishedStateAtAudioBoundary(); return state && _heardRevision.load() != state->Revision; }
 		bool ArpWaitingForGrid() const noexcept;
+		std::pair<MidiQuantisationSettings, std::uint32_t> ArpClock(std::uint32_t cursor) const noexcept;
+		bool HasMusicalAttack() const noexcept;
 		bool TryGetPlaybackEvent(std::size_t index, MidiEvent& ev) const noexcept;
 		// Off callback, after capture readers stop. Includes the seam chase
 		// and explicit releases for an editable, bounded source.

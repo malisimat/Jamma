@@ -1863,10 +1863,12 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 		{ if (!ownerGateHeld) ReleaseOwnerPublicationGate(); return false; }
 	}
 	std::copy_n(raw, count, snapshot.Raw.begin());
+	snapshot.Musical = false;
 	snapshot.Tokens.fill(0u);
 	for (std::size_t i = 0u; i < count; ++i)
 		if (raw[i].IsNoteOn())
 		{
+			snapshot.Musical |= raw[i].sampleOffset < length;
 			const auto retained = tokens ? (*tokens)[i] : (!sourceChanged && current && i < current->EventCount ? current->Tokens[i] : 0u);
 			snapshot.Tokens[i] = retained ? retained : ++_nextVoiceToken;
 		}
@@ -2452,4 +2454,24 @@ std::uint32_t MidiLoop::DeliveryLength() const noexcept
 {
 	if (!_deliveryDepth) return LoopLengthSamps();
 	return _deliveryImage ? _deliveryImage->LoopLengthSamps : 0;
+}
+
+bool MidiLoop::HasMusicalAttack() const noexcept
+{
+	const auto* snapshot = AcquirePlaybackSnapshot();
+	if (!snapshot) return false;
+	const bool found = snapshot->Musical;
+	ReleasePlaybackSnapshot();
+	return found;
+}
+
+std::pair<MidiQuantisationSettings, std::uint32_t> MidiLoop::ArpClock(std::uint32_t cursor) const noexcept
+{
+	const auto* snapshot = AcquirePlaybackSnapshot();
+	if (!snapshot) return {};
+	const auto length = snapshot->LoopLengthSamps;
+	const auto grid = snapshot->TakeGrid;
+	const auto logical = std::int64_t(cursor) - snapshot->PlaybackQuantisation.PhaseOffsetSamps;
+	ReleasePlaybackSnapshot();
+	return {grid, static_cast<std::uint32_t>((logical % length + length) % length)};
 }
