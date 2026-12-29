@@ -330,9 +330,10 @@ void FreezeOperation::Tick(Session stations)
 	const auto scope = target.Owner;
 	auto& rack = *target.Rack;
 	auto& freeze = rack.Freeze();
-	const auto current = Targets(scope);
-	if (std::ranges::none_of(current, [&](const auto& item) { return item.Owner == scope && item.Rack == target.Rack; }))
-		return _Finish("rack changed");
+	const auto current = Targets(scope, false, true);
+	const auto live = std::ranges::find_if(current, [&](const auto& item) { return item.Owner == scope && item.Rack == target.Rack; });
+	if (live == current.end()) return _Finish("rack changed");
+	target.Name = live->Name;
 	auto& pass = target.Attempt;
 	if (pass && freeze.Current() != pass)
 	{

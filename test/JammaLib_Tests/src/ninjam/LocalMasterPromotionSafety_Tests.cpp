@@ -356,6 +356,15 @@ TEST(QuantiserLocalMasterSafety, AutomaticallyAdoptedIndependentMidiMasterHasSta
     const auto phase=clock->AbsoluteSamplePos();
     EXPECT_EQ(engine::Quantiser::MasterOutcome::Unchanged,quantiser.SetMasterFromTarget(take,base::DEPTH_LOOPTAKE,{station},48000u,io::UserConfig{},true).Outcome);
     EXPECT_EQ(0u,published); EXPECT_EQ(phase,clock->AbsoluteSamplePos());
+    auto other=LocalMasterSafetyFixture::MakeTake("other");
+    station->AddTake(other);
+    station->CommitChanges();
+    ASSERT_TRUE(station->ReorderTakes(station->LoopTakeRevision(),station->TakeDisplayRevision(),{other->Id(),take->Id()}));
+    quantiser.RefreshMasterLabels({station});
+    EXPECT_NE(std::string::npos,quantiser.MasterStatus().find("take 2"));
+    EXPECT_EQ(quantiser.CurrentMasterDescription(),quantiser.DescribeMasterTarget(take,base::DEPTH_LOOPTAKE,{station},48000u,io::UserConfig{}));
+    EXPECT_NE(std::string::npos,quantiser.DescribeMasterTarget(other,base::DEPTH_LOOPTAKE,{station},48000u,io::UserConfig{}).find("take 1"));
+    EXPECT_EQ(0u,published);
 }
 
 TEST(QuantiserLocalMasterSafety, RemovedAcceptedAudioAndMidiIdentityClearsWithoutChangingTransportOrResurrectingPriorReference)

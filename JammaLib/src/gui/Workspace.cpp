@@ -621,6 +621,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	// The timing page retains its labels while hidden; refresh when it is presented.
 	if (_mainPanel && _mainPanel->IsExpanded() && _mainPanel->Page() == SettingsPage::Timing)
 	{
+		_quantiser.RefreshMasterLabels(stations);
 		auto masterCandidate = _MasterCandidateLocked(stations);
 		if (masterCandidate.Target && presentation.MasterConfig)
 			masterCandidate.Name = _quantiser.DescribeMasterTarget(masterCandidate.Target, masterCandidate.Depth,

@@ -588,15 +588,34 @@ void Quantiser::ApplyOverlayAlpha(float alpha,
 }
 
 std::string Quantiser::_MasterTargetLabel(const std::shared_ptr<LoopTake>& take,const std::shared_ptr<Loop>& explicitLoop,
-    const std::vector<std::shared_ptr<Station>>& stations) const
+    const std::vector<std::shared_ptr<Station>>& stations, bool display) const
 {
     for(const auto& station:stations) if(station)
     {
-        const auto& takes=station->GetLoopTakes(); const auto found=std::find(takes.begin(),takes.end(),take);
+        const auto& takes=display ? station->GetLoopTakesInDisplayOrder() : station->GetLoopTakes();
+        const auto found=std::find(takes.begin(),takes.end(),take);
         if(found!=takes.end()) return station->Name()+" / take "+std::to_string(std::distance(takes.begin(),found)+1)+
             (explicitLoop ? " / audio "+std::to_string(explicitLoop->LoopChannel()+1u) : "");
     }
     return {};
+}
+
+void Quantiser::RefreshMasterLabels(const std::vector<std::shared_ptr<Station>>& stations)
+{
+    // Keep the original tempo description. Moving a take never re-deduces timing.
+    for (auto* identity : {&_pendingMasterIdentity, &_acceptedMasterIdentity})
+    {
+        if (!*identity) continue;
+        auto& master = **identity;
+        const auto label = _MasterTargetLabel(master.Take.lock(), master.ExplicitLoop.lock(), stations, true);
+        if (label.empty()) continue;
+        auto next = label + master.Timing;
+        if (master.Name == next) continue;
+        if ((identity == &_pendingMasterIdentity || !_pendingMasterIdentity) &&
+            !master.Name.empty() && _masterStatus.ends_with(master.Name))
+            _masterStatus.replace(_masterStatus.size() - master.Name.size(), master.Name.size(), next);
+        master.Name = std::move(next);
+    }
 }
 
 void Quantiser::_RememberRecordedMaster(const std::shared_ptr<LoopTake>& take,const std::shared_ptr<Loop>& explicitLoop,
@@ -608,10 +627,11 @@ void Quantiser::_RememberRecordedMaster(const std::shared_ptr<LoopTake>& take,co
     const auto seed=EffectiveSamps() ? EffectiveSamps() : _clock ? _clock->QuantiseSamps() : 0u;
     const auto bpi=ActiveGridDivisions() ? ActiveGridDivisions() : seed ? static_cast<unsigned int>(length/seed) : 0u;
     auto label=_MasterTargetLabel(take,explicitLoop,stations);
-    if(auto timing=TimingFromSeedAndMaster(seed,length,sampleRate)) label+=" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(bpi)+" BPI";
+    std::string suffix;
+    if(auto timing=TimingFromSeedAndMaster(seed,length,sampleRate)) suffix=" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(bpi)+" BPI";
     _acceptedMasterIdentity=MasterIdentity{take,explicitLoop,static_cast<bool>(explicitLoop),
-        {length,_masterOriginalBufferLengthSamps.load(),take->RecordingMasterLengthSamps(),seed,bpi,sampleRate,_clock ? _clock->Quantisation()==Timer::QUANTISE_POWER : _seedUsesPowers,static_cast<unsigned int>(take->GetSampleRate()),take->RecordingGeometry().Bpi,explicitLoop ? explicitLoop->LoopLength() : take->VisualLoopLengthSamps()},label};
-    _masterStatus="Current master - "+label;
+        {length,_masterOriginalBufferLengthSamps.load(),take->RecordingMasterLengthSamps(),seed,bpi,sampleRate,_clock ? _clock->Quantisation()==Timer::QUANTISE_POWER : _seedUsesPowers,static_cast<unsigned int>(take->GetSampleRate()),take->RecordingGeometry().Bpi,explicitLoop ? explicitLoop->LoopLength() : take->VisualLoopLengthSamps()},label+suffix,suffix};
+    _masterStatus="Current master - "+_acceptedMasterIdentity->Name;
 }
 
 bool Quantiser::TrySetMasterFromHover(const std::shared_ptr<base::GuiElement>& hovering,unsigned int depth,
@@ -641,8 +661,8 @@ std::string Quantiser::DescribeMasterTarget(const std::shared_ptr<base::GuiEleme
     if(_acceptedMasterIdentity && _acceptedMasterIdentity->Take.lock()==target->TakeRef &&
         _acceptedMasterIdentity->HasExplicitLoop==static_cast<bool>(loop) && (!loop || _acceptedMasterIdentity->ExplicitLoop.lock()==loop) &&
         _acceptedMasterIdentity->Geometry.Length==target->MasterLengthSamps && _acceptedMasterIdentity->Geometry.Rate==sampleRate)
-        return _acceptedMasterIdentity->Name;
-    auto text=_MasterTargetLabel(target->TakeRef,loop,stations);
+        return _MasterTargetLabel(target->TakeRef,loop,stations,true)+_acceptedMasterIdentity->Timing;
+    auto text=_MasterTargetLabel(target->TakeRef,loop,stations,true);
     if(const auto timing=DeduceSeedTiming(target->MasterLengthSamps,sampleRate,Policy(cfg)))
         text+=" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(timing->Bpi)+" BPI";
     return text;
@@ -693,8 +713,8 @@ Quantiser::MasterResult Quantiser::SetMasterFromTarget(const std::shared_ptr<bas
     }
     if (!sessionAllowed) return reject("Master change unavailable while session is busy");
     const auto name=_MasterTargetLabel(target->TakeRef,explicitLoop,stations);
-    MasterIdentity identity{target->TakeRef,explicitLoop,static_cast<bool>(explicitLoop),geometry,
-        name+" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(timing->Bpi)+" BPI"};
+    const auto suffix=" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(timing->Bpi)+" BPI";
+    MasterIdentity identity{target->TakeRef,explicitLoop,static_cast<bool>(explicitLoop),geometry,name+suffix,suffix};
 
 	if (_localMasterTimingPublisher && !_localMasterTimingPending)
 	{
@@ -748,8 +768,8 @@ Quantiser::MasterResult Quantiser::SetMasterFromTarget(const std::shared_ptr<bas
 	UpdateStationHints(hovering, depth, confirm, stations);
 
     if (_localMasterTimingPublisher)
-        _masterStatus="Applying - "+name+" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(timing->Bpi)+" BPI";
-    else { _acceptedMasterIdentity=identity; _masterStatus="Current master - "+name; }
+        _masterStatus="Applying - "+identity.Name;
+    else { _acceptedMasterIdentity=identity; _masterStatus="Current master - "+identity.Name; }
     return {_localMasterTimingPublisher ? MasterOutcome::Applying : MasterOutcome::Accepted,_masterStatus};
 }
 
