@@ -79,7 +79,7 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 	// earlier move is settling or awaiting acknowledgement.
 	if (!enabled || Busy())
 	{
-		if (!controls.GripAt(action.Position) && !hud.TriggerGripAt(action.Position)) return false;
+		if (!hud.MoveRailContains(action.Position) && !controls.GripAt(action.Position)) return false;
 		_press = action;
 		_consumeRelease = true;
 		return true;
@@ -89,6 +89,8 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 	_grabbed = -1;
 	if (!hud.CaptureTriggerMove(action.Position, _request, _grabbed))
 	{
+		// The opaque Ctrl rail occludes projected bins, labels and grips.
+		if (hud.MoveRailContains(action.Position)) { _press = action; _consumeRelease = true; return true; }
 		const auto hit = controls.GripAt(action.Position);
 		if (!hit) return false;
 		const auto parent = hit->Station.lock();
@@ -106,13 +108,13 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 			const auto station = grip.Station.lock();
 			if (!station || (hit->IsTake && station != parent)) continue;
 			if (&grip == hit) _grabbed = static_cast<int>(_request.Items.size());
-			const auto p = grip.Button->Position();
+			const auto p = grip.Centre();
 			// Selection is sampled once, only at the active level and in display order.
 			if (!hit->IsTake)
-				_request.Items.push_back({station->Id(), station, static_cast<float>(p.X + 20),
+				_request.Items.push_back({station->Id(), station, static_cast<float>(p.X),
 					depth == base::DEPTH_STATION && station->IsSelected()});
 			else if (const auto take = grip.Take.lock())
-				_request.Items.push_back({take->Id(), take, static_cast<float>(p.Y + 18), take->IsSelected()});
+				_request.Items.push_back({take->Id(), take, static_cast<float>(p.Y), take->IsSelected()});
 		}
 		for (const auto& station : stations)
 			if (station && station->IsRemote()) _request.Remote.push_back(station);
@@ -269,7 +271,7 @@ bool MoveGesture::Advance(float elapsed, utils::Size2d viewport, GuiHud& hud)
 		const int high = List() == Kind::Triggers ? -clip.Bottom :
 			static_cast<int>(List() == Kind::Stations ? viewport.Width : viewport.Height);
 		const int direction = _pointer <= low + 20 ? -1 : _pointer >= high - 20 ? 1 : 0;
-		if (!direction || !_slots->CanStep(direction)) _edgeTime = 0;
+		if (!direction || (List() != Kind::Triggers && !_slots->CanStep(direction))) _edgeTime = 0;
 		else if ((_edgeTime += direction * elapsed) * direction >= 0.14f)
 		{
 			_edgeTime = 0;

@@ -985,7 +985,7 @@ TEST(Scene, TakeGripMovesOnlySelectedSiblingsAndRejectsChangedMembership)
 		controls.Update({a, b}, view, params.Size, true, false, true, true, true);
 		std::vector<utils::Position2d> points;
 		for (const auto& grip : controls.Grips())
-			if (grip.IsTake) points.push_back(grip.Button->Position() + utils::Position2d{20, 18});
+			if (grip.IsTake) points.push_back(grip.Centre());
 		ASSERT_EQ(4u, points.size());
 		auto down = MakeSceneTouch(TouchAction::TOUCH_DOWN, points[0], 0, LeftMouseButtonMask);
 		ASSERT_TRUE(gesture.Press(down, base::DEPTH_LOOPTAKE, {a, b}, controls, *hud));
@@ -1000,7 +1000,7 @@ TEST(Scene, TakeGripMovesOnlySelectedSiblingsAndRejectsChangedMembership)
 	for (auto index : request->Order) ids.push_back(request->Items[index].Id);
 	ASSERT_TRUE(a->ReorderTakes(request->Membership, request->DisplayRevision, ids));
 	gesture.Complete(true, *hud);
-	const auto busy = controls.Grips().back().Button->Position() + utils::Position2d{20, 18};
+	const auto busy = controls.Grips().back().Centre();
 	EXPECT_TRUE(gesture.Press(MakeSceneTouch(TouchAction::TOUCH_DOWN, busy, 0, LeftMouseButtonMask),
 		base::DEPTH_LOOPTAKE, {a, b}, controls, *hud));
 	EXPECT_FALSE(gesture.Captured());
@@ -1016,7 +1016,19 @@ TEST(Scene, TakeGripMovesOnlySelectedSiblingsAndRejectsChangedMembership)
 	const auto stale = gesture.Release(MakeSceneTouch(TouchAction::TOUCH_UP, {}, 0, 0));
 	ASSERT_TRUE(stale);
 	EXPECT_FALSE(stale->Matches({a, b}));
+	gesture.Complete(false, *hud);
+	gesture.Advance(0.2f, params.Size, *hud);
 	EXPECT_FALSE(a->ReorderTakes(stale->Membership, stale->DisplayRevision, ids));
 	EXPECT_EQ((std::vector{two, one, three, added}), a->GetLoopTakesInDisplayOrder());
 	EXPECT_TRUE(one->IsSelected() && three->IsSelected() && foreign->IsSelected());
+
+	// With eight takes on a normal Station the projected pitch can be
+	// smaller than the grip. Every visible centre must hit its own owner.
+	a->SetSize({136, 300});
+	for (int i = 0; i < 4; ++i) a->AddTake();
+	a->CommitChanges();
+	controls.Update({a, b}, view, params.Size, true, false, true, true, true);
+	ASSERT_EQ(10u, controls.Grips().size());
+	for (const auto& grip : controls.Grips())
+		EXPECT_EQ(&grip, controls.GripAt(grip.Centre()));
 }

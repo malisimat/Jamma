@@ -11,6 +11,8 @@ namespace gui
 		{ hud._submitRigEdit = std::move(submit); }
 		static utils::Position2d Grip(const GuiHud& hud, size_t index)
 		{ return hud._triggerCards.at(index)->Grip()->GlobalPosition() + utils::Position2d{26, 10}; }
+		static std::weak_ptr<GuiButton> GripOwner(const GuiHud& hud, size_t index)
+		{ return hud._triggerCards.at(index)->Grip(); }
 		static int Scroll(const GuiHud& hud) { return hud._triggerScroll->ScrollOffset(); }
 		static void AddTrigger(GuiHud& hud) { hud._AddTrigger(); }
 		static std::shared_ptr<GuiButton> TriggerClose(GuiHud& hud, std::size_t index)

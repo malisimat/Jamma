@@ -488,6 +488,15 @@ void GuiHud::_RebuildPanels()
 	const int previousAudioOffset = _topAudioScroll ? _topAudioScroll->ScrollOffset() : 0;
 	const int previousMidiOffset = _topMidiScroll ? _topMidiScroll->ScrollOffset() : 0;
 	const bool revealNewest = _revealNewestTrigger;
+	// Scroll content is hosted outside the normal child tree. Retire
+	// outgoing card callbacks and their parent links on the window owner.
+	for (const auto& panel : _children) panel->ReleaseResources();
+	for (const auto& scroll : {_triggerScroll, _topAudioScroll, _topMidiScroll})
+		if (scroll && scroll->Content())
+		{
+			scroll->Content()->DetachGuiOwnershipForRetirement();
+			scroll->SetContent({});
+		}
 	_sourceWidgets.clear();
 	_stereoLinkWidgets.clear();
 	_stereoLinkReceivers.clear();
@@ -505,6 +514,8 @@ void GuiHud::_RebuildPanels()
 	_addTriggerButton.reset();
 	_routingStatusLabel.reset();
 	_lastRoutingEditAvailability.reset();
+	// Each rebuilt panel owns a tree of children with strong parent links.
+	for (const auto& panel : _children) panel->DetachGuiOwnershipForRetirement();
 	_children.clear();
 
 	_BuildPanels();
@@ -2160,6 +2171,12 @@ void GuiHud::ShowMoveGrips(bool show)
 {
 	_showMoveGrips = show && _triggerCards.size() > 1 && _displayedRevision == CurrentRigRevision();
 	for (const auto& card : _triggerCards) card->Grip()->SetVisible(_showMoveGrips);
+}
+
+bool GuiHud::MoveRailContains(Position2d point) const
+{
+	return _showMoveGrips && _triggerRail && _triggerRail->IsVisible() &&
+		Size2d::RectTest(_triggerRail->GetSize(), _triggerRail->GlobalToLocal(point));
 }
 
 std::optional<int> GuiHud::TriggerGripAt(Position2d point) const

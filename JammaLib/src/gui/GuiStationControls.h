@@ -28,13 +28,26 @@ namespace gui
 			std::weak_ptr<engine::LoopTake> Take;
 			bool IsTake;
 			std::shared_ptr<GuiButton> Button;
+			utils::Position2d Centre() const
+			{ return Button->Position() + utils::Position2d{20, static_cast<int>(Button->GetSize().Height / 2)}; }
 		};
+		~GuiStationControls()
+		{
+			for (auto& grip : _grips) grip.Button->DetachGuiOwnershipForRetirement();
+		}
 		const Grip* GripAt(utils::Position2d point) const
 		{
 			if (_pressed) return nullptr;
+			const Grip* nearest = nullptr;
+			int best = 0;
 			for (const auto& grip : _grips)
-				if (HitButton(*grip.Button, grip.Button->ParentToLocal(point))) return &grip;
-			return nullptr;
+			{
+				if (!grip.Button->IsVisible() || !HitButton(*grip.Button, grip.Button->ParentToLocal(point))) continue;
+				const auto d = point - grip.Centre();
+				const auto distance = d.X * d.X + d.Y * d.Y;
+				if (!nearest || distance <= best) { nearest = &grip; best = distance; }
+			}
+			return nearest;
 		}
 		const auto& Grips() const { return _grips; }
 		void Update(const std::vector<std::shared_ptr<engine::Station>>& stations,
@@ -52,13 +65,20 @@ namespace gui
 				if (!button)
 				{
 					auto params = GuiButtonParams::PanelButton(40u);
-					params.Size = params.MinSize = {40u, 36u};
+					params.Size = {40u, 36u};
+					params.MinSize = {40u, 1u};
+					params.TextPadding = 0;
+					params.TextFontSize = graphics::FontOptions::FONT_TINY;
 					params.Text = ":::";
 					params.TintColor = {0.25f, 0.55f, 0.65f};
 					button = std::make_shared<GuiButton>(params);
+					button->Init();
 					if (_resources) button->InitResources(*_resources, false);
 				}
-				button->SetPosition({bin.X - 44, bin.Y + 6});
+				// Keep the Station grip on the opposite side of the bin column.
+				button->SetVisible(true);
+				if (!take && button->GetSize().Height != 36u) button->SetSize({40u, 36u});
+				button->SetPosition({bin.X + (take ? -44 : 52), bin.Y + 24 - static_cast<int>(button->GetSize().Height / 2)});
 				grips.push_back({station, take, take != nullptr, button});
 			};
 			const auto add = [&](utils::Position3d p, Intent intent, bool bin, bool active)
@@ -102,6 +122,7 @@ namespace gui
 						const auto stationPosition = station->PresentationModelPosition();
 						const auto stationScale = static_cast<float>(station->ModelScale());
 						const auto& takes = station->GetLoopTakesInDisplayOrder();
+						const auto firstGrip = grips.size();
 						for (const auto& take : takes)
 						{
 							if (!take || !take->IsVisible()) continue;
@@ -111,6 +132,24 @@ namespace gui
 							if (takeGrips && (enabled || moving) && !take->IsCaptureCancelled() &&
 								takes.size() > 1 && !next.empty() && next.back().Action.Take == take)
 								grip(next.back().Button->Position(), station, take);
+						}
+						if (!moving && grips.size() > firstGrip)
+						{
+							// Keep projected centres fixed. Compact views need shorter grips,
+							// and a view down the stack has no vertical insertion axis.
+							int pitch = 38;
+							for (auto i = firstGrip + 1; i < grips.size(); ++i)
+								pitch = (std::min)(pitch, grips[i].Centre().Y - grips[i - 1].Centre().Y);
+							const auto height = static_cast<unsigned int>((std::max)(1, pitch - 2));
+							for (auto i = firstGrip; i < grips.size(); ++i)
+							{
+								const auto& button = grips[i].Button;
+								button->SetVisible(pitch > 0 && grips.size() - firstGrip == takes.size());
+								if (button->GetSize().Height == height) continue;
+								const auto centre = grips[i].Centre();
+								button->SetSize({40, height});
+								button->SetPosition({centre.X - 20, centre.Y - static_cast<int>(height / 2)});
+							}
 						}
 					}
 				}
@@ -128,7 +167,11 @@ namespace gui
 			for (auto& old : _controls)
 				if (std::none_of(next.begin(), next.end(), [&](const auto& current) { return current.Button == old.Button; }))
 					old.Button->ReleaseResources();
-			for (auto i = grips.size(); i < _grips.size(); ++i) _grips[i].Button->ReleaseResources();
+			for (auto i = grips.size(); i < _grips.size(); ++i)
+			{
+				_grips[i].Button->ReleaseResources();
+				_grips[i].Button->DetachGuiOwnershipForRetirement();
+			}
 			_grips = std::move(grips);
 			_controls = std::move(next);
 		}

@@ -164,10 +164,6 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 		if (!_vstCtrlHover) _stationControls.Draw(ctx);
 	}
 	_selector->Draw(ctx);
-	if (!loopEditorEngaged && !_vstCtrlHover)
-		_ctrlHandleOverlay.Draw(ctx);
-
-
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		for (auto& child : _guiChildren)
@@ -175,6 +171,9 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 				child->Draw(ctx);
 	}
 	if (_hudPanel) _hudPanel->Draw(ctx);
+	// Ctrl handles win overlapping hit tests, including above the move rail.
+	if (!loopEditorEngaged && !_vstCtrlHover)
+		_ctrlHandleOverlay.Draw(ctx);
 	_compositor.DrawStatus(ctx, _size, presentation.Tempo);
 	_editor->DrawFeedback(ctx, _RoutingFeedback());
 	if (!_popupManager.HasDialog()) _editor->Draw(ctx);
@@ -778,11 +777,20 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 		return {true};
 	}
 	if (_move.ConsumeRelease(action)) return {true};
-	if ((_ctrlHeld || _move.Busy() || _undoingMove) && !_MoveBlocked(presentation) && !_vstCtrlHover && !_pointer.HasCapture() &&
+	const bool onMoveRail = _hudPanel && _hudPanel->MoveRailContains(action.Position);
+	if ((_ctrlHeld || _move.Busy() || _undoingMove) && !_MoveBlocked(presentation) && (!_vstCtrlHover || onMoveRail) && !_pointer.HasCapture() &&
 		!_muteMarquee.HandlesInput() && !_overdubSourceDrag && !_interaction.OwnsPointer() && !CameraDragging() &&
 		!_isSceneTouching && !_selector->OwnsBackgroundClick() && _hudPanel && !_hudPanel->HasCableDrag() &&
-		!_hudPanel->HasLabelPress() && _ctrlHandleOverlay.HitTestButton(action.Position) < 0)
+		!_hudPanel->HasLabelPress())
 	{
+		if (_ctrlHeld && !_vstCtrlHover && _ctrlHandleOverlay.HitTestButton(action.Position) >= 0)
+		{
+			action.SetActionTime(Timer::GetTime());
+			action.SetUserConfig(presentation.Config);
+			_cursorPos = action.Position;
+			InvalidateHover2d();
+			if (auto result = _RouteQuantisationTouch(action, access, presentation)) return *result;
+		}
 		std::scoped_lock lock(access.Mutex);
 		if (_move.Press(action, _selector->CurrentSelectDepth(), access.Stations, _stationControls, *_hudPanel, _ctrlHeld && !_undoingMove))
 		{
@@ -993,7 +1001,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 			return result;
 		}
 	}
-	if (!_editor->IsEngaged())
+	if (!_editor->IsEngaged() && !_interaction.OwnsPointer())
 	{
 		const auto stations = access.Snapshot();
 		for (const auto& station : stations)
@@ -1229,7 +1237,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 			rack.MovePointer(rack.GlobalToLocal(action));
 		});
 	}
-	if (!_popupManager.IsOpen() && !_editor->IsEngaged() && _stationControls.Move(action))
+	if (!_popupManager.IsOpen() && !_editor->IsEngaged() && !_interaction.OwnsPointer() && _stationControls.Move(action))
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	if (_interaction.OwnsPointer())
 	{
@@ -1328,7 +1336,7 @@ void Workspace::_SelectAllLocalLocked(StationAccess access)
 
 void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifiers modifiers, std::optional<utils::Position2d> pointerPosition, StationAccess access, const InputPresentation& presentation)
 {
-	if (_ctrlHeld || _editor->IsEngaged() || _selector->OwnsBackgroundClick())
+	if (_ctrlHeld || _move.Captured() || _editor->IsEngaged() || _selector->OwnsBackgroundClick())
 		return;
 	if (pointerPosition)
 	{
@@ -1432,7 +1440,7 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPresentation& presentation)
 {
 	// Ctrl edits the captured targets, so pointer motion must not change their feedback.
-	if (_ctrlHeld)
+	if (_ctrlHeld || _move.Captured())
 		return;
 	// Keep active hover in sync with both deferred 2D hit-testing and latest 3D picker result.
 	if (!_pointer.HoverDirty())
@@ -2138,6 +2146,7 @@ void Workspace::CompleteMoveLocked(bool accepted, std::string reason, bool obsol
 	else if (accepted && _move.Pending())
 		_undoHistory.Add(std::make_shared<MoveUndo>(_move.Submitted()));
 	_move.Complete(accepted, *_hudPanel);
+	ApplyHoverPath2d({});
 	_hoverElement3d.reset();
 	_hoverPath3d.clear();
 	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);

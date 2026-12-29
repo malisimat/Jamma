@@ -584,7 +584,7 @@ namespace engine
                 scene._StationManagementAvailableLocked(), takes);
             std::vector<utils::Position2d> points;
             for (const auto& grip : controls.Grips())
-                if (grip.IsTake == takes) points.push_back(grip.Button->Position() + utils::Position2d{20, 18});
+                if (grip.IsTake == takes) points.push_back(grip.Centre());
             return points;
         }
         static void Manage(Scene& scene, bool prepend, std::shared_ptr<Station> remove = {})
@@ -1704,6 +1704,23 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 	ctrl.KeyActionType = actions::KeyAction::KEY_DOWN;
 	scene->OnAction(ctrl);
 	hud->ShowMoveGrips(true);
+	const auto oldGrip = Rail::GripOwner(*hud, 1);
+	{
+		gui::MoveGesture edge;
+		const auto first = Rail::Grip(*hud, 0);
+		const auto press = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN, first, 0, 1);
+		ASSERT_TRUE(edge.Press(press, base::DEPTH_STATION, restoredStations, {}, *hud));
+		ASSERT_TRUE(edge.Captured());
+		const utils::Position2d bottom{first.X, hud->TriggerViewport().Bottom};
+		edge.Move(test::MakeSceneTouchMove(bottom, 1), *hud);
+		for (int frame = 0; frame < 12; ++frame) edge.Advance(0.15f, hud->GetSize(), *hud);
+		EXPECT_GT(Rail::Scroll(*hud), 0);
+		EXPECT_EQ(0, hud->ScrollTriggers(1));
+		EXPECT_TRUE(hud->TriggerViewport().Contains(Rail::Grip(*hud, 1))); // Leading selected card.
+		edge.Cancel();
+		edge.Advance(0.2f, hud->GetSize(), *hud);
+		hud->ScrollTriggers(-Rail::Scroll(*hud));
+	}
 	const auto scroll = hud->ScrollTriggers(110);
 	ASSERT_GT(scroll, 0);
 	const auto start = Rail::Grip(*hud, 1);
@@ -1735,6 +1752,7 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 		auto idle = Access::ExcludeJob(*scene);
 		scene->CommitChanges();
 	}
+	EXPECT_TRUE(oldGrip.expired());
 	EXPECT_EQ(scroll, Rail::Scroll(*hud));
 	EXPECT_EQ(gui::RoutingEditAvailability::Ready, Access::RoutingAvailability(*scene));
 	const size_t order[] = {2, 0, 1};

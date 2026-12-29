@@ -2221,6 +2221,7 @@ void Scene::_CommitStationMembershipLocked()
 	{
 		// Capture each currently drawn X before clearing the preview offset.
 		_workspace->LayoutStationsLocked(_stations, true);
+		_workspace->SetFeedback({});
 		_workspace->CompleteMoveLocked(true);
 	}
 	else _workspace->CompleteMembershipPresentationLocked(_stations, removed, _stationManagement.Added, affectedBindings);
