@@ -24,7 +24,7 @@ namespace audio
 			const float* Output(unsigned bus) noexcept;
 			std::vector<Channel> Buses;
 			unsigned Delay, Reported = 0, Frames = 0;
-			std::uint64_t LastBlock = 0;
+			std::uint64_t LastBlock = 0, Epoch = 0;
 			ProgramFx* Fx = nullptr;
 			size_t Bytes = 0;
 		};

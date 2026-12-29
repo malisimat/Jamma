@@ -3762,6 +3762,34 @@ TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassFaultAndLive)
 	EXPECT_EQ(fx.Latency() + master.Latency(), f + m);
 }
 
+TEST(AudioCallbackRealtime, PausedRackResetDropsPendingChildDelay)
+{
+	constexpr unsigned frames = 8;
+	audio::ProgramFx fx;
+	audio::ChildSend child;
+	child.Prepare(1, frames, frames);
+	const auto replace = [&] {
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+		if (!fx.Publish(chain, 48000, frames, {2, true})) return false;
+		fx.Current()->Enabled = true;
+		return fx.Begin(2, frames, 48000, frames);
+	};
+	ASSERT_TRUE(replace());
+	{
+		auto first = child.Begin(&fx, frames, frames);
+		ASSERT_TRUE(first);
+		first->Input(0)[0] = 1.f;
+		EXPECT_FLOAT_EQ(first->Output(0)[0], 0.f);
+	}
+	// No intervening callback while the user clears and confirms the rack.
+	ASSERT_TRUE(replace());
+	auto resumed = child.Begin(&fx, frames, frames);
+	ASSERT_TRUE(resumed);
+	resumed->Input(0)[0] = 0.f;
+	EXPECT_FLOAT_EQ(resumed->Output(0)[0], 0.f);
+}
+
 TEST(AudioCallbackRealtime, DepthSendsIsolateSiblingsAndRecordAllSelectedLoopsTogether)
 {
 	constexpr unsigned frames = 256;

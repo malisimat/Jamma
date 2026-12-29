@@ -136,6 +136,7 @@ namespace audio
 		bool Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start = 0) noexcept;
 		bool BeginSource(SendGain& send) noexcept;
 		std::uint64_t BlockSerial() const noexcept { return _blockSerial; }
+		std::uint64_t SendEpoch() const noexcept { return _sendEpoch; }
 		float* ProgramChannel(unsigned bus) noexcept { return bus < 2 ? (bus ? _right : _left).data() : nullptr; }
 		float SourceGain(unsigned frame) const noexcept { return _envelope[frame]; }
 		void Tap(std::span<const unsigned int> outputs, const float* samples, float scale,

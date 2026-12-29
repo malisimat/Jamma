@@ -39,10 +39,13 @@ ChildSend::Lease ChildSend::Begin(ProgramFx* fx, unsigned frames, unsigned laten
 	auto buffer = _buffer.borrow();
 	if (!buffer || buffer->Reported != latency) return {};
 	const auto serial = fx->BlockSerial();
+	// A paused reset can replace the wet rack without skipping a block.
+	const bool reset = buffer->LastBlock + 1 != serial || buffer->Epoch != fx->SendEpoch();
+	buffer->Epoch = fx->SendEpoch();
 	for (auto& bus : buffer->Buses)
 	{
 		bus.Written = false;
-		if (buffer->LastBlock + 1 != serial) bus.Tail = bus.Valid = 0;
+		if (reset) bus.Tail = bus.Valid = 0;
 	}
 	buffer->LastBlock = serial;
 	buffer->Fx = fx;
