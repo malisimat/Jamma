@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -19,7 +20,14 @@ namespace midi
 	// resolves targets and collects publications; audio only borrows and processes.
 	class AutomationPlayback
 	{
+		struct AutomationDispatchSnapshot;
 	public:
+		using Prepared = std::shared_ptr<const AutomationDispatchSnapshot>;
+		using Retain = std::function<bool(const std::shared_ptr<engine::LoopTake>&,
+			const std::shared_ptr<MidiLoop>&, const vst::IVstPlugin*)>;
+		Prepared PrepareRemoval(const Retain& retain);
+		void PublishRemoval(Prepared prepared) { _automationDispatch.store(std::move(prepared)); }
+
 		// Pins the chosen MIDI loop and its owning take during an editor touch.
 		struct EditorTarget
 		{

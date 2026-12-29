@@ -495,6 +495,8 @@ namespace engine
 			friend class Station;
 			std::vector<std::shared_ptr<LoopTake>> Survivors;
 			std::shared_ptr<AudioState> Next;
+			std::shared_ptr<const std::vector<std::weak_ptr<LoopTake>>> Snapshot;
+			midi::AutomationPlayback::Prepared Automation;
 		};
 
 	protected:
@@ -539,7 +541,7 @@ namespace engine
 
 		// Cancel and remove without resetting resources borrowed by callback snapshots.
 		// Job/UI owners enqueue held NoteOffs; retirement releases resources off callback.
-		enum class TakeRemoval { Ordinary, ExplicitDitch, PerformanceDitch, SourceLoss };
+		enum class TakeRemoval { Ordinary, ExplicitDitch, BatchDitch, PerformanceDitch, SourceLoss };
 		void _RetireTake(const std::shared_ptr<LoopTake>& take, TakeRemoval reason) noexcept;
 		void _DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason = TakeRemoval::Ordinary) noexcept;
 

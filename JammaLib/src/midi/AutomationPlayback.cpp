@@ -82,6 +82,26 @@ void AutomationPlayback::Rebuild(const std::vector<std::shared_ptr<engine::LoopT
 	_automationDispatch.store(std::move(snapshot), std::memory_order_release);
 }
 
+AutomationPlayback::Prepared AutomationPlayback::PrepareRemoval(const Retain& retain)
+{
+	// Keep audible mappings intact for the very first block. Re-resolving
+	// saved identities and remapping editor indices can then run off the gate.
+	const auto current = _automationDispatch.load();
+	if (!current) return {};
+	auto next = std::make_shared<AutomationDispatchSnapshot>();
+	next->Generation = _nextAutomationDispatchGeneration++;
+	for (size_t i = 0; i < current->Count; ++i)
+	{
+		if (!retain(current->Takes[i], current->Loops[i], current->Entries[i].plugin)) continue;
+		const auto slot = next->Count++;
+		next->Entries[slot] = current->Entries[i];
+		next->Takes[slot] = current->Takes[i];
+		next->Loops[slot] = current->Loops[i];
+		next->Plugins[slot] = current->Plugins[i];
+	}
+	return next;
+}
+
 void AutomationPlayback::ProcessBlock(std::uint32_t blockStartSample,
 	std::uint32_t numSamps) noexcept
 {

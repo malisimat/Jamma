@@ -20,8 +20,8 @@ std::optional<LoopTake::ChildEdit> LoopTake::PrepareChildRemoval(
 		(removedAudio.empty() && removedMidi.empty())) return {};
 
 	ChildEdit edit;
-	edit.RemovedAudio = !removedAudio.empty();
-	edit.RemovedMidi = !removedMidi.empty();
+	edit.RemovedAudio = removedAudio;
+	edit.RemovedMidi = removedMidi;
 	auto& state = *edit.Audio;
 	std::vector<std::optional<unsigned>> lanes(_loops.size());
 	std::vector<double> levels;
@@ -133,6 +133,7 @@ std::optional<LoopTake::ChildEdit> LoopTake::PrepareChildRemoval(
 			if (const auto pass = chain->Freeze().Current(); pass && pass->Audio.Layout.Channels != width) return {};
 		}
 	}
+	if (!removedMidi.empty()) edit.MidiSnapshot = std::make_shared<const MidiLoopSnapshot>(edit.Streams);
 	_PrepareScratch(state, width);
 	return edit;
 }
@@ -143,14 +144,6 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 	const auto& state = *edit.Audio;
 	if (_loops != state.Loops)
 	{
-		for (const auto& loop : _loops)
-			if (std::ranges::find(state.Loops, loop) == state.Loops.end())
-			{
-				loop->DeSelect();
-				loop->DetachGuiOwnershipForRetirement();
-			}
-		for (unsigned i = 0; i < _loops.size(); ++i)
-			if (auto slider = _guiRack->GetChannelSlider(i)) slider->InvalidateUndoHistory();
 		for (unsigned i = 0; i < state.Loops.size(); ++i)
 		{
 			state.Loops[i]->SetLoopChannel(i);
@@ -168,18 +161,18 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 		_recordInputChannels = state.RecordInputChannels;
 		_capturePairs = std::move(edit.CapturePairs);
 		_stereoLinks = std::move(edit.Links);
+		// Panned sources query the committed input count while rendering.
+		_CommitStagedChildren(_loops, _backLoops);
 	}
 	if (_midiLoops != edit.Streams)
 	{
-		for (const auto& stream : _midiLoops)
-			if (std::ranges::find(edit.Streams, stream) == edit.Streams.end())
-			{
-				// Automation can drive an effect with no recorded note route.
-				for (size_t i = 0; i < midi::MidiLoop::MaxAutomationLanes; ++i)
-					if (auto& lane = stream->GetLane(i); lane.Mapping.IsActive()) lane.Changed();
-				stream->RequestHeldFlush();
-				if (auto model = stream->Model()) { model->DeSelect(); RemoveChild(model); model->SetParent(nullptr); }
-			}
+		for (const auto& stream : edit.RemovedMidi)
+		{
+			// Automation can drive an effect with no recorded note route.
+			for (size_t i = 0; i < midi::MidiLoop::MaxAutomationLanes; ++i)
+				if (auto& lane = stream->GetLane(i); lane.Mapping.IsActive()) lane.Changed();
+			stream->RequestHeldFlush();
+		}
 		_midiLoops = std::move(edit.Streams);
 		_midiLoopChannels = std::move(edit.Channels);
 		_midiLoopDevices = std::move(edit.Devices);
@@ -191,9 +184,8 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 			_midiVisualLoopLength.store(0);
 			_midiVisualPlayIndex.store(0);
 		}
-		_midiLoopSnapshot.store(std::make_shared<const MidiLoopSnapshot>(_midiLoops));
+		_midiLoopSnapshot.store(std::move(edit.MidiSnapshot));
 	}
-	_CommitStagedChildren(_loops, _backLoops);
 	_mix = state.Mix;
 	_audioState.store(edit.Audio);
 	_changesMade = true;
@@ -204,14 +196,23 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 void LoopTake::FinishChildRemoval(const ChildEdit& edit)
 {
 	std::scoped_lock lock(_midiCaptureMutex);
-	if (edit.RemovedAudio)
+	for (const auto& stream : edit.RemovedMidi)
+		if (auto model = stream->Model()) { model->DeSelect(); RemoveChild(model); model->SetParent(nullptr); }
+	if (!edit.RemovedAudio.empty())
 	{
+		for (const auto& loop : edit.RemovedAudio)
+		{
+			loop->DeSelect();
+			loop->DetachGuiOwnershipForRetirement();
+		}
+		for (unsigned i = 0; i < _guiRack->NumInputChannels(); ++i)
+			if (auto slider = _guiRack->GetChannelSlider(i)) slider->InvalidateUndoHistory();
 		_guiRack->SetNumInputChannels(static_cast<unsigned>(_backLoops.size()));
 		_guiRack->ClearRoutes();
 		for (unsigned i = 0; i < _audioMixers.size(); ++i)
 			for (auto bus : _audioMixers[i]->RoutedOutputs()) _guiRack->AddRoute(i, bus);
 	}
-	if (edit.RemovedMidi && !_midiLoops.empty())
+	if (!edit.RemovedMidi.empty() && !_midiLoops.empty())
 		if (auto model = _midiLoops.front()->Model())
 		{
 			model->SetSelectionRing(true);

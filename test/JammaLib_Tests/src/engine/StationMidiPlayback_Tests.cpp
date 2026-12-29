@@ -1347,16 +1347,31 @@ TEST(StationMidiInstrument, RemovingStreamRetriesItsHeldNoteAndPedalThroughOldBi
 	ASSERT_EQ(2u, streams.size());
 	const std::array source{MidiEvent{0u, 0xb0u, 64u, 127u}, MidiEvent::MakeNoteOn(1, 0, 43, 100)};
 	streams[0]->ReplaceRecordedEvents(source.data(), source.size(), 10000);
+	streams[1]->ReplaceRecordedEvents(nullptr, 0, 10000);
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		ASSERT_TRUE(streams[i]->WireEditorAutomationLane(0, plugin.get(), i + 1, plugin->StateId()));
+		streams[i]->SetAutomationValueAtFrac(0, 0.0, i ? 0.75f : 0.25f);
+	}
 	station->AddTake(take);
 	station->CommitChanges();
 	RenderStationBlock(station, 0);
+	ASSERT_EQ(2u, plugin->ParamSetCalls);
 	ASSERT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.IsNoteOn(); }));
 	plugin->ProcessedEvents.clear();
 	auto edit = take->PrepareChildRemoval({}, {streams[0]});
 	ASSERT_TRUE(edit);
-	ASSERT_TRUE(station->RemoveChildren(take, *edit));
+	engine::Station::Removal batch;
+	batch.Partial.emplace(take, &*edit);
+	ASSERT_TRUE(station->PrepareRemoval(batch));
+	station->CommitRemoval(batch);
 	plugin->MaxAcceptedPerBlock = 0;
+	// The first audio block can arrive before GUI and editor reconciliation.
 	RenderStationBlock(station, 128);
+	EXPECT_EQ(3u, plugin->ParamSetCalls);
+	EXPECT_EQ(2u, plugin->LastParamIndex);
+	EXPECT_FLOAT_EQ(0.75f, plugin->LastParamValue);
+	station->FinishRemoval(batch);
 	plugin->MaxAcceptedPerBlock = 32;
 	RenderStationBlock(station, 256);
 	RenderStationBlock(station, 384);

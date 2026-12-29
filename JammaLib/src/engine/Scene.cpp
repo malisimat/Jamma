@@ -2198,7 +2198,7 @@ void Scene::_ConfirmTakeDitch()
 			for (const auto& runtime : accepted->Triggers)
 				if (runtime.Instance && runtime.Instance->WouldCancelOtherCapture(ditched)) return false;
 			for (const auto& request : target.Requests)
-				if (request.Take->IsCaptureCancelled() || (!request.Recording && request.Take->IsArmed())) return false;
+				if (!request.CaptureStillCovered()) return false;
 			return true;
 		}, [&] {
 			for (auto& [owner, batch] : batches) owner->CommitRemoval(batch);

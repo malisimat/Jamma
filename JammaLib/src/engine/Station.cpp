@@ -1329,24 +1329,36 @@ bool Station::PrepareRemoval(Removal& batch)
 	// decide structural membership or to retire an unrequested sibling.
 	batch.Survivors = _backLoopTakes;
 	for (const auto& take : batch.Whole) std::erase(batch.Survivors, take);
-	return _PublishAudioState(nullptr, nullptr, nullptr, &batch);
+	if (!_PublishAudioState(nullptr, nullptr, nullptr, &batch)) return false;
+	if (!batch.Whole.empty())
+		batch.Snapshot = std::make_shared<const LoopTakeSnapshot>(batch.Survivors.begin(), batch.Survivors.end());
+	batch.Automation = _automationPlayback.PrepareRemoval([&](const auto& take, const auto& stream, const auto* plugin) {
+		if (std::ranges::find(batch.Whole, take) != batch.Whole.end()) return false;
+		const auto partial = batch.Partial.find(take);
+		if (partial == batch.Partial.end()) return true;
+		const auto& edit = *partial->second;
+		return std::ranges::find(edit.Streams, stream) != edit.Streams.end() &&
+			std::ranges::none_of(edit.Retired, [&](const auto& chain) { return chain->ContainsPlugin(plugin); });
+	});
+	return true;
 }
 
 void Station::CommitRemoval(Removal& batch)
 {
 	// No eligibility checks or fallible routing preparations beyond this point.
-	for (const auto& take : batch.Whole) _RetireTake(take, TakeRemoval::ExplicitDitch);
 	if (!batch.Whole.empty())
 	{
+		FlushLiveHeldMidiNotes();
+		for (const auto& take : batch.Whole) _RetireTake(take, TakeRemoval::BatchDitch);
 		_backLoopTakes = std::move(batch.Survivors);
 		if (_backLoopTakes.empty()) ResetMixerLevels();
 		_CommitStagedChildren(_loopTakes, _backLoopTakes);
-		_PublishLoopTakeSnapshot();
+		_loopTakeSnapshot.store(std::move(batch.Snapshot));
 	}
 	for (const auto& [take, edit] : batch.Partial) take->CommitChildRemoval(*edit);
 	_midiDelivery.CommitPrepared(batch.Next->Midi);
 	_CommitAudioState(batch.Next);
-	RebuildAutomationDispatch();
+	_automationPlayback.PublishRemoval(std::move(batch.Automation));
 	FreezeOperation::CheckBeforeSave(*this);
 	_loopTakeRevision.fetch_add(1u, std::memory_order_release);
 }
@@ -1354,7 +1366,12 @@ void Station::CommitRemoval(Removal& batch)
 void Station::FinishRemoval(const Removal& batch)
 {
 	for (const auto& [take, edit] : batch.Partial) take->FinishChildRemoval(*edit);
-	if (!batch.Whole.empty()) _ArrangeChildren();
+	if (!batch.Whole.empty())
+	{
+		for (const auto& take : batch.Whole) take->DetachGuiOwnershipForRetirement();
+		_ArrangeChildren();
+	}
+	RebuildAutomationDispatch();
 	_PruneSharedTemplateRoutes();
 	RefreshStereoAvailability();
 }
@@ -2684,8 +2701,15 @@ void Station::_RetireTake(const std::shared_ptr<LoopTake>& take, TakeRemoval rea
 {
 	FreezeOperation::WakeForMembership(*this, take.get());
 	const bool returnedRack = _liveRacks.RemoveTake(take, reason == TakeRemoval::PerformanceDitch);
-	const bool flushLiveHeld = reason != TakeRemoval::SourceLoss && !returnedRack;
 	_CancelMasterRecordingSeedOnOwner(take.get());
+	if (reason == TakeRemoval::BatchDitch)
+	{
+		// CancelCapture requests each stream's held flush. CommitPrepared
+		// retires all lost playback bindings in a single pass for the batch.
+		take->CancelCapture();
+		return;
+	}
+	const bool flushLiveHeld = reason != TakeRemoval::SourceLoss && !returnedRack;
 	if (flushLiveHeld)
 		FlushLiveHeldMidiNotes();
 	else if (reason == TakeRemoval::SourceLoss)

@@ -27,7 +27,7 @@ namespace engine
 		{
 			TakeRemovalRequest request{owner, take, owner->Id(), take->Id()};
 			request.Children = Inventory(*take);
-			request.Recording = take->IsArmed();
+			request.Recording = take->IsArmed() || take->HasPendingTriggerCapture();
 			const auto& takes = owner->GetLoopTakes();
 			request.Label = "Station " + std::to_string(std::ranges::find(stations, owner) - stations.begin() + 1) +
 				" / take " + std::to_string(std::ranges::find(takes, take) - takes.begin() + 1);
@@ -68,10 +68,14 @@ namespace engine
 			}
 			return result;
 		}
+		bool CaptureStillCovered() const
+		{
+			return !Take->IsCaptureCancelled() && (Recording || (!Take->IsArmed() && !Take->HasPendingTriggerCapture()));
+		}
 		bool Current(const std::vector<std::shared_ptr<Station>>& stations) const
 		{
 			if (!Owner || !Take || Owner->IsRemote() || Owner->MembershipRemoving() ||
-				Owner->Id() != StationId || Take->Id() != TakeId || Take->IsCaptureCancelled() || Take->PendingChildMembership() || (!Recording && Take->IsArmed()) ||
+				Owner->Id() != StationId || Take->Id() != TakeId || Take->PendingChildMembership() || !CaptureStillCovered() ||
 				std::ranges::find(stations, Owner) == stations.end()) return false;
 			const auto& takes = Owner->GetLoopTakes();
 			return std::ranges::find(takes, Take) != takes.end() && Children == Inventory(*Take);

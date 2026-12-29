@@ -630,7 +630,9 @@ namespace engine
 		// Structural owner only. Lane numbers belong to this prepared view, never to consent.
 		struct ChildEdit
 		{
-			bool RemovedAudio = false, RemovedMidi = false;
+			std::vector<std::shared_ptr<Loop>> RemovedAudio;
+			std::vector<std::shared_ptr<midi::MidiLoop>> RemovedMidi;
+			std::shared_ptr<const std::vector<std::shared_ptr<midi::MidiLoop>>> MidiSnapshot;
 			std::shared_ptr<AudioState> Audio = std::make_shared<AudioState>();
 			std::vector<std::unique_ptr<audio::MixBehaviour>> Wiring;
 			audio::StereoLinks Links;
