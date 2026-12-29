@@ -4272,6 +4272,7 @@ GuiRackParams LoopTake::_GetRackParams(utils::Size2d size)
 {
 	GuiRackParams rackParams;
 	rackParams.EnableVstControl = true;
+	rackParams.FxSends = GuiRackParams::Sends::TakeAndLoops;
 	rackParams.EnableVstRack = true;
 	rackParams.EnableVstRackMidiRouting = true;
 	rackParams.Position = { 0, 0 };

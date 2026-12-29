@@ -120,7 +120,8 @@ std::string Workspace::_RoutingFeedback() const
 			if (!reason.empty()) return reason;
 			break;
 		}
-	return !capture && std::chrono::steady_clock::now() < _rejectedRouteUntil ? rejected : "";
+	if (!capture && std::chrono::steady_clock::now() < _rejectedRouteUntil) return rejected;
+	return _fx && !_editor->IsEngaged() ? _fx->Feedback(target.get()) : "";
 }
 
 void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::shared_ptr<Station>>& stations,
@@ -600,7 +601,14 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	UpdateRackVisibilityLocked(stations, _editor->IsEngaged());
 	const bool hideRackControls = _popupManager.HasDialog() || _editor->IsEngaged() || _focusManager.IsEditingText()
 		|| presentation.Quitting || presentation.RigSaveInProgress;
-	if (_fx) _fx->UpdateLocked(static_cast<base::SelectDepth>(depth), _size, !hideRackControls, _selector->IsPaintingSelection());
+	if (_fx)
+	{
+		const int left = _mainPanel->PresentedFrameBounds().Right + 8;
+		const int right = _hudPanel->TriggerRailLeft() - 8;
+		_fx->UpdateLocked(static_cast<base::SelectDepth>(depth), _size, !hideRackControls,
+			_selector->IsPaintingSelection(), left, right);
+		if (hideRackControls) _pointer.OnSubtreeHidden(_fx, _focusManager);
+	}
 	if (_racks->UpdateLocked(static_cast<base::SelectDepth>(depth), _viewProj, _size, !hideRackControls)) _pointer.InvalidateHover();
 	if (hideRackControls)
 		_pointer.OnSubtreeHidden(_racks->StationViews(), _focusManager);
@@ -1716,7 +1724,7 @@ QuantisationInteractionContext Workspace::InteractionContextLocked(unsigned int 
 actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess access, const InputPresentation& presentation,
 	bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard)
 {
-	if (_racks->ConsumeTemplateRelease(action)) return {true};
+	if ((_fx && _fx->ConsumeKeyRelease(action)) || _racks->ConsumeTemplateRelease(action)) return {true};
 	if (_overdubSourceDrag)
 	{
 		if (action.KeyChar == 27u && action.KeyActionType == KeyAction::KEY_DOWN)
@@ -1884,6 +1892,11 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 	if (auto editorRes = (*_editor).OnAction(action))
 		return *editorRes;
 
+	if (_fx && !contextual && !suppressedKey && _fx->Expanded())
+	{
+		std::scoped_lock lock(access.Mutex);
+		if (_fx->HandleKeyLocked(action, freshLearnKey)) return {true};
+	}
 	if (auto editorRes = (*_editor).TryOpenFromKey(action))
 		return *editorRes;
 	if ((9u == action.KeyChar)
@@ -2162,6 +2175,7 @@ void Workspace::ResetKeyboardObservation()
 void Workspace::OnFocusLostLocked(StationAccess access, const InputPresentation& presentation)
 {
 	if (_racks) _racks->ResetTemplateKeys();
+	if (_fx) _fx->ResetKeys();
 	_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
 	_CancelOverdubSourceDrag();
 	if (auto popup = _popupManager.Top()) popup->ClearPointerState();

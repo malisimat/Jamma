@@ -66,6 +66,7 @@ namespace midi
 		void Select(const std::vector<std::weak_ptr<engine::Station>>& sources, bool routed);
 		void Receive(std::string_view id, const KnobPort::Tick& tick, const io::RigFile* rig);
 		void MoveFader(bool trim, float value, bool insert);
+		void MoveSend(const engine::SendSource& source, float value, bool insert);
 		void Move(unsigned int knob, float travel, bool relative, std::uint32_t sample, bool insert, bool hardware = false);
 		void RackChanged();
 		void ResetPickup();
@@ -107,8 +108,8 @@ namespace midi
 			unsigned Received = 0;
 			double Frame = 0;
 		};
-		std::uint64_t _Record(unsigned knob, float value, bool insert);
-		std::shared_ptr<Destination> _Destination(unsigned knob);
+		std::uint64_t _Record(unsigned knob, float value, bool insert, const engine::SendSource* direct = nullptr);
+		std::shared_ptr<Destination> _Destination(unsigned knob, const engine::SendSource* direct);
 		void _Commit(const Movement& movement, double frame);
 		void _CommitGroup(const Movement& movement, double frame, MidiLoop& loop);
 		void _CancelMovement(unsigned knob);

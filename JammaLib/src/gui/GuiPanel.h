@@ -14,6 +14,7 @@ namespace gui
 		static glm::vec3 Edge() { return { 0.66f, 0.77f, 0.80f }; }
 		static constexpr utils::Size2d StereoLinkSize{20u, 14u};
 		static constexpr int StatusBarHeight = 28;
+		static int MainPanelBottom(int height) { return std::min(StatusBarHeight + 8, height / 2); }
 		static int StatusBarWidth(int viewportWidth) { return std::max(0, viewportWidth); }
 		// Reserve tempo first so narrow windows retain BPM/BPI.
 		// 19px Inter: widest three-digit BPM/BPI text fits with 8px padding.
@@ -75,6 +76,7 @@ namespace gui
 	{
 	public:
 		GuiPanel(base::GuiElementParams guiParams);
+		static base::GuiElementParams FrameParams();
 		void SetHoverWithDescendants(bool enabled) { _hoverWithDescendants = enabled; }
 		void ApplyPanelHover(bool inside);
 

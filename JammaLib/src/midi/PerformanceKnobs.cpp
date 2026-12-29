@@ -341,6 +341,12 @@ std::optional<float> PerformanceKnobs::Value(unsigned int knob) const
 	return {};
 }
 
+void PerformanceKnobs::MoveSend(const engine::SendSource& source, float value, bool insert)
+{
+	if (auto gain = source.Gain.lock())
+		gain->Schedule(value, _now, insert, _Record(4, value, insert, &source));
+}
+
 void PerformanceKnobs::MoveFader(bool trim, float value, bool insert)
 {
 	if (!_fx || (!trim && !_routed && value != 0.f)) return;
@@ -441,7 +447,7 @@ void PerformanceKnobs::Receive(std::string_view id, const KnobPort::Tick& tick, 
 		_temporary = true;
 		_jobs[i] = *_pending;
 		_pending.reset();
-		Status = "Wired K" + std::to_string(i+1) + " / " + _jobs[i].Name + " - click K to edit defaults";
+		Status = "Wired K" + std::to_string(i+1) + " / " + _jobs[i].Name;
 		ResetPickup();
 		return;
 	}
@@ -533,7 +539,7 @@ void PerformanceKnobs::_RefreshAutomation()
 		if (auto found = _Find(&job)) job = *found;
 }
 
-std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(unsigned knob)
+std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(unsigned knob, const engine::SendSource* direct)
 {
 	if (!_stations) return {};
 	auto result = std::make_shared<Destination>();
@@ -580,9 +586,9 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(un
 				}
 		return result->Loop.expired() ? nullptr : result;
 	}
-	if (_sources.empty()) return {};
-	const auto& source = _sources.front();
-	if (_sources.size() > 1)
+	if (!direct && _sources.empty()) return {};
+	const auto& source = direct ? *direct : _sources.front();
+	if (!direct && _sources.size() > 1)
 	{
 		// Independent siblings can share only their own Take's timeline.
 		if (job.Kind != Job::Send || _sources.size() > MidiLoop::MaxAutomationLanes ||
@@ -600,7 +606,7 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(un
 	{
 		const bool child = job.Kind == Job::Send && source.Scope != "stationSend";
 		if (child && source.Take.lock() != take) continue;
-		if (Depth == base::DEPTH_LOOPTAKE && !child)
+		if (!direct && Depth == base::DEPTH_LOOPTAKE && !child)
 		{
 			if (!take->IsSelected()) continue;
 			if (selectedTake) return {};
@@ -609,7 +615,7 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(un
 		for (const auto& loop : take->GetMidiLoops())
 		{
 			if (!loop || !loop->CompletedLengthForEditor()) continue;
-			if (Depth == base::DEPTH_LOOP && !child)
+			if (!direct && Depth == base::DEPTH_LOOP && !child)
 			{
 				if (!loop->Model() || !loop->Model()->IsSelected()) continue;
 				if (!result->Loop.expired()) return {};
@@ -621,17 +627,31 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(un
 	return result->Loop.expired() ? nullptr : result;
 }
 
-std::uint64_t PerformanceKnobs::_Record(unsigned knob, float value, bool insert)
+std::uint64_t PerformanceKnobs::_Record(unsigned knob, float value, bool insert, const engine::SendSource* direct)
 {
 	if (!insert || !_held) return 0;
 	if (_parked) { Status = "Live only - release Insert before recording another target"; return 0; }
 	auto& destination = _destinations[knob];
-	if (!destination) destination = _Destination(knob);
+	// A second strip can move without changing the hierarchy selection. Never
+	// credit its edge to the first strip's pinned Insert destination.
+	if (destination && knob == 4)
+	{
+		const auto& target = destination->Target;
+		const auto* source = direct ? direct : _sources.empty() ? nullptr : &_sources.front();
+		if (!source || target.Scope != source->Scope || target.PluginId != source->Id ||
+			(direct && !destination->Group.empty()) || (!direct && _sources.size() > 1 && destination->Group != _sources))
+		{
+			_parked = true;
+			Status = "Release Insert to change send";
+			return 0;
+		}
+	}
+	if (!destination) destination = _Destination(knob, direct);
 	if (!destination) { Status = "Live only - select a MIDI loop to record"; return 0; }
 	const auto take = destination->Take.lock();
 	const auto loop = destination->Loop.lock();
 	if (!take || !loop) { Status = "Live only - recording loop removed"; return 0; }
-	Status = "Insert -> " + take->Id() + " / " + loop->Id();
+	Status = "Insert -> recording automation";
 	const auto ticket = (++_ticket << 4) | ((_generation & 1) << 3) | knob;
 	if (!destination->Length)
 	{

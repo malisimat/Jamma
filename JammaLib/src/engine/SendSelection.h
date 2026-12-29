@@ -27,10 +27,10 @@ namespace engine
 	struct SendSelection
 	{
 		std::vector<SendSource> Sources;
-		std::string Reason, Activity;
-		unsigned long long Drops = 0;
+		std::string Reason;
 		static SendSelection Resolve(const std::vector<std::shared_ptr<Station>>& stations, unsigned depth,
-			bool follow, const base::GuiElement* reference = nullptr);
+			bool follow, const base::GuiElement* reference = nullptr,
+			const audio::SendGain* direct = nullptr);
 		static void CloseAll(const std::vector<std::shared_ptr<Station>>& stations);
 	};
 }

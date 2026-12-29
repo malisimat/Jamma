@@ -55,6 +55,7 @@ namespace gui
 			params.MinSize = { SecondaryMinWidth, DefaultHeight };
 			return params;
 		}
+		static GuiToggleParams PanelHandle(bool vertical);
 		static GuiToggleParams RackExpander(bool facesLeft)
 		{
 			GuiToggleParams params;

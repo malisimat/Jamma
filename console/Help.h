@@ -102,10 +102,13 @@ TIMING AND MIDI CHANNELS
     Hold PageUp+PageDown together to reset to unchanged. These and Insert also work
     globally outside the console; the E editor consumes its contextual key input.
   Hold Insert               Record MIDI/plugin automation while held.
-  FX A / Master             Use a fully wet return. Master inserts on DAC 1/2.
-  Follow depth              Send the selected Take or audio Loop before parent FX.
-  Whole Station             Send the full mix, including shared instruments.
-  Live                      Pause first to suspend both and reclaim delay.
+  Bottom arrow              Show or hide Global FX and Master on DAC 1/2.
+  With the FX panel open, Left/Right choose an action and Enter applies it.
+    Global FX requires 100% wet. Up/Down adjust trim or the chosen K1-K4.
+    Enter on a knob edits its assignment or saves temporary wiring.
+    Timing suspends/resumes both racks while paused. Kill FX clears sends and tail.
+    Follow depth targets a Take or audio Loop. Whole Station includes instruments.
+  Expanded channel faders   Drag a send knob vertically. Double-click to zero.
   Ctrl+W                    Wire last editor touch to the next performance knob.
   Ctrl+Shift+X              Clear the targeted MIDI loop's selected automation lane.
   Ctrl+Shift+[ / Ctrl+Shift+]  Select the previous/next automation lane (wraps).

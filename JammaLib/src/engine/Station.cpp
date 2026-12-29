@@ -2498,6 +2498,7 @@ GuiRackParams Station::_GetRackParams(utils::Size2d size)
 	GuiRackParams rackParams;
 	rackParams.EnableVstControl = true;
 	rackParams.EnableStationLabel = true;
+	rackParams.FxSends = GuiRackParams::Sends::Station;
 	rackParams.EnableVstRack = true;
 	rackParams.EnableVstRackMidiRouting = true;
 	rackParams.Position = { 0, 0 };

@@ -159,3 +159,23 @@ void GuiToggle::_OnToggleChange(bool bypassUpdates)
 		_receiver->OnAction(action);
 	}
 }
+
+GuiToggleParams GuiToggleParams::PanelHandle(bool vertical)
+{
+	GuiToggleParams handleParams = GuiToggleParams::PanelPrimary();
+	handleParams.Text = "";
+	handleParams.Texture = "arrow";
+	handleParams.OverTexture = "arrow_over";
+	handleParams.DownTexture = "arrow_down";
+	handleParams.ToggledTexture = "arrowup2";
+	handleParams.ToggledOverTexture = "arrowup2_over";
+	handleParams.ToggledDownTexture = "arrowup2_down";
+	handleParams.Rot90 = vertical;
+	handleParams.TextPadding = 0u;
+	handleParams.Size = !vertical ? Size2d{ 64u, 23u } : Size2d{ 23u, 64u };
+	handleParams.MinSize = handleParams.Size;
+	handleParams.InitState = GuiToggleParams::TOGGLE_ON;
+	// Match rack handles: preserve the arrow textures' authored colours.
+	handleParams.TextureShader = "texture";
+	return handleParams;
+}

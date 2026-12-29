@@ -49,7 +49,7 @@ static bool ChildFeedsProgram(const audio::StereoRows& routes, const audio::Ster
 }
 
 SendSelection SendSelection::Resolve(const std::vector<std::shared_ptr<Station>>& stations, unsigned depth,
-	bool follow, const base::GuiElement* reference)
+	bool follow, const base::GuiElement* reference, const audio::SendGain* direct)
 {
 	SendSelection result;
 	std::set<std::pair<std::string,std::string>> seen;
@@ -59,11 +59,6 @@ SendSelection SendSelection::Resolve(const std::vector<std::shared_ptr<Station>>
 		if (view && view == reference) result.Sources.insert(result.Sources.begin(), std::move(source));
 		else result.Sources.push_back(std::move(source));
 	};
-	const auto observe = [&](const audio::SendGain& gain, const std::string& label, bool suspended) {
-		result.Drops += gain.Drops();
-		if (const auto value = gain.Value(); value > 0)
-			result.Activity += " " + label + (suspended ? " suspended" : " " + std::to_string(static_cast<int>(100 * value)) + "%");
-	};
 	for (const auto& station : stations)
 	{
 		if (!station || station->IsRemote() || station->MembershipRemoving()) continue;
@@ -71,14 +66,13 @@ SendSelection SendSelection::Resolve(const std::vector<std::shared_ptr<Station>>
 		bool routed = false;
 		for (unsigned i = 0; i < routes.size(); ++i) routed |= FeedsProgram(routes, i);
 		auto whole = SendSource::Whole(station);
-		observe(station->FxSend, whole.Label, !routed);
-		bool selected = depth == base::DEPTH_STATION && station->IsSelected();
+		bool selected = direct ? direct == &station->FxSend : depth == base::DEPTH_STATION && station->IsSelected();
 		std::string activeChild;
 		unsigned t = 0;
 		for (const auto& take : station->GetLoopTakes())
 		{
 			const auto name = whole.Label + " T" + std::to_string(++t);
-			const bool takeSelected = depth == base::DEPTH_LOOPTAKE && take->IsSelected();
+			const bool takeSelected = direct ? direct == &take->FxSend : depth == base::DEPTH_LOOPTAKE && take->IsSelected();
 			selected |= takeSelected;
 			const auto outputs = take->PlaybackRoutesForExport();
 			const auto reason = [&](const Loop* leaf) -> std::string {
@@ -87,15 +81,13 @@ SendSelection SendSelection::Resolve(const std::vector<std::shared_ptr<Station>>
 				return {};
 			};
 			if (take->FxSend.InUse()) activeChild = name;
-			observe(take->FxSend, name, take->FxSend.InUse() && !reason(nullptr).empty());
 			std::string activeLeaf;
 			unsigned l = 0;
 			for (const auto& loop : take->GetLoops())
 			{
 				const auto label = name + " L" + std::to_string(++l);
 				if (loop->FxSend.InUse()) activeChild = activeLeaf = label;
-				observe(loop->FxSend, label, loop->FxSend.InUse() && !reason(loop.get()).empty());
-				if (depth != base::DEPTH_LOOP || !loop->IsSelected()) continue;
+				if (direct ? direct != &loop->FxSend : depth != base::DEPTH_LOOP || !loop->IsSelected()) continue;
 				selected = true;
 				if (!follow) continue;
 				auto why = reason(loop.get());
@@ -112,14 +104,14 @@ SendSelection SendSelection::Resolve(const std::vector<std::shared_ptr<Station>>
 				add({station, take, std::shared_ptr<audio::SendGain>(take, &take->FxSend),
 					"takeSend", take->Id(), name}, take.get(), std::move(why));
 			}
-			if (depth == base::DEPTH_LOOP)
+			if (!direct && depth == base::DEPTH_LOOP)
 				for (const auto& midi : take->GetMidiLoops()) if (auto model = midi->Model(); model && model->IsSelected())
 				{
 					selected = true;
 					if (follow) result.Reason = "MIDI has no isolated audio";
 				}
 		}
-		if (selected && (!follow || depth == base::DEPTH_STATION))
+		if (direct ? direct == &station->FxSend : selected && (!follow || depth == base::DEPTH_STATION))
 			add(std::move(whole), station.get(), !routed ? "Not routed to 1/2" :
 				activeChild.empty() ? "" : "Already sending " + activeChild);
 	}

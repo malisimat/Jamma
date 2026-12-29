@@ -96,6 +96,7 @@ namespace gui
 		utils::Size2d DragControlSize{ 1u, 1u };
 		utils::Size2d DragGap{ 0u, 0u };
 		bool ScaleMarksEnabled = false;
+		bool SendKnob = false;
 		// Semantic default is independent of the restored initial value.
 		// Missing, non-finite or out-of-range defaults disable double-click reset.
 		// Reset uses the exact value; Steps quantises pointer travel only.

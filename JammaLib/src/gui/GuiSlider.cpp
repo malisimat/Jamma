@@ -194,12 +194,13 @@ void GuiSlider::SetEnabled(bool enabled)
 void GuiSlider::Draw(DrawContext & ctx)
 {
 	if (!IsVisible()) return;
-	if (!_balanceControl) GuiElement::Draw(ctx);
+	const bool rotary = _balanceControl || _sliderParams.SendKnob;
+	if (!rotary) GuiElement::Draw(ctx);
 
 	auto &glCtx = dynamic_cast<GlDrawContext&>(ctx);
 	auto pos = Position();
 	glCtx.PushMvp(glm::translate(glm::mat4(1.0), glm::vec3(pos.X, pos.Y, 0.f)));
-	if (!_balanceControl && _isVisible && _sliderParams.ScaleMarksEnabled)
+	if (!rotary && _isVisible && _sliderParams.ScaleMarksEnabled)
 	{
 		_EnsureScaleLayout();
 		const auto previousTint = glCtx.GetUniform("TintColor");
@@ -253,7 +254,7 @@ void GuiSlider::Draw(DrawContext & ctx)
 		else
 			glCtx.SetUniform("TintColor", glm::vec3(1.0f));
 	}
-	if (!_balanceControl)
+	if (!rotary)
 		_dragElement.Draw(ctx);
 	else
 	{
@@ -261,7 +262,8 @@ void GuiSlider::Draw(DrawContext & ctx)
 		constexpr float radius = BalanceDiameter / 2.f;
 		const auto centre = glm::vec3(GetSize().Width / 2u, GetSize().Height - radius - 2.f, 0.f);
 		auto transform = glm::translate(glm::mat4(1.f), centre);
-		transform = glm::rotate(transform, glm::radians(-135.f * static_cast<float>(Value())), glm::vec3(0, 0, 1));
+		const auto angle = _sliderParams.SendKnob ? 2.0 * Value() - 1.0 : Value();
+		transform = glm::rotate(transform, glm::radians(-135.f * static_cast<float>(angle)), glm::vec3(0, 0, 1));
 		glCtx.PushMvp(glm::translate(transform, glm::vec3(-radius, -radius, 0.f)));
 		_balanceKnobImage.Draw(ctx);
 		glCtx.PopMvp();
@@ -451,7 +453,9 @@ ActionResult GuiSlider::OnAction(TouchMoveAction action)
 
 	auto dPos = action.Position - _initClickPos;
 	auto dragPos = _initDragPos + dPos;
-	if (_balanceControl)
+	if (_sliderParams.SendKnob)
+		_valueOffset = std::clamp(_initValue + dPos.Y / 160.0, 0.0, 1.0) - _initValue;
+	else if (_balanceControl)
 	{
 		// Relative travel stays usable even when the dial is in a short rack.
 		constexpr double pixelsPerSide = 80.0;
@@ -500,7 +504,7 @@ bool GuiSlider::RouteHitTest(utils::Position2d localPos)
 		return false;
 
 	const auto dragLocalPos = _dragElement.ParentToLocal(localPos);
-	return GuiElement::RouteHitTest(localPos) || (!_balanceControl && _dragElement.HitTest(dragLocalPos));
+	return GuiElement::RouteHitTest(localPos) || (!_balanceControl && !_sliderParams.SendKnob && _dragElement.HitTest(dragLocalPos));
 }
 
 std::shared_ptr<base::GuiElement> GuiSlider::FindTopmostDescendant(utils::Position2d localPos)

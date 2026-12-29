@@ -165,27 +165,28 @@ absolute, two's complement and offset-64 modes. Set inversion and relative
 sensitivity, then apply the four knobs. Assignments match registry ID and
 physical MIDI channel before channel override. They remain reserved while idle.
 
-Click a K label to open **Edit defaults** for that knob. Choose **Off**,
-**Send** or **Trim**, or touch a plug-in control and choose **Use last touch**.
-Move it and choose **Set low** and **Set high**. Reverse the endpoints to invert
-the range. K1 starts on Selection send. Absolute controls must meet or cross
-their target before playing, including the bottom stop on a silent send.
-Selection changes leave existing sends alone. The sliders work without MIDI.
-**Kill FX** closes sends and mutes the return, then rebuilds the wet chain away
-from audio. Check wet-only operation again before confirming the return.
+Open the bottom FX panel. Use **Left/Right** to choose K1–K4 in the
+status bar. **Up/Down** play the control without MIDI. **Enter** opens
+the assignments. Use Left/Right and Enter again for Off, Send, Trim,
+Last touch, Set low, Set high or Cancel. Touch a plug-in parameter before
+choosing Last touch, then move it to each desired endpoint before setting
+low and high. Reverse them to invert the range. Repeat an assignment to
+confirm moving it from another knob.
 
-Repeat to confirm moving an existing assignment. The strip shows
-the target percentage and the physical reading after @. If a plug-in prevents
-Kill FX from rebuilding, Alt+Shift-click a slot to discard the failed rack.
+K1 starts on Selection send. Absolute controllers must meet or cross their
+target before playing. The status bar shows the physical reading after @.
+Changing selection leaves existing sends alone. Choose **Kill FX** and
+press Enter to close all sends, mute the return and clear its tail. Confirm
+the wet setup again before enabling. If the rack fails to rebuild,
+Alt+Shift-click a slot to discard it.
 
 ### Wiring and recording
 
-Touch an automatable control in a plug-in editor. Press **Ctrl+W** or click
-**Wire last touch**, then turn a configured knob. The first movement chooses
-the knob. Absolute controls still need pickup. The other three defaults park
-until assigned. Ctrl+W again cancels, as does waiting ten seconds. Click a
-source again or use **Back to FX** to restore the song defaults. Click a
-temporary assignment and choose **Save default** to keep it for that knob.
+Touch an automatable plug-in parameter, press **Ctrl+W**, then turn a
+configured knob. Absolute controls still need pickup. The other defaults
+park until assigned. Ctrl+W again cancels, as does waiting ten seconds.
+Select a source or use **Wiring** and Enter to restore song defaults.
+To save a temporary assignment, choose its K number and press Enter.
 
 Hold **Insert** while playing a control. Local plug-ins use the owning Take or
 Station's MIDI timeline. For return parameters and sends, select one recorded

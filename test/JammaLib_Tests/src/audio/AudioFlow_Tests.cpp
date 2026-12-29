@@ -14,6 +14,7 @@
 #include "utils/StringUtils.h"
 #include "engine/Station.h"
 #include "engine/Scene.h"
+#include "gui/FxPanel.h"
 #include "engine/LoopTake.h"
 #include "engine/Loop.h"
 #include "engine/PerformanceGroupService.h"
@@ -1695,6 +1696,10 @@ namespace audio
         { host.ApplyLocalMasterTimingAtAudioBoundary(stations,clock); }
 		static bool Enter(AudioHost& host) noexcept { return host.TryEnterCallback(); }
 		static void Leave(AudioHost& host) noexcept { host.LeaveCallback(); }
+		static void PresentStream(AudioHost& host, const AudioStreamParams& params)
+		{
+			host._publishedStreamParams.store(std::make_shared<const AudioStreamParams>(params));
+		}
 		static void Prepare(AudioHost& host,
 			std::shared_ptr<const std::vector<std::shared_ptr<Station>>> stations,
 			const AudioStreamParams& params)
@@ -3788,6 +3793,186 @@ TEST(AudioCallbackRealtime, PausedRackResetDropsPendingChildDelay)
 	ASSERT_TRUE(resumed);
 	resumed->Input(0)[0] = 0.f;
 	EXPECT_FLOAT_EQ(resumed->Output(0)[0], 0.f);
+}
+
+TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShortcutsStayLocal)
+{
+	audio::AudioHost audio(io::UserConfig{});
+	audio::AudioHostRealtimeTestAccess::PresentStream(audio, {"FX", 48000, 2, 256, 0, 0, 0, 2});
+	for (auto* bus : {&audio.Fx, &audio.Master})
+	{
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+		ASSERT_TRUE(bus->Publish(chain, 48000, 256));
+		bus->Configuration.Slots.emplace_back().Id = utils::GetGuid();
+	}
+	std::mutex mutex;
+	const std::vector<std::shared_ptr<Station>> stations;
+	vst::VstEditorWindowManager editors;
+	midi::PerformanceKnobs knobs;
+	knobs.Bind(audio.Fx, &stations, &audio.Master);
+	gui::VstRackControls::Host host{mutex, stations, editors, [] { return true; }};
+	auto panel = std::make_shared<gui::FxPanel>(host, audio, knobs);
+	panel->Init();
+	const auto update = [&] { panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false); };
+	update();
+	actions::KeyAction next;
+	next.KeyChar = VK_RIGHT;
+	EXPECT_FALSE(panel->Expanded());
+	EXPECT_FALSE(audio.Fx.Current()->Enabled);
+	EXPECT_FALSE(audio.Master.Current()->Enabled);
+	EXPECT_FALSE(panel->HandleKeyLocked(next, true));
+	EXPECT_FALSE(panel->RouteHitTest({-100, 40}));
+	auto handle = std::dynamic_pointer_cast<gui::GuiToggle>(panel->FindTopmostDescendant({32, 10}));
+	ASSERT_TRUE(handle);
+	const auto closedY = handle->GlobalPosition().Y;
+	actions::TouchAction click;
+	click.Position = {32, 10};
+	ASSERT_EQ(handle, panel->OnAction(click).ActiveElement.lock());
+	click.State = actions::TouchAction::TOUCH_UP;
+	ASSERT_TRUE(handle->OnAction(click).IsEaten);
+	update();
+	ASSERT_TRUE(panel->Expanded());
+	EXPECT_EQ(closedY, handle->GlobalPosition().Y);
+	auto expandedFrame = panel->TryGetChild(0);
+	ASSERT_TRUE(expandedFrame);
+	EXPECT_EQ(gui::GuiStyle::StatusBarHeight + 8, expandedFrame->GlobalPosition().Y);
+	EXPECT_LT(expandedFrame->GlobalPosition().Y, closedY + static_cast<int>(handle->GetSize().Height));
+	EXPECT_EQ(40, expandedFrame->TryGetChild(0)->Position().X);
+	EXPECT_EQ(handle, panel->FindTopmostDescendant({32, 10}));
+	actions::KeyAction enter;
+	enter.KeyChar = VK_RETURN;
+	ASSERT_FALSE(audio.Fx.Current()->Enabled);
+	ASSERT_TRUE(panel->HandleKeyLocked(enter, true));
+	ASSERT_TRUE(panel->HandleKeyLocked(enter, false));
+	EXPECT_TRUE(audio.Fx.Current()->Enabled);
+	EXPECT_FALSE(audio.Master.Current()->Enabled);
+	enter.KeyActionType = actions::KeyAction::KEY_UP;
+	EXPECT_TRUE(panel->ConsumeKeyRelease(enter));
+	enter.KeyActionType = actions::KeyAction::KEY_DOWN;
+	EXPECT_TRUE(panel->RouteHitTest({-100, 40}));
+	EXPECT_TRUE(panel->HandleKeyLocked(next, true));
+	EXPECT_NE(std::string::npos, panel->Feedback(nullptr).find("Master"));
+	ASSERT_TRUE(panel->HandleKeyLocked(enter, true));
+	EXPECT_TRUE(audio.Master.Current()->Enabled);
+	EXPECT_TRUE(audio.Fx.Current()->Enabled);
+	panel->UpdateLocked(base::DEPTH_STATION, {800u, 480u}, true, false, 472, 620);
+	auto frame = panel->TryGetChild(0);
+	ASSERT_TRUE(frame);
+	for (unsigned char i = 0; i < 2; ++i)
+	{
+		auto view = std::dynamic_pointer_cast<gui::GuiVstRack>(frame->TryGetChild(i));
+		ASSERT_TRUE(view);
+		EXPECT_TRUE(view->IsPresented());
+		EXPECT_GE(view->Position().X, 20);
+		EXPECT_LE(view->Position().X + view->GetSize().Width, frame->GetSize().Width - 20u);
+		const auto origin = view->AppendButton()->GlobalPosition();
+		EXPECT_GE(origin.Y, gui::GuiStyle::StatusBarHeight);
+		EXPECT_GE(origin.X, 472);
+		EXPECT_LE(origin.X + static_cast<int>(view->AppendButton()->GetSize().Width), 620);
+		ASSERT_TRUE(view->SlotButton(0));
+	}
+	EXPECT_FALSE(frame->TryGetChild(2));
+	handle->Toggle();
+	update();
+	EXPECT_FALSE(panel->Expanded());
+	EXPECT_TRUE(audio.Fx.Current()->Enabled);
+	EXPECT_TRUE(audio.Master.Current()->Enabled);
+	next.KeyActionType = actions::KeyAction::KEY_UP;
+	EXPECT_TRUE(panel->ConsumeKeyRelease(next));
+	EXPECT_FALSE(panel->ConsumeKeyRelease(next));
+	next.KeyActionType = actions::KeyAction::KEY_DOWN;
+	EXPECT_FALSE(panel->HandleKeyLocked(next, true));
+	EXPECT_FALSE(panel->RouteHitTest({-100, 40}));
+	panel->DetachGuiOwnershipForRetirement();
+}
+
+TEST(FxPanel, ExpandedSendsFollowTheStripWithoutRetargetingSelection)
+{
+	audio::AudioHost audio(io::UserConfig{});
+	const auto station = MakeStation(2);
+	auto take = station->AddTake();
+	take->Record({}, "guitar", {0u}, {"keys"});
+	auto left = take->AddLoop(0, "left");
+	auto right = take->AddLoop(1, "right");
+	station->CommitChanges();
+	ASSERT_TRUE(station->ConfigureRecordedPlaybackCompensation(0));
+	left->Select();
+	right->DeSelect();
+	std::mutex mutex;
+	const std::vector stations{station};
+	vst::VstEditorWindowManager editors;
+	midi::PerformanceKnobs knobs;
+	knobs.Bind(audio.Fx, &stations, &audio.Master);
+	gui::VstRackControls::Host host{mutex, stations, editors, [] { return true; }};
+	auto panel = std::make_shared<gui::FxPanel>(host, audio, knobs);
+	panel->Init();
+	const auto update = [&] { panel->UpdateLocked(base::DEPTH_LOOP, {1000u, 640u}, true, false); };
+	auto rack = take->GetGuiRack();
+	const auto& sends = rack->SendKnobs();
+	ASSERT_EQ(3u, sends.size());
+	ASSERT_EQ(1u, station->GetGuiRack()->SendKnobs().size());
+	EXPECT_FALSE(sends[2]->RouteHitTest({10, 10}));
+	rack->SetVisible(true);
+	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	update();
+	ASSERT_TRUE(sends[2]->RouteHitTest({10, 10}));
+	for (const auto& knob : sends)
+	{
+		const auto point = knob->GlobalPosition() + utils::Position2d{18, 20};
+		EXPECT_EQ(knob, rack->FindTopmostDescendant(rack->GlobalToLocal(point)));
+	}
+	actions::TouchAction press;
+	press.Position = {18, 20};
+	ASSERT_TRUE(sends[2]->OnAction(press).IsEaten);
+	actions::TouchMoveAction drag;
+	drag.Position = {18, 100};
+	ASSERT_TRUE(sends[2]->OnAction(drag).IsEaten);
+	press.Position = drag.Position;
+	press.State = actions::TouchAction::TOUCH_UP;
+	ASSERT_TRUE(sends[2]->OnAction(press).IsEaten);
+	update();
+	EXPECT_EQ("Loop send 50%", panel->Feedback(sends[2].get()));
+	EXPECT_FLOAT_EQ(.5f, right->FxSend.Value()) << panel->Feedback(nullptr);
+	EXPECT_FLOAT_EQ(0.f, left->FxSend.Value());
+	EXPECT_FLOAT_EQ(0.f, station->FxSend.Value());
+	sends[0]->SetValue(.25);
+	update();
+	EXPECT_FLOAT_EQ(0.f, take->FxSend.Value());
+	press.Position = {18, 20};
+	for (int click = 0; click < 2; ++click)
+	{
+		press.State = actions::TouchAction::TOUCH_DOWN;
+		ASSERT_TRUE(sends[2]->OnAction(press).IsEaten);
+		press.State = actions::TouchAction::TOUCH_UP;
+		ASSERT_TRUE(sends[2]->OnAction(press).IsEaten);
+		update();
+	}
+	ASSERT_FLOAT_EQ(0.f, right->FxSend.Value());
+	sends[0]->SetValue(.25);
+	update();
+	EXPECT_FLOAT_EQ(.25f, take->FxSend.Value()) << panel->Feedback(nullptr);
+	EXPECT_TRUE(left->IsSelected());
+	EXPECT_FALSE(right->IsSelected());
+	rack->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+	EXPECT_FALSE(sends[0]->RouteHitTest({10, 10}));
+	auto buses = station->GetGuiRack();
+	buses->SetRackState(gui::GuiRackParams::RACK_ROUTER, true);
+	update();
+	const auto& stationSend = buses->SendKnobs().front();
+	stationSend->SetValue(.8);
+	update();
+	EXPECT_FLOAT_EQ(0.f, station->FxSend.Value());
+	buses->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	sends[0]->SetValue(0.);
+	update();
+	rack->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+	buses->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	stationSend->SetValue(.8);
+	update();
+	EXPECT_FLOAT_EQ(.8f, station->FxSend.Value());
+	panel->DetachGuiOwnershipForRetirement();
 }
 
 TEST(AudioCallbackRealtime, DepthSendsIsolateSiblingsAndRecordAllSelectedLoopsTogether)

@@ -106,35 +106,14 @@ GuiMainPanel::GuiMainPanel(GuiMainPanelParams params) : GuiPanel(params),
 	_popups(params.PopupManager), _beforeHide(std::move(params.BeforeHide))
 {
 	_guiParams.GuiPassThrough = true;
-	GuiElementParams frameParams;
-	frameParams.GuiPassThrough = false;
-	frameParams.Texture = "panel_fill_flat";
-	frameParams.OverTexture = "panel_fill_flat_over";
-	frameParams.TextureShader = "texture_tinted";
-	frameParams.TintColor = glm::vec3(1.0f);
-	frameParams.TextureOpacity = 1.0f;
-	_frame = std::make_shared<GuiPanel>(frameParams);
+	_frame = std::make_shared<GuiPanel>(FrameParams());
 	_frame->SetHoverWithDescendants(true);
 	_children.push_back(_frame);
 	if (!_selectionOnly)
 	{
 		_frame->AddChild(std::make_shared<GuiPanelHeader>("Settings"));
 	}
-	GuiToggleParams handleParams = GuiToggleParams::PanelPrimary();
-	handleParams.Text = "";
-	handleParams.Texture = "arrow";
-	handleParams.OverTexture = "arrow_over";
-	handleParams.DownTexture = "arrow_down";
-	handleParams.ToggledTexture = "arrowup2";
-	handleParams.ToggledOverTexture = "arrowup2_over";
-	handleParams.ToggledDownTexture = "arrowup2_down";
-	handleParams.Rot90 = !_selectionOnly;
-	handleParams.TextPadding = 0u;
-	handleParams.Size = _selectionOnly ? Size2d{ 64u, 23u } : Size2d{ 23u, 64u };
-	handleParams.MinSize = handleParams.Size;
-	handleParams.InitState = GuiToggleParams::TOGGLE_ON;
-	// Match rack handles: preserve the arrow textures' authored colours.
-	handleParams.TextureShader = "texture";
+	auto handleParams = GuiToggleParams::PanelHandle(!_selectionOnly);
 	_handle = std::make_shared<GuiToggle>(handleParams);
 	_expandBinding = std::make_shared<GuiCommandReceiver>(_ExpandCommand);
 	_handle->SetReceiver(_expandBinding);
@@ -395,7 +374,7 @@ void GuiMainPanel::_UpdatePresentation()
 	const float hidden = 1.0f - PresentedOpacity();
 	_frame->SetPosition(_selectionOnly
 		? Position2d{ margin, static_cast<int>(_viewport.Height) - margin - static_cast<int>(size.Height) }
-		: Position2d{ margin - static_cast<int>(std::lround(hidden * (size.Width + margin))), std::min(GuiStyle::StatusBarHeight + 8, static_cast<int>(_viewport.Height) / 2) });
+		: Position2d{ margin - static_cast<int>(std::lround(hidden * (size.Width + margin))), GuiStyle::MainPanelBottom(static_cast<int>(_viewport.Height)) });
 	if (_selectionOnly)
 	{
 		const auto handle = _handle->Position();
@@ -552,7 +531,7 @@ void GuiMainPanel::_Layout()
 	const int selectionPanelHeight = std::min(_SelectionPanelHeight(),
 		std::max(0, height - 2 * std::min(StandardPanelPadding, height / 2)));
 	// Match _UpdatePresentation's actual frame origin when calculating its height.
-	const int mainPanelBottom = std::min(GuiStyle::StatusBarHeight + 8, height / 2);
+	const int mainPanelBottom = GuiStyle::MainPanelBottom(height);
 	const int selectionPanelBottom = !_selectionOnly && _occupiedSelection
 		? (_occupiedSelection->IsEmpty() ? height : _occupiedSelection->Bottom)
 		: height - margin - selectionPanelHeight;
@@ -566,7 +545,7 @@ void GuiMainPanel::_Layout()
 	const int panelHeight = !_selectionOnly && !_occupiedTopStrip.IsEmpty()
 		? std::min(unconstrainedPanelHeight, std::max(0, _occupiedTopStrip.Bottom - InterPanelPadding - mainPanelBottom))
 		: unconstrainedPanelHeight;
-	const int settingsHandleBottom = std::min(GuiStyle::StatusBarHeight + 8, height / 2);
+	const int settingsHandleBottom = mainPanelBottom;
 	if (!_selectionOnly)
 	{
 		int handleTop = selectionPanelBottom - StandardPanelPadding;

@@ -67,35 +67,40 @@ A completed replacement saves `replacementSourceTakeId`. The source saves `repla
 
 ## Stereo program return
 
-Open **FX A** and use **+** to load a stereo effect. The first effect must
-produce wet audio only. Disable its internal dry signal and internal bypass
-before clicking **Confirm 100% wet**. Click a slot to open the editor, drag
-its handle to move it, or Alt-click to remove it. Structural edits mute the
-return until confirmed again. Pause audio before editing racks if processing latency will change.
+Click the bottom arrow to open the two racks. Click it again to collapse
+them. The panel starts closed. While open, **Left/Right** choose an action
+in the status bar, **Enter** applies it and **Up/Down** adjust a value.
+Closing the panel leaves the sound and assignments alone.
 
-Select a local Station. The left slider sends its final playback on DAC 1/2
-to the common return, and the right slider trims the wet sum. **Zero send**
-closes the input while repeats continue. Other DACs, direct ADC monitoring,
-the click, NINJAM export and loop capture bypass the return. Performance
-recording includes the return.
+Use **+** under **Global FX** to load a stereo effect. Set its first plug-in
+to 100% wet with internal bypass off. Choose Global FX and press **Enter**
+to confirm, or press it again to mute. **Up/Down** trim the wet sum.
+Structural edits mute the return until you confirm again. Click a slot to
+open its editor or relink a missing effect, drag its handle to move it, or
+Alt-click to remove it. Pause before changing processing latency.
 
-Open **Master** for the independent serial chain on 1/2. Load an insert, then
-click **Enable Master**. Master also processes remote audio. **Bypass Master**
-keeps the same timing. **Live** suspends both racks and removes their delay
-while audio is paused. After a lookahead change pause and click **Re-align**,
-then enable the rack again. Click an unavailable slot to relink the original
-effect, or Alt-click to remove it. Ctrl+W and Insert work on Master parameters
-with a selected completed MIDI timeline.
+**Master** is an independent serial insert on DAC 1/2, including remote
+playback. Choose Master and press **Enter** to enable or bypass it while
+preserving timing. With audio paused, choose **Timing** and press **Enter**
+to suspend both racks and reclaim their delay, resume them, or re-align
+after a latency fault. Check the status bar before enabling the racks.
 
 ### Choosing the source
 
-**Whole Station** is the default. **Follow depth** addresses a Take or audio
-Loop at the current selection depth. A child send is **Before parent FX**.
-Its own processing and fader are audible, and parent routing and faders
-apply once. Child and parent levels persist when switching depth. Close an
-overlapping send with **Zero send** first. An ineligible member blocks the
-group. Use **Whole Station** explicitly for MIDI events, shared instruments,
-a hidden print or an unavailable independent path.
+Expand a local Station's channel faders for its send. Expand a Take's
+faders for its own send and one per audio Loop. Drag a knob vertically.
+Double-click to zero it and let repeats decay. A knob always controls
+its own source. An active parent blocks its children and vice versa.
+
+Station sends tap final playback on DAC 1/2. Child sends tap before parent
+FX, with parent routing and faders applied once. Other DACs, direct ADC
+monitoring, the click, NINJAM export and loop capture bypass the return.
+Performance recording includes it.
+
+For the selection-based performance knob, choose **Whole Station** or
+**Follow depth** with Left/Right and toggle with Enter. Whole Station
+includes shared instruments. Follow depth targets a Take or audio Loop
+at the current selection depth. An ineligible member blocks the group.
 
 Insert can record sibling audio Loops together on their Take's last completed
 MIDI timeline when all lanes fit. If timing or capacity is ambiguous the

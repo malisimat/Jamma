@@ -50,6 +50,8 @@ namespace gui
 		std::function<void(const std::vector<int>&)> OnAllowedMidiChannelsChanged;
 		bool EnableVstControl = false;
 		bool EnableStationLabel = false;
+		enum class Sends { None, Station, TakeAndLoops };
+		Sends FxSends = Sends::None;
 		bool EnableVstRack = false;
 		// MIDI filters and cables belong to the rack currently presented at this depth.
 		bool EnableVstRackMidiRouting = false;
@@ -132,6 +134,8 @@ namespace gui
 		{ _rackParams.OnAllowedMidiChannelsChanged = std::move(callback); }
 
 		std::shared_ptr<gui::GuiSlider> GetMasterSlider() const;
+		// Index zero follows this rack's master. Take channels follow their audio Loops.
+		const auto& SendKnobs() const { return _sendKnobs; }
 		std::shared_ptr<gui::GuiSlider> GetChannelSlider(unsigned int index) const;
 
 	protected:
@@ -172,6 +176,8 @@ namespace gui
 		std::shared_ptr<gui::GuiToggle> _channelToggle;
 		std::shared_ptr<base::GuiElement> _channelPanel;
 		std::vector<std::shared_ptr<gui::GuiSlider>> _channelSliders;
+		std::vector<std::shared_ptr<GuiSlider>> _sendKnobs;
+		void _LayoutSends();
 		std::vector<std::shared_ptr<gui::GuiToggle>> _stereoToggles;
 		audio::StereoLinks _stereoLinks;
 		std::shared_ptr<gui::GuiToggle> _routerToggle;
