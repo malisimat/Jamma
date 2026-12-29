@@ -177,7 +177,9 @@ same items are still in place.
   preserves recording order, the latest overdub source and frozen audio.
 - Drag a Trigger card up or down in the right rail. A selected card moves
   with the other cards highlighted by Manual selection. Wait for the rig
-  edit to finish before moving another card.
+  edit to finish before moving another card. Jamma rejects a move if changing
+  card priority would displace an active monitor or change the release key
+  for a shared Manual control.
 
 An unselected grip moves just that item. Selection stays intact. Gaps between
 selected items close at an edge and reopen if you reverse the same drag.

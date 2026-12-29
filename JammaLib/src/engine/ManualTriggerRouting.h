@@ -91,7 +91,6 @@ namespace engine
 		};
 
 		static std::int64_t TimeUsec(const base::Action& action);
-		static const RigManualBinding* _Press(const PhysicalEdge& edge, const std::vector<RigManualBinding>* candidates);
 		static bool _MatchesRelease(const Hold& hold, const TriggerBinding& release, const PhysicalEdge& edge);
 		Batch* _Prepare(std::optional<std::int64_t> previousRelease = {}, const PhysicalEdge* press = nullptr);
 		bool _Queue(Batch& batch, TriggerControl control, TriggerEdge edge,

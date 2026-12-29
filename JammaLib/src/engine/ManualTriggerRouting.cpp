@@ -105,20 +105,6 @@ void ManualTriggerRouting::_Collect()
 	});
 }
 
-const RigManualBinding* ManualTriggerRouting::_Press(const PhysicalEdge& edge,
-	const std::vector<RigManualBinding>* candidates)
-{
-	if (!candidates) return nullptr;
-	const RigManualBinding* ditch = nullptr;
-	for (const auto& candidate : *candidates)
-	{
-		if (!candidate.Binding.Down().Test(edge.Source, edge.Value, edge.State, edge.Device)) continue;
-		if (candidate.Control == TRIGGER_CONTROL_ACTIVATE) return &candidate;
-		if (!ditch) ditch = &candidate;
-	}
-	return ditch;
-}
-
 bool ManualTriggerRouting::_MatchesRelease(const Hold& hold, const TriggerBinding& release, const PhysicalEdge& edge)
 {
 	// The held channel is physical. The release descriptor was pinned
@@ -235,7 +221,7 @@ bool ManualTriggerRouting::Route(std::uint64_t revision, TriggerInputDomain doma
 
 	const bool manual = !_selected.empty() || _closing;
 	const auto* candidates = _rig->InputDispatch.ManualBindings.Find(edge.Source, edge.Value, edge.State);
-	const auto* press = _Press(edge, candidates);
+	const auto* press = RigManualBindings::Press(candidates, edge.Source, edge.Value, edge.State, edge.Device);
 	// In normal mode a pinned split release can also be a fresh press.
 	// Dispatch only the new downs because receipt handling completed the ups.
 	if (released && (!press || !gateOpen || !normalPress)) return false;

@@ -86,6 +86,42 @@ namespace engine
 			return entry == _presses.end() ? nullptr : &entry->second;
 		}
 
+		static const RigManualBinding* Press(const std::vector<RigManualBinding>* candidates,
+			TriggerSource source, unsigned int value, unsigned int state, const std::string& device)
+		{
+			if (!candidates) return nullptr;
+			const RigManualBinding* ditch = nullptr;
+			for (const auto& candidate : *candidates)
+			{
+				if (!candidate.Binding.Down().Test(source, value, state, device)) continue;
+				if (candidate.Control == TRIGGER_CONTROL_ACTIVATE) return &candidate;
+				if (!ditch) ditch = &candidate;
+			}
+			return ditch;
+		}
+
+		// A pure permutation has exactly the same physical presses. Check
+		// collisions using the same priority and device matching as dispatch.
+		bool PreservesReleases(const RigManualBindings& reordered) const
+		{
+			for (const auto& [key, candidates] : _presses)
+			{
+				if (candidates.size() < 2) continue;
+				const auto other = reordered._presses.find(key);
+				if (other == reordered._presses.end()) return false;
+				for (const auto& candidate : candidates)
+				{
+					const auto& down = candidate.Binding.Down();
+					const auto resolve = [&](const auto& list) {
+						return Press(&list, down.TriggerSource, down.Value, down.State, down.Device);
+					};
+					const auto a = resolve(candidates), b = resolve(other->second);
+					if (!a || !b || a->Control != b->Control || a->Binding.Release() != b->Binding.Release()) return false;
+				}
+			}
+			return true;
+		}
+
 	private:
 		static std::uint64_t _Key(TriggerSource source, unsigned int value, unsigned int state)
 		{

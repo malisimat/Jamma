@@ -2044,7 +2044,7 @@ void Scene::_RequestMoveLocked(const gui::MoveGesture::Request& move)
 			return;
 		}
 		if (result == RigCoordinator::EditResult::ValidationFailed)
-			return _workspace->CompleteMoveLocked(false, "Move would change the active monitor routes. Check monitor capacity.");
+			return _workspace->CompleteMoveLocked(false, "Move would change an active monitor or a shared Manual release binding.");
 		return _workspace->CompleteMoveLocked(false, result == RigCoordinator::EditResult::AudioCallbackInactive ?
 			"Trigger move unavailable while audio is inactive." : "Rig edit unavailable. Retry the Trigger move.");
 	}

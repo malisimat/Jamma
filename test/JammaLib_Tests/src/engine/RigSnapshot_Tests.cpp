@@ -578,6 +578,24 @@ TEST_F(RigSnapshotTest, MonitorCapacityReportsTheAffectedCablesWhileKeepingTheir
 	EXPECT_EQ(runtime->Rig.Triggers.front().Id, coordinator.Accepted()->Rig.Triggers.front().Id);
 }
 
+TEST_F(RigSnapshotTest, MovingCardsCannotChangeWhichKeyReleasesAManualPress)
+{
+	auto rig = EmptyRig();
+	rig.Triggers = {TriggerDescriptor("first", "Station"), TriggerDescriptor("split", "Station"),
+		TriggerDescriptor("other", "Station")};
+	for (auto& card : rig.Triggers) card.ControlBindings.Activate.push_back(KeyboardButton('A'));
+	rig.Triggers[1].ControlBindings.Activate[0].Release.Code = 'B';
+	engine::RigCoordinator coordinator;
+	ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("Station")}, {RuntimeStation("Station")},
+		2u, {}, engine::TriggerParams(), {}));
+	auto candidate = coordinator.Accepted()->Rig;
+	std::swap(candidate.Triggers[0], candidate.Triggers[1]);
+	EXPECT_EQ(engine::RigCoordinator::EditResult::ValidationFailed, coordinator.SubmitCandidate(candidate));
+	EXPECT_FALSE(coordinator.Staged());
+	std::swap(candidate.Triggers[0], candidate.Triggers[2]);
+	EXPECT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(candidate));
+}
+
 TEST_F(RigSnapshotTest, ReopenedRegistryInputRestoresCaptureWithoutReplacingTriggerOrSavedSelectors)
 {
 	auto rig = EmptyRig();
