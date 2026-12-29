@@ -2,7 +2,9 @@
 #include "../io/IoInputSubsystem.h"
 #include "../actions/ActionUndoHistory.h"
 #include "GuiLabel.h"
+#include "GuiButton.h"
 #include "GuiPanel.h"
+#include <chrono>
 
 namespace gui
 {
@@ -46,7 +48,13 @@ namespace gui
 		void Reset(bool session = false);
 		bool Key(const actions::KeyAction&, bool contextual);
 		bool Touch(const actions::TouchAction&);
-		void Draw(base::DrawContext&, utils::Size2d, utils::Position2d, const std::shared_ptr<midi::MidiLoop>& editor, int top);
+		utils::Rect2d LayoutButton(base::SelectDepth, const glm::mat4& view, utils::Size2d, int top,
+			const std::shared_ptr<midi::MidiLoop>& editor = {});
+		static utils::Rect2d LessonBounds(utils::Size2d viewport);
+		static utils::Rect2d LessonCloseBounds(utils::Size2d viewport);
+		void Draw(base::DrawContext&, utils::Size2d, utils::Position2d, const std::shared_ptr<midi::MidiLoop>& editor,
+			int top, base::SelectDepth, const glm::mat4& view, bool suppressed);
+		std::string Feedback(utils::Position2d cursor) const;
 		void Init(resources::ResourceLib&, bool force);
 		void Release();
 		void TransferUndo(actions::ActionUndoHistory& history);
@@ -55,8 +63,11 @@ namespace gui
 		std::weak_ptr<engine::LoopTake> _filter;
 		bool _groupClosing = false;
 		bool _back = false, _escape = false;
-		enum class Command { Badge, Quick, List, Learn, Power, Input, Gate, Replace, Cancel, Page };
+		enum class Command { Streams, Quick, Learn, Power, Input, Gate, Replace, Cancel, Page };
 		struct Hit { int X, Y, W, H; Command Action; Target Row; unsigned Step; };
+		std::optional<Hit> _button;
+		utils::Rect2d _closeBounds;
+		void Notify(std::string message);
 		void Run(const Hit&);
 		void Start(const Target&, bool prepareOnly);
 		void Disarm();
@@ -65,6 +76,8 @@ namespace gui
 		bool _modal = false, _editor = false;
 		std::string Status(const Target&) const;
 		std::shared_ptr<Port> Input(const Target&) const;
+		// An offline preview pins a stream without reserving a keyboard.
+		bool Previewing() const { return _target && !_input; }
 		bool Active() const;
 		void DrawLesson(base::DrawContext&, utils::Size2d);
 		class Shape final : public GuiPanel
@@ -73,7 +86,22 @@ namespace gui
 			explicit Shape(base::GuiElementParams p) : GuiPanel(p) {}
 			void Paint(base::DrawContext&, int x, int y, int w, int h, glm::vec3 color, float alpha, float radius = 0);
 		};
-		std::array<std::shared_ptr<Shape>, 5> _art;
+		static constexpr utils::Size2d ButtonSize{64, GuiButtonParams::DefaultHeight};
+		static constexpr int KeyStripHeight = 23;
+		class Shortcut final : public GuiButton
+		{
+		public:
+			using GuiButton::GuiButton;
+			void Paint(base::DrawContext& ctx, utils::Position2d position, bool hovered)
+			{
+				SetPosition(position);
+				_state = hovered ? STATE_OVER : STATE_NORMAL;
+				Draw(ctx);
+			}
+		};
+		static constexpr int CloseSize = 24;
+		std::shared_ptr<Shortcut> _shortcut, _learning, _close;
+		std::array<std::shared_ptr<Shape>, 2> _art;
 		std::array<std::shared_ptr<GuiLabel>, 48> _labels;
 		std::vector<Hit> _hits;
 		std::vector<Target> _rows, _latest;
@@ -86,6 +114,7 @@ namespace gui
 		midi::ArpLesson _lesson;
 		std::bitset<12> _flash;
 		std::string _device, _feedback;
+		std::chrono::steady_clock::time_point _feedbackUntil{};
 		std::uint64_t _rig = 0, _id = 0;
 		bool _blocked = false, _keyBound = false, _keyHeld = false, _pressed = false, _list = false, _picker = false;
 		unsigned _page = 0;

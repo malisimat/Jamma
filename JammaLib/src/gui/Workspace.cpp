@@ -100,6 +100,7 @@ void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset
 std::string Workspace::_RoutingFeedback() const
 {
 	if (_popupManager.IsOpen()) return {};
+	if (auto hint = _arp.Feedback(_cursorPos); !hint.empty()) return hint;
 	const auto capture = _pointer.Captured();
 	const auto& path = _pointer.HoverPath2d();
 	auto target = capture ? capture : path.empty() ? nullptr : path.back().lock();
@@ -190,7 +191,8 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 			for (const auto& bounds : {_selectionPanel->TopPanelLayout().PresentedBounds,
 				_hudPanel ? _hudPanel->OccupiedTopStripBounds() : Rect2d{}})
 				if (!bounds.IsEmpty()) top = std::min(top, bounds.Bottom);
-		_arp.Draw(ctx, _size, _cursorPos, _editor->TargetMidiLoop(), top);
+		_arp.Draw(ctx, _size, _cursorPos, _editor->TargetMidiLoop(), top,
+			_selector->CurrentSelectDepth(), _viewProj, EditControlsSuppressed());
 	}
 	_popupManager.Draw(ctx);
 

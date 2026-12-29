@@ -73,6 +73,7 @@ void CaptureHistory::Observe(const MidiEvent& event, const std::string& deviceNa
 	// delivery; published callback topology is deliberately not the capture list.
 	for (auto& target : _midiCaptureTargets)
 	{
+		if (!target.ReceiveLiveMidi) continue;
 		auto take = target.Take.lock();
 		if (!take || take->IsCaptureCancelled()) continue;
 		if (!take->IsIndependentRecording() && take->MidiTriggerCapturePending())
@@ -99,7 +100,8 @@ void CaptureHistory::CompletePump(std::uint32_t deviceSample, bool overflow)
 	std::erase_if(_midiCaptureTargets, [&](auto& target) {
 		auto take = target.Take.lock();
 		if (!take || take->IsCaptureCancelled()) return true;
-		if (overflow)
+		// Editor-only takes still need the timing pump but own no input queues.
+		if (overflow && target.ReceiveLiveMidi)
 		{
 			take->CancelCapture(true);
 			return true;

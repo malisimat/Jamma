@@ -174,10 +174,6 @@
 
 1 stereo_balance_knob
 
-1 arp
-
-1 arp_over
-
-1 arp_down
-
+1 arp_idle ninepatch 10 10
+1 arp_idle_over ninepatch 10 10
 1 arp_ring

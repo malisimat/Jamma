@@ -13,6 +13,7 @@
 #include "engine/Trigger.h"
 #include "io/IoSessionExporter.h"
 #include "midi/CaptureHistory.h"
+#include "midi/LoopGridEditor.h"
 #include "midi/MidiLoop.h"
 #include "utils/StringUtils.h"
 
@@ -977,6 +978,64 @@ TEST(StationMidiInstrument, PunchRestoresRecordedOwnershipAndReleasesTheOriginal
 	EXPECT_TRUE(plugin->Events.front().IsNoteOff());
 	EXPECT_EQ(60u, plugin->Events.front().data1);
 	EXPECT_EQ(90u, plugin->Events.front().sampleOffset);
+}
+
+TEST(StationMidiInstrument, UnwiredTriggerRecordsBlankMidiForTheEditorAndInstrument)
+{
+	const auto station = MakeStation("blank-midi");
+	const auto plugin = AddPlugin(station, L"fake-instrument.dll");
+	ASSERT_TRUE(station->SetMidiChannelRoute(3u, {{plugin->StateId()}}, station->RackRevision()));
+	station->ObservePhysicalMidiForRecording(MidiEvent::MakeNoteOn(0, 3, 55, 80), "unwired");
+	TriggerAction start;
+	start.MidiSample = 0u;
+	const auto result = station->OnAction(start);
+	ASSERT_TRUE(result.IsEaten);
+	station->CommitChanges();
+	ASSERT_EQ(1u, station->GetLoopTakes().size());
+	const auto take = station->GetLoopTakes().front();
+	ASSERT_TRUE(take->GetLoops().empty());
+	ASSERT_EQ(16u, take->GetMidiLoops().size());
+	station->ObservePhysicalMidiForRecording(MidiEvent::MakeNoteOn(16, 3, 57, 80), "unwired");
+	TriggerAction stop;
+	stop.ActionType = TriggerAction::TRIGGER_REC_END;
+	stop.TargetId = result.TargetId;
+	stop.MidiSample = stop.SampleCount = 128u;
+	ASSERT_TRUE(station->OnAction(stop).IsEaten);
+	station->CompleteMidiIngressPump(128u + 4410u, true); // Unrelated input overflow.
+	ASSERT_TRUE(take->HasSettledPlayback());
+	for (const auto& loop : take->GetMidiLoops())
+	{
+		EXPECT_EQ(128u, loop->CompletedLengthForEditor());
+		EXPECT_EQ(0u, loop->EventCount());
+	}
+	std::vector<std::shared_ptr<engine::Station>> stations{station};
+	std::mutex mutex;
+	actions::ActionUndoHistory history;
+	graphics::Camera camera{graphics::CameraParams(base::MoveableParams(), 0u)};
+	midi::LoopGridEditor editor({camera, history, mutex, stations, {}, [](float) { return glm::mat4(1.f); },
+		{}, {}, {}, {}, [] { return base::DEPTH_LOOPTAKE; }}, {800u, 600u});
+	take->Select();
+	actions::KeyAction key;
+	key.KeyChar = 'E';
+	key.KeyActionType = actions::KeyAction::KEY_UP;
+	ASSERT_TRUE(editor.TryOpenFromKey(key));
+	ASSERT_EQ(take->GetMidiLoops().front(), editor.TargetMidiLoop());
+	ASSERT_TRUE(editor.SelectMidiChannel(4u));
+	const auto loop = editor.TargetMidiLoop();
+	ASSERT_EQ(take->GetMidiLoops()[3], loop);
+	midi::MidiLoop::EditState edit;
+	ASSERT_TRUE(loop->SnapshotForEdit(edit));
+	edit.Events[0] = MidiEvent::MakeNoteOn(24, 3, 60, 100);
+	edit.Events[1] = MidiEvent::MakeNoteOff(80, 3, 60);
+	edit.EventCount = 2;
+	ASSERT_TRUE(loop->PublishEdit(edit));
+	editor.Close();
+	RenderStationBlock(station, 128u);
+	ASSERT_EQ(2u, plugin->Events.size());
+	EXPECT_TRUE(plugin->Events.front().IsNoteOn());
+	EXPECT_EQ(60u, plugin->Events.front().data1);
+	EXPECT_EQ(3u, plugin->Events.front().Channel());
+	EXPECT_TRUE(plugin->Events.back().IsNoteOff());
 }
 
 TEST(StationMidiInstrument, AudioOnlyTriggerDoesNotCreateMidiStreams)

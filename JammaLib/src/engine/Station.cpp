@@ -2601,8 +2601,6 @@ bool Station::_CanRearmReturnedRack(const vst::VstChain& chain, std::uint64_t ge
 void Station::_AdmitCapturedRack(const TriggerAction& action, const std::shared_ptr<LoopTake>& take,
 	std::optional<std::uint32_t> triggerSample)
 {
-	if (action.MidiInputDevices.empty()) return;
-
 	std::optional<LiveRackSelection> route;
 	std::optional<std::string> device;
 	unsigned int channel = 0u;

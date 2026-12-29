@@ -113,12 +113,25 @@ into the first empty slot. Selection groups use mouse controls.
 
 ### Teach a MIDI part an arpeggio
 
-Finish a MIDI recording, release the keys and sustain pedal, then press **ARP**
-or **F11**. Check the target beside the button. When several streams played,
-choose one from the picker. After loading a session, choose a stream explicitly.
-**Streams** also lets you cycle the teaching input if you want to use another
-connected keyboard. A [Rig footswitch](midi-trigger-mapping.md#arp-footswitch)
-can perform both presses.
+After a MIDI recording with notes, one **ARP** button follows its take across
+camera views. Look above the take's master fader or, at Station depth,
+above the Station name. If space is tight, look below the rack. The button
+moves to the side when both positions are occupied.
+If you pan past the take, the button stays at the edge of the view. Hover
+to check the target in the status area.
+
+Select an older take at Take depth or a specific MIDI loop at Loop depth to
+move the button there. Clear selection to return to the latest recording.
+After loading a session with MIDI notes, click **ARP** to choose a stream
+if there is no selection or recent recording.
+
+Release the keys and sustain pedal, then click **ARP**. Choose a stream if
+prompted. Right-click **ARP** for input selection and bypass. **F11** and the
+[Rig footswitch](midi-trigger-mapping.md#arp-footswitch) still start Learn on
+the latest recording regardless of selection. The dark **ARP** button lights
+up while the grid is visible and stays with the original take even if selection
+changes. The grid stays centred on the screen. Click **ARP** again to finish,
+or click **×** at the grid's top right to cancel and keep the previous phrase.
 
 Play C, D, C♯ and B, lifting each key before the next. These four steps play
 the lowest, third and second pitches of each recorded chord, then a rest.
@@ -187,6 +200,22 @@ Station **+** buttons add at either end. Hold Ctrl to reveal station bins, then
 click a bin and confirm Delete to remove a local station; at least one remains.
 Trigger **+** adds a trigger and **x** asks to delete it. Click input cards to
 inspect full identities; Esc closes popups.
+
+### Record MIDI without a keyboard
+
+1. Load a VST instrument on a local Station and check which MIDI channel feeds it.
+2. Click **Trigger +** and drag the trigger's output to that Station. Leave both
+   audio and MIDI inputs unwired. The card shows **Blank MIDI**.
+3. Click the trigger's **Activate** pedal to start and click again after the
+   desired number of bars. The take records the duration with 16 empty channels.
+4. Select the take, press **E**, set **CHANNEL** to the instrument's channel,
+   then left-drag on the [MIDI grid](loop-grid-editor.md#midi-editing) to draw notes.
+   Press **Esc** to return to the Station.
+
+An audio input makes the trigger record audio. A wired MIDI source keeps its
+own channels even when disconnected, so you can draw notes there too.
+
+### Route cables
 
 Hover sockets/cables or hold **`** to reveal routing. Left-drag a socket or cable
 end to a compatible socket to wire/move it. Drop an existing end on empty space

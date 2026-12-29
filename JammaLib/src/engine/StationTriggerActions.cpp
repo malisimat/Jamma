@@ -189,9 +189,12 @@ ActionResult Station::TriggerOperation::StartCapture()
 {
 	const auto transportStart = CaptureTransportStart();
 	const bool overdub = _action.ActionType == TriggerAction::TRIGGER_OVERDUB_START;
-	// Station channel permissions do not supply a trigger recording source.
 	const bool captureMidi = !_action.MidiInputDevices.empty();
-	std::vector<unsigned int> midiChannels(captureMidi ? 16u : 0u);
+	// A trigger with no capture cables records time for the note editor.
+	// Never treat its unnamed lanes as a subscription to every keyboard.
+	const bool drawMidi = !captureMidi && _action.InputChannels.empty() && !_station.IsRemote();
+	const bool hasMidi = captureMidi || drawMidi;
+	std::vector<unsigned int> midiChannels(hasMidi ? 16u : 0u);
 	std::iota(midiChannels.begin(), midiChannels.end(), 0u);
 
 	std::shared_ptr<LoopTake> source;
@@ -209,7 +212,7 @@ ActionResult Station::TriggerOperation::StartCapture()
 			if (found != members.end()) source = *found;
 			if (!_station.OverdubSourceRejection(source).empty()) return ActionResult::NoAction();
 		}
-		if (source && captureMidi && !source->GetMidiLoops().empty() && !source->HasMidiDevicePhaseObservation())
+		if (source && hasMidi && !source->GetMidiLoops().empty() && !source->HasMidiDevicePhaseObservation())
 		{
 			std::cout << "[MIDI] Overdub rejected: source has no coherent device phase observation\n";
 			return ActionResult::NoAction();
@@ -252,8 +255,11 @@ ActionResult Station::TriggerOperation::StartCapture()
 		for (const auto& entry : replay.Events)
 			take->RecordMidiEvent(entry.Event, entry.Device, *timing->TriggerSample);
 	}
-	if (captureMidi) _station._captureHistory.TrackTarget(take);
-	_station._AdmitCapturedRack(_action, take, timing->TriggerSample);
+	if (hasMidi)
+	{
+		_station._captureHistory.TrackTarget(take, captureMidi);
+		_station._AdmitCapturedRack(_action, take, timing->TriggerSample);
+	}
 	if (!overdub && _pendingSeed && !_station.IsRemote())
 		take->SetTransportMidiBaseGrid(static_cast<std::uint32_t>(_pendingSeed->LengthSamps),
 			static_cast<std::uint32_t>(_pendingSeed->LengthSamps / _pendingSeed->GrainSamps),

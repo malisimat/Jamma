@@ -41,7 +41,10 @@ namespace midi
 		std::optional<Replay> PrepareReplay(std::uint32_t earliest) const;
 		std::optional<std::pair<std::uint8_t, std::string>> LatestNoteOn(
 			const std::vector<std::string>& devices, std::uint32_t through) const;
-		void TrackTarget(const std::shared_ptr<engine::LoopTake>& take) { _midiCaptureTargets.push_back({take, {}}); }
+		void TrackTarget(const std::shared_ptr<engine::LoopTake>& take, bool receiveLiveMidi)
+		{
+			_midiCaptureTargets.push_back({take, receiveLiveMidi, {}});
+		}
 		MidiNoteSnapshot ClearSources() noexcept;
 		void LoseDevice(const std::string& deviceName) noexcept;
 		void FlushPendingReleases(MidiDelivery& delivery) noexcept;
@@ -59,6 +62,7 @@ namespace midi
 		struct CaptureTarget
 		{
 			std::weak_ptr<engine::LoopTake> Take;
+			bool ReceiveLiveMidi;
 			std::vector<std::pair<MidiEvent, std::string>> Pending;
 		};
 		std::vector<CaptureTarget> _midiCaptureTargets;

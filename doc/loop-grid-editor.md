@@ -10,6 +10,7 @@ The loop grid editor opens one completed audio or MIDI loop as a flattened, time
 
 ## MIDI editing
 
+- To [record a blank take](performance-console.md#record-midi-without-a-keyboard), connect a trigger's output to a Station and leave its inputs unwired. Record the duration, select the take and press **E**. All 16 channels are available without a MIDI device.
 - At take or station depth, opening the MIDI editor defaults to the first wired channel containing events, or the first wired channel when all are empty. At loop depth, it keeps the selected stream; hover to disambiguate multiple selected streams.
 - **CHANNEL** is the numeric beside the grid, anchored to its projected boundary as the view rotates. It selects the recorded input layer by its channel number (1–16). Type digits and press **Enter**, or hold **Alt** and drag the number vertically. Ordinary dragging selects the text. Unavailable channels leave the current layer selected and show a message. New notes use the selected layer's input channel. Switching channels cancels an unfinished gesture; each loop retains its undo/redo history.
 - **Left-drag** adds notes when starting on an empty cell, or removes note coverage when starting on an occupied cell. With quantisation off, click empty space to create a note or drag to set its duration; click an existing note to delete it, drag its body to move it, or drag an edge to trim it.
@@ -22,7 +23,12 @@ Edits commit once on release. Escape, lost pointer capture, or a changed edit ta
 
 ### ARP on the selected stream
 
-**ARP Learn** starts a fresh [phrase](performance-console.md#teach-a-midi-part-an-arpeggio).
+**ARP** appears when the stream has a note, including one drawn in the editor.
+With no MIDI input connected, it opens an empty Learn grid. Click **×**, press
+**Esc** or click **ARP** again to close it. The loop and any existing phrase stay unchanged.
+
+Click **ARP** to learn a fresh [phrase](performance-console.md#teach-a-midi-part-an-arpeggio).
+Right-click **ARP** to show input, bypass and the stored phrase for this stream.
 To replace one step, click its column, play one shape or a B rest, then
 press **ARP** to finish. **Gate** cycles through 25%, 50%, 75% and 100%.
 The highlight follows the stream position. The take's **DIV** controls all

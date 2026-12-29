@@ -49,6 +49,7 @@ Rig files support multiple configured MIDI input devices. MIDI activation and di
 - **`controls.activate[].device` / `controls.ditch[].device`**: Select the registry ID of the input device for each binding.
 - **MIDI Channel Selection**: Recording channels follow each station's active MIDI channel toggles (`allowedmidichannels` in jam state).
 - **`capture.midi`**: Selects the MIDI registry IDs recorded into MIDI loops. An empty list captures no live MIDI; the field must be present.
+- With **both capture lists empty**, a local trigger records the duration of a [blank MIDI take](performance-console.md#record-midi-without-a-keyboard) for the note editor. It has one stream per channel, needs no MIDI registry entry and ignores live notes. An audio-only trigger still creates only audio loops.
 - **Device Separation**: The same MIDI channel from different devices is recorded into distinct MIDI loop streams when both devices are listed.
 - **`channel`**: Values in MIDI binding edges or button shorthand are one-based. Set `channel` to `null` to match any channel; the field must be present.
 - **Button `kind`**: Supports `note`, `noteoff`, and `cc` shorthand; saved bindings use explicit `press` / `release` edges with `note` or `cc` kinds and state `1` / `0`.

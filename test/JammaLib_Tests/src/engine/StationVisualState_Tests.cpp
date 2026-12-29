@@ -457,6 +457,203 @@ TEST(StationVisualState, ImmutableMembershipRemainsSafeAcrossPendingAdditionAndR
 	EXPECT_EQ(engine::LoopTake::PresentationMode::Inactive, oldMembership.front()->GetPresentation().Mode);
 }
 
+TEST(StationVisualState, ArpGridIsCompactAndCentredOnTheFullViewport)
+{
+	const auto large = gui::ArpControls::LessonBounds({1920, 1080});
+	EXPECT_EQ(336, large.Right - large.Left);
+	EXPECT_EQ(256, large.Top - large.Bottom);
+	for (const auto size : {utils::Size2d{1920, 1080}, utils::Size2d{801, 601}, utils::Size2d{400, 300}})
+	{
+		const auto grid = gui::ArpControls::LessonBounds(size);
+		EXPECT_NEAR(size.Width / 2., (grid.Left + grid.Right) / 2., .5);
+		EXPECT_NEAR(size.Height / 2., (grid.Bottom + grid.Top) / 2., .5);
+		EXPECT_GE((grid.Right - grid.Left) / 32, 6);
+		EXPECT_GE(grid.Bottom, 23);
+		const auto close = gui::ArpControls::LessonCloseBounds(size);
+		EXPECT_EQ(grid.Right, close.Right);
+		EXPECT_GT(close.Bottom, grid.Top);
+		EXPECT_LE(close.Top, static_cast<int>(size.Height));
+	}
+}
+
+TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndPreviewsWithoutAKeyboard)
+{
+	const auto station = MakeStation("instrument");
+	station->Init();
+	station->SetSelectDepth(base::DEPTH_STATION);
+	station->SetModelPosition({-.5f, 0, 0});
+	auto start = MakeTriggerAction(TriggerAction::TRIGGER_REC_START);
+	start.MidiInputDevices = {"offline"};
+	start.MidiSample = 0u;
+	const auto started = station->OnAction(start);
+	ASSERT_TRUE(started.IsEaten);
+	station->CommitChanges();
+	auto stop = MakeTriggerAction(TriggerAction::TRIGGER_REC_END, 8000u);
+	stop.MidiSample = 8000u;
+	stop.TargetId = started.TargetId;
+	ASSERT_TRUE(station->OnAction(stop).IsEaten);
+	station->CompleteMidiIngressPump(13000u);
+	const auto take = station->GetLoopTakes().front();
+	const auto loop = take->GetMidiLoops().front();
+	gui::ArpControls arp;
+	std::mutex mutex;
+	engine::RigSnapshot rig;
+	auto pump = [&] { arp.Pump(mutex, {station}, rig, {}, false); };
+	auto layout = [&] { return arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {800, 600}, 550); };
+	auto click = [&](utils::Rect2d rect) {
+		actions::TouchAction press;
+		press.Position = {rect.Left + 1, rect.Bottom + 1};
+		EXPECT_TRUE(arp.Touch(press));
+		press.State = actions::TouchAction::TOUCH_UP;
+		EXPECT_TRUE(arp.Touch(press));
+	};
+	pump();
+	EXPECT_TRUE(layout().IsEmpty());
+	midi::MidiLoop::EditState edit;
+	ASSERT_TRUE(loop->SnapshotForEdit(edit));
+	edit.Events[0] = midi::MidiEvent::MakeNoteOn(100, 0, 60, 100);
+	edit.Events[1] = midi::MidiEvent::MakeNoteOff(600, 0, 60);
+	edit.EventCount = 2;
+	ASSERT_TRUE(loop->PublishEdit(edit));
+	pump();
+	const auto button = layout();
+	ASSERT_FALSE(button.IsEmpty());
+	const auto fader = station->GetGuiRack()->GetMasterSlider();
+	const auto offset = fader->GlobalPosition() - station->GlobalPosition();
+	EXPECT_NEAR((button.Left + button.Right) / 2., 200 + offset.X + fader->GetSize().Width / 2., .5);
+	EXPECT_EQ(gui::GuiButtonParams::DefaultHeight, button.Top - button.Bottom);
+	const auto label = station->GetGuiRack()->StationLabel();
+	EXPECT_GT(button.Bottom, 300 + (label->GlobalPosition() - station->GlobalPosition()).Y
+		+ static_cast<int>(label->GetSize().Height));
+	const auto low = arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {800, 600}, 400);
+	EXPECT_EQ(button.Left, low.Left);
+	EXPECT_LT(low.Top, 300);
+	EXPECT_EQ(button.Left, layout().Left);
+	click(button);
+	pump();
+	EXPECT_TRUE(arp.Reservation->Port.expired());
+	EXPECT_NE(std::string::npos, arp.Feedback({}).find("No MIDI input"));
+	const auto pinned = layout();
+	EXPECT_EQ(button.Left, pinned.Left);
+	EXPECT_EQ(button.Bottom, pinned.Bottom);
+	const auto close = gui::ArpControls::LessonCloseBounds({800, 600});
+	EXPECT_NE(std::string::npos, arp.Feedback({close.Left, close.Bottom}).find("Cancel"));
+	station->SetModelPosition({.75f, 0, 0});
+	EXPECT_GT(layout().Left, pinned.Left);
+	click(close);
+	station->SetModelPosition({-.5f, 0, 0});
+	pump();
+	EXPECT_NE(std::string::npos, arp.Feedback({}).find("cancelled"));
+	EXPECT_EQ(button.Left, layout().Left);
+	EXPECT_FALSE(loop->Arp());
+	actions::ActionUndoHistory history;
+	arp.TransferUndo(history);
+	EXPECT_FALSE(history.Undo());
+	click(layout());
+	ASSERT_TRUE(loop->SnapshotForEdit(edit));
+	edit.EventCount = 0;
+	ASSERT_TRUE(loop->PublishEdit(edit));
+	pump();
+	EXPECT_TRUE(layout().IsEmpty());
+}
+
+TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
+{
+	const auto older = MakeStation("older"), newer = MakeStation("newer");
+	older->SetModelPosition({-.5f, 0, 0});
+	newer->SetModelPosition({.5f, 0, 0});
+	const auto keys = std::make_shared<midi::ArpInput>();
+	gui::ArpControls arp;
+	std::mutex mutex;
+	engine::RigSnapshot rig;
+	rig.Revision = 7;
+	auto pump = [&] { arp.Pump(mutex, {newer, older}, rig, {{"Keys", keys}}, false); };
+	auto layout = [&](base::SelectDepth depth = base::DEPTH_STATION) {
+		return arp.LayoutButton(depth, glm::mat4(1.f), {800, 600}, 550);
+	};
+	auto click = [&](utils::Rect2d rect) {
+		actions::TouchAction press;
+		press.Position = {rect.Left + 1, rect.Bottom + 1};
+		const bool handled = arp.Touch(press);
+		press.State = actions::TouchAction::TOUCH_UP;
+		EXPECT_EQ(handled, arp.Touch(press));
+		return handled;
+	};
+	pump();
+	EXPECT_TRUE(layout().IsEmpty());
+	for (const auto& station : {older, newer})
+	{
+		station->SetAllowedMidiChannels({1});
+		auto start = MakeTriggerAction(TriggerAction::TRIGGER_REC_START);
+		start.MidiSample = 0u;
+		start.MidiInputDevices = {"Keys"};
+		const auto result = station->OnAction(start);
+		ASSERT_TRUE(result.IsEaten);
+		station->CommitChanges();
+		const auto take = station->GetLoopTakes().front();
+		auto stop = MakeTriggerAction(TriggerAction::TRIGGER_REC_END, 8000u);
+		stop.MidiSample = 8000u;
+		stop.TargetId = result.TargetId;
+		ASSERT_TRUE(station->OnAction(stop).IsEaten);
+		pump();
+		EXPECT_TRUE(layout().IsEmpty());
+		ASSERT_TRUE(take->RecordMidiEvent(midi::MidiEvent::MakeNoteOn(100, 0, 64, 80), "Keys", 8000));
+		ASSERT_TRUE(take->RecordMidiEvent(midi::MidiEvent::MakeNoteOff(2000, 0, 64), "Keys", 8000));
+		station->CompleteMidiIngressPump(13000);
+		pump();
+	}
+	const auto recent = layout();
+	ASSERT_FALSE(recent.IsEmpty());
+	EXPECT_GT(recent.Left, 400);
+	newer->SetModelPosition({2.f, 0, 0});
+	const auto edge = layout();
+	ASSERT_FALSE(edge.IsEmpty());
+	EXPECT_GT(edge.Left, recent.Left);
+	EXPECT_LE(edge.Right, 800);
+	EXPECT_FALSE(click(recent));
+	const auto behind = arp.LayoutButton(base::DEPTH_STATION, glm::mat4(0.f), {800, 600}, 550);
+	ASSERT_FALSE(behind.IsEmpty());
+	EXPECT_LE(behind.Top, 550);
+	newer->SetModelPosition({.5f, 0, 0});
+	const auto selected = older->GetLoopTakes().front();
+	selected->Select();
+	older->SetSelectDepth(base::DEPTH_LOOPTAKE);
+	const auto rack = selected->GetGuiRack();
+	rack->SetPosition({150, 180});
+	const auto slider = rack->GetMasterSlider();
+	const auto attached = layout(base::DEPTH_LOOPTAKE);
+	ASSERT_FALSE(attached.IsEmpty());
+	EXPECT_GT(attached.Bottom, slider->GlobalPosition().Y + static_cast<int>(slider->GetSize().Height));
+	EXPECT_NEAR((attached.Left + attached.Right) / 2.0,
+		slider->GlobalPosition().X + slider->GetSize().Width / 2.0, .5);
+	rack->SetPosition({150, 205});
+	EXPECT_EQ(layout(base::DEPTH_LOOPTAKE).Bottom, attached.Bottom + 25);
+	older->SetSelectDepth(base::DEPTH_STATION);
+	const auto button = layout();
+	ASSERT_FALSE(button.IsEmpty());
+	EXPECT_LT(button.Right, 400);
+	ASSERT_TRUE(click(button));
+	selected->DeSelect();
+	EXPECT_EQ(button.Left, layout().Left);
+	EXPECT_EQ(button.Bottom, layout().Bottom);
+	ASSERT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOn(0, 0, 60, 110), 7));
+	ASSERT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOff(0, 0, 60), 7));
+	pump();
+	ASSERT_TRUE(click(gui::ArpControls::LessonCloseBounds({800, 600})));
+	pump();
+	EXPECT_FALSE(selected->GetMidiLoops().front()->Arp());
+	selected->Select();
+	ASSERT_TRUE(click(layout()));
+	selected->DeSelect();
+	ASSERT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOn(0, 0, 60, 110), 7));
+	ASSERT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOff(0, 0, 60), 7));
+	ASSERT_TRUE(click(layout()));
+	pump();
+	EXPECT_TRUE(selected->GetMidiLoops().front()->Arp());
+	EXPECT_FALSE(newer->GetLoopTakes().front()->GetMidiLoops().front()->Arp());
+	EXPECT_EQ(recent.Left, layout().Left);
+}
+
 TEST(StationVisualState, QuickArpPinsClosingPartThroughLateIngressAndYieldsToNewRecording)
 {
 	const auto older = MakeStation("older"), newer = MakeStation("newer");

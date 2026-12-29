@@ -1,4 +1,5 @@
 #include "ArpControls.h"
+#include "CableInteraction.h"
 #include "GuiVstRack.h"
 #include <algorithm>
 #include <cmath>
@@ -56,7 +57,8 @@ void ArpControls::Refresh(const Stations& stations)
 				}
 				if (!row.Closing && !row.Attack && !row.Loop->HasMusicalAttack()) continue;
 				const auto channel = std::to_string(row.Channel + 1);
-				auto label = bus->Name() + " / Take " + std::to_string(number) + " / " + row.Device + " ch " + channel;
+				auto label = bus->Name() + " / Take " + std::to_string(number) + " / " +
+					(row.Device.empty() ? "MIDI" : row.Device) + " ch " + channel;
 				if (row.Loop->ArpTooDense() || row.Loop->ArpRateOverflow()) label += "  Try a coarser Take DIV";
 				Target target{bus, take, row.Loop, bus->Id() + "/" + take->Id() + "/" + row.Loop->Id(),
 					row.Device, label, row.Channel, row.Close, row.Closing, row.Attack.has_value(), row.Attack.value_or(0)};
@@ -87,7 +89,7 @@ std::shared_ptr<ArpInput> ArpControls::Input(const Target& row) const
 
 bool ArpControls::Active() const
 {
-	return _input && (_input->State() == Port::Learning || _input->State() == Port::Finished);
+	return Previewing() || (_input && (_input->State() == Port::Learning || _input->State() == Port::Finished));
 }
 
 void ArpControls::Disarm()
@@ -105,7 +107,14 @@ void ArpControls::Cancel(std::string reason)
 {
 	Disarm();
 	_picker = _list = false;
-	_feedback = std::move(reason);
+	_filter.reset();
+	Notify(std::move(reason));
+}
+
+void ArpControls::Notify(std::string message)
+{
+	_feedback = std::move(message);
+	_feedbackUntil = std::chrono::steady_clock::now() + std::chrono::seconds(3);
 }
 
 void ArpControls::Reset(bool session)
@@ -114,18 +123,19 @@ void ArpControls::Reset(bool session)
 	for (auto& [name, port] : _ports) port->Cancel();
 	_ports.clear();
 	_hits.clear();
+	_button.reset();
+	_closeBounds = {};
 	if (session) _edits.clear();
 	_rows.clear();
 	_latest.clear();
 	_pressed = _keyHeld = _back = _escape = false;
-	_filter.reset();
 }
 
 void ArpControls::Context(bool modal, bool editor)
 {
 	_modal = modal;
 	_editor = editor;
-	if (_modal && (_input || _picker || _list)) Cancel();
+	if (_modal && (_target || _picker || _list)) Cancel();
 	else if (_editor && _input && !Active()) Cancel();
 }
 
@@ -142,7 +152,7 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 		!std::ranges::count(bus->GetLoopTakes(), take) ||
 		(!row.Closing && (!take->HasSettledPlayback() || !loop->HasMusicalAttack())))
 		failure = "Recorded stream unavailable - choose Streams";
-	else if (!input) failure = "Choose a connected input";
+	else if (!input && (!_ports.empty() || row.Closing)) failure = "Choose a connected input";
 	else if (row.Frozen()) failure = "Unfreeze " + row.Label + " to change ARP";
 	else if (std::ranges::any_of(_recording, [&](const auto& name) { return name.empty() || name == device; }))
 		failure = "Keyboard is recording";
@@ -151,9 +161,16 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 		if (_input) Cancel();
 		if (!prepareOnly)
 		{
-			_feedback = std::move(failure);
-			if (!input && !_modal) _list = true;
+			Notify(std::move(failure));
+			if (!input && !_modal) { _filter = row.Take; _list = true; }
 		}
+		return;
+	}
+	if (!input)
+	{
+		if (prepareOnly) return;
+		Cancel();
+		_target = row;
 		return;
 	}
 	if (!_target || !_target->Same(row) || _input != input || _input->State() == Port::Idle)
@@ -197,8 +214,8 @@ void ArpControls::Change(const Target& row, const Pattern& pattern)
 		_edits.push_back(std::make_shared<Edit>(row, previous, pattern, *_mutex));
 		_feedback.clear();
 	}
-	else _feedback = row.Frozen() ? "Unfreeze " + row.Label + " to change ARP" :
-		loop->ArpTooDense() ? "Try a coarser Take DIV" : "ARP not applied - stream busy";
+	else Notify(row.Frozen() ? "Unfreeze " + row.Label + " to change ARP" :
+		loop->ArpTooDense() ? "Try a coarser Take DIV" : "ARP not applied - stream busy");
 }
 
 void ArpControls::TransferUndo(actions::ActionUndoHistory& history)
@@ -221,6 +238,12 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 				if (b.Source == io::RigFile::BindingSource::Keyboard &&
 					(b.Press.Code == VK_F11 || b.Release.Code == VK_F11)) _keyBound = true;
 	Refresh(stations);
+	if (Previewing())
+	{
+		if (_blocked || _target->Frozen() ||
+			!std::ranges::any_of(_rows, [&](const auto& row) { return row.Same(*_target); })) Cancel();
+		return;
+	}
 	if (_input && _input->State() == Port::Idle) Cancel();
 	if (_blocked && _input) Cancel("ARP unavailable during Learn or recording");
 	for (auto& [name, port] : _ports)
@@ -267,7 +290,7 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 			auto pattern = _lesson.Finish();
 			auto replacement = _replace;
 			Cancel();
-			if (replacement && pattern.Count != 1) { _feedback = "Play one shape to replace a step"; return; }
+			if (replacement && pattern.Count != 1) { Notify("Play one shape to replace a step"); return; }
 			if (auto current = row.Stream.lock()->Arp())
 			{
 				if (replacement && pattern.Count == 1 && *replacement < current->Count)
@@ -278,7 +301,7 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 				else pattern.Gate = current->Gate;
 			}
 			if (pattern.Valid()) Change(row, pattern);
-			else _feedback = "No playable phrase - kept previous ARP";
+			else Notify("No playable phrase - kept previous ARP");
 			return;
 		}
 	}
@@ -296,16 +319,16 @@ void ArpControls::Run(const Hit& hit)
 	if (hit.Action == Command::Page) { _page = hit.Step; return; }
 	if (Active())
 	{
-		if (hit.Action == Command::Quick) _input->Toggle();
+		if (Previewing()) Cancel();
+		else if (hit.Action == Command::Quick) _input->Toggle();
 		else if (_picker && hit.Action == Command::Learn && _target && hit.Row.Close == _target->Close)
 		{ _target = hit.Row; _picker = false; }
 		else if (hit.Action == Command::Learn && _target && _target->Same(hit.Row)) _input->Toggle();
 		return;
 	}
-	if (hit.Action == Command::Badge || hit.Action == Command::List || hit.Action == Command::Input ||
+	if (hit.Action == Command::Streams || hit.Action == Command::Input ||
 		(hit.Action == Command::Quick && _latest.size() != 1)) Disarm();
-	if (hit.Action == Command::Badge) { _filter = hit.Row.Take; _page = 0; _list = true; return; }
-	if (hit.Action == Command::List) { _filter.reset(); _list = !_list; _picker = false; _page = 0; return; }
+	if (hit.Action == Command::Streams) { _filter = hit.Row.Take; _page = 0; _list = true; return; }
 	if (hit.Action == Command::Input)
 	{
 		auto it = std::ranges::find_if(_ports, [&](const auto& p) { return p.first == _device; });
@@ -318,14 +341,14 @@ void ArpControls::Run(const Hit& hit)
 	if (hit.Action == Command::Quick)
 	{
 		if (_latest.size() == 1) Start(_latest.front(), false);
-		else { _picker = true; _page = 0; _feedback = "Choose a MIDI stream"; }
+		else if (!_latest.empty() || !_rows.empty()) { _picker = true; _page = 0; Notify("Choose a MIDI stream"); }
 		return;
 	}
 	if (!std::ranges::any_of(_rows, [&](const auto& t) { return t.Same(hit.Row); })) return;
 	if (hit.Action == Command::Learn || hit.Action == Command::Replace)
 	{
 		Start(hit.Row, false);
-		if (Active() && hit.Action == Command::Replace) _replace = hit.Step;
+		if (_input && Active() && hit.Action == Command::Replace) _replace = hit.Step;
 		return;
 	}
 	auto stream = hit.Row.Stream.lock();
@@ -367,9 +390,27 @@ bool ArpControls::Key(const actions::KeyAction& key, bool contextual)
 bool ArpControls::Touch(const actions::TouchAction& action)
 {
 	if (_modal) return false;
-	if (action.Touch == actions::TouchAction::TOUCH_MOUSE && action.Index != 0) return false;
+	const bool right = action.Touch == actions::TouchAction::TOUCH_MOUSE && action.Index == 2;
+	if (action.Touch == actions::TouchAction::TOUCH_MOUSE && action.Index != 0 && !right) return false;
 	if (action.State != actions::TouchAction::TOUCH_DOWN) return std::exchange(_pressed, false);
 	const auto p = action.Position;
+	if (Active() && _closeBounds.Contains(p))
+	{
+		_pressed = true;
+		Cancel("ARP cancelled");
+		return true;
+	}
+	if (_button && p.X >= _button->X && p.X < _button->X + _button->W &&
+		p.Y >= _button->Y && p.Y < _button->Y + _button->H)
+	{
+		_pressed = true;
+		auto hit = *_button;
+		if (right && Active()) hit.Action = Command::Cancel;
+		else if (right && hit.Action != Command::Quick) hit.Action = Command::Streams;
+		Run(hit);
+		return true;
+	}
+	if (right) return false;
 	for (const auto& hit : _hits)
 		if (p.X >= hit.X && p.X < hit.X + hit.W && p.Y >= hit.Y && p.Y < hit.Y + hit.H)
 		{
@@ -377,17 +418,46 @@ bool ArpControls::Touch(const actions::TouchAction& action)
 			Run(hit);
 			return true;
 		}
+	if ((_list || _picker) && !Active()) Cancel();
 	return false;
 }
 
 void ArpControls::Init(resources::ResourceLib& lib, bool force)
 {
-	const std::array names{"", "arp_ring", "arp", "arp_over", "arp_down"};
+	// Use the rack's three-pixel nine-patch frame and render Inter at native size.
+	if (!_shortcut)
+	{
+		GuiButtonParams p;
+		p.Size = p.MinSize = ButtonSize;
+		p.TextureShader = "texture";
+		p.Texture = "arp_idle";
+		p.OverTexture = "arp_idle_over";
+		p.Text = "ARP";
+		p.TextFontSize = graphics::FontOptions::FONT_SMALL;
+		p.TextColor = {.78f, 1.f, .95f};
+		p.OverTextColor = glm::vec3(1.f);
+		_shortcut = std::make_shared<Shortcut>(p);
+		_shortcut->Init();
+		p.Texture = "vst_open";
+		p.OverTexture = "vst_open_over";
+		_learning = std::make_shared<Shortcut>(p);
+		_learning->Init();
+		GuiButtonParams close;
+		close.Size = close.MinSize = {CloseSize, CloseSize};
+		close.Texture = "trigger_close";
+		close.OverTexture = "trigger_close_over";
+		_close = std::make_shared<Shortcut>(close);
+		_close->Init();
+	}
+	_shortcut->InitResources(lib, force);
+	_learning->InitResources(lib, force);
+	_close->InitResources(lib, force);
+	const std::array names{"", "arp_ring"};
 	for (unsigned i = 0; i < _art.size(); ++i)
 	{
 		base::GuiElementParams p;
 		p.Texture = names[i];
-		p.TextureShader = i == 0 ? "colour" : i == 1 ? "texture_tinted" : "texture";
+		p.TextureShader = i == 0 ? "colour" : "texture_tinted";
 		p.MinSize = {0, 0};
 		if (!_art[i]) _art[i] = std::make_shared<Shape>(p);
 		_art[i]->InitResources(lib, force);
@@ -405,6 +475,13 @@ void ArpControls::Init(resources::ResourceLib& lib, bool force)
 
 void ArpControls::Release()
 {
+	for (auto* button : {&_shortcut, &_learning, &_close})
+	{
+		if (!*button) continue;
+		(*button)->ReleaseResources();
+		(*button)->DetachGuiOwnershipForRetirement();
+		button->reset();
+	}
 	for (auto& shape : _art) if (shape) shape->ReleaseResources();
 	for (auto& label : _labels) if (label) label->ReleaseResources();
 }
@@ -420,11 +497,28 @@ void ArpControls::Shape::Paint(base::DrawContext& ctx, int x, int y, int w, int 
 	Draw(ctx);
 }
 
+utils::Rect2d ArpControls::LessonBounds(utils::Size2d viewport)
+{
+	// Centre the note cells themselves. The key strip and HUD don't shift the grid.
+	const int width = static_cast<int>(viewport.Width), height = static_cast<int>(viewport.Height);
+	// Keep at least six pixels per step at 32 steps when space permits.
+	const int w = std::min(std::max(0, width - 16), std::clamp(int(std::round(width * .84 * .4)), 32 * 6, 336));
+	const int h = std::min(256, int(std::round(height * .56 * 2 / 3)));
+	const int x = (width - w) / 2, y = (height - h) / 2;
+	return {x, y, x + w, y + h};
+}
+
+utils::Rect2d ArpControls::LessonCloseBounds(utils::Size2d viewport)
+{
+	const auto grid = LessonBounds(viewport);
+	const int top = std::min(static_cast<int>(viewport.Height), grid.Top + CloseSize + 4);
+	return {grid.Right - CloseSize, top - CloseSize, grid.Right, top};
+}
+
 void ArpControls::DrawLesson(base::DrawContext& ctx, utils::Size2d size)
 {
-	const int w = std::min(840, static_cast<int>(size.Width * .84));
-	const int h = std::min(384, static_cast<int>(size.Height * .56));
-	const int x = (static_cast<int>(size.Width) - w) / 2, y = (static_cast<int>(size.Height) - h) / 2 + 12;
+	const auto grid = LessonBounds(size);
+	const int x = grid.Left, y = grid.Bottom, w = grid.Right - x, h = grid.Top - y;
 	const auto& phrase = _lesson.Draft;
 	const int cols = std::min(32, static_cast<int>(phrase.Count + 1));
 	const glm::vec3 pale{.88f,.91f,1.f};
@@ -432,7 +526,7 @@ void ArpControls::DrawLesson(base::DrawContext& ctx, utils::Size2d size)
 		{.36f,1,.76f},{.23f,.94f,.9f},{.24f,.82f,1},{.32f,.66f,1},{.5f,.53f,1},
 		{.71f,.5f,1},{.92f,.49f,.94f},{1,.44f,.68f},{1,.55f,.46f},{1,.67f,.27f},{1,.82f,.38f},pale}};
 	auto& flat = *_art[0];
-	flat.Paint(ctx, x, y - 23, w, h + 23, {.04f,.07f,.1f}, .66f, 8);
+	flat.Paint(ctx, x, y - KeyStripHeight, w, h + KeyStripHeight, {.025f,.045f,.065f}, .76f, 8);
 	for (int i = 1; i < cols; ++i) flat.Paint(ctx, x + w*i/cols, y, 1, h, pale, .15f);
 	for (int i = 0; i < 12; ++i)
 	{
@@ -478,14 +572,163 @@ std::string ArpControls::Status(const Target& row) const
 	return pattern->Enabled ? "ON  " + std::to_string(pattern->Count) + " steps" : "OFF";
 }
 
+utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4& view,
+	utils::Size2d size, int top, const std::shared_ptr<MidiLoop>& editor)
+{
+	_button.reset();
+	_closeBounds = Active() && !_picker && !_list ? LessonCloseBounds(size) : utils::Rect2d{};
+	constexpr int w = ButtonSize.Width, h = ButtonSize.Height, gap = 6;
+	const int width = static_cast<int>(size.Width);
+	const int bottom = std::max(GuiStyle::StatusBarHeight, GuiStyle::StatusMessageBounds(size).Top);
+	if (_picker || _list || width < w + 2 * gap || top < bottom + h + 2 * gap) return {};
+	auto place = [&](int x, int y, Command command, const Target& row) {
+		_button = Hit{x, y, w, h, command, row, 0};
+		return utils::Rect2d{x, y, x + w, y + h};
+	};
+	// Pin the stream, not a screen position. Use the same rack layout during Learn.
+	const Target* chosen = Active() && _target ? &*_target : nullptr;
+	auto command = chosen ? Command::Quick : Command::Learn;
+	if (editor)
+	{
+		if (chosen) return place((width - w) / 2, top - h - gap, command, *chosen);
+		for (const auto& row : _rows)
+			if (row.Stream.lock() == editor) return place((width - w) / 2, top - h - gap, Command::Learn, row);
+		return {};
+	}
+	if (_editor) return {};
+
+	// Selection affects only this button. The pedal and F11 retain recording recency.
+	if (!chosen) for (const auto& row : _rows)
+	{
+		const auto take = row.Take.lock();
+		const auto stream = row.Stream.lock();
+		if (!take || !stream || !take->IsSelected()) continue;
+		if (depth == base::DEPTH_LOOP && (!stream->Model() || !stream->Model()->IsSelected())) continue;
+		if (!chosen) chosen = &row;
+		else if (chosen->Take.lock() == take) command = Command::Streams;
+		else { chosen = nullptr; break; }
+	}
+	if (!chosen)
+	{
+		if (_groupClosing) return {};
+		// A silent recording can acquire its first notes in the editor. Use the
+		// take's close time for placement without fabricating a physical attack.
+		const auto recent = std::ranges::max_element(_rows, {}, [](const Target& row) {
+			return std::pair{row.Close, row.Last};
+		});
+		if (recent == _rows.end()) return {};
+		if (!recent->Close) return place(width - w - gap, top - h - gap, Command::Quick, {});
+		chosen = &*recent;
+		if (_latest.size() > 1 && _latest.front().Close == recent->Close) command = Command::Quick;
+		else if (std::ranges::count_if(_rows, [&](const Target& row) {
+			return row.Take.lock() == recent->Take.lock();
+		}) > 1) command = Command::Streams;
+	}
+	const auto station = chosen->Bus.lock();
+	const auto take = chosen->Take.lock();
+	if (!station || !take) return {};
+	const auto fit = [&](double x, double y) {
+		return place(static_cast<int>(std::clamp(x, double(gap), double(width - w - gap))),
+			static_cast<int>(std::clamp(y, double(bottom + gap), double(top - h - gap))), command, *chosen);
+	};
+	const bool atStation = depth == base::DEPTH_STATION;
+	const auto rack = atStation ? station->GetGuiRack() : take->GetGuiRack();
+	const auto fader = rack ? rack->GetMasterSlider() : nullptr;
+	const auto project = [&](utils::Position3d p) {
+		return CableInteraction::ProjectAnchor(view * glm::vec4(p.X, p.Y, p.Z, 1.f), size);
+	};
+	const auto origin = station->PresentationModelPosition();
+	if (fader && fader->Parent() && fader->Parent()->IsVisible() && rack->IsInView(size))
+	{
+		const auto pos = fader->GlobalPosition();
+		double left = pos.X;
+		double above = pos.Y + static_cast<int>(fader->GetSize().Height) + gap;
+		double below = rack->GlobalPosition().Y - gap - h;
+		if (const auto vst = rack->VstRack())
+			below -= static_cast<int>(vst->BottomExtension() + vst->BottomInset());
+		if (atStation)
+		{
+			// At Station depth the name occupies the spot just above the fader.
+			const auto anchor = project(origin);
+			if (!anchor) return fit(width - w - gap, top - h - gap);
+			const auto offset = station->GlobalPosition();
+			left += anchor->x - offset.X;
+			if (const auto label = rack->StationLabel())
+				above = label->GlobalPosition().Y + static_cast<int>(label->GetSize().Height) + gap;
+			above += anchor->y - offset.Y;
+			below += anchor->y - offset.Y;
+		}
+		const auto x = left + (static_cast<int>(fader->GetSize().Width) - w) / 2;
+		// Stacked racks can leave only eight pixels between a fader and the next VST row.
+		const auto clear = [&](double y) {
+			if (y < bottom + gap || y + h > top - gap) return false;
+			return atStation || std::ranges::none_of(station->GetLoopTakes(), [&](const auto& sibling) {
+				if (!sibling || sibling == take) return false;
+				const auto other = sibling->GetGuiRack();
+				if (!other || !other->IsInView(size)) return false;
+				const int low = other->GlobalPosition().Y;
+				const int extension = other->VstRack() ? static_cast<int>(other->VstRack()->BottomExtension()) : 0;
+				return low + static_cast<int>(other->GetSize().Height) > y && low - extension < y + h;
+			});
+		};
+		if (clear(above)) return fit(x, above);
+		if (clear(below)) return fit(x, below);
+		return fit(left - w - gap, above - h - gap);
+	}
+	// With the controls off screen, follow the projected take to the viewport edge.
+	const auto scale = static_cast<float>(station->ModelScale());
+	const auto anchor = project(origin + take->ModelPosition() * utils::Position3d{scale, scale, scale});
+	if (!anchor) return fit(width - w - gap, top - h - gap);
+	return fit(anchor->x - w / 2, anchor->y - h / 2);
+}
+
+std::string ArpControls::Feedback(utils::Position2d cursor) const
+{
+	if (Active() && _closeBounds.Contains(cursor)) return "Cancel ARP Learn (Esc)";
+	if (Previewing()) return "No MIDI input connected. Press ARP or Esc to close.";
+	if (!_feedback.empty() && std::chrono::steady_clock::now() < _feedbackUntil) return _feedback;
+	if (!_button || cursor.X < _button->X || cursor.X >= _button->X + _button->W ||
+		cursor.Y < _button->Y || cursor.Y >= _button->Y + _button->H) return {};
+	const auto& row = _button->Row;
+	if (Active()) return row.Label + "   Finish ARP / Esc to cancel";
+	if (_button->Action != Command::Learn) return "ARP   Choose a MIDI stream";
+	const auto take = row.Take.lock();
+	return (take && take->IsMuted() ? "MUTED  " : "") + row.Label + "   " + Status(row)
+		+ "   Right-click for streams";
+}
+
 void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Position2d cursor,
-	const std::shared_ptr<MidiLoop>& editor, int top)
+	const std::shared_ptr<MidiLoop>& editor, int top, base::SelectDepth depth, const glm::mat4& view, bool suppressed)
 {
 	_hits.clear();
-	if (!_art[0] || size.Width < 80 || size.Height < 70) return;
+	_button.reset();
+	_closeBounds = {};
+	if (!_shortcut || size.Width < 80 || size.Height < 70 || (suppressed && !Active())) return;
 	const int width = static_cast<int>(size.Width), height = std::clamp(top, 70, static_cast<int>(size.Height));
-	const int w = std::min(610, width - 16), x = (width - w) / 2, y = height - 46;
+	const int w = std::min(610, width - 16), x = (width - w) / 2;
 	const glm::vec3 mint{.44f,1,.79f}, white{.93f,.96f,1};
+	if (!_list && !_picker)
+	{
+		const auto rect = LayoutButton(depth, view, size, top, editor);
+		const bool active = Active();
+		if (_button)
+			(active ? _learning : _shortcut)->Paint(ctx, {rect.Left, rect.Bottom}, rect.Contains(cursor));
+		if (active)
+		{
+			DrawLesson(ctx, size);
+			_close->Paint(ctx, {_closeBounds.Left, _closeBounds.Bottom}, _closeBounds.Contains(cursor));
+		}
+		return;
+	}
+	auto rows = _picker && !_latest.empty() ? _latest : _rows;
+	if (!_picker)
+	{
+		const auto filter = _filter.lock();
+		std::erase_if(rows, [&](const Target& row) {
+			return !filter || row.Take.lock() != filter || (editor && row.Stream.lock() != editor);
+		});
+	}
+	if (rows.empty()) { Cancel(); return; }
 	unsigned used = 0;
 	auto text = [&](int left, int bottom, int span, const std::string& title, glm::vec3 color) {
 		if (used >= _labels.size() || span < 1) return;
@@ -497,71 +740,18 @@ void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Positi
 		label->Draw(ctx);
 	};
 	auto& flat = *_art[0];
-	const bool active = Active();
-	const bool hover = cursor.X >= x && cursor.X < x + 64 && cursor.Y >= y && cursor.Y < y + 32;
-	flat.Paint(ctx, x, y, w, 32, {.07f,.11f,.15f}, .94f, 7);
-	_art[_pressed || active ? 4 : hover ? 3 : 2]->Paint(ctx, x, y, 64, 32, white, 1);
-	_hits.push_back({x,y,64,32,Command::Quick,{},0});
-	auto quick = _latest.size() == 1 ? _latest.front().Label + "   " + Status(_latest.front()) :
-		_latest.empty() ? std::string("Choose MIDI stream") : std::string("Choose recorded stream");
-	if (_latest.size() == 1)
-	{
-		const auto& row = _latest.front();
-		auto take = row.Take.lock();
-		if (take && take->IsMuted()) quick = "MUTED  " + quick;
-		if (!_device.empty()) quick = "Input " + _device + "   " + quick;
-	}
-	if (active && _target) quick = _target->Label + "   Learn / " + Reservation->Device;
-	if (!_feedback.empty() && !active) quick = _feedback;
-	text(x+73, y+4, w-150, quick, white);
-	text(x+w-70, y+4, 68, active ? "Cancel" : "Streams", mint);
-	_hits.push_back({x+w-72,y,72,32,active ? Command::Cancel : Command::List,{},0});
-	_hits.push_back({x+64,y,w-136,32,Command::Quick,{},0});
-	if (active && !_picker) { DrawLesson(ctx, {size.Width, static_cast<unsigned>(y)}); return; }
-	auto rows = _picker && !_latest.empty() ? _latest : _rows;
-	if (_list && !_picker)
-		if (auto filter = _filter.lock())
-			std::erase_if(rows, [&](const Target& row) { return row.Take.lock() != filter; });
-	if (!_list && !_picker)
-	{
-		if (!editor)
-		{
-			std::shared_ptr<LoopTake> previous;
-			for (const auto& row : rows)
-			{
-				auto take = row.Take.lock();
-				auto loop = row.Stream.lock();
-				if (!take || previous == take || !loop || !loop->Arp()) continue;
-				previous = take;
-				const auto rack = take->GetGuiRack();
-				if (!rack || (rack->VstRack() && !rack->VstRack()->ChannelsCollapsed()) || !rack->IsInView(size) || take->GetRackState() != GuiRackParams::RACK_MASTER
-					|| !rack->GetMasterSlider() || !rack->GetMasterSlider()->Parent()
-					|| !rack->GetMasterSlider()->Parent()->IsVisible()) continue;
-				const auto pos = rack->GlobalPosition();
-				const auto top = pos.Y + static_cast<int>(rack->GetSize().Height);
-				_art[2]->Paint(ctx, pos.X, top, 40, 20, white, 1);
-				_hits.push_back({pos.X,top,40,20,Command::Badge,row,0});
-			}
-		}
-		std::erase_if(rows, [&](const Target& row) {
-			auto take = row.Take.lock();
-			if (editor) return row.Stream.lock() != editor;
-			const auto rack = take ? take->GetGuiRack() : nullptr;
-			const auto midi = rack ? rack->VstRack() : nullptr;
-			return !midi || !midi->IsPresented() || midi->ChannelsCollapsed() || !midi->IsInView(size);
-		});
-		if (rows.empty()) return;
-	}
 	const unsigned count = std::clamp((height - 160)/34, 1, 9);
 	if (_page >= rows.size()) _page = 0;
-	const int base = y - 32;
+	const int base = height - 38;
 	flat.Paint(ctx,x,base,w,30,{.09f,.14f,.18f},.98f,5);
-	text(x+8,base+3,w-90,"Input   " + (_device.empty() ? std::string("Recorded device") : _device) + "   >   All layers on channel",mint);
-	_hits.push_back({x,base,w-78,30,Command::Input,{},0});
+	text(x+8,base+3,w-164,"Input   " + (_device.empty() ? std::string("Recorded device") : _device) + "   >   All layers on channel",mint);
+	_hits.push_back({x,base,w-156,30,Command::Input,{},0});
+	text(x+w-68,base+3,64,"Close",white);
+	_hits.push_back({x+w-74,base,74,30,Command::Cancel,{},0});
 	if (rows.size() > count)
 	{
-		text(x+w-70,base+3,66,"Next >",white);
-		_hits.push_back({x+w-78,base,78,30,Command::Page,{},_page+count});
+		text(x+w-148,base+3,66,"Next >",white);
+		_hits.push_back({x+w-156,base,82,30,Command::Page,{},_page+count});
 	}
 	const auto last = std::ranges::max_element(rows, {}, &Target::Last);
 	for (unsigned i = _page; i < rows.size() && i < _page + count; ++i)
@@ -584,7 +774,7 @@ void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Positi
 			text(x+w-61,bottom+4,59,pattern->Enabled ? "ON" : "OFF",pattern->Enabled ? mint : white);
 			_hits.push_back({x+w-69,bottom,69,32,Command::Power,row,0});
 		}
-		if (editor != loop || _list || _picker || !pattern) continue;
+		if (_picker || rows.size() != 1 || !pattern) continue;
 		const auto clock = loop->ArpClock(take->MidiPlayIndex());
 		const auto grid = clock.first;
 		flat.Paint(ctx,x,bottom-70,w,68,{.05f,.09f,.13f},.96f,5);
