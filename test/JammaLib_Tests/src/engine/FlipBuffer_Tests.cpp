@@ -973,6 +973,56 @@ TEST(LoopTakeFlipBuffer, MixedRemovalKeepsOtherKindAndOldReader)
 	}
 }
 
+TEST(StationFlipBuffer, RetainedMaterialRendersOriginalLaneAfterPartialRemoval)
+{
+	auto station = MakeStation();
+	station->SetNumBusChannels(2u);
+	CommitInitial(station);
+	auto take = station->AddTake();
+	auto left = take->AddLoop(0u, "left");
+	auto right = take->AddLoop(1u, "right");
+	audio::PanMixBehaviourParams pan;
+	pan.ChannelLevels = {0.f, 1.f};
+	right->Mixer()->SetBehaviour(std::make_unique<audio::PanMixBehaviour>(pan));
+	right->Record();
+	std::vector<float> samples(constants::MaxLoopFadeSamps + 128u, 0.75f);
+	AudioWriteRequest request;
+	request.samples = samples.data();
+	request.numSamps = static_cast<unsigned int>(samples.size());
+	request.stride = 1u;
+	request.fadeNew = 1.f;
+	request.source = Audible::AUDIOSOURCE_ADC;
+	right->OnBlockWrite(request, 0);
+	right->EndWrite(request.numSamps, true);
+	right->Play(constants::MaxLoopFadeSamps, 128u, false);
+	station->CommitChanges();
+
+	const auto old = station->PublishedMaterial();
+	ASSERT_TRUE(old);
+	ASSERT_EQ(1u, old->TakeRenders.size());
+	auto edit = take->PrepareChildRemoval({left}, {});
+	ASSERT_TRUE(edit && station->RemoveChildren(take, *edit));
+	const auto current = station->PublishedMaterial();
+	ASSERT_TRUE(current);
+	ASSERT_EQ(1u, current->TakeRenders.size());
+	EXPECT_GT(current->Generation, old->Generation);
+
+	const auto& prior = *old->TakeRenders.front();
+	const auto& next = *current->TakeRenders.front();
+	EXPECT_EQ((std::vector{left, right}), prior.Audio->Loops);
+	EXPECT_EQ((std::vector{right}), next.Audio->Loops);
+	for (const auto* graph : {&prior, &next})
+	{
+		// Offline and sequential. The retained graph owns the routing, while
+		// the surviving Loop's processor and faders still require one reader.
+		auto sink = std::make_shared<CaptureMultiSink>(2u);
+		take->ZeroPrepared(1u, Audible::AUDIOSOURCE_LOOPS, graph);
+		take->WriteBlock(sink, nullptr, 0, 1u, nullptr, graph);
+		EXPECT_FLOAT_EQ(0.f, sink->Sample(0u));
+		EXPECT_FLOAT_EQ(0.75f, sink->Sample(1u));
+	}
+}
+
 TEST(LoopTakeCompletionHandoff, RestoredContentsPlayBeforeTakeCaptureLifecycle)
 {
 	auto take = MakeLoopTake("restored-contents");

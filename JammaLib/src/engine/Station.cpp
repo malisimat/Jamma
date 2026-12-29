@@ -1327,6 +1327,7 @@ bool Station::RemoveChildren(const std::shared_ptr<LoopTake>& take, LoopTake::Ch
 	Removal batch;
 	batch.Partial.emplace(take, &edit);
 	if (!PrepareRemoval(batch)) return false;
+	AdoptRemovalAtAudioBoundary(batch);
 	CommitRemoval(batch);
 	FinishRemoval(batch);
 	return true;
@@ -1354,9 +1355,12 @@ bool Station::PrepareRemoval(Removal& batch)
 	{
 		batch.Snapshot = std::make_shared<const LoopTakeSnapshot>(batch.Survivors.begin(), batch.Survivors.end());
 		if (const auto prior = _AudioStateSnapshot())
+		{
+			batch.StationRackToWake = prior->StationRack.get();
 			for (const auto& rack : prior->Midi.Racks)
 				if (rack.Chain && std::ranges::any_of(batch.Whole, [&](const auto& take) { return take.get() == rack.Take; }))
 					batch.RemovedRacks.push_back(rack.Chain);
+		}
 		if (batch.Survivors.empty())
 		{
 			batch.Next->Mix = std::make_shared<RackMix>();
@@ -1371,25 +1375,55 @@ bool Station::PrepareRemoval(Removal& batch)
 		return std::ranges::find(edit.Streams, stream) != edit.Streams.end() &&
 			std::ranges::none_of(edit.Retired, [&](const auto& chain) { return chain->ContainsPlugin(plugin); });
 	});
-	// No capture writer may stall publication while callbacks are excluded.
+	// Hold the capture writers across preparation and audio adoption.
 	_retiredAudioStates.reserve(_retiredAudioStates.size() + 1);
 	for (const auto& [take, edit] : batch.Partial)
+	{
 		if (!batch.CaptureLocks.emplace_back(take->ReserveChildRemoval())) return false;
+		take->PrepareChildRemovalAdoption(batch.Adoptions, *edit);
+	}
+	batch.Adoptions.Prepare(_audioState, batch.Next);
+	_automationPlayback.PrepareRemovalAdoption(batch.Adoptions, batch.Automation);
 	return true;
+}
+
+void Station::AdoptRemovalAtAudioBoundary(Removal& batch) noexcept
+{
+	if (batch.StationRackToWake)
+		batch.StationRackToWake->Freeze().Invalidate(true);
+	for (const auto& take : batch.Whole) take->AdoptCancellationAtAudioBoundary();
+	for (const auto& [take, edit] : batch.Partial) take->AdoptChildRemovalAtAudioBoundary(*edit);
+	if (!batch.Whole.empty() && batch.Survivors.empty())
+	{
+		if (_masterMixer) _masterMixer->ResetGainAtAudioBoundary();
+		for (const auto& mixer : batch.Next->AudioMixers)
+			if (mixer) mixer->ResetGainAtAudioBoundary();
+	}
+	_midiDelivery.AdoptPreparedAtAudioBoundary(batch.Next->Midi);
+	_automationPlayback.AdoptRemovalAtAudioBoundary(batch.Automation);
+	_liveMidiAdmissionGeneration.store(batch.Next->Generation, std::memory_order_release);
+	_audioState.AdoptPreparedAtAudioBoundary(batch.Next.get());
 }
 
 void Station::CommitRemoval(Removal& batch)
 {
-	// No eligibility checks or fallible routing preparations beyond this point.
+	// Transfer ownership of the snapshot already in use by audio.
+	_EstablishReopenedPrintBaselines(*batch.Next);
+	if (auto retired = _audioState.exchange(batch.Next))
+		_retiredAudioStates.push_back({batch.Next->Generation, std::move(retired)});
+	_automationPlayback.PublishRemoval(std::move(batch.Automation));
 	if (!batch.Whole.empty())
 	{
 		_captureHistory.ClearSources(_midiDelivery, batch.HeldLock);
-		FreezeOperation::WakeForMembership(*this);
-		for (const auto& take : batch.Whole) _RetireTake(take, TakeRemoval::BatchDitch);
+		for (const auto& take : batch.Whole)
+		{
+			_CancelMasterRecordingSeedOnOwner(take.get());
+			take->FinishAdoptedCancellation();
+		}
 		_backLoopTakes = std::move(batch.Survivors);
 		if (_backLoopTakes.empty())
 		{
-			_ResetMixerGains();
+			for (auto& link : _stereoLinks) link.Balance = 0.f;
 			_mix = batch.Next->Mix;
 		}
 		_loopTakes = _backLoopTakes;
@@ -1399,8 +1433,6 @@ void Station::CommitRemoval(Removal& batch)
 	batch.CaptureLocks.clear();
 	_midiDelivery.CommitPrepared(batch.Next->Midi);
 	batch.HeldLock.unlock();
-	_CommitAudioState(batch.Next);
-	_automationPlayback.PublishRemoval(std::move(batch.Automation));
 	_loopTakeRevision.fetch_add(1u, std::memory_order_release);
 }
 
@@ -2501,12 +2533,17 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	return true;
 }
 
-void Station::_CommitAudioState(const std::shared_ptr<AudioState>& state)
+void Station::_EstablishReopenedPrintBaselines(const AudioState& state)
 {
 	// Reopened baselines must only be established for a committed graph.
-	for (const auto& inputs : state->Prints)
+	for (const auto& inputs : state.Prints)
 		if (const auto pass = inputs.Rack->Freeze().Current(); pass && pass->SampleRate && !pass->ReopenedInputs.load())
 			inputs.Rack->Freeze().CheckInputs(inputs.Revision());
+}
+
+void Station::_CommitAudioState(const std::shared_ptr<AudioState>& state)
+{
+	_EstablishReopenedPrintBaselines(*state);
 	std::uint8_t expected = 0u;
 	while (!_promotionTopologyGate.compare_exchange_weak(expected, 2u,
 		std::memory_order_seq_cst))
@@ -2574,7 +2611,8 @@ void Station::ReleaseRetiredAudioStates()
 	// binding with held notes survives route/index changes until cancellation.
 	_midiDelivery.Collect();
 	const auto current = _AudioStateSnapshot();
-	if (current && current->Midi.RetiredMidiQueueCancelled.load(std::memory_order_acquire))
+	if (current && (current->Midi.RetiredMidiQueueCancelled.load(std::memory_order_acquire) ||
+		current->Midi.BoundaryReleasesConsumed.load(std::memory_order_acquire)))
 		_PublishAudioState(); // Off callback: drop one-generation retirement pins.
 }
 
@@ -2758,13 +2796,6 @@ void Station::_AdmitCapturedRack(const TriggerAction& action, const std::shared_
 void Station::_RetireTake(const std::shared_ptr<LoopTake>& take, TakeRemoval reason) noexcept
 {
 	_CancelMasterRecordingSeedOnOwner(take.get());
-	if (reason == TakeRemoval::BatchDitch)
-	{
-		// CancelCapture requests each stream's held flush. CommitPrepared
-		// retires all lost playback bindings in a single pass for the batch.
-		take->CancelCapture();
-		return;
-	}
 	FreezeOperation::WakeForMembership(*this, take.get());
 	const bool returnedRack = _liveRacks.RemoveTake(take, reason == TakeRemoval::PerformanceDitch);
 	const bool flushLiveHeld = reason != TakeRemoval::SourceLoss && !returnedRack;

@@ -482,6 +482,8 @@ namespace engine
 
 		// Atomic logical cancellation; destructive Ditch requires stopped/retired readers.
 		void CancelCapture(bool sourceLoss = false) noexcept;
+		void AdoptCancellationAtAudioBoundary() noexcept;
+		void FinishAdoptedCancellation() noexcept;
 		bool IsSourceLossCancelled() const noexcept
 			{ return _sourceLossCancelled.load(std::memory_order_acquire); }
 		void Ditch();
@@ -616,6 +618,8 @@ namespace engine
 		{
 			// Snapshot pins keep retired loops alive until the job thread reclaims the state.
 			std::vector<std::shared_ptr<Loop>> Loops;
+			// Wiring and bounce channels belong to the published leaf order.
+			std::vector<Loop::RenderRoute> LoopRoutes;
 			std::vector<unsigned int> RecordInputChannels;
             bool OrdinaryAudioCapture = false;
 			std::vector<std::shared_ptr<audio::AudioBuffer>> AudioBuffers;
@@ -635,6 +639,7 @@ namespace engine
 			std::shared_ptr<const std::vector<std::shared_ptr<midi::MidiLoop>>> MidiSnapshot;
 			std::shared_ptr<AudioState> Audio = std::make_shared<AudioState>();
 			std::vector<std::unique_ptr<audio::MixBehaviour>> Wiring;
+			std::vector<std::shared_ptr<vst::IVstPlugin>> InvalidatedAutomationTargets;
 			audio::StereoLinks Links;
 			std::vector<unsigned> CapturePairs;
 			std::vector<std::shared_ptr<midi::MidiLoop>> Streams;
@@ -647,6 +652,8 @@ namespace engine
 			const std::vector<std::shared_ptr<midi::MidiLoop>>& midi) const;
 		// Hold through CommitChildRemoval. Audio uses only the published snapshots.
 		std::unique_lock<std::mutex> ReserveChildRemoval() { return std::unique_lock(_midiCaptureMutex, std::try_to_lock); }
+		void PrepareChildRemovalAdoption(base::PreparedAudioAdoptions& adoptions, const ChildEdit& edit);
+		void AdoptChildRemovalAtAudioBoundary(ChildEdit& edit) noexcept;
 		void CommitChildRemoval(ChildEdit& edit);
 		void FinishChildRemoval(const ChildEdit& edit);
 
@@ -889,6 +896,8 @@ namespace engine
 		std::shared_ptr<audio::CaptureSourceMuteControl> _replacementSourceMuteControl;
 		std::weak_ptr<LoopTake> _replacementSource;
 		void _ReleaseReplacementSourceMute() noexcept;
+		void _CancelCaptureState() noexcept;
+		void _RequestCancelledHeldFlush() noexcept;
 		std::vector<std::shared_ptr<Loop>> _loops;
 		std::vector<std::shared_ptr<Loop>> _backLoops;
         bool _restoredCompletedMaterial=false; // Serialized file construction; never admits a fresh inactive take.

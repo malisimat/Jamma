@@ -1367,24 +1367,71 @@ TEST(StationMidiInstrument, RemovingStreamRetriesItsHeldNoteAndPedalThroughOldBi
 	engine::Station::Removal batch;
 	batch.Partial.emplace(take, &*edit);
 	ASSERT_TRUE(station->PrepareRemoval(batch));
-	station->CommitRemoval(batch);
+	station->AdoptRemovalAtAudioBoundary(batch);
 	plugin->MaxAcceptedPerBlock = 0;
-	// The first audio block can arrive before GUI and editor reconciliation.
+	// Both the failed release attempt and retry run while the owner still
+	// holds the prepared edit and before it reconciles membership or GUI.
 	RenderStationBlock(station, 128);
 	EXPECT_EQ(3u, plugin->ParamSetCalls);
 	EXPECT_EQ(2u, plugin->LastParamIndex);
 	EXPECT_FLOAT_EQ(0.75f, plugin->LastParamValue);
-	station->FinishRemoval(batch);
-	EXPECT_EQ(nullptr, streams[0]->Model()->Parent());
-	EXPECT_EQ(streams[1]->Model(), take->TryGetChild(firstSlot));
 	plugin->MaxAcceptedPerBlock = 32;
 	RenderStationBlock(station, 256);
 	RenderStationBlock(station, 384);
 	EXPECT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.IsNoteOff() && e.data1 == 43; }));
 	EXPECT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.status == 0xb0 && e.data1 == 64 && e.data2 == 0; }));
+	station->CommitRemoval(batch);
+	station->FinishRemoval(batch);
+	EXPECT_EQ(nullptr, streams[0]->Model()->Parent());
+	EXPECT_EQ(streams[1]->Model(), take->TryGetChild(firstSlot));
 	ASSERT_EQ(1u, take->GetMidiLoops().size());
 	EXPECT_EQ(streams[1], take->GetMidiLoops().front());
 	EXPECT_EQ(1u, take->MidiLoopChannels().front());
+}
+
+TEST(StationMidiInstrument, RemovalBacklogRetriesRecordedReleasesAndLetsThroughLiveInput)
+{
+	constexpr auto takeCount = 40u;
+	constexpr auto firstPitch = 20u;
+	constexpr auto livePitch = 100u;
+	auto station = MakeStation("remove-many-midi-takes");
+	auto plugin = AddPlugin(station, L"fake-keys.dll");
+	engine::Station::Removal batch;
+	for (auto i = 0u; i < takeCount; ++i)
+	{
+		auto take = MakeMidiTake("removed-" + std::to_string(i));
+		take->Record({}, station->Name(), {0u}, {"keys"});
+		ASSERT_TRUE(take->RecordMidiEvent(MidiEvent::MakeNoteOn(1u, 0u,
+			static_cast<std::uint8_t>(firstPitch + i), 100u), "keys", 0u));
+		take->Play(0u, 10000u, 0u);
+		station->AddTake(take);
+		batch.Whole.push_back(take);
+	}
+	station->CommitChanges();
+	RenderStationBlock(station, 0u);
+	ASSERT_EQ(takeCount, std::ranges::count_if(plugin->ProcessedEvents, &MidiEvent::IsNoteOn));
+	plugin->ProcessedEvents.clear();
+
+	ASSERT_TRUE(station->PrepareRemoval(batch));
+	station->AdoptRemovalAtAudioBoundary(batch);
+	plugin->MaxAcceptedPerBlock = 1u;
+	RenderStationBlock(station, 128u);
+	ASSERT_EQ(1u, std::ranges::count_if(plugin->ProcessedEvents, &MidiEvent::IsNoteOff));
+
+	plugin->MaxAcceptedPerBlock = takeCount + 1u;
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(256u, 0u, livePitch, 100u)));
+	RenderStationBlock(station, 256u);
+	EXPECT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) {
+		return e.IsNoteOn() && e.data1 == livePitch;
+	}));
+	station->CommitRemoval(batch);
+	station->FinishRemoval(batch);
+	for (auto sample : {384u, 512u, 640u}) RenderStationBlock(station, sample);
+
+	for (auto pitch = firstPitch; pitch < firstPitch + takeCount; ++pitch)
+		EXPECT_EQ(1u, std::ranges::count_if(plugin->ProcessedEvents, [pitch](const auto& e) {
+			return e.IsNoteOff() && e.data1 == pitch;
+		})) << pitch;
 }
 
 TEST(StationMidiInstrument, OrdinaryDitchReleasesSharedLiveAndPlaybackVoice)

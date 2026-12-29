@@ -10,6 +10,8 @@
 
 namespace base
 {
+	class PreparedAudioAdoptions;
+
 	// Publishes immutable snapshots to audio readers without making them
 	// touch a shared_ptr reference count. Writers must serialize store/exchange/collect.
 	// load/store/exchange/collect are off-callback operations. The owner must stop
@@ -113,6 +115,14 @@ namespace base
 			return previous;
 		}
 
+		// The owner prepared a lifetime pin and excludes all other writers.
+		// Audio changes only borrow(); load() still reports the owner-side
+		// publication until the owner stores or exchanges the same pointer.
+		void AdoptPreparedAtAudioBoundary(T* prepared) noexcept
+		{
+			_published.store(prepared, std::memory_order_seq_cst);
+		}
+
 		// Call off audio, preferably from the writer or its job-thread pump. This
 		// reclaims snapshots whose last audio borrow has ended even without a publish.
 		// Returns outstanding retirements so a non-callback pump can keep running
@@ -121,7 +131,12 @@ namespace base
 		{
 			for (auto retired = _retired.begin(); retired != _retired.end();)
 			{
-				if (!IsProtected(retired->get()))
+				// A prepared pin is the writer owner until the accepted raw pointer
+				// is transferred. Keep it even if the transaction is unwinding.
+				auto* value = retired->get();
+				const bool awaitingHandoff = value != _writerOwner.get()
+					&& value == _published.load(std::memory_order_seq_cst);
+				if (!awaitingHandoff && !IsProtected(value))
 					retired = _retired.erase(retired);
 				else
 					++retired;
@@ -172,6 +187,14 @@ namespace base
 		}
 
 	private:
+		friend class PreparedAudioAdoptions;
+		void PinPreparedAdoption(const Shared& prepared)
+		{
+			// Reserve the candidate and the previous-owner retirement together.
+			_retired.reserve(_retired.size() + 2u);
+			if (prepared) _retired.push_back(prepared);
+		}
+
 		static constexpr unsigned int _HazardSlots = 8u;
 		static constexpr unsigned int _MaxReadAttempts = 4u;
 		static_assert(std::atomic<T*>::is_always_lock_free,
@@ -199,5 +222,36 @@ namespace base
 		std::atomic<Shared> _owner;
 		Shared _writerOwner;
 		std::vector<Shared> _retired;
+	};
+
+	// One serialized structural transaction. All publishers outlive the guard.
+	// Rejection reclaims unused pins immediately, including with audio stopped.
+	class PreparedAudioAdoptions
+	{
+	public:
+		PreparedAudioAdoptions() = default;
+		PreparedAudioAdoptions(const PreparedAudioAdoptions&) = delete;
+		PreparedAudioAdoptions& operator=(const PreparedAudioAdoptions&) = delete;
+		~PreparedAudioAdoptions()
+		{
+			for (const auto& entry : _publishers) entry.Collect(entry.Publisher);
+		}
+
+		template<typename T>
+		void Prepare(PublishedAudioSnapshot<T>& publisher, const typename PublishedAudioSnapshot<T>::Shared& value)
+		{
+			_publishers.push_back({&publisher, [](void* owner) {
+				static_cast<PublishedAudioSnapshot<T>*>(owner)->collect();
+			}});
+			publisher.PinPreparedAdoption(value);
+		}
+
+	private:
+		struct Publication
+		{
+			void* Publisher;
+			void (*Collect)(void*);
+		};
+		std::vector<Publication> _publishers;
 	};
 }

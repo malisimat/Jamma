@@ -11,9 +11,11 @@
 #include "../../TestPaths.h"
 #include <algorithm>
 #include <bitset>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <thread>
 #include <tuple>
 #include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
@@ -733,6 +735,34 @@ namespace engine
 			auto& host = *scene._audioEngine;
 			return host.ReopenCallbackAdmission() && host.TryEnterCallback() ?
 				std::make_unique<audio::AudioHost::CallbackLease>(host) : nullptr;
+		}
+		static bool ConfirmAtNextBlock(Scene& scene)
+		{
+			auto& host = *scene._audioEngine;
+			host.CloseCallbackAdmission();
+			auto reader = HoldAudioReader(scene);
+			if (!reader) return false;
+			std::promise<void> started;
+			auto ready = started.get_future();
+			auto boundary = std::async(std::launch::async, [&, prior = std::move(reader)]() mutable {
+				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+				started.set_value();
+				while (!host._pendingBlockEdit.load(std::memory_order_acquire))
+				{
+					if (std::chrono::steady_clock::now() >= deadline) return false;
+					std::this_thread::yield();
+				}
+				prior.reset();
+				if (!host.TryEnterCallback()) return false;
+				audio::AudioHost::CallbackLease lease(host);
+				host.AdoptPreparedEditAtAudioBoundary();
+				return true;
+			});
+			ready.wait();
+			AnswerDitch(scene, true);
+			const auto claimed = boundary.get();
+			host.CloseCallbackAdmission();
+			return claimed;
 		}
 		static void AudioBoundary(Scene& scene)
 		{
@@ -3395,7 +3425,7 @@ TEST_F(SceneRoutingIntegrationTest, SelectedLoopBinExhaustsOnlyTheFullySelectedT
 		Access::RequestStream(*scene, stations[1], b, removedStream);
 		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
 		left->DeSelect();
-		Access::AnswerDitch(*scene, true);
+		ASSERT_TRUE(Access::ConfirmAtNextBlock(*scene));
 		EXPECT_TRUE(Access::CurrentHover(*scene).empty());
 		EXPECT_EQ(0u, stations[0]->NumTakes());
 		EXPECT_EQ(1u, stations[1]->NumTakes());

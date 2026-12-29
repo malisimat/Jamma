@@ -134,9 +134,11 @@ namespace audio
 		// It proves engine-reader quiescence, not driver teardown: stream geometry
 		// and AudioHost lifetime still require the existing driver lifecycle barrier.
 		void CloseCallbackAdmission() noexcept;
-		// Structural writer only. Exclude a block spanning a hierarchy replacement.
+		// The audio boundary validates and adopts prepared state. The structural
+		// writer retains it until commit takes over ownership after acceptance.
 		bool EditBetweenBlocks(std::shared_ptr<const StationInventory> inventory,
-			const std::function<bool()>& validate, const std::function<void()>& commit);
+			const std::function<bool()>& validate, const std::function<void()>& adopt,
+			const std::function<void()>& commit);
 		bool CallbackAdmissionIsQuiescent() const noexcept;
 		// Lifecycle failure can leave admission closed even if the device still runs.
 		bool IsCallbackRecoveryBlocked() const noexcept
@@ -257,6 +259,7 @@ namespace audio
 			InitialPlayback playback = InitialPlayback::Playing);
 		friend class LocalMasterPromotionSafetyTestAccess;
 		bool TryEnterCallback() noexcept;
+		void AdoptPreparedEditAtAudioBoundary() noexcept;
 		void PrepareStream(const AudioStreamParams& params);
 		void PrepareCaptureCompensation(const AudioStreamParams& params);
 		bool CaptureBusyAtBoundary();
@@ -520,6 +523,19 @@ namespace audio
 		static constexpr std::uint32_t _CallbackAdmissionClosed = 2u;
 		static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 		std::atomic<std::uint32_t> _callbackAdmission{ 0u };
+		struct PreparedBlockEdit
+		{
+			enum class Result : std::uint8_t { Pending, Rejected, Adopted };
+			const StationInventory* Inventory;
+			const engine::GroupMuteApplication* GroupMute;
+			const std::function<bool()>& Validate;
+			const std::function<void()>& Adopt;
+			std::atomic<Result> Receipt{Result::Pending};
+		};
+		void ApplyPreparedEditAtAudioBoundary(PreparedBlockEdit& edit) noexcept;
+		static_assert(std::atomic<PreparedBlockEdit*>::is_always_lock_free);
+		static_assert(std::atomic<PreparedBlockEdit::Result>::is_always_lock_free);
+		std::atomic<PreparedBlockEdit*> _pendingBlockEdit{ nullptr };
 		// Rejected callbacks cannot borrow prepared parameters while the job owner
 		// has the gate. This scalar supplies only the output silencing geometry.
 		std::atomic<unsigned int> _callbackOutputChannels{ 0u };

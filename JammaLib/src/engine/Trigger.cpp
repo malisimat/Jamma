@@ -1473,15 +1473,37 @@ void Trigger::_FlushDelayedPunchActions(unsigned int samps) noexcept
 
 bool Trigger::WouldCancelOtherCapture(const std::vector<std::shared_ptr<LoopTake>>& removed) const
 {
+	return WouldCancelOtherCaptureAtAudioBoundary(PrepareCaptureRemovalCheck(removed));
+}
+
+std::vector<std::size_t> Trigger::PrepareCaptureRemovalCheck(
+	const std::vector<std::shared_ptr<LoopTake>>& removed,
+	std::vector<const base::TriggerPunchTarget*>* punchTargets) const
+{
+	std::vector<std::size_t> sessions;
+	if (!punchTargets && removed.empty()) return sessions;
+	for (std::size_t slot = 0u; slot < _captureSessions.size(); ++slot)
+	{
+		const auto& session = _captureSessions[slot];
+		if (!session || !session->TargetTake) continue;
+		// Delayed audio punches keep borrowing their session-owned target.
+		if (punchTargets && session->HasAudioCapture) punchTargets->push_back(session->TargetTake.get());
+		if (session->SourceTake && std::ranges::find(removed, session->SourceTake) != removed.end() &&
+			std::ranges::find(removed, session->TargetTake) == removed.end())
+			sessions.push_back(slot);
+	}
+	return sessions;
+}
+
+bool Trigger::WouldCancelOtherCaptureAtAudioBoundary(const std::vector<std::size_t>& sessions) const noexcept
+{
 	const auto live = _publishedLiveSessionToken.load(std::memory_order_acquire);
-	const auto included = [&](const auto& target) {
-		return std::any_of(removed.begin(), removed.end(), [&](const auto& take) { return take == target; });
-	};
-	for (const auto& session : _captureSessions)
-		if (session && !session->RetiredByAudio.load(std::memory_order_acquire) &&
-			session->SourceTake && session->TargetTake &&
-			(session->Token == live || session->TargetTake->HasPendingTriggerCapture()) &&
-			included(session->SourceTake) && !included(session->TargetTake)) return true;
+	for (const auto slot : sessions)
+	{
+		const auto& session = _captureSessions[slot];
+		if (!session->RetiredByAudio.load(std::memory_order_acquire) &&
+			(session->Token == live || session->TargetTake->HasPendingTriggerCapture())) return true;
+	}
 	return false;
 }
 

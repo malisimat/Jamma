@@ -392,6 +392,10 @@ namespace engine
 			const std::string& deviceName, unsigned int availableChannels);
 		bool HasPendingSourceLoss() const noexcept;
 		bool WouldCancelOtherCapture(const std::vector<std::shared_ptr<LoopTake>>& removed) const;
+		// Keep the Scene owner lock through boundary validation so these session slots stay assigned.
+		std::vector<std::size_t> PrepareCaptureRemovalCheck(const std::vector<std::shared_ptr<LoopTake>>& removed,
+			std::vector<const base::TriggerPunchTarget*>* punchTargets = nullptr) const;
+		bool WouldCancelOtherCaptureAtAudioBoundary(const std::vector<std::size_t>& sessions) const noexcept;
 
 		bool AddBinding(DualBinding activate, DualBinding ditch);
 		void RemoveBinding(DualBinding activate, DualBinding ditch);

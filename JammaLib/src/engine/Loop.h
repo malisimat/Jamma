@@ -125,6 +125,12 @@ namespace engine
 			std::span<const double> Positions; // Capture-relative source coordinates, shared by channels.
 			double BodyOrigin = 0.0;
 		};
+		struct RenderRoute
+		{
+			unsigned Channel;
+			std::unique_ptr<const audio::MixBehaviour> Wiring;
+		};
+
 		void WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 			const std::shared_ptr<base::BounceWriter> bounceWriter,
 			int sampOffset,
@@ -132,7 +138,7 @@ namespace engine
             std::uint32_t trigger = 0u, std::int64_t delay = 0, unsigned int channel = 0u,
 			vst::VstChain* preparedChain = nullptr, bool usePreparedChain = false,
 			const SourceReadTrajectory* sourceTrajectory = nullptr, audio::PlaybackDelay* rackOutputDelay = nullptr,
-			bool parentPrinted = false, const double* gainTarget = nullptr);
+			bool parentPrinted = false, const double* gainTarget = nullptr, const RenderRoute* route = nullptr);
 		virtual void EndMultiPlay(unsigned int numSamps) override;
 		// Audio boundary only. All readers replay the same immutable block; only
 		// EndMultiPlay commits the fractional source phase.

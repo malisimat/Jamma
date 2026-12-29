@@ -112,6 +112,7 @@ namespace midi
 			bool ReleaseStarted = false; // Callback only. Older snapshots can still borrow this binding.
 			std::size_t ReleaseSlot = 0u; // Audio only; preserves the per-block ingress budget.
 			bool ReleaseQueued = false; // Job producer only.
+			bool BoundaryRelease = false; // Structural owner only. Audio uses the prepared release list.
 			bool EmitSourceLossRelease = true; // Frozen before queue publication.
 			bool WaitForLiveRelease = false; // Callback-owned after construction.
 			bool ChaseRoute = false;
@@ -215,7 +216,11 @@ namespace midi
 			std::vector<std::shared_ptr<MidiDestination>> RetiredMidiDestinations;
 			mutable std::atomic<bool> RetiredMidiQueueCancelled{ false };
 			std::vector<std::vector<std::shared_ptr<MidiPlaybackBinding>>> MidiPlaybackRoutes;
-			// Writer-only until commit. Keep pending release deduplication outside the block gate.
+			// Audio drains these releases from the adopted graph, even before the owner commits.
+			std::vector<std::shared_ptr<MidiPlaybackBinding>> BoundaryReleases;
+			mutable std::size_t BoundaryReleaseCursor = 0u; // Callback only.
+			mutable std::atomic<bool> BoundaryReleasesConsumed{ false };
+			// Writer-only, except that adoption reads InactiveBindings before signalling the owner.
 			struct Retirement
 			{
 				std::shared_ptr<MidiPlaybackBinding> Binding;
@@ -231,6 +236,7 @@ namespace midi
 			unsigned int renderChannels, std::span<const PreparedRack> childRacks = {},
 			std::span<const SourceGroup> sources = {}, bool deferCommit = false);
 		void CommitPrepared(PreparedState& state);
+		void AdoptPreparedAtAudioBoundary(const PreparedState& state) noexcept;
 		static bool LatencyPathsChanged(const PreparedState& state) noexcept; // Structural owner only.
 		static bool LiveInputAvailabilityChanged(const PreparedState& state) noexcept; // Structural owner only.
 		static bool CanConfigureCompensation(const PreparedState& state, unsigned int referenceLatencySamps) noexcept;

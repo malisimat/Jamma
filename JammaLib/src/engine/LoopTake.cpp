@@ -1167,7 +1167,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
                 provisional ? state->RecordInputChannels[i] : 0u,
 				prepared ? prepared->LoopChains[i].get() : nullptr, prepared != nullptr, nullptr,
 				prepared && prepared->LoopOutputDelays[i] && !prepared->LoopOutputDelays[i]->empty()
-					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered, mix.Target(i));
+					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered, mix.Target(i), &state->LoopRoutes[i]);
 	if (IsMuted())
 		for (const auto& loop : state->Loops)
 			if (loop) loop->ClearRecordedPlaybackDelay();
@@ -1417,7 +1417,7 @@ void LoopTake::ProcessActiveBounce(int sourceOffset, unsigned int numSamps)
 					source->FractionalBodyPlayIndex() - progress };
 				destinationState->Loops[i]->SetCaptureSourceAtAudioBoundary(source.get(), trajectory.BodyOrigin);
 				source->WriteBlock(target, _activeBounceWriter, 0, numSamps, nullptr, 0u, 0, 0u,
-					nullptr, false, &trajectory);
+					nullptr, false, &trajectory, nullptr, false, nullptr, &sourceState->LoopRoutes[i]);
 			}
 	}
 	else sourceTake->WriteBlock(target, _activeBounceWriter, sourceOffset, numSamps);
@@ -3359,21 +3359,48 @@ void LoopTake::RestoreMuteAfterClaims(const io::JamFile::LoopTake& saved)
 		}
 }
 
+void LoopTake::_CancelCaptureState() noexcept
+{
+	_captureCancelled.store(true, std::memory_order_release);
+	_state.store(STATE_INACTIVE, std::memory_order_release);
+	_isPunchInActive.store(false, std::memory_order_release);
+	_isMidiPunchInActive.store(false, std::memory_order_release);
+	_InvalidateRecordingCompletion();
+	_loopsNeedUpdating.store(false, std::memory_order_release);
+}
+
+void LoopTake::_RequestCancelledHeldFlush() noexcept
+{
+	const auto midiSnapshot = _BorrowMidiLoopSnapshot();
+	if (midiSnapshot)
+		for (const auto& loop : *midiSnapshot)
+			if (loop) loop->RequestHeldFlush();
+}
+
+void LoopTake::AdoptCancellationAtAudioBoundary() noexcept
+{
+	_CancelCaptureState();
+	if (_replacementSourceMuteControl) _replacementSourceMuteControl->ReleaseReplacement();
+	_RequestCancelledHeldFlush();
+}
+
+void LoopTake::FinishAdoptedCancellation() noexcept
+{
+	_replacementSourceMuteControl.reset();
+	_replacementSource.reset();
+	_SetPresentationMode(PresentationMode::Inactive);
+}
+
 void LoopTake::CancelCapture(bool sourceLoss) noexcept
 {
 	if (sourceLoss) _sourceLossCancelled.store(true, std::memory_order_release);
-	_captureCancelled.store(true, std::memory_order_release);
-	_state.store(STATE_INACTIVE, std::memory_order_release);
+	_CancelCaptureState();
 	_ReleaseReplacementSourceMute();
-	_isPunchInActive.store(false, std::memory_order_release);
-	_isMidiPunchInActive.store(false, std::memory_order_release);
 	const auto midiSnapshot = _MidiLoopSnapshotState();
 	if (midiSnapshot)
 		for (const auto& loop : *midiSnapshot)
 			if (loop) loop->RequestHeldFlush();
 	_SetPresentationMode(PresentationMode::Inactive);
-	_InvalidateRecordingCompletion();
-	_loopsNeedUpdating.store(false, std::memory_order_release);
 }
 
 void LoopTake::Ditch()
@@ -4198,9 +4225,12 @@ void LoopTake::_PublishMidiLoopSnapshot()
 void LoopTake::_PublishAudioState()
 {
 	auto state = std::make_shared<AudioState>();
-	state->Loops.reserve(_loops.size());
-	for (const auto& loop : _loops)
-		state->Loops.push_back(loop);
+	state->Loops.assign(_loops.begin(), _loops.end());
+	state->LoopRoutes.reserve(state->Loops.size());
+	const auto leafCount = static_cast<unsigned>(state->Loops.size());
+	for (const auto& loop : state->Loops)
+		state->LoopRoutes.push_back(loop ? Loop::RenderRoute{loop->LoopChannel(), loop->Mixer()->CopyBehaviour(leafCount)}
+			: Loop::RenderRoute{});
 	state->RecordInputChannels = _recordInputChannels;
     state->OrdinaryAudioCapture = _ordinaryAudioCapture && _triggerCaptureConfigured && _midiLoops.empty();
 	state->AudioBuffers = _audioBuffers;

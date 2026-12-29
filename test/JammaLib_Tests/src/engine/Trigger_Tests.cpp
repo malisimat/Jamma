@@ -876,6 +876,11 @@ TEST(Trigger, EndOverdubPreservesDelayedPunchActions) {
 	EXPECT_EQ(0u, targetTake->PunchInCount);
 	EXPECT_EQ(0u, targetTake->PunchOutCount);
 
+	// Even a removal unrelated to this session must recheck its pending punch target.
+	std::vector<const base::TriggerPunchTarget*> punchTargets;
+	EXPECT_TRUE(trigger->PrepareCaptureRemovalCheck({}, &punchTargets).empty());
+	EXPECT_EQ(punchTargets, std::vector<const base::TriggerPunchTarget*>{targetTake.get()});
+
 	// Flush delayed audio work; it remains valid after the job-side overdub end.
 	trigger->OnTick(GetTime(), cfg.TriggerLoopAlignmentSamps(), cfg, std::nullopt);
 	trigger->ProcessStructuralActionsOnJob(cfg, std::nullopt);

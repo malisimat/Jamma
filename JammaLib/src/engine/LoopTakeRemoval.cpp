@@ -82,6 +82,14 @@ std::optional<LoopTake::ChildEdit> LoopTake::PrepareChildRemoval(
 		else return {};
 		edit.Wiring.push_back(std::visit(audio::MixerBehaviourFactory{}, params));
 	}
+	state.LoopRoutes.reserve(state.Loops.size());
+	const auto leafCount = static_cast<unsigned>(state.Loops.size());
+	for (unsigned i = 0; i < leafCount; ++i)
+	{
+		const auto& loop = state.Loops[i];
+		if (removedAudio.empty()) state.LoopRoutes.push_back({loop->LoopChannel(), loop->Mixer()->CopyBehaviour(leafCount)});
+		else state.LoopRoutes.push_back({i, edit.Wiring[i]->Clone(leafCount)});
+	}
 	for (const auto& [left, balance] : _stereoLinks)
 		if (left + 1 < lanes.size() && lanes[left] && lanes[left + 1])
 		{
@@ -133,14 +141,46 @@ std::optional<LoopTake::ChildEdit> LoopTake::PrepareChildRemoval(
 			if (const auto pass = chain->Freeze().Current(); pass && pass->Audio.Layout.Channels != width) return {};
 		}
 	}
-	if (!removedMidi.empty()) edit.MidiSnapshot = std::make_shared<const MidiLoopSnapshot>(edit.Streams);
+	if (!removedMidi.empty())
+	{
+		edit.MidiSnapshot = std::make_shared<const MidiLoopSnapshot>(edit.Streams);
+		for (const auto& stream : edit.RemovedMidi)
+			for (size_t i = 0; i < midi::MidiLoop::MaxAutomationLanes; ++i)
+				if (auto& lane = stream->GetLane(i); lane.Mapping.IsActive())
+					if (auto target = lane.ResolvedTarget.lock()) edit.InvalidatedAutomationTargets.push_back(std::move(target));
+		std::ranges::sort(edit.InvalidatedAutomationTargets);
+		const auto duplicates = std::ranges::unique(edit.InvalidatedAutomationTargets);
+		edit.InvalidatedAutomationTargets.erase(duplicates.begin(), duplicates.end());
+	}
 	_PrepareScratch(state, width);
 	return edit;
 }
 
+void LoopTake::PrepareChildRemovalAdoption(base::PreparedAudioAdoptions& adoptions, const ChildEdit& edit)
+{
+	if (edit.MidiSnapshot) adoptions.Prepare(_midiLoopSnapshot, edit.MidiSnapshot);
+	adoptions.Prepare(_audioState, edit.Audio);
+}
+
+void LoopTake::AdoptChildRemovalAtAudioBoundary(ChildEdit& edit) noexcept
+{
+	for (const auto& stream : edit.RemovedMidi) stream->RequestHeldFlush();
+	for (const auto& target : edit.InvalidatedAutomationTargets) target->MarkEdited();
+	if (edit.MidiSnapshot)
+	{
+		if (edit.MidiSnapshot->empty())
+		{
+			_midiVisualLoopLength.store(0);
+			_midiVisualPlayIndex.store(0);
+		}
+		_midiLoopSnapshot.AdoptPreparedAtAudioBoundary(edit.MidiSnapshot.get());
+	}
+	_audioState.AdoptPreparedAtAudioBoundary(edit.Audio.get());
+}
+
 void LoopTake::CommitChildRemoval(ChildEdit& edit)
 {
-	// Station reserved capture before closing callback admission.
+	// The Station has adopted the prepared snapshots before transferring ownership.
 	const auto& state = *edit.Audio;
 	if (_loops != state.Loops)
 	{
@@ -161,29 +201,16 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 		_recordInputChannels = state.RecordInputChannels;
 		_capturePairs = std::move(edit.CapturePairs);
 		_stereoLinks = std::move(edit.Links);
-		// Panned sources query the committed input count while rendering.
 		_loops = _backLoops;
 	}
 	if (_midiLoops != edit.Streams)
 	{
-		for (const auto& stream : edit.RemovedMidi)
-		{
-			// Automation can drive an effect with no recorded note route.
-			for (size_t i = 0; i < midi::MidiLoop::MaxAutomationLanes; ++i)
-				if (auto& lane = stream->GetLane(i); lane.Mapping.IsActive()) lane.Changed();
-			stream->RequestHeldFlush();
-		}
 		_midiLoops = std::move(edit.Streams);
 		_midiLoopChannels = std::move(edit.Channels);
 		_midiLoopDevices = std::move(edit.Devices);
 		_midiStreamRacks = std::move(edit.Racks);
 		_midiRecordSeededHeld.clear();
 		_midiOverdubSession.Reset();
-		if (_midiLoops.empty())
-		{
-			_midiVisualLoopLength.store(0);
-			_midiVisualPlayIndex.store(0);
-		}
 		_midiLoopSnapshot.store(std::move(edit.MidiSnapshot));
 	}
 	_mix = state.Mix;

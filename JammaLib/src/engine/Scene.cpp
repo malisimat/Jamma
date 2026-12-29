@@ -2185,25 +2185,46 @@ void Scene::_ConfirmTakeDitch()
 				inventory->MaterialGenerations.push_back(material ? material->Generation : 0u);
 			}
 		}
-		// The Scene lock pins structural identity. Recheck callback-owned
-		// capture state after admission closes, before the first cancellation.
+		std::vector<const base::TriggerPunchTarget*> captureCandidates;
+		std::vector<std::pair<const Trigger*, std::vector<std::size_t>>> dependentCaptures;
+		for (const auto& runtime : accepted->Triggers)
+			if (runtime.Instance)
+			{
+				auto sessions = runtime.Instance->PrepareCaptureRemovalCheck(ditched, &captureCandidates);
+				if (!sessions.empty()) dependentCaptures.emplace_back(runtime.Instance.get(), std::move(sessions));
+			}
+		if (!edits.empty())
+			for (const auto& request : target.Requests) captureCandidates.push_back(request.Take.get());
+		std::ranges::sort(captureCandidates);
+
+		std::vector<const LoopTake*> protectedCaptures;
+		for (const auto& owner : _stations)
+			if (!owner->IsRemote()) for (const auto& take : owner->GetLoopTakes())
+				if (take && (!edits.empty() || std::ranges::find(ditched, take) == ditched.end()) &&
+					(take->IsArmed() || take->HasPendingTriggerCapture() ||
+						std::ranges::binary_search(captureCandidates, static_cast<const base::TriggerPunchTarget*>(take.get()))))
+					protectedCaptures.push_back(take.get());
+		// New captures need the Scene owner lock. An existing Trigger can
+		// still punch in its prepared target before the requested boundary.
+		// The Scene lock pins structural identity. Recheck capture at the
+		// audio boundary before the first cancellation.
 		if (!current() || !_audioEngine->EditBetweenBlocks(std::move(inventory), [&] {
 			if (_quantisation.LocalMasterTimingPending()) return false;
 			// Other UI busy flags are pinned by the Scene lock. Check the
 			// trigger and take flags directly without copying each snapshot.
 			if (!edits.empty()) for (const auto& runtime : accepted->Triggers)
 				if (runtime.Instance && !runtime.Instance->CanApplyCaptureRouting()) return false;
-			for (const auto& owner : _stations)
-				if (!owner->IsRemote()) for (const auto& take : owner->GetLoopTakes())
-					if (take && (take->IsArmed() || take->HasPendingTriggerCapture()) &&
-						(!edits.empty() || std::ranges::find(ditched, take) == ditched.end())) return false;
+			for (const auto* take : protectedCaptures)
+				if (take->IsArmed() || take->HasPendingTriggerCapture()) return false;
 			// A trigger losing a live source would also ditch its dependent
 			// recording on the next block, outside the confirmed scope.
-			for (const auto& runtime : accepted->Triggers)
-				if (runtime.Instance && runtime.Instance->WouldCancelOtherCapture(ditched)) return false;
+			for (const auto& [trigger, sessions] : dependentCaptures)
+				if (trigger->WouldCancelOtherCaptureAtAudioBoundary(sessions)) return false;
 			for (const auto& request : target.Requests)
 				if (!request.CaptureStillCovered()) return false;
 			return true;
+		}, [&] {
+			for (auto& [owner, batch] : batches) owner->AdoptRemovalAtAudioBoundary(batch);
 		}, [&] {
 			for (auto& [owner, batch] : batches) owner->CommitRemoval(batch);
 		}))

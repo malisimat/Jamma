@@ -147,7 +147,8 @@ in dB at their own depth. Each stops at its own limit. Reverse the drag to
 recover the original mix. A stereo pair moves once and keeps its balance.
 MIDI streams have no gain handle. Double-click sets the linked gains to unity.
 Escape cancels the drag. Ctrl+Z restores the original owners together, even
-after you change the selection. A changed rack can make that undo unavailable.
+after you change the selection. If a target was deleted or rebound, Ctrl+Z
+skips that edit and tells you. Press Ctrl+Z again to reach the previous edit.
 
 Use the arrow to the right of a master fader to show channel faders. Expanding
 a Station hides the other Stations' controls, including their VST template
@@ -194,8 +195,9 @@ deleting it. Finish pending rack transfers first. If deletion would change
 the width of a frozen print, unfreeze it first. A take effect that needs more
 channels than would remain also blocks the edit. Audio lanes shared with
 surviving take or stream instruments cannot be removed safely. Finish other recordings,
-including Record Output, before deleting Loops or takes. If the audio engine
-is busy, the whole request can be declined. Review the targets and retry.
+including Record Output, before deleting Loops or takes. During playback,
+the change takes effect at an audio block boundary. If the audio engine is
+busy, the whole request can be declined. Review the targets and retry.
 
 Trigger **+** adds a trigger and **x** asks to delete it. Click input cards to
 inspect full identities; Esc closes popups.

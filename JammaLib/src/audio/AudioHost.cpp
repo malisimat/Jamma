@@ -1507,44 +1507,84 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 	}
 
 	bool AudioHost::EditBetweenBlocks(std::shared_ptr<const StationInventory> inventory,
-		const std::function<bool()>& validate, const std::function<void()>& commit)
+		const std::function<bool()>& validate, const std::function<void()>& adopt,
+		const std::function<void()>& commit)
 	{
 		std::unique_lock lock(_audioMutex, std::try_to_lock);
 		std::unique_lock publications(_retainedRigSnapshotsMutex, std::try_to_lock);
 		if (!lock || !publications || !inventory || IsCallbackRecoveryBlocked() ||
 			_outputRecorder->Current() != OutputRecorder::State::Idle) return false;
 
-		// Leave admission open while the current block finishes. A slow or
-		// stalled callback must not hang the window owner or lose a recording.
-		const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
-		std::uint32_t previous = 0u;
-		while (!_callbackAdmission.compare_exchange_strong(previous, _CallbackAdmissionClosed,
-			std::memory_order_acq_rel, std::memory_order_acquire))
-		{
-			if (previous == _CallbackAdmissionClosed) break;
-			if (previous != 1u || std::chrono::steady_clock::now() >= deadline) return false;
-			std::this_thread::yield();
-			previous = 0u;
-		}
-		struct Restore
+		base::PreparedAudioAdoptions adoptions;
+		adoptions.Prepare(_audioStations, inventory);
+		const auto groupMute = _groupMuteApplication.load();
+		PreparedBlockEdit edit{inventory.get(), groupMute.get(), validate, adopt};
+		struct RestoreAdmission
 		{
 			AudioHost& Host;
-			bool Open;
-			~Restore() { if (Open) Host.ReopenCallbackAdmission(); }
-		} restore{*this, !(previous & _CallbackAdmissionClosed)};
-		if (!validate()) return false;
-		// Honor the pending mix before detaching its owners. The first block
-		// after the edit must not unmute survivors while presentation rebuilds.
-		ApplyBorrowedGroupMuteAtAudioBoundary(_groupMuteApplication.load().get());
+			bool Reopen = false;
+			~RestoreAdmission() { if (Reopen) Host.ReopenCallbackAdmission(); }
+		} restoreAdmission{*this};
+		const auto admission = _callbackAdmission.load(std::memory_order_acquire);
+		if ((_audioDevice && _audioDevice->IsRunning()) || admission == 1u)
+		{
+			if ((admission & _CallbackAdmissionClosed) != 0u) return false;
+			const auto blockSeconds = _preparedStreamParams && _preparedStreamParams->SampleRate
+				? static_cast<double>(_preparedStreamParams->BufSize) / _preparedStreamParams->SampleRate : 0.0;
+			const auto deadline = std::chrono::steady_clock::now() +
+				std::chrono::duration<double>(0.01 + 2.0 * blockSeconds);
+			_pendingBlockEdit.store(&edit, std::memory_order_release);
+			while (edit.Receipt.load(std::memory_order_acquire) == PreparedBlockEdit::Result::Pending)
+			{
+				auto* pending = &edit;
+				if (std::chrono::steady_clock::now() >= deadline &&
+					_pendingBlockEdit.compare_exchange_strong(pending, nullptr, std::memory_order_acq_rel))
+					return false;
+				// Once the callback claims the ticket it owns this bounded
+				// action. Keep the prepared state pinned through its receipt.
+				std::this_thread::sleep_for(std::chrono::microseconds(50));
+			}
+		}
+		else
+		{
+			// A stopped device has no boundary to claim the edit. Reserve
+			// the callback-owned state against manual/quiescent pumps.
+			std::uint32_t admission = 0u;
+			restoreAdmission.Reopen = _callbackAdmission.compare_exchange_strong(admission, _CallbackAdmissionClosed,
+				std::memory_order_acq_rel);
+			if (!restoreAdmission.Reopen && admission != _CallbackAdmissionClosed) return false;
+			ApplyPreparedEditAtAudioBoundary(edit);
+		}
+		if (edit.Receipt.load(std::memory_order_acquire) != PreparedBlockEdit::Result::Adopted) return false;
 		commit();
 		_groupLatestVersion = 0u;
 		_groupMuteApplication.store(nullptr);
 		_audioStations.store(std::move(inventory));
-		// The callback owner is quiescent. Advance its fallback lease too, so
-		// even a failed paired timing borrow resumes on the new inventory.
-		auto published = _audioStations.borrow();
-		if (published.ReadSucceeded()) _lastAudioStations = std::move(published);
 		return true;
+	}
+
+	void AudioHost::AdoptPreparedEditAtAudioBoundary() noexcept
+	{
+		if (!_pendingBlockEdit.load(std::memory_order_relaxed)) return;
+		if (auto* edit = _pendingBlockEdit.exchange(nullptr, std::memory_order_acq_rel))
+			ApplyPreparedEditAtAudioBoundary(*edit);
+	}
+
+	void AudioHost::ApplyPreparedEditAtAudioBoundary(PreparedBlockEdit& edit) noexcept
+	{
+		if (!edit.Validate())
+		{
+			edit.Receipt.store(PreparedBlockEdit::Result::Rejected, std::memory_order_release);
+			return;
+		}
+		// Honor the pending mix before detaching its owners. The first block
+		// after the edit must preserve survivors' mix while the UI rebuilds.
+		ApplyBorrowedGroupMuteAtAudioBoundary(edit.GroupMute);
+		edit.Adopt();
+		_audioStations.AdoptPreparedAtAudioBoundary(edit.Inventory);
+		auto stations = _audioStations.borrow();
+		if (stations.ReadSucceeded()) _lastAudioStations = std::move(stations);
+		edit.Receipt.store(PreparedBlockEdit::Result::Adopted, std::memory_order_release);
 	}
 
 	void AudioHost::CloseCallbackAdmission() noexcept
@@ -1701,6 +1741,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		}
 
 		ApplyPendingRigSnapshotAtAudioBoundary();
+		AdoptPreparedEditAtAudioBoundary();
 		const auto& audioStreamParams = *_preparedStreamParams;
 		const auto* stationsSnapshotValue = _SelectStationsForCallback();
 		ApplyPendingGroupMuteAtAudioBoundary();

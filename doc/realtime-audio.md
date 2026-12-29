@@ -72,6 +72,27 @@ Call `collect` from a writer or another non-callback pump so retired objects
 whose leases ended can be reclaimed even when no further publication occurs.
 
 
+### Live take and Loop deletion
+
+Scene holds the structural writer lock while it prepares survivor graphs,
+leaf wiring, MIDI releases and automation. Each publisher gets a lifetime pin
+through `PreparedAudioAdoptions` before AudioHost offers the edit. A running
+callback claims the edit once, validates capture state and adopts the prepared
+pointers before rendering the block. Callback admission stays open. A stopped
+engine can perform the same operation while quiescent.
+
+The writer may withdraw an unclaimed edit on timeout. After a claim it must
+keep the edit and all its inputs alive until the callback acknowledges it.
+During the handoff, `borrow()` sees the adopted graph while `load()` still
+returns the previous owner publication. The writer completes each transfer
+with the same pointer before releasing the Scene lock. This also serializes
+save and export against the transition. Retained graphs preserve their own
+leaf routing. They still share processors and require a single audio reader.
+
+Recorded MIDI releases run against their original bindings with a per-block
+budget that reserves room for live input. Presentation changes, native editor
+teardown and reclamation stay off audio.
+
 ### Session reset and rack retirement
 
 Both session reset modes share SessionControl's existing lifecycle writer and

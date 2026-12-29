@@ -26,6 +26,14 @@ namespace midi
 		using Retain = std::function<bool(const std::shared_ptr<engine::LoopTake>&,
 			const std::shared_ptr<MidiLoop>&, const vst::IVstPlugin*)>;
 		Prepared PrepareRemoval(const Retain& retain);
+		void PrepareRemovalAdoption(base::PreparedAudioAdoptions& adoptions, const Prepared& prepared)
+		{
+			adoptions.Prepare(_automationDispatch, prepared);
+		}
+		void AdoptRemovalAtAudioBoundary(const Prepared& prepared) noexcept
+		{
+			_automationDispatch.AdoptPreparedAtAudioBoundary(prepared.get());
+		}
 		void PublishRemoval(Prepared prepared) { _automationDispatch.store(std::move(prepared)); }
 
 		// Pins the chosen MIDI loop and its owning take during an editor touch.
