@@ -825,7 +825,7 @@ std::optional<MidiLoop::PlaybackPublication> MidiLoop::PublishedStateAtAudioBoun
 bool MidiLoop::ReconcileQueuedVoice(MidiVoiceEvent& voice, MidiEvent& event, std::int32_t& endpointDelta) const noexcept
 {
 	endpointDelta = 0;
-	const auto* snapshot = AcquireEffectiveSnapshot();
+	const auto* snapshot = AcquireDeliveryImage();
 	if (!snapshot) return false;
 	const auto found = std::lower_bound(snapshot->Voices.begin(), snapshot->Voices.end(), voice.Token,
 		[&](const SourceVoice& candidate, std::uint64_t token) noexcept { return snapshot->Tokens[candidate.SourceOn] < token; });
@@ -975,7 +975,7 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
                          IMidiSink& sink) noexcept
 {
 	if (numSamples > 0u) RetryPendingReleases(globalSample, sink);
-	const auto* snapshot = AcquireEffectiveSnapshot();
+	const auto* snapshot = AcquireDeliveryImage();
 	if (!snapshot || 0u == snapshot->LoopLengthSamps || 0u == numSamples)
 	{
 		if (numSamples > 0u)
@@ -987,6 +987,15 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
 		return;
 	}
 	const auto loopLength = snapshot->LoopLengthSamps;
+	if (snapshot->SafeSpan && numSamples > snapshot->SafeSpan)
+	{
+		_arpRateOverflow.store(true);
+		FlushHeldNotes(globalSample, sink);
+		_relocationChaseRequested = true;
+		ReleasePlaybackSnapshot();
+		return;
+	}
+	_arpRateOverflow.store(false);
 	if (_callbackRevision != snapshot->Revision)
 	{
 		if (_callbackRecoveryEpoch != snapshot->RecoveryEpoch)
@@ -1015,6 +1024,8 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
 		_relocationChaseRetry = !ChaseAtCursor(globalSample, *snapshot, sink);
 	}
 
+	if (!_relocationChaseRetry && _heardRevision.load(std::memory_order_relaxed) != _callbackRevision)
+		_heardRevision.store(_callbackRevision, std::memory_order_release);
 	std::uint32_t remaining = numSamples;
 	std::uint32_t cursor = globalSample;
 	// Bound repeated short-loop scans independently of source speed. Recovery
@@ -1416,6 +1427,7 @@ bool MidiLoop::SetQuantisation(const MidiQuantisationSettings& inherited,
 	if (forcedEnabled) settings.Enabled = *forcedEnabled;
 	if ((!_arp || inherited == _inheritedQuantisation) && settings == _quantisation && transportStartSamps == _quantisationTransportStartSamps)
 	{
+		if (!_prepareNextPublication) _arpTooDense.store(false);
 		_inheritedQuantisation = inherited;
 		_forcedQuantisationEnabled = forcedEnabled;
 		return true;
@@ -1800,6 +1812,7 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 	bool inheritActiveGrid, bool ownerGateHeld, PublicationKind kind, const VoiceTokens* tokens,
 	const MidiQuantisationSettings* takeGrid) noexcept
 {
+	_arpTooDense.store(false);
 	if (count > DefaultCapacity || length == 0u)
 		return false;
 	if (!ownerGateHeld) AcquireOwnerPublicationGate();
@@ -1896,8 +1909,14 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 	}
 	if (_arp && _arp->Enabled && snapshot.TakeGrid.GridInterval() && !BuildArpView(snapshot))
 	{
-		if (!ownerGateHeld) ReleaseOwnerPublicationGate();
-		return false;
+		_arpTooDense.store(true);
+		// A mandatory replacement (e.g. overdub completion) cannot retry
+		// permanently invalid material. Retain its phrase but play the dry image.
+		if (!sourceChanged || !inheritActiveGrid)
+		{
+			if (!ownerGateHeld) ReleaseOwnerPublicationGate();
+			return false;
+		}
 	}
 	_playbackBufferUsed[slot] = true;
 	if (_prepareNextPublication)
@@ -2353,7 +2372,84 @@ bool MidiLoop::BuildArpView(PlaybackSnapshot& dry)
 	}
 	MidiNote::SortMidiEvents(view.Quantised.data(), view.PlaybackEventCount,
 		view.QuantisedUnmatchedStarts.data(), nullptr, nullptr, view.PlaybackOwners.data());
+	view.SafeSpan = constants::MaxBlockSize;
+	if (!FitsDeliveryBudget(view, view.SafeSpan)) return false;
+	while (view.SafeSpan < 64u * constants::MaxBlockSize && FitsDeliveryBudget(view, 2 * view.SafeSpan))
+		view.SafeSpan *= 2;
 	BuildChaseHead(view, true);
 	dry.Generated = std::move(image);
 	return true;
+}
+
+void MidiLoop::BeginDeliveryBlock() noexcept
+{
+	if (!_deliveryDepth++) _deliveryImage = AcquireEffectiveSnapshot();
+}
+
+void MidiLoop::EndDeliveryBlock() noexcept
+{
+	if (!--_deliveryDepth && _deliveryImage)
+	{
+		ReleasePlaybackSnapshot();
+		_deliveryImage = nullptr;
+	}
+}
+
+const MidiLoop::PlaybackSnapshot* MidiLoop::AcquireDeliveryImage() const noexcept
+{
+	if (!_deliveryDepth) return AcquireEffectiveSnapshot();
+	if (_deliveryImage) _playbackReaders.fetch_add(1u, std::memory_order_seq_cst);
+	return _deliveryImage;
+}
+
+std::optional<MidiLoop::PlaybackPublication> MidiLoop::DeliveryState() const noexcept
+{
+	if (!_deliveryDepth) return PublishedStateAtAudioBoundary();
+	if (!_deliveryImage) return {};
+	return PlaybackPublication{_deliveryImage->Revision, _deliveryImage->RecoveryEpoch};
+}
+
+bool MidiLoop::ArpWaitingForGrid() const noexcept
+{
+	const auto* dry = AcquirePlaybackSnapshot();
+	if (!dry) return false;
+	const bool waiting = dry->Pattern && dry->Pattern->Enabled && !dry->TakeGrid.GridInterval();
+	ReleasePlaybackSnapshot();
+	return waiting;
+}
+
+bool MidiLoop::FitsDeliveryBudget(const PlaybackSnapshot& view, std::uint32_t window)
+{
+	// All three slots have at most one generated child apiece. No nested
+	// generation, no additional retained images. Include implicit seam offs
+	// in circular density, though they take no event slots in ReadBlock.
+	const auto length = view.LoopLengthSamps;
+	const auto segments = 1u + (window - 1u) / length + ((window - 1u) % length != 0);
+	if (segments > 256 || segments * view.PlaybackEventCount > 4 * DefaultCapacity) return false;
+	std::vector<std::uint64_t> times;
+	for (const auto& owner : view.Owners)
+		if (std::uint64_t(owner.Start) + owner.Duration == length) times.push_back(0);
+	for (std::size_t i = 0; i < view.PlaybackEventCount; ++i)
+		times.push_back(view.Quantised[i].sampleOffset);
+	const auto count = times.size();
+	// VST queues have 256 events, 64 reserved releases. Leave headroom
+	// for an eleven-note chase and retirement before accepting a new image.
+	constexpr unsigned limit = 256 - 64 - 22;
+	const auto whole = window / length * count;
+	if (whole > limit) return false;
+	if (window % length == 0) return true;
+	for (std::size_t i = 0; i < count; ++i) times.push_back(times[i] + length);
+	for (std::size_t i = 0, j = 0; i < count; ++i)
+	{
+		while (j < times.size() && times[j] < times[i] + window % length) ++j;
+		if (whole + j - i > limit) return false;
+	}
+	return true;
+}
+
+
+std::uint32_t MidiLoop::DeliveryLength() const noexcept
+{
+	if (!_deliveryDepth) return LoopLengthSamps();
+	return _deliveryImage ? _deliveryImage->LoopLengthSamps : 0;
 }

@@ -2754,9 +2754,10 @@ unsigned int LoopTake::ReadPreparedMidiBlock(std::span<const std::shared_ptr<mid
 			continue;
 
 		const auto masterVelocityScale = rawVelocity ? 1.0f : RecordedMidiVelocityScale();
-		const auto streamStart = midiLoop->LoopLengthSamps()
+		const auto length = midiLoop->DeliveryLength();
+		const auto streamStart = length
 			? static_cast<std::uint32_t>(ninjam::PositiveModulo(_hasPlaybackRateBlock ? _midiSourceWhole
-				: static_cast<std::int64_t>(midiBlockStart) - ResolvedMidiQuantisation().PhaseOffsetSamps, midiLoop->LoopLengthSamps())) : midiBlockStart;
+				: static_cast<std::int64_t>(midiBlockStart) - ResolvedMidiQuantisation().PhaseOffsetSamps, length)) : midiBlockStart;
 		midi::MidiIndexedOutputSink indexedSink(sink,
 			firstOutputIndex + i,
 			streamStart,
@@ -4159,7 +4160,8 @@ bool LoopTake::_ApplyMidiQuantisation(const MidiLoopSnapshot& loops)
 	for (const auto& loop : loops)
 	{
 		if (!loop) continue;
-		applied &= loop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled());
+		if (!loop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled())
+			&& !loop->ArpTooDense()) applied = false;
 		loop->QueueModelUpdateFromEvents(displayLength, true);
 	}
 	return applied;
@@ -4184,7 +4186,7 @@ void LoopTake::_PublishMidiLoopSnapshot()
 	for (const auto& loop : *state)
 		if (loop)
 			while (!loop->SetQuantisation(settings, transportStart,
-				_ForcedMidiQuantisationEnabled()))
+				_ForcedMidiQuantisationEnabled()) && !loop->ArpTooDense())
 				std::this_thread::yield();
 	_midiLoopSnapshot.store(std::move(state), std::memory_order_release);
 	_promotionTopologyGate.store(0u, std::memory_order_seq_cst);

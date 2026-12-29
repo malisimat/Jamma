@@ -293,6 +293,7 @@ namespace midi
 			std::optional<ArpPattern> Pattern;
 			MidiQuantisationSettings TakeGrid{};
 			bool ChaseChange = false;
+			std::uint32_t SafeSpan = 0;
 			std::array<MidiEvent, DefaultCapacity> Raw{};
 			VoiceTokens Tokens{};
 			std::array<std::uint16_t, DefaultCapacity> RawOwners{};
@@ -407,6 +408,11 @@ namespace midi
 		std::uint64_t DroppedEventCount() const noexcept { return _dropped; }
 		std::uint64_t Revision() const noexcept;
 		struct PlaybackPublication { std::uint64_t Revision, RecoveryEpoch; };
+		// Single audio reader. Keep queued-event invalidation and emission on one image.
+		std::uint32_t DeliveryLength() const noexcept;
+		void BeginDeliveryBlock() noexcept;
+		void EndDeliveryBlock() noexcept;
+		std::optional<PlaybackPublication> DeliveryState() const noexcept;
 		std::optional<PlaybackPublication> PublishedStateAtAudioBoundary() const noexcept;
 		// A bounded token lookup into the current leased image. No snapshot pointer escapes.
 		bool ReconcileQueuedVoice(MidiVoiceEvent& voice, MidiEvent& event, std::int32_t& endpointDelta) const noexcept;
@@ -426,6 +432,10 @@ namespace midi
 		// Job-side diagnostics: read the event currently published for playback.
 		bool SetArp(const std::optional<ArpPattern>& pattern);
 		std::optional<ArpPattern> Arp() const noexcept;
+		bool ArpTooDense() const noexcept { return _arpTooDense.load(); }
+		bool ArpRateOverflow() const noexcept { return _arpRateOverflow.load(); }
+		bool ArpApplying() const noexcept { const auto state = PublishedStateAtAudioBoundary(); return state && _heardRevision.load() != state->Revision; }
+		bool ArpWaitingForGrid() const noexcept;
 		bool TryGetPlaybackEvent(std::size_t index, MidiEvent& ev) const noexcept;
 		// Off callback, after capture readers stop. Includes the seam chase
 		// and explicit releases for an editable, bounded source.
@@ -564,7 +574,13 @@ namespace midi
 		static void ClassifyUnmatchedStarts(PlaybackSnapshot& snapshot) noexcept;
 		static bool MergePlaybackSeamNotes(PlaybackSnapshot& snapshot);
 		void ReconcileHeldVoices(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept;
+		const PlaybackSnapshot* _deliveryImage = nullptr;
+		unsigned _deliveryDepth = 0;
+		std::atomic<bool> _arpTooDense{false}, _arpRateOverflow{false};
+		std::atomic<std::uint64_t> _heardRevision{0};
 		std::optional<ArpPattern> _arp;
+		const PlaybackSnapshot* AcquireDeliveryImage() const noexcept;
+		static bool FitsDeliveryBudget(const PlaybackSnapshot& view, std::uint32_t window);
 		bool BuildArpView(PlaybackSnapshot& dry);
 		const PlaybackSnapshot* AcquireEffectiveSnapshot() const noexcept;
 		const PlaybackSnapshot* AcquirePlaybackSnapshot() const noexcept;

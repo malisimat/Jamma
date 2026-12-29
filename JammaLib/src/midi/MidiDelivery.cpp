@@ -543,7 +543,7 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 				}
 				binding->HasHeld.store(binding->Held.any(), std::memory_order_release);
 			}
-			const auto sourceState = binding->Loop->PublishedStateAtAudioBoundary();
+			const auto sourceState = binding->Loop->DeliveryState();
 			const auto revision = sourceState ? std::optional<std::uint64_t>{sourceState->Revision} : std::nullopt;
 			const auto recovery = sourceState ? std::optional<std::uint64_t>{sourceState->RecoveryEpoch} : std::nullopt;
 			const auto relocation = binding->Loop->RelocationGenerationAtAudioBoundary();
@@ -1227,6 +1227,10 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 		destination->BlockSustainAtStart = destination->PluginSustain;
 		destination->BlockTouched.reset();
 	}
+	// SourceGroups are admission-bounded. No early exits until EndDeliveryBlock.
+	for (const auto& group : state.SourceGroups)
+		for (const auto& source : group.Sources)
+			if (source) source->BeginDeliveryBlock();
 	_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, discontinuity);
 	_DrainPendingMidiReleases(state, blockStartSample);
 	for (const auto& destination : state.MidiDestinations)
@@ -1393,6 +1397,9 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 				sampsToRead, midiSink, midiOutputIndex, true, group.Audio.get());
 
 	_DrainScheduledMidi(state, blockStartSample, sampsToRead);
+	for (const auto& group : state.SourceGroups)
+		for (const auto& source : group.Sources)
+			if (source) source->EndDeliveryBlock();
 }
 
 bool MidiDelivery::_TryEnqueueOrderedLiveMidi(midi::MidiQueue<1024, ImmediateMidi>& queue,
