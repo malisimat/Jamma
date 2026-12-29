@@ -87,6 +87,8 @@ namespace midi
 		std::string PluginId;
 		unsigned int PluginIndex = 0u;
 		unsigned int LoopIndex = 0u;
+		std::string Class, Name;
+		unsigned int NativeId = 0;
 	};
 
 	// Metadata describing how a CC controller is wired to a hosted plugin
@@ -150,6 +152,8 @@ namespace midi
 		std::weak_ptr<vst::IVstPlugin> ResolvedTarget;
 		unsigned int ResolvedParameter = 0u;
 		bool Rebound = false;
+		std::uint64_t Gesture = 0;
+		double LastFrame = 0;
 		struct PointSet
 		{
 			std::array<std::pair<float, float>, MaxPoints> Points{}; // (frac, value)
@@ -176,6 +180,9 @@ namespace midi
 		void Edit(float frac, float value, float sampleRate, std::uint32_t loopLengthSamps,
 			std::optional<OverwriteWindow> window = std::nullopt) noexcept;
 		bool ClearPoints() noexcept;
+		// Performance recording preserves distinct adjacent frames, unlike
+		// the editor's merge window. Only replace the performed interval.
+		bool RecordFrame(double frame, unsigned length, float value, std::optional<double> previous);
 
 		// Advances the cursor within a single borrowed point set. Empty lanes
 		// yield zero. A failed bounded borrow leaves the cursor and parameter alone.

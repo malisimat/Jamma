@@ -16,6 +16,7 @@
 #include "../Resource.h"
 #include "RigDefaultSave.h"
 #include "Window.h"
+#include "../../JammaLib/src/graphics/VstEditorWindow.h"
 #include "PathUtils.h"
 #include "../ninjam/NinjamSession.h"
 #include "../io/TextReadWriter.h"
@@ -1175,6 +1176,12 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				dispatch = globalConsoleKeys.Observe(static_cast<unsigned>(msg.wParam), down,
 					consoleWindow.Contains(msg.hwnd), msg.hwnd == window.GetWindowHandle(),
 					(msg.lParam & (1LL << 30)) != 0);
+			}
+			if (dispatch && msg.message == WM_KEYDOWN && msg.wParam == 'W' &&
+				(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_SHIFT) & 0x8000) &&
+				!(GetKeyState(VK_MENU) & 0x8000) && graphics::VstEditorWindow::AcceptsWire(msg.hwnd))
+			{
+				if ((msg.lParam & (1LL << 30)) || scene.value()->WireFromEditor()) dispatch = false;
 			}
 			if (dispatch)
 			{

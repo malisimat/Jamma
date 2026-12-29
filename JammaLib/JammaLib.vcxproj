@@ -486,6 +486,7 @@
     <ClInclude Include="src\midi\MidiLoopEditUndo.h" />
     <ClInclude Include="src\midi\MidiRouter.h" />
     <ClInclude Include="src\midi\PerformanceKnobs.h" />
+    <ClInclude Include="src\midi\PerformanceAutomation.h" />
     <ClInclude Include="src\ninjam\NinjamLoopAlignment.h" />
     <ClInclude Include="src\resources\CubemapResource.h" />
     <ClInclude Include="src\utils\VstFileDialogEvents.h" />
@@ -557,6 +558,7 @@
     <ClCompile Include="src\midi\MidiDevice.cpp" />
     <ClCompile Include="src\midi\MidiRouter.cpp" />
     <ClCompile Include="src\midi\PerformanceKnobs.cpp" />
+    <ClCompile Include="src\midi\PerformanceAutomation.cpp" />
     <ClCompile Include="lib\rtmidi\RtMidi.cpp" />
     <ClCompile Include="src\gui\GuiSlider.cpp" />
     <ClCompile Include="src\gui\GuiVu.cpp" />

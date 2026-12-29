@@ -655,6 +655,11 @@ namespace io
 		// The lifecycle writer has excluded structural job work and audio/MIDI
 		// readers are stopped. Plugin SDK calls may still pump window messages.
 		std::shared_ptr<const VstSaveState> currentVstState;
+		if (host && !host->Fx.Capture(jam.Fx))
+		{
+			appendError("FX rack busy. Retry saving the Jam.");
+			return {};
+		}
 		if (host && !vstState)
 		{
 			try { currentVstState = CaptureVstStateOnUiThread(stations, sceneMutex); }
@@ -757,6 +762,7 @@ namespace io
 				engine::FreezeOperation::CheckBeforeSave(*station);
 				io::JamFile::Station jamStation;
 				jamStation.Id = station->Id();
+				jamStation.FxSend = station->FxSend.Value();
 				jamStation.Name = station->Name();
 				jamStation.StationType = 0;
 				jamStation.MasterLevel = station->MasterLevelForExport();
@@ -938,6 +944,11 @@ namespace io
 							lane.Channel = static_cast<std::uint8_t>((exportedLane.MatchKey >> 8u) & 0xffu);
 							lane.Controller = static_cast<std::uint8_t>(exportedLane.MatchKey & 0xffu);
 							lane.TargetParameterIndex = exportedLane.TargetParameterIndex;
+							lane.ParameterClass = exportedLane.SavedTarget.Class;
+							lane.ParameterName = exportedLane.SavedTarget.Name;
+							lane.NativeParameter = exportedLane.SavedTarget.NativeId;
+							if (!lane.ParameterClass.empty() || exportedLane.SavedTarget.Scope == "stationSend" ||
+								exportedLane.SavedTarget.Scope == "trim") jam.Fx.HasAutomation = true;
 							if (!childTargets)
 							{
 								if (!stationTargets)

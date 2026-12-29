@@ -3,24 +3,12 @@
 #include "../io/RigFile.h"
 #include "../audio/ProgramFx.h"
 #include <string_view>
+#include <chrono>
 
 namespace engine { class Station; }
 
 namespace midi
 {
-	struct KnobInput
-	{
-		std::string Device;
-		unsigned int Channel = 0, CC = 0;
-		enum class Mode { Absolute, TwosComplement, Offset64 };
-		Mode Encoding = Mode::Absolute;
-		bool Invert = false;
-		float Sensitivity = 1.f;
-		bool operator==(const KnobInput&) const = default;
-		bool Matches(std::string_view device, const MidiEvent& event) const noexcept;
-	};
-	using KnobProfile = std::array<KnobInput, 4>;
-
 	// Single backend producer, single job consumer, one pipe per physical port.
 	// All four reservations change together. Zero is an unassigned key.
 	struct KnobPort
@@ -42,14 +30,14 @@ namespace midi
 	class PerformanceKnobs
 	{
 	public:
-		enum class Job { Off, Send, Trim, Parameter };
+		using Job = io::JamFile::KnobJob::Kind;
 		struct Assignment
 		{
 			Job Kind = Job::Off;
 			float Low = 0, High = 1;
 			std::weak_ptr<vst::IVstPlugin> Plugin;
 			unsigned int Index = 0;
-			std::string Name, Class, PluginId;
+			std::string Name, Class, PluginId, Scope, StationId, TakeId, LoopId;
 		};
 		struct Position
 		{
@@ -57,7 +45,21 @@ namespace midi
 			bool Picked = false, Connected = false;
 			float Expected = 0;
 		};
-		void Bind(audio::ProgramFx& fx) { _fx = &fx; }
+		using Stations = std::vector<std::shared_ptr<engine::Station>>;
+		void Bind(audio::ProgramFx& fx, const Stations* stations = nullptr) { _fx = &fx; _stations = stations; }
+		void RestoreProfile(const KnobProfile& profile) { _profile = profile; _setup = false; ChangedPorts(); Status.clear(); }
+		void RestoreJobs();
+		void Wire();
+		void Back();
+		void Poll();
+		void SaveDefault(unsigned i);
+		bool Temporary() const { return _temporary; }
+		bool Wiring() const { return _pending.has_value(); }
+		bool TriggerLearning = false;
+		void Insert(bool held);
+		void Drain();
+		void ClockAt(std::uint32_t sample, unsigned rate) { _now = sample; if (rate) _rate = rate; }
+		unsigned Depth = 0;
 		void Select(const std::vector<std::weak_ptr<engine::Station>>& sources, bool routed);
 		void Receive(std::string_view id, const KnobPort::Tick& tick, const io::RigFile* rig);
 		void Move(unsigned int knob, float travel, bool relative, std::uint32_t sample, bool insert, bool hardware = false);
@@ -74,13 +76,46 @@ namespace midi
 		bool Learning() const noexcept { return _setup && _learn < 4; }
 		std::uint64_t Fence() const noexcept { return _sequence->load(); }
 		auto Sequence() const { return _sequence; }
+		const auto& Draft() const noexcept { return _draft; }
 		const auto& Profile() const noexcept { return _profile; }
 		const auto& Jobs() const noexcept { return _jobs; }
 		auto& Positions() noexcept { return _positions; }
 		std::string Status;
 		std::uint64_t Drops = 0;
-		static bool Conflict(const KnobInput& input, const io::RigFile& rig);
 	private:
+		struct Destination
+		{
+			std::weak_ptr<engine::Station> Owner;
+			std::weak_ptr<engine::LoopTake> Take;
+			std::weak_ptr<MidiLoop> Loop;
+			Assignment Target;
+			unsigned HostIndex = 0, Length = 0;
+			std::uint64_t Generation = 0;
+		};
+		struct Movement
+		{
+			std::shared_ptr<Destination> To;
+			std::uint64_t Ticket = 0;
+			float Value = 0;
+		};
+		std::uint64_t _Record(unsigned knob, float value, bool insert);
+		std::shared_ptr<Destination> _Destination(unsigned knob);
+		void _Commit(const Movement& movement, double frame);
+		void _RefreshAutomation();
+		std::array<std::shared_ptr<Destination>, 4> _destinations{};
+		std::vector<Movement> _movements = std::vector<Movement>(2048);
+		std::uint64_t _ticket = 0, _generation = 1, _revision = 0, _pressFence = 0;
+		std::uint32_t _now = 0, _rate = 48000;
+		bool _held = false, _parked = false;
+		std::vector<const engine::Station*> _owners;
+		using Clock = std::chrono::steady_clock;
+		const Stations* _stations = nullptr;
+		std::optional<Assignment> _pending;
+		std::array<int, 4> _baseline{};
+		Clock::time_point _deadline{};
+		bool _temporary = false;
+		std::optional<Assignment> _Find(const Assignment* saved = nullptr) const;
+		bool _Valid(const Assignment& job) const;
 		audio::ProgramFx* _fx = nullptr;
 		std::vector<std::weak_ptr<engine::Station>> _sources;
 		bool _routed = true;

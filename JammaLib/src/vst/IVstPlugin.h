@@ -8,6 +8,7 @@
 #pragma once
 namespace io { class FrozenSlot; }
 #include <algorithm>
+#include "../midi/PerformanceAutomation.h"
 
 #include <array>
 #include <bitset>
@@ -156,6 +157,16 @@ namespace vst
 			bool operator==(const Control&) const = default;
 		};
 		// Non-audio callers resolve a durable ID, never a row or an editor pointer.
+		virtual std::string ProgramClass() const { return {}; }
+		bool TryRefreshControlOnUiThread(std::uint32_t id)
+		{
+			ExclusivePluginCallGuard guard(*this);
+			unsigned index = 0;
+			if (!guard || !IsLoaded() || !ResolveControl(id, index)) return false;
+			RefreshControlValue(id);
+			return true;
+		}
+		virtual void RefreshControlValue(std::uint32_t) {}
 		virtual void RefreshControlValues() {} // UI only, unpublished or under exclusive state guard.
 		virtual std::optional<Control> Describe(std::uint32_t) const { return {}; }
 		std::optional<float> Observed(std::uint32_t id) const noexcept
@@ -182,34 +193,48 @@ namespace vst
 			const auto result = Describe(_touchId.load());
 			return _gestureCounter.load() == sequence ? result : std::nullopt;
 		}
-		void QueueControl(unsigned int knob, std::uint32_t id, float value) noexcept
+		// Single Scene writer. A block consumes one coherent final value per
+		// control, deferring a concurrent publication to the next block.
+		void QueueControl(unsigned int knob, std::uint32_t id, float value, std::uint64_t ticket = 0) noexcept
 		{
 			if (knob >= 4 || !std::isfinite(value)) return;
-			_pendingControls[knob].store((std::uint64_t{id} << 32) |
+			auto& control = _pendingControls[knob];
+			++control.Version;
+			control.Value.store((std::uint64_t{id} << 32) |
 				std::bit_cast<std::uint32_t>(std::clamp(value, 0.f, 1.f)) | 0x80000000u);
+			control.Ticket.store(ticket);
+			++control.Version;
 		}
 		std::optional<float> PendingControl(unsigned int knob, std::uint32_t id) const noexcept
 		{
-			const auto word = _pendingControls[knob].load();
-			if (!word || (word >> 32) != id) return {};
+			const auto& control = _pendingControls[knob];
+			const auto word = control.Value.load();
+			if (!word || (word >> 32) != id || control.Version.load() == control.Consumed.load()) return {};
 			return std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
 		}
 		bool ControlsPending() const noexcept
 		{
-			for (const auto& control : _pendingControls) if (control.load()) return true;
+			for (const auto& control : _pendingControls) if (control.Version.load() != control.Consumed.load()) return true;
 			return false;
 		}
-		void CancelControl(unsigned int knob) noexcept { _pendingControls[knob].store(0); }
 		void ApplyControls() noexcept
 		{
 			for (auto& control : _pendingControls)
 			{
-				if (!control.load(std::memory_order_relaxed)) continue;
-				const auto word = control.exchange(0);
-				if (!word) continue;
+				const auto version = control.Version.load();
+				if ((version & 1) || version == control.Consumed.load()) continue;
+				const auto word = control.Value.load();
+				const auto ticket = control.Ticket.load();
+				if (control.Version.load() != version) continue;
+				const auto native = static_cast<std::uint32_t>(word >> 32);
 				unsigned int index = 0;
-				if (ResolveControl(static_cast<std::uint32_t>(word >> 32), index))
-					SetParameter(index, std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu));
+				if (ResolveControl(native, index))
+				{
+					const auto value = std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
+					SetParameter(index, value);
+					if (ticket && Observed(native) == value) midi::ControlBlock::Applied(ticket);
+				}
+				control.Consumed.store(version);
 			}
 		}
 		virtual bool ResolveControl(std::uint32_t id, unsigned int& index) const noexcept { index = id; return true; }
@@ -289,7 +314,11 @@ namespace vst
 		inline static std::atomic<std::uint64_t> _gestureCounter{0};
 		std::atomic<std::uint64_t> _touchSequence{0}, _touchGeneration{0};
 		std::atomic<std::uint32_t> _touchId{0};
-		std::array<std::atomic<std::uint64_t>, 4> _pendingControls{};
+		struct PendingMovement
+		{
+			std::atomic<std::uint64_t> Version{0}, Consumed{0}, Value{0}, Ticket{0};
+		};
+		std::array<PendingMovement, 4> _pendingControls{};
 		std::array<std::atomic<std::uint64_t>, 1024> _parameterValues{};
 		std::string _stateId = utils::GetGuid();
 	public:

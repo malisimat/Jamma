@@ -1,4 +1,5 @@
 #include "PerformanceKnobs.h"
+#include "MidiRouter.h"
 #include "../engine/Station.h"
 
 using namespace midi;
@@ -33,40 +34,144 @@ bool KnobPort::Route(const MidiEvent& event, std::atomic<std::uint64_t>& sequenc
 	return i < 4;
 }
 
-bool PerformanceKnobs::Conflict(const KnobInput& input, const io::RigFile& rig)
+std::optional<PerformanceKnobs::Assignment> PerformanceKnobs::_Find(const Assignment* saved) const
 {
-	if (input.CC == 64 || input.CC >= 120 || input.Channel >= 16) return true;
-	for (const auto& trigger : rig.Triggers)
-		for (const auto* group : {&trigger.ControlBindings.Activate, &trigger.ControlBindings.Ditch})
-			for (const auto& binding : *group)
-				if (binding.Source == io::RigFile::BindingSource::Midi && binding.Device == input.Device)
-					for (const auto& edge : {binding.Press, binding.Release})
-						if (edge.Kind == io::RigFile::CC && edge.Code == input.CC &&
-							(!edge.Channel || *edge.Channel == input.Channel || rig.User.Midi.ChannelOverrideTriggers)) return true;
+	std::optional<Assignment> result;
+	const auto probe = [&](const std::shared_ptr<vst::IVstPlugin>& plugin, const std::string& scope,
+		const std::string& station = {}, const std::string& take = {}, const std::string& loop = {}) {
+		if (!plugin || result || (saved && (plugin->StateId() != saved->PluginId || station != saved->StationId ||
+			take != saved->TakeId || loop != saved->LoopId || scope != saved->Scope))) return;
+		const auto control = saved ? plugin->Describe(saved->Index) : plugin->LastGesture();
+		if (!control || (saved && (control->Class != saved->Class || control->Name != saved->Name))) return;
+		result = Assignment{Job::Parameter, saved ? saved->Low : 0.f, saved ? saved->High : 1.f,
+			plugin, control->Id, control->Name, control->Class, plugin->StateId(), scope, station, take, loop};
+	};
+	if (_fx) if (const auto rack = _fx->Current(); rack && !rack->Killed.load())
+		for (std::size_t i = 0; i < rack->Chain->NumPlugins(); ++i) probe(rack->Chain->GetPlugin(i), "returnA");
+	if (!result && _stations) for (const auto& station : *_stations)
+	{
+		if (!station || station->IsRemote() || station->MembershipRemoving() ||
+			(saved && saved->StationId != station->Id())) continue;
+		for (const auto& slot : station->GetVstRackSlots()) probe(slot.Plugin, "station", station->Id());
+		if (!saved && !result)
+			for (unsigned char ch = 0; ch < 16; ++ch)
+				if (auto live = station->ResolveLiveRack(ch); live && live->Chain)
+					for (size_t i = 0; i < live->Chain->NumPlugins(); ++i) probe(live->Chain->GetPlugin(i), "live", station->Id());
+		for (const auto& take : station->GetLoopTakes())
+		{
+			if (result) break;
+			for (const auto& slot : take->GetVstRackSlots()) probe(slot.Plugin, "take", station->Id(), take->Id());
+			for (const auto& loop : take->GetLoops())
+				for (const auto& slot : loop->GetVstRackSlots()) probe(slot.Plugin, "loop", station->Id(), take->Id(), loop->Id());
+		}
+		if (result) break;
+	}
+	return result;
+}
+
+bool PerformanceKnobs::_Valid(const Assignment& job) const
+{
+	const auto plugin = job.Plugin.lock();
+	if (!plugin || !plugin->IsLoaded() || plugin->StateId() != job.PluginId) return false;
+	const auto descriptor = plugin->Describe(job.Index);
+	if (!descriptor || job.Class != descriptor->Class || job.Name != descriptor->Name) return false;
+	if (job.Scope == "returnA")
+	{
+		const auto rack = _fx->Current();
+		return rack && !rack->Killed.load() && !_fx->Fault.load() && rack->Chain->ContainsPlugin(plugin.get());
+	}
+	if (_stations) for (const auto& s : *_stations) if (!s->MembershipRemoving() && s->Id() == job.StationId)
+	{
+		if (job.TakeId.empty()) return s->OwnsPlugin(plugin.get());
+		for (const auto& take : s->GetLoopTakes()) if (take->Id() == job.TakeId)
+		{
+			if (job.LoopId.empty()) return take->OwnsPlugin(plugin.get());
+			for (const auto& loop : take->GetLoops()) if (loop->Id() == job.LoopId)
+			{
+				const auto chain = loop->PreparedVstChain();
+				return chain && chain->ContainsPlugin(plugin.get());
+			}
+		}
+	}
 	return false;
+}
+
+void PerformanceKnobs::RestoreJobs()
+{
+	_pending.reset();
+	_temporary = false;
+	_moveTo.reset();
+	Status.clear();
+	for (unsigned i = 0; i < 4; ++i)
+	{
+		const auto& j = _fx->Configuration.Jobs[i];
+		_jobs[i] = {j.Type, j.Low, j.High, {}, j.Index, j.Name, j.Class, j.PluginId, j.Scope, j.StationId, j.TakeId, j.LoopId};
+	}
+	RackChanged();
 }
 
 void PerformanceKnobs::RackChanged()
 {
+	_revision = 0;
 	ResetPickup();
-	const auto rack = _fx ? _fx->Current() : nullptr;
-	for (auto& job : _jobs)
-	{
-		if (job.Kind != Job::Parameter) continue;
-		job.Plugin.reset();
-		if (!rack) continue;
-		for (std::size_t i = 0; i < rack->Chain->NumPlugins(); ++i)
+	if (!_temporary)
+		for (auto& job : _jobs) if (job.Kind == Job::Parameter)
 		{
-			const auto plugin = rack->Chain->GetPlugin(i);
-			if (!plugin || plugin->StateId() != job.PluginId) continue;
-			const auto control = plugin->Describe(job.Index);
-			if (control && control->Class == job.Class && control->Name == job.Name) job.Plugin = plugin;
+			job.Plugin.reset();
+			if (auto found = _Find(&job)) job = *found;
 		}
+	Poll();
+}
+
+void PerformanceKnobs::Wire()
+{
+	if (TriggerLearning || _setup) { Status = "Finish MIDI learn first"; return; }
+	if (_pending) { _pending.reset(); Status = "Wire cancelled"; ResetPickup(); return; }
+	const auto job = _Find();
+	if (!job || !_Valid(*job)) { Status = "Touch an available editor parameter first"; return; }
+	_pending = job;
+	for (unsigned i = 0; i < 4; ++i) _baseline[i] = _positions[i].Raw;
+	_deadline = Clock::now() + std::chrono::seconds(10);
+	Status = "Move a knob -> " + job->Plugin.lock()->Name() + " / " + job->Name;
+	ResetPickup();
+}
+
+void PerformanceKnobs::Poll()
+{
+	Drain();
+	_RefreshAutomation();
+	if (_pending && (Clock::now() >= _deadline || !_Valid(*_pending)))
+	{
+		_pending.reset();
+		ResetPickup();
+		Status = "Wire expired or target unavailable";
 	}
+}
+
+void PerformanceKnobs::Back()
+{
+	if (_pending || _temporary) RestoreJobs();
+}
+
+void PerformanceKnobs::SaveDefault(unsigned i)
+{
+	const auto& job = _jobs[i];
+	if (job.Scope == "live" || (job.Kind == Job::Parameter && job.PluginId.empty()))
+	{
+		Status = "Live rack - temporary only";
+		return;
+	}
+	auto& jobs = _fx->Configuration.Jobs;
+	for (auto& prior : jobs) if (job.Kind == prior.Type && job.PluginId == prior.PluginId && job.Index == prior.Index) prior = {};
+	jobs[i] = {job.Kind, job.Low, job.High, job.Index, job.Name, job.Class, job.PluginId, job.Scope,
+		job.StationId, job.TakeId, job.LoopId};
+	if (_temporary) Status = "Saved default K" + std::to_string(i + 1);
 }
 
 void PerformanceKnobs::ResetPickup()
 {
+	if (_held) _parked = true;
+	_destinations = {};
 	_fence = Fence();
 	for (auto& pos : _positions) pos.Picked = false;
 }
@@ -75,6 +180,7 @@ void PerformanceKnobs::ChangedPorts()
 {
 	if (_setup) Status = "Devices changed - learn cancelled";
 	_setup = false;
+	_pending.reset();
 	_positions = {};
 	ResetPickup();
 }
@@ -88,7 +194,7 @@ void PerformanceKnobs::Command(unsigned int action, const io::RigFile* rig)
 	else if (action == 4 && _setup && _learn == 4)
 	{
 		for (const auto& input : _draft)
-			if (input.Device.empty() || !rig || Conflict(input, *rig)) { Status = "Missing CC or trigger conflict"; return; }
+			if (input.Device.empty() || !rig || io::RigFile::KnobConflict(input, *rig)) { Status = "Missing CC or trigger conflict"; return; }
 		_profile = _draft;
 		_setup = false;
 		Status = "Applied - Save rig as default";
@@ -118,16 +224,14 @@ void PerformanceKnobs::Select(const std::vector<std::weak_ptr<engine::Station>>&
 void PerformanceKnobs::UseLastTouch(unsigned int knob, bool low, bool high)
 {
 	if (!_fx || knob >= 4) return;
-	const auto rack = _fx->Current();
-	Status = "Touch an automatable FX editor control";
-	if (!rack) return;
-	for (std::size_t i = 0; i < rack->Chain->NumPlugins(); ++i)
+	Status = "Touch an automatable editor control";
+	if (auto found = _Find(); found && _Valid(*found))
 	{
-		const auto plugin = rack->Chain->GetPlugin(i);
-		if (!plugin) continue;
-		const auto parameter = plugin->LastGesture();
-		if (!parameter) continue;
-		Assignment next{Job::Parameter, 0, 1, plugin, parameter->Id, parameter->Name, parameter->Class, plugin->StateId()};
+		auto next = *found;
+		if (next.Scope == "live") { Status = "Live rack - temporary only"; return; }
+		const auto plugin = next.Plugin.lock();
+		const auto parameter = plugin->Describe(next.Index);
+		if (!parameter) return;
 		if (low || high)
 		{
 			const auto& prior = _jobs[knob];
@@ -146,7 +250,7 @@ void PerformanceKnobs::UseLastTouch(unsigned int knob, bool low, bool high)
 
 void PerformanceKnobs::SetJob(unsigned int knob, Assignment job)
 {
-	if (knob >= 4) return;
+	if (knob >= 4 || _temporary || _pending) return;
 	const auto confirmed = std::exchange(_moveTo, std::nullopt);
 	for (unsigned int i = 0; i < 4; ++i)
 	{
@@ -166,10 +270,10 @@ void PerformanceKnobs::SetJob(unsigned int knob, Assignment job)
 		auto& prior = _jobs[i];
 		if (i != knob && !(prior.Kind == job.Kind && (job.Kind == Job::Send || job.Kind == Job::Trim ||
 			(job.Kind == Job::Parameter && prior.PluginId == job.PluginId && prior.Index == job.Index)))) continue;
-		if (const auto old = prior.Plugin.lock()) old->CancelControl(i);
 		prior = {};
 	}
 	_jobs[knob] = std::move(job);
+	if (_fx) SaveDefault(knob);
 	ResetPickup();
 }
 
@@ -177,7 +281,7 @@ std::optional<float> PerformanceKnobs::Value(unsigned int knob) const
 {
 	if (!_fx || knob >= 4) return {};
 	const auto rack = _fx->Current();
-	if (!rack || !rack->Chain->NumPlugins() || rack->Killed.load() || _fx->Fault.load()) return {};
+	if (_jobs[knob].Kind != Job::Parameter && (!rack || !rack->Chain->NumPlugins() || rack->Killed.load() || _fx->Fault.load())) return {};
 	switch (_jobs[knob].Kind)
 	{
 	case Job::Send:
@@ -188,7 +292,7 @@ std::optional<float> PerformanceKnobs::Value(unsigned int knob) const
 	{
 		const auto& job = _jobs[knob];
 		const auto plugin = job.Plugin.lock();
-		if (!plugin || !rack->Chain->ContainsPlugin(plugin.get()) || !plugin->Describe(job.Index)) return {};
+		if (!plugin || !_Valid(job)) return {};
 		if (const auto pending = plugin->PendingControl(knob, job.Index))
 			return std::clamp((*pending - job.Low) / (job.High - job.Low), 0.f, 1.f);
 		const auto value = plugin->Observed(job.Index);
@@ -208,7 +312,8 @@ void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std:
 	const auto apply = [&](audio::SendGain& gain, bool square) {
 		const float prior = square ? std::sqrt(gain.Value()) : gain.Value();
 		const float next = std::clamp(relative ? prior + travel : travel, 0.f, 1.f);
-		gain.Schedule(square ? next * next : next, sample, insert);
+		const auto value = square ? next * next : next;
+		gain.Schedule(value, sample ? sample : _now, insert, _Record(knob, value, insert));
 	};
 	if (_jobs[knob].Kind == Job::Parameter)
 	{
@@ -216,7 +321,13 @@ void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std:
 		const auto plugin = job.Plugin.lock();
 		if (!plugin) return;
 		const auto mapped = std::clamp(relative ? *before + travel : travel, 0.f, 1.f);
-		plugin->QueueControl(knob, job.Index, job.Low + mapped * (job.High - job.Low));
+		unsigned index = 0;
+		vst::IVstPlugin::PluginCallGuard guard(*plugin);
+		if (!guard || !plugin->ResolveControl(job.Index, index)) return;
+		const auto value = job.Low + mapped * (job.High - job.Low);
+		const auto now = sample ? sample : _now;
+		MidiRouter::RefreshAutomationSuppression(plugin.get(), index, now, now + _rate * 4 / 5);
+		plugin->QueueControl(knob, job.Index, value, _Record(knob, value, insert));
 		_positions[knob].Expected = mapped;
 		return;
 	}
@@ -228,6 +339,7 @@ void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std:
 
 void PerformanceKnobs::Receive(std::string_view id, const KnobPort::Tick& tick, const io::RigFile* rig)
 {
+	Poll();
 	if (tick.Sequence <= _fence) return;
 	const auto& event = tick.Event;
 	const auto& profile = _setup ? _draft : _profile;
@@ -236,7 +348,7 @@ void PerformanceKnobs::Receive(std::string_view id, const KnobPort::Tick& tick, 
 	if (i == 4 && Learning())
 	{
 		KnobInput input{std::string(id), event.Channel(), event.data1};
-		if (!rig || Conflict(input, *rig)) { Status = "Reserved pedal, channel mode or trigger"; return; }
+		if (!rig || io::RigFile::KnobConflict(input, *rig)) { Status = "Reserved pedal, channel mode or trigger"; return; }
 		_positions[_learn].Raw = event.data2;
 		_draft[_learn++] = std::move(input);
 		Status = _learn < 4 ? "Turn K" + std::to_string(_learn + 1) : "Test all four, then Apply";
@@ -247,12 +359,31 @@ void PerformanceKnobs::Receive(std::string_view id, const KnobPort::Tick& tick, 
 	const auto& input = profile[i];
 	const int previous = std::exchange(pos.Raw, event.data2);
 	if (_setup) return;
+	if (_pending)
+	{
+		if (input.Encoding == KnobInput::Mode::Absolute)
+		{
+			if (_baseline[i] < 0) _baseline[i] = pos.Raw;
+			if (std::abs(pos.Raw - _baseline[i]) < 2) return;
+		}
+		else if (pos.Raw == (input.Encoding == KnobInput::Mode::Offset64 ? 64 : 0)) return;
+		if (!_temporary) _jobs = {};
+		_temporary = true;
+		for (auto& job : _jobs)
+			if (job.Plugin.lock() == _pending->Plugin.lock() && job.Index == _pending->Index) job = {};
+		_jobs[i] = *_pending;
+		_pending.reset();
+		Status = "Wired K" + std::to_string(i+1) + " / " + _jobs[i].Name + " - Ctrl-click to save as default";
+		ResetPickup();
+		return;
+	}
 	const auto current = Value(i);
+	const bool recording = tick.Insert && tick.Sequence > _pressFence;
 	if (!current) { pos.Picked = false; return; }
 	if (input.Encoding != KnobInput::Mode::Absolute)
 	{
 		const int delta = input.Encoding == KnobInput::Mode::Offset64 ? pos.Raw - 64 : pos.Raw < 64 ? pos.Raw : pos.Raw - 128;
-		if (delta) Move(i, static_cast<float>(input.Invert ? -delta : delta) * input.Sensitivity / 127.f, true, event.sampleOffset, tick.Insert, true);
+		if (delta) Move(i, static_cast<float>(input.Invert ? -delta : delta) * input.Sensitivity / 127.f, true, event.sampleOffset, recording, true);
 		return;
 	}
 	const auto mapped = [&](int raw) { return static_cast<float>(input.Invert ? 127 - raw : raw) / 127.f; };
@@ -267,7 +398,7 @@ void PerformanceKnobs::Receive(std::string_view id, const KnobPort::Tick& tick, 
 		pos.Expected = *current;
 		return;
 	}
-	if (previous != pos.Raw) Move(i, value, false, event.sampleOffset, tick.Insert, true);
+	if (previous != pos.Raw) Move(i, value, false, event.sampleOffset, recording, true);
 }
 
 std::string PerformanceKnobs::DeviceLabel(unsigned int knob) const
@@ -296,4 +427,209 @@ std::string PerformanceKnobs::Description(unsigned int i) const
 		label += pos.Raw / 127.f < (_profile[i].Invert ? 1.f - *value : *value) ? " up" : " down";
 	if (pos.Raw >= 0) label += " @" + std::to_string(pos.Raw);
 	return label;
+}
+
+void PerformanceKnobs::Insert(bool held)
+{
+	Drain();
+	_held = held;
+	_parked = false;
+	_pressFence = Fence();
+	_destinations = {};
+	++_generation;
+}
+
+void PerformanceKnobs::_RefreshAutomation()
+{
+	if (!_fx || !_stations) return;
+	_fx->Automation.Collect();
+	const auto revision = PerformanceAutomation::Revision.load();
+	if (_revision == revision && _owners.size() == _stations->size() && std::equal(_owners.begin(), _owners.end(),
+		_stations->begin(), [](auto old, const auto& current) { return old == current.get(); })) return;
+	_revision = revision;
+	_owners.clear();
+	for (const auto& station : *_stations) _owners.push_back(station.get());
+	_fx->Automation.Rebuild(*_stations, *_fx);
+	if (_fx->Automation.Conflict) Status = "Conflicting or excess automation lanes parked";
+	if (!_temporary) for (auto& job : _jobs) if (job.Kind == Job::Parameter && !_Valid(job))
+		if (auto found = _Find(&job)) job = *found;
+}
+
+std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(unsigned knob)
+{
+	if (!_stations) return {};
+	auto result = std::make_shared<Destination>();
+	auto& job = result->Target = _jobs[knob];
+	result->Generation = _generation;
+	if (job.Kind == Job::Parameter)
+	{
+		const auto plugin = job.Plugin.lock();
+		if (!plugin) return {};
+		vst::IVstPlugin::PluginCallGuard guard(*plugin);
+		if (!guard || !plugin->ResolveControl(job.Index, result->HostIndex)) return {};
+		if (job.Scope != "returnA")
+		{
+			if (job.Scope == "live") return {};
+			for (const auto& station : *_stations) if (station->Id() == job.StationId)
+			{
+				auto owner = station->ResolveEditorAutomationTarget(plugin.get());
+				if (job.Scope == "loop")
+					for (const auto& take : station->GetLoopTakes()) if (take->Id() == job.TakeId)
+						for (const auto& loop : take->GetMidiLoops()) if (loop->CompletedLengthForEditor()) owner = {loop, take};
+				if (!owner.Loop || !owner.Loop->CompletedLengthForEditor()) return {};
+				result->Owner = station;
+				result->Take = owner.Take;
+				result->Loop = owner.Loop;
+				return result;
+			}
+			return {};
+		}
+	}
+	if (_sources.size() != 1) return {};
+	const auto station = _sources.front().lock();
+	if (!station || station->MembershipRemoving()) return {};
+	result->Owner = station;
+	if (job.Kind == Job::Send) { job.Scope = "stationSend"; job.PluginId = station->Id(); }
+	if (job.Kind == Job::Trim) { job.Scope = "trim"; job.PluginId = "returnA"; }
+	bool selectedTake = false;
+	for (const auto& take : station->GetLoopTakes())
+	{
+		if (Depth == base::DEPTH_LOOPTAKE)
+		{
+			if (!take->IsSelected()) continue;
+			if (selectedTake) return {};
+			selectedTake = true;
+		}
+		for (const auto& loop : take->GetMidiLoops())
+		{
+			if (!loop || !loop->CompletedLengthForEditor()) continue;
+			if (Depth == base::DEPTH_LOOP)
+			{
+				if (!loop->Model() || !loop->Model()->IsSelected()) continue;
+				if (!result->Loop.expired()) return {};
+			}
+			result->Loop = loop;
+			result->Take = take;
+		}
+	}
+	return result->Loop.expired() ? nullptr : result;
+}
+
+std::uint64_t PerformanceKnobs::_Record(unsigned knob, float value, bool insert)
+{
+	if (!insert || !_held) return 0;
+	if (_parked) { Status = "Live only - release Insert before recording another target"; return 0; }
+	auto& destination = _destinations[knob];
+	if (!destination) destination = _Destination(knob);
+	if (!destination) { Status = "Live only - select a MIDI loop to record"; return 0; }
+	const auto take = destination->Take.lock();
+	const auto loop = destination->Loop.lock();
+	if (!take || !loop) { Status = "Live only - recording loop removed"; return 0; }
+	Status = "Insert -> " + take->Id() + " / " + loop->Id();
+	const auto ticket = (++_ticket << 4) | ((_generation & 3) << 2) | knob;
+	if (!destination->Length)
+	{
+		destination->Length = loop->CompletedLengthForEditor();
+		_fx->Automation.Receipts.Pin(ticket, take, loop->AutomationGlobalSampleOrigin(), destination->Length);
+	}
+	_movements[_ticket % _movements.size()] = {destination, ticket, value};
+	return ticket;
+}
+
+void PerformanceKnobs::Drain()
+{
+	if (!_fx) return;
+	auto& queue = _fx->Automation.Receipts;
+	PerformanceReceipt receipt{};
+	for (auto count = queue.Size(); count && queue.Pop(receipt); --count)
+	{
+		auto& movement = _movements[(receipt.Ticket >> 4) % _movements.size()];
+		if (movement.Ticket != receipt.Ticket || !movement.To) { ++Drops; continue; }
+		_Commit(movement, receipt.Frame);
+		movement = {};
+	}
+}
+
+void PerformanceKnobs::_Commit(const Movement& movement, double frame)
+{
+	const auto& destination = *movement.To;
+	const auto& target = destination.Target;
+	const auto station = destination.Owner.lock();
+	const auto take = destination.Take.lock();
+	const auto loop = destination.Loop.lock();
+	if (!station || station->MembershipRemoving() || !take || !loop || take->IsCaptureCancelled() ||
+		!loop->CompletedLengthForEditor() || !_stations ||
+		std::find(_stations->begin(), _stations->end(), station) == _stations->end()) return;
+	const auto& takes = station->GetLoopTakes();
+	const auto& loops = take->GetMidiLoops();
+	if (std::find(takes.begin(), takes.end(), take) == takes.end() ||
+		std::find(loops.begin(), loops.end(), loop) == loops.end()) return;
+	const auto plugin = target.Plugin.lock();
+	const bool shared = target.Kind != Job::Parameter || target.Scope == "returnA";
+	const auto matches = [&](const AutomationMapping& mapping) {
+		const auto& saved = mapping.SavedTarget;
+		if (shared && (saved.Scope != target.Scope || saved.PluginId != target.PluginId)) return false;
+		if (target.Kind != Job::Parameter) return true;
+		if (!shared && (!plugin || mapping.TargetPlugin != plugin.get())) return false;
+		return saved.Class.empty() ? mapping.TargetParameterIndex == destination.HostIndex :
+			saved.NativeId == target.Index && saved.Class == target.Class && saved.Name == target.Name;
+	};
+	unsigned sharedCount = 0;
+	AutomationLane* available = nullptr;
+	AutomationLane* exact = nullptr;
+	for (const auto& owner : *_stations)
+	{
+		if (owner->IsRemote() || (!shared && owner != station)) continue;
+		for (const auto& item : owner->GetLoopTakes())
+			for (const auto& timeline : item->GetMidiLoops())
+				for (unsigned i = 0; i < MidiLoop::MaxAutomationLanes; ++i)
+				{
+					auto& lane = timeline->GetLane(i);
+					if (!lane.Mapping.IsActive())
+					{
+						if (!available && timeline == loop) available = &lane;
+						continue;
+					}
+					const auto& scope = lane.Mapping.SavedTarget.Scope;
+					if (scope == "stationSend" || scope == "returnA" || scope == "trim") ++sharedCount;
+					if (!matches(lane.Mapping)) continue;
+					if (timeline != loop || exact) { Status = "Live only - target already automated"; return; }
+					exact = &lane;
+				}
+	}
+	auto* lane = exact ? exact : available;
+	if (!lane) { Status = "No free lane"; return; }
+	if (!exact && shared && sharedCount >= PerformanceAutomation::MaxRoutes)
+	{
+		Status = "No free shared automation route";
+		return;
+	}
+	if (!exact && !shared && !_Valid(target)) return;
+	const auto length = loop->CompletedLengthForEditor();
+	if (length != destination.Length) { Status = "Recording timeline changed"; return; }
+	const auto previous = exact && lane->Gesture == destination.Generation ?
+		std::optional<double>(lane->LastFrame) : std::nullopt;
+	if (!lane->RecordFrame(frame, length, movement.Value, previous)) { Status = "Automation lane full"; return; }
+	lane->Gesture = destination.Generation;
+	lane->LastFrame = frame;
+	auto& mapping = lane->Mapping;
+	auto& saved = mapping.SavedTarget;
+	if (!exact)
+	{
+		saved = {target.Scope, target.PluginId};
+		mapping.TargetPlugin = shared ? nullptr : plugin.get();
+		mapping.TargetParameterIndex = destination.HostIndex;
+		mapping.MatchKey.store(AutomationMapping::MakeEditorMatchKey());
+	}
+	if (target.Kind == Job::Parameter && saved.Class.empty())
+	{
+		saved.Class = target.Class;
+		saved.Name = target.Name;
+		saved.NativeId = target.Index;
+	}
+	if (!exact)
+	{
+		station->RebuildAutomationDispatch();
+		_RefreshAutomation();
+	}
 }

@@ -391,6 +391,7 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 	if (!trigger)
 	{
 		_DeliverMidiBlock(*state, sampsToRead, blockStartSample, dac);
+		_automationPlayback.ProcessBlock(blockStartSample, sampsToRead);
 		_audioRenderedStateGeneration = state->Generation;
 	}
 	const auto& owner = state->StationRack;
@@ -439,11 +440,6 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 	// must still silence it, including during a warm restore.
 	auto masterLevel = printing && RetainedMuted() ? 0.0f : static_cast<float>(_masterMixer->Level());
 	auto masterPeak = 0.0f;
-
-	// Drive any wired parameter automation. Runs independently of vstActive so a
-	// bypassed/idle chain still receives recorded parameter motion. Flat loop over
-	// the pre-baked dispatch list — no weak_ptr locks, no shared_ptr chasing.
-	_automationPlayback.ProcessBlock(blockStartSample, sampsToRead);
 
 	if (channelCount == 0u)
 	{
@@ -724,6 +720,7 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 
 void Station::RebuildAutomationDispatch()
 {
+	++midi::PerformanceAutomation::Revision;
 	const auto chain = _rackState.ActiveChain();
 	const auto state = _AudioStateSnapshot();
 	if (!state || !state->ActiveTemplateChain)

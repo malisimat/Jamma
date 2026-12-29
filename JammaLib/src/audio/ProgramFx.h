@@ -4,7 +4,8 @@
 #include <atomic>
 #include <cmath>
 #include <span>
-#include "../midi/MidiQueue.h"
+#include "../midi/PerformanceAutomation.h"
+#include "../io/JamFile.h"
 #include "../base/PublishedAudioSnapshot.h"
 #include "../vst/VstChain.h"
 
@@ -20,8 +21,23 @@ namespace audio
 		}
 		// UI/job calls serialized by Scene. A packed last value recovers a full
 		// ring, including an explicit zero, without producer-side dequeue.
-		void Schedule(float gain, std::uint32_t sample, bool insert) noexcept;
-		float Value() const noexcept { return std::bit_cast<float>(static_cast<std::uint32_t>(_latest.load())); }
+		void Schedule(float gain, std::uint32_t sample, bool insert, std::uint64_t ticket = 0) noexcept;
+		float Value() const noexcept
+		{
+			const auto word = _latest.load();
+			const auto readback = _readback.load();
+			if ((word >> 32) == (readback >> 32) && (readback & 0x80000000u))
+				return std::bit_cast<float>(static_cast<std::uint32_t>(readback) & 0x7fffffffu);
+			return std::bit_cast<float>(static_cast<std::uint32_t>(word));
+		}
+		bool Replay(const midi::PerformanceAutomation::Route* route, float* out, unsigned frames, unsigned ramp,
+			std::uint32_t start) noexcept;
+		void SeedAfterDrain(float value) noexcept
+		{
+			ClearAfterDrain();
+			_applied = value;
+			_consumed = _latest = std::bit_cast<std::uint32_t>(value);
+		}
 		void Close() noexcept
 		{
 			Set(0.f);
@@ -30,7 +46,8 @@ namespace audio
 		void ClearAfterDrain() noexcept
 		{
 			_edges.Clear();
-			_closed = _consumed = _latest = 0;
+			_closed = _readback = _consumed = _latest = 0;
+			_hold = 0;
 			_applied = 0;
 			ResetRamp();
 		}
@@ -45,9 +62,10 @@ namespace audio
 		}
 		bool Silent() const noexcept { return _current == 0.f && !_remaining; }
 	private:
-		struct Edge { std::uint64_t Word; std::uint32_t Sample; bool Insert; };
+		struct Edge { std::uint64_t Word; std::uint32_t Sample; std::uint64_t Ticket; };
 		midi::MidiQueue<64, Edge> _edges;
-		std::atomic<std::uint64_t> _latest{0}, _closed{0}, _overflowTime{0};
+		std::atomic<std::uint64_t> _latest{0}, _closed{0}, _overflowTime{0}, _readback{0};
+		unsigned _hold = 0;
 		std::uint64_t _consumed = 0;
 		float _applied = 0;
 		float _current = 0.f, _target = 0.f, _step = 0.f;
@@ -72,6 +90,12 @@ namespace audio
 		void Collect() { _rack.collect(); }
 		void ClearAfterDrain();
 		~ProgramFx();
+		// Configuration is Scene-owned. SDK state capture and initial load run
+		// under the session writer, without a Scene lock or active audio.
+		io::JamFile::Performance Configuration;
+		bool Capture(io::JamFile::Performance& out) const;
+		bool Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block);
+		midi::PerformanceAutomation Automation;
 		SendGain Trim;
 		std::atomic<float> InputPeak{0.f}, ReturnPeak{0.f};
 		std::atomic<bool> Fault{false};

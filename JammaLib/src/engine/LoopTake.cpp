@@ -300,7 +300,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 				midi::AutomationMapping::MakeMatchKey(lane.Channel, lane.Controller);
 			restoredLane.TargetParameterIndex = lane.TargetParameterIndex;
 			restoredLane.SavedTarget = {lane.TargetScope, lane.TargetPluginId,
-				lane.TargetPluginIndex, lane.TargetLoopIndex};
+				lane.TargetPluginIndex, lane.TargetLoopIndex, lane.ParameterClass, lane.ParameterName, lane.NativeParameter};
 			restoredLane.PointCount = lane.Points.size();
 			for (std::size_t pointIndex = 0u; pointIndex < lane.Points.size(); ++pointIndex)
 				restoredLane.Points[pointIndex] = { static_cast<float>(lane.Points[pointIndex].Fraction),

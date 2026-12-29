@@ -9,6 +9,25 @@
 #include "UserConfig.h"
 #include "JamFile.h"
 
+#include "../midi/MidiEvent.h"
+
+namespace midi
+{
+	struct KnobInput
+	{
+		std::string Device;
+		unsigned int Channel = 0, CC = 0;
+		enum class Mode { Absolute, TwosComplement, Offset64 };
+		Mode Encoding = Mode::Absolute;
+		bool Invert = false;
+		float Sensitivity = 1.f;
+		bool operator==(const KnobInput&) const = default;
+		bool Matches(std::string_view device, const MidiEvent& event) const noexcept;
+	};
+	using KnobProfile = std::array<KnobInput, 4>;
+
+}
+
 namespace io
 {
 	struct RigFile
@@ -65,6 +84,8 @@ namespace io
 			std::vector<std::string> Midi;
 			// Derived capture-slot links from RigFile::StereoLinks; not serialized here.
 			std::vector<unsigned int> StereoLinks;
+		midi::KnobProfile Knobs{};
+		static bool KnobConflict(const midi::KnobInput&, const RigFile&);
 			std::vector<unsigned int> AudioChannels() const;
 			bool operator==(const Capture&) const = default;
 		};

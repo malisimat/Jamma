@@ -1981,3 +1981,15 @@ void Vst3Plugin::RefreshControlValues()
 		ObserveParameter(id, static_cast<float>(_impl->controller->getParamNormalized(id)), false);
 #endif
 }
+
+std::string Vst3Plugin::ProgramClass() const
+{
+	return "vst3/" + _componentId;
+}
+
+void Vst3Plugin::RefreshControlValue(std::uint32_t id)
+{
+#ifdef JAMMA_VST3_ENABLED
+	if (_impl && _impl->controller) ObserveParameter(id, static_cast<float>(_impl->controller->getParamNormalized(id)), false);
+#endif
+}

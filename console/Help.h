@@ -102,9 +102,7 @@ TIMING AND MIDI CHANNELS
     Hold PageUp+PageDown together to reset to unchanged. These and Insert also work
     globally outside the console; the E editor consumes its contextual key input.
   Hold Insert               Record MIDI/plugin automation while held.
-  Ctrl+Shift+L              Toggle MIDI CC learn; move the desired CC control.
-  Ctrl+Shift+W              Wire learned CC to the last touched VST parameter on
-    the targeted MIDI loop's selected automation lane.
+  Ctrl+W                    Wire last editor touch to the next performance knob.
   Ctrl+Shift+X              Clear the targeted MIDI loop's selected automation lane.
   Ctrl+Shift+[ / Ctrl+Shift+]  Select the previous/next automation lane (wraps).
 

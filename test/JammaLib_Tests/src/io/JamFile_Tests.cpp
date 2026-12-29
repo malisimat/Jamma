@@ -1535,3 +1535,34 @@ TEST(JamFile, InvalidChildMidiRoutesRejectWithoutTruncation)
 		EXPECT_TRUE(output.str().empty());
 	}
 }
+
+TEST(JamFile, PerformanceMixKeepsWetIdentityAndInvertedRange)
+{
+	auto jam = JamFile::FromStream(std::stringstream(JamFile::DefaultJson));
+	ASSERT_TRUE(jam);
+	auto& fx = jam->Fx;
+	auto& entry = fx.Slots.emplace_back();
+	entry.Path = "echo.vst3";
+	entry.ProgramClass = "vst3/test";
+	entry.Id = fx.WetId = "wet";
+	entry.State = JamFile::VstEntry::EncodeState({1,2,3});
+	entry.MidiEnabled = false;
+	fx.Enabled = true;
+	fx.Jobs[1] = {JamFile::KnobJob::Kind::Parameter, 0.7f, 0.1f, 81, "Cutoff", "vst3/test", "wet", "returnA"};
+	jam->Stations[0].FxSend = 0.4f;
+	std::stringstream bytes;
+	ASSERT_TRUE(JamFile::ToStream(*jam, bytes));
+	const auto parsed = JamFile::FromStream(std::stringstream(bytes.str()));
+	ASSERT_TRUE(parsed);
+	EXPECT_EQ(parsed->FormatMinor, 1u);
+	EXPECT_EQ(parsed->Fx.Jobs, fx.Jobs);
+	ASSERT_EQ(parsed->Fx.Slots.size(), 1u);
+	EXPECT_EQ(parsed->Fx.Slots[0].State, entry.State);
+	ASSERT_EQ(parsed->Stations.size(), 1u);
+	EXPECT_FLOAT_EQ(parsed->Stations[0].FxSend, 0.4f);
+	auto bad = bytes.str();
+	const auto version = bad.find("1.1.0");
+	ASSERT_NE(version, std::string::npos);
+	bad.replace(version, 5, "0.3.0");
+	EXPECT_FALSE(JamFile::FromStream(std::stringstream(bad)));
+}

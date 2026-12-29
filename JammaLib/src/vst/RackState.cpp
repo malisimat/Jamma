@@ -96,6 +96,7 @@ std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain(const std::vector<io::Jam
 			!plugin->Load(utils::DecodeUtf8(entry.Path), TargetFormat.SampleRate, TargetFormat.BlockSize,
 				std::max(1u, TargetFormat.Channels), HostedLayoutMode::Exact) ||
 			plugin->Role() == RenderRole::Unknown || plugin->GetLatencySamples() > 262144) return {};
+		if (!entry.ProgramClass.empty() && plugin->ProgramClass() != entry.ProgramClass) return {};
 		plugin->SetStateId(entry.Id);
 		if (RackState::RestoreUnpublishedState(*plugin, state, !entry.State.empty())) return {};
 		plugin->RefreshControlValues();

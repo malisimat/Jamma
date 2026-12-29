@@ -28,7 +28,7 @@ std::shared_ptr<GuiSlider> FxPanel::_Slider(unsigned int index, int x)
 }
 
 FxPanel::FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::PerformanceKnobs& knobs) :
-	GuiElement(base::GuiElementParams{}), _host(std::move(host)), _audio(audio), _knobs(knobs)
+	GuiElement(base::GuiElementParams{}), _host(std::move(host)), _audio(audio), _knobs(knobs), _entries(audio.Fx.Configuration.Slots)
 {
 	_toggle = _Button("FX A", 0, 0, 94);
 	_confirm = _Button("Confirm 100% wet", 98, 0, 212);
@@ -36,6 +36,8 @@ FxPanel::FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::Perf
 	_status = _Button("Send / Return", 0, -76, 428);
 	_send = _Slider(0, 0);
 	_trim = _Slider(1, 156);
+	_wire = _Button("Wire last touch", 432, 0, 168);
+	_back = _Button("Back to FX", 432, -38, 168);
 	_activity = _Button("Sending: none", 0, 116, 600);
 	_kill = _Button("Kill FX", 314, 0, 114);
 	for (unsigned int i = 0; i < 4; ++i)
@@ -90,6 +92,7 @@ actions::ActionResult FxPanel::OnAction(actions::GuiAction action)
 
 void FxPanel::Prefer(const std::shared_ptr<base::GuiElement>& source)
 {
+	_knobs.Back();
 	auto item = source;
 	while (item && !std::dynamic_pointer_cast<engine::Station>(item)) item = item->Parent();
 	_reference = std::dynamic_pointer_cast<engine::Station>(item);
@@ -109,9 +112,16 @@ void FxPanel::_ApplyLocked(const actions::GuiAction& action)
 	if (!_host.EditsEnabled() || _killPending) return;
 	if (action.ElementType == actions::GuiAction::ACTIONELEMENT_BUTTON)
 	{
+		if (action.Index == _wire->Index()) { _knobs.Wire(); return; }
+		if (action.Index == _back->Index()) { _knobs.Back(); return; }
 		for (unsigned int i = 0; i < 4; ++i) if (action.Index == _jobs[i]->Index())
 		{
 			using Job = midi::PerformanceKnobs::Job;
+			if (_knobs.Temporary())
+			{
+				if (action.InputModifiers & base::Action::MODIFIER_CTRL) _knobs.SaveDefault(i);
+				return;
+			}
 			if (action.InputModifiers & base::Action::MODIFIER_CTRL)
 			{
 				_knobs.UseLastTouch(i, action.InputModifiers & base::Action::MODIFIER_SHIFT,
@@ -215,6 +225,7 @@ void FxPanel::SelectLocked(base::SelectDepth depth)
 		else _reference.reset();
 	}
 	_routed = routed;
+	_knobs.Depth = static_cast<unsigned>(depth);
 	_knobs.Select(_selected, routed);
 	_changed |= !std::equal(_selected.begin(), _selected.end(), previous.begin(), previous.end(),
 		[](const auto& a, const auto& b) { return a.lock() == b.lock(); });
@@ -242,8 +253,12 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	const bool ready = stereo && compatible && rack && rack->Chain->NumPlugins() && !fx.Fault.load() && !rack->Killed.load() && !_killPending;
 	_toggle->SetText(!stereo ? "FX: no 1/2" : fx.Fault.load() ? "FX: fault" : "FX A");
 	for (const auto& child : _children)
-		if (child == _view || child == _send || child == _trim || child == _zero || child == _confirm)
+		if (child == _back || child == _view || child == _send || child == _trim || child == _zero || child == _confirm)
 			child->SetVisible(_open);
+	_knobs.Poll();
+	_wire->SetText(_knobs.Wiring() ? "Cancel wire" : "Wire last touch");
+	_wire->SetEnabled(_host.EditsEnabled());
+	_back->SetVisible(_knobs.Temporary() || _knobs.Wiring());
 	_kill->SetText(_killPending ? "Clearing" : "Kill FX");
 	const bool editable = _host.EditsEnabled();
 	_confirm->SetEnabled(ready && editable);
@@ -256,7 +271,7 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	std::string names, active;
 	float first = 0;
 	bool mixed = false;
-	auto drops = fx.Trim.Drops() + _knobs.Drops;
+	auto drops = fx.Trim.Drops() + _knobs.Drops + fx.Automation.Receipts.DroppedCount() + fx.Automation.Receipts.Missed.load();
 	for (const auto& item : _selected) if (const auto station = item.lock())
 	{
 		if (names.empty()) first = station->FxSend.Value();
@@ -269,7 +284,7 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 		const auto value = station->FxSend.Value();
 		if (value > 0.f) active += " " + station->Name() + " " + std::to_string(static_cast<int>(100 * value)) + "%";
 	}
-	_activity->SetText("Sending:" + (active.empty() ? std::string(" none") : active));
+	_activity->SetText((!_knobs.Status.empty() && !_knobs.Setup()) ? _knobs.Status : "Sending:" + (active.empty() ? std::string(" none") : active));
 	if (!ready || !editable || changed) _send->InvalidateUndoHistory();
 	for (unsigned int i = 0; i < 4; ++i)
 	{
@@ -287,7 +302,7 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	const auto percent = [](float v) { return std::to_string(static_cast<int>(std::min(10.f, v) * 100.f)) + "%"; };
 	_status->SetPosition({0, _open ? -76 : -38});
 	_status->SetSize({600, GuiButtonParams::DefaultHeight});
-	_status->SetText(rack && rack->Killed.load() && !_killPending ? "Reset failed - Alt+Shift-click slot to discard rack" : !compatible ? "Format changed - Alt-click to remove old slots" :
+	_status->SetText(!rack && !_entries.empty() ? "Unavailable - click a slot to relink or Alt-click to remove" : rack && rack->Killed.load() && !_killPending ? "Reset failed - Alt+Shift-click slot to discard rack" : !compatible ? "Format changed - Alt-click to remove old slots" :
 		!routed ? "Not routed to 1/2" : "Send " + (mixed ? std::string("Mixed") : percent(first)) + " / Return " +
 		percent(fx.Trim.Value()) + " | " + (names.empty() ? "Select a Station" : std::to_string(_selected.size()) + " Stations: " + names) +
 		" | In " + percent(fx.InputPeak.load()) + " Wet " + percent(fx.ReturnPeak.load()) +
@@ -300,14 +315,15 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	model.ShowMidiChannels = false;
 	model.Editable = editable && stereo;
 	model.TotalSlots = _entries.size();
-	for (std::size_t i = 0; rack && i < _entries.size(); ++i)
+	for (std::size_t i = 0; i < _entries.size(); ++i)
 	{
 		GuiVstRack::Slot slot;
-		slot.Value.Plugin = rack->Chain->GetPlugin(i);
+		slot.Value.Plugin = rack ? rack->Chain->GetPlugin(i) : nullptr;
+		slot.Value.Failed = !slot.Value.Plugin;
 		slot.Value.Identity = _entries[i].Id;
 		slot.Value.Path = utils::DecodeUtf8(_entries[i].Path);
-		slot.PluginName = slot.Value.Plugin->Name();
-		slot.EditorOpen = _host.Editors.IsVstEditorOpen(slot.Value.Plugin);
+		slot.PluginName = slot.Value.Plugin ? slot.Value.Plugin->Name() : "Unavailable - Relink";
+		slot.EditorOpen = slot.Value.Plugin && _host.Editors.IsVstEditorOpen(slot.Value.Plugin);
 		if (!i) slot.Prefix = "Wet: ";
 		model.Slots.push_back(std::move(slot));
 	}
@@ -319,6 +335,29 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 
 void FxPanel::Pump()
 {
+	// Resolve saved controls after asynchronous local rack completion.
+	// Never hold the Scene lock across a controller SDK call.
+	std::array<std::shared_ptr<vst::IVstPlugin>, 4> refresh{};
+	std::array<unsigned, 4> ids{};
+	{
+		std::scoped_lock lock(_host.Mutex);
+		for (unsigned i = 0; i < 4; ++i)
+		{
+			const auto& job = _knobs.Jobs()[i];
+			if (auto plugin = job.Plugin.lock(); plugin && !plugin->Observed(job.Index) &&
+				(_refreshAttempts[i].lock() != plugin || _refreshIds[i] != job.Index))
+			{
+				refresh[i] = plugin;
+				ids[i] = job.Index;
+			}
+		}
+	}
+	for (unsigned i = 0; i < 4; ++i) if (refresh[i])
+	{
+		if (!refresh[i]->TryRefreshControlOnUiThread(ids[i])) continue;
+		_refreshIds[i] = ids[i];
+		_refreshAttempts[i] = refresh[i];
+	}
 	if (_killPending) { _intent.reset(); _ClearTail(); return; }
 	auto command = std::exchange(_intent, std::nullopt);
 	auto& fx = _audio.Fx;
@@ -331,8 +370,34 @@ void FxPanel::Pump()
 	auto chain = std::make_shared<vst::VstChain>();
 	vst::RackGroupLoad load;
 	std::shared_ptr<vst::IVstPlugin> removed;
-	if (command->Operation == Kind::Append)
+	if (!prior && !entries.empty() && (command->Operation == Kind::Slot || command->Operation == Kind::Recover)
+		&& command->Ordinal < entries.size() && command->Identity == entries[command->Ordinal].Id)
 	{
+		if ((command->Modifiers & base::Action::MODIFIER_ALT) && (command->Modifiers & base::Action::MODIFIER_SHIFT))
+			entries.clear();
+		else if (command->Modifiers & base::Action::MODIFIER_ALT)
+			entries.erase(entries.begin() + command->Ordinal);
+		else
+		{
+			const auto path = _host.PickPlugin ? _host.PickPlugin() : utils::PickFile(L"Relink missing FX A effect");
+			if (path.empty() || command->Revision != _revision) return;
+			entries[command->Ordinal].Path = utils::EncodeUtf8(path);
+		}
+		load.Configuration.Entries = entries;
+		load.TargetFormat = {static_cast<float>(stream.SampleRate), stream.BufSize, 2};
+		if (!entries.empty())
+		{
+			if (!load.PrepareOnUiThread() || !load.PreparedChain->CanProcessProgram())
+			{
+				if (_host.ShowError) _host.ShowError(L"Could not restore all FX slots. Original state retained. Alt+Shift-click to discard the rack.");
+				return;
+			}
+			chain = load.PreparedChain;
+		}
+	}
+	else if (command->Operation == Kind::Append)
+	{
+		if (!prior && !entries.empty()) return;
 		if ((prior && prior->Killed.load()) || entries.size() >= audio::ProgramFx::MaxSlots || (prior && !entries.empty() &&
 			(prior->Rate != stream.SampleRate || prior->Block != stream.BufSize))) return;
 		auto path = _host.PickPlugin ? _host.PickPlugin() : utils::PickFile(L"FX A - stereo effect (100% wet)");
@@ -386,7 +451,10 @@ void FxPanel::Pump()
 				prior && removed ? prior->Block : stream.BufSize)) return;
 		load.Installed = true;
 		_knobs.RackChanged();
+		for (std::size_t i = 0; i < entries.size(); ++i)
+			entries[i].ProgramClass = chain->GetPlugin(i)->ProgramClass();
 		_entries = std::move(entries);
+		fx.Configuration.WetId = _entries.empty() ? std::string{} : _entries.front().Id;
 		++_revision;
 	}
 	if (removed && prior->Killed.load())

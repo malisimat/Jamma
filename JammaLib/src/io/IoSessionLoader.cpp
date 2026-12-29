@@ -423,6 +423,7 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 	}
 	if (hasSavedStereoState && !stationStruct.HasAudioRoutes)
 		station->SetNumDacChannels(station->NumBusChannels());
+	station->FxSend.SeedAfterDrain(stationStruct.FxSend);
 	if (stationStruct.HasAudioRoutes && !station->RestoreAudioRoutes(stationStruct.AudioRoutes))
 	{
 		std::cout << "Load: invalid audio routes in station " << stationStruct.Name << std::endl;
@@ -452,6 +453,7 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 				auto& mapping = stream->GetLane(laneIndex).Mapping;
 				if (!mapping.IsActive()) continue;
 				auto& savedTarget = mapping.SavedTarget;
+				if (savedTarget.Scope == "returnA" || savedTarget.Scope == "stationSend" || savedTarget.Scope == "trim") continue;
 				// Migrate old station indices through the saved chain even if the rack
 				// is inactive/missing: compaction must never redirect this lane later.
 				if (savedTarget.PluginId.empty() && savedTarget.Scope == "station"

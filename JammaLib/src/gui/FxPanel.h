@@ -30,8 +30,10 @@ namespace gui
 		std::array<std::shared_ptr<GuiSlider>, 4> _controls;
 		std::shared_ptr<GuiButton> _kill;
 		std::weak_ptr<engine::Station> _reference;
+		std::array<std::weak_ptr<vst::IVstPlugin>, 4> _refreshAttempts{};
+		std::array<unsigned, 4> _refreshIds{};
 		bool _killPending = false, _changed = false, _routed = false;
-		std::shared_ptr<GuiButton> _activity;
+		std::shared_ptr<GuiButton> _activity, _wire, _back;
 		void _ClearTail();
 		void _ApplyLocked(const actions::GuiAction& action);
 		std::vector<actions::GuiAction> _pending;
@@ -39,7 +41,7 @@ namespace gui
 		std::shared_ptr<GuiSlider> _send, _trim;
 		std::shared_ptr<GuiVstRack> _view;
 		std::vector<std::weak_ptr<engine::Station>> _selected;
-		std::vector<io::JamFile::VstEntry> _entries;
+		std::vector<io::JamFile::VstEntry>& _entries;
 		std::optional<GuiVstRack::Command> _intent;
 		std::uint64_t _revision = 1;
 		bool _open = false;

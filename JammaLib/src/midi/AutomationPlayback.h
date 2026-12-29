@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -46,6 +47,7 @@ namespace midi
 		{
 			vst::IVstPlugin* plugin = nullptr;          // pinned by AutomationDispatchSnapshot
 			unsigned int     paramIdx = 0u;
+			std::optional<unsigned> Native;
 			const AutomationLane* lane = nullptr; // pinned by Loops in the dispatch snapshot
 			std::uint32_t                     loopLengthSamps = 0u;      // frozen at rebuild
 			std::uint32_t                     automationGlobalSampleOrigin = 0u; // frozen at rebuild; automation origin

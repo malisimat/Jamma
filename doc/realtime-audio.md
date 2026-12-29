@@ -94,3 +94,18 @@ attempt before removing destinations. Ordinary reset retains existing deferred
 release retries on resume. Plugin destruction remains on the UI destroy queue
 once all published-state/editor pins have been released. No reset preparation,
 slot allocation, SDK lifecycle call or plugin retirement runs on the callback.
+
+### Performance control recording
+
+MIDI ingress stamps physical CCs before channel remapping and forks reserved
+events into one bounded ring per port. Scene serializes target resolution,
+gesture ownership, lane writes and immutable route publication. An audio block
+acknowledges opaque movement tickets through a single-producer receipt queue.
+The acknowledgement time is the gain edge frame or the final frame of the
+parameter block. The callback never edits curves or transfers owning handles.
+Station sends use step playback with the same smoothing as live input.
+
+The 1.1.0 JAM manifest adds performanceFx and owner gains. Native MIDI 0.6
+carries explicit scope tags and native parameter identity for performance
+curves. Saves without extended targets retain 0.5 sidecars. Legacy CC lanes
+still dispatch independently of connected controllers.

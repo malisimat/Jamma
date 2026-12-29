@@ -108,6 +108,8 @@ namespace vst
 		RenderRole Role() const noexcept override { return _role; }
 		MidiInputCapabilities MidiInput() const noexcept override { return _midiInput; }
 		bool HasMidiOutput() const noexcept override { return _midiOutput.load(std::memory_order_relaxed); }
+		std::string ProgramClass() const override;
+		void RefreshControlValue(std::uint32_t id) override;
 		void RefreshControlValues() override;
 		std::optional<Control> Describe(std::uint32_t id) const override;
 		bool ResolveControl(std::uint32_t id, unsigned int& index) const noexcept override;

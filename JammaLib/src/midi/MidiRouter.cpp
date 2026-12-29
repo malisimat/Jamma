@@ -19,6 +19,7 @@ using namespace midi;
 
 void MidiRouter::RequestTriggerLearn(io::TriggerBindingLearn::Request request)
 {
+	Knobs.TriggerLearning = true;
 	_triggerLearnRequest = request.Attempt ? std::optional(request) : std::nullopt;
 	if (!_triggerLearnObservation || _triggerLearnObservation->Identity.Session != request.Session)
 		_triggerLearnGeneration = _triggerLearnLifecycle.load(std::memory_order_acquire);
@@ -27,6 +28,7 @@ void MidiRouter::RequestTriggerLearn(io::TriggerBindingLearn::Request request)
 }
 void MidiRouter::EndTriggerLearn()
 {
+	Knobs.TriggerLearning = false;
 	_triggerLearnRequest.reset(); _triggerLearnObservation.reset();
 }
 std::shared_ptr<const io::TriggerBindingLearn::Observation> MidiRouter::TriggerLearnObservation() const
@@ -48,7 +50,7 @@ void MidiRouter::_ArmTriggerLearn()
 	if (_triggerLearnGeneration != _triggerLearnLifecycle.load(std::memory_order_acquire))
 		result.Error = "Input devices changed; cancel and reopen learning";
 	else if (Knobs.Setup()) result.Error = "Finish performance knob setup first";
-	else if (VstCcLearnActive()) result.Error = "Finish VST CC learn before learning a trigger";
+	else if (Knobs.Wiring()) result.Error = "Finish wiring first before learning a trigger";
 	else if (!dispatch || dispatch->Revision != request.Revision) result.Error = "Rig changed; cancel and reopen learning";
 	else
 	{
@@ -137,6 +139,7 @@ actions::ActionResult MidiRouter::HandleAutomationKey(const actions::KeyAction& 
 	{
 		if (isDown && !_automationRecordKeyHeld)
 		{
+			Knobs.Insert(true);
 			_automationRecordKeyHeld = true;
 			_ResetEditorTouchStates();
 			_automationRecordHeld.store(true, std::memory_order_release);
@@ -145,6 +148,8 @@ actions::ActionResult MidiRouter::HandleAutomationKey(const actions::KeyAction& 
 		}
 		if (isUp && _automationRecordKeyHeld)
 		{
+			_PumpKnobs();
+			Knobs.Insert(false);
 			_automationRecordKeyHeld = false;
 			_automationRecordHeld.store(false, std::memory_order_release);
 			for (const auto& station : stations)
@@ -163,57 +168,6 @@ actions::ActionResult MidiRouter::HandleAutomationKey(const actions::KeyAction& 
 
 	switch (action.KeyChar)
 	{
-	case 76: // 'L'
-	{
-		if (_triggerLearnObservation) { std::cout << "Finish trigger learn before VST CC learn" << std::endl; return eaten; }
-		const bool nowOn = !_learnMidiCCMode.load(std::memory_order_relaxed);
-		_learnMidiCCMode.store(nowOn, std::memory_order_relaxed);
-		if (!nowOn)
-		{
-			_learnedCC.store(LearnNothingCaptured, std::memory_order_relaxed);
-			_learnedChannel.store(LearnNothingCaptured, std::memory_order_relaxed);
-		}
-		std::cout << ">> MIDI learn mode " << (nowOn ? "ON" : "OFF") << " <<" << std::endl;
-		return eaten;
-	}
-	case 87: // 'W'
-	{
-		const auto learnedCC = _learnedCC.load(std::memory_order_relaxed);
-		auto* plugin = vst::_lastTouchedParam.Plugin.load(std::memory_order_relaxed);
-		if (learnedCC == LearnNothingCaptured || !plugin)
-		{
-			std::cout << "Automation wire ignored: no captured CC or touched parameter" << std::endl;
-			return actions::ActionResult::NoAction();
-		}
-
-		auto [station, loop] = _ResolveAutomationTarget(stations, hoverPath, hoveredTake);
-		if (!loop || !station)
-			return actions::ActionResult::NoAction();
-
-		const auto channel = _learnedChannel.load(std::memory_order_relaxed);
-		const auto paramIdx = vst::_lastTouchedParam.ParameterIndex.load(std::memory_order_relaxed);
-		const auto laneIdx = _selectedLaneIndex.load(std::memory_order_relaxed);
-
-		auto& lane = loop->GetLane(laneIdx);
-		lane.Rebound = lane.Mapping.TargetPlugin != plugin || lane.Mapping.TargetParameterIndex != paramIdx
-			|| lane.Mapping.MatchKey.load() != midi::AutomationMapping::MakeMatchKey(channel & 0x0Fu, learnedCC);
-		lane.Mapping.TargetPlugin = plugin;
-		lane.Mapping.SavedTarget = {};
-		lane.Mapping.TargetParameterIndex = paramIdx;
-		lane.Mapping.MatchKey.store(
-			midi::AutomationMapping::MakeMatchKey(channel & 0x0Fu, learnedCC),
-			std::memory_order_relaxed);
-
-		_learnMidiCCMode.store(false, std::memory_order_relaxed);
-		_learnedCC.store(LearnNothingCaptured, std::memory_order_relaxed);
-		_learnedChannel.store(LearnNothingCaptured, std::memory_order_relaxed);
-
-		station->RebuildAutomationDispatch();
-		std::cout << ">> Automation wired: lane " << static_cast<int>(laneIdx)
-			<< " <- CC " << static_cast<int>(learnedCC) << " ch " << static_cast<int>(channel)
-			<< " -> param " << paramIdx << " <<" << std::endl;
-		return eaten;
-	}
 	case 88: // 'X'
 	{
 		auto [station, loop] = _ResolveAutomationTarget(stations, hoverPath, hoveredTake);
@@ -1282,7 +1236,7 @@ void MidiRouter::_PublishKnobLookup()
 
 void MidiRouter::KnobCommand(unsigned int action)
 {
-	if (_triggerLearnObservation || VstCcLearnActive())
+	if (_triggerLearnObservation || Knobs.Wiring())
 	{
 		Knobs.Status = "Finish other MIDI learn first";
 		return;
@@ -1354,6 +1308,8 @@ void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& s
 	const audio::AudioStreamParams& audioParams) noexcept
 {
 	_ArmTriggerLearn();
+	Knobs.ClockAt(static_cast<std::uint32_t>(globalSampleNow), audioParams.SampleRate);
+	Knobs.Poll();
 	_PumpKnobs();
 	bool captureOverflow = false;
 	MidiInputEndpoint::RigMidiIngressEvent queued{};
@@ -1447,19 +1403,12 @@ void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& s
 				}
 			}
 
-			// Control Change handling: MIDI-learn capture and automation recording.
+			// Control Change handling: legacy automation recording.
 			constexpr std::uint8_t ControlChange = 0xB0u;
 			if (msgType == ControlChange)
 			{
 				const auto channel = stationEvent.Channel();
 				const auto cc = stationEvent.data1;
-
-				// Learn capture: the user moved a physical knob while in learn mode.
-				if (_learnMidiCCMode.load(std::memory_order_relaxed))
-				{
-					_learnedChannel.store(channel, std::memory_order_relaxed);
-					_learnedCC.store(cc, std::memory_order_relaxed);
-				}
 
 				// Recording: route the CC value into every mapped lane across stations.
 				if (_automationRecordHeld.load(std::memory_order_acquire))

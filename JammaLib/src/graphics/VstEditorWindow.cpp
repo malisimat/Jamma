@@ -446,3 +446,15 @@ LRESULT CALLBACK VstEditorWindow::WindowProcedure(HWND hWnd,
 		return DefWindowProc(hWnd, message, wParam, lParam);
 	}
 }
+
+bool graphics::VstEditorWindow::AcceptsWire(HWND focused)
+{
+	if (!focused || focused != GetFocus()) return false;
+	const auto root = GetAncestor(focused, GA_ROOT);
+	wchar_t type[128]{};
+	if (root != GetForegroundWindow() || !IsWindowEnabled(root) ||
+		!GetClassNameW(root, type, 128) || lstrcmpW(type, _ClassName)) return false;
+	if (!GetClassNameW(focused, type, 128) || !lstrcmpiW(type, L"Edit") ||
+		!lstrcmpiW(type, L"ComboBox") || ! _wcsnicmp(type, L"RichEdit", 8)) return false;
+	return true;
+}

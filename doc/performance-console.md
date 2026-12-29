@@ -99,8 +99,7 @@ outside the console; the loop editor consumes contextual key input.
 | **PageUp** / **PageDown** | Increase/decrease MIDI channel override, clamped from unchanged through 1–16 |
 | Hold **PageUp+PageDown** | Reset MIDI channel override to unchanged |
 | Hold **Insert** | Record MIDI/plugin automation while held |
-| **Ctrl+Shift+L** | Toggle MIDI CC learn; move the desired CC |
-| **Ctrl+Shift+W** | Wire the learned CC to the last touched VST parameter on the targeted MIDI loop's selected automation lane |
+| **Ctrl+W** | Wire the last editor touch to the next performance knob |
 | **Ctrl+Shift+X** | Clear that automation lane |
 | **Ctrl+Shift+[** / **Ctrl+Shift+]** | Previous/next automation lane, wrapping at the ends |
 

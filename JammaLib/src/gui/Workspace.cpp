@@ -2004,10 +2004,12 @@ void Workspace::UpdateSelectDepth(unsigned int depth, StationAccess access, cons
 		depth = (unsigned int)DEPTH_LOOP;
 
 	auto selectDepth = (SelectDepth)depth;
+	const bool changed = selectDepth != SelectionDepth();
 	_selector->SetSelectDepth(selectDepth);
 
 	for (auto& station : access.Snapshot())
 		station->SetSelectDepth(selectDepth);
+	if (changed) { std::scoped_lock lock(access.Mutex); SelectionFxLocked(); }
 
 	UpdateSelection(ACTIONRESULT_DEFAULT, access, presentation);
 }

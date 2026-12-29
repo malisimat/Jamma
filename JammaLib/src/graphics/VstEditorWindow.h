@@ -40,6 +40,7 @@ namespace graphics
 		static constexpr UINT MessageVst2SizeWindow = WM_APP + 0x120;
 		static constexpr UINT MessageVst2Idle = WM_APP + 0x121;
 
+		static bool AcceptsWire(HWND focused);
 		VstEditorWindow();
 		~VstEditorWindow();
 

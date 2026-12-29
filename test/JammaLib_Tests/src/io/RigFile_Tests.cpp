@@ -351,6 +351,8 @@ TEST(RigFile, JsonSerializerRoundTripsEveryKnownSectionAndRejectsUnknownFields) 
 	auto rig = RigFile::FromStream(std::stringstream(RigFile::DefaultJson)); ASSERT_TRUE(rig);
 	rig->Triggers[0].Id = "stable-trigger-id"; rig->Triggers[0].StationTarget = "Station \"A\"";
 	rig->User.Midi.Devices = {{"Keys\\One", true, "keys"}, {"Pad", true, "pad"}};
+	for (unsigned i = 0; i < 4; ++i)
+		rig->Knobs[i] = {"keys", i, 18 + i, midi::KnobInput::Mode::Offset64, i == 2, 0.5f};
 	rig->Triggers[0].CaptureInputs.Midi = {"keys"};
 	RigFile::Binding activate; activate.Source = RigFile::BindingSource::Midi; activate.Device = "pad";
 	activate.Press = {60u, 1u, RigFile::NOTE, 2u}; activate.Release = {60u, 0u, RigFile::NOTE, 2u};
@@ -360,6 +362,9 @@ TEST(RigFile, JsonSerializerRoundTripsEveryKnownSectionAndRejectsUnknownFields) 
 	std::stringstream out; ASSERT_TRUE(RigFile::ToJsonStream(*rig, out));
 	const auto reparsed = RigFile::FromStream(std::move(out)); ASSERT_TRUE(reparsed);
 	EXPECT_EQ(rig->Name, reparsed->Name); EXPECT_EQ(rig->User, reparsed->User); EXPECT_EQ(rig->Triggers, reparsed->Triggers);
+	EXPECT_EQ(rig->Knobs, reparsed->Knobs);
+	rig->Knobs[2] = rig->Knobs[1];
+	EXPECT_FALSE(RigFile::Validate(*rig));
 }
 
 TEST(RigFileRouting, ResolvesNamesSafelyWithoutPositionalTargetMigration) {

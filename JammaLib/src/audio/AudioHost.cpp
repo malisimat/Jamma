@@ -1862,6 +1862,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		const bool monitor = _liveInputMonitor.BeginBlock(outBuf ? inBuf : nullptr,
 			audioStreamParams.NumInputChannels, numSamps, _audioRigRevision, monitorRoutes);
 		if (monitor) dacContext.Monitor = &_liveInputMonitor;
+		midi::ControlBlock movements(Fx.Automation.Receipts, static_cast<std::uint32_t>(blockStartSample), numSamps);
 		if (outBuf && Fx.Begin(audioStreamParams.NumOutputChannels, numSamps,
 			audioStreamParams.SampleRate, audioStreamParams.BufSize, static_cast<std::uint32_t>(blockStartSample))) dacContext.Fx = &Fx;
 		if (outBuf)
@@ -1872,7 +1873,6 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			ingestRemoteStation(station);
 			station->WriteBlock(_channelMixer->Sink(), nullptr, 0, numSamps,
 				static_cast<std::uint32_t>(blockStartSample), outBuf ? &dacContext : nullptr);
-			station->EndMultiPlay(numSamps);
 		}
 
 		if (outBuf) _channelMixer->ToDac(outBuf, audioStreamParams.NumOutputChannels, numSamps);
@@ -1903,6 +1903,9 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			}
 			Fx.Finish(outBuf, time);
 		}
+		// Global controls and recording receipts use this block's source
+		// coordinates. Advance the same pinned Station list only afterwards.
+		for (const auto& station : stations) station->EndMultiPlay(numSamps);
 		if (outBuf)
 			MixMetronome(outBuf, audioStreamParams.NumOutputChannels, numSamps,
 				audioStreamParams.SampleRate, liveTiming, timingClock, rateBlock);

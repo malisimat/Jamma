@@ -2226,3 +2226,24 @@ std::vector<MidiLoop::ProjectedNote> MidiLoop::BuildEditorNotes(const EditState&
 	MergePlaybackSeamNotes(*snapshot);
 	return std::move(snapshot->Notes);
 }
+
+bool AutomationLane::RecordFrame(double frame, unsigned length, float value, std::optional<double> previous)
+{
+	if (!length || frame >= length || !std::isfinite(value)) return false;
+	const auto current = PublishedPoints.load();
+	auto updated = current ? std::make_shared<PointSet>(*current) : std::make_shared<PointSet>();
+	const float at = static_cast<float>(frame) / length;
+	const float from = previous ? static_cast<float>(*previous) / length : at;
+	auto first = updated->Points.begin();
+	auto last = std::remove_if(first, first + updated->PointCount, [&](const auto& p) {
+		return p.first == at || (from > at ? p.first > from || p.first < at : p.first > from && p.first < at);
+	});
+	if (last == updated->Points.end()) return false;
+	const auto position = std::lower_bound(first, last, at, [](const auto& p, float t) { return p.first < t; });
+	std::move_backward(position, last, last + 1);
+	*position = {at, value};
+	updated->PointCount = static_cast<std::size_t>(last - first) + 1;
+	PublishedPoints.store(std::move(updated));
+	Changed();
+	return true;
+}

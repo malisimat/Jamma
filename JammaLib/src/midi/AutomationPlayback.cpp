@@ -60,9 +60,19 @@ void AutomationPlayback::Rebuild(const std::vector<std::shared_ptr<engine::LoopT
 					}
 				}
 				if (!plugin) continue; // Retain saved identity/curve, publish no unsafe observer.
+				if (!target.Class.empty())
+				{
+					const auto control = plugin->Describe(target.NativeId);
+					if (!control || control->Name != target.Name || control->Class != target.Class) continue;
+					vst::IVstPlugin::PluginCallGuard guard(*plugin);
+					if (!guard || !plugin->ResolveControl(target.NativeId, lane.Mapping.TargetParameterIndex)) continue;
+				}
 				lane.ResolveTarget(plugin);
 				lane.Mapping.TargetPlugin = plugin.get();
-				target = {scope, plugin->StateId(), static_cast<unsigned int>(pluginIndex), loopIndex};
+				target.Scope = scope;
+				target.PluginId = plugin->StateId();
+				target.PluginIndex = static_cast<unsigned int>(pluginIndex);
+				target.LoopIndex = loopIndex;
 
 				const auto count = snapshot->Count++;
 				snapshot->Plugins[count] = plugin;
@@ -71,6 +81,7 @@ void AutomationPlayback::Rebuild(const std::vector<std::shared_ptr<engine::LoopT
 				auto& entry = snapshot->Entries[count];
 				entry.plugin = plugin.get();
 				entry.paramIdx = lane.Mapping.TargetParameterIndex;
+				if (!target.Class.empty()) entry.Native = target.NativeId;
 				entry.lane = &lane;
 				entry.loopLengthSamps = midiLoop->LoopLengthSamps();
 				entry.automationGlobalSampleOrigin = midiLoop->AutomationGlobalSampleOrigin();
@@ -117,7 +128,10 @@ void AutomationPlayback::ProcessBlock(std::uint32_t blockStartSample,
 		// is held off; all other automation plays normally. Sample-domain deadline,
 		// so the audio thread never reads a wall clock.
 		if (midi::MidiRouter::IsParameterSuppressed(entry.plugin, entry.paramIdx, dispatchSample))
+		{
+			_automationPlaybackState[i].lastValue = -2.f;
 			continue;
+		}
 
 		// Apply the live anchor correction from the owning LoopTake. The frozen
 		// automationGlobalSampleOrigin was baked at dispatch rebuild; the correction accumulates
@@ -144,7 +158,9 @@ void AutomationPlayback::ProcessBlock(std::uint32_t blockStartSample,
 		{
 			vst::IVstPlugin::PluginCallGuard call(*entry.plugin);
 			if (!call) continue;
-			entry.plugin->SetPlaybackParameter(entry.paramIdx, *val);
+			unsigned index = entry.paramIdx;
+			if (entry.Native && !entry.plugin->ResolveControl(*entry.Native, index)) continue;
+			entry.plugin->SetPlaybackParameter(index, *val);
 			state.lastValue = *val;
 			state.stateGeneration = generation;
 		}

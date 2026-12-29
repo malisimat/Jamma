@@ -894,9 +894,11 @@ VstIntPtr __cdecl Vst2Plugin::HostCallback(AEffect* effect,
 		{
 			const auto window = self->_editorParentHwnd.load();
 			if (window && IsWindowVisible(window) && GetForegroundWindow() == GetAncestor(window, GA_ROOT))
+			{
 				self->EditorGesture(static_cast<unsigned int>(index));
+				PublishLastTouchedParameter(self, static_cast<unsigned int>(index), opt);
+			}
 		}
-		PublishLastTouchedParameter(self, static_cast<unsigned int>(index), opt);
 		return 0;
 	case audioMasterBeginEdit:
 	case audioMasterEndEdit:
@@ -1203,5 +1205,20 @@ void Vst2Plugin::RefreshControlValues()
 	if (_effect->getParameter)
 		for (auto i = 0; i < _effect->numParams; ++i)
 			ObserveParameter(i, _effect->getParameter(_effect, i), false);
+#endif
+}
+
+std::string Vst2Plugin::ProgramClass() const
+{
+#ifdef JAMMA_VST2_ENABLED
+	if (_effect) return "vst2/" + std::to_string(_effect->uniqueID) + "/" + std::to_string(_effect->numParams);
+#endif
+	return {};
+}
+
+void Vst2Plugin::RefreshControlValue(std::uint32_t id)
+{
+#ifdef JAMMA_VST2_ENABLED
+	if (_effect && _effect->getParameter) ObserveParameter(id, _effect->getParameter(_effect, id), false);
 #endif
 }

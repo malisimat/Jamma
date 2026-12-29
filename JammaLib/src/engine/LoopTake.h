@@ -414,6 +414,8 @@ namespace engine
 		void RestoreRecordingPlaybackRate(double rate) noexcept;
 		double MidiSourcePositionAtFrame(unsigned int frame) const noexcept;
 		double MidiSourcePhaseAtFrame(unsigned int frame, unsigned long length) const noexcept;
+		// Callback only. Frame zero precedes the first cursor increment.
+		audio::PlaybackRateCursor MidiRateCursor() const noexcept { return _playbackRateBlock.Cursor(); }
 		bool HasPlaybackRateBlock() const noexcept { return _hasPlaybackRateBlock; }
 		std::uint64_t PlaybackRateRevision() const noexcept { return _playbackRateBlock.Revision; }
 		std::uint64_t RequiredRateHistoryStart(std::uint64_t fallback) const noexcept;

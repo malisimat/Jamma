@@ -54,7 +54,7 @@ Scene::Scene(SceneParams params,
 	_networkService(std::make_unique<ninjam::NinjamNetworkService>())
 {
 	_inputSubsystem->SetManualTriggerRouting(_manualRouting);
-	_inputSubsystem->Knobs().Bind(_audioEngine->Fx);
+	_inputSubsystem->Knobs().Bind(_audioEngine->Fx, &_stations);
 	_operation.Bind(*_audioEngine, *_inputSubsystem, _rigCoordinator, _userConfig, _sceneIdentity);
 	_operation.BindEffects(_ControlEffects());
 	_operation.InitializeCandidates(user.Audio, user.Midi.Devices);
@@ -114,7 +114,7 @@ Scene::Scene(SceneParams params,
 	};
 	hudParams.TriggerLearnAdmission = [this]() -> std::string
 	{
-		if (_inputSubsystem->VstCcLearnActive()) return "Finish VST CC learn before learning a trigger";
+		if (_inputSubsystem->Knobs().Wiring() || _inputSubsystem->Knobs().Setup()) return "Finish performance knob setup or wiring before learning a trigger";
 		if (_stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen() || _operation.Current() != SessionControl::None ||
 			_workspace->Editor().IsEngaged() || _isSceneQuitting.load(std::memory_order_acquire)) return "Finish the current edit or save before learning";
 		return {};
@@ -409,10 +409,13 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	for (const auto& station : scene->_stations)
 		for (const auto& take : station->GetLoopTakes())
 			if (!take->FinishMidiRestore()) return std::nullopt;
+	scene->_audioEngine->Fx.Restore(jamStruct.Fx, restoreRate, rigStruct.User.Audio.BufSize);
+	scene->_inputSubsystem->Knobs().RestoreJobs();
 	if (loaded.HasFrozenRacks) scene->CommitChanges(false);
 	scene->_PublishAudioStations();
 	scene->_audioEngine->PublishPendingRigSnapshot(acceptedRig);
 	scene->_manualRouting.PublishRig(acceptedRig);
+	scene->_inputSubsystem->RestoreKnobs(rigStruct.Knobs);
 	scene->_inputSubsystem->PublishRigInputDispatch(acceptedRig);
 	if (scene->_workspace->Hud())
 		scene->_workspace->Hud()->SetRoutingConfig(loaded.HudAudioInputCount, std::move(loaded.HudMidiInputs), *acceptedRig);
@@ -545,7 +548,21 @@ ActionResult Scene::OnAction(GuiAction action)
 		action.Index < SceneSettingsControls::KnobSetupIndex + 17u)
 	{
 		std::scoped_lock lock(_sceneMutex);
-		if (!_operation.HoldsWriter()) _inputSubsystem->KnobCommand(action.Index - SceneSettingsControls::KnobSetupIndex);
+		if (_operation.HoldsWriter()) return {true};
+		const auto command = action.Index - SceneSettingsControls::KnobSetupIndex;
+		auto& knobs = _inputSubsystem->Knobs();
+		if (command == 4 && knobs.Setup() && !knobs.Learning())
+		{
+			if (const auto accepted = _rigCoordinator.Accepted())
+			{
+				auto candidate = accepted->Rig;
+				candidate.Knobs = knobs.Draft();
+				if (_RequestRigEditLocked(candidate) == RigCoordinator::EditResult::Pending)
+					knobs.Status = "Applying performance knobs";
+				else knobs.Status = "Busy or conflicting controls - retry Apply";
+			}
+		}
+		else _inputSubsystem->KnobCommand(command);
 		return {true};
 	}
 	const bool rigSave = action.Index == GuiMainPanel::SaveRigControlIndex || action.Index == GuiMainPanel::SaveRigAsControlIndex || action.Index == GuiMainPanel::SaveRigDefaultControlIndex;
@@ -1019,6 +1036,8 @@ void Scene::_AdvanceRigPublication()
 		return;
 	if (_rigCoordinator.InputAcknowledgement() != pending->Revision)
 	{
+		if (_inputSubsystem->Knobs().Profile() != pending->Rig.Knobs || _inputSubsystem->Knobs().Setup())
+			_inputSubsystem->RestoreKnobs(pending->Rig.Knobs);
 		_inputSubsystem->PublishRigInputDispatch(pending);
 		if (!_rigCoordinator.AcknowledgeInput(pending->Revision))
 			return;
@@ -1212,6 +1231,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
 	std::vector<JobAction> retainedJobs;
 	{
 		std::scoped_lock lock(_sceneMutex);
+		_inputSubsystem->Knobs().RestoreJobs();
 		for (const auto& station : _stations) station->FxSend.ClearAfterDrain();
 		++_ninjamJoinGeneration;
 		++_ninjamTempoRequestId;
@@ -2350,6 +2370,15 @@ void Scene::ApplyDeferredHoverUpdates()
 	_workspace->ApplyDeferredHoverUpdates({ _sceneMutex, _stations }, _WorkspaceInputPresentation());
 }
 
+bool Scene::WireFromEditor()
+{
+	if (_operation.RigSaveDialogOpen() || _operation.HoldsWriter() || _workspace->PopupOpen() ||
+		_workspace->IsEditingText() || _workspace->Editor().IsEngaged() || _isSceneQuitting.load()) return false;
+	std::scoped_lock lock(_sceneMutex);
+	_inputSubsystem->Knobs().Wire();
+	return true;
+}
+
 ActionResult Scene::OnAction(KeyAction action)
 {
 	const bool freshLearnKey = _workspace->PrepareKeyboard(action, { _sceneMutex, _stations });
@@ -2396,6 +2425,13 @@ ActionResult Scene::OnAction(KeyAction action)
 		if (action.KeyChar == VK_INSERT) _inputSubsystem->HandleAutomationKey(action, _stations, {}, {});
 		if (action.KeyChar == VK_PRIOR || action.KeyChar == VK_NEXT) _inputSubsystem->HandleChannelOverrideKey(action, _stations);
 		if ((action.KeyChar == 192u || action.KeyChar == 96u) && _workspace->Hud()) _workspace->Hud()->SetCableRevealHeld(false);
+	}
+	if (!contextual && !suppressedKey && action.KeyChar == 'W' && action.Modifiers == Action::MODIFIER_CTRL &&
+		action.KeyActionType == KeyAction::KEY_DOWN)
+	{
+		std::scoped_lock lock(_sceneMutex);
+		if (freshLearnKey) _inputSubsystem->Knobs().Wire();
+		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
 	const auto result = _workspace->OnKeyboard(action, { _sceneMutex, _stations }, _WorkspaceInputPresentation(),
 		contextual, suppressedKey, freshLearnKey,
@@ -2446,7 +2482,7 @@ std::optional<ActionResult> Scene::_HandleKeyboardCommand(gui::Workspace::Keyboa
 		return ActionResult::NoAction();
 	}
 
-	// Insert + Ctrl+Shift+L/W/X/[/] - MIDI automation record, learn, wire, delete, lane cycle.
+	// Insert and Ctrl+Shift+X/[/] retain recording, delete and lane navigation.
 	{
 		auto hovered = _ChildFromPath(_workspace->CurrentHover());
 		auto hoveredTake = std::dynamic_pointer_cast<LoopTake>(hovered);
@@ -2518,6 +2554,7 @@ SessionControl::Effects Scene::_ControlEffects()
 			bool cancelledPreview = false;
 			{
 				std::scoped_lock lock(_sceneMutex);
+				_inputSubsystem->Knobs().Drain();
 				if (_performanceGroups.MuteMarqueeActive())
 				{
 					cancelledPreview = true;

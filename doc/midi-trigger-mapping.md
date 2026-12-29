@@ -92,7 +92,7 @@ An editor with fewer than four rows adds an empty learning row when opened. Use 
 
 Cancel or Stop learn on the active row restores that row's previous draft. Switching rows first restores the previous learning row. Delete removes an idle row. The four-row limit applies to adding rows: imported bindings beyond four remain available through scrolling and are preserved. Empty rows are ignored, and deleting every binding is allowed.
 
-MIDI and serial controls remain active while learning. Learning does not consume or replay their normal trigger, instrument or recording input. VST CC learn and trigger learn cannot run together. Device or rig changes invalidate an attempt; cancel and reopen if prompted.
+MIDI and serial controls remain active while learning. Learning does not consume or replay their normal trigger, instrument or recording input. Trigger learn, knob setup and pending wiring are mutually exclusive. Device or rig changes invalidate an attempt; cancel and reopen if prompted.
 
 OK applies the complete valid changed pedal draft through the existing acknowledged rig transition. The other pedal, trigger identity/name, capture inputs and target remain unchanged. Conflicts are reported rather than silently dropping rows. A busy or rejected apply keeps the draft for retry; Cancel, Escape or outside dismissal before submission discards it. During submission the editor waits for the result. Accepted bindings are live in memory and are saved only by an explicit rig save.
 
@@ -178,3 +178,19 @@ Shift-click a knob label to assign Selection send, or Shift+Alt-click for
 Return trim. Repeat to confirm moving an existing assignment. The strip shows
 the target percentage and the physical reading after @. If a plug-in prevents
 Kill FX from rebuilding, Alt+Shift-click a slot to discard the failed rack.
+
+### Wiring and recording
+
+Touch an automatable control in a plug-in editor. Press **Ctrl+W** or click
+**Wire last touch**, then turn a configured knob. The first movement chooses
+the knob. Absolute controls still need pickup. The other three defaults park
+until assigned. Ctrl+W again cancels, as does waiting ten seconds. Click a
+source again or use **Back to FX** to restore the song defaults. Ctrl-click a
+temporary assignment to save it as that knob's default.
+
+Hold **Insert** while playing a control. Local plug-ins use the owning Take or
+Station's MIDI timeline. For return parameters and sends, select one recorded
+MIDI loop or one Take or Station with a recorded MIDI loop. Without a usable
+timeline the control works live. Release Insert before changing targets. Lane
+navigation and explicit lane clear remain available. Hardware assignments
+belong to the rig. Send gains, rack state and knob defaults belong to the JAM.

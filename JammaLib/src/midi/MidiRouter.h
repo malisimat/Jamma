@@ -49,7 +49,6 @@ namespace midi
 {
 	class MidiLoop;
 
-	static constexpr std::uint8_t LearnNothingCaptured = 0xffu;
 
 	class MidiRouter
 	{
@@ -61,7 +60,7 @@ namespace midi
 		void EndTriggerLearn();
 		std::shared_ptr<const io::TriggerBindingLearn::Observation> TriggerLearnObservation() const;
 		void ObserveTriggerLearnKey(unsigned int key);
-		bool VstCcLearnActive() const { return _learnMidiCCMode.load(std::memory_order_acquire); }
+		void RestoreKnobs(const KnobProfile& profile) { Knobs.RestoreProfile(profile); _PublishKnobLookup(); }
 	private:
 		void _ArmTriggerLearn();
 		void _PublishKnobLookup();
@@ -332,9 +331,6 @@ namespace midi
 		midi::MidiQueue<256, SerialIngressEvent> _serialIngress;
 		std::mutex _serialIngressMutex;
 		std::uint64_t _lastSerialDropCount = 0u;
-		std::atomic<bool> _learnMidiCCMode{ false };
-		std::atomic<std::uint8_t> _learnedCC{ LearnNothingCaptured };
-		std::atomic<std::uint8_t> _learnedChannel{ LearnNothingCaptured };
 		std::atomic<std::uint8_t> _selectedLaneIndex{ 0u };
 		std::atomic<std::uint8_t> _forcedInputChannelOverride{ 0u };
 		std::atomic<bool> _channelOverrideTriggers{ false };

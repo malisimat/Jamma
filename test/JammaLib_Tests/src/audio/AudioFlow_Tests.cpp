@@ -2405,6 +2405,13 @@ private:
 class ProgramDelay final : public test::InertVstPlugin
 {
 public:
+	std::optional<Control> Describe(std::uint32_t id) const override
+	{
+		return Control{id, id ? "Attack" : "Cutoff", "fake"};
+	}
+	void Touch(unsigned id) { ObserveParameter(id, 0.f, true); EditorGesture(id); }
+	void SetParameter(unsigned id, float value) noexcept override { ObserveParameter(id, value, true); }
+	void SetPlaybackParameter(unsigned id, float value) noexcept override { ObserveParameter(id, value, false); }
 	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
 	unsigned int HostedChannelCount() const noexcept override { return 2u; }
 	bool IsBypassed() const noexcept override { return Bypass; }
@@ -3345,4 +3352,115 @@ TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShi
             EXPECT_EQ(0u, plugin->Count);
         }
     }
+}
+
+TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring)
+{
+	const auto station = MakeStation(2);
+	auto take = MakeTake();
+	take->Record({}, station->Name(), {0u}, {"keys"});
+	take->Play(0u, 1024u, 0u);
+	station->AddTake(take);
+	station->CommitChanges();
+	const auto loop = take->GetMidiLoops().at(0);
+	ASSERT_EQ(1024u, loop->CompletedLengthForEditor());
+	midi::PerformanceKnobs::Stations stations{station};
+	auto plugin = std::make_shared<ProgramDelay>();
+	plugin->SetStateId("echo");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	audio::ProgramFx fx;
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	midi::PerformanceKnobs controls;
+	controls.Bind(fx, &stations);
+	controls.Select({station}, true);
+	midi::KnobProfile profile{};
+	profile[1] = {"faders", 0, 22};
+	controls.RestoreProfile(profile);
+	controls.Insert(true);
+	controls.Move(0, 1, false, 1032, true);
+	controls.Move(0, 0, false, 1048, true);
+	std::array<float, 64> live{}, replay{};
+	{
+		midi::ControlBlock block(fx.Automation.Receipts, 1024, 64);
+		station->FxSend.Render(live.data(), 64, 4, 1024);
+	}
+	controls.Insert(false);
+	controls.Select({}, true);
+	fx.Automation.Begin();
+	const auto* route = fx.Automation.For(station->FxSend);
+	ASSERT_NE(nullptr, route);
+	audio::SendGain fresh;
+	fresh.SeedAfterDrain(0.4f);
+	ASSERT_TRUE(fresh.Replay(route, replay.data(), 64, 4, 2048));
+	EXPECT_EQ(live, replay);
+	EXPECT_FLOAT_EQ(replay[13], 1.f);
+	EXPECT_FLOAT_EQ(replay[30], 0.f);
+	controls.Select({station}, true);
+	const auto tick = [&](std::uint8_t value) {
+		controls.Receive("faders", {{0, 0xb0, 22, value}, ++*controls.Sequence(), false}, nullptr);
+	};
+	for (auto id : {0u, 1u})
+	{
+		plugin->Touch(id);
+		controls.Wire();
+		tick(20);
+		tick(21);
+		EXPECT_TRUE(controls.Wiring());
+		tick(24);
+		ASSERT_TRUE(controls.Temporary());
+		EXPECT_EQ(controls.Jobs()[1].Index, id);
+		EXPECT_EQ(controls.Jobs()[0].Kind, midi::PerformanceKnobs::Job::Off);
+		controls.Insert(true);
+		controls.Move(1, 0.25f + id * 0.5f, false, 2200, true);
+		{
+			midi::ControlBlock block(fx.Automation.Receipts, 2200, 64);
+			plugin->ApplyControls();
+		}
+		controls.Insert(false);
+		tick(20);
+	}
+	controls.Back();
+	EXPECT_EQ(controls.Jobs()[0].Kind, midi::PerformanceKnobs::Job::Send);
+	for (auto id : {0u, 1u}) plugin->SetParameter(id, 0.f);
+	fx.Automation.Begin();
+	fx.Automation.Parameters(*chain, 50000, 64);
+	EXPECT_EQ(plugin->Observed(0), 0.25f);
+	EXPECT_EQ(plugin->Observed(1), 0.75f);
+}
+
+TEST(AudioCallbackRealtime, AppliedSendReceiptsFollowTakeSourceRateBeforeAdvance)
+{
+	audio::AudioHost host(io::UserConfig{});
+	const auto station = MakeStation(2);
+	const audio::AudioStreamParams params{"rate-test", 48000u, 2u, 128u, 0u, 0u, 0u, 2u};
+	auto owners = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{station});
+	audio::AudioHostRealtimeTestAccess::Prepare(host, owners, params);
+	auto clock = std::make_shared<utils::Timer>();
+	audio::AudioHostRealtimeTestAccess::PrepareRateClock(host, clock, params.SampleRate);
+	host.InitialisePlaybackRate(2.0);
+	auto take = MakeTake();
+	take->Record({}, station->Name(), {0u}, {"keys"});
+	take->Play(0u, 1024u, 0u);
+	station->AddTake(take);
+	station->CommitChanges();
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	ASSERT_TRUE(host.Fx.Publish(chain, 48000, 128));
+	host.Fx.Current()->Enabled = true;
+	host.Fx.Automation.Receipts.Pin(1, take, 0, 1024);
+	station->FxSend.Schedule(1, 32, true, 1);
+	std::array<float, 256> output{};
+	AudioCallbackAllocationProbe::Counts counts;
+	int result = 0;
+	{
+		AudioCallbackAllocationProbe::Scope probe;
+		result = audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 128);
+		counts = probe.GetCounts();
+	}
+	EXPECT_EQ(result, 0);
+	EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+	midi::PerformanceReceipt receipt{};
+	ASSERT_TRUE(host.Fx.Automation.Receipts.Pop(receipt));
+	EXPECT_DOUBLE_EQ(64.0, receipt.Frame);
 }

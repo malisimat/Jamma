@@ -1644,14 +1644,11 @@ TEST(TriggerBindingLearn, FreshValidatedPassiveIngressFreezesOneCandidateAndInfe
     router.RequestTriggerLearn({10u,0u,1u}); router.PumpMidi({station},260u,config,params);
     router.ObserveTriggerLearnKey(66u); EXPECT_FALSE(router.TriggerLearnObservation()->Binding);
     EXPECT_FALSE(router.TriggerLearnObservation()->Armed);
-    actions::KeyAction ccLearn; ccLearn.KeyChar = 76u; ccLearn.KeyActionType = actions::KeyAction::KEY_DOWN;
-    ccLearn.Modifiers = static_cast<base::Action::Modifiers>(base::Action::MODIFIER_CTRL | base::Action::MODIFIER_SHIFT);
-    router.HandleAutomationKey(ccLearn,{}, {},{}); EXPECT_FALSE(router.VstCcLearnActive());
     router.EndTriggerLearn(); EXPECT_FALSE(router.TriggerLearnObservation());
-    router.HandleAutomationKey(ccLearn,{}, {},{}); ASSERT_TRUE(router.VstCcLearnActive());
+    router.KnobCommand(0);
     router.RequestTriggerLearn({11u,1u,1u}); router.PumpMidi({station},270u,config,params);
     EXPECT_FALSE(router.TriggerLearnObservation()->Error.empty()); EXPECT_FALSE(router.TriggerLearnObservation()->Armed);
-    router.EndTriggerLearn(); router.HandleAutomationKey(ccLearn,{}, {},{}); EXPECT_FALSE(router.VstCcLearnActive());
+    router.EndTriggerLearn(); router.KnobCommand(2);
     auto stop = TriggerPredelayStationTest::Start(48100u,0.0); stop.ActionType = actions::TriggerAction::TRIGGER_REC_END;
     stop.TargetId = started.TargetId; stop.SampleCount = 48000u; ASSERT_TRUE(station->OnAction(stop).IsEaten);
     router.PumpMidi({station},54000u,config,params); EXPECT_FALSE(take->MidiTriggerCapturePending());

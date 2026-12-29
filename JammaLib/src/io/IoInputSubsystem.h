@@ -23,7 +23,7 @@ namespace io
 		void EndTriggerLearn() { _midiRouter.EndTriggerLearn(); }
 		std::shared_ptr<const TriggerBindingLearn::Observation> TriggerLearnObservation() const { return _midiRouter.TriggerLearnObservation(); }
 		void ObserveTriggerLearnKey(unsigned int key) { _midiRouter.ObserveTriggerLearnKey(key); }
-		bool VstCcLearnActive() const { return _midiRouter.VstCcLearnActive(); }
+		void RestoreKnobs(const midi::KnobProfile& profile) { _midiRouter.RestoreKnobs(profile); }
 		IoInputSubsystem(io::UserConfig userConfig, io::LoggingConfig loggingConfig);
 		~IoInputSubsystem();
 		midi::MidiInputInventory InventoryMidiInputs();
