@@ -119,6 +119,12 @@ namespace test::freeze
 		Operation op;
 		Operation::Scope scope{replay.Bus.get(), replay.Takes[0].get(), nullptr, stream.get()};
 		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
+		auto revised = lesson.Finish();
+		revised.Gate = 50;
+		ASSERT_TRUE(stream->SetArp(revised));
+		op.Tick(stations);
+		EXPECT_FALSE(op.Busy());
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
 		for (unsigned i = 0; i < 20 && op.Busy(); ++i)
 		{
 			op.Tick(stations);
@@ -126,6 +132,7 @@ namespace test::freeze
 		}
 		ASSERT_FALSE(op.Busy()) << op.Status();
 		ASSERT_EQ(1u, Operation::Inspect(scope).Frozen);
+		EXPECT_FALSE(replay.Takes[0]->PublishArp(stream, lesson.Finish()));
 		replay.Instruments[0]->RenderMidiImpulses = false;
 		const auto print = replay.Lap(false);
 		for (auto event : projected)

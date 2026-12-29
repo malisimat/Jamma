@@ -19,6 +19,7 @@
 #include "Json.h"
 #include "Timer.h"
 #include "../midi/MidiQuantisation.h"
+#include "../midi/MidiArp.h"
 #include "../midi/MidiChannelList.h"
 #include "../midi/MidiChannelRoute.h"
 #include "../audio/AudioMixer.h"
@@ -217,6 +218,7 @@ namespace io
 			std::string Id;
 			// Channel and device belong to the stream. The rack consumes only this source.
 			std::optional<MidiStreamRack> Rack;
+			std::optional<midi::ArpPattern> Arp;
 		};
 
 		struct LoopTake

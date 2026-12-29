@@ -80,6 +80,7 @@ namespace engine
 			bool Automatic = false;
 			bool CaptureAnnounced = false;
 			std::uint64_t BeforeRetry = 0;
+			std::vector<std::pair<std::weak_ptr<midi::MidiLoop>, std::uint64_t>> ArpInputs;
 		};
 		static std::vector<Target> Targets(Scope scope, bool descendants = false);
 

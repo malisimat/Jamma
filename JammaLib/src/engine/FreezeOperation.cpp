@@ -192,6 +192,17 @@ bool FreezeOperation::Start(Session stations, Scope scope, Action action)
 		if (target.Owner != scope || (action != Action::Freeze && !target.Rack->Freeze().Frozen())) continue;
 		target.Rack->Freeze().ClearIntent();
 		target.Command = action;
+		// Pin only identities and revision numbers. A queued print must not
+		// silently restart on another phrase, including bypass followed by undo.
+		if (action == Action::Freeze)
+			if (const auto state = scope.Bus->_AudioStateSnapshot())
+				for (const auto& inputs : state->Prints)
+					if (inputs.Rack == target.Rack.get())
+						for (const auto& group : state->Midi.SourceGroups)
+							for (const auto& stream : group.Sources)
+								if (stream && (scope.Stream == stream.get() ||
+									std::ranges::count(inputs.Streams, stream.get())))
+									target.ArpInputs.emplace_back(stream, stream->ArpRevision());
 		_targets.push_back(std::move(target));
 		return true;
 	}
@@ -287,6 +298,15 @@ void FreezeOperation::Tick(Session stations)
 				return rack.Owner == item.Owner && rack.Rack == item.Rack;
 			}))
 		{
+			for (const auto& [weak, revision] : item.ArpInputs)
+			{
+				const auto stream = weak.lock();
+				if (stream && stream->ArpRevision() == revision) continue;
+				item.Rack->Freeze().ClearIntent();
+				if (item.Attempt && item.Rack->Freeze().Current() == item.Attempt) item.Rack->Freeze().Cancel();
+				_status = "ARP changed, freeze cancelled";
+				return true;
+			}
 			if (item.Automatic && item.BeforeRetry && !item.Attempt)
 			{
 				const auto view = item.Owner.Bus->_AudioStateSnapshot();

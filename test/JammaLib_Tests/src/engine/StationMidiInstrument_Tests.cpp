@@ -822,6 +822,15 @@ TEST(StationMidiInstrument, OverdubStartPassesSourceMidiToTargetTake)
 	EXPECT_TRUE(sourceTake->RecordMidiEvent(MidiEvent::MakeNoteOn(10u, 3u, 60u, 100u), "Keys", 100u));
 	EXPECT_TRUE(sourceTake->RecordMidiEvent(MidiEvent::MakeNoteOff(90u, 3u, 60u), "Keys", 100u));
 	sourceTake->Play(0u, 100u, 0u);
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 47));
+	ASSERT_TRUE(sourceTake->GetMidiLoops().front()->SetArp(lesson.Finish()));
+	auto paired = MakeMidiTake("paired");
+	paired->Overdub({}, station->Name(), {3u}, {"Other", "Keys"}, sourceTake);
+	paired->Play(0u, 100u, 0u);
+	ASSERT_EQ(2u, paired->GetMidiLoops().size());
+	EXPECT_FALSE(paired->GetMidiLoops()[0]->Arp());
+	EXPECT_EQ(lesson.Finish(), paired->GetMidiLoops()[1]->Arp());
 	sourceTake->BeginCaptureAudioBoundary(0u, 0u, 0u);
 	sourceTake->CommitChanges();
 	station->CommitChanges();
@@ -870,10 +879,13 @@ TEST(StationMidiInstrument, OverdubStartPassesSourceMidiToTargetTake)
 	targetTake->Play(0u, 100u, 0u);
 	station->CompleteMidiIngressPump(100u + 4410u);
 
+	EXPECT_EQ(lesson.Finish(), targetTake->GetMidiLoops()[3]->Arp());
+	EXPECT_FALSE(targetTake->GetMidiLoops()[2]->Arp());
 	ASSERT_EQ(4u, targetTake->GetMidiLoops()[3]->EventCount());
 	MidiEvent event{};
 	ASSERT_TRUE(targetTake->GetMidiLoops()[3]->TryGetEvent(0u, event));
 	EXPECT_EQ(10u, event.sampleOffset);
+	EXPECT_EQ(100u, event.data2);
 	ASSERT_TRUE(targetTake->GetMidiLoops()[3]->TryGetEvent(1u, event));
 	EXPECT_EQ(20u, event.sampleOffset);
 	ASSERT_TRUE(targetTake->GetMidiLoops()[3]->TryGetEvent(2u, event));

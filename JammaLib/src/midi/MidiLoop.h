@@ -332,6 +332,10 @@ namespace midi
 
 		// State transitions
 		void StartRecord() noexcept;
+		// Completion owner only, after the final preview reset. Publish the raw
+		// replacement and its inherited transform together on first playback.
+		void InheritArp(const std::optional<ArpPattern>& value) noexcept
+			{ if (State() == MidiLoopState::Recording) _arp = value; }
 		// Append an event during recording. `ev.sampleOffset` is the offset (in samples)
 		// since StartRecord(). Returns false if capacity was exceeded (event dropped).
 		bool RecordEvent(const MidiEvent& ev) noexcept;
@@ -433,6 +437,7 @@ namespace midi
 		// Job-side diagnostics: read the event currently published for playback.
 		bool SetArp(const std::optional<ArpPattern>& pattern);
 		std::optional<ArpPattern> Arp() const noexcept;
+		std::uint64_t ArpRevision() const noexcept { return _arpRevision.load(); }
 		bool ArpTooDense() const noexcept { return _arpTooDense.load(); }
 		bool ArpRateOverflow() const noexcept { return _arpRateOverflow.load(); }
 		bool ArpApplying() const noexcept { const auto state = PublishedStateAtAudioBoundary(); return state && _heardRevision.load() != state->Revision; }
@@ -580,7 +585,7 @@ namespace midi
 		const PlaybackSnapshot* _deliveryImage = nullptr;
 		unsigned _deliveryDepth = 0;
 		std::atomic<bool> _arpTooDense{false}, _arpRateOverflow{false};
-		std::atomic<std::uint64_t> _heardRevision{0};
+		std::atomic<std::uint64_t> _heardRevision{0}, _arpRevision{0};
 		std::optional<ArpPattern> _arp;
 		const PlaybackSnapshot* AcquireDeliveryImage() const noexcept;
 		static bool FitsDeliveryBudget(const PlaybackSnapshot& view, std::uint32_t window);

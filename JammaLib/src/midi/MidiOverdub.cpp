@@ -372,10 +372,11 @@ void MidiOverdubSession::Begin(std::size_t loopCount)
 	_loops.resize(loopCount);
 }
 
-void MidiOverdubSession::SetSource(std::size_t index, const MidiLoop& source, std::uint32_t length, std::uint32_t start) noexcept
+void MidiOverdubSession::SetSource(std::size_t index, const MidiLoop& source, std::uint32_t length, std::uint32_t start, bool inheritArp) noexcept
 {
 	if (!HasLoop(index)) return;
 	auto& state = _loops[index];
+	state.Pattern = inheritArp ? source.Arp() : std::nullopt;
 	state.SourceEventCount = 0u;
 	state.SourceLoopLengthSamps = length;
 	state.SourceStartSample = start;

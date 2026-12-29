@@ -912,6 +912,11 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	midiStream.Loop.Events[0] = MidiEvent::MakeNoteOn(40u, 0u, 60u, 91u);
 	midiStream.Loop.Events[1] = MidiEvent::MakeNoteOn(40u, 0u, 64u, 92u);
 	midiStream.Loop.Events[2] = MidiEvent::MakeNoteOff(50u, 0u, 60u);
+	midi::ArpPattern phrase;
+	phrase.Count = 2;
+	phrase.Gate = 50;
+	phrase.Steps[0] = {3, {40, 110}};
+	midiStream.Arp = phrase;
 	midiState.Streams.push_back(std::move(midiStream));
 	ASSERT_TRUE(firstTake->RestoreMidiFromExport(midiState));
 	firstTake->AddLoop(IoSessionExporterTest::MakeAudioLoop(43u, 0u, 13u));
@@ -988,6 +993,7 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	EXPECT_EQ(43ul, savedTake.Loops[0].Length);
 	EXPECT_EQ(13ul, savedTake.Loops[0].BodyPlayIndex);
 	ASSERT_EQ(1u, savedTake.MidiStreams.size());
+	EXPECT_EQ(phrase, savedTake.MidiStreams.front().Arp);
 
 	std::ifstream midiFile(dir / savedTake.MidiStreams[0].SidecarPath, std::ios::binary);
 	ASSERT_TRUE(midiFile);
@@ -1016,6 +1022,7 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	ASSERT_EQ(1u, restoredTake.value()->GetLoops().size());
 	EXPECT_EQ(13ul, restoredTake.value()->GetLoops()[0]->BodyPlayIndex());
 	ASSERT_EQ(1u, restoredTake.value()->GetMidiLoops().size());
+	EXPECT_EQ(phrase, restoredTake.value()->GetMidiLoops().front()->Arp());
 	MidiEvent restoredEvent{};
 	ASSERT_TRUE(restoredTake.value()->GetMidiLoops()[0]->TryGetEvent(0u, restoredEvent));
 	EXPECT_EQ(40u, restoredEvent.sampleOffset);

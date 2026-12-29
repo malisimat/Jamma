@@ -2297,6 +2297,7 @@ bool MidiLoop::SetArp(const std::optional<ArpPattern>& pattern)
 		return false;
 	}
 	++_revision;
+	++_arpRevision;
 	return true;
 }
 

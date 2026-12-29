@@ -534,6 +534,7 @@ namespace engine
 			std::string Device;
 			midi::MidiLoop::ExportState Loop;
 			std::optional<io::JamFile::MidiStreamRack> Rack;
+			std::optional<midi::ArpPattern> Arp;
 		};
 		struct MidiStreamRack
 		{

@@ -279,6 +279,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 		restored.Device = streamStruct.Device;
 		restored.Id = streamStruct.Id;
 		restored.Rack = streamStruct.Rack;
+		restored.Arp = streamStruct.Arp;
 		restored.Loop.LoopLengthSamps = sidecar->LogicalLength;
         restored.Loop.LoopQuantisation.Enabled = streamStruct.MidiQuantEnabled;
         if (streamStruct.MidiQuantFraction)
@@ -4074,6 +4075,7 @@ bool LoopTake::SnapshotMidiForExport(MidiExportState& state, const vst::SavedSta
 		stream.Channel = _midiLoopChannels[i];
 		stream.Device = _midiLoopDevices[i];
 		stream.Id = _midiLoops[i]->Id();
+		stream.Arp = _midiLoops[i]->Arp();
 		if (!_midiLoops[i]->SnapshotForExport(stream.Loop, anchorCorrection))
 			return false;
 		const auto rack = std::find_if(_midiStreamRacks.begin(), _midiStreamRacks.end(),
@@ -4121,7 +4123,7 @@ bool LoopTake::RestoreMidiFromExport(const MidiExportState& state)
 		auto loop = std::make_shared<midi::MidiLoop>(_sampleRate, _midiSeamMergeWindowMs);
 		loop->UseTakePhaseTrajectory();
 		loop->SetGroupId(stream.Id.empty() ? utils::GetGuid() : stream.Id);
-		if (!loop->RestoreFromExport(stream.Loop))
+		if (!loop->RestoreFromExport(stream.Loop) || (stream.Arp && !loop->SetArp(stream.Arp)))
 			return false;
 
 		graphics::MidiModelParams modelParams;
@@ -4140,6 +4142,8 @@ bool LoopTake::RestoreMidiFromExport(const MidiExportState& state)
 	}
 
 	_RemoveMidiModelChildren();
+	_arpClose = 0;
+	_arpAttacks.clear();
 	_midiLoops = std::move(restoredLoops);
 	for (const auto& rack : _midiStreamRacks) vst::RackState::RetireChain(rack.Chain);
 	_midiStreamRacks = std::move(restoredRacks);
@@ -4539,6 +4543,7 @@ void LoopTake::_InitMidiOverdubSession(std::shared_ptr<LoopTake> sourceTake)
 	const auto& sourceLoops = sourceTake->GetMidiLoops();
 	const auto& sourceChannels = sourceTake->MidiLoopChannels();
 	const auto& sourceDevices = sourceTake->MidiLoopDevices();
+	std::vector<bool> inherited(sourceLoops.size());
 
 	for (std::size_t targetIndex = 0u; targetIndex < _midiLoops.size(); ++targetIndex)
 	{
@@ -4576,7 +4581,14 @@ void LoopTake::_InitMidiOverdubSession(std::shared_ptr<LoopTake> sourceTake)
 			? sourceTake->_MidiPhaseAtDeviceSample(*_midiRecordStartSample - _triggerCaptureTiming.SeamSamps, length)
 			: std::optional<unsigned long>{ length ? playIndex % length : 0u };
 		if (!start) { CancelCapture(true); return; }
-		_midiOverdubSession.SetSource(targetIndex, *sourceLoop, length, static_cast<std::uint32_t>(*start));
+		// Legacy channel fallback can copy raw notes to multiple devices.
+		// Only an exact pairing or a unique fallback may inherit the phrase.
+		const bool exact = *sourceIndex < sourceDevices.size() && sourceDevices[*sourceIndex] == targetDevice;
+		const bool unique = std::ranges::count(_midiLoopChannels, targetChannel) == 1
+			&& std::ranges::count(sourceChannels, targetChannel) == 1;
+		const bool inherit = !inherited[*sourceIndex] && (exact || unique);
+		if (inherit) inherited[*sourceIndex] = true;
+		_midiOverdubSession.SetSource(targetIndex, *sourceLoop, length, static_cast<std::uint32_t>(*start), inherit);
 	}
 }
 
@@ -4635,10 +4647,14 @@ void LoopTake::_FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t tar
         midiLoop->StartRecord();
         for (const auto& event : events) midiLoop->AppendEventForBuild(event);
         midiLoop->NormalizeTriggerCapture(targetLoopLength, _MidiCaptureRotation());
+        midiLoop->InheritArp(_midiOverdubSession.SourceArp(loopIndex));
         midiLoop->EndRecord(targetLoopLength, _midiRecordStartSample.value_or(0u));
     }
     else
-        midiLoop->ReplaceRecordedEvents(events.data(), events.size(), targetLoopLength);
+	{
+		midiLoop->InheritArp(_midiOverdubSession.SourceArp(loopIndex));
+		midiLoop->ReplaceRecordedEvents(events.data(), events.size(), targetLoopLength);
+	}
 	midiLoop->QueueModelUpdateFromEvents(targetLoopLength, true);
 }
 
@@ -5200,6 +5216,9 @@ std::vector<LoopTake::ArpStream> LoopTake::ArpStreams() const
 bool LoopTake::PublishArp(const std::shared_ptr<midi::MidiLoop>& loop, const std::optional<midi::ArpPattern>& pattern)
 {
 	std::scoped_lock lock(_midiCaptureMutex);
+	if (const auto chain = PreparedVstChain(); chain && chain->Freeze().Frozen()) return false;
+	for (const auto& rack : _midiStreamRacks)
+		if (rack.Stream == loop && rack.Chain && rack.Chain->Freeze().Frozen()) return false;
 	if (!HasSettledPlayback() || !loop || !std::ranges::count(_midiLoops, loop) || !loop->SetArp(pattern))
 		return false;
 	_changesMade = true;

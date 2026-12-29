@@ -49,7 +49,9 @@ namespace midi
 		void Reset() noexcept { _loops.clear(); }
 		bool Active() const noexcept { return !_loops.empty(); }
 		bool HasLoop(std::size_t index) const noexcept { return index < _loops.size(); }
-		void SetSource(std::size_t index, const MidiLoop& source, std::uint32_t length, std::uint32_t start) noexcept;
+		void SetSource(std::size_t index, const MidiLoop& source, std::uint32_t length, std::uint32_t start, bool inheritArp) noexcept;
+		std::optional<ArpPattern> SourceArp(std::size_t index) const noexcept
+			{ return HasLoop(index) ? _loops[index].Pattern : std::nullopt; }
 		void TrackLiveNote(std::size_t index, const MidiEvent& event) noexcept;
 		bool AppendLiveEvent(std::size_t index, MidiEvent event, bool discardBeforePunch) noexcept;
 		void OpenPunch(std::uint32_t punchSample) noexcept;
@@ -83,6 +85,7 @@ namespace midi
 		{
 			std::array<MidiEvent, MidiLoop::DefaultCapacity> SourceEvents{};
 			std::size_t SourceEventCount = 0u;
+			std::optional<ArpPattern> Pattern;
 			std::uint32_t SourceLoopLengthSamps = 0u;
 			std::uint32_t SourceStartSample = 0u;
 			std::array<MidiPunchWindow, _MaxPunchWindows> PunchWindows{};
