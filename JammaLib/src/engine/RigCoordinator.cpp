@@ -1,6 +1,7 @@
 #include "RigCoordinator.h"
 
 #include <algorithm>
+#include <numeric>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -157,6 +158,12 @@ RigCoordinator::SnapshotPtr RigCoordinator::_BuildSnapshot(std::uint64_t revisio
 			std::move(channels), fileTrigger.CaptureInputs.StereoLinks, fileTrigger.CaptureInputs.Midi,
 			std::move(overdubMixer), std::move(overdubWriter), receiver });
 	}
+	auto& processingOrder = snapshot->TriggerProcessingOrder;
+	processingOrder.resize(snapshot->Triggers.size());
+	std::iota(processingOrder.begin(), processingOrder.end(), size_t{0});
+	std::ranges::sort(processingOrder, {}, [&snapshot](size_t index) -> const std::string& {
+		return snapshot->Triggers[index].Id;
+	});
 	if (acceptedSnapshot)
 	{
 		for (const auto& acceptedTrigger : acceptedSnapshot->Triggers)
@@ -266,12 +273,25 @@ RigCoordinator::EditResult RigCoordinator::SubmitCandidate(const io::RigFile& ca
 	// file priority, including on reload. Reject a move that would change
 	// either before closing input. Explicit edits remain legal.
 	if (accepted->Rig.Triggers != snapshot->Rig.Triggers &&
-		std::ranges::is_permutation(accepted->Rig.Triggers, snapshot->Rig.Triggers) &&
-		(!std::ranges::is_permutation(accepted->LiveInputRoutes, snapshot->LiveInputRoutes) ||
-		 !accepted->InputDispatch.ManualBindings.PreservesReleases(snapshot->InputDispatch.ManualBindings)))
+		std::ranges::is_permutation(accepted->Rig.Triggers, snapshot->Rig.Triggers))
 	{
-		_editsEnabled.store(true, std::memory_order_release);
-		return EditResult::ValidationFailed;
+		if (!std::ranges::is_permutation(accepted->LiveInputRoutes, snapshot->LiveInputRoutes) ||
+			!accepted->InputDispatch.ManualBindings.PreservesReleases(snapshot->InputDispatch.ManualBindings))
+		{
+			_editsEnabled.store(true, std::memory_order_release);
+			return EditResult::ValidationFailed;
+		}
+		auto sameOrder = snapshot->Rig;
+		sameOrder.Triggers = accepted->Rig.Triggers;
+		if (sameOrder == accepted->Rig)
+		{
+			if (!snapshot->TriggerReplacementChecks.empty() || !snapshot->TriggerRouteUpdates.empty())
+			{
+				_editsEnabled.store(true, std::memory_order_release);
+				return EditResult::ValidationFailed;
+			}
+			std::const_pointer_cast<RigSnapshot>(snapshot)->ReorderedFromRevision = accepted->Revision;
+		}
 	}
 	if (receipt)
 	{
@@ -337,11 +357,15 @@ RigCoordinator::EditResult RigCoordinator::SubmitInventory(
 	if (!accepted || _shuttingDown.load(std::memory_order_acquire))
 	{ _editsEnabled.store(false, std::memory_order_release); return EditResult::TransitionRejected; }
 	auto rig = accepted->Rig;
+	const auto firstRemote = std::ranges::find_if(stations, [](const auto& station) { return station && station->IsRemote(); });
+	std::vector<std::shared_ptr<Station>> localStations(stations.begin(), firstRemote);
+	if (std::ranges::any_of(localStations, [](const auto& station) { return !station; }) ||
+		!std::all_of(firstRemote, stations.end(), [](const auto& station) { return station && station->IsRemote(); }) ||
+		(reorder && (removed || localStations == _stations || !std::ranges::is_permutation(localStations, _stations))))
+	{ _editsEnabled.store(true, std::memory_order_release); return EditResult::ValidationFailed; }
 	std::vector<io::JamFile::Station> descriptors;
-	for (const auto& station : stations)
+	for (const auto& station : localStations)
 	{
-		// Connected users remain in the audio suffix but are never local rig targets.
-		if (reorder && station->IsRemote()) continue;
 		io::JamFile::Station descriptor{};
 		descriptor.Name = station->Name();
 		descriptors.push_back(std::move(descriptor));
@@ -352,17 +376,20 @@ RigCoordinator::EditResult RigCoordinator::SubmitInventory(
 	{
 		const auto& route = accepted->Triggers[i];
 		const auto receiver = route.BoundReceiver;
-		const auto survivor = std::find(stations.begin(), stations.end(), receiver);
+		const auto survivor = std::find(localStations.begin(), localStations.end(), receiver);
 		// Preserve the accepted Station identity through membership/name edits.
 		if (receiver)
-			rig.Triggers[i].StationTarget = survivor == stations.end() ? std::nullopt : std::optional((*survivor)->Name());
-		else if (!rig.Triggers[i].StationTarget || std::count_if(stations.begin(), stations.end(),
+			rig.Triggers[i].StationTarget = survivor == localStations.end() ? std::nullopt : std::optional((*survivor)->Name());
+		else if (!rig.Triggers[i].StationTarget || std::count_if(localStations.begin(), localStations.end(),
 			[&](const auto& station) { return station->Name() == *rig.Triggers[i].StationTarget; }) == 1)
 			rig.Triggers[i].StationTarget.reset();
 	}
 	auto snapshot = _BuildSnapshot(_AllocateRevision(), rig, descriptors, stations,
 		accepted->AvailableAdcChannels, accepted->AvailableMidiDevices, _triggerParams, accepted);
 	if (!snapshot) { _editsEnabled.store(true, std::memory_order_release); return EditResult::ValidationFailed; }
+	if (reorder && (snapshot->Rig != accepted->Rig || !snapshot->TriggerRouteUpdates.empty() ||
+		!snapshot->TriggerReplacementChecks.empty()))
+	{ _editsEnabled.store(true, std::memory_order_release); return EditResult::ValidationFailed; }
 	for (size_t i = 0u; i < snapshot->Triggers.size(); ++i)
 	{
 		const auto receiver = accepted->Triggers[i].BoundReceiver;
@@ -373,6 +400,7 @@ RigCoordinator::EditResult RigCoordinator::SubmitInventory(
 		{ _editsEnabled.store(true, std::memory_order_release); return EditResult::ValidationFailed; }
 	}
 	auto prepared = std::const_pointer_cast<RigSnapshot>(snapshot);
+	if (reorder) prepared->ReorderedFromRevision = accepted->Revision;
 	prepared->MembershipChange = true;
 	prepared->TopologyRevision = snapshot->Revision;
 	prepared->StationDescriptors = std::move(descriptors);
@@ -466,7 +494,10 @@ bool RigCoordinator::PromoteAcknowledged()
 	if (!pending || AudioAcknowledgement() != pending->Revision || InputAcknowledgement() != pending->Revision) return false;
 	if (pending->MembershipChange)
 	{
+		// Keep the snapshot's complete audio inventory while limiting future rig
+		// resolution to local Stations. Remote membership is managed by Scene.
 		_stations = *pending->Stations;
+		std::erase_if(_stations, [](const auto& station) { return station->IsRemote(); });
 		_stationDescriptors = pending->StationDescriptors;
 	}
 	if (pending->RenamedStation)

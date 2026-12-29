@@ -179,11 +179,16 @@ same items are still in place.
   with the other cards highlighted by Manual selection. Wait for the rig
   edit to finish before moving another card. Jamma rejects a move if changing
   card priority would displace an active monitor or change the release key
-  for a shared Manual control.
+  for a shared Manual control. Jamma processes simultaneous Trigger actions
+  in ascending Trigger ID order, including after saving and reopening the rig.
 
 An unselected grip moves just that item. Selection stays intact. Gaps between
 selected items close at an edge and reopen if you reverse the same drag.
 Remote Stations and individual Loops have no grips.
+
+Release held Trigger controls and finish any recording or overdub before
+moving Stations or Trigger cards. If you start a capture as the move is being
+applied, the move can be cancelled so the capture can continue.
 
 **Save session** stores Station and take order in the JAM. **Save Rig** or
 **Save Rig As** stores Trigger card order. Save both after moving both kinds.

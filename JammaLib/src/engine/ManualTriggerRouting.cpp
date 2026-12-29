@@ -13,7 +13,13 @@ void ManualTriggerRouting::PublishRig(std::shared_ptr<const RigSnapshot> rig)
 {
 	std::scoped_lock lock(_mutex);
 	if (!rig || (_rig && rig->Revision <= _rig->Revision)) return;
+	const bool reordered = _rig && rig->ReorderedFromRevision == _rig->Revision;
 	_rig = std::move(rig);
+	if (reordered)
+	{
+		_PublishView();
+		return;
+	}
 	_pointers.clear();
 	std::erase_if(_requested, [&](const auto& id)
 	{
@@ -32,6 +38,18 @@ bool ManualTriggerRouting::Toggle(std::uint64_t revision, const std::string& id)
 	++_request;
 	_Fence();
 	return true;
+}
+
+bool ManualTriggerRouting::CanReorderRig(std::uint64_t revision)
+{
+	std::scoped_lock lock(_mutex);
+	return _rig && revision == _rig->Revision && !_closing && _pointers.empty() &&
+		std::ranges::none_of(_holds, [](const auto& hold) { return !hold.Quarantined; }) &&
+		std::all_of(_rig->Triggers.begin(), _rig->Triggers.end(), [](const auto& trigger)
+		{
+			return !trigger.Instance || (!trigger.Instance->HasPendingControlBoundary() &&
+				trigger.Instance->CanApplyCaptureRouting());
+		});
 }
 
 bool ManualTriggerRouting::PrepareRigChange(std::uint64_t nextRevision)
@@ -234,7 +252,7 @@ bool ManualTriggerRouting::Route(std::uint64_t revision, TriggerInputDomain doma
 	std::vector<NormalDestination>* normalRecipients = nullptr;
 	if (press && allowPress && duplicate == _holds.end())
 	{
-		auto& hold = _holds.emplace_back(Hold{edge.Source, edge.Device, edge.PhysicalValue, press->Control});
+		auto& hold = _holds.emplace_back(Hold{edge.Source, edge.Device, edge.PhysicalValue, press->Control, revision});
 		if (manual)
 		{
 			if (press->Binding.Release()) hold.Releases.push_back(*press->Binding.Release());
@@ -263,6 +281,19 @@ bool ManualTriggerRouting::Route(std::uint64_t revision, TriggerInputDomain doma
 	const auto& normalDispatch = released ? normalPress : normal;
 	if (!manual && allowPress && gateOpen && normalDispatch) normalDispatch(normalRecipients);
 	return manual && press && allowPress;
+}
+
+void ManualTriggerRouting::ReleaseQuarantinedBeforeReorder(std::uint64_t revision,
+	std::uint64_t eventRevision, const PhysicalEdge& edge)
+{
+	std::scoped_lock lock(_mutex);
+	if (!_rig || revision != _rig->Revision || eventRevision >= revision) return;
+	std::erase_if(_holds, [&](const auto& hold)
+	{
+		return hold.Quarantined && hold.PressRevision <= eventRevision &&
+			hold.Source == edge.Source && hold.Device == edge.Device &&
+			std::ranges::any_of(hold.Releases, [&](const auto& release) { return _MatchesRelease(hold, release, edge); });
+	});
 }
 
 void ManualTriggerRouting::RunNormal(std::uint64_t revision, const std::function<void()>& normal)

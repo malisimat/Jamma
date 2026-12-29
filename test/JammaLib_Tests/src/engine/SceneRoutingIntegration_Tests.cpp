@@ -739,6 +739,7 @@ namespace engine
             scene._audioEngine->CloseCallbackAdmission();
             scene._operation.CloseSourceRecoveryGateLocked();
         }
+		static void PumpTriggerStructuralActions(Scene& scene) { scene._PumpTriggerStructuralActions(); }
         static void StartRecording(Scene& scene, const std::shared_ptr<Trigger>& trigger,
             const io::UserConfig& cfg)
         {
@@ -1198,6 +1199,47 @@ TEST_F(SceneRoutingIntegrationTest, ConfiguredMissingMidiSourceCreatesEditableTa
     }
     jobExclusion.unlock();
     scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, SimultaneousCaptureStartsAppendByTriggerIdAcrossRigFileOrders)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto first = Trigger("a", "Keys");
+	auto second = Trigger("z", "Keys");
+	first.CaptureInputs.Midi = {"first"};
+	second.CaptureInputs.Midi = {"second"};
+	for (const bool reversed : {false, true})
+	{
+		SCOPED_TRACE(reversed);
+		auto scene = FreshScene({Station("Keys")}, reversed
+			? std::vector{second, first} : std::vector{first, second});
+		ASSERT_TRUE(scene);
+		auto job = Access::ExcludeJob(*scene);
+		const auto rig = scene->AcceptedRigSnapshot();
+		ASSERT_EQ(reversed ? second.Id : first.Id, rig->Triggers.front().Id);
+		const auto station = scene->SnapshotStations().front();
+		const auto when = utils::Timer::GetTime();
+		io::UserConfig cfg;
+		cfg.Trigger = {0u, 0u};
+		base::Action action;
+		Access::WhileSceneLocked(*scene, [&] {
+			station->BeginCaptureAudioBoundary(0u, 0u, 0u);
+			for (const auto& row : rig->Triggers)
+				ASSERT_TRUE(row.Instance->QueueExternalControlAction(true, true, action, rig->Revision).IsEaten);
+			for (const auto& row : rig->Triggers)
+				row.Instance->OnTick(when, 0u, cfg, std::nullopt, rig->Revision, 0u);
+		});
+		Access::PumpTriggerStructuralActions(*scene);
+		scene->CommitChanges();
+		const auto takes = station->GetLoopTakeSnapshot();
+		ASSERT_EQ(2u, takes.size());
+		ASSERT_FALSE(takes[0]->MidiLoopDevices().empty());
+		ASSERT_FALSE(takes[1]->MidiLoopDevices().empty());
+		EXPECT_EQ("first", takes[0]->MidiLoopDevices().front());
+		EXPECT_EQ("second", takes[1]->MidiLoopDevices().front());
+		job.unlock();
+		scene->Shutdown();
+	}
 }
 
 TEST_F(SceneRoutingIntegrationTest, SuccessfulMidiConnectionLossCancelsCaptureThroughStoppedRecovery)
@@ -1779,6 +1821,14 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 	Settle(scene);
 	const auto moved = scene->AcceptedRigSnapshot();
 	ASSERT_EQ(rig->Revision + 1, moved->Revision);
+	const auto processingIds = [](const engine::RigSnapshot& snapshot) {
+		std::vector<std::string> ids;
+		snapshot.ForEachTriggerInProcessingOrder([&](const auto& row) { ids.push_back(row.Id); });
+		return ids;
+	};
+	const std::vector<std::string> expectedProcessingOrder{"bass-first-id", "bass-second-id", "drums-id"};
+	EXPECT_EQ(expectedProcessingOrder, processingIds(*rig));
+	EXPECT_EQ(expectedProcessingOrder, processingIds(*moved));
 	ASSERT_TRUE(applied(moved->Revision));
 	{
 		auto idle = Access::ExcludeJob(*scene);
@@ -1827,6 +1877,7 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 	ASSERT_TRUE(reopened);
 	const auto members = (*reopened)->SnapshotStations();
 	const auto loaded = (*reopened)->AcceptedRigSnapshot();
+	EXPECT_EQ(expectedProcessingOrder, processingIds(*loaded));
 	Access::WhileSceneLocked(**reopened, [&] {
 		EXPECT_EQ("bass-target", loaded->Triggers.at(2).Instance->GetTakes().at(0).TargetTakeId);
 		auto& controller = Access::Groups(**reopened);

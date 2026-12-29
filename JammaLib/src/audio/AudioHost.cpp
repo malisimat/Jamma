@@ -1097,6 +1097,16 @@ namespace audio
 		auto candidate = _rigTriggerTransitionCandidate.borrow();
 		if (!candidate || candidate->Revision != candidateRevision)
 			return;
+		if (candidate->ReorderedFromRevision == _audioRigRevision &&
+			std::ranges::any_of(snapshot->Triggers, [](const auto& row)
+			{
+				return row.Instance && (row.Instance->HasPendingControlBoundary() ||
+					!row.Instance->CanApplyCaptureRouting());
+			}))
+		{
+			_rejectedRigRevision.store(candidateRevision, std::memory_order_release);
+			return;
+		}
 		for (const auto& retired : candidate->TriggerReplacementChecks)
 		{
 			const auto& trigger = retired.AcceptedInstance;
@@ -1889,12 +1899,11 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 
 		if (_audioAppliedRigSnapshot)
 		{
-			for (const auto& trigger : _audioAppliedRigSnapshot->Triggers)
-			{
+			_audioAppliedRigSnapshot->ForEachTriggerInProcessingOrder([&](const auto& trigger) {
 				if (trigger.Instance)
 					trigger.Instance->OnTick(Timer::GetTime(), numSamps,
 						_tickUserConfig, _preparedStreamParams, _audioRigRevision, static_cast<std::uint32_t>(blockStartSample));
-			}
+			});
 		}
 
 		if (_tickCallback)

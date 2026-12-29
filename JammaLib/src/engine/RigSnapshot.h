@@ -143,6 +143,7 @@ namespace engine
 	struct RigSnapshot
 	{
 		std::uint64_t Revision = 0u;
+		std::uint64_t ReorderedFromRevision = 0u; // Verified pure reorder of this accepted revision.
 		io::RigFile Rig;
 		std::uint64_t TopologyRevision = 0u; // Survives later rig-only publications.
 		bool MembershipChange = false;
@@ -161,8 +162,23 @@ namespace engine
 		RoutingGraph Graph;
 		std::vector<audio::LiveInputRoute> LiveInputRoutes;
 		std::vector<RigSnapshotTrigger> Triggers;
+		// Indices into Triggers, sorted by persistent Trigger ID before publication.
+		// Presentation, input dispatch and monitor validation use their existing order.
+		std::vector<size_t> TriggerProcessingOrder;
 		std::vector<TriggerReplacementCheck> TriggerReplacementChecks;
 		std::vector<TriggerRouteUpdate> TriggerRouteUpdates;
 		RigInputDispatch InputDispatch;
+
+		template<typename Visit>
+		void ForEachTriggerInProcessingOrder(Visit&& visit) const
+		{
+			if (TriggerProcessingOrder.empty())
+			{
+				// Standalone snapshots used by tests may omit the prepared indices.
+				for (const auto& trigger : Triggers) visit(trigger);
+				return;
+			}
+			for (const auto index : TriggerProcessingOrder) visit(Triggers[index]);
+		}
 	};
 }

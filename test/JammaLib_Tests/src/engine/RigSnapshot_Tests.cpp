@@ -6,6 +6,7 @@
 #include "../../../../Jamma/src/RigDefaultSave.h"
 #include "audio/AudioHost.h"
 #include "engine/Station.h"
+#include "engine/StationRemote.h"
 #include "engine/PerformanceGroupService.h"
 #include "engine/PerformanceGroupController.h"
 #include "gui/GuiHud.h"
@@ -759,6 +760,13 @@ TEST_F(RigSnapshotTest, ReorderPreservesStableTriggerInstancesAndDisplayOrder)
 	EXPECT_EQ(accepted->Triggers[1].Instance, staged->Triggers[0].Instance);
 	EXPECT_EQ(accepted->Triggers[0].Instance, staged->Triggers[1].Instance);
 	EXPECT_TRUE(staged->TriggerReplacementChecks.empty());
+	EXPECT_EQ(accepted->Revision, staged->ReorderedFromRevision);
+
+	ASSERT_EQ(engine::RigCoordinator::EditResult::TransitionRejected,
+		coordinator.CompleteTransition(staged->Revision, false, {}));
+	candidate.Name = "Changed with the order";
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(candidate));
+	EXPECT_EQ(0u, coordinator.Staged()->ReorderedFromRevision);
 }
 
 TEST_F(RigSnapshotTest, DeletionAndActivationReplacementAreClassifiedByStableId)
@@ -1103,6 +1111,14 @@ TEST_F(RigSnapshotTest, AudioBoundaryPublishesFreshTriggerTransition)
 	audio::RigAudioBoundaryTestAccess::PublishTransition(host);
 	EXPECT_EQ(0u, host.TransitionReadyRigRevision());
 	EXPECT_EQ(42u, host.RejectedRigRevision());
+
+	auto reorder = std::make_shared<engine::RigSnapshot>();
+	reorder->Revision = 43u;
+	reorder->ReorderedFromRevision = snapshot->Revision;
+	host.RequestRigTriggerTransition(reorder->Revision, snapshot, reorder);
+	audio::RigAudioBoundaryTestAccess::PublishTransition(host);
+	EXPECT_EQ(0u, host.TransitionReadyRigRevision());
+	EXPECT_EQ(reorder->Revision, host.RejectedRigRevision());
 }
 
 TEST_F(RigSnapshotTest, ReplacementKeepsLatestHistoryForTheSameTriggerId)
@@ -1497,6 +1513,40 @@ TEST_F(RigSnapshotTest, PrependingPreservesReceiverIdentityAndDoesNotCreateTrigg
  coordinator.ApplyPendingAtAudioBoundary();
  ASSERT_TRUE(coordinator.AcknowledgeInput(candidate->Revision)); ASSERT_TRUE(coordinator.PromoteAcknowledged());
  EXPECT_EQ(3u, coordinator.Accepted()->Stations->size());
+}
+
+TEST_F(RigSnapshotTest, StationReorderKeepsRemoteSuffixOutOfFutureRigEdits)
+{
+	auto a = RuntimeStation("A"), b = RuntimeStation("B");
+	engine::StationParams params;
+	params.Name = "Remote";
+	params.Size = { 100u, 100u };
+	const auto remote = std::make_shared<engine::StationRemote>(params,
+		engine::Station::GetMixerParams(params.Size, audio::MergeMixBehaviourParams{}));
+	auto rig = EmptyRig();
+	rig.Triggers = { TriggerDescriptor("first", "A") };
+	engine::RigCoordinator coordinator;
+	ASSERT_TRUE(coordinator.BuildInitial(rig, { StationDescriptor("A"), StationDescriptor("B") },
+		{ a, b }, 0u, {}, {}, {}));
+	const auto initial = coordinator.Accepted();
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({ b, a, remote }, {}, true));
+	const auto moved = coordinator.Staged();
+	ASSERT_TRUE(moved->Stations);
+	EXPECT_EQ((std::vector<std::shared_ptr<engine::Station>>{ b, a, remote }), *moved->Stations);
+	EXPECT_EQ(initial->Revision, moved->ReorderedFromRevision);
+	EXPECT_EQ(a, moved->Triggers[0].BoundReceiver);
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.CompleteTransition(moved->Revision, true, {}));
+	coordinator.ApplyPendingAtAudioBoundary();
+	ASSERT_TRUE(coordinator.AcknowledgeInput(moved->Revision));
+	ASSERT_TRUE(coordinator.PromoteAcknowledged());
+
+	auto edit = moved->Rig;
+	edit.Triggers.front().StationTarget = "Remote";
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(edit));
+	const auto edited = coordinator.Staged();
+	EXPECT_EQ((std::vector<std::shared_ptr<engine::Station>>{ b, a }), *edited->Stations);
+	EXPECT_FALSE(edited->Triggers.front().BoundReceiver);
+	EXPECT_EQ(0u, edited->ReorderedFromRevision);
 }
 
 TEST_F(RigSnapshotTest, StationRenamePromotesOnlyAcknowledgedMetadataAndPreservesIdentity)

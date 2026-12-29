@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -99,6 +100,37 @@ protected:
 	}
 };
 
+TEST_F(ManualTriggerRoutingTest, ReorderWaitsForHoldsAndPreservesIdleManualSelection)
+{
+	Apply({"a", "b"});
+	ASSERT_TRUE(Routing.CanReorderRig(Revision));
+	ASSERT_TRUE(Key(DitchA, true));
+	EXPECT_FALSE(Routing.CanReorderRig(Revision));
+	ASSERT_TRUE(Key(DitchA, false));
+	Settle();
+	ASSERT_TRUE(Routing.CanReorderRig(Revision));
+
+	const auto quarantined = engine::ManualTriggerRouting::PhysicalEdge{
+		engine::TRIGGER_KEY, First, 1u, First, "", TimeUsec, {}, {}};
+	EXPECT_TRUE(Routing.Route(Revision, engine::TRIGGER_INPUT_UI, quarantined, true, false, {}));
+	EXPECT_TRUE(Routing.CanReorderRig(Revision));
+
+	auto reordered = std::make_shared<engine::RigSnapshot>(*Rig);
+	reordered->Revision = Revision + 1u;
+	reordered->ReorderedFromRevision = Revision;
+	std::swap(reordered->Triggers[0], reordered->Triggers[1]);
+	Rig = reordered;
+	Routing.PublishRig(Rig);
+	EXPECT_EQ(reordered->Revision, Routing.Applied()->RigRevision);
+	EXPECT_EQ((std::vector<std::string>{ "b", "a" }), Routing.Applied()->Selected);
+	EXPECT_TRUE(Routing.CanReorderRig(reordered->Revision));
+	EXPECT_TRUE(Key(First, true)); // Duplicate down remains quarantined.
+	EXPECT_TRUE(Routing.CanReorderRig(reordered->Revision));
+	EXPECT_TRUE(Key(First, false));
+	EXPECT_TRUE(Key(First, true)); // New physical hold reaches the same selected Triggers.
+	EXPECT_FALSE(Routing.CanReorderRig(reordered->Revision));
+}
+
 TEST_F(ManualTriggerRoutingTest, ConfiguredSourcesFanOutToSelectedRowsWithEmptyLocalBindings)
 {
 	Binding(engine::TRIGGER_CONTROL_ACTIVATE, engine::TRIGGER_SERIAL, 5u, 5u, "pedals");
@@ -127,6 +159,43 @@ TEST_F(ManualTriggerRoutingTest, ConfiguredSourcesFanOutToSelectedRowsWithEmptyL
 	ASSERT_EQ(SecondReceiver->Actions().size(), 2u);
 	EXPECT_EQ(FirstReceiver->Actions().back().ActionType, TriggerAction::TRIGGER_REC_END);
 	EXPECT_FALSE(A->IsDitchInputDown());
+}
+
+TEST_F(ManualTriggerRoutingTest, StaleReleaseClearsOnlyQuarantinedHoldsItCouldHaveFollowed)
+{
+	const std::string keys = "keys", pedals = "pedals";
+	const auto note = Trigger::MidiValueOnChannel(0x103cu, 1u);
+	Binding(engine::TRIGGER_CONTROL_ACTIVATE, engine::TRIGGER_MIDI, note, note, keys);
+	Binding(engine::TRIGGER_CONTROL_ACTIVATE, engine::TRIGGER_SERIAL, 5u, 5u, pedals);
+	Routing.PublishRig(Rig);
+	using Edge = engine::ManualTriggerRouting::PhysicalEdge;
+	const std::array presses{Edge{engine::TRIGGER_MIDI, note, 1u, note, keys, TimeUsec, {}, {}},
+		Edge{engine::TRIGGER_SERIAL, 5u, 1u, 5u, pedals, TimeUsec, {}, {}}};
+	for (const auto& press : presses)
+		Routing.Route(Revision, engine::TRIGGER_INPUT_JOB, press, true, false, {});
+
+	auto reordered = std::make_shared<engine::RigSnapshot>(*Rig);
+	reordered->Revision = Revision + 1u;
+	reordered->ReorderedFromRevision = Revision;
+	Routing.PublishRig(reordered);
+	for (const auto& press : presses)
+	{
+		auto release = press;
+		release.State = 0u;
+		int dispatched = 0;
+		const auto normal = [&](auto*) { ++dispatched; };
+		Routing.ReleaseQuarantinedBeforeReorder(reordered->Revision, Revision, press);
+		Routing.Route(reordered->Revision, engine::TRIGGER_INPUT_JOB, press, true, true, normal);
+		EXPECT_EQ(0, dispatched);
+		Routing.ReleaseQuarantinedBeforeReorder(reordered->Revision, Revision, release);
+		Routing.Route(reordered->Revision, engine::TRIGGER_INPUT_JOB, press, true, false, {});
+		Routing.ReleaseQuarantinedBeforeReorder(reordered->Revision, Revision, release);
+		Routing.Route(reordered->Revision, engine::TRIGGER_INPUT_JOB, press, true, true, normal);
+		EXPECT_EQ(0, dispatched);
+		Routing.Route(reordered->Revision, engine::TRIGGER_INPUT_JOB, release, true, true, normal);
+		Routing.Route(reordered->Revision, engine::TRIGGER_INPUT_JOB, press, true, true, normal);
+		EXPECT_EQ(1, dispatched);
+	}
 }
 
 TEST_F(ManualTriggerRoutingTest, IndependentActivateHoldsAndStaleStop)

@@ -8,6 +8,7 @@
 #include <thread>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 #include <memory>
@@ -1128,6 +1129,7 @@ TEST(TriggerPredelayStation, TooShortSignedCaptureRejectedBeforePlayback)
 
 #include "midi/MidiRouter.h"
 #include "engine/RigSnapshot.h"
+#include "StationMidiInstrumentTestSupport.h"
 
 namespace midi
 {
@@ -1163,6 +1165,23 @@ namespace midi
             ingress.RoutingGeneration = 1u;
             ASSERT_TRUE(router._midiInputs.load()->at(slot)->Ingress.Push(ingress));
         }
+        static void PushLive(MidiRouter& router, const MidiEvent& event)
+        {
+            const auto routes = router._rigInputDispatch.load();
+            const auto endpoint = router._midiInputs.load()->front();
+            ASSERT_TRUE(endpoint->LiveIngress.Push({
+                event, routes->Revision, routes->LiveMidi.Generation, endpoint->NextLiveSequence++ }));
+        }
+        static std::shared_ptr<const engine::RigSnapshot> Publish(MidiRouter& router,
+            std::uint64_t revision, std::uint64_t reorderedFrom = 0u)
+        {
+            auto rig = std::make_shared<engine::RigSnapshot>(*router._rigInputDispatch.load()->Snapshot);
+            rig->Revision = revision;
+            rig->ReorderedFromRevision = reorderedFrom;
+            router.PublishRigInputDispatch(rig);
+            return rig;
+        }
+        static void DispatchLive(MidiRouter& router) { router._DispatchAvailableLiveMidi(); }
         static std::int64_t ArmBoundary(const MidiRouter& router) { return router._triggerLearnStartMicros; }
         static void Serial(MidiRouter& router, const std::string& device, bool down)
         { ASSERT_TRUE(router._serialIngress.Push({{&device, 7u, down},1u,++router._serialEnqueueSequence})); }
@@ -1171,6 +1190,42 @@ namespace midi
         static void PublishLiveOverride(MidiRouter& router, std::uint8_t channel, bool affectsLive)
         { router._PublishLiveMidiInputConfig(1u, channel, affectsLive); }
     };
+}
+
+TEST(MidiRouterRigReorder, DeliversQueuedLiveReleasesAcrossConsecutiveReorders)
+{
+    using namespace test::station_midi;
+    using Access = midi::MidiRouterCaptureTestAccess;
+    auto station = MakeStation("rig-reorder-live");
+    auto plugin = AddPlugin(station, L"rig-reorder-live.dll");
+    midi::MidiRouter router;
+    Access::Setup(router, station);
+    Access::PushLive(router, MidiEvent::MakeNoteOn(16u, 0u, 60u, 100u));
+    Access::PushLive(router, {32u, 0xb0u, 64u, 127u});
+    Access::DispatchLive(router);
+    RenderStationBlock(station, 0u);
+    ASSERT_EQ(2u, plugin->Events.size());
+    plugin->Events.clear();
+
+    Access::PushLive(router, MidiEvent::MakeNoteOff(144u, 0u, 60u));
+    Access::Publish(router, 2u, 1u);
+    Access::PushLive(router, {160u, 0xb0u, 64u, 0u});
+    const auto reordered = Access::Publish(router, 3u, 2u);
+    router.PublishRigInputDispatch(reordered);
+    Access::DispatchLive(router);
+    RenderStationBlock(station, 128u);
+    ASSERT_EQ(2u, plugin->Events.size());
+    EXPECT_TRUE(plugin->Events[0].IsNoteOff());
+    EXPECT_EQ(64u, plugin->Events[1].data1);
+    EXPECT_EQ(0u, plugin->Events[1].data2);
+    plugin->Events.clear();
+
+    Access::PushLive(router, MidiEvent::MakeNoteOn(272u, 0u, 62u, 100u));
+    Access::Publish(router, 4u);
+    Access::Publish(router, 5u, 4u);
+    Access::DispatchLive(router);
+    RenderStationBlock(station, 256u);
+    EXPECT_TRUE(plugin->Events.empty());
 }
 
 TEST(TriggerPredelayStation, PunchKeepsMidiArrivingBetweenAudioCallbacks)
@@ -1229,9 +1284,17 @@ TEST(TriggerPredelayStation, PunchKeepsMidiArrivingBetweenAudioCallbacks)
     const auto now = punch + blockSize;
     // The device clock extrapolates from the last completed callback. The
     // next callback has not yet published the source rate for these notes.
-    midi::MidiRouterCaptureTestAccess::Push(router, 0u, midi::MidiEvent::MakeNoteOn(now + 32u, 0u, 64u, 90u));
+    midi::MidiRouterCaptureTestAccess::Push(router, 0u, midi::MidiEvent::MakeNoteOn(now + 32u, 0u, 64u, 90u),
+        (std::numeric_limits<std::int64_t>::max)());
     midi::MidiRouterCaptureTestAccess::Push(router, 0u, midi::MidiEvent::MakeNoteOff(now + 96u, 0u, 64u));
+    midi::MidiRouterCaptureTestAccess::Publish(router, 2u, 1u);
+    midi::MidiRouterCaptureTestAccess::Publish(router, 3u, 2u);
+    router.RequestTriggerLearn({10u, 1u, 3u});
     router.PumpMidi({station}, now, config, params);
+    const auto learn = router.TriggerLearnObservation();
+    ASSERT_TRUE(learn);
+    EXPECT_TRUE(learn->Armed);
+    EXPECT_FALSE(learn->Binding);
     ASSERT_FALSE(take->IsCaptureCancelled());
     advance(now, blockSize);
     router.PumpMidi({station}, now + blockSize, config, params);
