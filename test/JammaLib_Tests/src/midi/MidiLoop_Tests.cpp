@@ -843,3 +843,55 @@ TEST(MidiLoop, ArpSamplesDistinctVoicingAndClipsAtPedalUp) {
 	EXPECT_EQ(100u, voices[3].Attack.sampleOffset);
 	EXPECT_EQ(20u, voices[3].Duration);
 }
+
+TEST(MidiLoop, ArpRepeatsAcrossChordsAndRetriggersAtWrapWithoutEditingDryNotes) {
+	auto loop = std::make_unique<MidiLoop>(44100.f, 0);
+	std::vector<MidiEvent> raw;
+	for (unsigned bar = 0; bar < 2; ++bar)
+		for (auto pitch : {60, 64, 67}) {
+			raw.push_back(MidiEvent::MakeNoteOn(bar * 8000, 1, pitch + bar, 87));
+			raw.push_back(MidiEvent::MakeNoteOff((bar + 1) * 8000, 1, pitch + bar));
+		}
+	loop->ReplaceRecordedEvents(raw.data(), raw.size(), 16000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 2000;
+	grid.Fraction = MidiQuantisationFraction::Half;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	midi::ArpLesson lesson;
+	for (auto key : {60, 62, 61, 71, 60}) {
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 0, key, key == 62 ? 110 : 40));
+		lesson.Accept(MidiEvent::MakeNoteOff(0, 0, key));
+	}
+	auto pattern = lesson.Finish();
+	pattern.Gate = 100;
+	ASSERT_TRUE(loop->SetArp(pattern));
+	const auto projected = loop->ProjectPlaybackEvents();
+	MidiLoopCapturingSink sink;
+	loop->ReadBlock(0, 32001, sink);
+	ASSERT_EQ(26u, projected.size());
+	ASSERT_EQ(53u, sink.events.size());
+	for (unsigned lap = 0; lap < 2; ++lap)
+		for (unsigned i = 0; i < projected.size(); ++i) {
+			const auto& e = sink.events[lap * projected.size() + i];
+			EXPECT_EQ(lap * 16000 + projected[i].sampleOffset, e.sampleOffset);
+			EXPECT_EQ(projected[i].status, e.status);
+			if (!e.IsNoteOn()) continue;
+			const auto k = (e.sampleOffset % 16000) / 1000;
+			EXPECT_NE(3u, k % 5);
+			EXPECT_EQ(((k >= 8) + std::array{60, 67, 64, 0, 60}.at(k % 5)), e.data1);
+			EXPECT_EQ(k % 5 == 1 ? 110 : 40, e.data2);
+		}
+	sink.Clear();
+	loop->RequestRelocationChase();
+	loop->ReadBlock(1100, 1, sink);
+	ASSERT_FALSE(sink.events.empty());
+	EXPECT_EQ(110, sink.events.back().data2);
+	pattern.Enabled = false;
+	ASSERT_TRUE(loop->SetArp(pattern));
+	sink.Clear();
+	loop->ReadBlock(1101, 1, sink);
+	ASSERT_EQ(4u, sink.events.size());
+	EXPECT_TRUE(sink.events.front().IsNoteOff());
+	EXPECT_EQ(87, sink.events.back().data2);
+	EXPECT_EQ(raw.size(), loop->EventCount());
+}

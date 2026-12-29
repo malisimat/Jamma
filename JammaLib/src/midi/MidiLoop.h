@@ -14,6 +14,7 @@
 #include "../graphics/MidiModel.h"
 #include "../../include/Constants.h"
 #include "MidiEvent.h"
+#include "MidiArp.h"
 #include "MidiQuantisation.h"
 #include "../base/PublishedAudioSnapshot.h"
 #include "../audio/PlaybackRate.h"
@@ -285,6 +286,13 @@ namespace midi
 		};
 		struct PlaybackSnapshot
 		{
+			// Dry source and editor indices remain on the outer image. Only the
+			// effective reader follows this child, under the same slot lease.
+			std::unique_ptr<PlaybackSnapshot> Generated;
+			std::vector<VoiceToken> SourceTokens;
+			std::optional<ArpPattern> Pattern;
+			MidiQuantisationSettings TakeGrid{};
+			bool ChaseChange = false;
 			std::array<MidiEvent, DefaultCapacity> Raw{};
 			VoiceTokens Tokens{};
 			std::array<std::uint16_t, DefaultCapacity> RawOwners{};
@@ -416,6 +424,8 @@ namespace midi
 		// publication leaves the completed source and playback unchanged.
 		bool PublishEdit(const EditState& state, EditState* accepted = nullptr, std::uint64_t* acceptedRevision = nullptr) noexcept;
 		// Job-side diagnostics: read the event currently published for playback.
+		bool SetArp(const std::optional<ArpPattern>& pattern);
+		std::optional<ArpPattern> Arp() const noexcept;
 		bool TryGetPlaybackEvent(std::size_t index, MidiEvent& ev) const noexcept;
 		// Off callback, after capture readers stop. Includes the seam chase
 		// and explicit releases for an editable, bounded source.
@@ -544,7 +554,8 @@ namespace midi
 			const MidiQuantisationSettings& quantisation,
 			std::uint64_t transportStart, bool sourceChanged = true,
 			bool inheritActiveGrid = false, bool ownerGateHeld = false,
-			PublicationKind kind = PublicationKind::Recovery, const VoiceTokens* tokens = nullptr) noexcept;
+			PublicationKind kind = PublicationKind::Recovery, const VoiceTokens* tokens = nullptr,
+			const MidiQuantisationSettings* takeGrid = nullptr) noexcept;
 		// Owner-side completion only. An active callback reader releases its pool
 		// slot independently; never call this from an audio callback.
 		void PublishCompletionWithRetry(const MidiEvent* raw, std::size_t count,
@@ -553,6 +564,9 @@ namespace midi
 		static void ClassifyUnmatchedStarts(PlaybackSnapshot& snapshot) noexcept;
 		static bool MergePlaybackSeamNotes(PlaybackSnapshot& snapshot);
 		void ReconcileHeldVoices(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept;
+		std::optional<ArpPattern> _arp;
+		bool BuildArpView(PlaybackSnapshot& dry);
+		const PlaybackSnapshot* AcquireEffectiveSnapshot() const noexcept;
 		const PlaybackSnapshot* AcquirePlaybackSnapshot() const noexcept;
 		void ReleasePlaybackSnapshot() const noexcept;
 
