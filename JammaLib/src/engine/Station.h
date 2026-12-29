@@ -1,4 +1,5 @@
 #pragma once
+#include "../audio/ProgramFx.h"
 #include "../audio/RackMix.h"
 #include "StationLiveRacks.h"
 #include "../audio/InputHistory.h"
@@ -202,6 +203,7 @@ namespace engine
 		}
 		// Returns true if this station receives audio from a remote ninjam user.
 		// Overriding this instead of dynamic_cast keeps the audio callback path safe.
+		audio::SendGain FxSend;
 		virtual bool IsRemote() const noexcept { return false; }
 		void BeginMembershipRemoval(); // Job owner, after input producer closure.
 		void SetMembershipRemoving(bool removing) noexcept { _membershipRemoving.store(removing, std::memory_order_release); }

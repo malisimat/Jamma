@@ -359,6 +359,9 @@
     <ClInclude Include="src\audio\LiveInputMonitor.h">
       <Filter>src\audio</Filter>
     </ClInclude>
+    <ClInclude Include="src\audio\ProgramFx.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
     <ClInclude Include="src\audio\StereoLinks.h">
       <Filter>src\audio</Filter>
     </ClInclude>
@@ -723,6 +726,9 @@
     <ClInclude Include="src\gui\TriggerLearnController.h"><Filter>src\gui</Filter></ClInclude>
     <ClInclude Include="src\io\TriggerBindingLearn.h"><Filter>src\io</Filter></ClInclude>
     <ClInclude Include="src\gui\VstRackControls.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\FxPanel.h">
       <Filter>src\gui</Filter>
     </ClInclude>
     <ClInclude Include="src\vst\VstRackSlot.h">
@@ -1114,6 +1120,9 @@
     <ClCompile Include="src\audio\LiveInputMonitor.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>
+    <ClCompile Include="src\audio\ProgramFx.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
     <ClCompile Include="src\audio\StationOutputRoutes.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>
@@ -1320,6 +1329,9 @@
     </ClCompile>
     <ClCompile Include="src\gui\GuiVstRack.cpp"><Filter>src\gui</Filter></ClCompile>
     <ClCompile Include="src\gui\VstRackControls.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\FxPanel.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClInclude Include="src\engine\QuantisationTiming.h">

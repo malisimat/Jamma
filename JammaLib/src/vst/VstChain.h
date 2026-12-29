@@ -29,6 +29,9 @@ namespace vst
 		// Scratch is owned by the caller's
 		// callback state, so concurrent snapshot readers never share mutable buses.
 		// False when a required processor missed the block. The normal mix still runs.
+		bool PendingProgramEdits() const noexcept;
+		bool CanProcessProgram() const noexcept;
+		bool ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time) noexcept;
 		bool ProcessRack(float* const* channels, float* const* instrumentScratch,
 			int numChannels, int numSamples, bool routeMidi = true) noexcept;
 		// Preserve the mono host adapter (including its established output folding).

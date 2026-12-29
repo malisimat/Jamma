@@ -238,21 +238,22 @@ public:
 	// The editor is the sole producer and the audio callback the sole consumer.
 	// This uses the same lock-free handoff as MIDI ingress and holds 255 edits.
 	midi::MidiQueue<256, ControllerEdit> controllerEditQueue;
+	std::atomic<bool> lostEditorPoint{false};
+	bool verifiedStereo = false;
 
 	void PrepareProcessBlock() noexcept
 	{
 		ControllerEdit edit;
-		while (controllerEditQueue.Pop(edit))
+		for (auto pending = controllerEditQueue.Size(); pending && controllerEditQueue.Pop(edit); --pending)
 		{
 			int32 queueIndex = -1;
 			auto* queue = inputParameterChanges->addParameterData(static_cast<ParamID>(edit.paramId), queueIndex);
 			if (queue)
 			{
 				int32 pointIndex = -1;
-				queue->addPoint(0, static_cast<ParamValue>(edit.value), pointIndex);
+				if (queue->addPoint(0, static_cast<ParamValue>(edit.value), pointIndex) == kResultOk) continue;
 			}
-			// Fixed-capacity queue full: drop silently, consistent with the
-			// existing fixed-capacity RT policy elsewhere in this file.
+			lostEditorPoint.store(true, std::memory_order_release);
 		}
 	}
 
@@ -720,6 +721,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	}
 	_impl->processor = IPtr<IAudioProcessor>(rawProcessor, false);
 
+	_impl->verifiedStereo = inputBusCount == 1 && outputBusCount == 1;
 	if (inputBusCount > 0 || outputBusCount > 0)
 	{
 		SpeakerArrangement inputArrangement = 0;
@@ -750,6 +752,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 			SpeakerArrangement actualInputArrangement = SpeakerArr::kMono;
 			if (_impl->processor->getBusArrangement(kInput, 0, actualInputArrangement) == kResultOk)
 				_impl->inputChannels = (std::max)(int32{ 1 }, SpeakerArr::getChannelCount(actualInputArrangement));
+			else _impl->verifiedStereo = false;
 		}
 
 		if (outputBusCount > 0)
@@ -757,6 +760,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 			SpeakerArrangement actualOutputArrangement = SpeakerArr::kMono;
 			if (_impl->processor->getBusArrangement(kOutput, 0, actualOutputArrangement) == kResultOk)
 				_impl->outputChannels = (std::max)(int32{ 1 }, SpeakerArr::getChannelCount(actualOutputArrangement));
+			else _impl->verifiedStereo = false;
 		}
 
 		std::cout << "[Vst3Plugin] Active layout after setBusArrangements: input=" << _impl->inputChannels
@@ -1166,6 +1170,17 @@ void Vst3Plugin::_ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t n
 		FoldOutputToMono(_impl->outputChannelPtrs.data(), _impl->outputChannels, numSamples, leftBuf);
 #else
 	(void)leftBuf; (void)rightBuf; (void)numSamples; (void)stereo;
+#endif
+}
+
+bool Vst3Plugin::StereoEffect() const noexcept
+{
+#ifdef JAMMA_VST3_ENABLED
+	return Role() == RenderRole::Effect && !_midiOnly && _impl && _impl->verifiedStereo &&
+		_impl->inputChannels == 2 && _impl->outputChannels == 2 &&
+		!_impl->lostEditorPoint.load(std::memory_order_acquire) && !_impl->controllerEditQueue.DroppedCount();
+#else
+	return false;
 #endif
 }
 

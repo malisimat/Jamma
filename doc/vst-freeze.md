@@ -62,3 +62,6 @@ capture with notes and sustain, let it retry, then play over the print.
 Listen through entry, wrap and wake. Drag a take fader, change a plug-in
 parameter, overdub, Ditch and reopen the saved JAM. Check the snowflake,
 frame and scrolling at each display scale in use.
+
+FX A receives the audible Station mix after print substitution. A send or
+return change leaves the print intact. The shared tail stays outside prints.

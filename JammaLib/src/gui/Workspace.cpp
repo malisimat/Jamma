@@ -48,7 +48,7 @@ base::PointerCursor Workspace::CursorHint(bool altHeld) const
 	}
 }
 
-void Workspace::InitializeRacks(VstRackControls::Host host)
+void Workspace::InitializeRacks(VstRackControls::Host host, audio::AudioHost* audio)
 {
 	// Hover is presentation only. Pointer picking may reapply it every frame.
 	host.HoverStatus = [this](std::string text) {
@@ -59,8 +59,10 @@ void Workspace::InitializeRacks(VstRackControls::Host host)
 		show(std::move(text));
 	};
 	host.Popups = &_popupManager;
+	if (audio) _fx = std::make_shared<FxPanel>(host, *audio);
 	_racks = std::make_unique<VstRackControls>(std::move(host));
 	AddChild(_racks->StationViews());
+	if (_fx) AddChild(_fx);
 }
 
 void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset,
@@ -170,7 +172,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		for (auto& child : _guiChildren)
-			if (child && child != _mainPanel && child != _selectionPanel && child != _hudPanel)
+			if (child && child != _mainPanel && child != _selectionPanel && child != _hudPanel && child != _fx)
 				child->Draw(ctx);
 	}
 	if (_hudPanel) _hudPanel->Draw(ctx);
@@ -179,6 +181,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	if (!_popupManager.HasDialog()) _editor->Draw(ctx);
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
+		if (_fx && !loopEditorEngaged) _fx->Draw(ctx);
 		_mainPanel->Draw(ctx);
 		_selectionPanel->Draw(ctx);
 	}
@@ -548,6 +551,7 @@ void Workspace::InitDynamicResourcesLocked(ResourceLib& resourceLib, const std::
 	if (_hudPanel)
 		_hudPanel->InitResources(resourceLib, false);
 	_racks->StationViews()->InitResources(resourceLib, false);
+	if (_fx) _fx->InitResources(resourceLib, false);
 }
 
 
@@ -596,6 +600,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	UpdateRackVisibilityLocked(stations, _editor->IsEngaged());
 	const bool hideRackControls = _popupManager.HasDialog() || _editor->IsEngaged() || _focusManager.IsEditingText()
 		|| presentation.Quitting || presentation.RigSaveInProgress;
+	if (_fx) _fx->UpdateLocked(static_cast<base::SelectDepth>(depth), _size, !hideRackControls);
 	if (_racks->UpdateLocked(static_cast<base::SelectDepth>(depth), _viewProj, _size, !hideRackControls)) _pointer.InvalidateHover();
 	if (hideRackControls)
 		_pointer.OnSubtreeHidden(_racks->StationViews(), _focusManager);
@@ -1189,7 +1194,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 		_editor->CancelInput();
 		return _popupManager.OnAction(action);
 	}
-	const std::array<std::shared_ptr<GuiElement>, 2> panels{ _selectionPanel, _mainPanel };
+	const std::array<std::shared_ptr<GuiElement>, 3> panels{ _selectionPanel, _mainPanel, _fx };
 	if (auto panelResult = _pointer.RoutePanels(action, panels,
 		EditControlsSuppressed() || _camera.IsBackgroundDragging() || _isSceneTouching
 			|| _editor->OwnsPointer() || _editor->IsOrbitDragging() || _interaction.OwnsPointer()))
@@ -1249,7 +1254,7 @@ void Workspace::OnSettingsHidden(const std::shared_ptr<base::GuiElement>& subtre
 
 std::optional<actions::ActionResult> Workspace::_RouteSettingsTouch(actions::TouchAction action)
 {
-	const std::array<std::shared_ptr<GuiElement>, 2> panels{ _selectionPanel, _mainPanel };
+	const std::array<std::shared_ptr<GuiElement>, 3> panels{ _selectionPanel, _mainPanel, _fx };
 	return _pointer.RoutePanels(action, panels, _focusManager,
 		_camera.IsBackgroundDragging() || _isSceneTouching || _editor->OwnsPointer()
 			|| _editor->IsOrbitDragging() || _interaction.OwnsPointer());
@@ -1328,7 +1333,7 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 	if (std::any_of(guiPath.begin(), guiPath.end(), [this](const auto& element) {
 		const auto shared = element.lock();
 		return nullptr != std::dynamic_pointer_cast<GuiRack>(shared) ||
-			shared == _mainPanel || shared == _selectionPanel || shared == _racks->StationViews();
+			shared == _fx || shared == _mainPanel || shared == _selectionPanel || shared == _racks->StationViews();
 	}))
 		elementPath.clear();
 
@@ -1406,7 +1411,7 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 	const bool guiOwnsHover = std::any_of(nextPath.begin(), nextPath.end(), [this](const auto& element) {
 		const auto shared = element.lock();
 		return nullptr != std::dynamic_pointer_cast<GuiRack>(shared) ||
-			shared == _mainPanel || shared == _selectionPanel;
+			shared == _fx || shared == _mainPanel || shared == _selectionPanel;
 	});
 
 	if (!nextPath.empty() && !guiOwnsHover)
@@ -1586,7 +1591,8 @@ Workspace::MasterCandidate Workspace::_MasterCandidateLocked(const std::vector<s
         }
         return {};
     };
-    const bool gui=(_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(_cursorPos))) ||
+    const bool gui=(_fx && _fx->RouteHitTest(_fx->GlobalToLocal(_cursorPos))) ||
+        (_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(_cursorPos))) ||
         (_selectionPanel && _selectionPanel->RouteHitTest(_selectionPanel->GlobalToLocal(_cursorPos))) ||
         (_hudPanel && _hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(_cursorPos)));
     if(!gui) if(auto hovered=candidate(_hoverElement3d.lock());hovered.Target) return hovered;
@@ -2164,6 +2170,7 @@ void Workspace::ClearReceivers()
 	{
 		_racks->Reset();
 		_racks->StationViews()->DetachGuiOwnershipForRetirement();
+		if (_fx) _fx->DetachGuiOwnershipForRetirement();
 	}
 	_selector->SetReceiver({});
 	if (_stationDeleteDialog) _stationDeleteDialog->SetButtonReceiver({});

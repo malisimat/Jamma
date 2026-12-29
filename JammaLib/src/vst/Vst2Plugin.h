@@ -108,6 +108,7 @@ namespace vst
 		RenderRole Role() const noexcept override { return _role; }
 		MidiInputCapabilities MidiInput() const noexcept override { return _midiInput; }
 		bool HasMidiOutput() const noexcept override { return _midiOutput.load(std::memory_order_relaxed); }
+		bool StereoEffect() const noexcept override;
 		unsigned int HostedChannelCount() const noexcept override { return _requestedChannels > 0 ? static_cast<unsigned int>(_requestedChannels) : 0u; }
 		const std::string& Name() const noexcept override { return _name; }
 

@@ -17,6 +17,7 @@
 namespace audio
 {
 	class LiveInputMonitor;
+	class ProgramFx;
 
 	class MixBehaviourParams {};
 
@@ -253,7 +254,7 @@ namespace audio
 		void WriteBlock(const std::shared_ptr<base::MultiAudioSink>& dest,
 			const float* srcBuf,
 			unsigned int numSamps, const std::span<const unsigned int>* stationOutputs = nullptr,
-			LiveInputMonitor* monitor = nullptr, const double* target = nullptr);
+			LiveInputMonitor* monitor = nullptr, const double* target = nullptr, ProgramFx* fx = nullptr);
 		void Offset(unsigned int numSamps, const double* target = nullptr);
 		void SetChannels(std::vector<unsigned int> channels);
 		// Owner-side readback of wire and merge output routing.

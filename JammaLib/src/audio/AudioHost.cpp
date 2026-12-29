@@ -1862,6 +1862,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		const bool monitor = _liveInputMonitor.BeginBlock(outBuf ? inBuf : nullptr,
 			audioStreamParams.NumInputChannels, numSamps, _audioRigRevision, monitorRoutes);
 		if (monitor) dacContext.Monitor = &_liveInputMonitor;
+		if (outBuf && Fx.Begin(audioStreamParams.NumOutputChannels, numSamps,
+			audioStreamParams.SampleRate, audioStreamParams.BufSize)) dacContext.Fx = &Fx;
 		if (outBuf)
 			std::fill(outBuf, outBuf + numSamps * audioStreamParams.NumOutputChannels, 0.0f);
 		for (const auto& station : stations)
@@ -1880,6 +1882,26 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 				audioStreamParams.NumOutputChannels, inBuf, audioStreamParams.NumInputChannels, numSamps,
 				audioStreamParams.SampleRate, blockStartSample);
 			publishNinjamTiming(remoteTiming);
+		}
+		if (outBuf)
+		{
+			vst::HostTimeState time;
+			time.samplePos = timingClock ? timingClock->SceneSamplePos() : blockStartSample;
+			time.sampleRate = audioStreamParams.SampleRate;
+			time.isPlaying = true;
+			if (timingClock)
+			{
+				const auto position = timingClock->CurrentMusicalPosition(audioStreamParams.SampleRate);
+				if (position.IsValid)
+				{
+					time.hasPpqPos = true;
+					time.ppqPos = position.Ppq;
+					time.tempo = position.Tempo;
+					time.bpi = position.BeatsPerInterval;
+					time.musicalPositionChanged = position.PositionChanged;
+				}
+			}
+			Fx.Finish(outBuf, time);
 		}
 		if (outBuf)
 			MixMetronome(outBuf, audioStreamParams.NumOutputChannels, numSamps,

@@ -64,3 +64,17 @@ Punch-in releases the recorded source's notes and sustain pedal through their pl
 Each take and audio Loop saves its own performer mute in `muted`. A take gates its recorded MIDI. Older JAMs without a take flag load that take unmuted. A legacy audio Loop's combined flag remains a performer mute because the file cannot distinguish why it was silent.
 
 A completed replacement saves `replacementSourceTakeId`. The source saves `replacementMuted`, and an individually auditioned audio Loop saves `replacementAuditioned`. Loading restores all claims before applying auditions, even if the current Rig has different triggers. Trigger history alone never creates a claim. Ditch releases only the discarded replacement's claim and leaves performer mutes intact.
+
+## Stereo program return
+
+Open **FX A** and use **+** to load a stereo effect. The first effect must
+produce wet audio only. Disable its internal dry signal and internal bypass
+before clicking **Confirm 100% wet**. Click a slot to open the editor, drag
+its handle to move it, or Alt-click to remove it. Structural edits mute the
+return until confirmed again. This first stage accepts zero reported latency.
+
+Select a local Station. The left slider sends its final playback on DAC 1/2
+to the common return, and the right slider trims the wet sum. **Zero send**
+closes the input while repeats continue. Other DACs, direct ADC monitoring,
+the click, NINJAM export and loop capture bypass the return. Performance
+recording includes the return.

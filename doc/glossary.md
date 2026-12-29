@@ -111,3 +111,9 @@ Audio-callback work must remain bounded, allocation-free, exception-free, lock-f
 | Mailbox | A bounded coherent cross-thread latest-value transport. A mailbox carries authority or observations owned elsewhere; it does not acquire ownership itself. |
 
 Do not merge these concepts merely because their numeric units match. Any simplification must preserve behavior for unequal loop lengths, intentional offsets, reconnects, delayed observations, and `NoSync` invalidation.
+
+### Program output
+
+AudioHost owns the session's ProgramFx render boundary. FX A is a shared
+stereo return. Each local Station owns its own send and taps only the audible
+post-master, post-bus-fade contribution to DAC 1/2.

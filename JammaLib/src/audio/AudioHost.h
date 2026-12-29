@@ -161,6 +161,7 @@ namespace audio
 		}
 		
 		AudioDevice* GetDevice() const { return _audioDevice.get(); }
+		ProgramFx Fx;
 		OutputRecorder& Recording() noexcept { return *_outputRecorder; }
 		// Both control owners have stopped or have yet to start their callbacks.
 		void TransferRecordingTo(AudioHost& successor) noexcept;

@@ -455,6 +455,8 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 	auto* monitor = !trigger && dac ? dac->Monitor : nullptr;
 	if (monitor && !monitor->SelectStation(this)) monitor = nullptr;
 	const bool monitorMuted = monitor && RetainedMuted();
+	auto* fx = !trigger && dac && !IsRemote() ? dac->Fx : nullptr;
+	if (fx && !fx->BeginSource(FxSend)) fx = nullptr;
 	const auto& mix = state->Mix->Read();
 	const auto* routes = state->OutputRoutes->ReadAtAudioBoundary();
 	for (auto i = 0u; i < channelCount; i++)
@@ -471,7 +473,7 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 		const auto* bus = routes ? &routes->Buses[i] : nullptr;
 		const auto outputs = bus ? std::span<const unsigned int>{bus->Playback} : std::span<const unsigned int>{};
 		const bool monitorBus = monitor && bus && monitor->SelectBus(i, routes->Revision, bus->Monitor, masterLevel, monitorMuted);
-		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, monitorBus ? monitor : nullptr, mix.Target(i));
+		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, monitorBus ? monitor : nullptr, mix.Target(i), fx);
 	}
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);

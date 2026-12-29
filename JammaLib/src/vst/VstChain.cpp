@@ -6,6 +6,7 @@
 ///////////////////////////////////////////////////////////
 
 #include "VstChain.h"
+#include <cmath>
 #include "RackFreeze.h"
 #include "ReservedMidiEvents.h"
 #include <algorithm>
@@ -427,4 +428,40 @@ void VstChain::SendMidiEventToPlugin(size_t index, const midi::MidiEvent& event,
 		IVstPlugin::PluginCallGuard call(*_plugins[index], true);
 		if (call) { _plugins[index]->FlushPendingMidiPanic(); _plugins[index]->TrySendDirectMidiEvent(event, isRealtime); }
 	}
+}
+
+bool VstChain::PendingProgramEdits() const noexcept
+{
+	for (const auto& plugin : _plugins)
+		if (plugin && plugin->HasPendingEditorEdits()) return true;
+	return false;
+}
+
+// Program inserts have no MIDI fanout, instrument summation or width adaptation.
+// A skipped SDK call must never be mistaken for a valid wet buffer.
+bool VstChain::CanProcessProgram() const noexcept
+{
+	for (const auto& plugin : _plugins)
+		if (!plugin || !plugin->IsLoaded() || !plugin->StereoEffect() ||
+			plugin->IsBypassed() || !plugin->AudioEnabled() || plugin->GetLatencySamples() != 0)
+			return false;
+	return true;
+}
+
+bool VstChain::ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time) noexcept
+{
+	if (_plugins.empty() || !CanProcessProgram()) return false;
+	for (const auto& plugin : _plugins)
+	{
+		IVstPlugin::PluginCallGuard guard(*plugin);
+		if (!guard) return false;
+		plugin->UpdateHostTime(time);
+		plugin->BeginMidiBlock(static_cast<std::uint32_t>(time.samplePos), frames);
+		plugin->BeginGeneratedMidi();
+		plugin->ProcessBlockMulti(channels, 2, static_cast<int>(frames));
+		if (!plugin->MidiBlockWasProcessed() || !plugin->StereoEffect() || plugin->GetLatencySamples() != 0) return false;
+		for (auto i = 0u; i < frames; ++i)
+			if (!std::isfinite(channels[0][i]) || !std::isfinite(channels[1][i])) return false;
+	}
+	return true;
 }

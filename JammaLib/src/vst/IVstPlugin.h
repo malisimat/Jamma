@@ -399,6 +399,7 @@ namespace vst
 		virtual RenderRole Role() const noexcept { return RenderRole::Unknown; }
 		virtual MidiInputCapabilities MidiInput() const noexcept { return {}; }
 		// Cached hosted layout established during Load; no SDK discovery.
+		virtual bool StereoEffect() const noexcept { return Role() == RenderRole::Effect && HostedChannelCount() == 2; }
 		virtual unsigned int HostedChannelCount() const noexcept { return 0u; }
 
 		// Capture the full plugin state as an opaque byte blob.

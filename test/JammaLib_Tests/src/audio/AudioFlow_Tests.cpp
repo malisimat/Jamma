@@ -2402,6 +2402,90 @@ private:
 	bool _loaded = false, _bypassed = false, _processed = false;
 };
 
+class ProgramDelay final : public test::InertVstPlugin
+{
+public:
+	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+	unsigned int HostedChannelCount() const noexcept override { return 2u; }
+	bool IsBypassed() const noexcept override { return Bypass; }
+	int GetLatencySamples() const noexcept override { return Latency; }
+	void ProcessBlockMulti(float* const* channels, int32_t, int32_t frames) noexcept override
+	{
+		++Calls;
+		Pending = false;
+		for (int i = 0; i < frames; ++i)
+			for (unsigned int side = 0; side < 2; ++side)
+				std::swap(channels[side][i], Previous[side]);
+	}
+	bool HasPendingEditorEdits() const noexcept override { return Pending; }
+	bool Pending = true;
+	float Previous[2]{};
+	int Calls = 0, Latency = 0;
+	bool Bypass = false;
+};
+
+TEST(AudioCallbackRealtime, SharedWetReturnSumsProgramRoutesOnceAndPreservesTailAndStem)
+{
+	constexpr auto frames = 257u;
+	const audio::AudioStreamParams params{"Test", 48000u, 2u, frames, 0u, 0u, 0u, 3u};
+	audio::AudioHost host(io::UserConfig{});
+	auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(
+		std::vector{MakeStation(3), MakeStation(3)});
+	using Access = audio::AudioHostRealtimeTestAccess;
+	Access::Prepare(host, stations, params);
+	for (const auto& station : *stations)
+	{
+		auto take = station->AddTake();
+		take->Record({}, "program");
+		auto loop = take->AddLoop(0, "program");
+		loop->Record();
+		station->CommitChanges();
+		WriteLoopSamples(loop, std::vector<float>(constants::MaxLoopFadeSamps + 4 * frames, 0.25f));
+		take->Play(constants::MaxLoopFadeSamps, 4 * frames, 0);
+		ASSERT_TRUE(station->RestoreAudioRoutes({{0u, 1u, 2u}, {2u}}));
+		station->CommitChanges();
+		station->FxSend.Set(1.f);
+	}
+	std::array<float, frames * 3> output{};
+	const auto render = [&] { return Access::InvokeCallback(host, output.data(), nullptr, frames); };
+	for (int i = 0; i < 8; ++i) ASSERT_EQ(render(), 0);
+	const auto dry = output;
+	ASSERT_FLOAT_EQ(dry[0], 0.5f);
+	auto delay = std::make_shared<ProgramDelay>();
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(delay);
+	ASSERT_TRUE(host.Fx.Publish(chain, params.SampleRate, frames));
+	ASSERT_EQ(render(), 0);
+	EXPECT_EQ(output, dry);
+	EXPECT_FALSE(delay->Pending);
+	delay->Calls = 0;
+	EXPECT_FALSE(host.Fx.Publish(chain, 96000u, frames));
+	host.Fx.Trim.Set(1.f);
+	host.Fx.Current()->Enabled = true;
+	AudioCallbackAllocationProbe::Counts counts;
+	{
+		AudioCallbackAllocationProbe::Scope probe;
+		render();
+		counts = probe.GetCounts();
+	}
+	EXPECT_EQ(counts.Allocations + counts.Reallocations + counts.Frees, 0u);
+	EXPECT_EQ(delay->Calls, 1);
+	EXPECT_FLOAT_EQ(output[3 * (frames - 1)], 1.f);
+	EXPECT_FLOAT_EQ(output[3 * (frames - 1) + 1], 1.f);
+	EXPECT_FLOAT_EQ(output.back(), dry.back());
+	for (const auto& station : *stations) station->FxSend.Set(0.f);
+	ASSERT_EQ(render(), 0);
+	EXPECT_FLOAT_EQ(output[0], 1.f);
+	EXPECT_FLOAT_EQ(output[3 * (frames - 1)], dry[3 * (frames - 1)]);
+	delay->Bypass = true;
+	ASSERT_EQ(render(), 0);
+	EXPECT_EQ(output, dry);
+	EXPECT_EQ(delay->Calls, 2);
+	delay->Bypass = false;
+	delay->Latency = 1;
+	EXPECT_FALSE(host.Fx.Publish(chain, params.SampleRate, frames));
+}
+
 TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecordingModes)
 {
 	constexpr auto blockFrames = 64u;

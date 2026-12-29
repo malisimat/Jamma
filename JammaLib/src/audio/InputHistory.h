@@ -5,6 +5,7 @@
 namespace audio
 {
     class LiveInputMonitor;
+    class ProgramFx;
 
     // Borrowed only during one audio callback. The owner must not ingest/resize
     // until the render returns. No cursor mutation or sample ownership transfer.
@@ -52,5 +53,6 @@ namespace audio
             double Tempo = 0.0;
             bool operator==(const Transport&) const = default;
         } Timing;
+        ProgramFx* Fx = nullptr;
     };
 }

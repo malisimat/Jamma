@@ -282,6 +282,7 @@
     <ClInclude Include="src\gui\TriggerLearnController.h" />
     <ClInclude Include="src\io\TriggerBindingLearn.h" />
     <ClInclude Include="src\gui\VstRackControls.h" />
+    <ClInclude Include="src\gui\FxPanel.h" />
     <ClInclude Include="src\vst\VstRackSlot.h" />
     <ClInclude Include="src\utils\VecUtils.h" />
     <ClInclude Include="src\utils\MathUtils.h" />
@@ -371,6 +372,7 @@
     <ClInclude Include="src\audio\AudioHost.h" />
     <ClInclude Include="src\audio\OutputRecorder.h" />
     <ClInclude Include="src\audio\LiveInputMonitor.h" />
+    <ClInclude Include="src\audio\ProgramFx.h" />
     <ClInclude Include="src\audio\StereoLinks.h" />
     <ClInclude Include="src\audio\RackMix.h" />
     <ClInclude Include="src\audio\StationOutputRoutes.h" />
@@ -531,6 +533,7 @@
     <ClCompile Include="src\gui\GuiRack.cpp" />
     <ClCompile Include="src\gui\GuiVstRack.cpp" />
     <ClCompile Include="src\gui\VstRackControls.cpp" />
+    <ClCompile Include="src\gui\FxPanel.cpp" />
     <ClCompile Include="src\io\InitFile.cpp" />
     <ClCompile Include="src\io\NetworkSession.cpp" />
     <ClCompile Include="src\io\RigFile.cpp" />
@@ -595,6 +598,7 @@
     <ClCompile Include="src\audio\AudioHost.cpp" />
     <ClCompile Include="src\audio\OutputRecorder.cpp" />
     <ClCompile Include="src\audio\LiveInputMonitor.cpp" />
+    <ClCompile Include="src\audio\ProgramFx.cpp" />
     <ClCompile Include="src\audio\StationOutputRoutes.cpp" />
     <ClCompile Include="src\io\FloatWaveWriter.cpp" />
     <ClCompile Include="src\io\IoInputSubsystem.cpp" />

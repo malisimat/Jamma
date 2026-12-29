@@ -405,6 +405,15 @@ void Vst2Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t num
 	_ProcessAudioBlock(buffers, 2, numSamples, BlockLayout::Stereo);
 }
 
+bool Vst2Plugin::StereoEffect() const noexcept
+{
+#ifdef JAMMA_VST2_ENABLED
+	return Role() == RenderRole::Effect && !_midiOnly && _inputChannels == 2 && _outputChannels == 2;
+#else
+	return false;
+#endif
+}
+
 void Vst2Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannels, int32_t numSamples) noexcept
 {
 	_ProcessAudioBlock(channelBufs, numChannels, numSamples, BlockLayout::Multi);

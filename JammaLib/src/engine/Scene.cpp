@@ -135,7 +135,7 @@ Scene::Scene(SceneParams params,
 		[this]() { CommitChanges(); }, {},
 		[this](std::string title, std::string message, std::string accept) {
 			return _workspace->Notices().Confirm(std::move(title),std::move(message),std::move(accept)); },
-		[this](const std::wstring& error) { ReportRuntimeNotice("VST",utils::EncodeUtf8(error)); }});
+		[this](const std::wstring& error) { ReportRuntimeNotice("VST",utils::EncodeUtf8(error)); }}, _audioEngine.get());
 	_workspace->Initialize(std::move(hudParams), _inputSubsystem->ForcedChannelOverride(),
 		_transportOffsetLoopFrac, _globalMidiQuantState,
 		[this](const auto& subtree) { _workspace->OnSettingsHidden(subtree); },
@@ -1190,6 +1190,10 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
     DisconnectNinjam();
     if(mode==SessionResetMode::RemoveStationVsts)
         for(const auto& station:SnapshotStations()) if(station && !station->IsRemote()) _windowSubsystem->CloseVstEditorsForStation(station);
+    if (auto rack = _audioEngine->Fx.Current())
+        for (std::size_t i = 0; i < rack->Chain->NumPlugins(); ++i)
+            _windowSubsystem->CloseVstEditorForPlugin(rack->Chain->GetPlugin(i));
+    _audioEngine->Fx.ClearAfterDrain();
     _workspace->ResetRackControls();
     _workspace->ResetSessionEditor();
 	_workspace->CancelBackgroundClick({ _sceneMutex, _stations });
@@ -1199,6 +1203,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
 	std::vector<JobAction> retainedJobs;
 	{
 		std::scoped_lock lock(_sceneMutex);
+		for (const auto& station : _stations) { station->FxSend.Set(0.f); station->FxSend.ResetRamp(); }
 		++_ninjamJoinGeneration;
 		++_ninjamTempoRequestId;
 		_deferredRemoteSnapshot.reset();
@@ -1356,6 +1361,7 @@ void Scene::Shutdown(Scene* successor)
 	for (const auto& station : _retiredStations) { station->ReleaseResources(); station->ForceUnloadAllVstPlugins(); }
 	_retiredStations.clear();
 	_audioEngine->Close();
+	_audioEngine->Fx.ClearAfterDrain();
 	_contextualKeyboard.ClearAfterReadersStopped();
 	_rigCoordinator.ReleaseAfterReadersStopped();
 

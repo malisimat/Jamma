@@ -1,4 +1,5 @@
 #include "AudioMixer.h"
+#include "ProgramFx.h"
 #include "LiveInputMonitor.h"
 #include <algorithm>
 #include <cmath>
@@ -134,13 +135,14 @@ void AudioMixer::SetUnmutedLevel(double level)
 void AudioMixer::WriteBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	const float* srcBuf,
 	unsigned int numSamps, const std::span<const unsigned int>* stationOutputs,
-	LiveInputMonitor* monitor, const double* target)
+	LiveInputMonitor* monitor, const double* target, ProgramFx* fx)
 {
 	_ApplyFadeTargetAtAudioBoundary(target);
 	if (!_behaviour)
 		return;
 	const auto applyBlock = [&](const float* samples, float gain, unsigned int frames, unsigned int offset)
 	{
+		if (fx && stationOutputs && dest) fx->Tap(*stationOutputs, samples, gain, frames, offset);
 		if (stationOutputs) MergeMixBehaviour::ApplyToChannels(dest, *stationOutputs, samples, gain, frames, offset);
 		else _behaviour->ApplyBlock(dest, samples, gain, frames, offset);
 	};

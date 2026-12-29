@@ -9,6 +9,7 @@
 #include "../engine/HierarchySelection.h"
 #include "../engine/SessionControl.h"
 #include "VstRackControls.h"
+#include "FxPanel.h"
 #include "PointerInteraction.h"
 #include "SceneSettingsControls.h"
 #include "GuiHud.h"
@@ -119,7 +120,7 @@ namespace gui
 		using KeyboardHandler = std::function<std::optional<actions::ActionResult>(KeyboardCommand, const actions::KeyAction&, bool)>;
 		actions::ActionResult OnKeyboard(actions::KeyAction action, StationAccess access, const InputPresentation& presentation,
 			bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard);
-		void InitializeRacks(VstRackControls::Host host);
+		void InitializeRacks(VstRackControls::Host host, audio::AudioHost* audio = nullptr);
 		VstRackControls& Racks() noexcept { return *_racks; }
 		struct TakeDitchTarget { std::shared_ptr<engine::Station> Station; std::shared_ptr<engine::LoopTake> Take; std::uint64_t Revision = 0u; };
 		TakeDitchTarget TakeDitchTargetLocked() { return std::exchange(_takeDitchTarget, {}); }
@@ -164,9 +165,9 @@ namespace gui
 		void UpdateEditorUi();
 		void CloseTakeDitch() { _popupManager.Close(_takeDitchDialog); }
 		void CloseStationRemoval() { _popupManager.Close(_stationDeleteDialog); }
-		void PumpNativeControls() { _racks->Pump(); _runtimeDialogs.Pump(_popupManager, _size, _runtimeRendererReady); }
+		void PumpNativeControls() { _racks->Pump(); if (_fx) _fx->Pump(); _runtimeDialogs.Pump(_popupManager, _size, _runtimeRendererReady); }
         void ResetSessionEditor() { _editor->ResetSession(); _undoHistory.Clear(); }
-		void ResetRackControls() { _racks->Reset(); }
+		void ResetRackControls() { if (_fx) _fx->Reset(); _racks->Reset(); }
 		void FinishRenderer() { _runtimeRendererReady = false; _runtimeDialogs.Pump(_popupManager, _size, false); }
 		void InitNoticeResources(resources::ResourceLib& resources, bool forceInit)
 		{ _runtimeRendererReady = _runtimeDialogs.InitResources(resources, forceInit); if (!_runtimeRendererReady) _runtimeDialogs.Pump(_popupManager, _size, false); }
@@ -314,6 +315,7 @@ namespace gui
 		std::function<void(int)> _endRelativePointer;
 		std::function<float()> _logicalPixelScale;
 		graphics::Camera _camera;
+		std::shared_ptr<FxPanel> _fx;
 		std::unique_ptr<VstRackControls> _racks;
 		// Host references above and in Scene are released explicitly before Scene member destruction.
 		std::unique_ptr<midi::LoopGridEditor> _editor;
