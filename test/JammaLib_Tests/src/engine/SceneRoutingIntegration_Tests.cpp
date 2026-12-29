@@ -2257,6 +2257,8 @@ TEST_F(SceneRoutingIntegrationTest, InWindowItemMiddlePaintUsesSelectionThreshol
         audioLoop->SetGroupMutedAudio(initiallyMuted);
         midiTake->SetGroupMutedAudio(initiallyMuted);
         untouched->SetGroupMutedAudio(initiallyMuted);
+        audioTake->Select();
+        untouched->Select(); // Crossing the paint threshold must never expand this selection.
         const auto pickPath = [](const auto& item) {
             std::vector<unsigned char> path;
             for (const auto index : item->GlobalId()) path.push_back(static_cast<unsigned char>(index + 1u));

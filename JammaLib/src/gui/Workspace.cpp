@@ -1572,7 +1572,21 @@ void Workspace::UpdateSelection(actions::ActionResultType res, StationAccess acc
 {
 	std::scoped_lock lock(access.Mutex);
 	const auto view = HierarchySelection::BorrowLocked(access.Stations);
-	const auto update = _selector->SelectionChanges(res);
+	auto update = _selector->SelectionChanges(res);
+	if (res == ACTIONRESULT_INITSELECT && _selector->IsPaintingMute() && update.ChangeCount)
+	{
+		const auto first = HierarchySelection::Resolve(view, update.Changes[0].Path);
+		if (!first || first != _mutePress.lock() || _muteDepth != SelectionDepth())
+		{
+			_selector->ClearPointerState();
+			update = _selector->SelectionChanges(ACTIONRESULT_DEFAULT);
+		}
+	}
+	if (res == ACTIONRESULT_INITSELECT && update.MutePressed)
+	{
+		_mutePress = HierarchySelection::Resolve(view, update.HoverPath);
+		_muteDepth = SelectionDepth();
+	}
 	HierarchySelection::EditBatch batch{ update.ClearSelection, _selector->CurrentSelectDepth(), {}, 0u,
 		{ update.HoverPath, update.ClearPicking, update.HighlightHover, update.HighlightMidiSiblings, update.ClickPressed, update.MutePressed } };
 	for (std::size_t index = 0u; index < update.ChangeCount; ++index)
@@ -1584,8 +1598,21 @@ void Workspace::UpdateSelection(actions::ActionResultType res, StationAccess acc
 			change.Edit == Edit::Mute ? HierarchySelection::Edit::Mute : HierarchySelection::Edit::Unmute;
 		if (_muteController && (operation == HierarchySelection::Edit::Mute || operation == HierarchySelection::Edit::Unmute))
 		{
-			if (const auto target = HierarchySelection::MuteTarget(view,change.Path))
-				_muteController->SetTargetMuted(*target,operation == HierarchySelection::Edit::Mute,access.Stations,_publishMute);
+			const auto target = HierarchySelection::MuteTarget(view, change.Path);
+			if (!target) continue;
+			std::vector<GroupTargetId> targets;
+			// Only a completed click can expand. Painting retains its original
+			// direction, first hit and individual destinations.
+			if (res == ACTIONRESULT_MUTE || res == ACTIONRESULT_UNMUTE)
+			{
+				const auto grabbed = HierarchySelection::Resolve(view, change.Path);
+				if (!grabbed || grabbed != _mutePress.lock() || _muteDepth != SelectionDepth()) continue;
+				if (_muteDepth != DEPTH_LOOP || target->Kind == GroupTargetKind::AudioLoop)
+					for (const auto& item : HierarchySelection::SelectedFor(view, _muteDepth, grabbed))
+						if (!item.Midi) targets.push_back(item.Id);
+			}
+			if (targets.empty()) targets.push_back(*target);
+			_muteController->SetTargetsMuted(targets, operation == HierarchySelection::Edit::Mute, access.Stations, _publishMute);
 		}
 		else batch.Changes[batch.ChangeCount++] = { operation, change.Path };
 	}

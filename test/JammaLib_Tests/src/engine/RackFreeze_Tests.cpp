@@ -1,5 +1,6 @@
 #include "StationMidiInstrumentTestSupport.h"
 #include "engine/FreezeOperation.h"
+#include "engine/PerformanceGroupController.h"
 #include "io/NativeMidiSidecar.h"
 #include "../../TestPaths.h"
 #include <fstream>
@@ -289,6 +290,31 @@ namespace test::freeze
 		replay.Lap(false);
 		replay.Lap(false);
 		ASSERT_TRUE(rack->Freeze().Frozen());
+		auto peer = MakeStation("peer");
+		engine::PerformanceGroupController controller;
+		std::array targets{engine::GroupTargetId{engine::GroupTargetKind::Station, peer->Id()},
+			engine::GroupTargetId{engine::GroupTargetKind::Station, replay.Bus->Id()}};
+		std::shared_ptr<const engine::GroupMuteApplication> pending;
+		unsigned publications = 0;
+		auto publish = [&](auto image) { pending = image; ++publications; };
+		ASSERT_TRUE(controller.SetTargetsMuted(targets, true, {peer, replay.Bus}, publish));
+		ASSERT_EQ(1u, publications);
+		pending->ApplyAudio();
+		EXPECT_TRUE(replay.Bus->RetainedMuted());
+		EXPECT_FALSE(replay.Takes[0]->GetTweakState() & base::Tweakable::TWEAKSTATE_MUTED);
+		ASSERT_TRUE(controller.SetTargetsMuted(targets, false, {peer, replay.Bus}, publish));
+		pending->ApplyAudio();
+		EXPECT_FALSE(replay.Bus->RetainedMuted());
+		// Before adoption, a mixed peer unmute must not overwrite a pending
+		// child flag on a frozen Station whose gate is already open.
+		ASSERT_TRUE(controller.SetTargetMuted(targets.front(), true, {peer, replay.Bus}, publish));
+		ASSERT_TRUE(controller.SetTargetMuted({engine::GroupTargetKind::Take, replay.Bus->Id(), replay.Takes[1]->Id()},
+			true, {peer, replay.Bus}, publish));
+		ASSERT_TRUE(controller.SetTargetsMuted(targets, false, {peer, replay.Bus}, publish));
+		ASSERT_EQ(2u, pending->Takes.size());
+		EXPECT_TRUE(pending->Takes[1].Muted);
+		EXPECT_FALSE(controller.DesiredMuted(targets.front(), {peer, replay.Bus}));
+		EXPECT_TRUE(rack->Freeze().Frozen());
 		const auto& take = replay.Takes[0];
 		auto edit = take->PrepareChildRemoval({}, {take->GetMidiLoops().front()});
 		ASSERT_TRUE(edit);

@@ -184,10 +184,28 @@ bool PerformanceGroupController::CancelMuteMarquee(const PerformanceGroupService
 bool PerformanceGroupController::SetTargetMuted(const GroupTargetId& target, bool muted,
     const PerformanceGroupService::Stations& stations, const Publish& publish)
 {
-    if (_marqueeBaseline && !CancelMuteMarquee(stations, publish)) return false;
+    return SetTargetsMuted(std::span{&target, 1u}, muted, stations, publish);
+}
+
+bool PerformanceGroupController::SetTargetsMuted(std::span<const GroupTargetId> targets, bool muted,
+    const PerformanceGroupService::Stations& stations, const Publish& publish)
+{
+    if (targets.empty() || (_marqueeBaseline && !CancelMuteMarquee(stations, publish))) return false;
     auto application = PerformanceGroupService::PrepareRawMuteApplication(stations, _version, _pendingMute.get());
     if (!application) return _PublishDesired({}, publish);
-    PerformanceGroupService::SetTargetMuted(*application, stations, target, muted, true);
+    std::vector<GroupTargetId> seen;
+    for (const auto& target : targets)
+    {
+        if (std::ranges::find(seen, target) != seen.end()) continue;
+        seen.push_back(target);
+        // A frozen peer with an open gate already matches an unmute request.
+        // Its child flags describe the print and must stay untouched.
+        if (targets.size() > 1 && !muted && target.Kind == GroupTargetKind::Station &&
+            std::ranges::any_of(application->Stations, [&](const auto& state) {
+                return state.Owner->Id() == target.StationId && !state.Muted && state.Owner->HasFrozenRack();
+            })) continue;
+        PerformanceGroupService::SetTargetMuted(*application, stations, target, muted, true);
+    }
     return _PublishDesired(std::move(application), publish);
 }
 

@@ -259,6 +259,8 @@ namespace gui
 		template<class Pointer>
 		actions::ActionResult _DispatchGain(Pointer action, StationAccess access, const InputPresentation& presentation);
 		std::optional<LinkedGain> _linkedGain;
+		std::weak_ptr<base::GuiElement> _mutePress;
+		base::SelectDepth _muteDepth = base::DEPTH_STATION;
 		InputCommands _inputCommands;
 		TakeDitchTarget _takeDitchTarget;
 		gui::PointerInteraction _pointer;

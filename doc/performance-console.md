@@ -114,8 +114,10 @@ into the first empty slot. Selection groups use mouse controls.
 
 Choose station, take or loop depth in the Selection panel. Left-click selects;
 Shift-left-click adds/removes. Left-drag across items paints add/remove based on
-the first item's selection state. Middle-click toggles mute and middle-drag
-paints that mute/unmute state. Shift-left-click a completed local take/loop sets
+the first item's selection state. Middle-click a selected item to set the selected
+local items at that depth to its next mute state. At Loop depth this affects
+only audio Loops. A MIDI stream toggles its own take. Middle-drag paints the
+first item's next mute state on just the items you cross. Shift-left-click a completed local take/loop sets
 it as master when available.
 
 On empty background, left-click clears selection, Alt-left-click selects all

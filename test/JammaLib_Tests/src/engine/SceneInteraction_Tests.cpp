@@ -631,6 +631,50 @@ TEST(Scene, AudioEditorIgnoresUnselectedHoverUntilSelectionIsEmpty)
 	}
 }
 
+TEST(Scene, MiddleClickUsesPendingDirectionAndOnlyExpandsAudioLoopsAfterRelease)
+{
+	TestScene scene;
+	scene.PauseJobForTest();
+	auto station = MakeTestStation();
+	scene.AddStationForTest(station);
+	auto a = EditorSelectionTestData::AddMidiTake(station, {0u});
+	auto first = a->AddLoop(0, station->Id());
+	auto sibling = a->AddLoop(1, station->Id());
+	auto b = station->AddTake();
+	auto other = b->AddLoop(0, station->Id());
+	station->CommitChanges();
+	scene.SetSelectionDepthForTest(Scene::VIEW_LOOP);
+	auto midi = a->GetMidiLoops().front()->Model();
+	midi->Select();
+	first->Select();
+	other->Select();
+	other->SetGroupMutedAudio(true);
+	const auto point = scene.CanvasPointForTest();
+	auto click = [&](const auto& element) {
+		EditorSelectionTestData::Hover(scene, element);
+		scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_DOWN, point, 1, 2u));
+		scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_UP, point, 1, 0u));
+	};
+	const engine::GroupTargetId id{engine::GroupTargetKind::AudioLoop, station->Id(), a->Id(), first->Id()};
+	click(first);
+	EXPECT_TRUE(scene.DesiredMuteForTest(id));
+	click(first);
+	EXPECT_FALSE(scene.DesiredMuteForTest(id));
+	ASSERT_TRUE(scene.ApplyMuteBoundaryForTest());
+	EXPECT_FALSE(first->IsMuted());
+	EXPECT_FALSE(other->IsMuted());
+	click(other);
+	ASSERT_TRUE(scene.ApplyMuteBoundaryForTest());
+	EXPECT_TRUE(first->IsMuted());
+	EXPECT_TRUE(other->IsMuted());
+	EXPECT_FALSE(sibling->IsMuted());
+	EXPECT_FALSE(a->IsMuted());
+	click(midi);
+	ASSERT_TRUE(scene.ApplyMuteBoundaryForTest());
+	EXPECT_TRUE(a->IsMuted());
+	EXPECT_FALSE(b->IsMuted());
+}
+
 TEST(Scene, TakeGainDragPublishesBeforeReleaseAndUndoesTheOriginalOwners)
 {
 	TestScene scene;
