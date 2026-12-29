@@ -476,7 +476,7 @@ TEST(StationVisualState, ArpGridIsCompactAndCentredOnTheFullViewport)
 	}
 }
 
-TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndPreviewsWithoutAKeyboard)
+TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 {
 	const auto station = MakeStation("instrument");
 	station->Init();
@@ -549,6 +549,46 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndPreviewsWithoutAKeyboard)
 	actions::ActionUndoHistory history;
 	arp.TransferUndo(history);
 	EXPECT_FALSE(history.Undo());
+	const auto grid = gui::ArpControls::LessonBounds({800, 600});
+	auto cell = [&](int col, int row) {
+		const int x = grid.Left + (grid.Right - grid.Left) * (2 * col + 1) / 64;
+		const int y = grid.Bottom + (grid.Top - grid.Bottom) * (2 * row + 1) / 24;
+		click({x - 1, y - 1, x + 1, y + 1});
+	};
+	click(layout());
+	const auto finish = layout();
+	cell(0, 1);
+	cell(0, 3);
+	cell(0, 3);
+	cell(2, 11);
+	EXPECT_FALSE(loop->Arp());
+	click(finish);
+	const auto phrase = loop->Arp();
+	ASSERT_TRUE(phrase);
+	EXPECT_EQ(3u, phrase->Count);
+	EXPECT_EQ(1, phrase->Steps[0].Mask);
+	EXPECT_EQ(0, phrase->Steps[1].Mask);
+	EXPECT_EQ(1024, phrase->Steps[2].Mask);
+	engine::LoopTake::MidiExportState saved;
+	ASSERT_TRUE(take->SnapshotMidiForExport(saved));
+	ASSERT_FALSE(saved.Streams.empty());
+	EXPECT_EQ(phrase, saved.Streams.front().Arp);
+	click(layout());
+	layout();
+	cell(0, 1);
+	click(close);
+	EXPECT_EQ(phrase, loop->Arp());
+	click(layout());
+	layout();
+	cell(0, 1);
+	cell(2, 11);
+	click(layout());
+	EXPECT_FALSE(loop->Arp());
+	arp.TransferUndo(history);
+	ASSERT_TRUE(history.Undo());
+	EXPECT_EQ(phrase, loop->Arp());
+	ASSERT_TRUE(history.Undo());
+	EXPECT_FALSE(loop->Arp());
 	click(layout());
 	ASSERT_TRUE(loop->SnapshotForEdit(edit));
 	edit.EventCount = 0;
@@ -647,9 +687,15 @@ TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 	selected->DeSelect();
 	ASSERT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOn(0, 0, 60, 110), 7));
 	ASSERT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOff(0, 0, 60), 7));
+	const auto grid = gui::ArpControls::LessonBounds({800, 600});
+	layout();
+	ASSERT_TRUE(click({grid.Left, grid.Top - 2, grid.Left + 2, grid.Top}));
 	ASSERT_TRUE(click(layout()));
 	pump();
-	EXPECT_TRUE(selected->GetMidiLoops().front()->Arp());
+	const auto phrase = selected->GetMidiLoops().front()->Arp();
+	ASSERT_TRUE(phrase);
+	EXPECT_EQ(110, phrase->Steps[0].Velocity[0]);
+	EXPECT_EQ(100, phrase->Steps[0].Velocity[10]);
 	EXPECT_FALSE(newer->GetLoopTakes().front()->GetMidiLoops().front()->Arp());
 	EXPECT_EQ(recent.Left, layout().Left);
 }

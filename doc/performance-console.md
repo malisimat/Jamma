@@ -133,6 +133,17 @@ up while the grid is visible and stays with the original take even if selection
 changes. The grid stays centred on the screen. Click **ARP** again to finish,
 or click **×** at the grid's top right to cancel and keep the previous phrase.
 
+The grid shows the saved phrase. Click a cell to add a note at velocity 100,
+or click a dot to remove it. Stack dots in one column to play them together.
+The first row above the bottom plays the lowest pitch. Each higher row
+selects the next pitch. Click the bottom row to make the whole step a rest.
+Skipped and emptied columns keep their time. **Backspace** trims the last
+step. Removing every note and applying clears the phrase.
+
+You can edit with just the mouse. Playing a key first starts a fresh phrase.
+After a grid edit, keyboard shapes append to the draft. Finish with **ARP**
+before saving the session to keep the pattern on this stream.
+
 Play C, D, C♯ and B, lifting each key before the next. These four steps play
 the lowest, third and second pitches of each recorded chord, then a rest.
 The eleven keys C through B♭ select positions in ascending chromatic order,

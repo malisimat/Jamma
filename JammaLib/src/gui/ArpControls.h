@@ -66,18 +66,20 @@ namespace gui
 		enum class Command { Streams, Quick, Learn, Power, Input, Gate, Replace, Cancel, Page };
 		struct Hit { int X, Y, W, H; Command Action; Target Row; unsigned Step; };
 		std::optional<Hit> _button;
-		utils::Rect2d _closeBounds;
+		utils::Rect2d _closeBounds, _gridBounds;
 		void Notify(std::string message);
 		void Run(const Hit&);
 		void Start(const Target&, bool prepareOnly);
 		void Disarm();
 		void Drain();
+		void Finish();
+		midi::ArpPattern GridPattern() const;
+		int Columns() const { return _replace ? 1 : static_cast<int>(_lesson.Draft.Steps.size()); }
 		void Change(const Target&, const Pattern&);
 		bool _modal = false, _editor = false;
 		std::string Status(const Target&) const;
 		std::shared_ptr<Port> Input(const Target&) const;
-		// An offline preview pins a stream without reserving a keyboard.
-		bool Previewing() const { return _target && !_input; }
+		bool Offline() const { return _target && !_input; }
 		bool Active() const;
 		void DrawLesson(base::DrawContext&, utils::Size2d);
 		class Shape final : public GuiPanel
@@ -112,6 +114,8 @@ namespace gui
 		std::optional<unsigned> _replace;
 		std::vector<std::string> _recording;
 		midi::ArpLesson _lesson;
+		enum class Source { None, Keyboard, Grid };
+		Source _source = Source::None;
 		std::bitset<12> _flash;
 		std::string _device, _feedback;
 		std::chrono::steady_clock::time_point _feedbackUntil{};

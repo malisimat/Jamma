@@ -24,12 +24,12 @@ Edits commit once on release. Escape, lost pointer capture, or a changed edit ta
 ### ARP on the selected stream
 
 **ARP** appears when the stream has a note, including one drawn in the editor.
-With no MIDI input connected, it opens an empty Learn grid. Click **×**, press
-**Esc** or click **ARP** again to close it. The loop and any existing phrase stay unchanged.
-
-Click **ARP** to learn a fresh [phrase](performance-console.md#teach-a-midi-part-an-arpeggio).
+Click **ARP** to open the [phrase grid](performance-console.md#teach-a-midi-part-an-arpeggio)
+with or without a MIDI keyboard. Click a cell to add a note or click the same
+cell again to remove it. Click **ARP** to apply the phrase before saving the
+session. Click **×** or press **Esc** to discard your edits.
 Right-click **ARP** to show input, bypass and the stored phrase for this stream.
-To replace one step, click its column, play one shape or a B rest, then
+To replace one step, click its column, click notes in the single column or play one shape or a B rest, then
 press **ARP** to finish. **Gate** cycles through 25%, 50%, 75% and 100%.
 The highlight follows the stream position. The take's **DIV** controls all
 of its arpeggios. A loop-level DIV override affects source snapping only.
