@@ -3198,10 +3198,15 @@ TEST_F(SceneRoutingIntegrationTest, SelectedLoopBinExhaustsOnlyTheFullySelectedT
 		ASSERT_TRUE(restore && stations[1]->RemoveChildren(b, *restore));
 		auto removedStream = b->GetMidiLoops().back();
 		removedStream->Model()->Select();
+		std::vector<unsigned char> path;
+		for (auto index : left->GlobalId()) path.push_back(static_cast<unsigned char>(index + 1u));
+		scene->SetHover3d(path, base::Action::MODIFIER_NONE, Access::CanvasPoint(*scene));
+		ASSERT_FALSE(Access::CurrentHover(*scene).empty());
 		Access::RequestStream(*scene, stations[1], b, removedStream);
 		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
 		left->DeSelect();
 		Access::AnswerDitch(*scene, true);
+		EXPECT_TRUE(Access::CurrentHover(*scene).empty());
 		EXPECT_EQ(0u, stations[0]->NumTakes());
 		EXPECT_EQ(1u, stations[1]->NumTakes());
 		EXPECT_TRUE(b->GetLoops().empty());

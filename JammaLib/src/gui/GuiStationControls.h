@@ -4,6 +4,7 @@
 #include "../engine/StationManagement.h"
 #include <glm/mat4x4.hpp>
 #include <functional>
+#include <ranges>
 
 namespace gui
 {
@@ -30,6 +31,7 @@ namespace gui
 			bool stationDitchVisible, bool takeDitchVisible, bool enabled, bool loopVisible = false)
 		{
 			_enabled = enabled;
+			_binsVisible = ctrl;
 			if (!ctrl) CancelBinPress();
 			const auto locals = engine::StationManagement::LocalCount(stations);
 			std::vector<Control> next;
@@ -62,7 +64,7 @@ namespace gui
 					if (ctrl && stationDitchVisible)
 					{
 						auto p = station->TopCapModelPosition(); p.Y += 65.0f;
-						add(p, {false, station, {}, {}}, true, true);
+						add(p, {false, station, {}, {}}, true, locals > 1u);
 						if (!next.empty() && next.back().Action.Remove == station)
 							if (auto label = station->GetGuiRack()->StationLabel())
 								next.back().Button->SetPosition(label->BinPosition(next.back().Button->Position()));
@@ -115,11 +117,13 @@ namespace gui
 	{
 		for (auto& c : _controls)
 		{
+			if (c.Bin && !_binsVisible) continue;
 			auto opacity = ctx.WithOpacity(c.Button->IsEnabled() ? 1.0f : 0.35f);
 			c.Button->Draw(ctx);
 		}
 	}
-		bool Touch(actions::TouchAction action, const std::function<void(Intent)>& activate)
+		bool Touch(actions::TouchAction action, const std::function<void(Intent)>& activate,
+			const std::function<void()>& finalStation = {})
 		{
 			if (_cancelledRelease)
 			{
@@ -134,11 +138,13 @@ namespace gui
 					const bool inside = HitButton(*pressed.Button, pressed.Button->ParentToLocal(action.Position));
 					pressed.Button->ClearPointerState(); _pressed.reset();
 					if (_enabled && inside && pressed.Button->IsEnabled()) activate(pressed.Action);
+					else if (_enabled && inside && pressed.Action.Remove && finalStation) finalStation();
 				}
 				return true;
 			}
-			for (auto& c : _controls)
-				if (HitButton(*c.Button, c.Button->ParentToLocal(action.Position)))
+			// Later controls are drawn on top at intersecting projections.
+			for (auto& c : _controls | std::views::reverse)
+				if ((!c.Bin || _binsVisible) && HitButton(*c.Button, c.Button->ParentToLocal(action.Position)))
 				{
 					if (action.State == actions::TouchAction::TOUCH_DOWN && action.Index == 0)
 					{
@@ -152,14 +158,16 @@ namespace gui
 		bool Move(actions::TouchMoveAction action)
 		{
 			if (_pressed) { if (!action.MouseButtonsDown) Cancel(); return true; }
-			for (auto& c : _controls)
+			bool hit = false;
+			for (auto& c : _controls | std::views::reverse)
 			{
+				if (hit || (c.Bin && !_binsVisible)) { c.Button->ApplyHoverState(false); continue; }
 				c.Button->OnAction(c.Button->ParentToLocal(action));
-				if (HitButton(*c.Button, c.Button->ParentToLocal(action.Position))) return true;
+				hit = HitButton(*c.Button, c.Button->ParentToLocal(action.Position));
 			}
-			return false;
+			return hit;
 		}
-		void CancelBinPress() { if (_pressed && _pressed->Bin) { _cancelledRelease = true; Cancel(); } }
+		void CancelBinPress() { _binsVisible = false; if (_pressed && _pressed->Bin) { _cancelledRelease = true; Cancel(); } }
 		void Cancel() { if (_pressed) { _cancelledRelease = true; _pressed->Button->ClearPointerState(); } _pressed.reset(); }
 		void ReleaseResources() { Cancel(); for (auto& c : _controls) c.Button->ReleaseResources(); _resources = nullptr; }
 	private:
@@ -184,6 +192,7 @@ namespace gui
 		std::optional<Control> _pressed;
 		resources::ResourceLib* _resources = nullptr; // Render-thread resource owner.
 		bool _enabled = true;
+		bool _binsVisible = false;
 		bool _cancelledRelease = false;
 	};
 }

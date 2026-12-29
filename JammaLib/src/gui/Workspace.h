@@ -201,6 +201,7 @@ namespace gui
 		bool EditControlsSuppressed() const;
 
 		void InvalidateHover2d();
+		void InvalidateHierarchyPicksLocked(const std::vector<std::shared_ptr<engine::Station>>& stations);
 
 		void ApplyHoverPath2d(const std::vector<std::weak_ptr<base::GuiElement>>& nextPath);
 

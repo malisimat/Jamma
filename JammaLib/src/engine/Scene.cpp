@@ -2189,7 +2189,7 @@ void Scene::_ConfirmTakeDitch()
 			return;
 		}
 		_workspace->CollapseRacksLocked(_stations);
-		_workspace->InvalidateHover2d();
+		_workspace->InvalidateHierarchyPicksLocked(_stations);
 	}
 	// Native window teardown may synchronously reenter scene focus handling.
 	for (const auto& take : ditched) _windowSubsystem->CloseVstEditorsForTake(take);

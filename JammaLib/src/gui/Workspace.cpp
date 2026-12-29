@@ -790,6 +790,10 @@ actions::ActionResult Workspace::_DispatchGain(Pointer action, StationAccess acc
 		break;
 	case GuiSlider::Gesture::Interrupted:
 		slider->AbandonDrag();
+		// An ancestor can hide the rack mid-drag. Keep the published edit
+		// undoable as long as the captured owners are still current.
+		if (_linkedGain->Current(access.Stations)) _undoHistory.Add(_linkedGain->Finish());
+		if constexpr (std::is_same_v<Pointer, TouchMoveAction>) _pointer.ConsumeNextRelease();
 		_quantisationFeedback = "Gain interrupted. Published values kept.";
 		_linkedGain.reset();
 		_pointer.ReleaseCapture();
@@ -1021,9 +1025,8 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 				if (label->Touch(label->GlobalToLocal(action))) return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
 	if (!_editor->IsEngaged() && !_interaction.OwnsPointer() &&
-		_stationControls.Touch(action, [this, &access, &presentation](auto intent) {
-			_inputCommands.StationControl = std::move(intent);
-		}))
+		_stationControls.Touch(action, [this](auto intent) { _inputCommands.StationControl = std::move(intent); },
+			[this] { SetFeedback("Keep at least one local Station"); }))
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	if (_interaction.OwnsPointer() || (EditControlsSuppressed() && !_editor->IsEngaged()))
 	{
@@ -1540,6 +1543,24 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 	_pointer.CommitHover(std::move(nextPath));
 }
 
+void Workspace::InvalidateHierarchyPicksLocked(const std::vector<std::shared_ptr<Station>>& stations)
+{
+	// Never replay an old index path after a sibling takes its slot.
+	_pointer.ReleaseCapture();
+	ApplyHoverPath2d({});
+	_pointer.ClearHoverPath();
+	_hoverElement3d.reset();
+	_hoverPath3d.clear();
+	_mutePress.reset();
+	_selector->ClearPointerState();
+	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);
+	for (const auto& station : stations) station->SetPicking3d(false);
+	_editor->SelectionCommittedLocked({});
+	_interaction.CancelInteraction(true);
+	_stationControls.Cancel();
+	_pointer.InvalidateHover();
+}
+
 void Workspace::InvalidateHover2d()
 {
 	_pointer.InvalidateHover();
@@ -2054,6 +2075,7 @@ void Workspace::ReleaseQuantisationInputLocked(StationAccess access, const Input
 	_CancelOverdubSourceDrag();
 	_selector->ClearBackgroundClick();
 	_spaceHeld = _ctrlHeld = false;
+	_stationControls.CancelBinPress();
 	_UpdateVstCtrlHoverLocked(access.Stations, false);
 	_quantiser.SetOverlayHeld(false);
 	_interaction.CancelInteraction(true);
@@ -2269,12 +2291,7 @@ void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shar
 		station->BeginPresentationMove(startX);
 		_camera.RegisterStation(i, station, station->LoopTakeRevision());
 	}
-	_pointer.ReleaseCapture(); _hoverElement3d.reset();
-	_hoverPath3d.clear(); _pointer.ClearHoverPath();
-	_selector->ClearPointerState();
-	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);
-	_interaction.CancelInteraction(true);
-	_stationControls.Cancel();
+	InvalidateHierarchyPicksLocked(stations);
 	if (added) _camera.RevealPosition(added->ModelPosition(), _size, StationCentre(stations), 80);
 	_quantisationFeedback = outgoing.empty() ? "Station added." : std::to_string(outgoing.size()) +
 		(outgoing.size() == 1 ? " Station deleted. " : " Stations deleted. ") + std::to_string(affectedBindings) + " binding(s) unbound.";

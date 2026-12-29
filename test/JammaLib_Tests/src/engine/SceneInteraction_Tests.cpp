@@ -656,6 +656,10 @@ TEST(Scene, MiddleClickUsesPendingDirectionAndOnlyExpandsAudioLoopsAfterRelease)
 		scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_UP, point, 1, 0u));
 	};
 	const engine::GroupTargetId id{engine::GroupTargetKind::AudioLoop, station->Id(), a->Id(), first->Id()};
+	EditorSelectionTestData::Hover(scene, first);
+	scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_DOWN, point, 1, 2u));
+	scene.OnAction(MakeSceneTouch(TouchAction::TOUCH_UP, point + utils::Position2d{18, 0}, 1, 0u));
+	EXPECT_FALSE(scene.DesiredMuteForTest(id)); // A coalesced drag is not a group click.
 	click(first);
 	EXPECT_TRUE(scene.DesiredMuteForTest(id));
 	click(first);
@@ -752,6 +756,15 @@ TEST(Scene, TakeGainDragPublishesBeforeReleaseAndUndoesTheOriginalOwners)
 	release();
 	EXPECT_EQ(1., peer->MasterLevelForExport());
 	scene.OnAction(undo);
+	EXPECT_EQ(0., peer->MasterLevelForExport());
+
+	press();
+	move(6);
+	slider->Parent()->SetVisible(false);
+	release();
+	EXPECT_NEAR(gain(-45), peer->MasterLevelForExport(), 1.e-10);
+	scene.OnAction(undo);
+	EXPECT_EQ(1., leader->MasterLevelForExport());
 	EXPECT_EQ(0., peer->MasterLevelForExport());
 }
 

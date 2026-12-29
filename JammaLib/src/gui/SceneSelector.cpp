@@ -149,7 +149,11 @@ actions::ActionResult SceneSelector::OnAction(actions::TouchAction action)
 				(SELECT_UNMUTE == _selectMode))
 			{
 				res.IsEaten = true;
-				res.ResultType = !_clickPressed ? actions::ACTIONRESULT_DEFAULT : (SELECT_MUTE == _selectMode) ?
+				// A coalesced move can arrive only as a distant release. Cancel
+				// that pending click instead of expanding a drag to the selection.
+				const auto delta = action.Position - _initPos;
+				const bool click = _clickPressed && delta.X * delta.X + delta.Y * delta.Y < 16;
+				res.ResultType = !click ? actions::ACTIONRESULT_DEFAULT : (SELECT_MUTE == _selectMode) ?
 					actions::ACTIONRESULT_MUTE :
 					actions::ACTIONRESULT_UNMUTE;
 
