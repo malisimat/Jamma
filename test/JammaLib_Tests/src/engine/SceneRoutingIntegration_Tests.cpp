@@ -6,6 +6,7 @@
 #include "StationMidiInstrumentTestSupport.h"
 #include "../midi/MidiTestSinks.h"
 #include "engine/FreezeOperation.h"
+#include "engine/PerformanceGroupController.h"
 #include "io/FreezeFile.h"
 #include "../vst/InertVstPlugin.h"
 #include "../../TestPaths.h"
@@ -569,11 +570,12 @@ namespace engine
             jobExclusion = std::unique_lock(operation.LifecycleMutex());
             return result;
         }
-        static bool Export(Scene& scene, const std::wstring& directory)
+        static PerformanceGroupController& Groups(Scene& scene) { return scene._performanceGroups; }
+        static bool Export(Scene& scene, const std::wstring& directory, const PerformanceGroups* groups = nullptr)
         {
             return io::IoSessionExporter::ExportSessionToDirectory(scene.SnapshotStations(), scene.AcceptedRigSnapshot(),
                 scene._quantisation, scene._globalMidiQuantState, scene._transportOffsetLoopFrac,
-                scene._userConfig, scene._audioEngine->GetStreamParams(), nullptr, scene._sceneMutex, nullptr, directory);
+                scene._userConfig, scene._audioEngine->GetStreamParams(), nullptr, scene._sceneMutex, nullptr, directory, groups);
         }
         static std::vector<utils::Position2d> MoveGrips(Scene& scene, bool takes = false)
         {
@@ -1636,6 +1638,7 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 	auto drums = Station("Drums");
 	addSavedTakes(bass, { "bass-source", "bass-target", "other-source", "other-target" });
 	addSavedTakes(drums, { "drums-source", "drums-target" });
+	bass.TakeDisplayOrder = { "other-target", "other-source", "bass-target", "bass-source" };
 	auto drumTrigger = Trigger("drums", "Drums"); drumTrigger.Id = "drums-id";
 	auto firstBassTrigger = Trigger("bass-first", "Bass"); firstBassTrigger.Id = "bass-first-id";
 	auto secondBassTrigger = Trigger("bass-second", "Bass"); secondBassTrigger.Id = "bass-second-id";
@@ -1771,7 +1774,44 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 	const auto reloaded = io::RigFile::FromStream(std::move(saved));
 	ASSERT_TRUE(reloaded);
 	EXPECT_EQ(moved->Rig.Triggers, reloaded->Triggers);
+
+	// Reopen the independent files together. The selected MIDI source is
+	// first in storage, last on screen and owned by the now-last card.
+	ScopedMuteDirectory directory("moved-history-");
+	engine::PerformanceGroups groups;
+	engine::SelectionGroupSnapshot group;
+	group.Targets.push_back({{engine::GroupTargetKind::Take, restoredStations[0]->Id(), source->Id(), {}}, true});
+	ASSERT_TRUE(groups.Selection.Store(1u, group));
+	{
+		auto idle = Access::ExcludeJob(*scene);
+		Access::SetSaveTiming(*scene);
+		ASSERT_TRUE(Access::Export(*scene, directory.Path.wstring(), &groups));
+	}
 	scene->Shutdown();
+	std::ifstream file(directory.Path / "session.jam");
+	std::stringstream json;
+	json << file.rdbuf();
+	const auto jam = io::JamFile::FromStream(std::move(json));
+	ASSERT_TRUE(jam && jam->SelectionGroups[0]);
+	engine::SceneParams params({ "" }, {}, {640u, 480u});
+	auto reopened = engine::Scene::FromFile(params, *jam, *reloaded, directory.Path.wstring());
+	ASSERT_TRUE(reopened);
+	const auto members = (*reopened)->SnapshotStations();
+	const auto loaded = (*reopened)->AcceptedRigSnapshot();
+	Access::WhileSceneLocked(**reopened, [&] {
+		EXPECT_EQ("bass-target", loaded->Triggers.at(2).Instance->GetTakes().at(0).TargetTakeId);
+		auto& controller = Access::Groups(**reopened);
+		ASSERT_TRUE(controller.Groups().Selection.Get(1u));
+		ASSERT_TRUE(controller.Execute(true, engine::GroupCommand::RecallOrStore, 1u,
+			members, engine::GroupTargetKind::Take, {}));
+		const auto& visible = members.at(0)->GetLoopTakesInDisplayOrder();
+		ASSERT_EQ(4u, visible.size());
+		EXPECT_EQ("bass-source", visible.back()->Id());
+		EXPECT_EQ(visible.back(), members.at(0)->GetLoopTakeSnapshot().at(0));
+		EXPECT_TRUE(visible.back()->IsSelected());
+		EXPECT_FALSE(visible.front()->IsSelected());
+	});
+	(*reopened)->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, FreshScenesLeaveRenamedMissingAmbiguousAndFewerTargetsUnbound)
