@@ -3518,6 +3518,9 @@ TEST(AudioCallbackRealtime, AppliedSendReceiptsFollowTakeSourceRateBeforeAdvance
 	auto take = MakeTake();
 	take->Record({}, station->Name(), {0u}, {"keys"});
 	take->Play(0u, 1024u, 0u);
+	// An existing 1x recording at 2x transport advances two source samples
+	// per frame. A fresh recording would inherit the 2x baseline instead.
+	take->RestoreRecordingPlaybackRate(1.0);
 	station->AddTake(take);
 	station->CommitChanges();
 	auto chain = std::make_shared<vst::VstChain>();
