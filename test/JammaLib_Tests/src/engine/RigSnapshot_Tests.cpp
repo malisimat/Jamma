@@ -560,6 +560,22 @@ TEST_F(RigSnapshotTest, MonitorCapacityReportsTheAffectedCablesWhileKeepingTheir
 	EXPECT_FALSE(cables[limit - 1u].MonitorLimited);
 	EXPECT_TRUE(cables[limit].MonitorLimited);
 	EXPECT_TRUE(runtime->Rig.Triggers.front().CaptureInputs.Audio[limit].Monitor);
+
+	// Splitting the last route onto a second card must not let a move
+	// silently displace an active monitor when the bank is full.
+	rig.Triggers.front().CaptureInputs.Audio.pop_back();
+	auto extra = TriggerDescriptor("extra", "Station");
+	extra.CaptureInputs.Audio.push_back({limit, true});
+	rig.Triggers.push_back(extra);
+	engine::RigCoordinator coordinator;
+	ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("Station")}, {RuntimeStation("Station")},
+		limit + 1u, {}, engine::TriggerParams(), {}));
+	auto candidate = coordinator.Accepted()->Rig;
+	std::swap(candidate.Triggers[0], candidate.Triggers[1]);
+	EXPECT_EQ(engine::RigCoordinator::EditResult::ValidationFailed, coordinator.SubmitCandidate(candidate));
+	EXPECT_TRUE(coordinator.EditsEnabled());
+	EXPECT_FALSE(coordinator.Staged());
+	EXPECT_EQ(runtime->Rig.Triggers.front().Id, coordinator.Accepted()->Rig.Triggers.front().Id);
 }
 
 TEST_F(RigSnapshotTest, ReopenedRegistryInputRestoresCaptureWithoutReplacingTriggerOrSavedSelectors)

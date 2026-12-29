@@ -1,6 +1,7 @@
 #pragma once
 #include "base/DrawContext.h"
 #include "gui/GuiHudTriggerCard.h"
+#include "gui/GuiScrollPanel.h"
 namespace gui
 {
 	class GuiHudTestAccess
@@ -8,6 +9,9 @@ namespace gui
 	public:
 		static void SetSubmitRigEdit(GuiHud& hud, std::function<bool(const io::RigFile&)> submit)
 		{ hud._submitRigEdit = std::move(submit); }
+		static utils::Position2d Grip(const GuiHud& hud, size_t index)
+		{ return hud._triggerCards.at(index)->Grip()->GlobalPosition() + utils::Position2d{26, 10}; }
+		static int Scroll(const GuiHud& hud) { return hud._triggerScroll->ScrollOffset(); }
 		static void AddTrigger(GuiHud& hud) { hud._AddTrigger(); }
 		static std::shared_ptr<GuiButton> TriggerClose(GuiHud& hud, std::size_t index)
 		{ return hud._triggerCards.at(index)->_close; }

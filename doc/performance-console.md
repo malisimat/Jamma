@@ -162,6 +162,31 @@ Hover sockets/cables or hold **`** to reveal routing. Left-drag a socket or cabl
 end to a compatible socket to wire/move it. Drop an existing end on empty space
 to disconnect. Esc or right-click cancels the cable drag.
 
+### Move Stations, takes and Triggers
+
+Hold **Ctrl** and drag the **:::** grip with the left mouse button. Neighbours
+slide aside as you pass the halfway point. Hold at the viewport edge to scroll
+or keep moving a group. Release to commit, even if you let go of Ctrl first.
+**Esc** cancels before release. **Ctrl+Z** undoes an accepted move while the
+same items are still in place.
+
+- Drag a local Station header left or right at any depth. At Station depth,
+  grabbing a selected Station moves all selected local Stations together.
+- At LoopTake depth, drag a take up or down. A selected take moves with its
+  selected siblings in that Station. The bottom slot is first. Moving a take
+  preserves recording order, the latest overdub source and frozen audio.
+- Drag a Trigger card up or down in the right rail. A selected card moves
+  with the other cards highlighted by Manual selection. Wait for the rig
+  edit to finish before moving another card.
+
+An unselected grip moves just that item. Selection stays intact. Gaps between
+selected items close at an edge and reopen if you reverse the same drag.
+Remote Stations and individual Loops have no grips.
+
+**Save session** stores Station and take order in the JAM. **Save Rig** or
+**Save Rig As** stores Trigger card order. Save both after moving both kinds.
+Releasing a grip does not write either file.
+
 ### Station VST rack and live MIDI
 
 The Station VST stack sits below its master fader. Click **+** to append an

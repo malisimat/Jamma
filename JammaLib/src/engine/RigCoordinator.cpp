@@ -262,6 +262,17 @@ RigCoordinator::EditResult RigCoordinator::SubmitCandidate(const io::RigFile& ca
 	auto snapshot = _BuildSnapshot(revision, candidateRig, _stationDescriptors, _stations,
 		accepted->AvailableAdcChannels, accepted->AvailableMidiDevices, _triggerParams, accepted);
 	if (!snapshot) { _editsEnabled.store(true, std::memory_order_release); return EditResult::ValidationFailed; }
+	// A full monitor bank admits routes in file order, including on reload.
+	// Refuse a pure permutation that would displace an audible route before
+	// closing input or issuing a receipt. Explicit monitor edits remain legal.
+	if (accepted->LiveInputRoutes.size() == audio::LiveInputMonitor::MaxInputRoutes &&
+		!std::ranges::is_permutation(accepted->LiveInputRoutes, snapshot->LiveInputRoutes) &&
+		accepted->Rig.Triggers != snapshot->Rig.Triggers &&
+		std::ranges::is_permutation(accepted->Rig.Triggers, snapshot->Rig.Triggers))
+	{
+		_editsEnabled.store(true, std::memory_order_release);
+		return EditResult::ValidationFailed;
+	}
 	if (receipt)
 	{
 		_editReceipt = std::make_shared<EditReceipt>(revision);

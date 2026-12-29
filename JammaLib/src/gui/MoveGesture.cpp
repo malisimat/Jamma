@@ -172,7 +172,16 @@ void MoveGesture::Move(const TouchMoveAction& action, GuiHud& hud)
 	const int next = _Axis(action.Position);
 	if (_state == State::Pressed && std::abs(next - _pointer) < 3) return;
 	_state = State::Dragging;
-	if (_slots->Travel(static_cast<float>(next - _pointer))) _Target(false);
+	int travel = next - _pointer;
+	if (List() == Kind::Triggers)
+	{
+		// Outside the rail only actual scrolling (then timed edge steps)
+		// advances the ruler. A jump past the clip cannot skip hidden cards.
+		const auto clip = hud.TriggerViewport();
+		if (clip.IsEmpty()) return Cancel();
+		travel = std::clamp(next, -clip.Top, -clip.Bottom) - std::clamp(_pointer, -clip.Top, -clip.Bottom);
+	}
+	if (_slots->Travel(static_cast<float>(travel))) _Target(false);
 	_pointer = next;
 	_drawn[_grabbed] = _slots->GrabbedPosition() - _grabbed;
 	_Apply(hud, false);
@@ -201,7 +210,22 @@ void MoveGesture::Complete(bool accepted, GuiHud& hud)
 {
 	if (!Pending()) return;
 	_state = State::Idle;
-	if (accepted && List() == Kind::Takes)
+	if (accepted && List() == Kind::Triggers)
+	{
+		// The rebuilt widgets are already indexed by the accepted order.
+		auto previous = _drawn;
+		for (size_t i = 0; i < previous.size(); ++i)
+		{
+			const auto source = _request.Order[i];
+			_drawn[i] = previous[source] - _target[source];
+		}
+		_request = _request.Inverse();
+		_request.RigRevision = hud.CurrentRigRevision();
+		_Apply(hud, false);
+		_Target(true);
+		if (_drawn == _target) _slots.reset();
+	}
+	else if (accepted && List() == Kind::Takes)
 	{
 		// Layout has installed the final slots. Keep the residual distance
 		// from each drawn centre so releasing mid-animation cannot snap.

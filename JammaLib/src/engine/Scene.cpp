@@ -1425,6 +1425,17 @@ void Scene::CommitChanges(bool prepareRackGroups)
 		// CommitChanges is UI-owned: reconcile before resource traversal, VUs and drawing.
 		if (_workspace->Hud() && _workspace->Hud()->ApplyPendingRoutingConfig())
 			hoverChanged = true;
+		if (_triggerMove)
+		{
+			const auto outcome = _triggerMove->Outcome.load(std::memory_order_acquire);
+			if (outcome != RigCoordinator::EditOutcome::Pending)
+			{
+				_triggerMove.reset();
+				const bool accepted = outcome == RigCoordinator::EditOutcome::Accepted;
+				_workspace->CompleteMoveLocked(accepted, accepted ? "" : "Trigger move rejected at the audio boundary.");
+				hoverChanged = true;
+			}
+		}
 		if (_workspace->Hud()) _workspace->Hud()->UpdateTriggerLearn();
 
 		if (pendingRemoteSnapshot.has_value())
@@ -2008,7 +2019,36 @@ void Scene::_RequestMoveLocked(const gui::MoveGesture::Request& move)
 	if (!accepted || accepted->Revision != move.RigRevision || !_StationManagementAvailableLocked() ||
 		_isSceneQuitting.load(std::memory_order_acquire))
 		return _workspace->CompleteMoveLocked(false, "Move unavailable while the session is busy.");
-	if (!move.ChangedPermutation() || !move.Matches(_stations))
+	if (!move.ChangedPermutation())
+		return _workspace->CompleteMoveLocked(false, "Invalid move.", true);
+	if (move.List == Kind::Triggers)
+	{
+		const auto hud = _workspace->Hud();
+		if (!hud || !hud->MatchesTriggerMove(move) || move.Items.size() != accepted->Rig.Triggers.size() ||
+			move.Items.size() != accepted->Triggers.size())
+			return _workspace->CompleteMoveLocked(false, "Trigger list changed. Move cancelled.", true);
+		auto candidate = accepted->Rig;
+		for (size_t i = 0; i < move.Items.size(); ++i)
+		{
+			const auto& runtime = accepted->Triggers[i];
+			if (runtime.Id != move.Items[i].Id || runtime.Id != accepted->Rig.Triggers[i].Id ||
+				!runtime.Instance || runtime.Instance != move.Items[i].Owner.lock())
+				return _workspace->CompleteMoveLocked(false, "Trigger changed. Move cancelled.", true);
+			candidate.Triggers[i] = accepted->Rig.Triggers[move.Order[i]];
+		}
+		RigCoordinator::EditReceiptPtr receipt;
+		const auto result = _RequestRigEditLocked(candidate, &receipt);
+		if (result == RigCoordinator::EditResult::Pending)
+		{
+			_triggerMove = std::move(receipt);
+			return;
+		}
+		if (result == RigCoordinator::EditResult::ValidationFailed)
+			return _workspace->CompleteMoveLocked(false, "Move would change the active monitor routes. Check monitor capacity.");
+		return _workspace->CompleteMoveLocked(false, result == RigCoordinator::EditResult::AudioCallbackInactive ?
+			"Trigger move unavailable while audio is inactive." : "Rig edit unavailable. Retry the Trigger move.");
+	}
+	if (!move.Matches(_stations))
 		return _workspace->CompleteMoveLocked(false, "Items changed. Move cancelled.", true);
 	if (move.List == Kind::Takes)
 	{

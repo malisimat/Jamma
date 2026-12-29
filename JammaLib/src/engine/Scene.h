@@ -413,6 +413,7 @@ namespace engine
 		RigCoordinator _rigCoordinator;
 		std::vector<std::shared_ptr<Station>> _retiredStations; // Scene mutex; UI reclaims after all callback/job pins release.
 		std::optional<ninjam::NinjamRemoteSnapshot> _deferredRemoteSnapshot; // Scene mutex; latest remote membership while a local change commits.
+		RigCoordinator::EditReceiptPtr _triggerMove;
 		StationManagement _stationManagement; // All access under _sceneMutex; UI teardown.
 
 		std::uint64_t _rigTransitionRequestedRevision = 0u;

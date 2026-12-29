@@ -572,7 +572,9 @@ void GuiHud::SetRoutingConfig(unsigned int audioInputCount,
 {
 	if (_displayedRevision != 0u && _displayedRevision != routing.Revision)
 	{
-		_CancelCableDrag();
+		ClearPointerState();
+		_editedCableTrigger.reset();
+		_overdubSourceHints.clear();
 		_deleteTriggerIndex.reset();
 		if (_popupManager)
 		{
@@ -2208,6 +2210,7 @@ void GuiHud::PreviewTriggerMove(const std::vector<float>& offsets)
 	const int spacing = TriggerCard::Height + _RightRailSpacing;
 	for (size_t i = 0; i < offsets.size(); ++i)
 		_triggerCards[i]->SetPreviewOffset(-static_cast<int>(std::lround(offsets[i] * spacing)));
+	_InvalidateCableGeometry();
 	_cablesDirty = true;
 }
 
