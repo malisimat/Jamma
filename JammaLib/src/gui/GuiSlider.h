@@ -174,6 +174,10 @@ namespace gui
 		void SetBalanceControl(bool enabled);
 		std::string BalanceText() const;
 		std::uint64_t UndoEpoch() const noexcept { return _undoEpoch; }
+		enum class Gesture { None, Move, Commit, Reset, Cancel, Interrupted };
+		Gesture LastGesture() const { return _gesture; }
+		const GuiSliderParams& ScaleParams() const { return _sliderParams; }
+		void AbandonDrag();
 		bool Dragging() const noexcept { return _isDragging; }
 		void InvalidateUndoHistory() noexcept
 		{
@@ -207,6 +211,7 @@ namespace gui
 	private:
 		GuiSliderParams _sliderParams;
 		bool _InteractionAvailable() const;
+		Gesture _gesture = Gesture::None;
 		bool _isDragging;
 		bool _resetOnRelease = false;
 		bool _clickMoved = false;

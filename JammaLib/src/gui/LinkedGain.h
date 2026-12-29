@@ -12,6 +12,11 @@ namespace gui
 		static std::optional<LinkedGain> Capture(const Stations& stations, base::SelectDepth depth,
 			const std::shared_ptr<GuiSlider>& leader);
 		bool Current(const Stations& stations) const;
+		std::shared_ptr<GuiSlider> Leader() const { return _members[_leader].Slider.lock(); }
+		std::string Apply(const Stations& stations, bool reset);
+		void Cancel(const Stations& stations);
+		std::shared_ptr<base::ActionUndo> Finish();
+		bool Restore(const Stations& stations) const;
 		size_t Size() const { return _members.size(); }
 
 	private:
@@ -25,10 +30,19 @@ namespace gui
 			std::uint64_t Epoch;
 			double Start;
 			std::optional<float> Balance;
+			double LeftStart, RightStart;
 
+			double Level() const;
+			void Write(const Stations& stations, double value) const;
 			bool Resolve(const Stations& stations, unsigned& channel) const;
 		};
 		std::vector<Member> _members;
 		size_t _leader = 0, _pairs = 0, _skipped = 0;
+	};
+	class LinkedGainUndo final : public base::ActionUndo
+	{
+	public:
+		explicit LinkedGainUndo(LinkedGain edit) : ActionUndo(std::weak_ptr<base::ActionSender>{}), Edit(std::move(edit)) {}
+		const LinkedGain Edit;
 	};
 }

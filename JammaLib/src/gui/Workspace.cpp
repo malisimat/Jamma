@@ -554,6 +554,9 @@ void Workspace::InitDynamicResourcesLocked(ResourceLib& resourceLib, const std::
 bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Station>>& stations,
 	const PerformanceGroups& groups, const AnimationPresentation& presentation)
 {
+	if (_linkedGain && (!_linkedGain->Current(stations) || _linkedGain->Leader() != _pointer.Captured() ||
+		!_linkedGain->Leader()->Dragging() || _popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting))
+		_CancelGainLocked(stations);
 	if (_overdubSourceDrag && (_popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting ||
 		presentation.RigSaveInProgress || !_OverdubSourceDragCurrentLocked(stations))) _CancelOverdubSourceDrag();
     if (_hudPanel && (_popupManager.IsOpen() || presentation.Quitting || presentation.RigSaveInProgress))
@@ -743,8 +746,72 @@ std::optional<ActionResult> Workspace::_RouteOverdubSourceTouch(TouchAction acti
 	return ActionResult{true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, _hudPanel};
 }
 
+void Workspace::_CancelGainLocked(const LinkedGain::Stations& stations)
+{
+	if (!_linkedGain) return;
+	const bool stale = !_linkedGain->Current(stations);
+	_linkedGain->Cancel(stations);
+	_linkedGain.reset();
+	_quantisationFeedback = stale ? "Gain interrupted. Targets changed." : "";
+	_pointer.ReleaseCapture();
+	_pointer.ConsumeNextRelease();
+}
+
+template<class Pointer>
+actions::ActionResult Workspace::_DispatchGain(Pointer action, StationAccess access, const InputPresentation& presentation)
+{
+	std::scoped_lock lock(access.Mutex);
+	_cursorPos = action.Position;
+	_camera.HumanActivity(Timer::GetTime());
+	const auto slider = _linkedGain->Leader();
+	if (!slider || !slider->Dragging() || _pointer.Captured() != slider || !_linkedGain->Current(access.Stations) ||
+		presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen || _popupManager.IsOpen())
+	{
+		_CancelGainLocked(access.Stations);
+		if constexpr (std::is_same_v<Pointer, TouchAction>)
+			if (action.State == TouchAction::TOUCH_UP) _pointer.ClearConsumedRelease();
+		return {true};
+	}
+
+	action.SetActionTime(Timer::GetTime());
+	action.SetUserConfig(presentation.Config);
+	if constexpr (std::is_same_v<Pointer, TouchAction>)
+		_pointer.DispatchCapture(action, PointerInteraction::Release::Explicit, false);
+	else
+		_pointer.DispatchCapture(action, PointerInteraction::CaptureLoss::MouseZeroButtons, false);
+
+	switch (slider->LastGesture())
+	{
+	case GuiSlider::Gesture::Move:
+		_quantisationFeedback = _linkedGain->Apply(access.Stations, false);
+		break;
+	case GuiSlider::Gesture::Cancel:
+		_CancelGainLocked(access.Stations);
+		break;
+	case GuiSlider::Gesture::Interrupted:
+		slider->AbandonDrag();
+		_quantisationFeedback = "Gain interrupted. Published values kept.";
+		_linkedGain.reset();
+		_pointer.ReleaseCapture();
+		break;
+	case GuiSlider::Gesture::Reset:
+		_linkedGain->Apply(access.Stations, true);
+		[[fallthrough]];
+	case GuiSlider::Gesture::Commit:
+		_undoHistory.Add(_linkedGain->Finish());
+		_linkedGain.reset();
+		_pointer.ReleaseCapture();
+		_quantisationFeedback.clear();
+		break;
+	default: break;
+	}
+	return {true};
+}
+
 actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
 {
+	if (_linkedGain) return _DispatchGain(action, access, presentation);
+	if (PointerInteraction::IsPress(action) && !_pointer.HasCapture()) _pointer.ClearConsumedRelease();
 	if (_muteMarquee.HandlesInput())
 	{
 		std::scoped_lock lock(access.Mutex);
@@ -774,7 +841,6 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 			_linkedGain = LinkedGain::Capture(access.Stations, SelectionDepth(), slider);
 		}
 	}
-	if (!_pointer.HasCapture()) _linkedGain.reset();
 	if (std::dynamic_pointer_cast<gui::GuiPerformanceGroupButton>(_pointer.Captured()))
 		_cameraPointerPreservesIdle = true;
 	if (!_cameraPointerPreservesIdle) _camera.HumanActivity(Timer::GetTime());
@@ -783,6 +849,7 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 
 actions::ActionResult Workspace::OnMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
 {
+	if (_linkedGain) return _DispatchGain(action, access, presentation);
 	if (_muteMarquee.HandlesInput())
 	{
 		if (action.Touch != TouchAction::TOUCH_MOUSE) return {true};
@@ -815,7 +882,6 @@ actions::ActionResult Workspace::OnMove(actions::TouchMoveAction action, Station
 	if (presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen || _popupManager.IsOpen() || EditControlsSuppressed())
 		_editor->CancelInput();
 	const auto result = _OnPointerMove(action, access, presentation);
-	if (!_pointer.HasCapture()) _linkedGain.reset();
 	if (action.Origin == TouchMoveAction::Provenance::DeliveredPointer
 		&& (!_cameraPointerPreservesIdle || action.MouseButtonsDown == 0u)) _camera.HumanActivity(Timer::GetTime());
 	return result;
@@ -1704,6 +1770,12 @@ QuantisationInteractionContext Workspace::InteractionContextLocked(unsigned int 
 actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess access, const InputPresentation& presentation,
 	bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard)
 {
+	if (_linkedGain && action.KeyActionType == KeyAction::KEY_DOWN && (action.KeyChar == 27u || action.KeyChar == 17u))
+	{
+		std::scoped_lock lock(access.Mutex);
+		_CancelGainLocked(access.Stations);
+		if (action.KeyChar == 27u) return {true};
+	}
 	if (_racks->ConsumeTemplateRelease(action)) return {true};
 	if (_overdubSourceDrag)
 	{
@@ -1881,7 +1953,14 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 
 	if ((90 == action.KeyChar) && (actions::KeyAction::KEY_UP == action.KeyActionType) && (Action::MODIFIER_CTRL & action.Modifiers))
 	{
-		return { _undoHistory.Undo() };
+		return { _undoHistory.Undo([&](const auto& entry) {
+			const auto group = std::dynamic_pointer_cast<LinkedGainUndo>(entry);
+			if (!group) return entry->Undo();
+			std::scoped_lock lock(access.Mutex);
+			if (group->Edit.Restore(access.Stations)) return true;
+			_quantisationFeedback = "Cannot undo gain. Targets changed.";
+			return false;
+		}) };
 	}
 
 	if (!contextual && _racks->HandleTemplateShortcut(action)) return {true};
@@ -1942,6 +2021,7 @@ void Workspace::ReleaseQuantisationInput(StationAccess access, const InputPresen
 
 void Workspace::ReleaseQuantisationInputLocked(StationAccess access, const InputPresentation& presentation)
 {
+	_CancelGainLocked(access.Stations);
     if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({});
 	_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
 	_CancelOverdubSourceDrag();
@@ -2170,7 +2250,6 @@ void Workspace::ResetKeyboardObservation()
 
 void Workspace::OnFocusLostLocked(StationAccess access, const InputPresentation& presentation)
 {
-	_linkedGain.reset();
 	if (_racks) _racks->ResetTemplateKeys();
 	_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
 	_CancelOverdubSourceDrag();

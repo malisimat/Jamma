@@ -94,6 +94,7 @@ namespace engine
 			audio::BehaviourParams behaviour);
 		std::vector<std::vector<unsigned long>> SnapshotAudioRoutesForExport() const;
 		double MasterLevelForExport() const;
+		void SetMasterGain(double value, bool reflect = true);
 		std::vector<double> BusLevelsForExport() const;
 		void ResetMixerLevels();
 		bool RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels);

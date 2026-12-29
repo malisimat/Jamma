@@ -1951,9 +1951,7 @@ ActionResult LoopTake::OnAction(GuiAction action)
 	{
 		if (0 == action.Index)
 		{
-			GuiAction mixerAction = action;
-			mixerAction.ElementType = GuiAction::ACTIONELEMENT_SLIDER;
-			_masterMixer->OnAction(mixerAction);
+			SetMasterGain(d->Value, false);
 		}
 		else if ((action.Index > 0) && ((action.Index - 1) < _loops.size()))
 		{
@@ -3892,6 +3890,12 @@ audio::StereoRows LoopTake::PlaybackRoutesForExport() const
 	return AudioMixer::SaveOutputRoutes(state ? state->OutputMixers : _audioMixers);
 }
 
+void LoopTake::SetMasterGain(double value, bool reflect)
+{
+	_masterMixer->SetUnmutedLevel(value);
+	if (reflect) _guiRack->GetMasterSlider()->SetValue(value, true);
+}
+
 double LoopTake::MasterLevelForExport() const
 {
 	return _masterMixer ? _masterMixer->UnmutedLevel() : AudioMixer::DefaultLevel;
@@ -5076,6 +5080,17 @@ bool LoopTake::RestoreStereoLinks(StereoLinks links)
 	_RefreshMix(false);
 	if (auto owner = _routingStation.lock()) owner->RefreshStereoAvailability();
 	return true;
+}
+
+void LoopTake::RestoreStereoGain(unsigned left, double l, double r)
+{
+	// A newly linked pair can have more precision than its float balance.
+	if (PendingChildMembership() || left >= _loops.size() || left + 1 >= _loops.size() ||
+		std::ranges::find(_stereoLinks, left, &StereoLink::Left) == _stereoLinks.end()) return;
+	_loops[left]->Mixer()->SetUnmutedLevel(l);
+	_loops[left + 1]->Mixer()->SetUnmutedLevel(r);
+	_guiRack->GetChannelSlider(left)->SynchronizeValueFromOwner((std::max)(l, r));
+	if (_mix) _mix->Publish(_ChannelLevels());
 }
 
 bool LoopTake::SetChannelControl(unsigned channel, double value)

@@ -108,6 +108,12 @@ std::vector<std::vector<unsigned long>> Station::SnapshotAudioRoutesForExport() 
 	return AudioMixer::SaveOutputRoutes(_audioMixers);
 }
 
+void Station::SetMasterGain(double value, bool reflect)
+{
+	_masterMixer->SetUnmutedLevel(value);
+	if (reflect) _guiRack->GetMasterSlider()->SetValue(value, true);
+}
+
 double Station::MasterLevelForExport() const
 {
 	return _masterMixer ? _masterMixer->UnmutedLevel() : AudioMixer::DefaultLevel;
@@ -1128,10 +1134,7 @@ ActionResult Station::OnAction(GuiAction action)
 	}
 	else if (const auto* level = std::get_if<gui::GuiRack::LevelChange>(&intent))
 	{
-		GuiAction mixerAction = action;
-		mixerAction.ElementType = GuiAction::ACTIONELEMENT_SLIDER;
-		mixerAction.Data = GuiAction::GuiDouble{level->Value};
-		if (level->Index == 0u) _masterMixer->OnAction(mixerAction);
+		if (level->Index == 0u) SetMasterGain(level->Value, false);
 		else SetChannelControl(level->Index - 1u, level->Value);
 	}
 	return res;

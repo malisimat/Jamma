@@ -293,6 +293,7 @@ void GuiSlider::Draw(DrawContext & ctx)
 
 ActionResult GuiSlider::OnAction(TouchAction action)
 {
+	_gesture = Gesture::None;
 	// Wheel events have no matching release and cannot own a drag gesture.
 	if (action.Touch == TouchAction::TOUCH_MOUSE && action.Index == 4)
 		return ActionResult::NoAction();
@@ -313,6 +314,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 				cancelled.Undo = std::make_shared<GuiSliderUndo>(previous, GuiElement::shared_from_this(), _undoEpoch);
 		}
 		ClearPointerState();
+		_gesture = Gesture::Interrupted;
 		return cancelled;
 	}
 
@@ -354,6 +356,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 			_initValue = _resetOnRelease ? *_sliderParams.DefaultValue : oldValue + _valueOffset;
 			_valueOffset = 0.0;
 			if (_resetOnRelease && _initValue != oldValue) OnValueChange(false);
+			_gesture = _resetOnRelease ? Gesture::Reset : Gesture::Commit;
 			_resetOnRelease = false;
 			ApplyHoverPoint(action.Position);
 
@@ -407,6 +410,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 
 ActionResult GuiSlider::OnAction(TouchMoveAction action)
 {
+	_gesture = Gesture::None;
 	ActionResult res = ActionResult::NoAction();
 	if (action.Origin == TouchMoveAction::Provenance::CaptureCancellation ||
 		(_isDragging && (action.Touch != _dragTouch || action.Index != _dragIndex)))
@@ -422,6 +426,7 @@ ActionResult GuiSlider::OnAction(TouchMoveAction action)
 		_hasLastClick = false;
 		_resetOnRelease = false;
 		_clickMoved = true;
+		_gesture = Gesture::Interrupted;
 		return res;
 	}
 
@@ -471,6 +476,7 @@ ActionResult GuiSlider::OnAction(TouchMoveAction action)
 		std::abs(dPos.X) > GetSystemMetrics(SM_CXDOUBLECLK) / 2 ||
 		std::abs(dPos.Y) > GetSystemMetrics(SM_CYDOUBLECLK) / 2;
 
+	_gesture = Gesture::Move;
 	OnValueChange(false);
 
 	res.IsEaten = true;
@@ -525,8 +531,17 @@ void GuiSlider::ApplyHoverState(bool inside)
 		_dragElement.ApplyHoverState(false);
 }
 
+void GuiSlider::AbandonDrag()
+{
+	_initValue += _valueOffset;
+	_valueOffset = 0.;
+	_isDragging = false;
+	ClearPointerState();
+}
+
 void GuiSlider::ClearPointerState()
 {
+	_gesture = Gesture::Cancel;
 	_hasLastClick = false;
 	_resetOnRelease = false;
 	GuiElement::ClearPointerState();

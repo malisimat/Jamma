@@ -32,12 +32,12 @@ void actions::ActionUndoHistory::Remove(const std::shared_ptr<ActionUndo>& actio
 	std::erase(_poppedHistory, action);
 }
 
-bool actions::ActionUndoHistory::Undo()
+bool actions::ActionUndoHistory::Undo(const Dispatch& dispatch)
 {
 	if (_history.empty())
 		return false;
 	auto last = _history.back();
-	if (!last || !last->Undo())
+	if (!last || !(dispatch ? dispatch(last) : last->Undo()))
 		return false;
 	_poppedHistory.push_back(last);
 	_history.pop_back();

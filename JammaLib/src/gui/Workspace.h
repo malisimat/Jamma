@@ -255,6 +255,9 @@ namespace gui
 		static bool _HasSelectionLocked(StationAccess access);
 
 		actions::ActionUndoHistory _undoHistory;
+		void _CancelGainLocked(const LinkedGain::Stations& stations);
+		template<class Pointer>
+		actions::ActionResult _DispatchGain(Pointer action, StationAccess access, const InputPresentation& presentation);
 		std::optional<LinkedGain> _linkedGain;
 		InputCommands _inputCommands;
 		TakeDitchTarget _takeDitchTarget;

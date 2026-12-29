@@ -140,6 +140,13 @@ Drag mixer faders to change gain. Double-left-click an input/output/overdub,
 station/take/loop or monitor fader to reset to **unity (0 dB)**; Ctrl+Z undoes the
 reset. A deliberate drag on the second press continues normal dragging.
 
+Selected Station and take masters and selected audio Loop gains move together
+in dB at their own depth. Each stops at its own limit. Reverse the drag to
+recover the original mix. A stereo pair moves once and keeps its balance.
+MIDI streams have no gain handle. Double-click sets the linked gains to unity.
+Escape cancels the drag. Ctrl+Z restores the original owners together, even
+after you change the selection. A changed rack can make that undo unavailable.
+
 Rack arrow/router toggles reveal channel faders and routing. In a rack router,
 drag between an input and output to toggle their connection. Rack MIDI channel
 buttons choose allowed channels independently of the global channel override.

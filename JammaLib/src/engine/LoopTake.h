@@ -214,6 +214,7 @@ namespace engine
 		std::vector<std::vector<unsigned long>> SnapshotAudioRoutesForExport() const;
 		audio::StereoRows PlaybackRoutesForExport() const;
 		double MasterLevelForExport() const;
+		void SetMasterGain(double value, bool reflect = true);
 		std::vector<double> BusLevelsForExport() const;
 		bool RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels);
 		bool RestoreStereoLinks(audio::StereoLinks links);
@@ -224,6 +225,7 @@ namespace engine
 		const audio::StereoLinks& GetStereoLinks() const { return _stereoLinks; }
 		bool ToggleStereoLink(unsigned left);
 		bool SetChannelControl(unsigned channel, double value);
+		void RestoreStereoGain(unsigned left, double l, double r);
 		bool RestoreAudioRoutes(const std::vector<std::vector<unsigned long>>& routes);
 		LoopTakeState TakeState() const;
 		unsigned int FrozenAudioSourceAgeSamps() const noexcept override { return _triggerCaptureConfigured ? _triggerCaptureTiming.SourceAgeSamps : 0u; }
