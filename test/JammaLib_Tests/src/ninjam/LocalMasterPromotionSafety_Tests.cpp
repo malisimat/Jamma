@@ -1,8 +1,10 @@
 #include "gtest/gtest.h"
 
 #include <chrono>
+#include <functional>
 #include <future>
 #include <memory>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -11,6 +13,7 @@
 #include "engine/Loop.h"
 #include "engine/Quantiser.h"
 #include "engine/LocalTiming.h"
+#include "engine/RigCoordinator.h"
 #include "ninjam/NinjamTimingCoordinator.h"
 #include "engine/Station.h"
 #include "io/UserConfig.h"
@@ -28,6 +31,18 @@ namespace audio
             utils::Timer* clock) noexcept
         {
             host.ApplyLocalMasterTimingAtAudioBoundary(stations, clock);
+        }
+
+        static AudioHost::LocalMasterReference AdoptRecordedReference(
+            AudioHost& host, ninjam::NinjamLocalFollowPolicy policy) noexcept
+        {
+            host._activeNinjamFollowPolicy = policy;
+            host._lastAudioStations = host._audioStations.borrow();
+            host.ApplyPendingRigSnapshotAtAudioBoundary();
+            std::span<const engine::Station* const> candidates;
+            host._SelectStationsForCallback(&candidates);
+            host._AdoptRecordedMasterReferenceAtAudioBoundary(candidates);
+            return host._localMasterReference;
         }
     };
 }
@@ -56,7 +71,8 @@ public:
 class LocalMasterSafetyFixture
 {
 public:
-    static std::shared_ptr<LocalMasterSafetyTake> MakeTake(const std::string& id="promotion-safety-take",bool audio=false)
+    static std::shared_ptr<LocalMasterSafetyTake> MakeTake(const std::string& id="promotion-safety-take",
+        bool audio=false, unsigned long recordingInterval=0ul)
     {
         engine::LoopTakeParams params;
         params.Id = id;
@@ -72,16 +88,22 @@ public:
             auto loop=take->GetLoops().front(); loop->OnBlockWrite(write,0u); loop->EndWrite(write.numSamps,true);
             take->Play(constants::MaxLoopFadeSamps,48000u,0u);
         }
-        else { take->Record({}, "station", { 0u }, { "" }); take->Play(0u,48000u,0u); }
+        else
+        {
+            take->Record({}, "station", { 0u }, { "" });
+            if (recordingInterval) take->CaptureRecordingBaselineAtAudioBoundary({recordingInterval, 4u}, 0u);
+            take->Play(0u,48000u,0u);
+        }
         take->SetSampleRate(48000.0f);
         take->SetMidiCursor(12000ul,48000ul);
         return take;
     }
 
     static std::shared_ptr<engine::Station> MakeStation(
-        const std::shared_ptr<LocalMasterSafetyTake>& take)
+        const std::shared_ptr<LocalMasterSafetyTake>& take, const std::string& id = {})
     {
         engine::StationParams params;
+        params.Id = id;
         params.Name = "promotion-safety-station";
         params.SampleRate=48000.0f;
         params.Size = { 200, 320 };
@@ -93,6 +115,77 @@ public:
         return station;
     }
 };
+
+TEST(AudioHostLocalMasterSafety, RecordedReferenceUsesStationIdAcrossInventoryAndRigPublications)
+{
+    using Follow = ninjam::NinjamLocalFollowPolicy;
+    const auto first = LocalMasterSafetyFixture::MakeStation(
+        LocalMasterSafetyFixture::MakeTake("z-first", false, 48000ul), "a-station");
+    const auto second = LocalMasterSafetyFixture::MakeStation(
+        LocalMasterSafetyFixture::MakeTake("other", false, 96000ul), "z-station");
+    first->AddTake(LocalMasterSafetyFixture::MakeTake("a-later", false, 72000ul));
+    first->CommitChanges();
+
+    const auto check = [&](const std::vector<std::shared_ptr<engine::Station>>& stations, bool useRig) {
+        engine::RigCoordinator coordinator;
+        audio::AudioHost host(io::UserConfig{});
+        host.SetStations(std::make_shared<const std::vector<std::shared_ptr<engine::Station>>>(stations));
+        if (useRig)
+        {
+            std::vector<io::JamFile::Station> descriptors;
+            for (const auto& station : stations)
+            {
+                io::JamFile::Station descriptor{};
+                descriptor.Id = station->Id();
+                descriptor.Name = station->Id();
+                descriptors.push_back(std::move(descriptor));
+            }
+            auto rig = io::RigFile::FromStream(std::stringstream(io::RigFile::DefaultJson));
+            ASSERT_TRUE(rig);
+            rig->Triggers.clear();
+            ASSERT_TRUE(coordinator.BuildInitial(*rig, descriptors, stations, 0u, {},
+                engine::TriggerParams{}, {}));
+            host.PublishPendingRigSnapshot(coordinator.Accepted());
+        }
+        EXPECT_EQ(0ul, audio::LocalMasterPromotionSafetyTestAccess::AdoptRecordedReference(host, Follow::NoSync).Length);
+        EXPECT_EQ(48000ul,
+            audio::LocalMasterPromotionSafetyTestAccess::AdoptRecordedReference(host, Follow::ContinuousSync).Length);
+    };
+    for (const bool useRig : {false, true})
+    {
+        SCOPED_TRACE(useRig);
+        check({first, second}, useRig);
+        check({second, first}, useRig);
+    }
+}
+
+TEST(QuantiserLocalMasterSafety, AutomaticRecordedMasterUsesStationIdAcrossDisplayOrders)
+{
+    for (const bool duplicateId : {false, true})
+    {
+        SCOPED_TRACE(duplicateId);
+        const auto first = LocalMasterSafetyFixture::MakeStation(
+            LocalMasterSafetyFixture::MakeTake("z-first"), "a-station");
+        const auto second = LocalMasterSafetyFixture::MakeStation(
+            LocalMasterSafetyFixture::MakeTake("other"), duplicateId ? "a-station" : "z-station");
+        first->AddTake(LocalMasterSafetyFixture::MakeTake("a-later"));
+        first->CommitChanges();
+        const bool firstHasPriority = !duplicateId || std::less<const engine::Station*>{}(first.get(), second.get());
+
+        const auto check = [&](const std::vector<std::shared_ptr<engine::Station>>& stations) {
+            engine::Quantiser quantiser;
+            quantiser.SetClock(std::make_shared<utils::Timer>());
+            quantiser.SetRemoteMidiGrid({96000ul, 8u, 0u, 120.0f, 1u}, 0, stations, true);
+            quantiser.AdoptRecordedMaster(stations);
+            const auto reference = quantiser.ExportChosenMasterReference(stations);
+            ASSERT_TRUE(reference);
+            EXPECT_EQ("a-station", reference->StationId);
+            EXPECT_EQ(firstHasPriority ? "z-first" : "other", reference->TakeId);
+        };
+        check({first, second});
+        check({second, first});
+    }
+}
 
 TEST(AudioHostLocalMasterSafety, RemovedPreparedTargetCannotCommitClock)
 {

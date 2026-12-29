@@ -78,6 +78,7 @@ namespace engine
 			const io::RigFile::Trigger& rhs) noexcept;
 		static bool _EquivalentCaptureRouting(const io::RigFile::Trigger& lhs,
 			const io::RigFile::Trigger& rhs) noexcept;
+		static bool _PreservesMonitorRoutes(const RigSnapshot& accepted, const RigSnapshot& candidate);
 		static SnapshotPtr _BuildSnapshot(std::uint64_t revision,
 			const io::RigFile& rig,
 			const std::vector<io::JamFile::Station>& stationDescriptors,

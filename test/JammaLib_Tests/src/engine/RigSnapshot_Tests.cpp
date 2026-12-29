@@ -579,6 +579,51 @@ TEST_F(RigSnapshotTest, MonitorCapacityReportsTheAffectedCablesWhileKeepingTheir
 	EXPECT_EQ(runtime->Rig.Triggers.front().Id, coordinator.Accepted()->Rig.Triggers.front().Id);
 }
 
+TEST_F(RigSnapshotTest, MovingCardsPreservesMonitorWinnersAtIntermediateInputWidths)
+{
+	auto rig = EmptyRig();
+	auto high = TriggerDescriptor("high", "First");
+	auto low = TriggerDescriptor("low", "First");
+	const unsigned int limit = audio::LiveInputMonitor::MaxInputRoutes;
+	for (unsigned int channel = 0u; channel < limit; ++channel)
+	{
+		high.CaptureInputs.Audio.push_back({limit + channel, true});
+		low.CaptureInputs.Audio.push_back({channel, true});
+	}
+	auto duplicate = TriggerDescriptor("duplicate", "First");
+	duplicate.CaptureInputs.Audio = low.CaptureInputs.Audio;
+	auto extra = TriggerDescriptor("extra", "Second");
+	extra.CaptureInputs.Audio.push_back({0u, true});
+	rig.Triggers = {high, low, duplicate, extra};
+	const auto first = RuntimeStation("First");
+	const auto second = RuntimeStation("Second");
+	engine::RigCoordinator coordinator;
+	ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("First"), StationDescriptor("Second")},
+		{first, second}, 0u, {}, engine::TriggerParams(), {}));
+	const auto offline = coordinator.Accepted();
+	ASSERT_TRUE(offline->LiveInputRoutes.empty());
+	auto candidate = offline->Rig;
+	std::swap(candidate.Triggers[1], candidate.Triggers[3]);
+	EXPECT_EQ(engine::RigCoordinator::EditResult::ValidationFailed, coordinator.SubmitCandidate(candidate));
+	EXPECT_FALSE(coordinator.Staged());
+	EXPECT_EQ(offline, coordinator.Accepted());
+
+	// The high bank fills the cap when every input is available. The same
+	// move still changes the winners on a device with only the low bank.
+	const auto online = coordinator.RefreshRuntimeAvailability(2u * limit, {});
+	ASSERT_TRUE(online);
+	ASSERT_EQ(limit, online->LiveInputRoutes.size());
+	EXPECT_EQ(limit, online->LiveInputRoutes.front().AdcChannel);
+	EXPECT_EQ(engine::RigCoordinator::EditResult::ValidationFailed, coordinator.SubmitCandidate(candidate));
+	EXPECT_FALSE(coordinator.Staged());
+
+	candidate = online->Rig;
+	std::swap(candidate.Triggers[1], candidate.Triggers[2]);
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(candidate));
+	ASSERT_TRUE(coordinator.Staged());
+	EXPECT_EQ(online->Revision, coordinator.Staged()->ReorderedFromRevision);
+}
+
 TEST_F(RigSnapshotTest, MovingCardsCannotChangeWhichKeyReleasesAManualPress)
 {
 	auto rig = EmptyRig();

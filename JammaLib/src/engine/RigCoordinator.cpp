@@ -1,6 +1,8 @@
 #include "RigCoordinator.h"
 
 #include <algorithm>
+#include <iterator>
+#include <map>
 #include <numeric>
 #include <unordered_map>
 #include <unordered_set>
@@ -31,6 +33,70 @@ std::uint64_t RigCoordinator::_AllocateRevision() noexcept
 	return _nextRevision.fetch_add(1u, std::memory_order_relaxed);
 }
 
+bool RigCoordinator::_PreservesMonitorRoutes(const RigSnapshot& accepted, const RigSnapshot& candidate)
+{
+	struct RankedRoute
+	{
+		audio::LiveInputRoute Route;
+		size_t Priority;
+	};
+	using Routes = std::vector<RankedRoute>;
+	struct ChannelRoutes
+	{
+		Routes Accepted;
+		Routes Candidate;
+	};
+	constexpr auto limit = audio::LiveInputMonitor::MaxInputRoutes;
+	std::map<unsigned int, ChannelRoutes> channels;
+	const auto collect = [&channels](const RigSnapshot& snapshot, Routes ChannelRoutes::* side) {
+		size_t priority = 0u;
+		for (const auto& trigger : snapshot.Triggers)
+		{
+			if (!trigger.StationIndex) continue;
+			const auto& station = (*snapshot.Stations)[*trigger.StationIndex];
+			if (station->IsRemote()) continue;
+			const auto& inputs = snapshot.Rig.Triggers[trigger.RigTriggerIndex].CaptureInputs.Audio;
+			for (unsigned int bus = 0u; bus < inputs.size(); ++bus)
+			{
+				const auto& input = inputs[bus];
+				if (!input.Monitor) continue;
+				auto& routes = channels[input.Channel].*side;
+				const audio::LiveInputRoute route{ station.get(), input.Channel, bus };
+				if (routes.size() < limit && std::ranges::find(routes, route, &RankedRoute::Route) == routes.end())
+					routes.push_back({ route, priority++ });
+			}
+		}
+	};
+	collect(accepted, &ChannelRoutes::Accepted);
+	collect(candidate, &ChannelRoutes::Candidate);
+
+	Routes acceptedWinners, candidateWinners, merged;
+	acceptedWinners.reserve(2u * limit);
+	candidateWinners.reserve(2u * limit);
+	merged.reserve(2u * limit);
+	const auto addChannel = [&merged](Routes& winners, const Routes& routes) {
+		merged.clear();
+		std::ranges::merge(winners, routes, std::back_inserter(merged), {},
+			&RankedRoute::Priority, &RankedRoute::Priority);
+		if (merged.size() > limit) merged.resize(limit);
+		winners.swap(merged);
+	};
+	// Each channel only needs its first limit unique routes. Later routes
+	// already lose to routes that become available at the same width.
+	// A route discarded at one width cannot return at a greater width, which
+	// only adds competitors. The winners can only change when a monitored ADC
+	// becomes available, so compare the capped sets at those widths.
+	for (const auto& entry : channels)
+	{
+		const auto& routes = entry.second;
+		addChannel(acceptedWinners, routes.Accepted);
+		addChannel(candidateWinners, routes.Candidate);
+		if (!std::ranges::is_permutation(acceptedWinners, candidateWinners, {},
+			&RankedRoute::Route, &RankedRoute::Route)) return false;
+	}
+	return true;
+}
+
 RigCoordinator::SnapshotPtr RigCoordinator::_BuildSnapshot(std::uint64_t revision,
 	const io::RigFile& rig,
 	const std::vector<io::JamFile::Station>& stationDescriptors,
@@ -52,6 +118,7 @@ RigCoordinator::SnapshotPtr RigCoordinator::_BuildSnapshot(std::uint64_t revisio
 	snapshot->TopologyRevision = acceptedSnapshot ? acceptedSnapshot->TopologyRevision : revision;
 	snapshot->Rig = normalizedRig;
 	snapshot->Stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(stations);
+	snapshot->RecordedMasterCandidates = Station::OrderLocalRecordedMasterCandidates(stations);
 	snapshot->Diagnostics = std::move(resolution.Diagnostics);
 	snapshot->AvailableAdcChannels = availableAdcChannels;
 	snapshot->AvailableMidiDevices = availableMidiDevices;
@@ -275,7 +342,7 @@ RigCoordinator::EditResult RigCoordinator::SubmitCandidate(const io::RigFile& ca
 	if (accepted->Rig.Triggers != snapshot->Rig.Triggers &&
 		std::ranges::is_permutation(accepted->Rig.Triggers, snapshot->Rig.Triggers))
 	{
-		if (!std::ranges::is_permutation(accepted->LiveInputRoutes, snapshot->LiveInputRoutes) ||
+		if (!_PreservesMonitorRoutes(*accepted, *snapshot) ||
 			!accepted->InputDispatch.ManualBindings.PreservesReleases(snapshot->InputDispatch.ManualBindings))
 		{
 			_editsEnabled.store(true, std::memory_order_release);

@@ -1356,46 +1356,76 @@ void engine::Quantiser::RestoreChosenMasterReference(const std::optional<ChosenM
 void engine::Quantiser::AdoptRecordedMaster(const std::vector<std::shared_ptr<Station>>& stations)
 {
 	if (_masterLoop || (_acceptedMasterIdentity && !_acceptedMasterIdentity->Take.expired()) || _localMasterTimingPending) return;
+	const auto wasPresentBeforeReset = [&](const auto& take) {
+		return std::any_of(_restoredMasterCandidates.begin(), _restoredMasterCandidates.end(),
+			[&](const auto& loaded) { return loaded.lock() == take; }) ||
+			std::find(_preReclockTakeIds.begin(), _preReclockTakeIds.end(), take->Id()) != _preReclockTakeIds.end();
+	};
+	const Station* chosenStation = nullptr;
+	std::shared_ptr<LoopTake> chosenTake;
+	const auto hasPriority = [&](const auto& station) {
+		return station && !station->IsRemote() &&
+			(!chosenStation || Station::RecordedMasterCandidatePrecedes(station.get(), chosenStation));
+	};
+
 	if (_acceptedRemoteGrid.IntervalLengthSamps > 0ul
 		&& _masterLoopLengthSamps.load(std::memory_order_acquire) == 0ul)
 	{
 		for (const auto& station : stations)
-			if (station && !station->IsRemote())
+			if (hasPriority(station))
 				for (const auto& take : station->GetLoopTakes())
-					if (take && std::none_of(_restoredMasterCandidates.begin(),_restoredMasterCandidates.end(),[&](const auto& loaded) { return loaded.lock()==take; }) && take->IsIndependentRecording() && !take->IsCaptureCancelled() && take->IsCompletedRecording()
-						&& std::find(_preReclockTakeIds.begin(), _preReclockTakeIds.end(), take->Id()) == _preReclockTakeIds.end())
+					if (take && take->IsIndependentRecording() && !take->IsCaptureCancelled() &&
+						take->IsCompletedRecording() && !wasPresentBeforeReset(take))
 					{
-						_masterLoop = take->GetLoops().empty() ? nullptr : take->GetLoops().front();
-						const auto length = take->VisualLoopLengthSamps();
-						_masterLoopLengthSamps.store(length, std::memory_order_release);
-						_masterOriginalBufferLengthSamps.store(_masterLoop ? _masterLoop->PhysicalLoopLength() : length,
-							std::memory_order_release);
-                        _RememberRecordedMaster(take,{},stations);
-						return;
+						chosenStation = station.get();
+						chosenTake = take;
+						break;
 					}
-	}
-	for (const auto& station : stations)
-	{
-		if (!station || station->IsRemote()) continue;
-		const auto take = station->RecordedMasterTakeOnOwner();
-		if (!take || std::any_of(_restoredMasterCandidates.begin(),_restoredMasterCandidates.end(),[&](const auto& loaded) { return loaded.lock()==take; }) || std::find(_preReclockTakeIds.begin(), _preReclockTakeIds.end(), take->Id()) != _preReclockTakeIds.end()) continue;
-		const auto takes = station->GetLoopTakes();
-		if (std::find(takes.begin(), takes.end(), take) == takes.end()) continue;
-		for (const auto& loop : take->GetLoops()) if (loop && loop->LoopLength())
+		if (chosenTake)
 		{
-			_masterLoop = loop;
-			_masterLoopLengthSamps.store(loop->LoopLength(), std::memory_order_release);
-			_masterOriginalBufferLengthSamps.store(loop->PhysicalLoopLength(), std::memory_order_release);
-            _RememberRecordedMaster(take,{},stations);
+			const auto& loops = chosenTake->GetLoops();
+			_masterLoop = loops.empty() ? nullptr : loops.front();
+			const auto length = chosenTake->VisualLoopLengthSamps();
+			_masterLoopLengthSamps.store(length, std::memory_order_release);
+			_masterOriginalBufferLengthSamps.store(_masterLoop ? _masterLoop->PhysicalLoopLength() : length,
+				std::memory_order_release);
+			_RememberRecordedMaster(chosenTake, {}, stations);
 			return;
 		}
-        if(take->VisualLoopLengthSamps()>0ul && !take->GetMidiLoops().empty())
-        {
-            _masterLoopLengthSamps.store(take->VisualLoopLengthSamps());
-            _masterOriginalBufferLengthSamps.store(take->VisualLoopLengthSamps());
-            _RememberRecordedMaster(take,{},stations); return;
-        }
 	}
+
+	std::shared_ptr<Loop> chosenLoop;
+	for (const auto& station : stations)
+	{
+		if (!hasPriority(station)) continue;
+		const auto take = station->RecordedMasterTakeOnOwner();
+		if (!take || wasPresentBeforeReset(take)) continue;
+		const auto& takes = station->GetLoopTakes();
+		if (std::find(takes.begin(), takes.end(), take) == takes.end()) continue;
+		const auto& loops = take->GetLoops();
+		const auto audio = std::find_if(loops.begin(), loops.end(),
+			[](const auto& loop) { return loop && loop->LoopLength(); });
+		if (audio != loops.end() || (take->VisualLoopLengthSamps() > 0ul && !take->GetMidiLoops().empty()))
+		{
+			chosenStation = station.get();
+			chosenTake = take;
+			chosenLoop = audio != loops.end() ? *audio : nullptr;
+		}
+	}
+	if (!chosenTake) return;
+	if (chosenLoop)
+	{
+		_masterLoop = chosenLoop;
+		_masterLoopLengthSamps.store(chosenLoop->LoopLength(), std::memory_order_release);
+		_masterOriginalBufferLengthSamps.store(chosenLoop->PhysicalLoopLength(), std::memory_order_release);
+	}
+	else
+	{
+		const auto length = chosenTake->VisualLoopLengthSamps();
+		_masterLoopLengthSamps.store(length);
+		_masterOriginalBufferLengthSamps.store(length);
+	}
+	_RememberRecordedMaster(chosenTake, {}, stations);
 }
 
 std::int32_t engine::Quantiser::_MasterAudioReferenceOffsetSamps() const noexcept

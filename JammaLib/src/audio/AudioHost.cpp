@@ -992,6 +992,7 @@ namespace audio
 		auto inventory = std::make_shared<StationInventory>();
 		if (stations) inventory->assign(stations->begin(), stations->end());
 		inventory->TopologyRevision = revision;
+		inventory->RecordedMasterCandidates = Station::OrderLocalRecordedMasterCandidates(*inventory);
 		_audioStations.store(std::move(inventory));
 	}
 
@@ -1524,14 +1525,31 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		return true;
 	}
 
-	const std::vector<std::shared_ptr<Station>>* AudioHost::_SelectStationsForCallback() const noexcept
+	const std::vector<std::shared_ptr<Station>>* AudioHost::_SelectStationsForCallback(
+		std::span<const Station* const>* recordedMasterCandidates) const noexcept
 	{
 		const auto* inventory = _lastAudioStations.get();
-		const std::vector<std::shared_ptr<Station>>* stations = inventory;
 		if (_audioAppliedRigSnapshot && _audioAppliedRigSnapshot->TopologyRevision != 0u &&
 			(!inventory || inventory->TopologyRevision < _audioAppliedRigSnapshot->TopologyRevision))
-			stations = _audioAppliedRigSnapshot->Stations.get();
-		return stations;
+		{
+			if (recordedMasterCandidates) *recordedMasterCandidates = _audioAppliedRigSnapshot->RecordedMasterCandidates;
+			return _audioAppliedRigSnapshot->Stations.get();
+		}
+		if (recordedMasterCandidates && inventory) *recordedMasterCandidates = inventory->RecordedMasterCandidates;
+		return inventory;
+	}
+
+	void AudioHost::_AdoptRecordedMasterReferenceAtAudioBoundary(std::span<const Station* const> candidates) noexcept
+	{
+		if (_activeNinjamFollowPolicy == ninjam::NinjamLocalFollowPolicy::NoSync || _localMasterReference.Length) return;
+		for (const auto* station : candidates)
+			if (const auto recorded = station->FirstRecordedMasterReference())
+			{
+				_localMasterReference = {recorded->LengthSamps,
+					static_cast<unsigned int>((recorded->LengthSamps + recorded->Bpi / 2u) / recorded->Bpi),
+					recorded->Bpi, utils::Timer::QUANTISE_POWER, recorded->RecordingPlaybackRate};
+				return;
+			}
 	}
 
 	void AudioHost::ApplyPendingGroupMuteAtAudioBoundary() noexcept
@@ -1650,7 +1668,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 
 		ApplyPendingRigSnapshotAtAudioBoundary();
 		const auto& audioStreamParams = *_preparedStreamParams;
-		const auto* stationsSnapshotValue = _SelectStationsForCallback();
+		std::span<const Station* const> recordedMasterCandidates;
+		const auto* stationsSnapshotValue = _SelectStationsForCallback(&recordedMasterCandidates);
 		ApplyPendingGroupMuteAtAudioBoundary();
 		const auto& stations = stationsSnapshotValue ? *stationsSnapshotValue : _emptyStations;
 		auto* timingClock = _lastAudioTimingClock.get();
@@ -1682,16 +1701,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			if (localLength > 0ul && localLength != previousLength)
 				AdoptLocalSourceMasterAtAudioBoundary(stations, localLength);
 		}
-        if (_activeNinjamFollowPolicy != ninjam::NinjamLocalFollowPolicy::NoSync && !_localMasterReference.Length)
-            for (const auto& station : stations)
-                if (station && !station->IsRemote())
-                    if (const auto recorded = station->FirstRecordedMasterReference())
-                    {
-                        _localMasterReference = {recorded->LengthSamps,
-                            static_cast<unsigned int>((recorded->LengthSamps + recorded->Bpi / 2u) / recorded->Bpi),
-                            recorded->Bpi, utils::Timer::QUANTISE_POWER, recorded->RecordingPlaybackRate};
-                        break;
-                    }
+		_AdoptRecordedMasterReferenceAtAudioBoundary(recordedMasterCandidates);
 		ApplyLocalMasterTimingAtAudioBoundary(stations, timingClock);
 		ApplyDesiredTimingAtAudioBoundary(blockStartSample, audioStreamParams.SampleRate,
 			stationsSnapshotValue, timingClock);

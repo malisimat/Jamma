@@ -165,6 +165,7 @@ namespace engine
 		// Indices into Triggers, sorted by persistent Trigger ID before publication.
 		// Presentation, input dispatch and monitor validation use their existing order.
 		std::vector<size_t> TriggerProcessingOrder;
+		std::vector<const Station*> RecordedMasterCandidates;
 		std::vector<TriggerReplacementCheck> TriggerReplacementChecks;
 		std::vector<TriggerRouteUpdate> TriggerRouteUpdates;
 		RigInputDispatch InputDispatch;

@@ -147,6 +147,10 @@ namespace engine
 		void ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std::uint64_t blockStartSample = 0u,
 			bool followingRemote = false) noexcept;
 		std::optional<RecordedMasterReference> FirstRecordedMasterReference() const noexcept;
+		static bool RecordedMasterCandidatePrecedes(const Station* left, const Station* right) noexcept;
+		// Prepared off the audio thread. The published snapshot owns these Stations.
+		static std::vector<const Station*> OrderLocalRecordedMasterCandidates(
+			const std::vector<std::shared_ptr<Station>>& stations);
         std::optional<bool> CanApplyRemotePlaybackRate(unsigned long remoteLength, unsigned long legacySourceLength) const noexcept;
 		void BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std::uint64_t deviceStart,
 			const audio::PlaybackRateHistory* history, bool followingRemote, double legacyRemoteRate = 1.0) noexcept;

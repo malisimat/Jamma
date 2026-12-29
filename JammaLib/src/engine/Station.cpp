@@ -7,6 +7,7 @@
 #include "../audio/StationOutputRoutes.h"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -851,6 +852,24 @@ std::uint64_t Station::RequiredRateHistoryStart(std::uint64_t fallback) const no
 	if (state) for (const auto& take : state->OwnedLoopTakes)
 		if (take) fallback = (std::min)(fallback, take->RequiredRateHistoryStart(fallback));
 	return fallback;
+}
+
+bool Station::RecordedMasterCandidatePrecedes(const Station* left, const Station* right) noexcept
+{
+	const auto byId = left->Id().compare(right->Id());
+	// Imported duplicate IDs can only be distinguished for this object's lifetime.
+	return byId != 0 ? byId < 0 : std::less<const Station*>{}(left, right);
+}
+
+std::vector<const Station*> Station::OrderLocalRecordedMasterCandidates(
+	const std::vector<std::shared_ptr<Station>>& stations)
+{
+	std::vector<const Station*> order;
+	order.reserve(stations.size());
+	for (const auto& station : stations)
+		if (station && !station->IsRemote()) order.push_back(station.get());
+	std::sort(order.begin(), order.end(), RecordedMasterCandidatePrecedes);
+	return order;
 }
 
 std::optional<RecordedMasterReference> Station::FirstRecordedMasterReference() const noexcept

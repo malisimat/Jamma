@@ -178,9 +178,11 @@ same items are still in place.
 - Drag a Trigger card up or down in the right rail. A selected card moves
   with the other cards highlighted by Manual selection. Wait for the rig
   edit to finish before moving another card. Jamma rejects a move if changing
-  card priority would displace an active monitor or change the release key
-  for a shared Manual control. Jamma processes simultaneous Trigger actions
-  in ascending Trigger ID order, including after saving and reopening the rig.
+  card priority would displace a live monitor at any supported input channel
+  count, even while the audio device is disconnected. It also rejects moves
+  that change the release key for a shared Manual control. Jamma processes
+  simultaneous Trigger actions in ascending Trigger ID order, including after
+  saving and reopening the rig.
 
 An unselected grip moves just that item. Selection stays intact. Gaps between
 selected items close at an edge and reopen if you reverse the same drag.
