@@ -2037,7 +2037,17 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 		std::shared_ptr<base::ActionUndo> stale;
 		const bool restored = _undoHistory.Undo([&](const auto& entry) {
 			const auto group = std::dynamic_pointer_cast<LinkedGainUndo>(entry);
-			if (!group) return entry->Undo();
+			if (!group)
+			{
+				if (entry->Undo()) return true;
+				std::scoped_lock lock(access.Mutex);
+				if (GuiSlider::IsStaleUndo(entry))
+				{
+					stale = entry;
+					_quantisationFeedback = "Skipped slider undo. Target changed.";
+				}
+				return false;
+			}
 			std::scoped_lock lock(access.Mutex);
 			const auto result = group->Edit.Restore(access.Stations);
 			if (result == LinkedGain::RestoreResult::Restored) return true;

@@ -768,6 +768,55 @@ TEST(Scene, TakeGainDragPublishesBeforeReleaseAndUndoesTheOriginalOwners)
 	EXPECT_EQ(0., peer->MasterLevelForExport());
 }
 
+TEST(Scene, SliderUndoRetainsDisabledTargetAndDiscardsStaleTargets)
+{
+	TestScene scene;
+	scene.PauseJobForTest();
+	auto older = std::make_shared<gui::GuiSlider>(gui::GuiSliderParams::PanelHorizontal("", 120u));
+	auto rebound = std::make_shared<gui::GuiSlider>(gui::GuiSliderParams::PanelHorizontal("", 120u));
+	auto expired = std::make_shared<gui::GuiSlider>(gui::GuiSliderParams::PanelHorizontal("", 120u));
+	auto detached = std::make_shared<gui::GuiSlider>(gui::GuiSliderParams::PanelHorizontal("", 120u));
+	detached->SetReceiver(older);
+	auto addEdit = [&](const auto& slider) {
+		slider->SetValue(.25, true);
+		auto press = MakeSceneTouch(TouchAction::TOUCH_DOWN, {20, 10}, 0, LeftMouseButtonMask);
+		ASSERT_TRUE(slider->OnAction(press).IsEaten);
+		slider->OnAction(MakeSceneTouchMove({30, 10}, LeftMouseButtonMask));
+		press.State = TouchAction::TOUCH_UP;
+		auto edit = slider->OnAction(press).Undo;
+		ASSERT_TRUE(edit);
+		scene.UndoForTest().Add(edit);
+	};
+	addEdit(older);
+	addEdit(rebound);
+	addEdit(expired);
+	addEdit(detached);
+	rebound->InvalidateUndoHistory();
+	expired.reset();
+	detached->DetachGuiOwnershipForRetirement();
+
+	KeyAction undo;
+	undo.KeyChar = 'Z';
+	undo.Modifiers = base::Action::MODIFIER_CTRL;
+	undo.KeyActionType = KeyAction::KEY_UP;
+	EXPECT_TRUE(scene.OnAction(undo).IsEaten);
+	EXPECT_GT(detached->Value(), .25);
+	EXPECT_TRUE(scene.OnAction(undo).IsEaten);
+	EXPECT_TRUE(scene.OnAction(undo).IsEaten);
+	EXPECT_GT(rebound->Value(), .25);
+	older->SetEnabled(false);
+	scene.OnAction(undo);
+	EXPECT_GT(older->Value(), .25);
+	older->SetEnabled(true);
+	ASSERT_TRUE(older->OnAction(MakeSceneTouch(TouchAction::TOUCH_DOWN, {20, 10}, 0, LeftMouseButtonMask)).IsEaten);
+	ASSERT_TRUE(older->Dragging());
+	scene.OnAction(undo);
+	EXPECT_GT(older->Value(), .25);
+	older->AbandonDrag();
+	EXPECT_TRUE(scene.OnAction(undo).IsEaten);
+	EXPECT_EQ(.25, older->Value());
+}
+
 TEST(Scene, GainUndoRetainsBusyGroupAndDiscardsReboundGroup)
 {
 	TestScene scene;

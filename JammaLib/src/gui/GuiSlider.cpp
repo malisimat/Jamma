@@ -18,9 +18,22 @@ namespace gui
 	class GuiSliderUndo : public GuiActionUndo
 	{
 	public:
-		GuiSliderUndo(double value, std::weak_ptr<ActionSender> sender, std::uint64_t epoch)
-			: GuiActionUndo(value, std::move(sender)), Epoch(epoch) {}
-		std::uint64_t Epoch;
+		GuiSliderUndo(double value, const std::shared_ptr<GuiSlider>& slider)
+			: GuiActionUndo(value, slider), Slider(slider), Receiver(slider->GetReceiver()), Epoch(slider->UndoEpoch()) {}
+
+		bool Matches(GuiSlider& slider) const
+		{
+			if (Slider.lock().get() != &slider || Epoch != slider.UndoEpoch()) return false;
+			const auto receiver = slider.GetReceiver();
+			// An expired receiver still has an identity distinct from a standalone slider's empty receiver.
+			return !Receiver.owner_before(receiver) && !receiver.owner_before(Receiver);
+		}
+
+		const std::weak_ptr<GuiSlider> Slider;
+
+	private:
+		const std::weak_ptr<ActionReceiver> Receiver;
+		const std::uint64_t Epoch;
 	};
 }
 
@@ -349,7 +362,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 			res.IsEaten = true;
 			res.ResultType = ACTIONRESULT_DEFAULT;
 			if (_initValue != oldValue)
-				res.Undo = std::make_shared<GuiSliderUndo>(oldValue, GuiElement::shared_from_this(), _undoEpoch);
+				res.Undo = std::make_shared<GuiSliderUndo>(oldValue, std::static_pointer_cast<GuiSlider>(shared_from_this()));
 
 			return res;
 		}
@@ -529,7 +542,7 @@ ActionResult GuiSlider::InterruptDrag()
 	auto result = ActionResult::NoAction();
 	result.IsEaten = _isDragging;
 	if (_isDragging && Value() != _initValue)
-		result.Undo = std::make_shared<GuiSliderUndo>(_initValue, shared_from_this(), _undoEpoch);
+		result.Undo = std::make_shared<GuiSliderUndo>(_initValue, std::static_pointer_cast<GuiSlider>(shared_from_this()));
 	AbandonDrag();
 	_gesture = Gesture::Interrupted;
 	return result;
@@ -551,6 +564,14 @@ void GuiSlider::ClearPointerState()
 	}
 }
 
+bool GuiSlider::IsStaleUndo(const std::shared_ptr<ActionUndo>& undo)
+{
+	const auto sliderUndo = std::dynamic_pointer_cast<GuiSliderUndo>(undo);
+	if (!sliderUndo) return false;
+	const auto slider = sliderUndo->Slider.lock();
+	return !slider || !sliderUndo->Matches(*slider);
+}
+
 bool GuiSlider::Undo(std::shared_ptr<ActionUndo> undo)
 {
 	if (!IsEnabled() || _isDragging)
@@ -558,7 +579,7 @@ bool GuiSlider::Undo(std::shared_ptr<ActionUndo> undo)
 
 	auto doubleUndo = std::dynamic_pointer_cast<GuiSliderUndo>(undo);
 
-	if (doubleUndo && doubleUndo->Epoch == _undoEpoch)
+	if (doubleUndo && doubleUndo->Matches(*this))
 	{
 		SetValue(doubleUndo->Value());
 		return true;
@@ -574,7 +595,7 @@ bool GuiSlider::Redo(std::shared_ptr<ActionUndo> undo)
 
 	auto doubleUndo = std::dynamic_pointer_cast<GuiSliderUndo>(undo);
 
-	if (doubleUndo && doubleUndo->Epoch == _undoEpoch)
+	if (doubleUndo && doubleUndo->Matches(*this))
 	{
 		SetValue(doubleUndo->Value());
 		return true;

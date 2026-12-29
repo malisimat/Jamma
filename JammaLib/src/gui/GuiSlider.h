@@ -156,6 +156,7 @@ namespace gui
 		virtual void ClearPointerState() override;
 		virtual bool Undo(std::shared_ptr<base::ActionUndo> undo) override;
 		virtual bool Redo(std::shared_ptr<base::ActionUndo> undo) override;
+		static bool IsStaleUndo(const std::shared_ptr<base::ActionUndo>& undo);
 
 		bool DragHandleIsOverForTest() const noexcept;
 
