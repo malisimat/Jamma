@@ -150,7 +150,7 @@ void GuiHud::DrawStationSockets(base::DrawContext& ctx)
 	glCtx.PopMvp();
 }
 
-void GuiHud::Draw(base::DrawContext& ctx)
+void GuiHud::Draw(base::DrawContext& ctx, std::optional<size_t> draggedTrigger)
 {
 	if (!_isVisible)
 		return;
@@ -171,8 +171,14 @@ void GuiHud::Draw(base::DrawContext& ctx)
 
 	{
 		auto controlsOpacity = ctx.WithOpacity(1.0f - _editModeAlpha);
+		// Defer only the grabbed card. The stack keeps its layout and routing order.
+		if (draggedTrigger && (*draggedTrigger >= _triggerCards.size() || !_triggerCards[*draggedTrigger]->IsVisible()))
+			draggedTrigger.reset();
+		const auto dragged = draggedTrigger ? _triggerCards[*draggedTrigger].get() : nullptr;
+		if (dragged) dragged->SetVisible(false);
 		for (auto& child : _children)
 			if (child != _statusPanel) child->Draw(ctx);
+		if (dragged) dragged->SetVisible(true);
 
 		_DrawCables(ctx);
 
@@ -195,17 +201,7 @@ void GuiHud::Draw(base::DrawContext& ctx)
 		};
 		drawSourceOverlays(_topAudioScroll, io::RigFileRouting::SourceKind::Adc);
 		drawSourceOverlays(_topMidiScroll, io::RigFileRouting::SourceKind::Midi);
-		if (_triggerScroll)
-		{
-			const auto clip = _ContentClip(_triggerScroll);
-			glCtx.PushScissorRect({ clip.Left, clip.Bottom }, {
-				static_cast<unsigned int>(clip.Right - clip.Left), static_cast<unsigned int>(clip.Top - clip.Bottom) });
-			for (const auto& card : _triggerCards)
-				for (auto* control : card->OverlayControls())
-					_DrawOverlayElement(ctx, *control);
-			glCtx.PopScissorRect();
-		}
-		_DrawPanelPlugs(ctx);
+		_DrawPanelOverlays(ctx, draggedTrigger);
 		_LayoutCableMonitors();
 		_cableMonitors.Draw(ctx);
 	}
@@ -1231,7 +1227,7 @@ void GuiHud::_DrawCableEnd(base::DrawContext& ctx, const CableInteraction::Cable
 	_cableEndIcon->Draw(ctx);
 }
 
-void GuiHud::_DrawPanelPlugs(base::DrawContext& ctx)
+void GuiHud::_DrawPanelOverlays(base::DrawContext& ctx, std::optional<size_t> draggedTrigger)
 {
 	const auto& cables = _PresentedCables().Cables;
 	const auto drawSourceEnds = [this, &ctx, &cables](const std::shared_ptr<GuiScrollPanel>& scroll,
@@ -1256,14 +1252,29 @@ void GuiHud::_DrawPanelPlugs(base::DrawContext& ctx)
 		const auto clip = _ContentClip(_triggerScroll);
 		glCtx.PushScissorRect({ clip.Left, clip.Bottom }, {
 			static_cast<unsigned int>(clip.Right - clip.Left), static_cast<unsigned int>(clip.Top - clip.Bottom) });
-		for (const auto& cable : cables)
+		for (size_t i = 0; i < _triggerCards.size(); ++i)
 		{
-			if (cable.Start.Kind == CableInteraction::EndpointKind::TriggerInput ||
-				cable.Start.Kind == CableInteraction::EndpointKind::TriggerOutput)
-				_DrawCableEnd(ctx, cable, CableInteraction::End::Start);
-			if (cable.Finish.Kind == CableInteraction::EndpointKind::TriggerInput ||
-				cable.Finish.Kind == CableInteraction::EndpointKind::TriggerOutput)
-				_DrawCableEnd(ctx, cable, CableInteraction::End::Finish);
+			if (i == draggedTrigger) continue;
+			for (auto* control : _triggerCards[i]->OverlayControls())
+				_DrawOverlayElement(ctx, *control);
+		}
+		const auto drawTriggerPlugs = [&](bool foreground) {
+			for (const auto& cable : cables)
+			{
+				if ((draggedTrigger == cable.Route.TriggerIndex) != foreground) continue;
+				if (cable.Start.Kind == CableInteraction::EndpointKind::TriggerInput ||
+					cable.Start.Kind == CableInteraction::EndpointKind::TriggerOutput)
+					_DrawCableEnd(ctx, cable, CableInteraction::End::Start);
+				if (cable.Finish.Kind == CableInteraction::EndpointKind::TriggerInput ||
+					cable.Finish.Kind == CableInteraction::EndpointKind::TriggerOutput)
+					_DrawCableEnd(ctx, cable, CableInteraction::End::Finish);
+			}
+		};
+		drawTriggerPlugs(false);
+		if (draggedTrigger)
+		{
+			_DrawOverlayElement(ctx, *_triggerCards[*draggedTrigger]);
+			drawTriggerPlugs(true);
 		}
 		glCtx.PopScissorRect();
 	}

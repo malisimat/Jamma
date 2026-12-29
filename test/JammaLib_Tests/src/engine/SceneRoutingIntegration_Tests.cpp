@@ -1736,8 +1736,10 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 		const auto press = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN, first, 0, 1);
 		ASSERT_TRUE(edge.Press(press, base::DEPTH_STATION, restoredStations, {}, *hud));
 		ASSERT_TRUE(edge.Captured());
+		EXPECT_FALSE(edge.DraggedTrigger());
 		const utils::Position2d bottom{first.X, hud->TriggerViewport().Bottom};
 		edge.Move(test::MakeSceneTouchMove(bottom, 1), *hud);
+		EXPECT_EQ(0u, edge.DraggedTrigger());
 		for (int frame = 0; frame < 12; ++frame) edge.Advance(0.15f, hud->GetSize(), *hud);
 		EXPECT_GT(Rail::Scroll(*hud), 0);
 		EXPECT_EQ(0, hud->ScrollTriggers(1));
@@ -1747,6 +1749,7 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 		edge.Move(test::MakeSceneTouchMove(outside + utils::Position2d{0, 142}, 1), *hud);
 		edge.Advance(0.2f, hud->GetSize(), *hud);
 		EXPECT_FALSE(edge.Release(test::MakeSceneTouch(actions::TouchAction::TOUCH_UP, outside, 0, 0)));
+		EXPECT_FALSE(edge.DraggedTrigger());
 		edge.Advance(0.2f, hud->GetSize(), *hud);
 		hud->ScrollTriggers(-Rail::Scroll(*hud));
 	}

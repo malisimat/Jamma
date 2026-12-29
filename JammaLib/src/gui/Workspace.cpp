@@ -171,7 +171,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 			if (child && child != _mainPanel && child != _selectionPanel && child != _hudPanel)
 				child->Draw(ctx);
 	}
-	if (_hudPanel) _hudPanel->Draw(ctx);
+	if (_hudPanel) _hudPanel->Draw(ctx, _move.DraggedTrigger());
 	// Ctrl handles win overlapping hit tests, including above the move rail.
 	if (!loopEditorEngaged && !_vstCtrlHover)
 		_ctrlHandleOverlay.Draw(ctx);

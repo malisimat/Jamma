@@ -37,6 +37,11 @@ namespace gui
 			bool Matches(const Stations& stations) const;
 		};
 		bool Captured() const { return _state == State::Pressed || _state == State::Dragging; }
+		std::optional<size_t> DraggedTrigger() const
+		{
+			if (_state == State::Dragging && List() == Kind::Triggers) return static_cast<size_t>(_grabbed);
+			return std::nullopt;
+		}
 		bool Pending() const { return _state == State::AwaitingAcceptance; }
 		const Request& Submitted() const { return _request; }
 		bool Busy() const { return _slots.has_value(); }

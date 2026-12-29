@@ -91,7 +91,8 @@ namespace gui
 	public:
 		// Prepare routing layout and draw projected endpoints before any GUI panels.
 		void DrawStationSockets(base::DrawContext& ctx);
-		virtual void Draw(base::DrawContext& ctx) override;
+		void Draw(base::DrawContext& ctx) override { Draw(ctx, std::nullopt); }
+		void Draw(base::DrawContext& ctx, std::optional<size_t> draggedTrigger);
 		void InitResources(resources::ResourceLib& resources, bool force) override;
 		virtual void SetSize(utils::Size2d size) override;
 		virtual actions::ActionResult OnAction(actions::TouchAction action) override;
@@ -250,7 +251,7 @@ namespace gui
 		utils::Rect2d _ContentClip(const std::shared_ptr<GuiScrollPanel>& scroll) const;
 		utils::Rect2d _SourceSocketClip(const std::shared_ptr<GuiScrollPanel>& scroll) const;
 		void _DrawCables(base::DrawContext& ctx);
-		void _DrawPanelPlugs(base::DrawContext& ctx);
+		void _DrawPanelOverlays(base::DrawContext& ctx, std::optional<size_t> draggedTrigger);
 		void _DrawCableEnd(base::DrawContext& ctx, const CableInteraction::Cable& cable, CableInteraction::End end);
 		void _LayoutCableMonitors();
 		void _DrawOverlayElement(base::DrawContext& ctx,
