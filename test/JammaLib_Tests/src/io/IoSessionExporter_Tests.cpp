@@ -1064,9 +1064,14 @@ TEST(IoSessionExporter, ChildRemovalKeepsStereoLaneIdentityAndStationSendsOnRelo
 		EXPECT_EQ(removed == 0, !take->GetStereoLinks().empty());
 		Quantiser quantiser;
 		quantiser.SetClock(std::make_shared<utils::Timer>());
+		quantiser.ApplyTiming({32u, 128ul, 4u, 120.f, 4u}, "Loop removal fixture");
 		std::mutex mutex;
 		audio::AudioStreamParams stream{};
 		stream.SampleRate = 48000;
+		stream.NumOutputChannels = 2;
+		std::vector<std::vector<unsigned long>> sends(4);
+		for (unsigned i = 0; i < 2; ++i) sends.at(routes.at(i).at(0)) = {i};
+		ASSERT_TRUE(station->RestoreAudioRoutes(sends));
 		const auto dir = IoSessionExporterTest::MakeDirectory();
 		ASSERT_TRUE(io::IoSessionExporter::ExportSessionToDirectory({station}, {}, quantiser,
 			io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, stream, nullptr, mutex, nullptr, dir.wstring()));
@@ -1074,21 +1079,30 @@ TEST(IoSessionExporter, ChildRemovalKeepsStereoLaneIdentityAndStationSendsOnRelo
 		ASSERT_TRUE(saved);
 		const auto& descriptor = saved->Stations.at(0).LoopTakes.at(0);
 		EXPECT_EQ(routes, descriptor.AudioRoutes);
-		LoopTakeParams params;
-		params.Id = take->Id();
-		params.Size = {100, 100};
-		auto restored = LoopTake::FromFile(params, descriptor, dir.wstring());
-		ASSERT_TRUE(restored);
-		(*restored)->CommitChanges();
-		ASSERT_EQ(2u, (*restored)->GetLoops().size());
+		StationParams params;
+		params.Size = {200, 200};
+		auto loaded = Station::FromFile(params, Station::GetMixerParams(params.Size, audio::MergeMixBehaviourParams{}),
+			saved->Stations.front(), dir.wstring());
+		ASSERT_TRUE(loaded);
+		auto playback = *loaded;
+		playback->SetupBuffers(64);
+		playback->CommitChanges();
+		ASSERT_EQ(1u, playback->GetLoopTakes().size());
+		auto restored = playback->GetLoopTakes().front();
+		EXPECT_EQ(routes, restored->SnapshotAudioRoutesForExport());
+		EXPECT_EQ(removed == 0, !restored->GetStereoLinks().empty());
+		ASSERT_EQ(2u, restored->GetLoops().size());
 		for (unsigned i = 0; i < 2; ++i)
 		{
-			const auto& loop = (*restored)->GetLoops()[i];
+			const auto& loop = restored->GetLoops()[i];
 			EXPECT_EQ(before[i]->Id(), loop->Id());
 			EXPECT_EQ(before[i]->Mixer()->UnmutedLevel(), loop->Mixer()->UnmutedLevel());
 			EXPECT_EQ((std::vector<unsigned>{i}), loop->Mixer()->RoutedOutputs());
 			EXPECT_EQ(before[i]->BodyPlayIndex(), loop->BodyPlayIndex());
 		}
+		auto rendered = test::station_midi::RenderStationBlock(playback, 0, 64);
+		for (unsigned i = 0; i < 2; ++i)
+			EXPECT_TRUE(std::ranges::any_of(rendered->ChannelSamples(i), [](float sample) { return sample != 0.f; }));
 		std::filesystem::remove_all(dir);
 	}
 }

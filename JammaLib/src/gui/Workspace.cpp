@@ -2162,7 +2162,7 @@ void Workspace::OpenTakeDitch(TakeDitchTarget target, bool chooseMidi,
 		_takeDitchDialog->SetTitle("Choose MIDI stream");
 		std::vector<GuiPopupRow> rows;
 		for (const auto& child : request.Children)
-			if (child.Midi) rows.push_back({child.Label, "Choose"});
+			if (child.Midi) rows.push_back({child.Label, "Choose", false, false, true, false});
 		_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex}}});
 		_takeDitchDialog->SetRows(rows, [this](size_t index) {
 			const auto& request = _takeDitchTarget.Request;

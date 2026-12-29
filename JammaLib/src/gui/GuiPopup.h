@@ -27,6 +27,7 @@ namespace gui
 		bool Active = false;
 		bool Recent = false;
 		bool ActionsEnabled = true;
+		bool ShowRemove = true;
 	};
 
 	struct GuiPopupButtonConfig

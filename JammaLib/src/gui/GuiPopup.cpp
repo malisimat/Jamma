@@ -356,7 +356,7 @@ void GuiPopup::SetRows(const std::vector<GuiPopupRow>& rows, std::function<void(
 		buttonParams.Position = {compact ? inset : detailWidth + 8,y + 4}; buttonParams.Text = rows[i].PrimaryAction;
 		auto primaryButton = std::make_shared<GuiPopupRowButton>(buttonParams,[primary,i] { if (primary) primary(i); });
 		primaryButton->SetEnabled(rows[i].ActionsEnabled); content->AddChild(primaryButton);
-		if (!remove) continue;
+		if (!rows[i].ShowRemove) continue;
 		buttonParams.Size = {static_cast<unsigned int>(removeWidth),static_cast<unsigned int>(removeWidth)};
 		buttonParams.Position = {compact ? static_cast<int>(width) - removeWidth - inset : detailWidth + primaryWidth + 12,
 			compact ? y + 4 : y + static_cast<int>(rowHeight) - removeWidth - 4};

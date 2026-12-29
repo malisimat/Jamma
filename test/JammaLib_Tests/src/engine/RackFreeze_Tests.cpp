@@ -79,6 +79,14 @@ namespace test::freeze
 				Instruments[2]->OutputValue = 2.0f;
 				Instruments[2]->RenderMidiImpulses = false;
 				rack->AddSlot(Instruments[2]);
+				if (extraStream)
+				{
+					// Child edits republish from the structural owner, not the
+					// one-shot test image. Keep the same chain and routes installed.
+					Bus->RestoreSavedRack({}, routes, false);
+					Bus->RestoreFrozen({}, rack);
+					Bus->SetAllowedMidiChannels({1, 2});
+				}
 				ASSERT_TRUE(Bus->PublishTestRack(rack, routes, 3));
 			}
 
