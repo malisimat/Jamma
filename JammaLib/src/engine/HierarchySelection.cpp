@@ -118,6 +118,51 @@ base::Tweakable::TweakState HierarchySelection::TweakState(const LockedStations&
 	return Tweakable::TWEAKSTATE_NONE;
 }
 
+std::shared_ptr<GuiElement> HierarchySelection::Target::Element() const
+{
+	if (Midi) return Midi->Model();
+	if (Audio) return Audio;
+	if (Take) return Take;
+	return Owner;
+}
+
+std::vector<HierarchySelection::Target> HierarchySelection::SelectedLocal(const LockedStations& view, SelectDepth depth)
+{
+	std::vector<Target> result;
+	for (const auto& station : view.Stations)
+	{
+		if (!station || station->IsRemote() || station->MembershipRemoving()) continue;
+		if (depth == DEPTH_STATION)
+		{
+			if (station->IsSelected()) result.push_back({{GroupTargetKind::Station, station->Id()}, station});
+			continue;
+		}
+		for (const auto& take : station->GetLoopTakes())
+		{
+			if (!take || take->IsCaptureCancelled()) continue;
+			if (depth == DEPTH_LOOPTAKE && take->IsSelected())
+				result.push_back({{GroupTargetKind::Take, station->Id(), take->Id()}, station, take});
+			if (depth != DEPTH_LOOP) continue;
+			for (const auto& loop : take->GetLoops())
+				if (loop && loop->IsSelected())
+					result.push_back({{GroupTargetKind::AudioLoop, station->Id(), take->Id(), loop->Id()}, station, take, loop});
+			for (const auto& stream : take->GetMidiLoops())
+				if (stream && stream->Model() && stream->Model()->IsSelected())
+					result.push_back({{GroupTargetKind::MidiLoop, station->Id(), take->Id(), stream->Id()}, station, take, {}, stream});
+		}
+	}
+	return result;
+}
+
+std::vector<HierarchySelection::Target> HierarchySelection::SelectedFor(const LockedStations& view, SelectDepth depth,
+	const std::shared_ptr<GuiElement>& grabbed)
+{
+	auto result = SelectedLocal(view, depth);
+	if (!grabbed || std::ranges::none_of(result, [&](const auto& item) { return item.Element() == grabbed; }))
+		result.clear();
+	return result;
+}
+
 void HierarchySelection::SelectAllLocal(const LockedStations& view, base::SelectDepth depth)
 {
 	for (const auto& station : view.Stations)

@@ -319,6 +319,7 @@
     <ClInclude Include="src\io\SerialDevice.h" />
     <ClInclude Include="src\io\SerialTriggerProtocol.h" />
     <ClInclude Include="lib\rtmidi\RtMidi.h" />
+    <ClInclude Include="src\gui\LinkedGain.h" />
     <ClInclude Include="src\gui\GuiSlider.h" />
     <ClInclude Include="src\gui\GuiVu.h" />
     <ClInclude Include="src\base\Moveable.h" />
@@ -555,6 +556,7 @@
     <ClCompile Include="src\midi\MidiDevice.cpp" />
     <ClCompile Include="src\midi\MidiRouter.cpp" />
     <ClCompile Include="lib\rtmidi\RtMidi.cpp" />
+    <ClCompile Include="src\gui\LinkedGain.cpp" />
     <ClCompile Include="src\gui\GuiSlider.cpp" />
     <ClCompile Include="src\gui\GuiVu.cpp" />
     <ClCompile Include="src\gui\GuiGrid.cpp" />

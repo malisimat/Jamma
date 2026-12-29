@@ -59,6 +59,19 @@ namespace engine
 		static std::shared_ptr<base::GuiElement> Resolve(const LockedStations& view, const std::vector<unsigned char>& path);
 		static void SetSelected(const LockedStations& view, const std::shared_ptr<base::GuiElement>& target,
 			base::SelectDepth depth, bool selected);
+		// Synchronous, display-ordered result. Only the active depth participates.
+		struct Target
+		{
+			GroupTargetId Id;
+			std::shared_ptr<Station> Owner;
+			std::shared_ptr<LoopTake> Take;
+			std::shared_ptr<Loop> Audio;
+			std::shared_ptr<midi::MidiLoop> Midi;
+			std::shared_ptr<base::GuiElement> Element() const;
+		};
+		static std::vector<Target> SelectedLocal(const LockedStations& view, base::SelectDepth depth);
+		static std::vector<Target> SelectedFor(const LockedStations& view, base::SelectDepth depth,
+			const std::shared_ptr<base::GuiElement>& grabbed);
 		static void SelectAllLocal(const LockedStations& view, base::SelectDepth depth);
 		static void Clear(const LockedStations& view);
 		static bool HasSelection(const LockedStations& view);

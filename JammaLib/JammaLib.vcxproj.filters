@@ -433,6 +433,7 @@
     <ClInclude Include="src\gui\GuiScrollPanel.h">
       <Filter>src\gui</Filter>
     </ClInclude>
+    <ClInclude Include="src\gui\LinkedGain.h"><Filter>src\gui</Filter></ClInclude>
     <ClInclude Include="src\gui\GuiSlider.h">
       <Filter>src\gui</Filter>
     </ClInclude>
@@ -1080,6 +1081,7 @@
     <ClCompile Include="src\gui\GuiLabel.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
+    <ClCompile Include="src\gui\LinkedGain.cpp"><Filter>src\gui</Filter></ClCompile>
     <ClCompile Include="src\gui\GuiSlider.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>

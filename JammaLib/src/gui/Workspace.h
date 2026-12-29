@@ -4,6 +4,7 @@
 #include <map>
 #include "SceneSelector.h"
 #include "MuteMarquee.h"
+#include "LinkedGain.h"
 #include "QuantiserController.h"
 #include "../io/IoInputSubsystem.h"
 #include "../engine/HierarchySelection.h"
@@ -254,6 +255,7 @@ namespace gui
 		static bool _HasSelectionLocked(StationAccess access);
 
 		actions::ActionUndoHistory _undoHistory;
+		std::optional<LinkedGain> _linkedGain;
 		InputCommands _inputCommands;
 		TakeDitchTarget _takeDitchTarget;
 		gui::PointerInteraction _pointer;

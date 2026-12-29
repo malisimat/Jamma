@@ -764,7 +764,17 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
 	if (action.State == TouchAction::TOUCH_DOWN) _cameraPointerPreservesIdle = false;
+	const bool press = action.State == TouchAction::TOUCH_DOWN && !_pointer.HasCapture();
 	const auto result = _OnPointerAction(action, access, presentation);
+	if (press)
+	{
+		if (auto slider = std::dynamic_pointer_cast<GuiSlider>(_pointer.Captured()); slider && slider->Dragging())
+		{
+			std::scoped_lock lock(access.Mutex);
+			_linkedGain = LinkedGain::Capture(access.Stations, SelectionDepth(), slider);
+		}
+	}
+	if (!_pointer.HasCapture()) _linkedGain.reset();
 	if (std::dynamic_pointer_cast<gui::GuiPerformanceGroupButton>(_pointer.Captured()))
 		_cameraPointerPreservesIdle = true;
 	if (!_cameraPointerPreservesIdle) _camera.HumanActivity(Timer::GetTime());
@@ -805,6 +815,7 @@ actions::ActionResult Workspace::OnMove(actions::TouchMoveAction action, Station
 	if (presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen || _popupManager.IsOpen() || EditControlsSuppressed())
 		_editor->CancelInput();
 	const auto result = _OnPointerMove(action, access, presentation);
+	if (!_pointer.HasCapture()) _linkedGain.reset();
 	if (action.Origin == TouchMoveAction::Provenance::DeliveredPointer
 		&& (!_cameraPointerPreservesIdle || action.MouseButtonsDown == 0u)) _camera.HumanActivity(Timer::GetTime());
 	return result;
@@ -2159,6 +2170,7 @@ void Workspace::ResetKeyboardObservation()
 
 void Workspace::OnFocusLostLocked(StationAccess access, const InputPresentation& presentation)
 {
+	_linkedGain.reset();
 	if (_racks) _racks->ResetTemplateKeys();
 	_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
 	_CancelOverdubSourceDrag();

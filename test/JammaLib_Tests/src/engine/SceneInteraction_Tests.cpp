@@ -12,6 +12,8 @@
 #include "gtest/gtest.h"
 #include "gui/GuiButton.h"
 #include "gui/GuiRack.h"
+#include "gui/LinkedGain.h"
+#include "engine/StationRemote.h"
 #include "midi/MidiEvent.h"
 
 using actions::KeyAction;
@@ -629,6 +631,53 @@ TEST(Scene, AudioEditorIgnoresUnselectedHoverUntilSelectionIsEmpty)
 	}
 }
 
+TEST(Scene, GainScopeRequiresGrabbedOwnerAtDepthAndDeduplicatesStereo)
+{
+	using Selection = engine::HierarchySelection;
+	auto a = MakeTestStation("left"), b = MakeTestStation("right");
+	engine::StationParams params;
+	params.Size = {100, 100};
+	auto remote = std::make_shared<engine::StationRemote>(params,
+		Station::GetMixerParams(params.Size, audio::MergeMixBehaviourParams{}));
+	gui::LinkedGain::Stations stations{a, remote, b};
+	const auto view = Selection::BorrowLocked(stations);
+	auto first = a->AddTake();
+	auto second = EditorSelectionTestData::AddMidiTake(b, {0u});
+	auto unselected = b->AddTake();
+	auto lead = first->AddLoop(0, "a");
+	auto left = second->AddLoop(0, "b");
+	auto right = second->AddLoop(1, "b");
+	a->SetNumBusChannels(2);
+	b->SetNumBusChannels(2);
+	a->CommitChanges();
+	b->CommitChanges();
+	remote->Select();
+	Selection::SelectAllLocal(view, base::DEPTH_STATION);
+	EXPECT_EQ(2u, Selection::SelectedLocal(view, base::DEPTH_STATION).size());
+	unselected->DeSelect();
+	second->SetRackVisibility(false);
+	ASSERT_TRUE(gui::LinkedGain::Capture(stations, base::DEPTH_LOOPTAKE, first->GetGuiRack()->GetMasterSlider()));
+	EXPECT_FALSE(gui::LinkedGain::Capture(stations, base::DEPTH_LOOPTAKE, unselected->GetGuiRack()->GetMasterSlider()));
+	EXPECT_FALSE(gui::LinkedGain::Capture(stations, base::DEPTH_STATION, first->GetGuiRack()->GetMasterSlider()));
+	ASSERT_TRUE(second->ToggleStereoLink(0));
+	EXPECT_TRUE(first->GetStereoLinks().empty());
+	lead->Select();
+	left->DeSelect();
+	right->Select();
+	second->GetMidiLoops().front()->Model()->Select();
+	auto capture = gui::LinkedGain::Capture(stations, base::DEPTH_LOOP, first->GetGuiRack()->GetChannelSlider(0));
+	ASSERT_TRUE(capture);
+	EXPECT_EQ(2u, capture->Size());
+	EXPECT_EQ(3u, Selection::SelectedFor(view, base::DEPTH_LOOP, lead).size());
+	EXPECT_FALSE(gui::LinkedGain::Capture(stations, base::DEPTH_LOOP, second->GetGuiRack()->GetChannelSlider(0)));
+	left->Select();
+	EXPECT_FALSE(gui::LinkedGain::Capture(stations, base::DEPTH_LOOP, second->GetGuiRack()->GetChannelSlider(1)));
+	Selection::Clear(view);
+	EXPECT_TRUE(capture->Current(stations));
+	ASSERT_TRUE(second->ToggleStereoLink(0));
+	EXPECT_FALSE(capture->Current(stations));
+}
+
 TEST(Scene, EditorUsesCommittedRecentSelectionAcrossLifecycle)
 {
 	TestScene scene; scene.PauseJobForTest();
@@ -658,6 +707,9 @@ TEST(Scene, EditorUsesCommittedRecentSelectionAcrossLifecycle)
 	scene.SelectionGroupForTest(GroupCommand::Store);
 	EditorSelectionTestData::PaintSelection(scene, b->GetMidiLoops()[0]->Model()); ASSERT_FALSE(b->IsSelected());
 	scene.SelectionGroupForTest(GroupCommand::RecallOrStore); ASSERT_TRUE(b->IsSelected());
+	const auto recalled = gui::LinkedGain::Capture({stationA, stationB}, base::DEPTH_LOOPTAKE, a->GetGuiRack()->GetMasterSlider());
+	ASSERT_TRUE(recalled);
+	EXPECT_EQ(3u, recalled->Size());
 	scene.SetHover3d({}, base::Action::MODIFIER_NONE);
 	EditorSelectionTestData::OpenKey(scene); ASSERT_EQ(a, scene.LoopGridEditorTake());
 	EditorSelectionTestData::Close(scene);

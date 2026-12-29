@@ -132,6 +132,10 @@ around the pointer, or changes field of view in station-interior view. Primary
 touch taps/drags use the corresponding pointer controls supplied by Windows;
 there is no separate pinch binding. Loop-editor gestures require a mouse.
 
+Mixer selection follows the grabbed owner at the current depth. A selected
+parent does not link a different depth. Collapsed local racks participate.
+Remote racks, hover previews and stored groups awaiting recall do not.
+
 Drag mixer faders to change gain. Double-left-click an input/output/overdub,
 station/take/loop or monitor fader to reset to **unity (0 dB)**; Ctrl+Z undoes the
 reset. A deliberate drag on the second press continues normal dragging.

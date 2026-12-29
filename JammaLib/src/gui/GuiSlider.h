@@ -173,6 +173,8 @@ namespace gui
 		static constexpr unsigned int BalanceHeight = BalanceDiameter + 20u;
 		void SetBalanceControl(bool enabled);
 		std::string BalanceText() const;
+		std::uint64_t UndoEpoch() const noexcept { return _undoEpoch; }
+		bool Dragging() const noexcept { return _isDragging; }
 		void InvalidateUndoHistory() noexcept
 		{
 			// The owner has already accepted the old gesture. A normal pointer
