@@ -32,6 +32,7 @@ namespace midi
 		bool Rest = false;
 		bool Invalid() const noexcept { return Rest && Pending.Mask; }
 		void Accept(MidiEvent event) noexcept;
+		bool ToggleCell(unsigned column, unsigned row) noexcept;
 		void Undo() noexcept;
 		ArpPattern Finish() const noexcept;
 

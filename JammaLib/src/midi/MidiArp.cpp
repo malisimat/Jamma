@@ -47,6 +47,23 @@ void ArpLesson::Accept(MidiEvent event) noexcept
 	}
 }
 
+bool ArpLesson::ToggleCell(unsigned column, unsigned row) noexcept
+{
+	// Row zero writes a rest. Never move a shape still held on the keyboard.
+	if (column >= Draft.Steps.size() || row > Pending.Velocity.size() ||
+		(column >= Draft.Count && (Rest || Pending.Mask))) return false;
+	Draft.Count = std::max(Draft.Count, column + 1);
+	auto& step = Draft.Steps[column];
+	if (!row) step = {};
+	else
+	{
+		auto& velocity = step.Velocity[row - 1];
+		velocity = velocity ? 0 : 100;
+		step.Mask ^= static_cast<std::uint16_t>(1u << (row - 1));
+	}
+	return true;
+}
+
 void ArpLesson::Close() noexcept
 {
 	if (!_discard && !Invalid() && (Rest || Pending.Mask) && Draft.Count < Draft.Steps.size())

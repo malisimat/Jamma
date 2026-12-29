@@ -788,6 +788,29 @@ TEST(LoopTakeMidiVisualization, MultipleChannelsShareOneSelectionRing)
 	EXPECT_EQ(1u, second->TotalInstanceCount());
 }
 
+TEST(MidiLoop, ArpGridTogglesRanksWithoutMovingRestsOrHeldShapes) {
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 53));
+	EXPECT_FALSE(lesson.ToggleCell(1, 1));
+	lesson.Accept(MidiEvent::MakeNoteOff(0, 0, 60));
+	ASSERT_TRUE(lesson.ToggleCell(0, 11));
+	EXPECT_EQ(1025, lesson.Draft.Steps[0].Mask);
+	EXPECT_EQ(53, lesson.Draft.Steps[0].Velocity[0]);
+	EXPECT_TRUE(lesson.ToggleCell(0, 11));
+	EXPECT_EQ(0, lesson.Draft.Steps[0].Velocity[10]);
+	EXPECT_TRUE(lesson.ToggleCell(31, 2));
+	EXPECT_FALSE(lesson.ToggleCell(32, 1));
+	EXPECT_FALSE(lesson.ToggleCell(0, 12));
+	ASSERT_TRUE(lesson.Finish().Valid());
+	EXPECT_EQ(32u, lesson.Draft.Count);
+	EXPECT_EQ(0, lesson.Draft.Steps[30].Mask);
+	EXPECT_EQ(100, lesson.Draft.Steps[31].Velocity[1]);
+	EXPECT_TRUE(lesson.ToggleCell(31, 0));
+	EXPECT_EQ(32u, lesson.Draft.Count);
+	EXPECT_EQ(0, lesson.Draft.Steps[31].Mask);
+	EXPECT_TRUE(lesson.Finish().Valid());
+}
+
 TEST(MidiLoop, ArpLessonGroupsPhysicalKeysAndRemembersStrongestFinger) {
 	midi::ArpLesson lesson;
 	for (unsigned i = 0; i < 11; ++i) {
