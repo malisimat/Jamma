@@ -204,6 +204,8 @@ namespace engine
 		// Returns true if this station receives audio from a remote ninjam user.
 		// Overriding this instead of dynamic_cast keeps the audio callback path safe.
 		virtual bool IsRemote() const noexcept { return false; }
+		bool HasPendingMembershipRackWork() const;
+		void RetireCancelledRecording(std::shared_ptr<LoopTake> take);
 		void BeginMembershipRemoval(); // Job owner, after input producer closure.
 		void SetMembershipRemoving(bool removing) noexcept { _membershipRemoving.store(removing, std::memory_order_release); }
 		bool MembershipRemoving() const noexcept { return _membershipRemoving.load(std::memory_order_acquire); }

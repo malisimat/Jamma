@@ -21,7 +21,7 @@ namespace engine
 			bool operator==(const Material&) const = default;
 		};
 		using Contents = std::vector<std::vector<Material>>;
-		enum class Validation { Ready, Confirm, Stale, FinalStation };
+		enum class Validation { Ready, Confirm, Stale, FinalStation, RackBusy };
 		bool Busy() const noexcept { return Candidate || NeedsConfirmation; }
 		void Capture(Inventory targets, std::uint64_t revision)
 		{
@@ -52,6 +52,7 @@ namespace engine
 				if (Targets[i]->IsRemote() || Targets[i]->MembershipRemoving() || Targets[i]->Id() != Ids[i] ||
 					std::ranges::find(stations, Targets[i]) == stations.end()) return Validation::Stale;
 			if (LocalCount(stations) <= Targets.size()) return Validation::FinalStation;
+			if (std::ranges::any_of(Targets, &Station::HasPendingMembershipRackWork)) return Validation::RackBusy;
 			if (Scope != CurrentScope() || (!consent && (Targets.size() > 1 || !Scope.front().empty())))
 				return Validation::Confirm;
 			return Validation::Ready;
@@ -63,10 +64,12 @@ namespace engine
 		{
 			Candidate.reset();
 			Added.reset();
+			Cancelled.clear();
 			Cancel();
 			ReceiverIndex = 0u;
 			ReceiverRequested = CancellationStarted = Committed = NeedsConfirmation = Failed = false;
 		}
+		std::vector<std::shared_ptr<LoopTake>> Cancelled;
 		Inventory Targets;
 		std::vector<std::string> Ids;
 		Contents Scope;

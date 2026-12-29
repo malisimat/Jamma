@@ -1420,6 +1420,7 @@ void Scene::CommitChanges(bool prepareRackGroups)
 	std::vector<JobAction> syncJobs = {};
 	std::vector<JobAction> jobList = {};
 	StationManagement::Inventory closeStationEditors;
+	std::vector<std::shared_ptr<LoopTake>> cancelledRecordings;
 	std::vector<std::shared_ptr<Station>> reclaimStations;
 	bool hoverChanged = false;
 
@@ -1432,6 +1433,7 @@ void Scene::CommitChanges(bool prepareRackGroups)
 		std::lock_guard<std::mutex> lock(_sceneMutex, std::adopt_lock);
 
 		if (_stationManagement.Committed) closeStationEditors = _stationManagement.Targets;
+		if (_stationManagement.Failed) cancelledRecordings = std::move(_stationManagement.Cancelled);
 		_CommitStationMembershipLocked();
 		for (auto it = _retiredStations.begin(); it != _retiredStations.end();)
 		{
@@ -1533,6 +1535,7 @@ void Scene::CommitChanges(bool prepareRackGroups)
 
 	// Native/plugin teardown may synchronously dispatch focus messages. Keep strong
 	// pins, but hold neither the scene nor editor registry mutex across that call.
+	for (const auto& take : cancelledRecordings) _windowSubsystem->CloseVstEditorsForTake(take);
 	for (const auto& station : closeStationEditors)
 	{
 		station->ReleaseMidiAfterAudioRemoval();
@@ -2234,7 +2237,8 @@ void Scene::_AcceptStationRemoval(bool consent)
 	{
 		_stationManagement.Cancel();
 		_workspace->SetFeedback(validation == StationManagement::Validation::FinalStation ?
-			"Keep at least one local Station" : "Stations changed. Review deletion again.");
+			"Keep at least one local Station" : validation == StationManagement::Validation::RackBusy ?
+			"Station racks are busy. Retry after loading finishes." : "Stations changed. Review deletion again.");
 		return;
 	}
 	auto candidate = _stations;
@@ -2254,7 +2258,20 @@ void Scene::_AcceptStationRemoval(bool consent)
 void Scene::_RejectStationMembershipLocked()
 {
 	if (!_stationManagement.Busy()) return;
-	for (const auto& station : _stationManagement.Targets) station->SetMembershipRemoving(false);
+	// A rejected rig keeps its completed takes. A cancelled recording has
+	// already lost its trigger session, so retire it before reopening input.
+	for (size_t i = 0; i < _stationManagement.Targets.size(); ++i)
+	{
+		const auto& station = _stationManagement.Targets[i];
+		if (_stationManagement.CancellationStarted)
+			for (const auto& item : _stationManagement.Scope[i])
+				if (item.Recording && item.Take->IsCaptureCancelled())
+				{
+					station->RetireCancelledRecording(item.Take);
+					_stationManagement.Cancelled.push_back(item.Take);
+				}
+		station->SetMembershipRemoving(false);
+	}
 	_stationManagement.Failed = true;
 }
 
@@ -2265,7 +2282,8 @@ void Scene::_CommitStationMembershipLocked()
 		if (_stationManagement.Added)
 		{ _stationManagement.Added->ReleaseResources(); _stationManagement.Added->DetachGuiOwnershipForRetirement(); }
 		_stationManagement.Finish();
-		_workspace->SetFeedback("Station change failed. Please try again.");
+		_workspace->InvalidateHierarchyPicksLocked(_stations);
+		_workspace->SetFeedback("Station change failed. Cancelled recordings cannot be recovered.");
 		return;
 	}
 	if (!_stationManagement.Committed || !_stationManagement.Candidate) return;

@@ -1909,6 +1909,9 @@ TEST_F(SceneRoutingIntegrationTest, RejectedStationBatchReopensAllOwnersAfterSep
 	stations[0]->Select();
 	stations[1]->Select();
 	const auto take = stations[1]->AddTake();
+	const auto recording = stations[0]->AddTake();
+	recording->Record({0u}, stations[0]->Name(), {}, {});
+	ASSERT_TRUE(recording->IsArmed());
 	trigger->RestoreTakes({{engine::TriggerTake::SOURCE_ADC, "", take->Id(), stations[1]}});
 	Access::Manage(*scene, false, stations[1]);
 	Access::ConfirmRemoval(*scene);
@@ -1947,6 +1950,9 @@ TEST_F(SceneRoutingIntegrationTest, RejectedStationBatchReopensAllOwnersAfterSep
 	EXPECT_FALSE(stations[0]->MembershipRemoving());
 	EXPECT_FALSE(stations[1]->MembershipRemoving());
 	EXPECT_FALSE(take->IsCaptureCancelled());
+	EXPECT_TRUE(recording->IsCaptureCancelled());
+	EXPECT_TRUE(stations[0]->GetLoopTakeSnapshot().empty());
+	EXPECT_EQ(1u, stations[1]->NumTakes());
 	ASSERT_EQ(1u, trigger->GetTakes().size());
 	EXPECT_EQ(take->Id(), trigger->GetTakes().front().TargetTakeId);
 	job.unlock();

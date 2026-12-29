@@ -3022,10 +3022,25 @@ void Station::ReleaseMidiAfterAudioRemoval()
 	if (const auto state = _AudioStateSnapshot()) midi::MidiDelivery::FinalReleaseWhileQuiescent(state->Midi);
 }
 
+bool Station::HasPendingMembershipRackWork() const
+{
+	if (_rackState.PendingForProject() || !_liveRacks._rackGroupLoads.empty() ||
+		_liveRacks.HasPendingRackWorkForSave()) return true;
+	return std::ranges::any_of(_backLoopTakes, [](const auto& take) {
+		return take->PendingRackChanges() || std::ranges::any_of(take->StagedLoops(),
+			[](const auto& loop) { return loop->PendingRackChanges(); });
+	});
+}
+
+void Station::RetireCancelledRecording(std::shared_ptr<LoopTake> take)
+{
+	if (take->IsCaptureCancelled() && std::ranges::find(_backLoopTakes, take) != _backLoopTakes.end())
+		_DitchLoopTake(take, TakeRemoval::SourceLoss);
+}
+
 void engine::Station::BeginMembershipRemoval()
 {
 	SetMembershipRemoving(true);
-	_liveRacks._CancelRackGroupLoads();
 	_CancelMasterRecordingSeedOnOwner();
 	for (const auto& take : GetLoopTakeSnapshot())
 		if (take->IsArmed() || take->HasPendingTriggerCapture()) take->CancelCapture();
