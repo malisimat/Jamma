@@ -768,9 +768,67 @@ TEST(Scene, TakeGainDragPublishesBeforeReleaseAndUndoesTheOriginalOwners)
 	EXPECT_EQ(0., peer->MasterLevelForExport());
 }
 
+TEST(Scene, GainUndoRetainsBusyGroupAndDiscardsReboundGroup)
+{
+	TestScene scene;
+	scene.PauseJobForTest();
+	auto a = MakeTestStation("gain-a"), b = MakeTestStation("gain-b");
+	scene.AddStationForTest(a);
+	scene.AddStationForTest(b);
+	const gui::LinkedGain::Stations stations{a, b};
+	engine::HierarchySelection::SelectAllLocal(engine::HierarchySelection::BorrowLocked(stations), base::DEPTH_STATION);
+	const auto slider = a->GetGuiRack()->GetMasterSlider();
+	auto older = gui::LinkedGain::Capture(stations, base::DEPTH_STATION, slider);
+	ASSERT_TRUE(older);
+	a->SetMasterGain(.5);
+	older->Apply(stations, false);
+	scene.UndoForTest().Add(older->Finish());
+
+	auto takeA = a->AddTake(), takeB = b->AddTake();
+	takeA->AddLoop(0, "gain-a");
+	takeB->AddLoop(0, "gain-b");
+	a->CommitChanges();
+	b->CommitChanges();
+	takeA->Select();
+	takeB->Select();
+	auto addTakeEdit = [&] {
+		auto edit = gui::LinkedGain::Capture(stations, base::DEPTH_LOOPTAKE, takeA->GetGuiRack()->GetMasterSlider());
+		ASSERT_TRUE(edit);
+		takeA->SetMasterGain(.25);
+		edit->Apply(stations, false);
+		scene.UndoForTest().Add(edit->Finish());
+	};
+	addTakeEdit();
+
+	KeyAction undo;
+	undo.KeyChar = 'Z';
+	undo.Modifiers = base::Action::MODIFIER_CTRL;
+	undo.KeyActionType = KeyAction::KEY_UP;
+	b->SetMembershipRemoving(true);
+	scene.OnAction(undo);
+	EXPECT_NEAR(.25, takeA->MasterLevelForExport(), 1.e-10);
+	EXPECT_NEAR(.25, takeB->MasterLevelForExport(), 1.e-10);
+	b->SetMembershipRemoving(false);
+	scene.OnAction(undo);
+	EXPECT_EQ(1., takeA->MasterLevelForExport());
+	EXPECT_EQ(1., takeB->MasterLevelForExport());
+	EXPECT_NEAR(.5, b->MasterLevelForExport(), 1.e-10);
+
+	addTakeEdit();
+	takeB->GetGuiRack()->GetMasterSlider()->InvalidateUndoHistory();
+	EXPECT_TRUE(scene.OnAction(undo).IsEaten);
+	EXPECT_NEAR(.25, takeA->MasterLevelForExport(), 1.e-10);
+	EXPECT_NEAR(.25, takeB->MasterLevelForExport(), 1.e-10);
+	EXPECT_EQ(.5, a->MasterLevelForExport());
+	scene.OnAction(undo);
+	EXPECT_EQ(1., a->MasterLevelForExport());
+	EXPECT_EQ(1., b->MasterLevelForExport());
+}
+
 TEST(Scene, GainScopeRequiresGrabbedOwnerAtDepthAndDeduplicatesStereo)
 {
 	using Selection = engine::HierarchySelection;
+	using Restore = gui::LinkedGain::RestoreResult;
 	auto a = MakeTestStation("left"), b = MakeTestStation("right");
 	engine::StationParams params;
 	params.Size = {100, 100};
@@ -800,9 +858,9 @@ TEST(Scene, GainScopeRequiresGrabbedOwnerAtDepthAndDeduplicatesStereo)
 	auto entry = std::dynamic_pointer_cast<gui::LinkedGainUndo>(masters->Finish());
 	ASSERT_TRUE(entry);
 	auto replacement = MakeTestStation("right");
-	EXPECT_FALSE(entry->Edit.Restore({a, remote, replacement}));
+	EXPECT_EQ(Restore::Stale, entry->Edit.Restore({a, remote, replacement}));
 	EXPECT_EQ(.5, a->MasterLevelForExport());
-	EXPECT_TRUE(entry->Edit.Restore(stations));
+	EXPECT_EQ(Restore::Restored, entry->Edit.Restore(stations));
 	EXPECT_EQ(1., a->MasterLevelForExport());
 	unselected->DeSelect();
 	second->SetRackVisibility(false);
@@ -829,13 +887,33 @@ TEST(Scene, GainScopeRequiresGrabbedOwnerAtDepthAndDeduplicatesStereo)
 	EXPECT_NE(std::string::npos, capture->Apply(stations, false).find("1 stereo"));
 	EXPECT_NEAR(2., left->Mixer()->UnmutedLevel(), 1.e-10);
 	EXPECT_NEAR(1.4, right->Mixer()->UnmutedLevel(), 1.e-6);
-	ASSERT_TRUE(capture->Restore(stations));
+	const auto balance = second->GetStereoLinks().front().Balance;
+	ASSERT_TRUE(second->SetChannelControl(1, -.5));
+	EXPECT_EQ(Restore::Blocked, capture->Restore(stations));
+	EXPECT_EQ(2., lead->Mixer()->UnmutedLevel());
+	ASSERT_TRUE(second->SetChannelControl(1, balance));
+	ASSERT_EQ(Restore::Restored, capture->Restore(stations));
 	EXPECT_EQ(.7, right->Mixer()->UnmutedLevel());
+
+	// Resetting the linked leader to its current peak can round its quieter channel through float balance.
+	lead->Select();
+	left->Select();
+	auto samePeak = gui::LinkedGain::Capture(stations, base::DEPTH_LOOP, second->GetGuiRack()->GetChannelSlider(0));
+	ASSERT_TRUE(samePeak);
+	ASSERT_TRUE(second->SetChannelControl(0, 1.));
+	samePeak->Apply(stations, true);
+	EXPECT_EQ(1., left->Mixer()->UnmutedLevel());
+	ASSERT_NE(.7, right->Mixer()->UnmutedLevel());
+	auto stereoEntry = std::dynamic_pointer_cast<gui::LinkedGainUndo>(samePeak->Finish());
+	ASSERT_TRUE(stereoEntry);
+	ASSERT_EQ(Restore::Restored, stereoEntry->Edit.Restore(stations));
+	EXPECT_EQ(.7, right->Mixer()->UnmutedLevel());
+
 	first->SetChannelControl(0, 2.);
 	capture->Apply(stations, false);
 	ASSERT_TRUE(second->ToggleStereoLink(0));
 	EXPECT_FALSE(capture->Current(stations));
-	EXPECT_FALSE(capture->Restore(stations));
+	EXPECT_EQ(Restore::Stale, capture->Restore(stations));
 	EXPECT_EQ(2., lead->Mixer()->UnmutedLevel());
 }
 

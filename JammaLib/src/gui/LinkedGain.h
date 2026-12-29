@@ -16,7 +16,8 @@ namespace gui
 		std::string Apply(const Stations& stations, bool reset);
 		void Cancel(const Stations& stations);
 		std::shared_ptr<base::ActionUndo> Finish();
-		bool Restore(const Stations& stations) const;
+		enum class RestoreResult { Restored, Blocked, Stale };
+		RestoreResult Restore(const Stations& stations) const;
 		size_t Size() const { return _members.size(); }
 
 	private:
@@ -33,8 +34,10 @@ namespace gui
 			double LeftStart, RightStart;
 
 			double Level() const;
+			bool Changed() const;
 			void Write(const Stations& stations, double value) const;
-			bool Resolve(const Stations& stations, unsigned& channel) const;
+			enum class Binding { Current, Blocked, Stale };
+			Binding Resolve(const Stations& stations, unsigned& channel) const;
 		};
 		std::vector<Member> _members;
 		size_t _leader = 0, _pairs = 0, _skipped = 0;

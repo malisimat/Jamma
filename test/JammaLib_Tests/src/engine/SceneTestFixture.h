@@ -185,6 +185,7 @@ namespace test
 		}
 
 		midi::LoopGridEditor& EditorForTest() { return _workspace->Editor(); }
+		actions::ActionUndoHistory& UndoForTest() { return _workspace->Undo(); }
 		void RefreshEditorForTest() { _workspace->UpdateEditorUi(); }
 		void SelectionGroupForTest(GroupCommand command)
 		{

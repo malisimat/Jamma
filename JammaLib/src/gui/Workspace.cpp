@@ -2015,14 +2015,23 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 
 	if ((90 == action.KeyChar) && (actions::KeyAction::KEY_UP == action.KeyActionType) && (Action::MODIFIER_CTRL & action.Modifiers))
 	{
-		return { _undoHistory.Undo([&](const auto& entry) {
+		std::shared_ptr<base::ActionUndo> stale;
+		const bool restored = _undoHistory.Undo([&](const auto& entry) {
 			const auto group = std::dynamic_pointer_cast<LinkedGainUndo>(entry);
 			if (!group) return entry->Undo();
 			std::scoped_lock lock(access.Mutex);
-			if (group->Edit.Restore(access.Stations)) return true;
-			_quantisationFeedback = "Cannot undo gain. Targets changed.";
+			const auto result = group->Edit.Restore(access.Stations);
+			if (result == LinkedGain::RestoreResult::Restored) return true;
+			if (result == LinkedGain::RestoreResult::Stale)
+			{
+				stale = entry;
+				_quantisationFeedback = "Skipped gain undo. Targets changed.";
+			}
+			else _quantisationFeedback = "Gain undo blocked. Targets are busy or stereo balance changed.";
 			return false;
-		}) };
+		});
+		if (stale) _undoHistory.Remove(stale);
+		return { restored || static_cast<bool>(stale) };
 	}
 
 	if (!contextual && _racks->HandleTemplateShortcut(action)) return {true};

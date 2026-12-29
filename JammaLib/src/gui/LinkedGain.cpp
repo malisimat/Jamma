@@ -54,32 +54,44 @@ std::optional<LinkedGain> LinkedGain::Capture(const Stations& stations, base::Se
 	return edit;
 }
 
-bool LinkedGain::Member::Resolve(const Stations& stations, unsigned& channel) const
+LinkedGain::Member::Binding LinkedGain::Member::Resolve(const Stations& stations, unsigned& channel) const
 {
 	const auto station = Owner.lock();
 	const auto slider = Slider.lock();
-	if (!station || station->IsRemote() || station->MembershipRemoving() || station->Id() != Id.StationId ||
-		std::ranges::find(stations, station) == stations.end() || !slider || slider->UndoEpoch() != Epoch) return false;
-	if (Id.Kind == GroupTargetKind::Station) return station->GetGuiRack()->GetMasterSlider() == slider;
+	if (!station || station->IsRemote() || station->Id() != Id.StationId ||
+		std::ranges::find(stations, station) == stations.end() || !slider || slider->UndoEpoch() != Epoch)
+		return Binding::Stale;
+	const auto availability = station->MembershipRemoving() ? Binding::Blocked : Binding::Current;
+	if (Id.Kind == GroupTargetKind::Station)
+		return station->GetGuiRack()->GetMasterSlider() == slider ? availability : Binding::Stale;
 	const auto take = Take.lock();
 	const auto& takes = station->GetLoopTakes();
-	if (!take || take->IsCaptureCancelled() || take->Id() != Id.TakeId || std::ranges::find(takes, take) == takes.end()) return false;
-	if (Id.Kind == GroupTargetKind::Take) return take->GetGuiRack()->GetMasterSlider() == slider;
+	if (!take || take->IsCaptureCancelled() || take->Id() != Id.TakeId || std::ranges::find(takes, take) == takes.end())
+		return Binding::Stale;
+	if (Id.Kind == GroupTargetKind::Take)
+		return take->GetGuiRack()->GetMasterSlider() == slider ? availability : Binding::Stale;
 	const auto loop = Audio.lock();
+	const auto right = Right.lock();
+	if (!loop || loop->Id() != Id.EntityId || (Balance && !right)) return Binding::Stale;
+	if (take->PendingChildMembership()) return Binding::Blocked;
 	const auto& loops = take->GetLoops();
 	const auto found = std::ranges::find(loops, loop);
-	if (!loop || found == loops.end() || loop->Id() != Id.EntityId || take->PendingChildMembership()) return false;
+	if (found == loops.end()) return Binding::Stale;
 	channel = static_cast<unsigned>(found - loops.begin());
-	if (take->GetGuiRack()->GetChannelSlider(channel) != slider) return false;
+	if (take->GetGuiRack()->GetChannelSlider(channel) != slider) return Binding::Stale;
 	const auto* link = audio::StereoLayout::Member(take->GetStereoLinks(), channel);
-	if (!link) return !Balance;
-	return link->Left == channel && Balance == link->Balance && channel + 1 < loops.size() && loops[channel + 1] == Right.lock();
+	if (!link) return Balance ? Binding::Stale : availability;
+	if (!Balance || link->Left != channel || channel + 1 >= loops.size() || loops[channel + 1] != right)
+		return Binding::Stale;
+	return Balance == link->Balance ? availability : Binding::Blocked;
 }
 
 bool LinkedGain::Current(const Stations& stations) const
 {
 	unsigned channel = 0;
-	return std::ranges::all_of(_members, [&](const auto& member) { return member.Resolve(stations, channel); });
+	return std::ranges::all_of(_members, [&](const auto& member) {
+		return member.Resolve(stations, channel) == Member::Binding::Current;
+	});
 }
 
 double LinkedGain::Member::Level() const
@@ -90,14 +102,19 @@ double LinkedGain::Member::Level() const
 	return Balance ? (std::max)(left, Right.lock()->Mixer()->UnmutedLevel()) : left;
 }
 
+bool LinkedGain::Member::Changed() const
+{
+	if (!Balance) return Level() != Start;
+	return Audio.lock()->Mixer()->UnmutedLevel() != LeftStart || Right.lock()->Mixer()->UnmutedLevel() != RightStart;
+}
+
 void LinkedGain::Member::Write(const Stations& stations, double value) const
 {
 	unsigned channel = 0;
-	if (!Resolve(stations, channel)) return;
+	if (Resolve(stations, channel) != Binding::Current) return;
 	if (Balance && value == Start)
 	{
-		if (Audio.lock()->Mixer()->UnmutedLevel() != LeftStart || Right.lock()->Mixer()->UnmutedLevel() != RightStart)
-			Take.lock()->RestoreStereoGain(channel, LeftStart, RightStart);
+		if (Changed()) Take.lock()->RestoreStereoGain(channel, LeftStart, RightStart);
 		return;
 	}
 	if (Level() == value) return;
@@ -146,16 +163,22 @@ void LinkedGain::Cancel(const Stations& stations)
 
 std::shared_ptr<base::ActionUndo> LinkedGain::Finish()
 {
-	std::erase_if(_members, [](const Member& member) { return member.Level() == member.Start; });
+	std::erase_if(_members, [](const Member& member) { return !member.Changed(); });
 	if (_members.empty()) return {};
 	return std::make_shared<LinkedGainUndo>(std::move(*this));
 }
 
-bool LinkedGain::Restore(const Stations& stations) const
+LinkedGain::RestoreResult LinkedGain::Restore(const Stations& stations) const
 {
-	if (!Current(stations) || std::ranges::any_of(_members, [](const auto& member) {
-		return member.Slider.lock()->Dragging();
-	})) return false;
+	bool blocked = false;
+	for (const auto& member : _members)
+	{
+		unsigned channel = 0;
+		const auto binding = member.Resolve(stations, channel);
+		if (binding == Member::Binding::Stale) return RestoreResult::Stale;
+		if (binding == Member::Binding::Blocked || member.Slider.lock()->Dragging()) blocked = true;
+	}
+	if (blocked) return RestoreResult::Blocked;
 	for (const auto& member : _members) member.Write(stations, member.Start);
-	return true;
+	return RestoreResult::Restored;
 }
