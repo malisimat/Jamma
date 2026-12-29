@@ -578,7 +578,11 @@ ActionResult Scene::OnAction(GuiAction action)
 	if (deviceChange)
 	{
 		if (const auto save = std::get_if<SceneSettingsControls::SaveSession>(&*deviceChange))
-		{ _operation.RequestSave(save->ChooseFolder, save->AsDefault, _ControlEffects()); return ActionResult::NoAction(); }
+		{
+			{ std::scoped_lock lock(_sceneMutex); _workspace->FlushFxLocked(); }
+			_operation.RequestSave(save->ChooseFolder, save->AsDefault, _ControlEffects());
+			return ActionResult::NoAction();
+		}
 		if (std::holds_alternative<SceneSettingsControls::ExportReaper>(*deviceChange))
 		{ _operation.RequestReaperExport(_ControlEffects()); return ActionResult::NoAction(); }
 		if (std::holds_alternative<SceneSettingsControls::LoadSession>(*deviceChange))
@@ -2000,6 +2004,7 @@ void Scene::OnInputFocusLost()
 	_workspace->CommitFocus();
 	std::scoped_lock lock(_sceneMutex);
 
+	_workspace->FlushFxLocked();
 	for (const auto key : {VK_INSERT, VK_PRIOR, VK_NEXT})
 	{
 		actions::KeyAction release; release.KeyChar = key; release.KeyActionType = KeyAction::KEY_UP;
@@ -2385,6 +2390,7 @@ bool Scene::WireFromEditor()
 	if (_operation.RigSaveDialogOpen() || _operation.HoldsWriter() || _workspace->PopupOpen() ||
 		_workspace->IsEditingText() || _workspace->Editor().IsEngaged() || _isSceneQuitting.load()) return false;
 	std::scoped_lock lock(_sceneMutex);
+	_workspace->FlushFxLocked();
 	_inputSubsystem->Knobs().Wire();
 	return true;
 }
@@ -2440,7 +2446,7 @@ ActionResult Scene::OnAction(KeyAction action)
 		action.KeyActionType == KeyAction::KEY_DOWN)
 	{
 		std::scoped_lock lock(_sceneMutex);
-		if (freshLearnKey) _inputSubsystem->Knobs().Wire();
+		if (freshLearnKey) { _workspace->FlushFxLocked(); _inputSubsystem->Knobs().Wire(); }
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
 	const auto result = _workspace->OnKeyboard(action, { _sceneMutex, _stations }, _WorkspaceInputPresentation(),
@@ -2488,6 +2494,7 @@ std::optional<ActionResult> Scene::_HandleKeyboardCommand(gui::Workspace::Keyboa
 		&& (actions::KeyAction::KEY_UP == action.KeyActionType)
 		&& (Action::MODIFIER_CTRL & action.Modifiers))
 	{
+		{ std::scoped_lock lock(_sceneMutex); _workspace->FlushFxLocked(); }
 		_operation.RequestSave((action.Modifiers & Action::MODIFIER_SHIFT) != 0, false, _ControlEffects());
 		return ActionResult::NoAction();
 	}
@@ -2497,6 +2504,7 @@ std::optional<ActionResult> Scene::_HandleKeyboardCommand(gui::Workspace::Keyboa
 		auto hovered = _ChildFromPath(_workspace->CurrentHover());
 		auto hoveredTake = std::dynamic_pointer_cast<LoopTake>(hovered);
 		std::scoped_lock lock(_sceneMutex);
+		if (action.KeyChar == 45u) _workspace->FlushFxLocked();
 		auto automationRes = _inputSubsystem->HandleAutomationKey(action,
 			_stations,
 			_workspace->CurrentHover(),

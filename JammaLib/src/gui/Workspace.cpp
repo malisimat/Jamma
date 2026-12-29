@@ -600,7 +600,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	UpdateRackVisibilityLocked(stations, _editor->IsEngaged());
 	const bool hideRackControls = _popupManager.HasDialog() || _editor->IsEngaged() || _focusManager.IsEditingText()
 		|| presentation.Quitting || presentation.RigSaveInProgress;
-	if (_fx) _fx->UpdateLocked(static_cast<base::SelectDepth>(depth), _size, !hideRackControls);
+	if (_fx) _fx->UpdateLocked(static_cast<base::SelectDepth>(depth), _size, !hideRackControls, _selector->IsPaintingSelection());
 	if (_racks->UpdateLocked(static_cast<base::SelectDepth>(depth), _viewProj, _size, !hideRackControls)) _pointer.InvalidateHover();
 	if (hideRackControls)
 		_pointer.OnSubtreeHidden(_racks->StationViews(), _focusManager);
@@ -1026,7 +1026,14 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 		}
 
 		// Update selector and then react to result (selecting, deselecting, muting, unmuting)
+		const bool painted = !action.Index && _selector->IsPaintingSelection();
 		res = _selector->OnAction(_selector->ParentToLocal(action));
+		if (_fx && painted && res.IsEaten)
+		{
+			std::scoped_lock lock(access.Mutex);
+			_fx->Prefer(_paintReference.lock());
+			_paintReference.reset();
+		}
 
 		UpdateSelection(res.ResultType, access, presentation);
 
@@ -1519,13 +1526,20 @@ void Workspace::UpdateSelection(actions::ActionResultType res, StationAccess acc
 		else batch.Changes[batch.ChangeCount++] = { operation, change.Path };
 	}
 	const auto outcome = HierarchySelection::ApplyLocked(view, batch);
+	const bool painting = _selector->IsPaintingSelection();
+	if (res == ACTIONRESULT_INITSELECT) _paintReference.reset();
 	if (outcome.CollapseRacks)
 	{
-		if (_fx) _fx->Prefer(outcome.NewlySelectedCount ? outcome.NewlySelected[outcome.NewlySelectedCount - 1] : nullptr);
+		const auto reference = outcome.NewlySelectedCount ? outcome.NewlySelected[outcome.NewlySelectedCount - 1] : nullptr;
+		if (painting)
+		{
+			if (reference) _paintReference = reference;
+		}
+		else if (_fx) _fx->Prefer(reference);
 		_editor->SelectionCommittedLocked({outcome.NewlySelected.data(), outcome.NewlySelectedCount});
 		CollapseRacksLocked(access.Stations);
 	}
-	if (_fx) _fx->SelectLocked(SelectionDepth());
+	if (_fx && !painting) _fx->SelectLocked(SelectionDepth());
 
 	if (auto hovered = _ChildFromPathLocked(_selector->CurrentHover(), access))
 	{
@@ -1783,6 +1797,11 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 	}
 	if (presentation.WriterHeld) return ActionResult::NoAction();
 	if (suppressedKey && !contextual) return ActionResult::NoAction();
+	if (27u == action.KeyChar && _selector->IsPaintingSelection())
+	{
+		_selector->ClearPointerState();
+		_paintReference.reset();
+	}
 	if (27u == action.KeyChar && _interaction.OwnsPointer())
 	{
 		_interaction.CancelInteraction();

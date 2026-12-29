@@ -154,6 +154,7 @@ namespace gui
 		base::SelectDepth PresentationMode() const { return _viewMode; }
 		base::SelectDepth SelectionDepth() const { return _selector->CurrentSelectDepth(); }
 		std::vector<unsigned char> CurrentHover() const { return _selector->CurrentHover(); }
+		void FlushFxLocked() { if (_fx) _fx->FlushLocked(); }
 		void SelectionFxLocked() { if (_fx) { _fx->Prefer({}); _fx->SelectLocked(SelectionDepth()); } }
 		void SetSelectionDepthLocked(base::SelectDepth depth) { _selector->SetSelectDepth(depth); }
 		void OnCameraTriggerActivity() { _camera.TriggerActivity(utils::Timer::GetTime()); }
@@ -318,6 +319,7 @@ namespace gui
 		std::function<float()> _logicalPixelScale;
 		graphics::Camera _camera;
 		std::shared_ptr<FxPanel> _fx;
+		std::weak_ptr<base::GuiElement> _paintReference;
 		std::unique_ptr<VstRackControls> _racks;
 		// Host references above and in Scene are released explicitly before Scene member destruction.
 		std::unique_ptr<midi::LoopGridEditor> _editor;

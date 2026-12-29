@@ -14,7 +14,8 @@ namespace gui
 		FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::PerformanceKnobs& knobs);
 		using GuiElement::OnAction;
 		actions::ActionResult OnAction(actions::GuiAction action) override;
-		void UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool visible);
+		void UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool visible, bool painting);
+		void FlushLocked();
 		void Pump();
 		void Reset();
 		void SelectLocked(base::SelectDepth depth);
@@ -28,6 +29,10 @@ namespace gui
 		midi::PerformanceKnobs& _knobs;
 		std::array<std::shared_ptr<GuiButton>, 4> _jobs;
 		std::array<std::shared_ptr<GuiSlider>, 4> _controls;
+		std::shared_ptr<GuiButton> _edit, _notice;
+		std::array<std::shared_ptr<GuiButton>, 7> _assign;
+		bool _editing = false;
+		unsigned _row = 0;
 		std::shared_ptr<GuiButton> _kill, _master, _bypass, _depth;
 		std::weak_ptr<base::GuiElement> _reference;
 		std::array<std::weak_ptr<vst::IVstPlugin>, 4> _refreshAttempts{};
@@ -36,7 +41,9 @@ namespace gui
 		std::shared_ptr<GuiButton> _activity, _wire, _back, _live, _latency;
 		void _ClearTail();
 		void _ApplyLocked(const actions::GuiAction& action);
-		std::vector<actions::GuiAction> _pending;
+		struct PendingAction { actions::GuiAction Action; std::uint64_t Revision; };
+		std::vector<PendingAction> _pending;
+		std::uint64_t _displayed = 0;
 		std::shared_ptr<GuiButton> _toggle, _confirm, _zero, _status;
 		std::shared_ptr<GuiSlider> _send, _trim;
 		std::shared_ptr<GuiVstRack> _view;

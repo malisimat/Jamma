@@ -165,17 +165,16 @@ absolute, two's complement and offset-64 modes. Set inversion and relative
 sensitivity, then apply the four knobs. Assignments match registry ID and
 physical MIDI channel before channel override. They remain reserved while idle.
 
-Click a K label to cycle between Off, Selection send and Return trim. Ctrl-click
-a K label after touching an FX editor control to assign it. Ctrl+Shift-click
-and Ctrl+Alt-click capture its low and high endpoints. Reverse them to invert
+Click a K label to open **Edit defaults** for that knob. Choose **Off**,
+**Send** or **Trim**, or touch a plug-in control and choose **Use last touch**.
+Move it and choose **Set low** and **Set high**. Reverse the endpoints to invert
 the range. K1 starts on Selection send. Absolute controls must meet or cross
 their target before playing, including the bottom stop on a silent send.
 Selection changes leave existing sends alone. The sliders work without MIDI.
 **Kill FX** closes sends and mutes the return, then rebuilds the wet chain away
 from audio. Check wet-only operation again before confirming the return.
 
-Shift-click a knob label to assign Selection send, or Shift+Alt-click for
-Return trim. Repeat to confirm moving an existing assignment. The strip shows
+Repeat to confirm moving an existing assignment. The strip shows
 the target percentage and the physical reading after @. If a plug-in prevents
 Kill FX from rebuilding, Alt+Shift-click a slot to discard the failed rack.
 
@@ -185,8 +184,8 @@ Touch an automatable control in a plug-in editor. Press **Ctrl+W** or click
 **Wire last touch**, then turn a configured knob. The first movement chooses
 the knob. Absolute controls still need pickup. The other three defaults park
 until assigned. Ctrl+W again cancels, as does waiting ten seconds. Click a
-source again or use **Back to FX** to restore the song defaults. Ctrl-click a
-temporary assignment to save it as that knob's default.
+source again or use **Back to FX** to restore the song defaults. Click a
+temporary assignment and choose **Save default** to keep it for that knob.
 
 Hold **Insert** while playing a control. Local plug-ins use the owning Take or
 Station's MIDI timeline. For return parameters and sends, select one recorded

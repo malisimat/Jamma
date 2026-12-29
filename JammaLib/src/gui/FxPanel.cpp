@@ -44,6 +44,11 @@ FxPanel::FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::Perf
 	_back = _Button("Back to FX", 432, -38, 168);
 	_activity = _Button("Sending: none", 0, 116, 600);
 	_depth = _Button("Whole Station", 612, 116, 228);
+	_edit = _Button("Edit defaults", 776, 0, 150);
+	_notice = _Button("", 0, 154, 850);
+	const char* labels[] = {"Off", "Send", "Trim", "Use last touch", "Set low", "Set high", "Save default"};
+	for (unsigned i = 0; i < _assign.size(); ++i)
+		_assign[i] = _Button(labels[i], static_cast<int>(i * 132), 154, 128);
 	_kill = _Button("Kill FX", 314, 0, 114);
 	for (unsigned int i = 0; i < 4; ++i)
 	{
@@ -75,7 +80,8 @@ void FxPanel::Reset()
 	_reference.reset();
 	_intent.reset();
 	_entries.clear();
-	_masterOpen = _open = false;
+	_editing = _masterOpen = _open = false;
+	_row = 0;
 	_repair = {};
 	_selection = {};
 	++_revision;
@@ -98,13 +104,14 @@ actions::ActionResult FxPanel::OnAction(actions::GuiAction action)
 	}
 	// Pointer cancellation can arrive with the Scene lock already held.
 	// Drain on the next locked presentation, before resolving new selection.
-	if (_pending.size() < 256) _pending.push_back(action);
-	else _pending.back() = action;
+	if (_pending.size() < 256) _pending.push_back({action, _displayed});
+	else _pending.back() = {action, _displayed};
 	return {true};
 }
 
 void FxPanel::Prefer(const std::shared_ptr<base::GuiElement>& source)
 {
+	FlushLocked();
 	_knobs.Back();
 	auto item = source;
 	while (item && !std::dynamic_pointer_cast<engine::Station>(item) &&
@@ -124,7 +131,7 @@ void FxPanel::_ApplyLocked(const actions::GuiAction& action)
 		_killPending = rack && rack->Chain->NumPlugins();
 		return;
 	}
-	if (!_host.EditsEnabled() || _killPending) return;
+	if (!_host.EditsEnabled() || (_killPending && action.Index != _live->Index())) return;
 	if (action.ElementType == actions::GuiAction::ACTIONELEMENT_BUTTON)
 	{
 		if (action.Index == _depth->Index())
@@ -138,7 +145,7 @@ void FxPanel::_ApplyLocked(const actions::GuiAction& action)
 		}
 		if (action.Index == _zero->Index())
 		{
-			for (const auto& source : _selection.Sources) if (auto send = source.Gain.lock()) send->Set(0.f);
+			_knobs.MoveFader(false, 0.f, midi::MidiRouter::IsAutomationRecordHeld());
 			return;
 		}
 		const auto insert = _audio.Master.Current();
@@ -169,33 +176,23 @@ void FxPanel::_ApplyLocked(const actions::GuiAction& action)
 		}
 		if (action.Index == _wire->Index()) { _knobs.Wire(); return; }
 		if (action.Index == _back->Index()) { _knobs.Back(); return; }
-		for (unsigned int i = 0; i < 4; ++i) if (action.Index == _jobs[i]->Index())
+		if (action.Index == _edit->Index()) { _editing = !_editing; return; }
+		for (unsigned i = 0; i < _jobs.size(); ++i) if (action.Index == _jobs[i]->Index())
+		{
+			_editing = true;
+			_row = i;
+			return;
+		}
+		for (unsigned i = 0; i < _assign.size(); ++i) if (_editing && action.Index == _assign[i]->Index())
 		{
 			using Job = midi::PerformanceKnobs::Job;
-			if (_knobs.Temporary())
+			if (i == 6) _knobs.SaveDefault(_row);
+			else if (!_knobs.Temporary() && !_knobs.Wiring())
 			{
-				if (action.InputModifiers & base::Action::MODIFIER_CTRL) _knobs.SaveDefault(i);
-				return;
+				if (i < 3) _knobs.SetJob(_row, {i == 0 ? Job::Off : i == 1 ? Job::Send : Job::Trim});
+				else _knobs.UseLastTouch(_row, i == 4, i == 5);
 			}
-			if (action.InputModifiers & base::Action::MODIFIER_CTRL)
-			{
-				_knobs.UseLastTouch(i, action.InputModifiers & base::Action::MODIFIER_SHIFT,
-					action.InputModifiers & base::Action::MODIFIER_ALT);
-				_controls[i]->InvalidateUndoHistory();
-				return;
-			}
-			const auto prior = _knobs.Jobs()[i].Kind;
-			_open = true;
-			const auto& jobs = _knobs.Jobs();
-			const auto used = [&](Job kind) { return std::any_of(jobs.begin(), jobs.end(),
-				[&](const auto& job) { return job.Kind == kind; }); };
-			if (action.InputModifiers & base::Action::MODIFIER_SHIFT)
-				_knobs.SetJob(i, {action.InputModifiers & base::Action::MODIFIER_ALT ? Job::Trim : Job::Send});
-			else if (prior == Job::Off && used(Job::Send))
-				_knobs.SetJob(i, {Job::Trim});
-			else
-				_knobs.SetJob(i, {prior == Job::Off ? Job::Send : prior == Job::Send && !used(Job::Trim) ? Job::Trim : Job::Off});
-			_controls[i]->InvalidateUndoHistory();
+			_controls[_row]->InvalidateUndoHistory();
 			return;
 		}
 		if (!rack || !rack->Chain->NumPlugins()) return;
@@ -207,9 +204,7 @@ void FxPanel::_ApplyLocked(const actions::GuiAction& action)
 		const auto value = static_cast<float>(data->Value);
 		if (action.Index >= 2 && action.Index < 6)
 			_knobs.Move(action.Index - 2, value, false, 0, midi::MidiRouter::IsAutomationRecordHeld());
-		else if (action.Index == 1) _audio.Fx.Trim.Set(value);
-		else if (_routed || value == 0.f)
-			for (const auto& source : _selection.Sources) if (auto send = source.Gain.lock()) send->Set(value);
+		else if (action.Index < 2) _knobs.MoveFader(action.Index == 1, value, midi::MidiRouter::IsAutomationRecordHeld());
 	}
 }
 
@@ -218,10 +213,24 @@ void FxPanel::_ClearTail()
 	auto& fx = _audio.Fx;
 	auto prior = fx.Current();
 	const auto revision = _revision;
-	if (!prior || (!prior->Quiet.load() && !_audio.CallbackAdmissionIsQuiescent())) return;
+	if (!prior) { _killPending = false; return; }
+	if (prior->Chain->PendingProgramEdits())
+	{
+		// Keep the output muted. A resumed processor receives pending editor
+		// values on silent input before we capture a fresh tail-free instance.
+		std::scoped_lock lock(_host.Mutex);
+		if (fx.Fault.load() || _audio.GetStreamParams().NumOutputChannels < 2)
+		{
+			_killPending = false;
+			_knobs.Status = "FX A muted - restore stereo processing, then retry Kill FX";
+		}
+		else _knobs.Status = "Resume processing to clear FX A or Alt+Shift-click a slot to discard";
+		return;
+	}
+	if (!prior->Quiet.load() && !_audio.CallbackAdmissionIsQuiescent()) return;
 	vst::RackGroupLoad load;
 	load.Configuration.Entries = _entries;
-	const bool captured = vst::RackState::CaptureEntries(*prior->Chain, load.Configuration.Entries);
+	const bool captured = vst::RackState::CaptureEntries(*prior->Chain, load.Configuration.Entries, vst::RackState::StateCapture::RackCopy);
 	load.TargetFormat = {static_cast<float>(prior->Rate), prior->Block, 2};
 	if (!captured || !load.PrepareOnUiThread() || !load.PreparedChain->CanProcessProgram())
 	{
@@ -238,16 +247,27 @@ void FxPanel::_ClearTail()
 			{_audio.GetStreamParams().NumOutputChannels, false, prior->Live, _audio.Master.Latency()})) { prior->Killed.store(true); return; }
 		load.Installed = true;
 		_knobs.RackChanged();
+		_knobs.Status = "FX A cleared - confirm wet setup to enable";
 		++_revision;
 	}
 	for (std::size_t i = 0; i < prior->Chain->NumPlugins(); ++i)
 		_host.Editors.CloseVstEditorForPlugin(prior->Chain->GetPlugin(i));
 }
 
+void FxPanel::FlushLocked()
+{
+	for (const auto& pending : _pending)
+	{
+		if (pending.Action.ElementType == actions::GuiAction::ACTIONELEMENT_SLIDER &&
+			(pending.Revision != _knobs.AssignmentRevision() || (pending.Action.Index >= 2 && _knobs.Wiring()))) continue;
+		_ApplyLocked(pending.Action);
+	}
+	_pending.clear();
+}
+
 void FxPanel::SelectLocked(base::SelectDepth depth)
 {
-	for (const auto& action : _pending) _ApplyLocked(action);
-	_pending.clear();
+	FlushLocked();
 	auto next = engine::SendSelection::Resolve(_host.Stations, depth, _audio.Fx.Configuration.FollowDepth, _reference.lock().get());
 	_routed = next.Reason.empty();
 	_changed |= _selection.Sources != next.Sources;
@@ -256,13 +276,12 @@ void FxPanel::SelectLocked(base::SelectDepth depth)
 	_knobs.SelectSources(_selection.Sources, _routed);
 }
 
-void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool visible)
+void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool visible, bool painting)
 {
 	auto& fx = _audio.Fx;
 	fx.Collect();
 	_audio.Master.Collect();
-	for (const auto& action : _pending) _ApplyLocked(action);
-	_pending.clear();
+	FlushLocked();
 	if (!visible || !_open)
 	{
 		_send->InvalidateUndoHistory();
@@ -306,8 +325,9 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	_confirm->SetText(ready && rack->Enabled.load() ? "Mute FX A" : "Confirm 100% wet");
 	_trim->SetEnabled(ready && editable);
 	_trim->SetValue(fx.Trim.Value(), true);
-	SelectLocked(depth);
-	const bool changed = std::exchange(_changed, false);
+	if (!painting) SelectLocked(depth);
+	const bool changed = std::exchange(_changed, false) || _displayed != _knobs.AssignmentRevision();
+	_displayed = _knobs.AssignmentRevision();
 	const bool routed = _routed;
 	const bool follow = fx.Configuration.FollowDepth;
 	_depth->SetText(follow ? (routed ? "Follow depth" : "Use whole Station") : "Whole Station");
@@ -324,15 +344,27 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 		else { names += " + "; mixed |= first != gain->Value(); }
 		names += item.Label;
 	}
-	_activity->SetText((!_knobs.Status.empty() && !_knobs.Setup()) ? _knobs.Status : "Sending:" + (active.empty() ? std::string(" none") : active));
+	_edit->SetText(_editing ? "Done editing" : "Edit defaults");
+	_edit->SetEnabled(editable);
+	_activity->SetText("Sending:" + (active.empty() ? std::string(" none") : active));
+	_notice->SetVisible(!_editing && !_knobs.Status.empty() && !_knobs.Setup());
+	_notice->SetText(_knobs.Status);
+	for (unsigned i = 0; i < _assign.size(); ++i)
+	{
+		_assign[i]->SetVisible(_editing);
+		_assign[i]->SetEnabled(editable && !_knobs.Wiring() && (i == 6 ?
+			_knobs.Temporary() && _knobs.Jobs()[_row].Kind == midi::PerformanceKnobs::Job::Parameter &&
+				_knobs.Jobs()[_row].Scope != "live" && _knobs.Value(_row).has_value() : !_knobs.Temporary()));
+	}
+	if (_editing && !_knobs.Status.empty()) _activity->SetText("K" + std::to_string(_row + 1) + "  " + _knobs.Status);
 	if (!ready || !editable || changed) _send->InvalidateUndoHistory();
 	for (unsigned int i = 0; i < 4; ++i)
 	{
 		const auto value = _knobs.Value(i);
 		_jobs[i]->SetEnabled(editable && !_killPending);
-		_jobs[i]->SetText(_knobs.Description(i));
+		_jobs[i]->SetText((_editing && i == _row ? "> " : "") + _knobs.Description(i));
 		if (changed || !value || !editable) _controls[i]->InvalidateUndoHistory();
-		_controls[i]->SetEnabled(editable && value.has_value() && !_killPending);
+		_controls[i]->SetEnabled(editable && value.has_value() && !_killPending && !_knobs.Wiring());
 		_controls[i]->SetValue(value.value_or(0.f), true);
 	}
 	if (!ready || !editable) _trim->InvalidateUndoHistory();
@@ -341,7 +373,7 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	_send->SetValue(first, true);
 	const auto percent = [](float v) { return std::to_string(static_cast<int>(std::min(10.f, v) * 100.f)) + "%"; };
 	_status->SetPosition({0, _open ? -76 : -38});
-	_status->SetSize({600, GuiButtonParams::DefaultHeight});
+	_status->SetSize({!_open && _back->IsVisible() ? 428u : 600u, GuiButtonParams::DefaultHeight});
 	_status->SetText(!rack && !_entries.empty() ? "Unavailable - click a slot to relink or Alt-click to remove" : rack && rack->Killed.load() && !_killPending ? "Reset failed - Alt+Shift-click slot to discard rack" : !compatible ? "Format changed - Alt-click to remove old slots" :
 		!routed ? _selection.Reason : (follow && depth != base::DEPTH_STATION ? "Before parent FX  " : "Send ") + (mixed ? std::string("Mixed") : percent(first)) + " / Return " +
 		percent(fx.Trim.Value()) + " | " + (names.empty() ? "Select a source" : std::to_string(_selection.Sources.size()) + " sources: " + names) +
@@ -358,7 +390,7 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	model.Heading = _masterOpen ? "Master 1/2 - monitor and click bypass Master" : "DAC 1/2 - wet only. Monitor bypasses FX / Master";
 	model.Revision = _revision;
 	model.ShowMidiChannels = false;
-	model.Editable = editable && stereo;
+	model.Editable = editable && (stereo || (shown && shown->Killed.load()));
 	model.TotalSlots = entries.size();
 	for (std::size_t i = 0; i < entries.size(); ++i)
 	{
@@ -404,14 +436,21 @@ void FxPanel::Pump()
 		_refreshIds[i] = ids[i];
 		_refreshAttempts[i] = refresh[i];
 	}
-	if (_killPending) { _intent.reset(); _ClearTail(); return; }
 	auto command = std::exchange(_intent, std::nullopt);
 	for (auto* bus : {&_audio.Fx, &_audio.Master})
 		if (auto current = bus->Current()) current->Chain->PollPendingChanges();
 	auto& fx = _masterOpen ? _audio.Master : _audio.Fx;
 	const auto prior = fx.Current();
-	if (!command || command->Revision != _revision) return;
 	using Kind = GuiVstRack::Command::Kind;
+	if (_killPending)
+	{
+		const bool discard = !_masterOpen && prior && prior->Killed.load() && command &&
+			command->Operation == Kind::Slot && command->Revision == _revision &&
+			(command->Modifiers & base::Action::MODIFIER_ALT) && (command->Modifiers & base::Action::MODIFIER_SHIFT);
+		if (!discard) { _ClearTail(); return; }
+		_killPending = false;
+	}
+	if (!command || command->Revision != _revision) return;
 	const auto stream = _audio.GetStreamParams();
 	auto& repair = _repair[_masterOpen];
 	auto entries = repair ? *repair : fx.Configuration.Slots;
@@ -517,6 +556,7 @@ void FxPanel::Pump()
 			entries[i].ProgramClass = chain->GetPlugin(i)->ProgramClass();
 		repair.reset();
 		fx.Configuration.Slots = std::move(entries);
+		if (removed && prior->Killed.load()) _knobs.Status = "FX A discarded";
 		if (!_masterOpen) fx.Configuration.WetId = _entries.empty() ? std::string{} : _entries.front().Id;
 		++_revision;
 	}
