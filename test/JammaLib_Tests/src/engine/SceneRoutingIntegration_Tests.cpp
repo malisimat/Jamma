@@ -1371,29 +1371,113 @@ TEST_F(SceneRoutingIntegrationTest, ExpandedRackSuppressesOtherStationsAndRestor
 	const auto otherRack = stations[1]->GetGuiRack();
 	rack->SetPosition({ 100, 100 });
 	otherRack->SetPosition({ 300, 100 });
+	scene->AdvanceUiAnimations();
+	auto& controls = engine::SourceLossIntegrationTestAccess::Workspace(*scene).Racks();
+	const auto ownView = controls.LiveView(stations[0]);
+	const auto otherView = controls.LiveView(stations[1]);
+	ASSERT_TRUE(ownView && otherView);
+	const auto otherPanel = otherView->Parent();
+	ASSERT_TRUE(otherPanel && otherPanel->IsVisible());
+	const auto arrow = otherPanel->TryGetChild(1u);
+	ASSERT_TRUE(arrow);
+	const auto arrowPoint = arrow->Position() + utils::Position2d{16, 10};
+	ASSERT_EQ(arrow, otherPanel->FindTopmostDescendant(arrowPoint));
 	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
 	scene->AdvanceUiAnimations();
 	ASSERT_EQ(gui::GuiRackParams::RACK_CHANNELS, rack->GetRackState());
 	EXPECT_TRUE(rack->GetMasterSlider()->Parent()->IsVisible());
 	EXPECT_FALSE(otherRack->GetMasterSlider()->Parent()->IsVisible());
+	EXPECT_TRUE(ownView->Parent()->IsVisible());
+	EXPECT_FALSE(otherPanel->IsVisible());
+	EXPECT_FALSE(otherPanel->FindTopmostDescendant(arrowPoint));
 
 	// Closing just the router still leaves an expanded channel rack.
 	rack->SetRackState(gui::GuiRackParams::RACK_ROUTER, true);
+	scene->AdvanceUiAnimations();
+	EXPECT_FALSE(otherPanel->IsVisible());
 	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
 	scene->AdvanceUiAnimations();
 	EXPECT_FALSE(otherRack->GetMasterSlider()->Parent()->IsVisible());
+	EXPECT_FALSE(otherPanel->IsVisible());
 	rack->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
 	scene->AdvanceUiAnimations();
 	EXPECT_TRUE(otherRack->GetMasterSlider()->Parent()->IsVisible());
+	EXPECT_EQ(arrow, otherPanel->FindTopmostDescendant(arrowPoint));
+
+	const auto grid = rack->VstRack();
+	grid->SetChannelsCollapsed(false);
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(grid->IsPresented());
+	EXPECT_TRUE(ownView->Parent()->IsVisible());
+	EXPECT_FALSE(otherRack->MasterControlsVisible());
+	EXPECT_FALSE(otherPanel->IsVisible());
+	grid->SetChannelsCollapsed(true);
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(otherRack->MasterControlsVisible());
+	EXPECT_TRUE(otherPanel->IsVisible());
 
 	rack->SetRackState(gui::GuiRackParams::RACK_ROUTER, true);
 	rack->SetPosition({ -10000, 100 });
 	scene->AdvanceUiAnimations();
 	EXPECT_EQ(gui::GuiRackParams::RACK_MASTER, rack->GetRackState());
 	EXPECT_TRUE(otherRack->GetMasterSlider()->Parent()->IsVisible());
+	EXPECT_TRUE(otherPanel->IsVisible());
 	rack->SetPosition({ 100, 100 });
 	scene->AdvanceUiAnimations();
 	EXPECT_EQ(gui::GuiRackParams::RACK_MASTER, rack->GetRackState());
+	scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, TakeFadersShareTheirStationButRouterAndMidiGridNeedTheWholeStack)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({ Station("Keys"), Station("Bass") }, {});
+	ASSERT_TRUE(scene);
+	scene->SetSize({ 1280, 900 });
+	const auto stations = scene->SnapshotStations();
+	const auto first = stations[0]->AddTake();
+	const auto second = stations[0]->AddTake();
+	const auto other = stations[1]->AddTake();
+	scene->CommitChanges();
+	Access::SelectTakeDepth(*scene);
+	scene->AdvanceUiAnimations();
+	const auto rack = first->GetGuiRack();
+	const auto sibling = second->GetGuiRack();
+	const auto peer = other->GetGuiRack();
+	const auto view = Access::Workspace(*scene).Racks().LiveView(stations[1]);
+	ASSERT_TRUE(view && view->Parent()->IsVisible());
+	const auto slider = sibling->GetMasterSlider();
+	const auto point = slider->Position() + utils::Position2d{10, 10};
+	ASSERT_EQ(slider, sibling->FindTopmostDescendant(point));
+
+	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	scene->AdvanceUiAnimations();
+	ASSERT_TRUE(rack->MasterControlsVisible());
+	EXPECT_EQ(slider, sibling->FindTopmostDescendant(point));
+	EXPECT_FALSE(peer->MasterControlsVisible());
+	EXPECT_FALSE(view->Parent()->IsVisible());
+
+	rack->SetRackState(gui::GuiRackParams::RACK_ROUTER, true);
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(rack->MasterControlsVisible());
+	EXPECT_FALSE(sibling->FindTopmostDescendant(point));
+	EXPECT_FALSE(peer->MasterControlsVisible());
+	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	scene->AdvanceUiAnimations();
+	EXPECT_EQ(slider, sibling->FindTopmostDescendant(point));
+
+	// A grid opened on another row must win even with an expanded fader strip.
+	sibling->VstRack()->SetChannelsCollapsed(false);
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(sibling->VstRack()->IsPresented());
+	EXPECT_FALSE(sibling->VstRack()->ChannelsCollapsed());
+	EXPECT_FALSE(rack->MasterControlsVisible());
+	EXPECT_FALSE(peer->MasterControlsVisible());
+	sibling->VstRack()->SetChannelsCollapsed(true);
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(rack->MasterControlsVisible());
+	EXPECT_TRUE(peer->MasterControlsVisible());
+	EXPECT_TRUE(view->Parent()->IsVisible());
 	scene->Shutdown();
 }
 
@@ -3935,7 +4019,7 @@ TEST_F(SceneRoutingIntegrationTest, TemplateCableCapturesTheWindowPointerInStati
 {
 	using Access = engine::SourceLossIntegrationTestAccess;
 	using Endpoint = gui::CableInteraction::EndpointKind;
-	auto scene = FreshScene({Station("Keys")}, {Trigger("source", "Keys")});
+	auto scene = FreshScene({Station("Keys"), Station("Bass")}, {Trigger("source", "Keys")});
 	ASSERT_TRUE(scene);
 	resources::ResourceLib resources;
 	engine::PressPickWindow window(*scene, resources);
@@ -4062,6 +4146,20 @@ TEST_F(SceneRoutingIntegrationTest, TemplateCableCapturesTheWindowPointerInStati
 		drag(11u);
 		EXPECT_EQ(requested, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
 		EXPECT_NE(std::string::npos, station->LiveRacks().RackTemplateDiagnostic().find("MIDI ch 11"));
+		if (!mirror)
+		{
+			// Returning from another station must not steal focus by reopening this grid.
+			rack->SetChannelsCollapsed(true);
+			scene->AdvanceUiAnimations();
+			const auto other = scene->SnapshotStations().back()->GetGuiRack();
+			other->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+			scene->AdvanceUiAnimations();
+			EXPECT_FALSE(panel->IsVisible());
+			other->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+			scene->AdvanceUiAnimations();
+			EXPECT_TRUE(panel->IsVisible());
+			EXPECT_TRUE(rack->ChannelsCollapsed());
+		}
 		++requested;
 	}
 	const auto assignedChannel = station->LiveRacks().ActiveRackTemplate()->Configuration.Channel;

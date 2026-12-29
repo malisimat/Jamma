@@ -149,9 +149,15 @@ MIDI streams have no gain handle. Double-click sets the linked gains to unity.
 Escape cancels the drag. Ctrl+Z restores the original owners together, even
 after you change the selection. A changed rack can make that undo unavailable.
 
-Rack arrow/router toggles reveal channel faders and routing. In a rack router,
-drag between an input and output to toggle their connection. Rack MIDI channel
-buttons choose allowed channels independently of the global channel override.
+Use the arrow to the right of a master fader to show channel faders. Expanding
+a Station hides the other Stations' controls, including their VST template
+arrows. At LoopTake and Loop depth you can still adjust the other takes in
+the same Station. Opening a router or the MIDI grid to the left of the master
+temporarily hides the other takes' controls too.
+
+In a rack router, drag between an input and output to toggle their connection.
+Rack MIDI channel buttons choose allowed channels independently of the global
+channel override.
 
 Click panel handles to expand/collapse and Audio/MIDI/Timing/File to switch
 settings. Wheel and scroll bars browse overflowing panels. Numeric fields accept

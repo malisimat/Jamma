@@ -99,6 +99,7 @@ namespace gui
 		unsigned int ConstrainHeight(unsigned int height) const noexcept;
 		virtual void SetVisible(bool visible) override;
 		void SetMasterControlsVisible(bool visible);
+		bool MasterControlsVisible() const { return _masterPanel->IsVisible(); }
 		bool IsInView(utils::Size2d viewport) const;
 
 		virtual actions::ActionResult OnAction(actions::GuiAction action) override;

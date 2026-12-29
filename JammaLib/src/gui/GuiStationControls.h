@@ -61,7 +61,7 @@ namespace gui
 				{
 					if (!first) first = station;
 					last = station;
-					if (ctrl && stationDitchVisible)
+					if (ctrl && stationDitchVisible && station->GetGuiRack()->MasterControlsVisible())
 					{
 						auto p = station->TopCapModelPosition(); p.Y += 65.0f;
 						add(p, {false, station, {}, {}}, true, locals > 1u);
@@ -75,7 +75,7 @@ namespace gui
 						const auto stationScale = static_cast<float>(station->ModelScale());
 						for (const auto& take : station->GetLoopTakes())
 						{
-							if (!take || !take->IsVisible()) continue;
+							if (!take || !take->IsVisible() || !take->GetGuiRack()->MasterControlsVisible()) continue;
 							auto p = stationPosition + take->ModelPosition() * utils::Position3d{stationScale, stationScale, stationScale};
 							p.Y += 65.0f * stationScale;
 							const bool active = !take->IsCaptureCancelled();
