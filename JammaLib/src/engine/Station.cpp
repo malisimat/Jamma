@@ -1311,6 +1311,7 @@ bool Station::RemoveChildren(const std::shared_ptr<LoopTake>& take, LoopTake::Ch
 	batch.Partial.emplace(take, &edit);
 	if (!PrepareRemoval(batch)) return false;
 	CommitRemoval(batch);
+	FinishRemoval(batch);
 	return true;
 }
 
@@ -1339,18 +1340,23 @@ void Station::CommitRemoval(Removal& batch)
 	{
 		_backLoopTakes = std::move(batch.Survivors);
 		if (_backLoopTakes.empty()) ResetMixerLevels();
-		_ArrangeChildren();
 		_CommitStagedChildren(_loopTakes, _backLoopTakes);
 		_PublishLoopTakeSnapshot();
 	}
 	for (const auto& [take, edit] : batch.Partial) take->CommitChildRemoval(*edit);
 	_midiDelivery.CommitPrepared(batch.Next->Midi);
 	_CommitAudioState(batch.Next);
-	_PruneSharedTemplateRoutes();
-	RefreshStereoAvailability();
 	RebuildAutomationDispatch();
 	FreezeOperation::CheckBeforeSave(*this);
 	_loopTakeRevision.fetch_add(1u, std::memory_order_release);
+}
+
+void Station::FinishRemoval(const Removal& batch)
+{
+	for (const auto& [take, edit] : batch.Partial) take->FinishChildRemoval(*edit);
+	if (!batch.Whole.empty()) _ArrangeChildren();
+	_PruneSharedTemplateRoutes();
+	RefreshStereoAvailability();
 }
 
 bool Station::DitchTake(const std::shared_ptr<LoopTake>& take) noexcept
@@ -2424,6 +2430,7 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 		rackDelay.PathLatencySamps = static_cast<unsigned int>(*rack->AudioCompensationPath);
 		return false;
 	});
+	FreezeOperation::PrepareInputs(*state);
 	if (batch) batch->Next = std::move(state);
 	else _CommitAudioState(state);
 	return true;
@@ -2431,7 +2438,10 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 
 void Station::_CommitAudioState(const std::shared_ptr<AudioState>& state)
 {
-	FreezeOperation::PrepareInputs(*state);
+	// Reopened baselines must only be established for a committed graph.
+	for (const auto& inputs : state->Prints)
+		if (const auto pass = inputs.Rack->Freeze().Current(); pass && pass->SampleRate && !pass->ReopenedInputs.load())
+			inputs.Rack->Freeze().CheckInputs(inputs.Revision());
 	std::uint8_t expected = 0u;
 	while (!_promotionTopologyGate.compare_exchange_weak(expected, 2u,
 		std::memory_order_seq_cst))

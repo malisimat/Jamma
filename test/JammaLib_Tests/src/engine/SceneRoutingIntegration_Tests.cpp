@@ -3130,11 +3130,32 @@ TEST_F(SceneRoutingIntegrationTest, TakeBinPublishesAllStationsTogetherOnlyAfter
 
 		auto before = Access::MaterialSnapshot(*scene);
 		ASSERT_TRUE(before);
+		recording->DeSelect(); // A different recording must never lose input to a batch.
+		Access::RequestTakeDitch(*scene, b, third);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		Access::AnswerDitch(*scene, true);
+		EXPECT_TRUE(recording->IsArmed());
+		ASSERT_EQ(3u, a->NumTakes());
+		ASSERT_EQ(2u, b->NumTakes());
+		recording->Select();
+		ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+		{
+			auto reader = Access::HoldAudioReader(*scene);
+			ASSERT_TRUE(reader);
+			Access::RequestTakeDitch(*scene, b, third);
+			Access::AnswerDitch(*scene, true);
+			EXPECT_FALSE(recording->IsCaptureCancelled());
+			EXPECT_EQ(3u, a->NumTakes());
+			EXPECT_EQ(2u, b->NumTakes());
+		}
 		Access::RequestTakeDitch(*scene, b, third);
 		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
 		second->DeSelect();
 		untouched->Select(); // Changing selection cannot redirect consent.
+		ASSERT_TRUE(Access::GlobalMuteCommand(*scene, true));
+		EXPECT_FALSE(untouched->IsMuted());
 		Access::AnswerDitch(*scene, true);
+		EXPECT_TRUE(untouched->IsMuted()); // Already effective for the first new block.
 		auto after = Access::MaterialSnapshot(*scene);
 		ASSERT_TRUE(after);
 		for (const auto& station : stations)

@@ -630,6 +630,7 @@ namespace engine
 		// Structural owner only. Lane numbers belong to this prepared view, never to consent.
 		struct ChildEdit
 		{
+			bool RemovedAudio = false, RemovedMidi = false;
 			std::shared_ptr<AudioState> Audio = std::make_shared<AudioState>();
 			std::vector<std::unique_ptr<audio::MixBehaviour>> Wiring;
 			audio::StereoLinks Links;
@@ -643,6 +644,7 @@ namespace engine
 		std::optional<ChildEdit> PrepareChildRemoval(const std::vector<std::shared_ptr<Loop>>& audio,
 			const std::vector<std::shared_ptr<midi::MidiLoop>>& midi) const;
 		void CommitChildRemoval(ChildEdit& edit);
+		void FinishChildRemoval(const ChildEdit& edit);
 
 		// Captured off callback together with the Station delivery topology. Audio
 		// never independently borrows a newer chain or MIDI source membership.

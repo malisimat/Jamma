@@ -215,7 +215,7 @@ namespace midi
 			std::vector<std::shared_ptr<MidiDestination>> RetiredMidiDestinations;
 			mutable std::atomic<bool> RetiredMidiQueueCancelled{ false };
 			std::vector<std::vector<std::shared_ptr<MidiPlaybackBinding>>> MidiPlaybackRoutes;
-			std::vector<std::shared_ptr<MidiPlaybackBinding>> NewBindings; // Cleared before publication.
+			std::vector<std::shared_ptr<MidiPlaybackBinding>> NewBindings, InactiveBindings; // Cleared before publication.
 		};
 
 		bool Prepare(PreparedState& state, const PreparedState* previous,

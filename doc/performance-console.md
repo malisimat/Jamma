@@ -186,7 +186,9 @@ Cancel or press Escape to keep it. Deletion cannot be undone. Finish recording
 before editing part of a take. Disconnect custom feeds into a lane before
 deleting it. Finish pending rack transfers first. If deletion would change
 the width of a frozen print, unfreeze it first. A take plug-in that needs
-more channels than would remain also blocks the edit.
+more channels than would remain also blocks the edit. Finish other recordings,
+including Record Output, before deleting Loops or takes. If the audio engine
+is busy, the whole request can be declined. Review the targets and retry.
 
 Trigger **+** adds a trigger and **x** asks to delete it. Click input cards to
 inspect full identities; Esc closes popups.

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 #include "MidiBlockTiming.h"
 #include "MidiLoop.h"
 #include "../engine/LoopTake.h"
@@ -304,6 +305,13 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 	}
 	for (const auto& binding : _midiPlaybackBindings)
 		if (binding->QueuedEvents.load(std::memory_order_acquire) > 0u) retain(binding->Destination);
+	// Reused bindings must already be active and new ones start active.
+	// Compute the retirement set before the cross-Station publication window.
+	std::unordered_set<const MidiPlaybackBinding*> active;
+	for (const auto& routes : state.MidiPlaybackRoutes)
+		for (const auto& route : routes) active.insert(route.get());
+	for (const auto& binding : _midiPlaybackBindings)
+		if (!active.contains(binding.get())) state.InactiveBindings.push_back(binding);
 	if (!deferCommit) CommitPrepared(state);
 	return true;
 }
@@ -312,19 +320,17 @@ void MidiDelivery::CommitPrepared(PreparedState& state)
 {
 	_midiPlaybackBindings.insert(_midiPlaybackBindings.end(), state.NewBindings.begin(), state.NewBindings.end());
 	state.NewBindings.clear();
-	for (const auto& binding : _midiPlaybackBindings)
+	for (const auto& binding : state.InactiveBindings)
 	{
-		bool active = false;
-		for (const auto& routes : state.MidiPlaybackRoutes)
-			for (const auto& route : routes) active |= route == binding;
-		binding->RoutingActive.store(active, std::memory_order_release);
-		if (!active && !binding->ReleaseQueued && !binding->ReleaseConsumed.load(std::memory_order_acquire)
+		binding->RoutingActive.store(false, std::memory_order_release);
+		if (!binding->ReleaseQueued && !binding->ReleaseConsumed.load(std::memory_order_acquire)
 			&& std::find(_pendingLostPlaybackMidi.begin(), _pendingLostPlaybackMidi.end(), binding) == _pendingLostPlaybackMidi.end())
 		{
 			binding->EmitSourceLossRelease = true;
 			_pendingLostPlaybackMidi.push_back(binding);
 		}
 	}
+	state.InactiveBindings.clear();
 	FlushPendingLostPlaybackMidi();
 }
 

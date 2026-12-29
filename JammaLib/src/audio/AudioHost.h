@@ -135,7 +135,8 @@ namespace audio
 		// and AudioHost lifetime still require the existing driver lifecycle barrier.
 		void CloseCallbackAdmission() noexcept;
 		// Structural writer only. Exclude a block spanning a hierarchy replacement.
-		bool EditBetweenBlocks(const std::function<bool()>& commit);
+		bool EditBetweenBlocks(std::shared_ptr<const StationInventory> inventory,
+			const std::function<bool()>& validate, const std::function<void()>& commit);
 		bool CallbackAdmissionIsQuiescent() const noexcept;
 		// Lifecycle failure can leave admission closed even if the device still runs.
 		bool IsCallbackRecoveryBlocked() const noexcept

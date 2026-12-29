@@ -1506,19 +1506,40 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
                         _retainedNinjamSourceLengthSamps);
 	}
 
-	bool AudioHost::EditBetweenBlocks(const std::function<bool()>& commit)
+	bool AudioHost::EditBetweenBlocks(std::shared_ptr<const StationInventory> inventory,
+		const std::function<bool()>& validate, const std::function<void()>& commit)
 	{
 		std::unique_lock lock(_audioMutex, std::try_to_lock);
-		if (!lock || IsCallbackRecoveryBlocked()) return false;
-		const auto previous = _callbackAdmission.fetch_or(_CallbackAdmissionClosed, std::memory_order_acq_rel);
+		std::unique_lock publications(_retainedRigSnapshotsMutex, std::try_to_lock);
+		if (!lock || !publications || !inventory || IsCallbackRecoveryBlocked() ||
+			_outputRecorder->Current() != OutputRecorder::State::Idle) return false;
+
+		// Leave admission open while the current block finishes. A slow or
+		// stalled callback must not hang the window owner or lose a recording.
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
+		std::uint32_t previous = 0u;
+		while (!_callbackAdmission.compare_exchange_strong(previous, _CallbackAdmissionClosed,
+			std::memory_order_acq_rel, std::memory_order_acquire))
+		{
+			if (previous == _CallbackAdmissionClosed) break;
+			if (previous != 1u || std::chrono::steady_clock::now() >= deadline) return false;
+			std::this_thread::yield();
+			previous = 0u;
+		}
 		struct Restore
 		{
 			AudioHost& Host;
 			bool Open;
 			~Restore() { if (Open) Host.ReopenCallbackAdmission(); }
 		} restore{*this, !(previous & _CallbackAdmissionClosed)};
-		while (!CallbackAdmissionIsQuiescent()) std::this_thread::yield();
-		if (!commit()) return false;
+		if (!validate()) return false;
+		// Honor the pending mix before detaching its owners. The first block
+		// after the edit must not unmute survivors while presentation rebuilds.
+		ApplyBorrowedGroupMuteAtAudioBoundary(_groupMuteApplication.load().get());
+		commit();
+		_groupLatestVersion = 0u;
+		_groupMuteApplication.store(nullptr);
+		_audioStations.store(std::move(inventory));
 		// The callback owner is quiescent. Advance its fallback lease too, so
 		// even a failed paired timing borrow resumes on the new inventory.
 		auto published = _audioStations.borrow();

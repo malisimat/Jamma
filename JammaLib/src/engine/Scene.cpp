@@ -2168,14 +2168,35 @@ void Scene::_ConfirmTakeDitch()
 				_workspace->SetFeedback("Check recording, routing or pending rack transfers. Review deletion again.");
 				return;
 			}
-		if (!_audioEngine->EditBetweenBlocks([&] {
-			if (!current() || (!edits.empty() && _CaptureIsBusyLocked())) return false;
+		auto inventory = std::make_shared<audio::StationInventory>();
+		inventory->assign(_stations.begin(), _stations.end());
+		inventory->TopologyRevision = accepted->TopologyRevision;
+		for (const auto& owner : _stations)
+		{
+			const auto batch = batches.find(owner);
+			if (batch != batches.end()) inventory->MaterialGenerations.push_back(batch->second.Generation());
+			else
+			{
+				const auto material = owner->PublishedMaterial();
+				inventory->MaterialGenerations.push_back(material ? material->Generation : 0u);
+			}
+		}
+		// The Scene lock pins structural identity. Recheck callback-owned
+		// capture state after admission closes, before the first cancellation.
+		if (!current() || !_audioEngine->EditBetweenBlocks(std::move(inventory), [&] {
+			if (_quantisation.LocalMasterTimingPending() || (!edits.empty() && _CaptureIsBusyLocked())) return false;
+			for (const auto& owner : _stations)
+				if (!owner->IsRemote()) for (const auto& take : owner->GetLoopTakes())
+					if (take && (take->IsArmed() || take->HasPendingTriggerCapture()) &&
+						std::ranges::find(ditched, take) == ditched.end()) return false;
 			// A trigger losing a live source would also ditch its dependent
 			// recording on the next block, outside the confirmed scope.
 			for (const auto& runtime : accepted->Triggers)
 				if (runtime.Instance && runtime.Instance->WouldCancelOtherCapture(ditched)) return false;
 			for (const auto& request : target.Requests)
-				if (!request.Whole() && request.Take->IsArmed()) return false;
+				if (request.Take->IsCaptureCancelled() || (!request.Recording && request.Take->IsArmed())) return false;
+			return true;
+		}, [&] {
 			for (auto& [owner, batch] : batches) owner->CommitRemoval(batch);
 			for (const auto& take : ditched)
 			{
@@ -2183,14 +2204,17 @@ void Scene::_ConfirmTakeDitch()
 				take->DeSelect();
 			}
 			if (!edits.empty()) _quantisation.ReconcileMasterMembership(_stations);
-			for (const auto& request : target.Requests) request.Forget(_performanceGroups.Groups());
-			_PublishAudioStations();
-			return true;
 		}))
 		{
-			_workspace->SetFeedback("Audio busy or material changed. Review deletion again.");
+			_workspace->SetFeedback("Audio busy or material changed. Finish other recordings and review deletion again.");
 			return;
 		}
+		_performanceGroups.Acknowledge(_audioEngine->GroupMuteReceipt());
+		for (auto& [owner, batch] : batches) owner->FinishRemoval(batch);
+		for (const auto& request : target.Requests) request.Forget(_performanceGroups.Groups());
+		_performanceGroups.PrepareForTopology(_stations);
+		_performanceGroups.RepublishForTopology(_stations,
+			[this](auto application) { _PublishGroupMuteApplication(std::move(application)); });
 		_workspace->CollapseRacksLocked(_stations);
 		_workspace->InvalidateHierarchyPicksLocked(_stations);
 	}

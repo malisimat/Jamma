@@ -20,6 +20,8 @@ std::optional<LoopTake::ChildEdit> LoopTake::PrepareChildRemoval(
 		(removedAudio.empty() && removedMidi.empty())) return {};
 
 	ChildEdit edit;
+	edit.RemovedAudio = !removedAudio.empty();
+	edit.RemovedMidi = !removedMidi.empty();
 	auto& state = *edit.Audio;
 	std::vector<std::optional<unsigned>> lanes(_loops.size());
 	std::vector<double> levels;
@@ -169,10 +171,6 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 		_recordInputChannels = state.RecordInputChannels;
 		_capturePairs = std::move(edit.CapturePairs);
 		_stereoLinks = std::move(edit.Links);
-		_guiRack->SetNumInputChannels(static_cast<unsigned>(_backLoops.size()));
-		_guiRack->ClearRoutes();
-		for (unsigned i = 0; i < _audioMixers.size(); ++i)
-			for (auto bus : _audioMixers[i]->RoutedOutputs()) _guiRack->AddRoute(i, bus);
 	}
 	if (_midiLoops != edit.Streams)
 	{
@@ -196,22 +194,36 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 			_midiVisualLoopLength.store(0);
 			_midiVisualPlayIndex.store(0);
 		}
-		else if (auto model = _midiLoops.front()->Model())
-		{
-			model->SetSelectionRing(true);
-			_midiLoops.front()->QueueModelUpdateFromEvents(_midiVisualLoopLength.load(), true);
-		}
 		_midiLoopSnapshot.store(std::make_shared<const MidiLoopSnapshot>(_midiLoops));
 	}
 	_CommitStagedChildren(_loops, _backLoops);
 	_mix = state.Mix;
+	_audioState.store(edit.Audio);
+	_changesMade = true;
+	if (_automationTopologyChanged) _automationTopologyChanged();
+}
+
+// Rebuild presentation only after the audio block gate has reopened.
+void LoopTake::FinishChildRemoval(const ChildEdit& edit)
+{
+	std::scoped_lock lock(_midiCaptureMutex);
+	if (edit.RemovedAudio)
+	{
+		_guiRack->SetNumInputChannels(static_cast<unsigned>(_backLoops.size()));
+		_guiRack->ClearRoutes();
+		for (unsigned i = 0; i < _audioMixers.size(); ++i)
+			for (auto bus : _audioMixers[i]->RoutedOutputs()) _guiRack->AddRoute(i, bus);
+	}
+	if (edit.RemovedMidi && !_midiLoops.empty())
+		if (auto model = _midiLoops.front()->Model())
+		{
+			model->SetSelectionRing(true);
+			_midiLoops.front()->QueueModelUpdateFromEvents(_midiVisualLoopLength.load(), true);
+		}
 	_WireVuSliders();
 	_guiRack->SetStereoLinks(_stereoLinks, _ChannelLevels());
 	_ArrangeChildren();
 	if (IsSelected())
 		SetGroupSelected(std::ranges::any_of(_loops, [](const auto& loop) { return loop->IsSelected(); }) ||
 			std::ranges::any_of(_midiLoops, [](const auto& stream) { return stream->Model() && stream->Model()->IsSelected(); }));
-	_audioState.store(edit.Audio);
-	_changesMade = true;
-	if (_automationTopologyChanged) _automationTopologyChanged();
 }

@@ -217,6 +217,7 @@ namespace engine
 		struct Removal;
 		bool PrepareRemoval(Removal& batch);
 		void CommitRemoval(Removal& batch);
+		void FinishRemoval(const Removal& batch);
 		bool RemoveChildren(const std::shared_ptr<LoopTake>& take, LoopTake::ChildEdit& edit);
 		bool DitchTake(const std::shared_ptr<LoopTake>& take) noexcept;
 		unsigned int NumTakes() const;
@@ -489,6 +490,7 @@ namespace engine
 		{
 			std::vector<std::shared_ptr<LoopTake>> Whole;
 			std::map<std::shared_ptr<LoopTake>, LoopTake::ChildEdit*> Partial;
+			std::uint64_t Generation() const { return Next->Generation; }
 		private:
 			friend class Station;
 			std::vector<std::shared_ptr<LoopTake>> Survivors;
