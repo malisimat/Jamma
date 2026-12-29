@@ -2,6 +2,7 @@
 #include "../graphics/MidiModel.h"
 #include "../gui/GuiSlider.h"
 #include "../vst/RackState.h"
+#include "../vst/RackFreeze.h"
 #include <algorithm>
 
 using namespace engine;
@@ -109,7 +110,31 @@ std::optional<LoopTake::ChildEdit> LoopTake::PrepareChildRemoval(
 	}
 	state.Mix = std::make_shared<audio::RackMix>();
 	state.Mix->Publish(edit.Links.empty() ? std::vector<double>{} : levels, &rows);
-	_PrepareScratch(state, static_cast<unsigned>(state.OutputMixers.size()));
+	const auto width = static_cast<unsigned>(state.OutputMixers.size());
+	if (!removedAudio.empty())
+	{
+		// Take racks reopen with the exact lane count. A wider processor
+		// could play from scratch today but would be unavailable on reload.
+		if (const auto chain = _vstRack.ActiveChain())
+		{
+			for (size_t i = 0; i < chain->NumPlugins(); ++i)
+				if (const auto plugin = chain->GetPlugin(i); plugin && plugin->HostedChannelCount() > width) return {};
+			if (const auto pass = chain->Freeze().Current(); pass && pass->Audio.Layout.Channels != width) return {};
+		}
+		// Private MIDI lanes can be wider than the take. Match the prepared
+		// render width exactly or a surviving print would read silence.
+		for (const auto& rack : edit.Racks)
+			if (rack.Chain)
+				if (const auto pass = rack.Chain->Freeze().Current())
+				{
+					auto channels = width;
+					for (size_t i = 0; i < rack.Chain->NumPlugins(); ++i)
+						if (const auto plugin = rack.Chain->GetPlugin(i))
+							channels = (std::max)(channels, plugin->HostedChannelCount());
+					if (pass->Audio.Layout.Channels != channels) return {};
+				}
+	}
+	_PrepareScratch(state, width);
 	return edit;
 }
 
@@ -154,6 +179,9 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 		for (const auto& stream : _midiLoops)
 			if (std::ranges::find(edit.Streams, stream) == edit.Streams.end())
 			{
+				// Automation can drive an effect with no recorded note route.
+				for (size_t i = 0; i < midi::MidiLoop::MaxAutomationLanes; ++i)
+					if (auto& lane = stream->GetLane(i); lane.Mapping.IsActive()) lane.Changed();
 				stream->RequestHeldFlush();
 				if (auto model = stream->Model()) { model->DeSelect(); RemoveChild(model); model->SetParent(nullptr); }
 			}

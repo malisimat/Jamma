@@ -2153,7 +2153,7 @@ void Scene::_ConfirmTakeDitch()
 			auto edit = request.Take->PrepareChildRemoval(request.Audio, request.Midi);
 			if (!edit || _CaptureIsBusyLocked())
 			{
-				_workspace->SetFeedback("Cannot preserve this routing or capture is busy. Check Loop wiring and retry.");
+				_workspace->SetFeedback("Check Loop wiring, plug-in width and frozen racks. Finish recording before deletion.");
 				return;
 			}
 			auto& prepared = edits.emplace_back(std::move(*edit));
@@ -2165,7 +2165,7 @@ void Scene::_ConfirmTakeDitch()
 		for (auto& [owner, batch] : batches)
 			if (!owner->PrepareRemoval(batch))
 			{
-				_workspace->SetFeedback("Recording or routing changed. Review deletion again.");
+				_workspace->SetFeedback("Check recording, routing or pending rack transfers. Review deletion again.");
 				return;
 			}
 		if (!_audioEngine->EditBetweenBlocks([&] {

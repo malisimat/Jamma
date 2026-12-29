@@ -184,7 +184,9 @@ across Stations. Only the listed Loops are deleted, even in a stereo pair.
 The dialog flags each take that loses its last Loop and disappears too.
 Cancel or press Escape to keep it. Deletion cannot be undone. Finish recording
 before editing part of a take. Disconnect custom feeds into a lane before
-deleting it.
+deleting it. Finish pending rack transfers first. If deletion would change
+the width of a frozen print, unfreeze it first. A take plug-in that needs
+more channels than would remain also blocks the edit.
 
 Trigger **+** adds a trigger and **x** asks to delete it. Click input cards to
 inspect full identities; Esc closes popups.

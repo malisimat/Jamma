@@ -261,6 +261,18 @@ std::shared_ptr<vst::RackGroupLoadResult> StationLiveRacks::_QueueActiveRack(Act
 	return load->Result;
 }
 
+bool StationLiveRacks::KeepsCaptureOwners(const LoopTake& take, const std::vector<std::shared_ptr<Loop>>& audio,
+	const std::vector<std::shared_ptr<midi::MidiLoop>>& streams) const
+{
+	// Failed transfers and restored-stream loads can still be retried. Their
+	// exact destinations must remain present for the lifetime of the reservation.
+	for (const auto& capture : _capturedRacks)
+		if ((capture.Source || capture.Job) && capture.Take.lock().get() == &take &&
+			(std::ranges::find(streams, capture.Stream.lock()) == streams.end() ||
+			 (capture.AudioOwner && std::ranges::find(audio, capture.AudioLoop.lock()) == audio.end()))) return false;
+	return true;
+}
+
 bool StationLiveRacks::HasPendingRackWorkForSave() const
 {
 	// Active rack work includes successor publication and Ditch returns. A

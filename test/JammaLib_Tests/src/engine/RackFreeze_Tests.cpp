@@ -289,6 +289,12 @@ namespace test::freeze
 	{
 		Replay replay;
 		ASSERT_NO_FATAL_FAILURE(replay.Prepare(true, true));
+		const auto& take = replay.Takes[0];
+		// The extra stream has no note route. Its automation alone contributes.
+		const auto stream = take->GetMidiLoops().back();
+		auto& effect = replay.Instruments[2];
+		ASSERT_TRUE(stream->WireEditorAutomationLane(0, effect.get(), 0, "effect"));
+		stream->GetLane(0).ResolveTarget(effect);
 		replay.Lap();
 		auto rack = engine::FreezeOperation::StationChain(*replay.Bus);
 		std::string reason;
@@ -323,10 +329,12 @@ namespace test::freeze
 		EXPECT_TRUE(pending->Takes[1].Muted);
 		EXPECT_FALSE(controller.DesiredMuted(targets.front(), {peer, replay.Bus}));
 		EXPECT_TRUE(rack->Freeze().Frozen());
-		const auto& take = replay.Takes[0];
-		auto edit = take->PrepareChildRemoval({}, {take->GetMidiLoops().front()});
+		const auto before = effect->EditRevision();
+		auto edit = take->PrepareChildRemoval({}, {stream});
 		ASSERT_TRUE(edit);
+		EXPECT_EQ(before, effect->EditRevision());
 		ASSERT_TRUE(replay.Bus->RemoveChildren(take, *edit));
+		EXPECT_GT(effect->EditRevision(), before);
 		replay.Lap(false);
 		EXPECT_FALSE(rack->Freeze().Frozen());
 	}
@@ -447,6 +455,33 @@ namespace test::freeze
 		EXPECT_EQ((std::vector<int>{14, 18, 11}), pass->Audio.SuffixLatency);
 		ASSERT_TRUE(replay.Bus->PublishTestRack(rack, {}, 0));
 		EXPECT_EQ(pass, engine::FreezeOperation::StationChain(*replay.Bus)->Freeze().Current());
+	}
+
+	TEST_F(RackFreeze, RemovingAudioCannotSilenceAWiderSurvivingPrintOrStrandATakeEffect)
+	{
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
+		replay.Bus->SetNumBusChannels(8u);
+		for (const auto& take : replay.Takes)
+		{
+			take->AddLoop(0, replay.Bus->Id());
+			take->AddLoop(1, replay.Bus->Id());
+		}
+		replay.Bus->CommitChanges();
+		const auto& streamTake = replay.Takes[0];
+		const auto& takeRack = replay.Takes[1];
+		EXPECT_FALSE(takeRack->PrepareChildRemoval({takeRack->GetLoops().back()}, {}));
+		const auto reference = replay.Lap(false);
+		const auto& chain = streamTake->MidiStreamRacks().front().Chain;
+		std::string reason;
+		ASSERT_TRUE(engine::FreezeOperation::PreparePrivate(*replay.Bus, *chain, 1, 65536u, reason)) << reason;
+		for (unsigned i = 0; i < 3; ++i) replay.Lap(false);
+		ASSERT_TRUE(chain->Freeze().Validate(1));
+		replay.Lap(false);
+		replay.Lap(false);
+		ASSERT_TRUE(chain->Freeze().Frozen());
+		EXPECT_FALSE(streamTake->PrepareChildRemoval(streamTake->GetLoops(), {}));
+		EXPECT_EQ(reference, replay.Lap(false));
 	}
 
 	TEST_F(RackFreeze, WakeIgnoresHeadroomAndPreservesPrintOnFailedProcessing)

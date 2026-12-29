@@ -1322,7 +1322,8 @@ bool Station::PrepareRemoval(Removal& batch)
 		if (!_HasCaptureTake(take) || batch.Partial.contains(take) ||
 			std::ranges::count(batch.Whole, take) != 1) return false;
 	for (const auto& [take, edit] : batch.Partial)
-		if (!_HasCaptureTake(take) || !edit || take->IsArmed() || take->PendingChildMembership()) return false;
+		if (!_HasCaptureTake(take) || !edit || take->IsArmed() || take->PendingChildMembership() ||
+			!_liveRacks.KeepsCaptureOwners(*take, edit->Audio->Loops, edit->Streams)) return false;
 	// The render list also filters cancelled captures. Never use it to
 	// decide structural membership or to retire an unrequested sibling.
 	batch.Survivors = _backLoopTakes;
