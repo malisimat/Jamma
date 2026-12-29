@@ -120,7 +120,7 @@ namespace gui
 		using KeyboardHandler = std::function<std::optional<actions::ActionResult>(KeyboardCommand, const actions::KeyAction&, bool)>;
 		actions::ActionResult OnKeyboard(actions::KeyAction action, StationAccess access, const InputPresentation& presentation,
 			bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard);
-		void InitializeRacks(VstRackControls::Host host, audio::AudioHost* audio = nullptr);
+		void InitializeRacks(VstRackControls::Host host, audio::AudioHost* audio = nullptr, midi::PerformanceKnobs* knobs = nullptr);
 		VstRackControls& Racks() noexcept { return *_racks; }
 		struct TakeDitchTarget { std::shared_ptr<engine::Station> Station; std::shared_ptr<engine::LoopTake> Take; std::uint64_t Revision = 0u; };
 		TakeDitchTarget TakeDitchTargetLocked() { return std::exchange(_takeDitchTarget, {}); }
@@ -154,6 +154,7 @@ namespace gui
 		base::SelectDepth PresentationMode() const { return _viewMode; }
 		base::SelectDepth SelectionDepth() const { return _selector->CurrentSelectDepth(); }
 		std::vector<unsigned char> CurrentHover() const { return _selector->CurrentHover(); }
+		void SelectionFxLocked() { if (_fx) { _fx->Prefer({}); _fx->SelectLocked(SelectionDepth()); } }
 		void SetSelectionDepthLocked(base::SelectDepth depth) { _selector->SetSelectDepth(depth); }
 		void OnCameraTriggerActivity() { _camera.TriggerActivity(utils::Timer::GetTime()); }
 		void OnHumanActivity() { _camera.HumanActivity(utils::Timer::GetTime()); }

@@ -54,6 +54,7 @@ Scene::Scene(SceneParams params,
 	_networkService(std::make_unique<ninjam::NinjamNetworkService>())
 {
 	_inputSubsystem->SetManualTriggerRouting(_manualRouting);
+	_inputSubsystem->Knobs().Bind(_audioEngine->Fx);
 	_operation.Bind(*_audioEngine, *_inputSubsystem, _rigCoordinator, _userConfig, _sceneIdentity);
 	_operation.BindEffects(_ControlEffects());
 	_operation.InitializeCandidates(user.Audio, user.Midi.Devices);
@@ -135,7 +136,7 @@ Scene::Scene(SceneParams params,
 		[this]() { CommitChanges(); }, {},
 		[this](std::string title, std::string message, std::string accept) {
 			return _workspace->Notices().Confirm(std::move(title),std::move(message),std::move(accept)); },
-		[this](const std::wstring& error) { ReportRuntimeNotice("VST",utils::EncodeUtf8(error)); }}, _audioEngine.get());
+		[this](const std::wstring& error) { ReportRuntimeNotice("VST",utils::EncodeUtf8(error)); }}, _audioEngine.get(), &_inputSubsystem->Knobs());
 	_workspace->Initialize(std::move(hudParams), _inputSubsystem->ForcedChannelOverride(),
 		_transportOffsetLoopFrac, _globalMidiQuantState,
 		[this](const auto& subtree) { _workspace->OnSettingsHidden(subtree); },
@@ -509,6 +510,7 @@ bool Scene::AdvanceUiAnimations()
 	std::scoped_lock lock(_sceneMutex);
 	_performanceGroups.Acknowledge(_audioEngine->GroupMuteReceipt());
 	const auto accepted = _rigCoordinator.Accepted();
+	_workspace->Settings().RefreshKnobs(_inputSubsystem->Knobs());
 	return _workspace->AdvancePresentationLocked(_stations, _performanceGroups.Groups(),
 		{ .CtrlHeld = _workspace->CtrlHeld(), .Quitting = _isSceneQuitting.load(std::memory_order_acquire),
 			.RigSaveInProgress = _operation.RigSaveInProgress(), .StationChangePending = _stationManagement.Busy(),
@@ -539,6 +541,13 @@ void Scene::_HandleReclockArm()
 ActionResult Scene::OnAction(GuiAction action)
 {
 	if (_activationDeferred || _isSceneQuitting.load(std::memory_order_acquire)) return ActionResult::NoAction();
+	if (action.ElementType == GuiAction::ACTIONELEMENT_BUTTON && action.Index >= SceneSettingsControls::KnobSetupIndex &&
+		action.Index < SceneSettingsControls::KnobSetupIndex + 17u)
+	{
+		std::scoped_lock lock(_sceneMutex);
+		if (!_operation.HoldsWriter()) _inputSubsystem->KnobCommand(action.Index - SceneSettingsControls::KnobSetupIndex);
+		return {true};
+	}
 	const bool rigSave = action.Index == GuiMainPanel::SaveRigControlIndex || action.Index == GuiMainPanel::SaveRigAsControlIndex || action.Index == GuiMainPanel::SaveRigDefaultControlIndex;
 	if (_operation.HoldsWriter() && !SceneSettingsControls::IsOperationControl(action.Index) && !rigSave) return ActionResult::NoAction();
 	if (action.Index == GuiMainPanel::LoadRigControlIndex) { _panelRigLoadRequested = true; return ActionResult::NoAction(); }
@@ -1203,7 +1212,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
 	std::vector<JobAction> retainedJobs;
 	{
 		std::scoped_lock lock(_sceneMutex);
-		for (const auto& station : _stations) { station->FxSend.Set(0.f); station->FxSend.ResetRamp(); }
+		for (const auto& station : _stations) station->FxSend.ClearAfterDrain();
 		++_ninjamJoinGeneration;
 		++_ninjamTempoRequestId;
 		_deferredRemoteSnapshot.reset();
@@ -1846,7 +1855,11 @@ void Scene::_ExecuteGroupCommandLocked(bool selection, GroupCommand command, std
 	_performanceGroups.Execute(selection, command, slot, _stations, _GroupSelectionDepthLocked(),
 		[this](auto application) { _PublishGroupMuteApplication(std::move(application)); });
 	_workspace->Editor().SelectionCommittedLocked({});
-	if (selection && command == GroupCommand::RecallOrStore) _RestoreGroupSelectionDepthLocked();
+	if (selection && command == GroupCommand::RecallOrStore)
+	{
+		_RestoreGroupSelectionDepthLocked();
+		_workspace->SelectionFxLocked();
+	}
 	if (_workspace->SelectionPanel()) _workspace->SelectionPanel()->RefreshPerformanceGroups(_performanceGroups.Groups());
 	_workspace->InvalidateHover2d();
 }

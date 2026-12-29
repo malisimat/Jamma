@@ -154,3 +154,27 @@ bindings for that ADC and keeps them available for loop capture.
 Monitoring defaults to off in existing rigs. Keep the original rig if you
 need to reopen it in Jamma 5.0.9. A rig saved with monitoring enabled uses
 input entries that require the newer reader.
+
+## Performance knobs
+
+In Settings → MIDI, enable your controller and choose **Learn four**. Turn
+four distinct 7-bit CCs. Repeated ticks on the same control are ignored.
+Sustain, channel-mode CCs and conflicting trigger bindings are rejected.
+Test direction using raw readings. Click a knob's device row to cycle between
+absolute, two's complement and offset-64 modes. Set inversion and relative
+sensitivity, then apply the four knobs. Assignments match registry ID and
+physical MIDI channel before channel override. They remain reserved while idle.
+
+Click a K label to cycle between Off, Selection send and Return trim. Ctrl-click
+a K label after touching an FX editor control to assign it. Ctrl+Shift-click
+and Ctrl+Alt-click capture its low and high endpoints. Reverse them to invert
+the range. K1 starts on Selection send. Absolute controls must meet or cross
+their target before playing, including the bottom stop on a silent send.
+Selection changes leave existing sends alone. The sliders work without MIDI.
+**Kill FX** closes sends and mutes the return, then rebuilds the wet chain away
+from audio. Check wet-only operation again before confirming the return.
+
+Shift-click a knob label to assign Selection send, or Shift+Alt-click for
+Return trim. Repeat to confirm moving an existing assignment. The strip shows
+the target percentage and the physical reading after @. If a plug-in prevents
+Kill FX from rebuilding, Alt+Shift-click a slot to discard the failed rack.

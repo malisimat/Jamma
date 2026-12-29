@@ -47,6 +47,7 @@ void MidiRouter::_ArmTriggerLearn()
 	const auto dispatch = _rigInputDispatch.load(std::memory_order_acquire);
 	if (_triggerLearnGeneration != _triggerLearnLifecycle.load(std::memory_order_acquire))
 		result.Error = "Input devices changed; cancel and reopen learning";
+	else if (Knobs.Setup()) result.Error = "Finish performance knob setup first";
 	else if (VstCcLearnActive()) result.Error = "Finish VST CC learn before learning a trigger";
 	else if (!dispatch || dispatch->Revision != request.Revision) result.Error = "Rig changed; cancel and reopen learning";
 	else
@@ -622,6 +623,8 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 					previous->Device->Close();
 		auto endpoint = std::make_shared<MidiInputEndpoint>();
 		endpoint->ConfiguredName = attempt.RegistryId;
+		if (const auto profile = _reserved.load())
+			endpoint->Controls.Lookup.store(KnobPort::Compile(*profile, endpoint->ConfiguredName, false));
 		endpoint->SampleRate = sampleRate;
 		endpoint->Device = std::make_unique<midi::MidiDevice>();
 		endpoint->LastClockAnchor = initialAnchor;
@@ -630,7 +633,7 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 		std::string openError;
 		auto opened = endpoint->Device->OpenPort(
 			*selected,
-			[endpoint, sampleRate, midiClockAnchor = &midiClockAnchor, notification = _liveMidiDispatchNotification](std::uint8_t status, std::uint8_t data1, std::uint8_t data2,
+			[endpoint, sampleRate, sequence = Knobs.Sequence(), midiClockAnchor = &midiClockAnchor, notification = _liveMidiDispatchNotification](std::uint8_t status, std::uint8_t data1, std::uint8_t data2,
 				double deltaSeconds, std::int64_t callbackArrivalMicros)
 			{
 				const auto activityPeak = std::max(0.15f, static_cast<float>(data2) / 127.0f);
@@ -655,6 +658,7 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 				ingress.data1 = data1;
 				ingress.data2 = data2;
 				ingress.flags = 0u;
+				if (endpoint->Controls.Route(ingress, *sequence, MidiRouter::IsAutomationRecordHeld())) return;
 				const auto rigRevision = notification->RigRevision.load(std::memory_order_acquire);
 				const auto liveEvent = DeriveStationEvent(ingress,
 					_LiveMidiConfigAffectsLive(inputConfig) ? _LiveMidiConfigForcedChannel(inputConfig) : 0u);
@@ -1267,12 +1271,90 @@ void MidiRouter::_ConsumeEditorAutomation(const std::vector<std::shared_ptr<engi
 	}
 }
 
+void MidiRouter::_PublishKnobLookup()
+{
+	const auto& profile = Knobs.Profile();
+	_reserved.store(std::make_shared<const KnobProfile>(profile));
+	if (const auto inputs = _midiInputs.load())
+		for (const auto& input : *inputs) if (input)
+			input->Controls.Lookup.store(KnobPort::Compile(profile, input->ConfiguredName, Knobs.Setup()));
+}
+
+void MidiRouter::KnobCommand(unsigned int action)
+{
+	if (_triggerLearnObservation || VstCcLearnActive())
+	{
+		Knobs.Status = "Finish other MIDI learn first";
+		return;
+	}
+	const auto routing = _rigInputDispatch.load();
+	Knobs.Command(action, routing && routing->Snapshot ? &routing->Snapshot->Rig : nullptr);
+	_PublishKnobLookup();
+}
+
+void MidiRouter::_PumpKnobs()
+{
+	const auto lifecycle = _triggerLearnLifecycle.load();
+	if (_knobLifecycle != lifecycle)
+	{
+		_knobLifecycle = lifecycle;
+		Knobs.ChangedPorts();
+		_PublishKnobLookup();
+	}
+	const auto inputs = _midiInputs.load();
+	if (!inputs) return;
+	const auto routing = _rigInputDispatch.load();
+	const auto* rig = routing && routing->Snapshot ? &routing->Snapshot->Rig : nullptr;
+	const auto& profile = Knobs.Profile();
+	for (auto& position : Knobs.Positions()) position.Connected = false;
+	for (const auto& input : *inputs) if (input)
+	{
+		for (unsigned int i = 0; i < 4; ++i)
+			if (profile[i].Device == input->ConfiguredName) Knobs.Positions()[i].Connected = true;
+		const auto dropped = input->Controls.Events.DroppedCount();
+		Knobs.Drops += dropped - input->LastKnobDrop;
+		input->LastKnobDrop = dropped;
+	}
+	// Preserve physical ordering across devices without allocating a merge buffer.
+	for (auto left = MaxLiveMidiEventsPerDispatchPass; left; --left)
+	{
+		MidiInputEndpoint* source = nullptr;
+		KnobPort::Tick next{};
+		for (const auto& input : *inputs) if (input)
+		{
+			KnobPort::Tick tick;
+			if (input->Controls.Events.Peek(tick) && (!source || tick.Sequence < next.Sequence))
+			{
+				source = input.get();
+				next = tick;
+			}
+		}
+		if (!source) break;
+		source->Controls.Events.Pop(next);
+		Knobs.Receive(source->ConfiguredName, next, rig);
+		for (unsigned int i = 0; i < 4; ++i)
+			if (profile[i].Matches(source->ConfiguredName, next.Event)) source->LastKnobSequence[i] = next.Sequence;
+	}
+	for (const auto& input : *inputs) if (input && input->Controls.Events.Empty())
+		for (unsigned int i = 0; i < 4; ++i)
+		{
+			const auto packed = input->Controls.Overflow[i].exchange(0);
+			const auto serial = packed >> 24;
+			if (serial <= input->LastKnobSequence[i]) continue;
+			const auto key = ((packed >> 8) & 4095u) - 1u;
+			MidiEvent event{0u, static_cast<std::uint8_t>(0xb0u | (key >> 7)),
+				static_cast<std::uint8_t>(key & 127u), static_cast<std::uint8_t>(packed & 127u)};
+			Knobs.Receive(input->ConfiguredName, {event, serial, false}, rig);
+		}
+}
+
 void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,
 	std::uint64_t globalSampleNow,
 	const io::UserConfig& userConfig,
 	const audio::AudioStreamParams& audioParams) noexcept
 {
 	_ArmTriggerLearn();
+	_PumpKnobs();
 	bool captureOverflow = false;
 	MidiInputEndpoint::RigMidiIngressEvent queued{};
 	const auto midiInputs = _midiInputs.load(std::memory_order_acquire);

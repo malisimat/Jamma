@@ -108,6 +108,9 @@ namespace vst
 		RenderRole Role() const noexcept override { return _role; }
 		MidiInputCapabilities MidiInput() const noexcept override { return _midiInput; }
 		bool HasMidiOutput() const noexcept override { return _midiOutput.load(std::memory_order_relaxed); }
+		void RefreshControlValues() override;
+		std::optional<Control> Describe(std::uint32_t id) const override;
+		bool ResolveControl(std::uint32_t id, unsigned int& index) const noexcept override;
 		bool StereoEffect() const noexcept override;
 		unsigned int HostedChannelCount() const noexcept override { return _requestedChannels > 0 ? static_cast<unsigned int>(_requestedChannels) : 0u; }
 		const std::string& Name() const noexcept override { return _name; }
@@ -229,6 +232,8 @@ namespace vst
 		// and "user" when it queries from the UI/editor thread. Reporting
 		// realtime on the UI thread makes many plugins skip editor repaints.
 		std::atomic<DWORD> _audioThreadId;
+		std::atomic<DWORD> _editorThreadId{0};
+		std::vector<std::string> _controlNames;
 		std::string _name;
 		std::atomic<bool> _isBypassed;
 		bool _lastMidiBlockProcessed = false; // Audio callback owner only.

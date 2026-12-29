@@ -21,6 +21,7 @@
 #include "../midi/MidiClockAnchor.h"
 #include "../midi/MidiEvent.h"
 #include "../midi/MidiQueue.h"
+#include "PerformanceKnobs.h"
 #include "../midi/MidiTimestampMapper.h"
 #include "../io/TriggerBindingLearn.h"
 #include <map>
@@ -54,6 +55,8 @@ namespace midi
 	{
 	public:
 		// UI/job callers serialize these with Scene's existing mutex. No audio reader.
+		PerformanceKnobs Knobs;
+		void KnobCommand(unsigned int action);
 		void RequestTriggerLearn(io::TriggerBindingLearn::Request request);
 		void EndTriggerLearn();
 		std::shared_ptr<const io::TriggerBindingLearn::Observation> TriggerLearnObservation() const;
@@ -61,6 +64,10 @@ namespace midi
 		bool VstCcLearnActive() const { return _learnMidiCCMode.load(std::memory_order_acquire); }
 	private:
 		void _ArmTriggerLearn();
+		void _PublishKnobLookup();
+		void _PumpKnobs();
+		std::atomic<std::shared_ptr<const KnobProfile>> _reserved;
+		std::uint64_t _knobLifecycle = 0;
 		void _ObserveTriggerLearn(io::RigFile::Binding binding, std::optional<unsigned int> physical = {});
 		bool _TriggerLearnArmed() const;
 		std::optional<io::TriggerBindingLearn::Request> _triggerLearnRequest;
@@ -213,6 +220,9 @@ namespace midi
 				std::uint32_t RoutingGeneration = 0u;
 				std::uint8_t EffectiveStationChannel = 0u;
 			};
+			KnobPort Controls;
+			std::uint64_t LastKnobDrop = 0;
+			std::array<std::uint64_t, 4> LastKnobSequence{};
 			midi::MidiQueue<1024, RigMidiIngressEvent> Ingress;
 			midi::MidiQueue<1024, LiveMidiIngressEvent> LiveIngress;
 			MidiClockAnchorSnapshot LastClockAnchor;

@@ -288,6 +288,7 @@ bool VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 			}
 		}
 
+		plugin->ApplyControls();
 		plugin->BeginGeneratedMidi();
 		if (mono) plugin->ProcessBlock(buffers[0], numSamples);
 		else plugin->ProcessBlockMulti(buffers, numChannels, numSamples);
@@ -433,7 +434,7 @@ void VstChain::SendMidiEventToPlugin(size_t index, const midi::MidiEvent& event,
 bool VstChain::PendingProgramEdits() const noexcept
 {
 	for (const auto& plugin : _plugins)
-		if (plugin && plugin->HasPendingEditorEdits()) return true;
+		if (plugin && (plugin->HasPendingEditorEdits() || plugin->ControlsPending())) return true;
 	return false;
 }
 
@@ -457,6 +458,7 @@ bool VstChain::ProcessProgram(float* const* channels, unsigned int frames, const
 		if (!guard) return false;
 		plugin->UpdateHostTime(time);
 		plugin->BeginMidiBlock(static_cast<std::uint32_t>(time.samplePos), frames);
+		plugin->ApplyControls();
 		plugin->BeginGeneratedMidi();
 		plugin->ProcessBlockMulti(channels, 2, static_cast<int>(frames));
 		if (!plugin->MidiBlockWasProcessed() || !plugin->StereoEffect() || plugin->GetLatencySamples() != 0) return false;

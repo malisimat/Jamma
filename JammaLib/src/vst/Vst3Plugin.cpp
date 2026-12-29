@@ -103,10 +103,13 @@ public:
 	Steinberg::Vst::ProcessContext processContext;
 	vst::HostTimeState hostTime;
 	std::vector<ParamID> hostIndexToParamId;
+	std::vector<std::string> controlNames;
+	std::vector<std::pair<std::uint32_t, unsigned int>> controlIndices;
 	std::unordered_map<std::uint32_t, unsigned int> paramIdToHostIndex;
 
 	void ClearParameterState() noexcept
 	{
+		controlIndices.clear();
 		hostIndexToParamId.clear();
 		paramIdToHostIndex.clear();
 		if (inputParameterChanges)
@@ -132,6 +135,7 @@ public:
 	{
 		ControllerRebuildGuard rebuild(controllerRebuildActive);
 		if (!rebuild) return false;
+		controlIndices.clear();
 		hostIndexToParamId.clear();
 		paramIdToHostIndex.clear();
 		if (!controller)
@@ -141,6 +145,7 @@ public:
 		if (count <= 0)
 			return true;
 
+		controlNames.assign(static_cast<size_t>(count), std::string{});
 		hostIndexToParamId.resize(static_cast<size_t>(count), static_cast<ParamID>(0));
 		for (int32 i = 0; i < count; ++i)
 		{
@@ -148,9 +153,18 @@ public:
 			if (controller->getParameterInfo(i, info) != kResultOk)
 				continue;
 
+			if ((info.flags & ParameterInfo::kCanAutomate) &&
+				!(info.flags & (ParameterInfo::kIsReadOnly | ParameterInfo::kIsBypass | ParameterInfo::kIsProgramChange)))
+			{
+				std::wstring name;
+				for (auto ch : info.title) { if (!ch) break; name.push_back(static_cast<wchar_t>(ch)); }
+				controlNames[i] = utils::EncodeUtf8(name);
+				controlIndices.emplace_back(info.id, i);
+			}
 			hostIndexToParamId[static_cast<size_t>(i)] = info.id;
 			paramIdToHostIndex[static_cast<std::uint32_t>(info.id)] = static_cast<unsigned int>(i);
 		}
+		std::sort(controlIndices.begin(), controlIndices.end());
 		return true;
 	}
 
@@ -1173,6 +1187,30 @@ void Vst3Plugin::_ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t n
 #endif
 }
 
+bool Vst3Plugin::ResolveControl(std::uint32_t id, unsigned int& index) const noexcept
+{
+#ifdef JAMMA_VST3_ENABLED
+	if (!_impl || _impl->paramTitlesRebuildRequested.load()) return false;
+	const auto& map = _impl->controlIndices;
+	const auto found = std::lower_bound(map.begin(), map.end(), std::pair{id, 0u});
+	if (found == map.end() || found->first != id || (found + 1 != map.end() && (found + 1)->first == id)) return false;
+	index = found->second;
+	return !_impl->controlNames[index].empty();
+#else
+	return false;
+#endif
+}
+
+std::optional<IVstPlugin::Control> Vst3Plugin::Describe(std::uint32_t id) const
+{
+#ifdef JAMMA_VST3_ENABLED
+	PluginCallGuard guard(*this);
+	unsigned int index = 0;
+	if (guard && ResolveControl(id, index)) return Control{id, _impl->controlNames[index], "vst3/" + _componentId};
+#endif
+	return {};
+}
+
 bool Vst3Plugin::StereoEffect() const noexcept
 {
 #ifdef JAMMA_VST3_ENABLED
@@ -1420,6 +1458,9 @@ void Vst3Plugin::OnControllerEdit(std::uint32_t paramId, float normalizedValue) 
 	if (!_impl->TryGetHostIndexForParamId(static_cast<ParamID>(paramId), hostIndex))
 		return; // Unknown to Jamma: enqueued above, nothing to publish.
 
+	if (GetCurrentThreadId() == _impl->controllerUiThreadId && !_editorOpening.load() &&
+		_impl->plugView && _impl->activeGestureCount == 1 && _impl->activeGestureParamIds[0] == paramId &&
+		std::isfinite(normalizedValue)) EditorGesture(paramId);
 	PublishLastTouchedParameter(this, hostIndex, clamped);
 #else
 	(void)paramId;
@@ -1578,8 +1619,7 @@ bool Vst3Plugin::OpenEditor(HWND parentHwnd)
 		return false;
 	}
 
-	for (const auto id : _impl->hostIndexToParamId)
-		ObserveParameter(id, static_cast<float>(_impl->controller->getParamNormalized(id)), false);
+	RefreshControlValues();
 
 	// Connect on the main thread before createView().
 	// Some plugins require this to expose the editor, and doing it on the job
@@ -1730,11 +1770,7 @@ void Vst3Plugin::PollPendingControllerChanges() const noexcept
 
 	if (_impl->paramValuesRefreshRequested.exchange(false, std::memory_order_acq_rel))
 	{
-		// kParamValuesChanged: the plugin changed parameter values
-		// internally (e.g. a program change). Jamma does not cache
-		// parameter values anywhere — GetParameter() always reads live from
-		// the controller — so there is nothing further to rebuild here;
-		// simply acknowledging the flag is correct.
+		const_cast<Vst3Plugin*>(this)->RefreshControlValues();
 	}
 #endif
 }
@@ -1934,5 +1970,14 @@ void Vst3Plugin::SendMidiPanicImmediately() noexcept
 	if (count == 0u) { RequestMidiPanic(); return; }
 	for (std::uint8_t channel = 0; channel < 16; ++channel)
 		_impl->inputEvents->AddMidiEvent({start, static_cast<std::uint8_t>(0xb0u | channel), 123, 0}, true, true);
+#endif
+}
+
+void Vst3Plugin::RefreshControlValues()
+{
+#ifdef JAMMA_VST3_ENABLED
+	if (!_impl || !_impl->controller) return;
+	for (const auto id : _impl->hostIndexToParamId)
+		ObserveParameter(id, static_cast<float>(_impl->controller->getParamNormalized(id)), false);
 #endif
 }

@@ -19,6 +19,7 @@ namespace io { class FrozenSlot; }
 #include <vector>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <windows.h>
 #include "../midi/MidiEvent.h"
 #include "../utils/CommonTypes.h"
@@ -147,6 +148,71 @@ namespace vst
 			if (_pendingMidiPanic.exchange(false, std::memory_order_acq_rel)) SendMidiPanicImmediately();
 		}
 		// Metadata only. Never call the SDK from a topology check.
+		struct Control
+		{
+			std::uint32_t Id = 0;
+			std::string Name;
+			std::string Class;
+			bool operator==(const Control&) const = default;
+		};
+		// Non-audio callers resolve a durable ID, never a row or an editor pointer.
+		virtual void RefreshControlValues() {} // UI only, unpublished or under exclusive state guard.
+		virtual std::optional<Control> Describe(std::uint32_t) const { return {}; }
+		std::optional<float> Observed(std::uint32_t id) const noexcept
+		{
+			for (auto probe = 0u; probe < 8; ++probe)
+			{
+				const auto entry = _parameterValues[(id + probe) % _parameterValues.size()].load();
+				if (entry && (entry >> 32) == id)
+					return std::bit_cast<float>(static_cast<std::uint32_t>(entry) & 0x7fffffffu);
+			}
+			return {};
+		}
+		void EditorGesture(std::uint32_t id) noexcept
+		{
+			if (IsStateOperationActive()) return;
+			_touchId.store(id);
+			_touchGeneration.store(AutomationGeneration());
+			_touchSequence.store(++_gestureCounter);
+		}
+		std::optional<Control> LastGesture() const
+		{
+			const auto sequence = _gestureCounter.load();
+			if (!sequence || _touchSequence.load() != sequence || _touchGeneration.load() != AutomationGeneration()) return {};
+			const auto result = Describe(_touchId.load());
+			return _gestureCounter.load() == sequence ? result : std::nullopt;
+		}
+		void QueueControl(unsigned int knob, std::uint32_t id, float value) noexcept
+		{
+			if (knob >= 4 || !std::isfinite(value)) return;
+			_pendingControls[knob].store((std::uint64_t{id} << 32) |
+				std::bit_cast<std::uint32_t>(std::clamp(value, 0.f, 1.f)) | 0x80000000u);
+		}
+		std::optional<float> PendingControl(unsigned int knob, std::uint32_t id) const noexcept
+		{
+			const auto word = _pendingControls[knob].load();
+			if (!word || (word >> 32) != id) return {};
+			return std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
+		}
+		bool ControlsPending() const noexcept
+		{
+			for (const auto& control : _pendingControls) if (control.load()) return true;
+			return false;
+		}
+		void CancelControl(unsigned int knob) noexcept { _pendingControls[knob].store(0); }
+		void ApplyControls() noexcept
+		{
+			for (auto& control : _pendingControls)
+			{
+				if (!control.load(std::memory_order_relaxed)) continue;
+				const auto word = control.exchange(0);
+				if (!word) continue;
+				unsigned int index = 0;
+				if (ResolveControl(static_cast<std::uint32_t>(word >> 32), index))
+					SetParameter(index, std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu));
+			}
+		}
+		virtual bool ResolveControl(std::uint32_t id, unsigned int& index) const noexcept { index = id; return true; }
 		virtual bool HasPendingEditorEdits() const noexcept { return false; }
 	protected:
 		virtual bool AcceptsEmptyState() const noexcept { return true; }
@@ -219,6 +285,11 @@ namespace vst
 		std::atomic<bool> _audioEnabled{true};
 		std::atomic<bool> _midiEnabled{true};
 		std::atomic<std::uint64_t> _editRevision{0};
+		// Only verified window-thread editor gestures advance this counter.
+		inline static std::atomic<std::uint64_t> _gestureCounter{0};
+		std::atomic<std::uint64_t> _touchSequence{0}, _touchGeneration{0};
+		std::atomic<std::uint32_t> _touchId{0};
+		std::array<std::atomic<std::uint64_t>, 4> _pendingControls{};
 		std::array<std::atomic<std::uint64_t>, 1024> _parameterValues{};
 		std::string _stateId = utils::GetGuid();
 	public:

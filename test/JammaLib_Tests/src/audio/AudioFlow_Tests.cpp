@@ -2424,6 +2424,89 @@ public:
 	bool Bypass = false;
 };
 
+TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
+{
+	midi::PerformanceKnobs controls;
+	audio::ProgramFx fx;
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	ASSERT_TRUE(fx.Publish(chain, 48000, 512));
+	controls.Bind(fx);
+	io::RigFile rig;
+	midi::KnobPort port;
+	const auto seq = controls.Sequence();
+	const auto cc = [](unsigned int code, unsigned int raw, unsigned int sample = 0) {
+		return midi::MidiEvent{sample, 0xb2, static_cast<std::uint8_t>(code), static_cast<std::uint8_t>(raw)};
+	};
+	const auto turn = [&](midi::MidiEvent e) {
+		ASSERT_EQ(port.Route(e, *seq, false), !controls.Setup());
+		midi::KnobPort::Tick tick;
+		ASSERT_TRUE(port.Events.Pop(tick));
+		controls.Receive("faders", tick, &rig);
+	};
+	EXPECT_FALSE(port.Route(cc(22, 0), *seq, false));
+	controls.Command(0, &rig);
+	port.Lookup = midi::KnobPort::Compile({}, "faders", true);
+	EXPECT_FALSE(port.Route({0, 0x92, 60, 100}, *seq, false));
+	turn(cc(22, 0));
+	turn(cc(22, 1));
+	for (auto i : {23, 24, 25}) turn(cc(i, 0));
+	ASSERT_FALSE(controls.Learning());
+	controls.Command(4, &rig);
+	port.Lookup = midi::KnobPort::Compile(controls.Profile(), "faders", false);
+	EXPECT_EQ(midi::KnobPort::Compile(controls.Profile(), "keys", false), 0u);
+	EXPECT_FALSE(port.Route({0, 0xb3, 22, 127}, *seq, false));
+	auto keys = MakeStation(2), drums = MakeStation(2);
+	controls.Select({keys}, true);
+	turn(cc(22, 1));
+	turn(cc(22, 80));
+	EXPECT_EQ(keys->FxSend.Value(), 0.f);
+	turn(cc(22, 0));
+	turn(cc(22, 80));
+	const auto held = keys->FxSend.Value();
+	EXPECT_NEAR(held, 0.3968f, 0.0001f);
+	controls.Select({drums}, true);
+	turn(cc(22, 81));
+	EXPECT_EQ(drums->FxSend.Value(), 0.f);
+	turn(cc(22, 0));
+	turn(cc(22, 127, 1001));
+	turn(cc(22, 0, 1010));
+	std::array<float, 512> envelope{};
+	drums->FxSend.Render(envelope.data(), 512, 240, 1000);
+	EXPECT_FLOAT_EQ(envelope[0], 0.f);
+	EXPECT_GT(envelope[9], 0.f);
+	EXPECT_LT(envelope[10], envelope[9]);
+	EXPECT_FLOAT_EQ(envelope.back(), 0.f);
+	EXPECT_FLOAT_EQ(keys->FxSend.Value(), held);
+	turn(cc(22, 90));
+	controls.Move(0, 0, false, 0, false);
+	turn(cc(22, 89));
+	EXPECT_EQ(drums->FxSend.Value(), 0.f);
+	drums->FxSend.Schedule(1, 1066, false);
+	drums->FxSend.Schedule(0, 1074, false);
+	drums->FxSend.Close();
+	drums->FxSend.Render(envelope.data(), 512, 240, 2000);
+	EXPECT_EQ(*std::max_element(envelope.begin(), envelope.end()), 0.f);
+	drums->FxSend.Schedule(1, 3066, false);
+	drums->FxSend.Schedule(0, 3074, false);
+	drums->FxSend.Render(envelope.data(), 64, 4, 3000);
+	EXPECT_FLOAT_EQ(envelope[63], 0.f);
+	drums->FxSend.Render(envelope.data(), 64, 4, 3064);
+	EXPECT_FLOAT_EQ(envelope[6], 1.f);
+	EXPECT_FLOAT_EQ(envelope[63], 0.f);
+	controls.Select({keys, drums}, true);
+	controls.Move(0, 0.1f, true, 0, false);
+	EXPECT_NEAR(std::sqrt(keys->FxSend.Value()), std::sqrt(held) + 0.1f, 1.e-6f);
+	EXPECT_NEAR(drums->FxSend.Value(), 0.01f, 1.e-6f);
+	controls.ChangedPorts();
+	turn(cc(22, 127));
+	EXPECT_NEAR(drums->FxSend.Value(), 0.01f, 1.e-6f);
+	for (auto i = 0; i < 100; ++i) drums->FxSend.Set(1.f);
+	drums->FxSend.Set(0.f);
+	drums->FxSend.Render(envelope.data(), 512, 240, 2000);
+	EXPECT_FLOAT_EQ(envelope.back(), 0.f);
+}
+
 TEST(AudioCallbackRealtime, SharedWetReturnSumsProgramRoutesOnceAndPreservesTailAndStem)
 {
 	constexpr auto frames = 257u;

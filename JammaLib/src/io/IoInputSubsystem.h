@@ -17,6 +17,8 @@ namespace io
 	class IoInputSubsystem
 	{
 	public:
+		midi::PerformanceKnobs& Knobs() noexcept { return _midiRouter.Knobs; }
+		void KnobCommand(unsigned int action) { _midiRouter.KnobCommand(action); }
 		void RequestTriggerLearn(TriggerBindingLearn::Request request) { _midiRouter.RequestTriggerLearn(request); }
 		void EndTriggerLearn() { _midiRouter.EndTriggerLearn(); }
 		std::shared_ptr<const TriggerBindingLearn::Observation> TriggerLearnObservation() const { return _midiRouter.TriggerLearnObservation(); }

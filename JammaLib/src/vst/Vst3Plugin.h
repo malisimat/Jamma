@@ -140,6 +140,9 @@ namespace vst
 		MidiInputCapabilities MidiInput() const noexcept override { return _midiInput; }
 		bool HasMidiOutput() const noexcept override { return _midiOutput; }
 		const std::string& ComponentId() const noexcept { return _componentId; }
+		void RefreshControlValues() override;
+		std::optional<Control> Describe(std::uint32_t id) const override;
+		bool ResolveControl(std::uint32_t id, unsigned int& index) const noexcept override;
 		bool StereoEffect() const noexcept override;
 		unsigned int HostedChannelCount() const noexcept override { return _hostedChannels; }
 		const std::string& Name() const noexcept override { return _name; }

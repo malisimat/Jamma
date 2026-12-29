@@ -48,7 +48,7 @@ base::PointerCursor Workspace::CursorHint(bool altHeld) const
 	}
 }
 
-void Workspace::InitializeRacks(VstRackControls::Host host, audio::AudioHost* audio)
+void Workspace::InitializeRacks(VstRackControls::Host host, audio::AudioHost* audio, midi::PerformanceKnobs* knobs)
 {
 	// Hover is presentation only. Pointer picking may reapply it every frame.
 	host.HoverStatus = [this](std::string text) {
@@ -59,7 +59,7 @@ void Workspace::InitializeRacks(VstRackControls::Host host, audio::AudioHost* au
 		show(std::move(text));
 	};
 	host.Popups = &_popupManager;
-	if (audio) _fx = std::make_shared<FxPanel>(host, *audio);
+	if (audio && knobs) _fx = std::make_shared<FxPanel>(host, *audio, *knobs);
 	_racks = std::make_unique<VstRackControls>(std::move(host));
 	AddChild(_racks->StationViews());
 	if (_fx) AddChild(_fx);
@@ -1272,6 +1272,7 @@ void Workspace::_SelectAllLocalLocked(StationAccess access)
 	CollapseRacksLocked(access.Stations);
 	_editor->SelectionCommittedLocked({}); // Prune before aggregate selection can reselect old identities.
 	HierarchySelection::SelectAllLocal(HierarchySelection::BorrowLocked(access.Stations), _selector->CurrentSelectDepth());
+	SelectionFxLocked();
 }
 
 void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifiers modifiers, std::optional<utils::Position2d> pointerPosition, StationAccess access, const InputPresentation& presentation)
@@ -1520,9 +1521,11 @@ void Workspace::UpdateSelection(actions::ActionResultType res, StationAccess acc
 	const auto outcome = HierarchySelection::ApplyLocked(view, batch);
 	if (outcome.CollapseRacks)
 	{
+		if (_fx) _fx->Prefer(outcome.NewlySelectedCount ? outcome.NewlySelected[outcome.NewlySelectedCount - 1] : nullptr);
 		_editor->SelectionCommittedLocked({outcome.NewlySelected.data(), outcome.NewlySelectedCount});
 		CollapseRacksLocked(access.Stations);
 	}
+	if (_fx) _fx->SelectLocked(SelectionDepth());
 
 	if (auto hovered = _ChildFromPathLocked(_selector->CurrentHover(), access))
 	{

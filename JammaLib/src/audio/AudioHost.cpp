@@ -1863,7 +1863,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			audioStreamParams.NumInputChannels, numSamps, _audioRigRevision, monitorRoutes);
 		if (monitor) dacContext.Monitor = &_liveInputMonitor;
 		if (outBuf && Fx.Begin(audioStreamParams.NumOutputChannels, numSamps,
-			audioStreamParams.SampleRate, audioStreamParams.BufSize)) dacContext.Fx = &Fx;
+			audioStreamParams.SampleRate, audioStreamParams.BufSize, static_cast<std::uint32_t>(blockStartSample))) dacContext.Fx = &Fx;
 		if (outBuf)
 			std::fill(outBuf, outBuf + numSamps * audioStreamParams.NumOutputChannels, 0.0f);
 		for (const auto& station : stations)

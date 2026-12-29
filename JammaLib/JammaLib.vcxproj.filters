@@ -827,6 +827,9 @@
     <ClInclude Include="src\midi\MidiRouter.h">
       <Filter>src\midi</Filter>
     </ClInclude>
+    <ClInclude Include="src\midi\PerformanceKnobs.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
     <ClInclude Include="src\ninjam\NinjamAudioTimingCommand.h">
       <Filter>src\ninjam</Filter>
     </ClInclude>
@@ -1374,6 +1377,9 @@
       <Filter>src\io</Filter>
     </ClCompile>
     <ClCompile Include="src\midi\MidiRouter.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\PerformanceKnobs.cpp">
       <Filter>src\midi</Filter>
     </ClCompile>
     <ClCompile Include="src\ninjam\NinjamController.cpp">

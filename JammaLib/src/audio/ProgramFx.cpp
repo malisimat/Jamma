@@ -3,6 +3,60 @@
 
 using namespace audio;
 
+void SendGain::Schedule(float gain, std::uint32_t sample, bool insert) noexcept
+{
+	if (!std::isfinite(gain)) return;
+	const auto serial = (_latest.load(std::memory_order_relaxed) >> 32) + 1;
+	const auto word = (serial << 32) | std::bit_cast<std::uint32_t>(std::clamp(gain, 0.f, 1.f));
+	if (!_edges.Push({word, sample, insert})) _overflowTime.store((serial << 32) | sample);
+	_latest.store(word, std::memory_order_release);
+}
+
+void SendGain::Render(float* envelope, unsigned int frames, unsigned int ramp, std::uint32_t start) noexcept
+{
+	const auto latest = _latest.load(std::memory_order_acquire);
+	unsigned int at = 0;
+	const auto advance = [&](unsigned int end) {
+		while (at < end) envelope[at++] = Next(_applied, ramp);
+	};
+	Edge edge{};
+	const auto closed = _closed.load();
+	bool first = true;
+	for (auto left = _edges.Size(); left && _consumed != latest && _edges.Peek(edge); --left)
+	{
+		if (static_cast<std::int32_t>((edge.Word >> 32) - (latest >> 32)) > 0) break;
+		if (closed && static_cast<std::int32_t>((edge.Word >> 32) - (closed >> 32)) <= 0)
+		{
+			_edges.Pop(edge);
+			_applied = 0;
+			_consumed = edge.Word;
+			continue;
+		}
+		if (edge.Sample && static_cast<std::int32_t>(edge.Sample - start) >= static_cast<std::int32_t>(frames))
+		{
+			advance(frames);
+			return;
+		}
+		_edges.Pop(edge);
+		if (edge.Sample && first && static_cast<std::int32_t>(edge.Sample - start) < 0) start = edge.Sample;
+		first = false;
+		const auto delta = edge.Sample ? static_cast<std::int32_t>(edge.Sample - start) : 0;
+		if (delta > 0) advance(std::min(frames - 1u, static_cast<unsigned int>(delta)));
+		_consumed = edge.Word;
+		_applied = std::bit_cast<float>(static_cast<std::uint32_t>(edge.Word));
+	}
+	const auto overflow = _overflowTime.load();
+	if (_consumed != latest && (overflow >> 32) == (latest >> 32) &&
+		static_cast<std::uint32_t>(overflow) && static_cast<std::int32_t>(overflow - start) >= static_cast<std::int32_t>(frames))
+	{
+		advance(frames);
+		return;
+	}
+	_consumed = latest;
+	_applied = std::bit_cast<float>(static_cast<std::uint32_t>(latest));
+	advance(frames);
+}
+
 float SendGain::Next(float target, unsigned int duration) noexcept
 {
 	if (_target != target)
@@ -28,7 +82,7 @@ void ProgramFx::ClearAfterDrain()
 	_active.reset();
 	if (auto prior = _rack.exchange(nullptr)) vst::RackState::RetireChain(prior->Chain);
 	_rack.collect();
-	Trim.ResetRamp();
+	Trim.ClearAfterDrain();
 	Trim.Set(0.25118864f);
 	InputPeak = ReturnPeak = 0.f;
 	Fault = false;
@@ -38,7 +92,7 @@ bool ProgramFx::Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate,
 {
 	if (!chain || !rate || !block || chain->NumPlugins() > MaxSlots || !chain->CanProcessProgram()) return false;
 	// A structural edit may reuse processors only in their prepared format.
-	if (const auto prior = _rack.load(); prior && (prior->Rate != rate || prior->Block != block))
+	if (const auto prior = _rack.load(); prior && (prior->Killed.load() || prior->Rate != rate || prior->Block != block))
 		for (std::size_t i = 0; i < chain->NumPlugins(); ++i)
 			if (prior->Chain->ContainsPlugin(chain->GetPlugin(i).get())) return false;
 	auto next = std::make_shared<Rack>();
@@ -52,8 +106,9 @@ bool ProgramFx::Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate,
 	return true;
 }
 
-bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block) noexcept
+bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start) noexcept
 {
+	_start = start;
 	auto lease = _rack.borrow();
 	if (lease.ReadSucceeded() && lease.get() != _active.get())
 	{
@@ -68,18 +123,20 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 		return false;
 	}
 	const bool wasEnabled = _enabled;
-	_enabled = _active->Enabled.load();
+	_enabled = _active->Enabled.load() && !_active->Killed.load();
 	if (!_enabled && wasEnabled) ++_sendEpoch;
 	const bool ready = channels >= 2 && frames && frames <= block && frames <= _left.size() &&
 		_active->Rate == rate && _active->Block == block && _active->Chain->CanProcessProgram();
 	Fault.store(!ready);
 	if (!ready) { _active->Enabled.store(false); Trim.ResetRamp(); }
 	// VST3 needs process() to deliver editor edits even during wet setup.
-	if (!ready || (!_enabled && Trim.Silent() && !_active->Chain->PendingProgramEdits()))
+	if (!ready || (!_enabled && Trim.Silent() && (_active->Killed.load() || !_active->Chain->PendingProgramEdits())))
 	{
+		_active->Quiet.store(true);
 		InputPeak = ReturnPeak = 0.f;
 		return false;
 	}
+	_active->Quiet.store(false);
 	_channels = channels;
 	_frames = frames;
 	_ramp = std::max(1u, rate / 200u);
@@ -92,8 +149,8 @@ bool ProgramFx::BeginSource(SendGain& send) noexcept
 {
 	send.Admit(_sendEpoch);
 	const auto target = send.Value();
-	if (!_frames || !_enabled || (target == 0.f && send.Silent())) return false;
-	for (unsigned int i = 0; i < _frames; ++i) _envelope[i] = send.Next(target, _ramp);
+	if (!_frames || !_enabled || (target == 0.f && send.Silent() && !send.Pending())) return false;
+	send.Render(_envelope.data(), _frames, _ramp, _start);
 	return true;
 }
 
@@ -127,10 +184,10 @@ void ProgramFx::Finish(float* output, const vst::HostTimeState& time) noexcept
 		return;
 	}
 	if (!_enabled && Trim.Silent()) { ReturnPeak.store(0.f); return; }
-	const auto trim = _enabled ? Trim.Value() : 0.f;
+	if (_enabled) Trim.Render(_envelope.data(), _frames, _ramp, _start);
 	for (unsigned int i = 0; i < _frames; ++i)
 	{
-		const float gain = Trim.Next(trim, _ramp);
+		const float gain = _enabled ? _envelope[i] : Trim.Next(0.f, _ramp);
 		for (auto channel = 0u; channel < 2; ++channel)
 		{
 			const auto sample = wet[channel][i] * gain;

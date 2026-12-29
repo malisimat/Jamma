@@ -318,6 +318,20 @@ bool Vst2Plugin::Load(const std::wstring& path,
 			static_cast<VstIntPtr>(kVstProcessPrecision32), nullptr, 0.0f);
 	}
 
+	_controlNames.clear();
+	if (_effect->setParameter && _effect->numParams > 0 && _effect->numParams <= 65536)
+	{
+		_controlNames.resize(_effect->numParams);
+		for (int index = 0; index < _effect->numParams; ++index)
+		{
+			if (!_effect->dispatcher(_effect, effCanBeAutomated, index, 0, nullptr, 0.f)) continue;
+			char label[256]{};
+			_effect->dispatcher(_effect, effGetParamName, index, 0, label, 0.f);
+			label[255] = 0;
+			_controlNames[index] = label;
+		}
+	}
+
 	// 4. Start the effect (resume).
 	_effect->dispatcher(_effect, effMainsChanged, 0, 1, nullptr, 0.0f);
 	_effect->dispatcher(_effect, effStartProcess, 0, 0, nullptr, 0.0f);
@@ -403,6 +417,23 @@ void Vst2Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t num
 {
 	float* buffers[] = { leftBuf, rightBuf };
 	_ProcessAudioBlock(buffers, 2, numSamples, BlockLayout::Stereo);
+}
+
+bool Vst2Plugin::ResolveControl(std::uint32_t id, unsigned int& index) const noexcept
+{
+	index = id;
+	return id < _controlNames.size() && !_controlNames[id].empty();
+}
+
+std::optional<IVstPlugin::Control> Vst2Plugin::Describe(std::uint32_t id) const
+{
+#ifdef JAMMA_VST2_ENABLED
+	PluginCallGuard guard(*this);
+	unsigned int index = 0;
+	if (guard && _effect && ResolveControl(id, index))
+		return Control{id, _controlNames[id], "vst2/" + std::to_string(_effect->uniqueID) + "/" + std::to_string(_effect->numParams)};
+#endif
+	return {};
 }
 
 bool Vst2Plugin::StereoEffect() const noexcept
@@ -662,9 +693,7 @@ bool Vst2Plugin::OpenEditor(HWND parentHwnd)
 	if (_isEditorOpen.load(std::memory_order_acquire))
 		return true;
 
-	if (_effect->getParameter)
-		for (auto i = 0; i < _effect->numParams; ++i)
-			ObserveParameter(i, _effect->getParameter(_effect, i), false);
+	RefreshControlValues();
 
 	// Restore our GL render context after the plugin builds its editor — some
 	// plugins make their own context current during effEditOpen.
@@ -673,6 +702,7 @@ bool Vst2Plugin::OpenEditor(HWND parentHwnd)
 	_effect->dispatcher(_effect, effEditOpen, 0, 0,
 		reinterpret_cast<void*>(parentHwnd), 0.0f);
 	_editorParentHwnd.store(parentHwnd, std::memory_order_release);
+	_editorThreadId.store(GetCurrentThreadId());
 	_isEditorOpen.store(true, std::memory_order_release);
 
 	ERect* eRect = nullptr;
@@ -859,6 +889,13 @@ VstIntPtr __cdecl Vst2Plugin::HostCallback(AEffect* effect,
 		// Do not feed the value back through setParameter here: the plugin already
 		// changed its own parameter state before calling audioMasterAutomate.
 		self->ObserveParameter(static_cast<unsigned int>(index), opt, true);
+		if (self->_isEditorOpen.load() && GetCurrentThreadId() == self->_editorThreadId.load() &&
+			GetCurrentThreadId() != self->_audioThreadId.load() && index >= 0 && std::isfinite(opt))
+		{
+			const auto window = self->_editorParentHwnd.load();
+			if (window && IsWindowVisible(window) && GetForegroundWindow() == GetAncestor(window, GA_ROOT))
+				self->EditorGesture(static_cast<unsigned int>(index));
+		}
 		PublishLastTouchedParameter(self, static_cast<unsigned int>(index), opt);
 		return 0;
 	case audioMasterBeginEdit:
@@ -1156,5 +1193,15 @@ void Vst2Plugin::SendMidiPanicImmediately() noexcept
 		event.midiData[1] = 123;
 		_midiEvents.Append(event, true);
 	}
+#endif
+}
+
+void Vst2Plugin::RefreshControlValues()
+{
+#ifdef JAMMA_VST2_ENABLED
+	if (!_effect) return;
+	if (_effect->getParameter)
+		for (auto i = 0; i < _effect->numParams; ++i)
+			ObserveParameter(i, _effect->getParameter(_effect, i), false);
 #endif
 }

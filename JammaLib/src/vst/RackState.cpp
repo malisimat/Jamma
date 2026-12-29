@@ -98,6 +98,7 @@ std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain(const std::vector<io::Jam
 			plugin->Role() == RenderRole::Unknown || plugin->GetLatencySamples() > 262144) return {};
 		plugin->SetStateId(entry.Id);
 		if (RackState::RestoreUnpublishedState(*plugin, state, !entry.State.empty())) return {};
+		plugin->RefreshControlValues();
 		plugin->SetBypassed(entry.Bypass);
 		plugin->SetAudioEnabled(entry.AudioEnabled);
 		plugin->SetMidiEnabled(entry.MidiEnabled);

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <span>
+#include "../midi/MidiQueue.h"
 #include "../base/PublishedAudioSnapshot.h"
 #include "../vst/VstChain.h"
 
@@ -15,9 +16,27 @@ namespace audio
 	public:
 		void Set(float gain) noexcept
 		{
-			if (std::isfinite(gain)) _requested.store(std::clamp(gain, 0.f, 1.f));
+			Schedule(gain, 0u, false);
 		}
-		float Value() const noexcept { return _requested.load(); }
+		// UI/job calls serialized by Scene. A packed last value recovers a full
+		// ring, including an explicit zero, without producer-side dequeue.
+		void Schedule(float gain, std::uint32_t sample, bool insert) noexcept;
+		float Value() const noexcept { return std::bit_cast<float>(static_cast<std::uint32_t>(_latest.load())); }
+		void Close() noexcept
+		{
+			Set(0.f);
+			_closed.store(_latest.load());
+		}
+		void ClearAfterDrain() noexcept
+		{
+			_edges.Clear();
+			_closed = _consumed = _latest = 0;
+			_applied = 0;
+			ResetRamp();
+		}
+		auto Drops() const noexcept { return _edges.DroppedCount(); }
+		void Render(float* envelope, unsigned int frames, unsigned int ramp, std::uint32_t start) noexcept;
+		bool Pending() const noexcept { return _consumed != _latest.load(); }
 		void ResetRamp() noexcept { _current = _target = _step = 0.f; _remaining = 0; }
 		float Next(float target, unsigned int duration) noexcept;
 		void Admit(std::uint64_t epoch) noexcept
@@ -26,7 +45,11 @@ namespace audio
 		}
 		bool Silent() const noexcept { return _current == 0.f && !_remaining; }
 	private:
-		std::atomic<float> _requested{0.f};
+		struct Edge { std::uint64_t Word; std::uint32_t Sample; bool Insert; };
+		midi::MidiQueue<64, Edge> _edges;
+		std::atomic<std::uint64_t> _latest{0}, _closed{0}, _overflowTime{0};
+		std::uint64_t _consumed = 0;
+		float _applied = 0;
 		float _current = 0.f, _target = 0.f, _step = 0.f;
 		unsigned int _remaining = 0;
 		std::uint64_t _epoch = 0;
@@ -40,7 +63,7 @@ namespace audio
 		{
 			std::shared_ptr<vst::VstChain> Chain;
 			unsigned int Rate = 0, Block = 0;
-			std::atomic<bool> Enabled{false};
+			std::atomic<bool> Enabled{false}, Quiet{true}, Killed{false};
 		};
 		// Structural writers and collection serialized by the Scene lock.
 		// A chain is sealed before publication. Slot edits build a new chain.
@@ -55,7 +78,7 @@ namespace audio
 
 		ProgramFx();
 		// One audio reader. BeginSource reuses the same envelope across all buses.
-		bool Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block) noexcept;
+		bool Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start = 0) noexcept;
 		bool BeginSource(SendGain& send) noexcept;
 		void Tap(std::span<const unsigned int> outputs, const float* samples, float scale,
 			unsigned int count, unsigned int offset) noexcept;
@@ -65,6 +88,7 @@ namespace audio
 		base::PublishedAudioSnapshot<Rack>::Lease _active;
 		std::vector<float> _left, _right, _envelope;
 		unsigned int _channels = 0, _frames = 0, _ramp = 1;
+		std::uint32_t _start = 0;
 		bool _enabled = false;
 		std::uint64_t _sendEpoch = 1;
 	};
