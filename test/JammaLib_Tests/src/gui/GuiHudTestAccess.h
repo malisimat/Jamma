@@ -7,6 +7,11 @@ namespace gui
 	class GuiHudTestAccess
 	{
 	public:
+		static void SetSocketIcons(GuiHud& hud, std::shared_ptr<GuiHudSocket> station, std::shared_ptr<GuiHudSocket> plug)
+		{
+			hud._stationSocketIcon = std::move(station);
+			hud._cableEndIcon = std::move(plug);
+		}
 		static void SetSubmitRigEdit(GuiHud& hud, std::function<bool(const io::RigFile&)> submit)
 		{ hud._submitRigEdit = std::move(submit); }
 		static utils::Position2d Grip(const GuiHud& hud, size_t index)

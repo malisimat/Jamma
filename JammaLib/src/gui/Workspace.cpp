@@ -138,6 +138,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 
 	auto& glCtx = dynamic_cast<GlDrawContext&>(ctx);
 	_compositor.BeginOverlay(glCtx);
+	if (_hudPanel) _hudPanel->DrawStationSockets(ctx);
 
 	_settingsControls->RefreshChannelPresentation(presentation.ForcedChannel);
 

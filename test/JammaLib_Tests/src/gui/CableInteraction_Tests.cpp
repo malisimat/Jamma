@@ -4,6 +4,8 @@
 #include "gui/CableInteraction.h"
 #include <limits>
 #include "gui/GuiHud.h"
+#include "gui/GuiHudControls.h"
+#include "graphics/GlDrawContext.h"
 #include "gui/GuiMainPanel.h"
 #include "gui/GuiButton.h"
 #include "gui/GuiScrollPanel.h"
@@ -117,6 +119,34 @@ protected:
 		}
 	}
 };
+
+TEST_F(HudCableGeometryTests, StationPassDrawsSocketAndItsPlugWithoutPanelPlugs)
+{
+	struct SocketProbe final : gui::GuiHudSocket
+	{
+		SocketProbe() : GuiHudSocket({}, 10u, glm::vec3(1.0f)) {}
+		void Draw(base::DrawContext&) override { ++Draws; }
+		int Draws = 0;
+	};
+	gui::GuiHudParams params;
+	params.Size = {1200u, 800u};
+	auto hud = std::make_shared<gui::GuiHud>(params);
+	engine::RigSnapshot snapshot;
+	io::RigFileRouting::TriggerResolution trigger;
+	trigger.TriggerIndex = 0u;
+	trigger.StationIndex = 0u;
+	trigger.Sources.push_back({io::RigFileRouting::SourceKind::Adc, 0u, {}, true});
+	snapshot.Graph.Triggers.push_back(trigger);
+	hud->SetRoutingConfig(1u, {}, snapshot);
+	hud->SetStationAnchors({{0u, "A", glm::dvec2{600, 400}, glm::vec4{1.0f}}});
+	auto socket = std::make_shared<SocketProbe>();
+	auto plug = std::make_shared<SocketProbe>();
+	gui::GuiHudTestAccess::SetSocketIcons(*hud, socket, plug);
+	graphics::GlDrawContext context(params.Size, base::DrawContext::SCREEN);
+	hud->DrawStationSockets(context);
+	EXPECT_EQ(1, socket->Draws);
+	EXPECT_EQ(1, plug->Draws);
+}
 
 TEST_F(HudCableGeometryTests, BothScrolledEndsAndStationBoundaryRetainOriginalRouteIdentity)
 {

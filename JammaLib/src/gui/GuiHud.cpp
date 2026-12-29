@@ -102,7 +102,7 @@ GuiHud::GuiHud(GuiHudParams params) :
 	SetSize(params.Size);
 }
 
-void GuiHud::Draw(base::DrawContext& ctx)
+void GuiHud::DrawStationSockets(base::DrawContext& ctx)
 {
 	if (!_isVisible)
 		return;
@@ -116,6 +116,44 @@ void GuiHud::Draw(base::DrawContext& ctx)
 	if (_triggerList)
 		_triggerList->ComputeLayout();
 	_UpdateRoutingEditPresentation();
+
+	auto& glCtx = dynamic_cast<GlDrawContext&>(ctx);
+	const auto pos = Position();
+	glCtx.PushMvp(glm::translate(glm::mat4(1.0f), glm::vec3(pos.X, pos.Y, 0.0f)));
+	auto controlsOpacity = ctx.WithOpacity(1.0f - _editModeAlpha);
+	const auto& presentation = _PresentedCables();
+	const auto& cables = presentation.Cables;
+	for (const auto& socket : std::span(presentation.Endpoints).subspan(presentation.StationEndpointStart))
+	{
+		if (socket.TriggerIndex) continue;
+		const bool revealed = _cableRevealHeld || (_loopEditorMode && std::any_of(cables.begin(), cables.end(),
+			[this, &socket](const auto& cable) {
+				return cable.Finish.StationIndex == socket.StationIndex && _CableVisible(cable);
+			}));
+		_stationSocketIcon->SetVisible(!_loopEditorMode || revealed);
+		_stationSocketIcon->SetPosition({ socket.Position.X - static_cast<int>(_SocketSize / 2u),
+			socket.Position.Y - static_cast<int>(_SocketSize / 2u) });
+		const bool highlighted = _hoveredCableEndpoint && !_hoveredCableRoute &&
+			_hoveredCableEndpoint->Kind == CableInteraction::EndpointKind::Station &&
+			_hoveredCableEndpoint->StationIndex == socket.StationIndex;
+		const bool snapped = _cableDrag && _cableDrag->Snap &&
+			_cableDrag->Snap->Kind == CableInteraction::EndpointKind::Station &&
+			_cableDrag->Snap->StationIndex == socket.StationIndex;
+		_stationSocketIcon->SetHighlighted(highlighted || snapped);
+		_stationSocketIcon->Draw(ctx);
+	}
+
+	// Connected plugs must stay on the same layer as their station sockets.
+	for (const auto& cable : cables)
+		if (cable.Finish.Kind == CableInteraction::EndpointKind::Station && (!_loopEditorMode || _CableVisible(cable)))
+			_DrawCableEnd(ctx, cable, CableInteraction::End::Finish);
+	glCtx.PopMvp();
+}
+
+void GuiHud::Draw(base::DrawContext& ctx)
+{
+	if (!_isVisible)
+		return;
 
 	for (std::size_t i = 0u; i < _inputVus.size() && i < _sourceWidgets.size(); ++i)
 	{
@@ -167,7 +205,7 @@ void GuiHud::Draw(base::DrawContext& ctx)
 					_DrawOverlayElement(ctx, *control);
 			glCtx.PopScissorRect();
 		}
-		_DrawCableSockets(ctx);
+		_DrawPanelPlugs(ctx);
 		_LayoutCableMonitors();
 		_cableMonitors.Draw(ctx);
 	}
@@ -1172,59 +1210,31 @@ std::span<const CableInteraction::Endpoint> GuiHud::_PickableCableSockets(const 
 	return _loopEditorMode ? endpoints.first(presentation.StationEndpointStart) : endpoints;
 }
 
-void GuiHud::_DrawCableSockets(base::DrawContext& ctx)
+void GuiHud::_DrawCableEnd(base::DrawContext& ctx, const CableInteraction::Cable& cable, CableInteraction::End end)
 {
-	const auto& presentation = _PresentedCables();
-	const auto& cables = presentation.Cables;
-	for (const auto& socket : std::span(presentation.Endpoints).subspan(presentation.StationEndpointStart))
+	const auto& endpoint = end == CableInteraction::End::Start ? cable.Start : cable.Finish;
+	const auto selected = _hoveredCableEnd == end && _hoveredCableRoute == cable.Route;
+	_cableEndIcon->SetSize(endpoint.Continuation ? Size2d{ 8u, 3u } : Size2d{ _CableEndSize, _CableEndSize });
+	_cableEndIcon->SetTint(endpoint.Continuation ? glm::vec3(0.55f, 0.60f, 0.65f) : cable.Route.Kind == CableInteraction::RouteKind::Capture
+		? glm::vec3(0.86f, 0.24f, 0.26f) : glm::vec3(0.92f, 0.79f, 0.20f));
+	_cableEndIcon->SetHighlighted(selected && !endpoint.Continuation);
+	const auto iconSize = _cableEndIcon->GetSize();
+	auto iconPos = Position2d{ endpoint.Position.X - static_cast<int>(iconSize.Width / 2u),
+		endpoint.Position.Y - static_cast<int>(iconSize.Height / 2u) };
+	if (endpoint.Continuation && endpoint.HitBounds)
 	{
-		if (socket.TriggerIndex) continue;
-		const bool revealed = _cableRevealHeld || (_loopEditorMode && std::any_of(cables.begin(), cables.end(),
-			[this, &socket](const auto& cable) {
-				return cable.Finish.StationIndex == socket.StationIndex && _CableVisible(cable);
-			}));
-		_stationSocketIcon->SetVisible(!_loopEditorMode || revealed);
-		_stationSocketIcon->SetPosition({ socket.Position.X - static_cast<int>(_SocketSize / 2u),
-			socket.Position.Y - static_cast<int>(_SocketSize / 2u) });
-		const bool highlighted = _hoveredCableEndpoint && !_hoveredCableRoute &&
-			_hoveredCableEndpoint->Kind == CableInteraction::EndpointKind::Station &&
-			_hoveredCableEndpoint->StationIndex == socket.StationIndex;
-		const bool snapped = _cableDrag && _cableDrag->Snap &&
-			_cableDrag->Snap->Kind == CableInteraction::EndpointKind::Station &&
-			_cableDrag->Snap->StationIndex == socket.StationIndex;
-		_stationSocketIcon->SetHighlighted(highlighted || snapped);
-		_stationSocketIcon->Draw(ctx);
+		const auto bounds = *endpoint.HitBounds;
+		iconPos.X = std::clamp(iconPos.X, bounds.Left, std::max(bounds.Left, bounds.Right - static_cast<int>(iconSize.Width)));
+		iconPos.Y = std::clamp(iconPos.Y, bounds.Bottom, std::max(bounds.Bottom, bounds.Top - static_cast<int>(iconSize.Height)));
 	}
+	_cableEndIcon->SetPosition(iconPos);
+	_cableEndIcon->Draw(ctx);
+}
 
-	const auto drawEnd = [this, &ctx](const CableInteraction::Cable& cable, CableInteraction::End end)
-	{
-		const auto& endpoint = end == CableInteraction::End::Start ? cable.Start : cable.Finish;
-		const auto selected = _hoveredCableEnd == end && _hoveredCableRoute == cable.Route;
-		_cableEndIcon->SetSize(endpoint.Continuation ? Size2d{ 8u, 3u } : Size2d{ _CableEndSize, _CableEndSize });
-		_cableEndIcon->SetTint(endpoint.Continuation ? glm::vec3(0.55f, 0.60f, 0.65f) : cable.Route.Kind == CableInteraction::RouteKind::Capture
-			? glm::vec3(0.86f, 0.24f, 0.26f) : glm::vec3(0.92f, 0.79f, 0.20f));
-		_cableEndIcon->SetHighlighted(selected && !endpoint.Continuation);
-		const auto iconSize = _cableEndIcon->GetSize();
-		auto iconPos = Position2d{ endpoint.Position.X - static_cast<int>(iconSize.Width / 2u),
-			endpoint.Position.Y - static_cast<int>(iconSize.Height / 2u) };
-		if (endpoint.Continuation && endpoint.HitBounds)
-		{
-			const auto bounds = *endpoint.HitBounds;
-			iconPos.X = std::clamp(iconPos.X, bounds.Left, std::max(bounds.Left, bounds.Right - static_cast<int>(iconSize.Width)));
-			iconPos.Y = std::clamp(iconPos.Y, bounds.Bottom, std::max(bounds.Bottom, bounds.Top - static_cast<int>(iconSize.Height)));
-		}
-		_cableEndIcon->SetPosition(iconPos);
-		_cableEndIcon->Draw(ctx);
-	};
-	for (const auto& cable : cables)
-	{
-		// Plugs indicate connections even when curves cannot be edited.
-		if ((!_loopEditorMode || _CableVisible(cable)) &&
-			cable.Finish.Kind != CableInteraction::EndpointKind::TriggerInput &&
-			cable.Finish.Kind != CableInteraction::EndpointKind::TriggerOutput)
-			drawEnd(cable, CableInteraction::End::Finish);
-	}
-	const auto drawSourceEnds = [this, &ctx, &cables, &drawEnd](const std::shared_ptr<GuiScrollPanel>& scroll,
+void GuiHud::_DrawPanelPlugs(base::DrawContext& ctx)
+{
+	const auto& cables = _PresentedCables().Cables;
+	const auto drawSourceEnds = [this, &ctx, &cables](const std::shared_ptr<GuiScrollPanel>& scroll,
 		CableInteraction::EndpointKind kind)
 	{
 		if (!scroll)
@@ -1235,7 +1245,7 @@ void GuiHud::_DrawCableSockets(base::DrawContext& ctx)
 			static_cast<unsigned int>(clip.Right - clip.Left), static_cast<unsigned int>(clip.Top - clip.Bottom) });
 		for (const auto& cable : cables)
 			if (cable.Start.Kind == kind)
-				drawEnd(cable, CableInteraction::End::Start);
+				_DrawCableEnd(ctx, cable, CableInteraction::End::Start);
 		glCtx.PopScissorRect();
 	};
 	drawSourceEnds(_topAudioScroll, CableInteraction::EndpointKind::AdcSource);
@@ -1250,10 +1260,10 @@ void GuiHud::_DrawCableSockets(base::DrawContext& ctx)
 		{
 			if (cable.Start.Kind == CableInteraction::EndpointKind::TriggerInput ||
 				cable.Start.Kind == CableInteraction::EndpointKind::TriggerOutput)
-				drawEnd(cable, CableInteraction::End::Start);
+				_DrawCableEnd(ctx, cable, CableInteraction::End::Start);
 			if (cable.Finish.Kind == CableInteraction::EndpointKind::TriggerInput ||
 				cable.Finish.Kind == CableInteraction::EndpointKind::TriggerOutput)
-				drawEnd(cable, CableInteraction::End::Finish);
+				_DrawCableEnd(ctx, cable, CableInteraction::End::Finish);
 		}
 		glCtx.PopScissorRect();
 	}
