@@ -975,7 +975,7 @@ void Trigger::SetReceiver(std::shared_ptr<base::ActionReceiver> receiver)
 	ActionSender::SetReceiver(std::move(receiver));
 	_acceptedRouteIdentity.store(_receiver.get(), std::memory_order_release);
 	if (changed) _acceptedRouteRevision.fetch_add(1u, std::memory_order_release);
-	_RefreshNextOverdubSource();
+	NextOverdubSourceInvalid();
 }
 
 bool Trigger::RoutesToStation(const std::shared_ptr<Station>& station) const noexcept
@@ -1024,17 +1024,17 @@ void Trigger::ClearNextOverdubSource()
 	_nextSourceStatus.clear();
 }
 
-void Trigger::_RefreshNextOverdubSource()
+bool Trigger::NextOverdubSourceInvalid()
 {
-	if (!_nextSourceVersion || _nextSourceInvalid) return;
+	if (!_nextSourceVersion || _nextSourceInvalid) return _nextSourceInvalid;
 	const auto revision = _acceptedRouteRevision.load(std::memory_order_acquire);
-	if (revision & 1u) return; // A routing boundary is in progress; admission will retry/reject.
+	if (revision & 1u) return true; // A routing boundary is in progress; admission will retry/reject.
 	const auto station = _nextSourceStation.lock();
 	const auto source = _nextSource.lock();
 	// A staged Station removal temporarily rejects starts. Only an accepted
 	// route change or actual source loss should invalidate the armed choice.
 	if (station && station->MembershipRemoving() && revision == _nextSourceRouteRevision &&
-		station.get() == _acceptedRouteIdentity.load(std::memory_order_acquire)) return;
+		station.get() == _acceptedRouteIdentity.load(std::memory_order_acquire)) return true;
 	if (!station || revision != _nextSourceRouteRevision ||
 		station.get() != _acceptedRouteIdentity.load(std::memory_order_acquire) ||
 		_removingReceiver.load(std::memory_order_acquire) == station.get() ||
@@ -1043,12 +1043,18 @@ void Trigger::_RefreshNextOverdubSource()
 		_nextSourceInvalid = true;
 		_nextSourceStatus = "Next overdub source is no longer available; clear or rebind it";
 	}
+	return _nextSourceInvalid;
 }
 
 std::shared_ptr<LoopTake> Trigger::NextOverdubSource()
 {
-	_RefreshNextOverdubSource();
-	return _nextSourceInvalid ? nullptr : _nextSource.lock();
+	return NextOverdubSourceInvalid() ? nullptr : _nextSource.lock();
+}
+
+std::string Trigger::NextOverdubSourceStatus()
+{
+	if (NextOverdubSourceInvalid() && !_nextSourceInvalid) return "Next overdub source temporarily unavailable";
+	return _nextSourceStatus;
 }
 
 void Trigger::ApplyCaptureRouting(std::shared_ptr<base::ActionReceiver>& receiver,
@@ -1662,7 +1668,7 @@ void Trigger::ProcessStructuralActionsOnJob(
 		}
 	}
 	_publishedCapturePending.store(capturePending, std::memory_order_release);
-	_RefreshNextOverdubSource();
+	NextOverdubSourceInvalid();
 	StructuralCommand command;
 	if (!_structuralCommands.Peek(command))
 		return;

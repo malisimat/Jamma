@@ -1942,6 +1942,8 @@ TEST_F(SceneRoutingIntegrationTest, RejectedStationBatchReopensAllOwnersAfterSep
 		ASSERT_TRUE(trigger->ReceiverRemovalPending());
 		EXPECT_TRUE(stations[0]->MembershipRemoving());
 		EXPECT_TRUE(stations[1]->MembershipRemoving());
+		EXPECT_TRUE(trigger->NextOverdubSourceInvalid());
+		EXPECT_EQ(nullptr, trigger->NextOverdubSource());
 		EXPECT_EQ(stations, scene->SnapshotStations());
 		trigger->ProcessStructuralActionsOnJob(cfg, std::nullopt);
 		trigger->OnTick(utils::Timer::GetTime(), 0u, cfg, std::nullopt, rig->Revision);

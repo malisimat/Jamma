@@ -377,8 +377,8 @@ namespace engine
 		void ClearNextOverdubSource();
 		std::shared_ptr<LoopTake> NextOverdubSource();
 		bool HasExplicitNextOverdubSource() const noexcept { return _nextSourceVersion != 0u; }
-		bool NextOverdubSourceInvalid() { _RefreshNextOverdubSource(); return _nextSourceInvalid; }
-		const std::string& NextOverdubSourceStatus() { _RefreshNextOverdubSource(); return _nextSourceStatus; }
+		bool NextOverdubSourceInvalid();
+		std::string NextOverdubSourceStatus();
 		// Hold the Scene mutex while processing commands so they cannot race Station edits.
 		void ProcessStructuralActionsOnJob(
 			const std::optional<io::UserConfig>& cfg,
@@ -650,7 +650,6 @@ namespace engine
 		std::uint64_t _nextSourceVersionAllocator = 0u;
 		std::uint64_t _nextSourceRouteRevision = 0u;
 		bool _nextSourceInvalid = false;
-		void _RefreshNextOverdubSource();
 		// Written by audio thread (OnTick) and read by event-handler threads
 		// (key/MIDI/serial pumps) during state transitions. Atomic load/store
 		// (relaxed) gives a coherent snapshot without locks on the RT path.
