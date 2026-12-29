@@ -1549,6 +1549,10 @@ TEST(JamFile, PerformanceMixKeepsWetIdentityAndInvertedRange)
 	entry.MidiEnabled = false;
 	fx.Enabled = true;
 	fx.Jobs[1] = {JamFile::KnobJob::Kind::Parameter, 0.7f, 0.1f, 81, "Cutoff", "vst3/test", "wet", "returnA"};
+	jam->Master.Enabled = true;
+	auto& insert = jam->Master.Slots.emplace_back(entry);
+	insert.Id = "limiter";
+	fx.Jobs[2] = {JamFile::KnobJob::Kind::Parameter, 0.f, 1.f, 81, "Cutoff", "vst3/test", "limiter", "master"};
 	jam->Stations[0].FxSend = 0.4f;
 	std::stringstream bytes;
 	ASSERT_TRUE(JamFile::ToStream(*jam, bytes));
@@ -1556,6 +1560,14 @@ TEST(JamFile, PerformanceMixKeepsWetIdentityAndInvertedRange)
 	ASSERT_TRUE(parsed);
 	EXPECT_EQ(parsed->FormatMinor, 1u);
 	EXPECT_EQ(parsed->Fx.Jobs, fx.Jobs);
+	ASSERT_TRUE(parsed->Master.Enabled);
+	ASSERT_EQ(parsed->Master.Slots.size(), 1u);
+	EXPECT_EQ(parsed->Master.Slots[0].Id, "limiter");
+	EXPECT_EQ(parsed->Master.Slots[0].State, insert.State);
+	insert.Id = entry.Id;
+	std::stringstream duplicate;
+	EXPECT_FALSE(JamFile::ToStream(*jam, duplicate));
+	insert.Id = "limiter";
 	ASSERT_EQ(parsed->Fx.Slots.size(), 1u);
 	EXPECT_EQ(parsed->Fx.Slots[0].State, entry.State);
 	ASSERT_EQ(parsed->Stations.size(), 1u);

@@ -68,6 +68,13 @@ namespace vst
 		const std::string& StateId() const noexcept { return _stateId; }
 		void SetStateId(const std::string& id) { if (!id.empty()) _stateId = id; }
 		std::uint64_t AutomationGeneration() const noexcept { return _stateGeneration.load(std::memory_order_acquire); }
+		std::uint64_t ControlGeneration() const noexcept { return _controlGeneration.load(); }
+		void ControlMapChanged() const noexcept
+		{
+			++_controlGeneration;
+			_touchSequence.store(0);
+			++midi::PerformanceAutomation::Revision;
+		}
 		bool IsStateOperationActive() const noexcept
 		{
 			return (_stateAccess.load(std::memory_order_acquire) & ExclusiveState) != 0
@@ -202,6 +209,7 @@ namespace vst
 			++control.Version;
 			control.Value.store((std::uint64_t{id} << 32) |
 				std::bit_cast<std::uint32_t>(std::clamp(value, 0.f, 1.f)) | 0x80000000u);
+			control.Generation.store(ControlGeneration());
 			control.Ticket.store(ticket);
 			++control.Version;
 		}
@@ -217,26 +225,48 @@ namespace vst
 			for (const auto& control : _pendingControls) if (control.Version.load() != control.Consumed.load()) return true;
 			return false;
 		}
-		void ApplyControls() noexcept
+		struct ControlBatch
 		{
-			for (auto& control : _pendingControls)
+			std::uint64_t Versions[4]{}, Tickets[4]{};
+		};
+		virtual bool AttachingEditor() const noexcept { return false; }
+		ControlBatch StageControls() noexcept
+		{
+			ControlBatch batch;
+			if (AttachingEditor()) return batch;
+			for (unsigned i = 0; i < _pendingControls.size(); ++i)
 			{
+				auto& control = _pendingControls[i];
 				const auto version = control.Version.load();
 				if ((version & 1) || version == control.Consumed.load()) continue;
 				const auto word = control.Value.load();
 				const auto ticket = control.Ticket.load();
+				const auto generation = control.Generation.load();
 				if (control.Version.load() != version) continue;
 				const auto native = static_cast<std::uint32_t>(word >> 32);
 				unsigned int index = 0;
-				if (ResolveControl(native, index))
+				if (generation == ControlGeneration() && ResolveControl(native, index))
 				{
 					const auto value = std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
 					SetParameter(index, value);
-					if (ticket && Observed(native) == value) midi::ControlBlock::Applied(ticket);
+					if (ticket && Observed(native) == value) batch.Tickets[i] = ticket;
 				}
-				control.Consumed.store(version);
+				batch.Versions[i] = version;
+			}
+			return batch;
+		}
+		// Only a completed process call consumed its input parameter points.
+		// An interrupted call retries the most recent version next block.
+		void CommitControls(const ControlBatch& batch) noexcept
+		{
+			for (unsigned i = 0; i < _pendingControls.size(); ++i)
+			{
+				if (!batch.Versions[i]) continue;
+				if (batch.Tickets[i]) midi::ControlBlock::Applied(batch.Tickets[i]);
+				_pendingControls[i].Consumed.store(batch.Versions[i]);
 			}
 		}
+		void ApplyControls() noexcept { CommitControls(StageControls()); }
 		virtual bool ResolveControl(std::uint32_t id, unsigned int& index) const noexcept { index = id; return true; }
 		virtual bool HasPendingEditorEdits() const noexcept { return false; }
 	protected:
@@ -312,11 +342,12 @@ namespace vst
 		std::atomic<std::uint64_t> _editRevision{0};
 		// Only verified window-thread editor gestures advance this counter.
 		inline static std::atomic<std::uint64_t> _gestureCounter{0};
-		std::atomic<std::uint64_t> _touchSequence{0}, _touchGeneration{0};
+		mutable std::atomic<std::uint64_t> _controlGeneration{0}, _touchSequence{0};
+		std::atomic<std::uint64_t> _touchGeneration{0};
 		std::atomic<std::uint32_t> _touchId{0};
 		struct PendingMovement
 		{
-			std::atomic<std::uint64_t> Version{0}, Consumed{0}, Value{0}, Ticket{0};
+			std::atomic<std::uint64_t> Version{0}, Consumed{0}, Value{0}, Ticket{0}, Generation{0};
 		};
 		std::array<PendingMovement, 4> _pendingControls{};
 		std::array<std::atomic<std::uint64_t>, 1024> _parameterValues{};

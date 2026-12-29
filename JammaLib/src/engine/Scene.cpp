@@ -54,7 +54,7 @@ Scene::Scene(SceneParams params,
 	_networkService(std::make_unique<ninjam::NinjamNetworkService>())
 {
 	_inputSubsystem->SetManualTriggerRouting(_manualRouting);
-	_inputSubsystem->Knobs().Bind(_audioEngine->Fx, &_stations);
+	_inputSubsystem->Knobs().Bind(_audioEngine->Fx, &_stations, &_audioEngine->Master);
 	_operation.Bind(*_audioEngine, *_inputSubsystem, _rigCoordinator, _userConfig, _sceneIdentity);
 	_operation.BindEffects(_ControlEffects());
 	_operation.InitializeCandidates(user.Audio, user.Midi.Devices);
@@ -414,6 +414,8 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 		for (const auto& take : station->GetLoopTakes())
 			if (!take->FinishMidiRestore()) return std::nullopt;
 	scene->_audioEngine->Fx.Restore(jamStruct.Fx, restoreRate, rigStruct.User.Audio.BufSize, rigStruct.User.Audio.NumChannelsOut);
+	scene->_audioEngine->Master.Restore(jamStruct.Master, restoreRate, rigStruct.User.Audio.BufSize,
+		rigStruct.User.Audio.NumChannelsOut, scene->_audioEngine->Fx.Latency());
 	scene->_inputSubsystem->Knobs().RestoreJobs();
 	if (loaded.HasFrozenRacks) scene->CommitChanges(false);
 	scene->_PublishAudioStations();
@@ -1222,10 +1224,13 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
     DisconnectNinjam();
     if(mode==SessionResetMode::RemoveStationVsts)
         for(const auto& station:SnapshotStations()) if(station && !station->IsRemote()) _windowSubsystem->CloseVstEditorsForStation(station);
-    if (auto rack = _audioEngine->Fx.Current())
-        for (std::size_t i = 0; i < rack->Chain->NumPlugins(); ++i)
-            _windowSubsystem->CloseVstEditorForPlugin(rack->Chain->GetPlugin(i));
-    _audioEngine->Fx.ClearAfterDrain();
+    for (auto* bus : {&_audioEngine->Fx, &_audioEngine->Master})
+    {
+        if (auto rack = bus->Current())
+            for (std::size_t i = 0; i < rack->Chain->NumPlugins(); ++i)
+                _windowSubsystem->CloseVstEditorForPlugin(rack->Chain->GetPlugin(i));
+        bus->ClearAfterDrain();
+    }
     _workspace->ResetRackControls();
     _workspace->ResetSessionEditor();
 	_workspace->CancelBackgroundClick({ _sceneMutex, _stations });
@@ -1395,6 +1400,7 @@ void Scene::Shutdown(Scene* successor)
 	_retiredStations.clear();
 	_audioEngine->Close();
 	_audioEngine->Fx.ClearAfterDrain();
+	_audioEngine->Master.ClearAfterDrain();
 	_contextualKeyboard.ClearAfterReadersStopped();
 	_rigCoordinator.ReleaseAfterReadersStopped();
 

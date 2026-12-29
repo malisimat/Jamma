@@ -289,10 +289,11 @@ bool VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 			}
 		}
 
-		plugin->ApplyControls();
+		const auto controls = plugin->StageControls();
 		plugin->BeginGeneratedMidi();
 		if (mono) plugin->ProcessBlock(buffers[0], numSamples);
 		else plugin->ProcessBlockMulti(buffers, numChannels, numSamples);
+		if (plugin->MidiBlockWasProcessed()) plugin->CommitControls(controls);
 
 		if (instrument && audioEnabled)
 			for (int channel = 0; channel < numChannels; ++channel)
@@ -455,21 +456,23 @@ std::optional<unsigned> VstChain::ProgramLatency() const noexcept
 	return total;
 }
 
-bool VstChain::ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time, unsigned latency) noexcept
+VstChain::ProgramResult VstChain::ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time, unsigned latency) noexcept
 {
-	if (_plugins.empty() || ProgramLatency() != latency) return false;
+	if (_plugins.empty() || ProgramLatency() != latency) return ProgramResult::Invalid;
 	for (const auto& plugin : _plugins)
 	{
 		IVstPlugin::PluginCallGuard guard(*plugin);
-		if (!guard) return false;
+		if (!guard || plugin->AttachingEditor()) return ProgramResult::Interrupted;
 		plugin->UpdateHostTime(time);
 		plugin->BeginMidiBlock(static_cast<std::uint32_t>(time.samplePos), frames);
-		plugin->ApplyControls();
+		const auto controls = plugin->StageControls();
 		plugin->BeginGeneratedMidi();
 		plugin->ProcessBlockMulti(channels, 2, static_cast<int>(frames));
-		if (!plugin->MidiBlockWasProcessed() || !plugin->StereoEffect() || ProgramLatency() != latency) return false;
+		if (!plugin->MidiBlockWasProcessed()) return ProgramResult::Interrupted;
+		plugin->CommitControls(controls);
+		if (!plugin->StereoEffect() || ProgramLatency() != latency) return ProgramResult::Invalid;
 		for (auto i = 0u; i < frames; ++i)
-			if (!std::isfinite(channels[0][i]) || !std::isfinite(channels[1][i])) return false;
+			if (!std::isfinite(channels[0][i]) || !std::isfinite(channels[1][i])) return ProgramResult::Invalid;
 	}
-	return true;
+	return ProgramResult::Complete;
 }

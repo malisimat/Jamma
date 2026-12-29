@@ -140,7 +140,7 @@ namespace io
 			std::array<KnobJob, 4> Jobs{{{KnobJob::Kind::Send}}};
 			bool HasAutomation = false;
 		};
-		Performance Fx;
+		Performance Fx, Master;
 		static bool ValidSavedRouting(const std::vector<VstEntry>& entries,
 			const std::array<midi::MidiChannelRoute, 16>& routes, bool allowMissingIdentities = false);
 

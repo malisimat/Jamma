@@ -69,13 +69,18 @@ namespace midi
 			audio::SendGain* Send = nullptr;
 			const AutomationLane* Lane = nullptr;
 			unsigned int NativeId = 0, Origin = 0, Length = 0;
+			std::uint64_t Generation = 0;
 			double Phase(std::uint32_t start, unsigned frame) const noexcept;
 		};
 		using Routes = std::vector<Route>;
 		static constexpr unsigned MaxRoutes = 64;
 		inline static std::atomic<std::uint64_t> Revision{1};
-		void Rebuild(const std::vector<std::shared_ptr<engine::Station>>& stations, audio::ProgramFx& fx);
-		void Begin() noexcept { _current = _routes.borrow(); }
+		void Rebuild(const std::vector<std::shared_ptr<engine::Station>>& stations, audio::ProgramFx& fx, audio::ProgramFx* master = nullptr);
+		void Begin() noexcept
+		{
+			auto next = _routes.borrow();
+			if (next.ReadSucceeded()) _current = std::move(next);
+		}
 		const Route* For(const audio::SendGain& send) const noexcept;
 		void Parameters(const vst::VstChain& chain, std::uint32_t start, unsigned frames) const noexcept;
 		void Collect() { _routes.collect(); Receipts.Collect(); }

@@ -46,7 +46,8 @@ namespace midi
 			float Expected = 0;
 		};
 		using Stations = std::vector<std::shared_ptr<engine::Station>>;
-		void Bind(audio::ProgramFx& fx, const Stations* stations = nullptr) { _fx = &fx; _stations = stations; }
+		void Bind(audio::ProgramFx& fx, const Stations* stations = nullptr, audio::ProgramFx* master = nullptr)
+		{ _fx = &fx; _stations = stations; _master = master; }
 		void RestoreProfile(const KnobProfile& profile) { _profile = profile; _setup = false; ChangedPorts(); Status.clear(); }
 		void RestoreJobs();
 		void Wire();
@@ -117,6 +118,7 @@ namespace midi
 		std::optional<Assignment> _Find(const Assignment* saved = nullptr) const;
 		bool _Valid(const Assignment& job) const;
 		audio::ProgramFx* _fx = nullptr;
+		audio::ProgramFx* _master = nullptr;
 		std::vector<std::weak_ptr<engine::Station>> _sources;
 		bool _routed = true;
 		std::array<Assignment, 4> _jobs{{{Job::Send}}};

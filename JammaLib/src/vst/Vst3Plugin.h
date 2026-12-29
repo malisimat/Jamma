@@ -146,6 +146,7 @@ namespace vst
 		std::optional<Control> Describe(std::uint32_t id) const override;
 		bool ResolveControl(std::uint32_t id, unsigned int& index) const noexcept override;
 		bool StereoEffect() const noexcept override;
+		bool AttachingEditor() const noexcept override { return _editorOpening.load(std::memory_order_acquire); }
 		unsigned int HostedChannelCount() const noexcept override { return _hostedChannels; }
 		const std::string& Name() const noexcept override { return _name; }
 

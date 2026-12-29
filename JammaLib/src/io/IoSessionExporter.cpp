@@ -655,9 +655,9 @@ namespace io
 		// The lifecycle writer has excluded structural job work and audio/MIDI
 		// readers are stopped. Plugin SDK calls may still pump window messages.
 		std::shared_ptr<const VstSaveState> currentVstState;
-		if (host && !host->Fx.Capture(jam.Fx))
+		if (host && (!host->Fx.Capture(jam.Fx) || !host->Master.Capture(jam.Master)))
 		{
-			appendError("FX rack busy. Retry saving the Jam.");
+			appendError("FX A or Master busy. Retry saving the Jam.");
 			return {};
 		}
 		if (host && !vstState)

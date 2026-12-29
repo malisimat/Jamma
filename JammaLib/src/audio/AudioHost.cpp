@@ -473,8 +473,9 @@ namespace audio
 	void AudioHost::PrepareStream(const AudioStreamParams& params)
 	{
 		// AudioDevice has checked the negotiated geometry and the effective pair.
-		if (!Fx.ReconfigureAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels))
-			throw std::runtime_error("FX A format or latency outside program limits");
+		if (!Fx.ReconfigureAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels) ||
+			!Master.ReconfigureAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels, Fx.Latency()))
+			throw std::runtime_error("FX A or Master format or latency outside program limits");
 		PrepareCaptureCompensation(params);
 		_preparedStreamParams = params;
 		_callbackOutputChannels.store(params.NumOutputChannels, std::memory_order_release);
@@ -1641,7 +1642,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		}
 
 		ApplyPendingRigSnapshotAtAudioBoundary();
-		_preparedStreamParams->ProgramDelay = Fx.Latency();
+		_preparedStreamParams->ProgramDelay = Fx.Latency() + Master.Latency();
 		const auto& audioStreamParams = *_preparedStreamParams;
 		const auto* stationsSnapshotValue = _SelectStationsForCallback();
 		ApplyPendingGroupMuteAtAudioBoundary();
@@ -1866,6 +1867,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			audioStreamParams.NumInputChannels, numSamps, _audioRigRevision, monitorRoutes);
 		if (monitor) dacContext.Monitor = &_liveInputMonitor;
 		midi::ControlBlock movements(Fx.Automation.Receipts, static_cast<std::uint32_t>(blockStartSample), numSamps);
+		if (outBuf) Master.Begin(audioStreamParams.NumOutputChannels, numSamps,
+			audioStreamParams.SampleRate, audioStreamParams.BufSize, static_cast<std::uint32_t>(blockStartSample));
 		if (outBuf && Fx.Begin(audioStreamParams.NumOutputChannels, numSamps,
 			audioStreamParams.SampleRate, audioStreamParams.BufSize, static_cast<std::uint32_t>(blockStartSample))) dacContext.Fx = &Fx;
 		if (outBuf)
@@ -1905,6 +1908,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 				}
 			}
 			Fx.Finish(outBuf, time);
+			Master.FinishMaster(outBuf, time, Fx.Automation);
 		}
 		// Global controls and recording receipts use this block's source
 		// coordinates. Advance the same pinned Station list only afterwards.
@@ -1914,6 +1918,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			std::fill_n(ProgramClick.data(), numSamps, 0.f);
 			MixMetronome(ProgramClick.data(), 1, numSamps, audioStreamParams.SampleRate, liveTiming, timingClock, rateBlock);
 			Fx.DelayClick(ProgramClick.data(), numSamps);
+			Master.DelayClick(ProgramClick.data(), numSamps);
 			for (unsigned i = 0; i < numSamps; ++i)
 				for (unsigned c = 0; c < audioStreamParams.NumOutputChannels; ++c)
 					outBuf[i * audioStreamParams.NumOutputChannels + c] += ProgramClick[i];

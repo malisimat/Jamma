@@ -117,3 +117,8 @@ Do not merge these concepts merely because their numeric units match. Any simpli
 AudioHost owns the session's ProgramFx render boundary. FX A is a shared
 stereo return. Each local Station owns its own send and taps only the audible
 post-master, post-bus-fade contribution to DAC 1/2.
+
+Master is the independent serial stereo rack on DAC 1/2. It follows the
+return sum, including any remote playback on that pair. Its input excludes
+the click and direct monitor. The JAM stores both racks and their parameters.
+The rig owns only physical knob bindings.

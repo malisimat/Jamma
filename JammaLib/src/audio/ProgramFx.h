@@ -125,14 +125,21 @@ namespace audio
 		std::atomic<float> InputPeak{0.f}, ReturnPeak{0.f};
 		std::atomic<bool> Fault{false};
 
-		ProgramFx();
+		explicit ProgramFx(bool serial = false);
 		// One audio reader. BeginSource reuses the same envelope across all buses.
 		bool Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start = 0) noexcept;
 		bool BeginSource(SendGain& send) noexcept;
 		void Tap(std::span<const unsigned int> outputs, const float* samples, float scale,
 			unsigned int count, unsigned int offset) noexcept;
 		void Finish(float* output, const vst::HostTimeState& time) noexcept;
+		void FinishMaster(float* output, const vst::HostTimeState& time, const midi::PerformanceAutomation& controls) noexcept;
+		// Caller has exclusive, drained ownership of both racks.
+		bool SetLiveAfterDrain(ProgramFx& master, bool live, unsigned channels);
 	private:
+		bool _Completed(vst::VstChain::ProgramResult result) noexcept;
+		bool _Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, unsigned block, Geometry format, std::shared_ptr<Rack>& next);
+		void _Install(std::shared_ptr<Rack> next, bool drained);
+		const bool _serial;
 		std::atomic<unsigned> _latency{0};
 		unsigned _alignFrames = 0, _prime = 0;
 		base::PublishedAudioSnapshot<Rack> _rack;
@@ -141,6 +148,7 @@ namespace audio
 		unsigned int _channels = 0, _frames = 0, _ramp = 1;
 		std::uint32_t _start = 0;
 		bool _enabled = false;
+		bool _quarantined = false; // callback only, cleared by a prepared revision
 		bool _formatDirty = false; // device writer only
 		std::uint64_t _sendEpoch = 1;
 	};

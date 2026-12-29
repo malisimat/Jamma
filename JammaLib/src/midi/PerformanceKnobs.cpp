@@ -48,6 +48,8 @@ std::optional<PerformanceKnobs::Assignment> PerformanceKnobs::_Find(const Assign
 	};
 	if (_fx) if (const auto rack = _fx->Current(); rack && !rack->Killed.load())
 		for (std::size_t i = 0; i < rack->Chain->NumPlugins(); ++i) probe(rack->Chain->GetPlugin(i), "returnA");
+	if (_master) if (const auto rack = _master->Current(); rack && !rack->Live)
+		for (std::size_t i = 0; i < rack->Chain->NumPlugins(); ++i) probe(rack->Chain->GetPlugin(i), "master");
 	if (!result && _stations) for (const auto& station : *_stations)
 	{
 		if (!station || station->IsRemote() || station->MembershipRemoving() ||
@@ -75,10 +77,12 @@ bool PerformanceKnobs::_Valid(const Assignment& job) const
 	if (!plugin || !plugin->IsLoaded() || plugin->StateId() != job.PluginId) return false;
 	const auto descriptor = plugin->Describe(job.Index);
 	if (!descriptor || job.Class != descriptor->Class || job.Name != descriptor->Name) return false;
-	if (job.Scope == "returnA")
+	if (job.Scope == "returnA" || job.Scope == "master")
 	{
-		const auto rack = _fx->Current();
-		return rack && !rack->Live && !rack->Killed.load() && !_fx->Fault.load() && rack->Chain->ContainsPlugin(plugin.get());
+		const auto* bus = job.Scope == "master" ? _master : _fx;
+		if (!bus) return false;
+		const auto rack = bus->Current();
+		return rack && !rack->Live && !rack->Killed.load() && !bus->Fault.load() && rack->Chain->ContainsPlugin(plugin.get());
 	}
 	if (_stations) for (const auto& s : *_stations) if (!s->MembershipRemoving() && s->Id() == job.StationId)
 	{
@@ -323,7 +327,7 @@ void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std:
 		const auto mapped = std::clamp(relative ? *before + travel : travel, 0.f, 1.f);
 		unsigned index = 0;
 		vst::IVstPlugin::PluginCallGuard guard(*plugin);
-		if (!guard || !plugin->ResolveControl(job.Index, index)) return;
+		if (!guard || !_Valid(job) || !plugin->ResolveControl(job.Index, index)) return;
 		const auto value = job.Low + mapped * (job.High - job.Low);
 		const auto now = sample ? sample : _now;
 		MidiRouter::RefreshAutomationSuppression(plugin.get(), index, now, now + _rate * 4 / 5);
@@ -449,7 +453,7 @@ void PerformanceKnobs::_RefreshAutomation()
 	_revision = revision;
 	_owners.clear();
 	for (const auto& station : *_stations) _owners.push_back(station.get());
-	_fx->Automation.Rebuild(*_stations, *_fx);
+	_fx->Automation.Rebuild(*_stations, *_fx, _master);
 	if (_fx->Automation.Conflict) Status = "Conflicting or excess automation lanes parked";
 	if (!_temporary) for (auto& job : _jobs) if (job.Kind == Job::Parameter && !_Valid(job))
 		if (auto found = _Find(&job)) job = *found;
@@ -467,7 +471,7 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(un
 		if (!plugin) return {};
 		vst::IVstPlugin::PluginCallGuard guard(*plugin);
 		if (!guard || !plugin->ResolveControl(job.Index, result->HostIndex)) return {};
-		if (job.Scope != "returnA")
+		if (job.Scope != "returnA" && job.Scope != "master")
 		{
 			if (job.Scope == "live") return {};
 			for (const auto& station : *_stations) if (station->Id() == job.StationId)
@@ -565,7 +569,7 @@ void PerformanceKnobs::_Commit(const Movement& movement, double frame)
 	if (std::find(takes.begin(), takes.end(), take) == takes.end() ||
 		std::find(loops.begin(), loops.end(), loop) == loops.end()) return;
 	const auto plugin = target.Plugin.lock();
-	const bool shared = target.Kind != Job::Parameter || target.Scope == "returnA";
+	const bool shared = target.Kind != Job::Parameter || target.Scope == "returnA" || target.Scope == "master";
 	const auto matches = [&](const AutomationMapping& mapping) {
 		const auto& saved = mapping.SavedTarget;
 		if (shared && (saved.Scope != target.Scope || saved.PluginId != target.PluginId)) return false;
@@ -591,7 +595,7 @@ void PerformanceKnobs::_Commit(const Movement& movement, double frame)
 						continue;
 					}
 					const auto& scope = lane.Mapping.SavedTarget.Scope;
-					if (scope == "stationSend" || scope == "returnA" || scope == "trim") ++sharedCount;
+					if (scope == "stationSend" || scope == "returnA" || scope == "master" || scope == "trim") ++sharedCount;
 					if (!matches(lane.Mapping)) continue;
 					if (timeline != loop || exact) { Status = "Live only - target already automated"; return; }
 					exact = &lane;

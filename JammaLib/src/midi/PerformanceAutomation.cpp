@@ -12,12 +12,13 @@ double PerformanceAutomation::Route::Phase(std::uint32_t start, unsigned frame) 
 	return std::fmod(position, static_cast<double>(Length)) / Length;
 }
 
-void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::Station>>& stations, audio::ProgramFx& fx)
+void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::Station>>& stations, audio::ProgramFx& fx, audio::ProgramFx* master)
 {
 	Receipts.Prune(stations);
 	Conflict = false;
 	auto routes = std::make_shared<Routes>();
-	const auto rack = fx.Current();
+	const auto wet = fx.Current();
+	const auto insert = master ? master->Current() : nullptr;
 	for (const auto& station : stations)
 	{
 		if (!station || station->IsRemote() || station->MembershipRemoving()) continue;
@@ -36,15 +37,19 @@ void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::St
 					route.Length = loop->CompletedLengthForEditor();
 					if (target.Scope == "stationSend" && target.PluginId == station->Id()) route.Send = &station->FxSend;
 					else if (target.Scope == "trim" && target.PluginId == "returnA") route.Send = &fx.Trim;
-					else if (target.Scope == "returnA" && rack)
+					else if (target.Scope == "returnA" || target.Scope == "master")
 					{
+						const auto& rack = target.Scope == "master" ? insert : wet;
+						if (!rack) continue;
 						for (std::size_t slot = 0; slot < rack->Chain->NumPlugins(); ++slot)
 						{
 							const auto plugin = rack->Chain->GetPlugin(slot);
 							if (!plugin || plugin->StateId() != target.PluginId) continue;
+							const auto generation = plugin->ControlGeneration();
 							const auto control = plugin->Describe(target.NativeId);
 							if (!control || control->Name != target.Name || control->Class != target.Class) continue;
 							route.Plugin = plugin;
+							route.Generation = generation;
 							route.NativeId = target.NativeId;
 						}
 					}
@@ -75,7 +80,7 @@ void PerformanceAutomation::Parameters(const vst::VstChain& chain, std::uint32_t
 		if (!plugin || !chain.ContainsPlugin(plugin) || route.Take->IsCaptureCancelled()) continue;
 		vst::IVstPlugin::PluginCallGuard guard(*plugin);
 		unsigned index = 0;
-		if (!guard || !plugin->ResolveControl(route.NativeId, index) ||
+		if (!guard || plugin->ControlGeneration() != route.Generation || !plugin->ResolveControl(route.NativeId, index) ||
 			MidiRouter::IsParameterSuppressed(plugin, index, start + frames - 1)) continue;
 		std::uint16_t cursor = 0;
 		if (const auto value = route.Lane->ValueAtCursor(route.Phase(start, frames - 1), cursor))

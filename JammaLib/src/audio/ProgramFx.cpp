@@ -74,7 +74,7 @@ float SendGain::Next(float target, unsigned int duration) noexcept
 	return _current;
 }
 
-ProgramFx::ProgramFx() :
+ProgramFx::ProgramFx(bool serial) : _serial(serial),
 	_left(constants::MaxBlockSize), _right(constants::MaxBlockSize), _envelope(constants::MaxBlockSize)
 {
 	Trim.SeedAfterDrain(0.25118864f);
@@ -125,6 +125,14 @@ void ProgramFx::DelayClick(float* mono, unsigned frames) noexcept
 
 bool ProgramFx::Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate, unsigned int block, Geometry format)
 {
+	std::shared_ptr<Rack> next;
+	if (!_Prepare(std::move(chain), rate, block, format, next)) return false;
+	_Install(std::move(next), format.Drained);
+	return true;
+}
+
+bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, unsigned block, Geometry format, std::shared_ptr<Rack>& next)
+{
 	if (!chain || !rate || !block || block > constants::MaxBlockSize || chain->NumPlugins() > MaxSlots) return false;
 	const auto reported = chain->ProgramLatency();
 	if (!reported || (*reported && !format.Channels && !format.Drained)) return false;
@@ -140,7 +148,7 @@ bool ProgramFx::Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate,
 	if (old && !keepKilled && (old->Killed.load() || (!format.Drained && (old->Rate != rate || old->Block != block))))
 		for (std::size_t i = 0; i < chain->NumPlugins(); ++i)
 			if (old->Chain->ContainsPlugin(chain->GetPlugin(i).get())) return false;
-	auto next = std::make_shared<Rack>();
+	next = std::make_shared<Rack>();
 	next->Chain = std::move(chain);
 	next->Rate = rate;
 	next->Block = block;
@@ -159,21 +167,43 @@ bool ProgramFx::Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate,
 			catch (const std::bad_alloc&) { return false; }
 		}
 	}
+	return true;
+}
+
+void ProgramFx::_Install(std::shared_ptr<Rack> next, bool drained)
+{
+	const auto latency = next->Latency;
 	if (auto prior = _rack.exchange(std::move(next)))
 		for (std::size_t i = 0; i < prior->Chain->NumPlugins(); ++i)
 			if (auto plugin = prior->Chain->GetPlugin(i); plugin && !_rack.load()->Chain->ContainsPlugin(plugin.get()))
 				vst::QueueForUiThreadDestroy(std::move(plugin));
-	if (format.Drained)
+	if (drained)
 	{
 		// Pin the first compatible graph before reopening admission. Even a
 		// racing same-delay edit on the first block can then keep old timing.
 		_active = _rack.borrow();
+		_quarantined = false;
 		++_sendEpoch;
 		Trim.ResetRamp();
 		_prime = latency;
 		_latency = latency;
 	}
 	Fault = false;
+}
+
+bool ProgramFx::SetLiveAfterDrain(ProgramFx& master, bool live, unsigned channels)
+{
+	std::shared_ptr<Rack> wet, insert;
+	const auto prepare = [&](ProgramFx& bus, unsigned other, std::shared_ptr<Rack>& next) {
+		const auto old = bus.Current();
+		if (!old) return true;
+		if (!bus._Prepare(old->Chain, old->Rate, old->Block, {channels, true, live, other}, next)) return false;
+		next->Enabled.store(old->Enabled.load());
+		return true;
+	};
+	if (!prepare(*this, 0, wet) || !prepare(master, wet ? wet->Latency : 0, insert)) return false;
+	if (wet) _Install(std::move(wet), true);
+	if (insert) master._Install(std::move(insert), true);
 	return true;
 }
 
@@ -203,6 +233,7 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 	if (lease.ReadSucceeded() && lease.get() != _active.get())
 	{
 		_active = std::move(lease);
+		_quarantined = false;
 		++_sendEpoch;
 		Trim.ResetRamp();
 	}
@@ -224,13 +255,13 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 	const bool wasEnabled = _enabled;
 	_enabled = _active->Enabled.load() && !_active->Killed.load();
 	if (!_enabled && wasEnabled) ++_sendEpoch;
-	const bool ready = channels >= 2 && frames && frames <= block && frames <= _left.size() &&
+	const bool ready = !_quarantined && channels >= 2 && frames && frames <= block && frames <= _left.size() &&
 		_active->Rate == rate && _active->Block == block && _active->Chain->ProgramLatency() == _active->Latency &&
 		(!_active->Latency || _alignFrames);
 	Fault.store(!ready);
-	if (!ready) { _active->Enabled.store(false); Trim.ResetRamp(); }
+	if (!ready) { _quarantined = true; _active->Enabled.store(false); Trim.ResetRamp(); }
 	// VST3 needs process() to deliver editor edits even during wet setup.
-	if (!ready || (!_enabled && Trim.Silent() && (_active->Killed.load() || !_active->Chain->PendingProgramEdits())))
+	if (!ready || (!_serial && !_enabled && Trim.Silent() && (_active->Killed.load() || !_active->Chain->PendingProgramEdits())))
 	{
 		_active->Quiet.store(true);
 		InputPeak = ReturnPeak = 0.f;
@@ -268,6 +299,22 @@ void ProgramFx::Tap(std::span<const unsigned int> outputs, const float* samples,
 	}
 }
 
+bool ProgramFx::_Completed(vst::VstChain::ProgramResult result) noexcept
+{
+	using Result = vst::VstChain::ProgramResult;
+	if (result == Result::Complete) return true;
+	if (result == Result::Invalid)
+	{
+		_quarantined = true;
+		_active->Enabled = false;
+	}
+	_prime = _active->Latency;
+	Fault = true;
+	Trim.ResetRamp();
+	ReturnPeak = 0.f;
+	return false;
+}
+
 void ProgramFx::Finish(float* output, const vst::HostTimeState& time) noexcept
 {
 	if (_alignFrames) _active->Delay->Process(output, _alignFrames);
@@ -279,14 +326,7 @@ void ProgramFx::Finish(float* output, const vst::HostTimeState& time) noexcept
 	float* wet[] = {_left.data(), _right.data()};
 	auto& chain = *_active->Chain;
 	Automation.Parameters(chain, _start, _frames);
-	if (!chain.ProcessProgram(wet, _frames, time, _active->Latency))
-	{
-		Fault.store(true);
-		_active->Enabled.store(false);
-		Trim.ResetRamp();
-		ReturnPeak.store(0.f);
-		return;
-	}
+	if (!_Completed(chain.ProcessProgram(wet, _frames, time, _active->Latency))) return;
 	if (!_enabled && Trim.Silent()) { ReturnPeak.store(0.f); return; }
 	if (_enabled && !Trim.Replay(Automation.For(Trim), _envelope.data(), _frames, _ramp, _start)) Trim.Render(_envelope.data(), _frames, _ramp, _start);
 	for (unsigned int i = 0; i < _frames; ++i)
@@ -302,6 +342,39 @@ void ProgramFx::Finish(float* output, const vst::HostTimeState& time) noexcept
 	}
 	_prime -= std::min(_prime, _frames);
 	ReturnPeak.store(peak);
+}
+
+void ProgramFx::FinishMaster(float* output, const vst::HostTimeState& time, const midi::PerformanceAutomation& controls) noexcept
+{
+	float peak = 0.f;
+	for (unsigned i = 0; i < _frames; ++i)
+	{
+		_left[i] = output[i * _channels];
+		_right[i] = output[i * _channels + 1];
+		peak = std::max({peak, std::abs(_left[i]), std::abs(_right[i])});
+	}
+	// Keep the bypass continuously primed, including through a failed block.
+	// Only the matched dry and the other stems pass through this host delay.
+	if (_alignFrames) _active->Delay->Process(output, _alignFrames);
+	if (!_frames) return;
+	InputPeak = peak;
+	float* pair[] = {_left.data(), _right.data()};
+	auto& chain = *_active->Chain;
+	controls.Parameters(chain, _start, _frames);
+	if (!_Completed(chain.ProcessProgram(pair, _frames, time, _active->Latency))) return;
+	peak = 0.f;
+	for (unsigned i = 0; i < _frames; ++i)
+	{
+		const auto mix = i < _prime ? 0.f : Trim.Next(_enabled ? 1.f : 0.f, _ramp);
+		for (unsigned c = 0; c < 2; ++c)
+		{
+			auto& sample = output[i * _channels + c];
+			if (mix > 0.f) sample = std::lerp(sample, pair[c][i], mix);
+			peak = std::max(peak, std::abs(sample));
+		}
+	}
+	_prime -= std::min(_prime, _frames);
+	ReturnPeak = peak;
 }
 
 bool ProgramFx::Capture(io::JamFile::Performance& out) const

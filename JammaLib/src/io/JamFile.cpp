@@ -47,7 +47,7 @@ public:
 		return true;
 	}
 
-	static bool ReadFx(const Json::JsonPart& json, Performance& fx)
+	static bool ReadFx(const Json::JsonPart& json, Performance& fx, Performance& master)
 	{
 		if (Json::Value<unsigned long>(json, "version") != 1 ||
 			Json::Value<std::string>(json, "targeting") != "wholeStation") return false;
@@ -55,20 +55,32 @@ public:
 		const auto jobs = Json::Array<Json::JsonPart>(Json::Field(json, "knobs"));
 		if (!rack || !jobs || jobs->size() != 4 || !Gain(*rack, "trim", fx.Trim)) return false;
 		const auto muted = Json::Get<bool>(*rack, "muted");
-		const auto slots = Json::ArrayOrEmpty<Json::JsonPart>(Json::Field(*rack, "slots"));
-		if (!muted || !slots || slots->size() > 8) return false;
+		if (!muted) return false;
 		fx.Enabled = !*muted;
 		fx.WetId = Json::Value<std::string>(*rack, "wetSlotId");
 		std::size_t bytes = 0;
-		for (const auto& object : *slots)
+		const auto readSlots = [&](const Json::JsonPart& group, Performance& bus) {
+			const auto slots = Json::ArrayOrEmpty<Json::JsonPart>(Json::Field(group, "slots"));
+			if (!slots || slots->size() > 8) return false;
+			for (const auto& object : *slots)
+			{
+				auto entry = VstEntry::FromJson(object);
+				if (!entry || entry->Id.empty() || entry->Id.size() > 256 || !entry->Frozen.empty() || entry->ProgramClass.empty() ||
+					!entry->GroupId.empty() || entry->MidiEnabled || !Json::Get<std::string>(object, "state") ||
+					(bytes += entry->State.size()) > 64u * 1024u * 1024u ||
+					(!entry->State.empty() && VstEntry::EncodeState(entry->DecodeState()) != entry->State)) return false;
+				bus.Slots.push_back(std::move(*entry));
+			}
+			return true;
+		};
+		if (!readSlots(*rack, fx)) return false;
+		if (Json::Field(json, "master"))
 		{
-			auto entry = VstEntry::FromJson(object);
-			if (!entry || entry->Id.empty() || entry->Id.size() > 256 || !entry->Frozen.empty() || entry->ProgramClass.empty() ||
-				!entry->GroupId.empty() || entry->MidiEnabled || !Json::Get<std::string>(object, "state") ||
-				(bytes += entry->State.size()) > 64u * 1024u * 1024u ||
-				(!entry->State.empty() && VstEntry::EncodeState(entry->DecodeState()) != entry->State)) return false;
-			for (const auto& prior : fx.Slots) if (prior.Id == entry->Id) return false;
-			fx.Slots.push_back(std::move(*entry));
+			const auto insert = Json::Get<Json::JsonPart>(json, "master");
+			if (!insert || !readSlots(*insert, master)) return false;
+			const auto enabled = Json::Get<bool>(*insert, "enabled");
+			if (!enabled || (*enabled && master.Slots.empty())) return false;
+			master.Enabled = *enabled;
 		}
 		if (fx.Slots.empty() ? fx.Enabled || !fx.WetId.empty() : fx.Slots.front().Id != fx.WetId) return false;
 		for (unsigned i = 0; i < 4; ++i)
@@ -92,9 +104,11 @@ public:
 				job.LoopId = Json::Value<std::string>(part, "loopId");
 				const auto id = Json::Get<unsigned long>(part, "parameterId");
 				if (!id || job.Class.empty() || job.Name.empty() || job.PluginId.empty() ||
+					job.StationId.size() > 256 || job.TakeId.size() > 256 || job.LoopId.size() > 256 ||
+					job.PluginId.size() > 256 || job.Class.size() > 1024 || job.Name.size() > 1024 ||
 					!Gain(part, "min", job.Low) || !Gain(part, "max", job.High) || job.Low == job.High ||
-					(job.Scope != "returnA" && job.Scope != "station" && job.Scope != "take" && job.Scope != "loop") ||
-					(job.Scope == "returnA") != job.StationId.empty() ||
+					(job.Scope != "returnA" && job.Scope != "master" && job.Scope != "station" && job.Scope != "take" && job.Scope != "loop") ||
+					(job.Scope == "returnA" || job.Scope == "master") != job.StationId.empty() ||
 					(job.Scope == "loop" || job.Scope == "take") == job.TakeId.empty() ||
 					(job.Scope == "loop") == job.LoopId.empty()) return false;
 				job.Index = *id;
@@ -655,7 +669,7 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 	if (performance || Json::Field(*json, "performanceFx"))
 	{
 		const auto block = Json::Get<Json::JsonPart>(*json, "performanceFx");
-		if (!performance || !block || !Reader::ReadFx(*block, jam.Fx)) return std::nullopt;
+		if (!performance || !block || !Reader::ReadFx(*block, jam.Fx, jam.Master)) return std::nullopt;
 	}
 
 	if (const auto stations = Reader::MaterialArray(Json::Field(*json, "stations")))
@@ -1105,7 +1119,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 
 	ss << "{";
 	const auto& fx = jam.Fx;
-	const bool performance = fx.HasAutomation || !fx.Slots.empty() || fx.Trim != Performance::InitialTrim ||
+	const bool performance = !jam.Master.Slots.empty() || fx.HasAutomation || !fx.Slots.empty() || fx.Trim != Performance::InitialTrim ||
 		fx.Jobs != Performance{}.Jobs || std::any_of(jam.Stations.begin(), jam.Stations.end(), [](const auto& owner) { return owner.FxSend != 0; });
 	ss << kvStr("formatVersion", performance ? "1.1.0" : jam.FormatMajor == 1u ? "1.0.1" : "0.3.0") << ",";
 	if (performance)
@@ -1113,6 +1127,8 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 		ss << quoted("performanceFx") << ":{" << kvUlong("version",1) << "," << kvStr("targeting","wholeStation")
 			<< "," << quoted("returnA") << ":{" << kvBool("muted", !fx.Enabled) << "," << kvDouble("trim",fx.Trim)
 			<< "," << kvStr("wetSlotId",fx.WetId) << "," << quoted("slots") << ":" << vstChainToJson(fx.Slots)
+			<< "}," << quoted("master") << ":{" << kvBool("enabled", jam.Master.Enabled)
+			<< "," << quoted("slots") << ":" << vstChainToJson(jam.Master.Slots)
 			<< "}," << quoted("knobs") << ":[";
 		for (unsigned i = 0; i < 4; ++i)
 		{

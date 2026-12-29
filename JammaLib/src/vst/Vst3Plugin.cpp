@@ -945,6 +945,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	{
 		if (!_impl->BuildParameterMaps())
 			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
+		else ControlMapChanged();
 		_impl->controller->setComponentHandler(_impl->componentHandler.get());
 
 		IMidiMapping* rawMidiMapping = nullptr;
@@ -1773,6 +1774,7 @@ void Vst3Plugin::PollPendingControllerChanges() const noexcept
 		// GetParameter/OnControllerEdit.
 		if (!_impl->BuildParameterMaps())
 			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
+		else ControlMapChanged();
 	}
 
 	if (_impl->paramValuesRefreshRequested.exchange(false, std::memory_order_acq_rel))
@@ -1896,6 +1898,7 @@ bool Vst3Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
 		// Restored programs may change parameter IDs or MIDI-CC assignments.
 		if (!_impl->BuildParameterMaps())
 			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
+		else ControlMapChanged();
 		if (_impl->midiMapping)
 		{
 			if (!_impl->RebuildMidiControllerMap())

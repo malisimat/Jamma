@@ -71,10 +71,18 @@ Open **FX A** and use **+** to load a stereo effect. The first effect must
 produce wet audio only. Disable its internal dry signal and internal bypass
 before clicking **Confirm 100% wet**. Click a slot to open the editor, drag
 its handle to move it, or Alt-click to remove it. Structural edits mute the
-return until confirmed again. This first stage accepts zero reported latency.
+return until confirmed again. Pause audio before editing racks if processing latency will change.
 
 Select a local Station. The left slider sends its final playback on DAC 1/2
 to the common return, and the right slider trims the wet sum. **Zero send**
 closes the input while repeats continue. Other DACs, direct ADC monitoring,
 the click, NINJAM export and loop capture bypass the return. Performance
 recording includes the return.
+
+Open **Master** for the independent serial chain on 1/2. Load an insert, then
+click **Enable Master**. Master also processes remote audio. **Bypass Master**
+keeps the same timing. **Live** suspends both racks and removes their delay
+while audio is paused. After a lookahead change pause and click **Re-align**,
+then enable the rack again. Click an unavailable slot to relink the original
+effect, or Alt-click to remove it. Ctrl+W and Insert work on Master parameters
+with a selected completed MIDI timeline.

@@ -102,6 +102,8 @@ TIMING AND MIDI CHANNELS
     Hold PageUp+PageDown together to reset to unchanged. These and Insert also work
     globally outside the console; the E editor consumes its contextual key input.
   Hold Insert               Record MIDI/plugin automation while held.
+  FX A / Master             Use a fully wet return. Master inserts on DAC 1/2.
+  Live                      Pause first to suspend both and reclaim delay.
   Ctrl+W                    Wire last editor touch to the next performance knob.
   Ctrl+Shift+X              Clear the targeted MIDI loop's selected automation lane.
   Ctrl+Shift+[ / Ctrl+Shift+]  Select the previous/next automation lane (wraps).

@@ -109,3 +109,14 @@ The 1.1.0 JAM manifest adds performanceFx and owner gains. Native MIDI 0.6
 carries explicit scope tags and native parameter identity for performance
 curves. Saves without extended targets retain 0.5 sidecars. Legacy CC lanes
 still dispatch independently of connected controllers.
+
+### Master and shared return
+
+AudioHost starts both rack snapshots before rendering Stations. After export
+it finishes FX A, then processes Master on the combined pair. Each rack owns
+a fixed planar scratch pair and a bounded, preallocated alignment history.
+Master uses the shared performance automation snapshot even with FX A empty.
+An ordinary bypass keeps the insert running with its matched dry line ready.
+Only a drained writer may reclaim the processing delay or rebuild geometry.
+JAM 1.1 stores the optional `performanceFx.master` object with `enabled`
+and ordered `slots`. The MIDI sidecar preserves a distinct `master` scope.

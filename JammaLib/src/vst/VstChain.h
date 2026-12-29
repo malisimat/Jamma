@@ -32,7 +32,8 @@ namespace vst
 		bool PendingProgramEdits() const noexcept;
 		std::optional<unsigned> ProgramLatency() const noexcept;
 		bool CanProcessProgram() const noexcept { return ProgramLatency().has_value(); }
-		bool ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time, unsigned latency = 0) noexcept;
+		enum class ProgramResult { Complete, Interrupted, Invalid };
+		ProgramResult ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time, unsigned latency = 0) noexcept;
 		bool ProcessRack(float* const* channels, float* const* instrumentScratch,
 			int numChannels, int numSamples, bool routeMidi = true) noexcept;
 		// Preserve the mono host adapter (including its established output folding).
