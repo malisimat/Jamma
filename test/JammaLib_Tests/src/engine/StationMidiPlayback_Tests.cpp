@@ -1301,6 +1301,40 @@ TEST(StationMidiInstrument, RejectedPlaybackReleasePreservesVelocity)
 	EXPECT_EQ(23u, plugin->ProcessedEvents[1].data2);
 }
 
+TEST(StationMidiInstrument, RemovingAudioInstrumentReleasesItsRecordedVoiceAndKeepsMidiSource)
+{
+	auto station = MakeStation("remove-host");
+	auto take = MakeMidiTake("mixed");
+	take->Record({}, station->Name(), {0u}, {"keys"});
+	take->Play(0, 10000, 0);
+	auto source = take->GetMidiLoops().front();
+	const std::array notes{MidiEvent{0u, 0xb0u, 64u, 127u}, MidiEvent::MakeNoteOn(1, 0, 43, 100)};
+	source->ReplaceRecordedEvents(notes.data(), notes.size(), 10000);
+	auto host = take->AddLoop(0, station->Id());
+	auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+	ASSERT_TRUE(plugin->Load(L"", 44100.f, 128u, 1u));
+	plugin->RenderRole = vst::RenderRole::Instrument;
+	plugin->SetStateId("host");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	const io::JamFile::MidiStreamRack rack{{{"host.dll", false, {}, "host"}}, "host"};
+	ASSERT_TRUE(host->InstallCapturedRack(rack, 0u, source->Id(), chain, [] { return true; }));
+	take->CommitChanges();
+	station->AddTake(take);
+	station->CommitChanges();
+	RenderStationBlock(station, 0);
+	ASSERT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.IsNoteOn(); }));
+	plugin->ProcessedEvents.clear();
+	auto edit = take->PrepareChildRemoval({host}, {});
+	ASSERT_TRUE(edit && station->RemoveChildren(take, *edit));
+	RenderStationBlock(station, 128);
+	RenderStationBlock(station, 256);
+	EXPECT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.IsNoteOff() && e.data1 == 43; }));
+	EXPECT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.status == 0xb0 && e.data1 == 64 && e.data2 == 0; }));
+	ASSERT_EQ(1u, take->GetMidiLoops().size());
+	EXPECT_EQ(source, take->GetMidiLoops().front());
+}
+
 TEST(StationMidiInstrument, RemovingStreamRetriesItsHeldNoteAndPedalThroughOldBinding)
 {
 	auto station = MakeStation("remove-stream");

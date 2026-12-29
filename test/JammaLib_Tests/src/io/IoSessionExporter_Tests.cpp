@@ -1038,6 +1038,90 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	std::filesystem::remove_all(dir);
 }
 
+TEST(IoSessionExporter, MixedTakeReloadsTheRemainingKindWithItsMediaAndAutomation)
+{
+	for (bool keepMidi : {false, true})
+	{
+		auto station = IoSessionExporterTest::MakeStation("mixed");
+		auto take = IoSessionExporterTest::MakeTake("mixed-take");
+		auto loop = IoSessionExporterTest::MakeAudioLoop(128, 0, 8, .001f);
+		take->AddLoop(loop);
+		LoopTake::MidiExportState midiState;
+		midiState.LoopLengthSamps = 128;
+		auto& stream = midiState.Streams.emplace_back();
+		stream.Id = "keys";
+		stream.Device = "keyboard";
+		stream.Channel = 3;
+		stream.Loop.LoopLengthSamps = 128;
+		stream.Loop.EventCount = 2;
+		stream.Loop.Events[0] = MidiEvent::MakeNoteOn(32, 3, 60, 91);
+		stream.Loop.Events[1] = MidiEvent::MakeNoteOff(64, 3, 60);
+		auto& lane = stream.Loop.AutomationLanes[0];
+		lane.MatchKey = midi::AutomationMapping::MakeEditorMatchKey();
+		lane.SavedTarget.Scope = "station";
+		lane.SavedTarget.PluginId = "offline";
+		lane.Points[0] = {0.f, .25f};
+		lane.PointCount = 1;
+		ASSERT_TRUE(take->RestoreMidiFromExport(midiState));
+		take->CommitChanges();
+		station->AddTake(take);
+		station->CommitChanges();
+		auto edit = keepMidi ? take->PrepareChildRemoval({loop}, {}) :
+			take->PrepareChildRemoval({}, {take->GetMidiLoops().front()});
+		ASSERT_TRUE(edit && station->RemoveChildren(take, *edit));
+		Quantiser quantiser;
+		quantiser.SetClock(std::make_shared<utils::Timer>());
+		quantiser.ApplyTiming({16u, 128ul, 8u, 120.f, 4u}, "mixed removal fixture");
+		std::mutex mutex;
+		audio::AudioStreamParams streamParams{};
+		streamParams.SampleRate = 48000;
+		streamParams.NumOutputChannels = 2;
+		const auto dir = IoSessionExporterTest::MakeDirectory();
+		ASSERT_TRUE(io::IoSessionExporter::ExportSessionToDirectory({station}, {}, quantiser,
+			io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, streamParams, nullptr, mutex, nullptr, dir.wstring()));
+		auto saved = IoSessionExporterTest::ReadManifest(dir / "session.jam");
+		ASSERT_TRUE(saved);
+		StationParams params;
+		params.Size = {200, 200};
+		auto loaded = Station::FromFile(params, Station::GetMixerParams(params.Size, audio::MergeMixBehaviourParams{}),
+			saved->Stations.at(0), dir.wstring());
+		ASSERT_TRUE(loaded);
+		(*loaded)->SetupBuffers(64);
+		(*loaded)->CommitChanges();
+		ASSERT_EQ(1u, (*loaded)->GetLoopTakes().size());
+		auto restored = (*loaded)->GetLoopTakes().front();
+		EXPECT_EQ(keepMidi, restored->GetLoops().empty());
+		EXPECT_EQ(!keepMidi, restored->GetMidiLoops().empty());
+		if (keepMidi)
+		{
+			LoopTake::MidiExportState result;
+			ASSERT_TRUE(restored->SnapshotMidiForExport(result));
+			ASSERT_EQ(1u, result.Streams.size());
+			EXPECT_EQ(stream.Id, result.Streams.front().Id);
+			EXPECT_EQ(stream.Device, result.Streams.front().Device);
+			EXPECT_EQ(stream.Channel, result.Streams.front().Channel);
+			EXPECT_EQ(2u, result.Streams.front().Loop.EventCount);
+			const auto& retained = result.Streams.front().Loop.AutomationLanes[0];
+			ASSERT_EQ(1u, retained.PointCount);
+			EXPECT_EQ("offline", retained.SavedTarget.PluginId);
+			EXPECT_FLOAT_EQ(.25f, retained.Points[0].second);
+			test::MidiLoopCapturingOutputSink sink;
+			restored->ReadMidiBlock(0u, 128u, sink);
+			EXPECT_TRUE(std::ranges::any_of(sink.events, [](const auto& note) {
+				return note.event.IsNoteOn() && note.event.data1 == 60;
+			}));
+		}
+		else
+		{
+			ASSERT_EQ(1u, restored->GetLoops().size());
+			EXPECT_EQ(loop->Id(), restored->GetLoops().front()->Id());
+			auto samples = test::station_midi::RenderStationAudioBlock(*loaded, 0u, 64u);
+			EXPECT_TRUE(std::ranges::any_of(samples, [](float sample) { return sample != 0.f; }));
+		}
+		std::filesystem::remove_all(dir);
+	}
+}
+
 TEST(IoSessionExporter, ChildRemovalKeepsStereoLaneIdentityAndStationSendsOnReload)
 {
 	for (unsigned removed : {0u, 1u, 2u})
