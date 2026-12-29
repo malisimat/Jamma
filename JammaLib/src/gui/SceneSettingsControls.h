@@ -115,7 +115,7 @@ namespace gui
 		void RefreshAudioPause(bool paused, bool enabled);
 		void RefreshOutputRecording(bool canStop, bool enabled, bool modeEditable, audio::OutputRecordingMode mode,
 			unsigned int adcChannels, unsigned int dacChannels, const std::string& status);
-		static constexpr unsigned int KnobSetupIndex = 8400;
+		static constexpr unsigned int KnobSetupIndex = 8500u; // 8400-8412 belong to Station and rig controls.
 		void RefreshKnobs(const midi::PerformanceKnobs& knobs);
 		void RefreshChannelPresentation(std::uint8_t channel);
 		void RefreshOffsetPresentation(double acceptedOffset);
