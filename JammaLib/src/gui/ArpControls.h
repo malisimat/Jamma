@@ -74,7 +74,12 @@ namespace gui
 		void Drain();
 		void Finish();
 		midi::ArpPattern GridPattern() const;
-		int Columns() const { return _replace ? 1 : static_cast<int>(_lesson.Draft.Steps.size()); }
+		int OccupiedColumns(const midi::ArpPattern& phrase) const
+		{
+			return static_cast<int>(phrase.Count) + (_lesson.Pending.Mask || _lesson.Rest);
+		}
+		// Hit-test the last displayed cells even if queued notes extend the draft.
+		int _columns = 5;
 		void Change(const Target&, const Pattern&);
 		bool _modal = false, _editor = false;
 		std::string Status(const Target&) const;

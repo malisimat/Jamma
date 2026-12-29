@@ -133,6 +133,10 @@ up while the grid is visible and stays with the original take even if selection
 changes. The grid stays centred on the screen. Click **ARP** again to finish,
 or click **×** at the grid's top right to cancel and keep the previous phrase.
 
+The grid shows at least five columns. Fill the shaded last column with a
+click or a keyboard shape and another appears on the right, up to 32 steps.
+Unused columns add no time to the phrase.
+
 The grid shows the saved phrase. Click a cell to add a note at velocity 100,
 or click a dot to remove it. Stack dots in one column to play them together.
 The first row above the bottom plays the lowest pitch. Each higher row

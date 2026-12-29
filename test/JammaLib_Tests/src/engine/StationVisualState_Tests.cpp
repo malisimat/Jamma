@@ -461,7 +461,7 @@ TEST(StationVisualState, ArpGridIsCompactAndCentredOnTheFullViewport)
 {
 	const auto large = gui::ArpControls::LessonBounds({1920, 1080});
 	EXPECT_EQ(336, large.Right - large.Left);
-	EXPECT_EQ(256, large.Top - large.Bottom);
+	EXPECT_EQ(144, large.Top - large.Bottom);
 	for (const auto size : {utils::Size2d{1920, 1080}, utils::Size2d{801, 601}, utils::Size2d{400, 300}})
 	{
 		const auto grid = gui::ArpControls::LessonBounds(size);
@@ -550,8 +550,9 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	arp.TransferUndo(history);
 	EXPECT_FALSE(history.Undo());
 	const auto grid = gui::ArpControls::LessonBounds({800, 600});
-	auto cell = [&](int col, int row) {
-		const int x = grid.Left + (grid.Right - grid.Left) * (2 * col + 1) / 64;
+	auto cell = [&](int col, int row, int columns = 5) {
+		layout();
+		const int x = grid.Left + (grid.Right - grid.Left) * (2 * col + 1) / (2 * columns);
 		const int y = grid.Bottom + (grid.Top - grid.Bottom) * (2 * row + 1) / 24;
 		click({x - 1, y - 1, x + 1, y + 1});
 	};
@@ -604,6 +605,26 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	EXPECT_EQ(phrase, loop->Arp());
 	ASSERT_TRUE(history.Undo());
 	EXPECT_FALSE(loop->Arp());
+	// Start in the spare column, skip four steps, then grow through the cap.
+	click(layout());
+	cell(4, 1);
+	cell(5, 2, 6);
+	click(layout());
+	ASSERT_TRUE(loop->Arp());
+	EXPECT_EQ(6u, loop->Arp()->Count);
+	EXPECT_EQ(0, loop->Arp()->Steps[3].Mask);
+	EXPECT_EQ(1, loop->Arp()->Steps[4].Mask);
+	EXPECT_EQ(2, loop->Arp()->Steps[5].Mask);
+	click(layout());
+	for (int col = 6; col < 32; ++col) cell(col, 1, col + 1);
+	cell(31, 2, 32);
+	click(layout());
+	ASSERT_TRUE(loop->Arp());
+	EXPECT_EQ(32u, loop->Arp()->Count);
+	EXPECT_EQ(3, loop->Arp()->Steps[31].Mask);
+	arp.TransferUndo(history);
+	ASSERT_TRUE(history.Undo());
+	ASSERT_TRUE(history.Undo());
 	click(layout());
 	ASSERT_TRUE(loop->SnapshotForEdit(edit));
 	edit.EventCount = 0;
@@ -705,12 +726,24 @@ TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 	const auto grid = gui::ArpControls::LessonBounds({800, 600});
 	layout();
 	ASSERT_TRUE(click({grid.Left, grid.Top - 2, grid.Left + 2, grid.Top}));
+	for (int i = 0; i < 4; ++i)
+	{
+		ASSERT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOn(0, 0, 62, 90), 7));
+		if (i < 3) ASSERT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOff(0, 0, 62), 7));
+	}
+	pump();
+	layout(); // The held fifth shape already has a spare column to its right.
+	ASSERT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOff(0, 0, 62), 7));
+	ASSERT_TRUE(click({grid.Right - 2, grid.Top - 2, grid.Right, grid.Top}));
 	ASSERT_TRUE(click(layout()));
 	pump();
 	const auto phrase = selected->GetMidiLoops().front()->Arp();
 	ASSERT_TRUE(phrase);
 	EXPECT_EQ(110, phrase->Steps[0].Velocity[0]);
 	EXPECT_EQ(100, phrase->Steps[0].Velocity[10]);
+	EXPECT_EQ(6u, phrase->Count);
+	EXPECT_EQ(90, phrase->Steps[4].Velocity[2]);
+	EXPECT_EQ(100, phrase->Steps[5].Velocity[10]);
 	EXPECT_FALSE(newer->GetLoopTakes().front()->GetMidiLoops().front()->Arp());
 	EXPECT_EQ(recent.Left, layout().Left);
 }

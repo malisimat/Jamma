@@ -441,7 +441,7 @@ bool ArpControls::Touch(const actions::TouchAction& action)
 		const auto cell = [](int offset, int span, int count) {
 			return static_cast<unsigned>(((offset + 1) * count - 1) / span);
 		};
-		const auto col = cell(p.X - _gridBounds.Left, _gridBounds.Right - _gridBounds.Left, Columns());
+		const auto col = cell(p.X - _gridBounds.Left, _gridBounds.Right - _gridBounds.Left, _columns);
 		const auto row = cell(p.Y - _gridBounds.Bottom, _gridBounds.Top - _gridBounds.Bottom, 12);
 		if (_source == Source::None) _lesson.Draft = GridPattern();
 		if (_lesson.ToggleCell(col, row)) _source = Source::Grid;
@@ -551,7 +551,7 @@ utils::Rect2d ArpControls::LessonBounds(utils::Size2d viewport)
 	const int width = static_cast<int>(viewport.Width), height = static_cast<int>(viewport.Height);
 	// Keep at least six pixels per step at 32 steps when space permits.
 	const int w = std::min(std::max(0, width - 16), std::clamp(int(std::round(width * .84 * .4)), 32 * 6, 336));
-	const int h = std::min(256, int(std::round(height * .56 * 2 / 3)));
+	const int h = std::min(12 * 12, int(std::round(height * .56 * 2 / 3)));
 	const int x = (width - w) / 2, y = (height - h) / 2;
 	return {x, y, x + w, y + h};
 }
@@ -568,13 +568,18 @@ void ArpControls::DrawLesson(base::DrawContext& ctx, utils::Size2d size)
 	const auto grid = LessonBounds(size);
 	const int x = grid.Left, y = grid.Bottom, w = grid.Right - x, h = grid.Top - y;
 	const auto phrase = GridPattern();
-	const int cols = Columns();
+	const int cols = _columns;
 	const glm::vec3 pale{.88f,.91f,1.f};
 	const std::array<glm::vec3, 12> colors{{
 		{.36f,1,.76f},{.23f,.94f,.9f},{.24f,.82f,1},{.32f,.66f,1},{.5f,.53f,1},
 		{.71f,.5f,1},{.92f,.49f,.94f},{1,.44f,.68f},{1,.55f,.46f},{1,.67f,.27f},{1,.82f,.38f},pale}};
 	auto& flat = *_art[0];
 	flat.Paint(ctx, x, y - KeyStripHeight, w, h + KeyStripHeight, {.025f,.045f,.065f}, .76f, 8);
+	if (!_replace && OccupiedColumns(phrase) < cols)
+	{
+		const int left = w * (cols - 1) / cols;
+		flat.Paint(ctx, x + left, y, w - left, h, colors[0], .085f);
+	}
 	for (int i = 1; i < cols; ++i) flat.Paint(ctx, x + w*i/cols, y, 1, h, pale, i % 4 ? .15f : .38f);
 	for (int i = 0; i < 12; ++i)
 	{
@@ -592,7 +597,7 @@ void ArpControls::DrawLesson(base::DrawContext& ctx, utils::Size2d size)
 		const int cx = x + w*(2*col+1)/(2*cols);
 		const auto alpha = pending && _lesson.Invalid() ? .28f : 1.f;
 		const auto cell = std::min(float(w)/cols, float(h)/12);
-		if (pending) flat.Paint(ctx, x+w*col/cols, y, w/cols, h, pale, .045f);
+		if (pending && col != cols - 1) flat.Paint(ctx, x+w*col/cols, y, w/cols, h, pale, .045f);
 		if (pending ? _lesson.Rest : !step.Mask)
 		{
 			const int width = std::max(2, int(cell*.58f));
@@ -625,6 +630,11 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 {
 	_button.reset();
 	_gridBounds = Active() && !_picker && !_list ? LessonBounds(size) : utils::Rect2d{};
+	if (!_gridBounds.IsEmpty())
+	{
+		const auto phrase = GridPattern();
+		_columns = _replace ? 1 : std::clamp(OccupiedColumns(phrase) + 1, 5, static_cast<int>(phrase.Steps.size()));
+	}
 	_closeBounds = !_gridBounds.IsEmpty() ? LessonCloseBounds(size) : utils::Rect2d{};
 	constexpr int w = ButtonSize.Width, h = ButtonSize.Height, gap = 6;
 	const int width = static_cast<int>(size.Width);
