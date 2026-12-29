@@ -24,6 +24,10 @@ Treat this as a real-time audio codebase: prefer predictable, low-latency-safe b
 
 ## Build
 
+- In Codex Cloud, use the GitHub Actions `Windows native build and tests` run for the exact pushed commit. Report failures and skips, and leave manual app testing to the user.
+
+### Local Windows builds
+
 - Use incremental Build by default. Avoid Clean and Rebuild unless necessary.
 - Build only the affected project unless target selection is genuinely unclear.
 - For direct .vcxproj builds, pass an absolute SolutionDir with exactly one trailing backslash.

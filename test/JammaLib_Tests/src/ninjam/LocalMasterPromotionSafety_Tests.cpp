@@ -1,6 +1,7 @@
 #include "gtest/gtest.h"
 
-#include <atomic>
+#include <chrono>
+#include <future>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -164,26 +165,24 @@ TEST(MidiLoopLocalMasterSafety, SourcePublicationWaitsForCallbackClaim)
     ASSERT_TRUE(loop.PrepareQuantisation(grid, 0u));
     ASSERT_TRUE(loop.TryClaimPreparedQuantisationAtAudioBoundary());
 
-    std::atomic<bool> entered{ false };
-    std::atomic<bool> completed{ false };
+    std::promise<void> publisherStarted;
+    auto started = publisherStarted.get_future();
+    std::promise<void> publicationFinished;
+    auto finished = publicationFinished.get_future();
     const auto replacement = midi::MidiEvent::MakeNoteOn(80u, 0u, 61u, 90u);
     std::thread publisher([&]
     {
-        entered.store(true, std::memory_order_release);
+        publisherStarted.set_value();
         loop.ReplaceRecordedEvents(&replacement, 1u, 1000u);
-        completed.store(true, std::memory_order_release);
+        publicationFinished.set_value();
     });
-    for (unsigned int attempt = 0u; attempt < 100000u &&
-        !entered.load(std::memory_order_acquire); ++attempt)
-        std::this_thread::yield();
-    EXPECT_TRUE(entered.load(std::memory_order_acquire));
-    for (unsigned int attempt = 0u; attempt < 1000u; ++attempt)
-        std::this_thread::yield();
-    EXPECT_FALSE(completed.load(std::memory_order_acquire));
+    // Block for the start signal so a busy runner can schedule the publisher.
+    EXPECT_EQ(std::future_status::ready, started.wait_for(std::chrono::seconds(5)));
+    EXPECT_EQ(std::future_status::timeout, finished.wait_for(std::chrono::milliseconds(20)));
 
     loop.ReleasePreparedQuantisationClaimAtAudioBoundary();
     publisher.join();
-    EXPECT_TRUE(completed.load(std::memory_order_acquire));
+    EXPECT_EQ(std::future_status::ready, finished.wait_for(std::chrono::seconds(0)));
     EXPECT_FALSE(loop.PreparedQuantisationReadyAtAudioBoundary());
     midi::MidiEvent current{};
     ASSERT_TRUE(loop.TryGetPlaybackEvent(0u, current));
@@ -217,25 +216,24 @@ TEST(LoopTakeLocalMasterSafety, AudioOnlyReprepareWaitsForCallbackClaimAndKeepsW
     ASSERT_TRUE(take->PrepareLocalMasterQuantisation(100u, 0u, 1000u, 10u));
     ASSERT_TRUE(take->TryClaimPreparedMidiQuantisationAtAudioBoundary());
 
-    std::atomic<bool> entered{ false }, completed{ false }, prepared{ false };
+    std::promise<void> publisherStarted;
+    auto started = publisherStarted.get_future();
+    std::promise<bool> preparationFinished;
+    auto prepared = preparationFinished.get_future();
     std::thread publisher([&]
     {
-        entered.store(true, std::memory_order_release);
-        prepared.store(take->PrepareLocalMasterQuantisation(100u, 0u, 900u, 9u), std::memory_order_release);
-        completed.store(true, std::memory_order_release);
+        publisherStarted.set_value();
+        preparationFinished.set_value(take->PrepareLocalMasterQuantisation(100u, 0u, 900u, 9u));
     });
-    for (unsigned int attempt = 0u; attempt < 100000u &&
-        !entered.load(std::memory_order_acquire); ++attempt) std::this_thread::yield();
-    EXPECT_TRUE(entered.load(std::memory_order_acquire));
-    for (unsigned int attempt = 0u; attempt < 1000u; ++attempt) std::this_thread::yield();
-    EXPECT_FALSE(completed.load(std::memory_order_acquire));
+    EXPECT_EQ(std::future_status::ready, started.wait_for(std::chrono::seconds(5)));
+    EXPECT_EQ(std::future_status::timeout, prepared.wait_for(std::chrono::milliseconds(20)));
     take->ActivatePreparedMidiQuantisationAtAudioBoundary();
     EXPECT_EQ(1000ul, loop->LoopLength());
     EXPECT_EQ(1000u, take->ResolvedMidiQuantisation().BaseIntervalSamps);
     EXPECT_EQ(10u, take->ResolvedMidiQuantisation().BaseDivisions);
     take->ReleasePreparedMidiQuantisationClaimAtAudioBoundary();
     publisher.join();
-    ASSERT_TRUE(prepared.load(std::memory_order_acquire));
+    ASSERT_TRUE(prepared.get());
     ASSERT_TRUE(take->TryClaimPreparedMidiQuantisationAtAudioBoundary());
     take->ActivatePreparedMidiQuantisationAtAudioBoundary();
     EXPECT_EQ(900ul, loop->LoopLength());
