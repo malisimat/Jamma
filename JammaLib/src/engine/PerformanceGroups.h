@@ -5,6 +5,7 @@
 #include <functional>
 #include <cstddef>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,6 +57,31 @@ namespace engine
         GroupTargetKind Depth = GroupTargetKind::Take;
         // Parent aggregate flags and leaf flags preserve selection depth.
         std::vector<GroupSelectionState> Targets;
+
+        // At leaf depth the take flag is derived. Losing the last selected
+        // child must not turn a later recall into a whole-take selection.
+        void Forget(const std::function<bool(const GroupTargetId&)>& removed)
+        {
+            using Owner = std::pair<std::string, std::string>;
+            std::set<Owner> lost;
+            const bool leafDepth = Depth == GroupTargetKind::AudioLoop || Depth == GroupTargetKind::MidiLoop;
+            const auto leaf = [](const auto& id) {
+                return id.Kind == GroupTargetKind::AudioLoop || id.Kind == GroupTargetKind::MidiLoop;
+            };
+            std::erase_if(Targets, [&](const auto& state) {
+                if (!removed(state.Target)) return false;
+                if (leafDepth && state.Selected && leaf(state.Target))
+                    lost.emplace(state.Target.StationId, state.Target.TakeId);
+                return true;
+            });
+            if (lost.empty()) return;
+            for (const auto& child : Targets)
+                if (child.Selected && leaf(child.Target))
+                    lost.erase(Owner{child.Target.StationId, child.Target.TakeId});
+            for (auto& parent : Targets)
+                if (parent.Target.Kind == GroupTargetKind::Take &&
+                    lost.contains(Owner{parent.Target.StationId, parent.Target.TakeId})) parent.Selected = false;
+        }
     };
 
     enum class GroupCommand { RecallOrStore, Store, Clear, Add };
@@ -153,9 +179,12 @@ namespace engine
         {
             for (auto& slot : _slots) if (slot)
             {
-                std::erase_if(slot->Targets, [&](const auto& state) { return removed(state.Target); });
                 if constexpr (requires { slot->Plugins; })
+                {
+                    std::erase_if(slot->Targets, [&](const auto& state) { return removed(state.Target); });
                     std::erase_if(slot->Plugins, [&](const auto& state) { return removed(state.Owner); });
+                }
+                else slot->Forget(removed);
             }
         }
 
