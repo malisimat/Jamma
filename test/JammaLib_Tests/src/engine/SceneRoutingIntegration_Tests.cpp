@@ -351,7 +351,7 @@ namespace engine
 		{ scene._operation._submittedAudio = {std::move(draft), 123u}; }
         static void AudioChannels(Scene& scene, unsigned int input, double value) { scene._workspace->Settings().AudioInput(input)->SetValue(value, true); }
         static std::shared_ptr<Station> RemovalTarget(Scene& scene)
-        { std::scoped_lock lock(scene._sceneMutex); return scene._stationManagement.Target; }
+        { std::scoped_lock lock(scene._sceneMutex); return scene._stationManagement.Targets.empty() ? nullptr : scene._stationManagement.Targets.front(); }
         static std::shared_ptr<gui::GuiButton> RemovalButton(Scene& scene, unsigned int ordinal)
         {
             if (!scene._workspace->StationRemovalConfirmation()) return {};
@@ -727,6 +727,13 @@ namespace engine
 		}
 		static gui::RoutingEditAvailability RoutingAvailability(Scene& scene)
 		{ std::scoped_lock lock(scene._sceneMutex); return scene._RoutingEditAvailability(); }
+		static void PumpMembership(Scene& scene) { scene._AdvanceRigPublication(); }
+		static auto HoldAudioReader(Scene& scene)
+		{
+			auto& host = *scene._audioEngine;
+			return host.ReopenCallbackAdmission() && host.TryEnterCallback() ?
+				std::make_unique<audio::AudioHost::CallbackLease>(host) : nullptr;
+		}
 		static void AudioBoundary(Scene& scene)
 		{
 			std::scoped_lock lock(scene._sceneMutex);
@@ -1825,6 +1832,125 @@ TEST_F(SceneRoutingIntegrationTest, StoppedStreamMembershipPreservesSelectionAnd
  EXPECT_EQ(2u, scene->SnapshotStations().size());
  EXPECT_TRUE(before[1]->IsSelected());
  scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, StationBatchPinsConsentAndDrainsSharedHistoryBeforeOnePromotion)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B"), Station("C")}, {Trigger("keep", "B"), Trigger("remove", "C")});
+	ASSERT_TRUE(scene);
+	auto job = Access::ExcludeJob(*scene);
+	const auto stations = scene->SnapshotStations();
+	const auto original = scene->AcceptedRigSnapshot();
+	const auto shared = original->Triggers[0].Instance;
+	ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+	Access::SetDepth(*scene, engine::Scene::VIEW_STATION);
+	for (const auto& station : stations) station->Select();
+	Access::Manage(*scene, false, stations[0]);
+	EXPECT_FALSE(Access::ConfirmationOpen(*scene));
+	EXPECT_FALSE(Access::Busy(*scene));
+
+	stations[1]->DeSelect();
+	Access::Manage(*scene, false, stations[2]);
+	ASSERT_TRUE(Access::ConfirmationOpen(*scene)); // Both empty, still needs consent.
+	stations[2]->DeSelect();
+	stations[1]->Select();
+	io::UserConfig cfg{};
+	cfg.Audio.NumChannelsIn = 1u;
+	Access::StartRecording(*scene, original->Triggers[1].Instance, cfg);
+	ASSERT_EQ(1u, stations[2]->NumTakes());
+	Access::ConfirmRemoval(*scene);
+	ASSERT_TRUE(Access::ConfirmationOpen(*scene)); // A new recording changes scope.
+	ASSERT_FALSE(Access::Busy(*scene));
+	EXPECT_FALSE(stations[2]->MembershipRemoving());
+	Access::ConfirmRemoval(*scene);
+	ASSERT_TRUE(Access::Busy(*scene));
+	const auto first = stations[0]->AddTake(); // Late growth before input drains.
+	job.unlock();
+	Settle(scene);
+	job.lock();
+	ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+	EXPECT_FALSE(stations[0]->MembershipRemoving());
+	EXPECT_FALSE(stations[2]->MembershipRemoving());
+	const auto survivor = stations[1]->AddTake();
+	ASSERT_EQ(1u, stations[2]->GetLoopTakeSnapshot().size());
+	shared->RestoreTakes({
+		{engine::TriggerTake::SOURCE_ADC, "", first->Id(), stations[0]},
+		{engine::TriggerTake::SOURCE_ADC, "", survivor->Id(), stations[1]},
+		{engine::TriggerTake::SOURCE_ADC, "", stations[2]->GetLoopTakeSnapshot().front()->Id(), stations[2]}});
+	Access::ConfirmRemoval(*scene);
+	ASSERT_TRUE(Access::Busy(*scene));
+	job.unlock();
+	Settle(scene);
+	job.lock();
+	ASSERT_FALSE(Access::Busy(*scene));
+	ASSERT_EQ(1u, scene->SnapshotStations().size());
+	EXPECT_EQ(stations[1], scene->SnapshotStations().front());
+	const auto accepted = scene->AcceptedRigSnapshot();
+	EXPECT_EQ(stations[1], accepted->Triggers[0].BoundReceiver);
+	EXPECT_FALSE(accepted->Triggers[1].BoundReceiver);
+	ASSERT_EQ(1u, shared->GetTakes().size());
+	EXPECT_EQ(stations[1], shared->GetTakes().front().Receiver);
+	EXPECT_TRUE(original->Triggers[1].Instance->GetTakes().empty());
+	job.unlock();
+	scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, RejectedStationBatchReopensAllOwnersAfterSeparateAudioAcknowledgements)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B"), Station("C")}, {Trigger("record", "A")});
+	ASSERT_TRUE(scene);
+	auto job = Access::ExcludeJob(*scene);
+	const auto stations = scene->SnapshotStations();
+	const auto rig = scene->AcceptedRigSnapshot();
+	const auto trigger = rig->Triggers.front().Instance;
+	Access::SetDepth(*scene, engine::Scene::VIEW_STATION);
+	stations[0]->Select();
+	stations[1]->Select();
+	const auto take = stations[1]->AddTake();
+	trigger->RestoreTakes({{engine::TriggerTake::SOURCE_ADC, "", take->Id(), stations[1]}});
+	Access::Manage(*scene, false, stations[1]);
+	Access::ConfirmRemoval(*scene);
+	ASSERT_TRUE(Access::Busy(*scene));
+	ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+	auto reader = Access::HoldAudioReader(*scene);
+	ASSERT_TRUE(reader);
+	// Only the job producer may acknowledge input closure. Its stopped-driver
+	// recovery cannot borrow the trigger while this callback lease is held.
+	job.unlock();
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+	while (!trigger->ReceiverRemovalPending() && std::chrono::steady_clock::now() < deadline)
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	job.lock();
+	io::UserConfig cfg{};
+	for (unsigned owner = 0; owner < 2; ++owner)
+	{
+		Access::PumpMembership(*scene);
+		ASSERT_TRUE(trigger->ReceiverRemovalPending());
+		EXPECT_TRUE(stations[0]->MembershipRemoving());
+		EXPECT_TRUE(stations[1]->MembershipRemoving());
+		EXPECT_EQ(stations, scene->SnapshotStations());
+		trigger->OnTick(utils::Timer::GetTime(), 0u, cfg, std::nullopt, rig->Revision);
+		ASSERT_TRUE(trigger->ReceiverRemovalReady());
+	}
+	Access::PumpMembership(*scene);
+	// A late edge makes CanApplyCaptureRouting reject the actual audio transition.
+	trigger->QueueExternalControlAction(true, true, base::Action{}, rig->Revision);
+	reader.reset();
+	Access::AudioBoundary(*scene);
+	Access::PumpMembership(*scene);
+	scene->CommitChanges();
+	EXPECT_FALSE(Access::Busy(*scene));
+	EXPECT_EQ(stations, scene->SnapshotStations());
+	EXPECT_EQ(rig, scene->AcceptedRigSnapshot());
+	EXPECT_FALSE(stations[0]->MembershipRemoving());
+	EXPECT_FALSE(stations[1]->MembershipRemoving());
+	EXPECT_FALSE(take->IsCaptureCancelled());
+	ASSERT_EQ(1u, trigger->GetTakes().size());
+	EXPECT_EQ(take->Id(), trigger->GetTakes().front().TargetTakeId);
+	job.unlock();
+	scene->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, ActiveStationDeletionCancelsAndUnbindsWithoutSelectingNeighbour)

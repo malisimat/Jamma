@@ -127,9 +127,9 @@ namespace gui
 		TakeDitchTarget TakeDitchTargetLocked() { return std::exchange(_takeDitchTarget, {}); }
 		void AttachStationLabel(const std::shared_ptr<engine::Station>& station, std::function<std::string(const std::string&, std::uint64_t)> submit);
 		void OpenTakeDitch(TakeDitchTarget target, bool chooseMidi, const std::shared_ptr<base::ActionReceiver>& receiver);
-		void OpenStationRemoval(const std::string& name, const std::shared_ptr<base::ActionReceiver>& receiver);
+		void OpenStationRemoval(const std::vector<std::string>& labels, size_t takes, const std::shared_ptr<base::ActionReceiver>& receiver);
 		void CompleteMembershipPresentationLocked(const std::vector<std::shared_ptr<engine::Station>>& stations,
-			const std::shared_ptr<engine::Station>& removed, const std::shared_ptr<engine::Station>& added, std::size_t affectedBindings);
+			const std::vector<std::shared_ptr<engine::Station>>& outgoing, const std::shared_ptr<engine::Station>& added, std::size_t affectedBindings);
 		static utils::Position3d StationCentre(const std::vector<std::shared_ptr<engine::Station>>& stations);
 		void AdvanceCamera(Time now, float deltaSeconds, const graphics::Camera::Presentation& presentation,
 			const engine::CameraRecordingObservation& recordings, bool controlsAvailable, StationAccess access, const InputPresentation& input);

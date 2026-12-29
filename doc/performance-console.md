@@ -166,8 +166,13 @@ offers **Apply**, **Revert**, or **Stay**. Escape keeps the edits on the Audio t
 When Manual latency needs a sample count, enter it before applying.
 MIDI refresh and Save rig as default are explicit actions.
 
-Station **+** buttons add at either end. Hold Ctrl to reveal station bins, then
-click a bin and confirm Delete to remove a local station; at least one remains.
+Station **+** buttons add at either end. At Station depth, Ctrl-click the bin
+on a selected Station to review all selected local Stations together. Keep
+at least one local Station. An unselected Station's bin acts on it alone.
+A single empty Station is removed immediately. Otherwise review the names
+and take counts before confirming. Removing Stations loses their settings,
+cancels active recordings and leaves their triggers unbound. Surviving
+bindings follow their Stations. There is no undo.
 At take depth a Ctrl bin on a selected take asks once before ditching all
 selected local takes across Stations, including their recordings and racks.
 A bin on an unselected take affects only that take. Changing the selection

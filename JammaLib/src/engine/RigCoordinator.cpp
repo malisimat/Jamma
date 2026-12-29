@@ -318,7 +318,7 @@ RigCoordinator::EditResult RigCoordinator::SubmitStationRename(
 }
 
 RigCoordinator::EditResult RigCoordinator::SubmitInventory(
-	const std::vector<std::shared_ptr<Station>>& stations, std::shared_ptr<Station> removed)
+	const std::vector<std::shared_ptr<Station>>& stations, const std::vector<std::shared_ptr<Station>>& removed)
 {
 	bool enabled = true;
 	if (!_editsEnabled.compare_exchange_strong(enabled, false, std::memory_order_acq_rel)) return EditResult::EditsDisabled;
@@ -354,7 +354,7 @@ RigCoordinator::EditResult RigCoordinator::SubmitInventory(
 	prepared->MembershipChange = true;
 	prepared->TopologyRevision = snapshot->Revision;
 	prepared->StationDescriptors = std::move(descriptors);
-	prepared->RemovedStation = removed.get();
+	for (const auto& station : removed) prepared->RemovedStations.push_back(station.get());
 	_staged.store(std::move(snapshot), std::memory_order_release);
 	return EditResult::Pending;
 }

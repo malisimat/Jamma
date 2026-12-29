@@ -51,11 +51,11 @@ namespace engine
 		size_t LoopCount() const { return Audio.size() + Midi.size(); }
 		bool Whole() const { return LoopCount() == Children.size() || LoopCount() == 0; }
 
-		static std::vector<Child> Inventory(const LoopTake& take)
+		static std::vector<Child> Inventory(const LoopTake& take, bool staged = false)
 		{
 			std::vector<Child> result;
 			unsigned i = 0;
-			for (const auto& loop : take.GetLoops())
+			for (const auto& loop : staged ? take.StagedLoops() : take.GetLoops())
 				result.push_back({loop, {}, loop->Id(), "Audio " + std::to_string(++i)});
 			i = 0;
 			for (const auto& stream : take.GetMidiLoops())

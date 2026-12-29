@@ -296,6 +296,7 @@ namespace engine
 		void ObservePhysicalMidiForRecording(const midi::MidiEvent& event, const std::string& deviceName);
 		// Emit synthetic NoteOff for currently held live notes and clear held state.
 		void FlushLiveHeldMidiNotes() noexcept;
+		void ReleaseMidiAfterAudioRemoval();
 		void FlushLiveHeldMidiNotesForDevice(const std::string& deviceName) noexcept;
 		void FlushPendingLostLiveMidiNotes() noexcept;
 		// Startup restoration on a fresh station, before it is admitted to an audio

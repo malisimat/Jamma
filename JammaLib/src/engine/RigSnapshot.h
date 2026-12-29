@@ -115,7 +115,7 @@ namespace engine
 		std::string StationName;
 		std::shared_ptr<const std::vector<std::shared_ptr<Station>>> Stations;
 		std::vector<io::JamFile::Station> StationDescriptors;
-		Station* RemovedStation = nullptr; // Identity only; controller pins outgoing owner until retirement.
+		std::vector<Station*> RemovedStations; // Identity only; controller pins outgoing owner until retirement.
 		io::RigFile::Diagnostics Diagnostics;
 		// Prepared job/UI values, immutable after publication. Availability readers
 		// use this same snapshot rather than racing mutable coordinator caches.

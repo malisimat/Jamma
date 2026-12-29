@@ -1593,7 +1593,7 @@ void Station::ResetVstRackAfterReadersStopped()
 {
     // Operational reset: all readers are drained, but normal publication resumes.
     _automationPlayback.ClearAfterReadersStopped();
-    if(const auto state=_AudioStateSnapshot()) midi::MidiDelivery::FinalReleaseWhileQuiescent(state->Midi);
+    ReleaseMidiAfterAudioRemoval();
     const auto retire=[](const std::shared_ptr<const AudioState>& state) {
         if(!state) return;
         vst::RackState::RetireChain(state->Midi.MidiChain);
@@ -3017,12 +3017,18 @@ ActionResult Station::OnAction(JobAction action)
 	return result;
 }
 
+void Station::ReleaseMidiAfterAudioRemoval()
+{
+	if (const auto state = _AudioStateSnapshot()) midi::MidiDelivery::FinalReleaseWhileQuiescent(state->Midi);
+}
+
 void engine::Station::BeginMembershipRemoval()
 {
 	SetMembershipRemoving(true);
 	_liveRacks._CancelRackGroupLoads();
 	_CancelMasterRecordingSeedOnOwner();
-	for (const auto& take : GetLoopTakeSnapshot()) take->CancelCapture();
+	for (const auto& take : GetLoopTakeSnapshot())
+		if (take->IsArmed() || take->HasPendingTriggerCapture()) take->CancelCapture();
 }
 
 bool Station::MoveVstSlot(const vst::RackMove& move)

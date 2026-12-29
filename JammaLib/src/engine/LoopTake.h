@@ -209,6 +209,7 @@ namespace engine
 		std::string_view PendingProjectChangeAfterReadersStopped() const noexcept;
 		double MidiPhaseAfterReadersStopped(unsigned long length) const noexcept;
 		// Owner/job-side restoration admission, before staged audio publication.
+		const std::vector<std::shared_ptr<Loop>>& StagedLoops() const { return _backLoops; }
 		bool PendingChildMembership() const noexcept { return _flipLoopBuffer || _loops != _backLoops; }
 		bool HasRestorableLoopMaterial() const noexcept { return !_backLoops.empty() || !_midiLoops.empty(); }
 		std::vector<std::vector<unsigned long>> SnapshotAudioRoutesForExport() const;

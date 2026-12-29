@@ -62,7 +62,7 @@ namespace gui
 					if (ctrl && stationDitchVisible)
 					{
 						auto p = station->TopCapModelPosition(); p.Y += 65.0f;
-						add(p, {false, station, {}, {}}, true, locals > 1u);
+						add(p, {false, station, {}, {}}, true, true);
 						if (!next.empty() && next.back().Action.Remove == station)
 							if (auto label = station->GetGuiRack()->StationLabel())
 								next.back().Button->SetPosition(label->BinPosition(next.back().Button->Position()));

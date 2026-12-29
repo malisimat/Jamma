@@ -1097,6 +1097,9 @@ namespace audio
 			}
 		}
 
+		if (!snapshot->RemovedStations.empty())
+			for (const auto& trigger : snapshot->Triggers)
+				trigger.Instance->AdoptReceiverRemovalsAtAudioBoundary(snapshot->Revision);
 		_audioRigRevision = snapshot->Graph.Revision;
 		_audioAppliedRigSnapshot = std::move(snapshot);
 		_appliedRigRevision.store(_audioRigRevision, std::memory_order_release);

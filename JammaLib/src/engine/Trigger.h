@@ -424,7 +424,9 @@ namespace engine
 		void Reset();
 		// Job owner requests removal after input producers acknowledge closure.
 		// Target stays pinned by the membership candidate until audio/job receipts.
-		void RequestReceiverRemoval(base::ActionReceiver* receiver) noexcept;
+		void RequestReceiverRemoval(base::ActionReceiver* receiver, std::uint64_t revision = 0u) noexcept;
+		void AdoptReceiverRemovalsAtAudioBoundary(std::uint64_t revision) noexcept;
+		void ForgetRemovedReceiverOnJob(base::ActionReceiver* removed, bool cancelledOnly = false);
 		bool ReceiverRemovalPending() const noexcept { return _removingReceiver.load(std::memory_order_acquire) != nullptr; }
 		bool ReceiverRemovalReady() const noexcept { return _receiverRemovalReady.load(std::memory_order_acquire); }
 		void CompleteReceiverRemovalOnJob();
@@ -565,6 +567,7 @@ namespace engine
 			base::TriggerPunchTarget* SourceTake = nullptr;
 			base::TriggerPunchTarget* TargetTake = nullptr;
 			std::optional<std::uint32_t> StartSample;
+			std::uint64_t RemoveAtRevision = 0u;
 		};
 		struct DelayedMixerAction
 		{
@@ -627,6 +630,8 @@ namespace engine
 		std::atomic<bool> _publishedCanApplyCaptureRouting{ true };
 		// Job writes target; audio reads it and publishes readiness after draining results.
 		// Cleared by job only after readiness, while both input producer gates are closed.
+		// Written before the request release and held until the matching audio acknowledgement.
+		std::uint64_t _receiverRemovalRevision = 0u;
 		std::atomic<base::ActionReceiver*> _removingReceiver{ nullptr };
 		std::atomic<bool> _receiverRemovalReady{ false };
 		void _ApplyReceiverRemovalAtAudioBoundary() noexcept;

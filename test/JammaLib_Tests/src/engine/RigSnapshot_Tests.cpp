@@ -1541,7 +1541,7 @@ TEST_F(RigSnapshotTest, RemovalExplicitlyUnbindsAndNeverRedirectsToIndexOccupant
  engine::RigCoordinator coordinator;
  ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("A"), StationDescriptor("B")}, {a, b}, 0u, {}, {}, {}));
  const auto original = coordinator.Accepted();
- ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({b}, a));
+ ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({b}, {a}));
  const auto candidate = coordinator.Staged();
  EXPECT_FALSE(candidate->Rig.Triggers[0].StationTarget);
  EXPECT_FALSE(candidate->Triggers[0].StationIndex);
@@ -1560,7 +1560,7 @@ TEST_F(RigSnapshotTest, SameIndexWithNewStationIsAReceiverChange)
  engine::RigCoordinator coordinator;
  ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("A")}, {a}, 0u, {}, {}, {}));
  // Same display name is not the original receiver identity.
- ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({replacement}, a));
+ ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({replacement}, {a}));
  const auto candidate = coordinator.Staged();
  EXPECT_FALSE(candidate->Triggers[0].StationIndex);
  ASSERT_EQ(1u, candidate->TriggerRouteUpdates.size());
@@ -1571,7 +1571,7 @@ TEST_F(RigSnapshotTest, RemovalValidationUsesIdentityRevisionAndTakePresence)
 {
  auto a = RuntimeStation("A"), b = RuntimeStation("B");
  engine::StationManagement management;
- management.Target = a; management.Revision = 7u;
+ management.Capture({a}, 7u);
  using Result = engine::StationManagement::Validation;
  EXPECT_EQ(Result::Ready, management.Validate({a, b}, 7u, false));
  EXPECT_EQ(Result::FinalStation, management.Validate({a}, 7u, true));
@@ -1579,6 +1579,8 @@ TEST_F(RigSnapshotTest, RemovalValidationUsesIdentityRevisionAndTakePresence)
  EXPECT_EQ(Result::Stale, management.Validate({RuntimeStation("A"), b}, 7u, true));
  a->AddTake();
  EXPECT_EQ(Result::Confirm, management.Validate({a, b}, 7u, false));
+ EXPECT_EQ(Result::Confirm, management.Validate({a, b}, 7u, true));
+ management.Capture({a}, 7u);
  EXPECT_EQ(Result::Ready, management.Validate({a, b}, 7u, true));
  management.Cancel();
  EXPECT_EQ(Result::Stale, management.Validate({a, b}, 7u, true));

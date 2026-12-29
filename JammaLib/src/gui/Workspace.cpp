@@ -2225,30 +2225,39 @@ void Workspace::OpenTakeDitch(TakeDitchTarget target, bool chooseMidi,
 	_popupManager.Open(_takeDitchDialog);
 }
 
-void Workspace::OpenStationRemoval(const std::string& name, const std::shared_ptr<base::ActionReceiver>& receiver)
+void Workspace::OpenStationRemoval(const std::vector<std::string>& labels, size_t takes, const std::shared_ptr<base::ActionReceiver>& receiver)
 {
 	if (_stationDeleteDialog) _stationDeleteDialog->Retire();
-	_stationDeleteDialog = std::make_shared<GuiPopup>();
-	_stationDeleteDialog->SetTitle("Delete " + name + "?");
-	_stationDeleteDialog->SetBodyLines({"All takes and station configuration will be removed.", "Active recordings will be cancelled.", "This cannot be undone."});
-	_stationDeleteDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelRemovalControlIndex}, {"Delete station", GuiStationControls::DeleteRemovalControlIndex}}});
+	auto params = GuiPopupParams::PanelDefault();
+	params.Size = {640, 384};
+	_stationDeleteDialog = std::make_shared<GuiPopup>(params);
+	_stationDeleteDialog->FitToViewport(_size);
+	const auto count = std::to_string(labels.size()) + (labels.size() == 1 ? " Station" : " Stations");
+	_stationDeleteDialog->SetTitle("Delete " + count + " and " + std::to_string(takes) + (takes == 1 ? " take?" : " takes?"));
+	_stationDeleteDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelRemovalControlIndex},
+		{"Delete " + count, GuiStationControls::DeleteRemovalControlIndex}}, true});
+	std::vector<GuiPopupRow> rows;
+	for (const auto& label : labels) rows.push_back({label, {}, false, false, false, false});
+	_stationDeleteDialog->SetRows(rows, {}, {});
+	_stationDeleteDialog->SetRowText("All listed takes and Station settings will be lost.",
+		"Active recordings will be cancelled. This cannot be undone.");
 	_stationDeleteDialog->SetButtonReceiver(receiver);
 	_stationDeleteDialog->FitToViewport(_size);
 	_popupManager.Open(_stationDeleteDialog);
 }
 
 void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shared_ptr<Station>>& stations,
-	const std::shared_ptr<Station>& removed, const std::shared_ptr<Station>& added, std::size_t affectedBindings)
+	const std::vector<std::shared_ptr<engine::Station>>& outgoing, const std::shared_ptr<Station>& added, std::size_t affectedBindings)
 {
 	_muteMarquee.CancelLocked(_MarqueeContext(stations));
 	_CancelOverdubSourceDrag();
 	_selector->ClearBackgroundClick();
-	if (removed)
+	for (const auto& removed : outgoing)
 	{
 		_camera.ForgetStation(removed);
 		_popupManager.CloseOwnedBy(removed);
-		_undoHistory.Clear(); // Retained undo cannot resurrect outgoing hierarchy.
 	}
+	if (!outgoing.empty()) _undoHistory.Clear();
 	for (size_t i = 0u; i < stations.size(); ++i)
 	{
 		const auto& station = stations[i];
@@ -2267,7 +2276,8 @@ void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shar
 	_interaction.CancelInteraction(true);
 	_stationControls.Cancel();
 	if (added) _camera.RevealPosition(added->ModelPosition(), _size, StationCentre(stations), 80);
-	_quantisationFeedback = removed ? "Station deleted; " + std::to_string(affectedBindings) + " binding(s) unbound." : "Station added.";
+	_quantisationFeedback = outgoing.empty() ? "Station added." : std::to_string(outgoing.size()) +
+		(outgoing.size() == 1 ? " Station deleted. " : " Stations deleted. ") + std::to_string(affectedBindings) + " binding(s) unbound.";
 	_pointer.InvalidateHover();
 }
 
