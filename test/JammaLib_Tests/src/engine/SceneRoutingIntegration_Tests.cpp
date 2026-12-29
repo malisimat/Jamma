@@ -2675,6 +2675,8 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllUsesCurrentDepthAndPreser
     {
         auto scene = FreshScene({ Station("Local"), Station("Second") }, {});
         ASSERT_TRUE(scene);
+        // The UI commit may skip a frame when the job owns the Scene mutex.
+        auto setup = engine::SourceLossIntegrationTestAccess::ExcludeJob(*scene);
         scene->SetSize({ 800, 600 });
         auto station = scene->SnapshotStations().front();
         auto audioTake = station->AddTake();
@@ -2683,6 +2685,8 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllUsesCurrentDepthAndPreser
         midiTake->Record({}, station->Name(), { 0u }, { "Keys" });
         auto emptyTake = station->AddTake();
         scene->CommitChanges();
+        ASSERT_EQ(1u, audioTake->GetLoops().size());
+        ASSERT_EQ(1u, midiTake->GetMidiLoops().size());
         auto audioLoop = audioTake->GetLoops().front();
         const auto midiModel = midiTake->GetMidiLoops().front()->Model();
         ASSERT_TRUE(audioLoop->Model());
@@ -2704,6 +2708,7 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllUsesCurrentDepthAndPreser
         remoteUnselected->DeSelect();
         remoteSelected->SetGroupMutedAudio(true);
         engine::SourceLossIntegrationTestAccess::AddStation(*scene, remote);
+        setup.unlock();
         engine::SourceLossIntegrationTestAccess::SetDepth(*scene, depth);
         const auto rack = station->GetGuiRack();
         rack->SetPosition({ -1000, -1000 });
@@ -2965,6 +2970,7 @@ TEST_F(SceneRoutingIntegrationTest, TakeBinPublishesAllStationsTogetherOnlyAfter
 	using Access = engine::SourceLossIntegrationTestAccess;
 	auto scene = FreshScene({Station("A"), Station("B")}, {});
 	ASSERT_TRUE(scene);
+	auto excludeJob = Access::ExcludeJob(*scene);
 	auto stations = scene->SnapshotStations();
 	auto a = stations[0], b = stations[1];
 	auto recording = a->AddTake(), second = a->AddTake(), untouched = a->AddTake(), third = b->AddTake();
@@ -2974,7 +2980,6 @@ TEST_F(SceneRoutingIntegrationTest, TakeBinPublishesAllStationsTogetherOnlyAfter
 	third->AddLoop(0, b->Id());
 	scene->CommitChanges();
 	{
-		auto excludeJob = Access::ExcludeJob(*scene);
 		Access::SelectTakeDepth(*scene);
 		for (const auto& take : {recording, second, third}) take->Select();
 		Access::RequestTakeDitch(*scene, a, second);
@@ -3020,6 +3025,7 @@ TEST_F(SceneRoutingIntegrationTest, TakeBinPublishesAllStationsTogetherOnlyAfter
 		EXPECT_EQ(2u, oldB->TakeRenders.at(0)->Audio->Loops.size());
 		EXPECT_EQ(2u, scene->SnapshotStations().size());
 	}
+	excludeJob.unlock();
 	scene->Shutdown();
 }
 
@@ -3028,6 +3034,7 @@ TEST_F(SceneRoutingIntegrationTest, SelectedLoopBinExhaustsOnlyTheFullySelectedT
 	using Access = engine::SourceLossIntegrationTestAccess;
 	auto scene = FreshScene({Station("A"), Station("B")}, {});
 	ASSERT_TRUE(scene);
+	auto excludeJob = Access::ExcludeJob(*scene);
 	auto stations = scene->SnapshotStations();
 	auto a = stations[0]->AddTake(), b = stations[1]->AddTake();
 	auto left = a->AddLoop(0, stations[0]->Id());
@@ -3046,7 +3053,6 @@ TEST_F(SceneRoutingIntegrationTest, SelectedLoopBinExhaustsOnlyTheFullySelectedT
 	ASSERT_TRUE(b->RestoreMidiFromExport(midiState));
 	scene->CommitChanges();
 	{
-		auto excludeJob = Access::ExcludeJob(*scene);
 		Access::SetDepth(*scene, engine::Scene::VIEW_LOOP);
 		auto midi = b->GetMidiLoops().front();
 		left->Select();
@@ -3077,6 +3083,7 @@ TEST_F(SceneRoutingIntegrationTest, SelectedLoopBinExhaustsOnlyTheFullySelectedT
 		EXPECT_EQ(midi, b->GetMidiLoops().front());
 		EXPECT_EQ(2u, scene->SnapshotStations().size());
 	}
+	excludeJob.unlock();
 	scene->Shutdown();
 }
 
@@ -3085,13 +3092,13 @@ TEST_F(SceneRoutingIntegrationTest, LoopBinPinsSiblingsAndRequiresConsentForLast
 	using Access = engine::SourceLossIntegrationTestAccess;
 	auto scene = FreshScene({ Station("A") }, {});
 	ASSERT_TRUE(scene);
+	auto excludeJob = Access::ExcludeJob(*scene);
 	auto station = scene->SnapshotStations().front();
 	auto take = station->AddTake();
 	auto first = take->AddLoop(0u, station->Id());
 	auto second = take->AddLoop(1u, station->Id());
 	scene->CommitChanges();
 	{
-		auto excludeJob = Access::ExcludeJob(*scene);
 		Access::RequestLoop(*scene, station, take, first);
 		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
 		Access::AnswerDitch(*scene, false);
@@ -3117,6 +3124,7 @@ TEST_F(SceneRoutingIntegrationTest, LoopBinPinsSiblingsAndRequiresConsentForLast
 		EXPECT_EQ(0u, station->NumTakes());
 		EXPECT_EQ(1u, scene->SnapshotStations().size());
 	}
+	excludeJob.unlock();
 	scene->Shutdown();
 }
 
