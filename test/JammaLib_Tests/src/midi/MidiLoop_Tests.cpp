@@ -14,6 +14,7 @@
 #include "graphics/MidiModel.h"
 #include "midi/MidiEvent.h"
 #include "midi/MidiLoop.h"
+#include "midi/MidiArp.h"
 #include "midi/MidiQuantisation.h"
 #include "utils/Timer.h"
 
@@ -785,4 +786,60 @@ TEST(LoopTakeMidiVisualization, MultipleChannelsShareOneSelectionRing)
 	second->UpdateModel(notes, 960u);
 	EXPECT_EQ(2u, first->TotalInstanceCount());
 	EXPECT_EQ(1u, second->TotalInstanceCount());
+}
+
+TEST(MidiLoop, ArpLessonGroupsPhysicalKeysAndRemembersStrongestFinger) {
+	midi::ArpLesson lesson;
+	for (unsigned i = 0; i < 11; ++i) {
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 1, 60 + i, 1));
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 2, 72 + i, 127));
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 2, 72 + i, 20));
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 2, 72 + i, 0));
+		EXPECT_EQ(1u, lesson.Fingers[i]);
+	}
+	ASSERT_EQ(1u, lesson.Finish().Count);
+	for (auto v : lesson.Pending.Velocity) EXPECT_EQ(127, v);
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 71, 100));
+	EXPECT_TRUE(lesson.Invalid());
+	lesson.Undo();
+	for (unsigned i = 0; i < 11; ++i) lesson.Accept(MidiEvent::MakeNoteOff(0, 1, 60 + i));
+	lesson.Accept(MidiEvent::MakeNoteOff(0, 0, 71));
+	EXPECT_EQ(0u, lesson.Draft.Count);
+	for (unsigned i = 0; i < 33; ++i) {
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 71, 55));
+		lesson.Accept(MidiEvent::MakeNoteOff(0, 0, 71));
+	}
+	EXPECT_EQ(32u, lesson.Draft.Count);
+	EXPECT_FALSE(lesson.Finish().Valid());
+	lesson.Undo();
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 3, 60, 1));
+	EXPECT_EQ(1, lesson.Finish().Steps[31].Velocity[0]);
+	EXPECT_TRUE(lesson.Finish().Valid());
+}
+
+TEST(MidiLoop, ArpSamplesDistinctVoicingAndClipsAtPedalUp) {
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 40));
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 62, 110));
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 100;
+	grid.Fraction = MidiQuantisationFraction::Half;
+	using Compiler = midi::ArpCompiler;
+	std::vector<Compiler::Voice> voices;
+	ASSERT_TRUE(Compiler::Compile(lesson.Finish(), grid, 150, 0, {
+		{MidiEvent::MakeNoteOn(0, 2, 72, 70), 1}, {MidiEvent::MakeNoteOn(0, 2, 64, 70), 2},
+		{{10, 0xb2, 64, 127}, 0}, {MidiEvent::MakeNoteOff(20, 2, 64), 2},
+		{MidiEvent::MakeNoteOn(50, 2, 67, 50), 3}, {{75, 0xb2, 64, 0}, 0},
+		{MidiEvent::MakeNoteOff(90, 2, 67), 3}, {MidiEvent::MakeNoteOff(120, 2, 72), 1}
+	}, voices));
+	ASSERT_EQ(4u, voices.size());
+	EXPECT_EQ(64, voices[0].Attack.data1);
+	EXPECT_EQ(38u, voices[0].Duration);
+	EXPECT_EQ(25u, voices[1].Duration);
+	EXPECT_EQ(40, voices[1].Attack.data2);
+	EXPECT_EQ(50u, voices[2].Attack.sampleOffset);
+	EXPECT_EQ(72, voices[2].Attack.data1);
+	EXPECT_EQ(110, voices[2].Attack.data2);
+	EXPECT_EQ(100u, voices[3].Attack.sampleOffset);
+	EXPECT_EQ(20u, voices[3].Duration);
 }

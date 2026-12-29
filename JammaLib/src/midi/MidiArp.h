@@ -1,0 +1,55 @@
+#pragma once
+
+#include <array>
+#include <bitset>
+#include "MidiQuantisation.h"
+
+namespace midi
+{
+	struct ArpStep
+	{
+		std::uint16_t Mask = 0;
+		std::array<std::uint8_t, 11> Velocity{};
+		bool Valid() const noexcept;
+		bool operator==(const ArpStep&) const = default;
+	};
+
+	struct ArpPattern
+	{
+		std::array<ArpStep, 32> Steps{};
+		unsigned Count = 0;
+		unsigned Gate = 75;
+		bool Enabled = true;
+		bool Valid() const noexcept;
+		bool operator==(const ArpPattern&) const = default;
+	};
+
+	struct ArpLesson
+	{
+		ArpPattern Draft;
+		ArpStep Pending;
+		std::array<unsigned, 12> Fingers{};
+		bool Rest = false;
+		bool Invalid() const noexcept { return Rest && Pending.Mask; }
+		void Accept(MidiEvent event) noexcept;
+		void Undo() noexcept;
+		ArpPattern Finish() const noexcept;
+
+	private:
+		void Close() noexcept;
+		std::bitset<2048> _down;
+		bool _discard = false;
+	};
+
+	// Owner-only. Input is one audible lap including seam releases at zero.
+	// A source owner links each generated articulation back to its dry attack.
+	struct ArpCompiler
+	{
+		struct Input { MidiEvent Event; std::uint16_t Owner; };
+		struct Voice { MidiEvent Attack; std::uint32_t Duration; std::uint16_t Source; };
+		static constexpr unsigned MaxCells = 8192;
+		static bool Compile(const ArpPattern& pattern, const MidiQuantisationSettings& grid,
+			std::uint32_t length, std::int32_t shift, std::vector<Input> source,
+			std::vector<Voice>& output);
+	};
+}
