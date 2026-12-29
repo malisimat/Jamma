@@ -2010,6 +2010,18 @@ void Scene::_RequestMoveLocked(const gui::MoveGesture::Request& move)
 		return _workspace->CompleteMoveLocked(false, "Move unavailable while the session is busy.");
 	if (!move.ChangedPermutation() || !move.Matches(_stations))
 		return _workspace->CompleteMoveLocked(false, "Items changed. Move cancelled.", true);
+	if (move.List == Kind::Takes)
+	{
+		const auto parent = move.Parent.lock();
+		std::vector<std::string> ids;
+		for (const auto index : move.Order) ids.push_back(move.Items[index].Id);
+		// Undo still requires the exact post-move owners and order. A later
+		// successful inverse can restore those owners at a newer display revision.
+		if (!parent || !parent->ReorderTakes(move.Membership,
+			move.Undo ? parent->TakeDisplayRevision() : move.DisplayRevision, ids))
+			return _workspace->CompleteMoveLocked(false, "Takes changed. Move cancelled.", true);
+		return _workspace->CompleteMoveLocked(true);
+	}
 	if (move.List != Kind::Stations) return _workspace->CompleteMoveLocked(false, "Move unavailable.");
 	auto candidate = _stations;
 	for (size_t i = 0; i < move.Order.size(); ++i) candidate[i] = _stations[move.Order[i]];

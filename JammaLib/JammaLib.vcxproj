@@ -614,6 +614,7 @@
     <ClCompile Include="src\io\ReaperTimeline.cpp" />
     <ClCompile Include="src\engine\Station.cpp" />
     <ClCompile Include="src\engine\StationTriggerActions.cpp" />
+    <ClCompile Include="src\engine\StationTakeDisplay.cpp" />
     <ClCompile Include="src\engine\StationLiveRacks.cpp" />
     <ClCompile Include="src\engine\FreezeOperation.cpp" />
     <ClCompile Include="src\engine\Loop.cpp" />

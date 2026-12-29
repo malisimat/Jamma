@@ -43,7 +43,7 @@ namespace gui
 		Kind List() const { return _request.List; }
 		bool ConsumeRelease(const actions::TouchAction& action);
 		bool Press(const actions::TouchAction& action, base::SelectDepth depth, const Stations& stations,
-			const GuiStationControls& controls, GuiHud& hud);
+			const GuiStationControls& controls, GuiHud& hud, bool enabled = true);
 		bool Current(base::SelectDepth depth, const Stations& stations, const GuiHud& hud) const;
 		void Move(const actions::TouchMoveAction& action, GuiHud& hud);
 		std::optional<Request> Release(const actions::TouchAction& action);

@@ -81,7 +81,7 @@ namespace engine
 			bool CaptureAnnounced = false;
 			std::uint64_t BeforeRetry = 0;
 		};
-		static std::vector<Target> Targets(Scope scope, bool descendants = false);
+		static std::vector<Target> Targets(Scope scope, bool descendants = false, bool displayNames = false);
 
 		static std::string Covered(Scope scope);
 		void _Finish(std::string failure = {});

@@ -101,14 +101,15 @@ namespace gui
 					{
 						const auto stationPosition = station->PresentationModelPosition();
 						const auto stationScale = static_cast<float>(station->ModelScale());
-						for (const auto& take : station->GetLoopTakes())
+						const auto& takes = station->GetLoopTakesInDisplayOrder();
+						for (const auto& take : takes)
 						{
 							if (!take || !take->IsVisible()) continue;
 							auto p = stationPosition + take->ModelPosition() * utils::Position3d{stationScale, stationScale, stationScale};
 							p.Y += 65.0f * stationScale;
 							add(p, {false, {}, station, take}, true, !take->IsCaptureCancelled());
 							if (takeGrips && (enabled || moving) && !take->IsCaptureCancelled() &&
-								station->GetLoopTakes().size() > 1 && !next.empty() && next.back().Action.Take == take)
+								takes.size() > 1 && !next.empty() && next.back().Action.Take == take)
 								grip(next.back().Button->Position(), station, take);
 						}
 					}

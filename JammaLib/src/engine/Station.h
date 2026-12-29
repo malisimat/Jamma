@@ -193,6 +193,19 @@ namespace engine
 			return (_HasUncommittedChanges() && _flipTakeBuffer) ? _backLoopTakes : _loopTakes;
 		}
 		std::vector<std::shared_ptr<LoopTake>> GetLoopTakeSnapshot() const;
+		// Presentation owner only, under Scene serialization (or detached load).
+		using Takes = std::vector<std::shared_ptr<LoopTake>>;
+		const Takes& GetLoopTakesInDisplayOrder();
+		std::uint64_t TakeDisplayRevision() const noexcept { return _displayRevision; }
+		bool ReorderTakes(std::uint64_t membership, std::uint64_t displayRevision, const std::vector<std::string>& ids);
+		void RestoreTakeDisplayOrder(const std::vector<std::string>& ids);
+		struct TakeExport
+		{
+			std::uint64_t Generation;
+			Takes Storage;
+			std::vector<std::string> Display;
+		};
+		std::optional<TakeExport> CopyTakesForExport();
 		// Scene-serialized source admission; muted material remains eligible.
 		bool ContainsOverdubSource(const std::shared_ptr<LoopTake>& source) const;
 		std::string OverdubSourceRejection(const std::shared_ptr<LoopTake>& source) const;
@@ -468,13 +481,24 @@ namespace engine
 			std::vector<PrintInputs> Prints;
 		};
 
-		using LoopTakeSnapshot = std::vector<std::weak_ptr<LoopTake>>;
+		struct LoopTakeSnapshot
+		{
+			std::uint64_t Generation = 0;
+			std::vector<std::weak_ptr<LoopTake>> Members;
+		};
+		// Only the UI reconciles this cache. Capture publishes membership and
+		// never reads the cache, its owners, revision or presentation geometry.
+		std::vector<std::string> _displayIds;
+		Takes _displayTakes;
+		std::uint64_t _displayGeneration = 0, _displayRevision = 0;
+		bool _RefreshTakeDisplay(bool resize = false);
+		void _LayoutTakes();
 
 		void _CollapseMidiGrids();
 		void _CollapseOtherTakeRouters();
 		void _CollapseOtherTakeRoutersToChannels();
 		void _ApplyMidiQuantisationPhaseOffset() noexcept;
-		void _PublishLoopTakeSnapshot();
+		void _PublishLoopTakeSnapshot(bool initial = false);
 		std::shared_ptr<const LoopTakeSnapshot> _LoopTakeSnapshotState() const;
 		struct StationRackPublication
 		{

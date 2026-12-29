@@ -143,6 +143,7 @@ namespace gui
 		const std::string& OverdubSourceFeedback() const noexcept { return _overdubSourceFeedback; }
 		std::uint64_t CurrentRigRevision() const { return _currentRigRevision ? _currentRigRevision() : _displayedRevision; }
 		void ShowMoveGrips(bool show);
+		std::optional<int> TriggerGripAt(utils::Position2d point) const;
 		bool CaptureTriggerMove(utils::Position2d point, MoveGesture::Request& request, int& grabbed) const;
 		bool MatchesTriggerMove(const MoveGesture::Request& request) const;
 		void PreviewTriggerMove(const std::vector<float>& offsets);

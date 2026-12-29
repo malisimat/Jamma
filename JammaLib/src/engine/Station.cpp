@@ -79,7 +79,7 @@ Station::Station(StationParams params,
 	SetNumBusChannels(_DefaultNumBusChannels);
 
 	_WireVuSliders();
-	_PublishLoopTakeSnapshot();
+	_PublishLoopTakeSnapshot(true);
 	_PublishAudioState();
 }
 
@@ -1149,7 +1149,7 @@ StationVisualState Station::GetVisualState() const noexcept
 	bool hasTail = false;
 	if (snapshot)
 	{
-		for (const auto& weakTake : *snapshot)
+		for (const auto& weakTake : snapshot->Members)
 		{
 			const auto take = weakTake.lock();
 			if (!take)
@@ -1221,7 +1221,6 @@ void Station::Reset()
 	_flipTakeBuffer = true;
 	_changesMade = true;
 	_PublishLoopTakeSnapshot();
-	_loopTakeRevision.fetch_add(1u, std::memory_order_release);
 
 }
 
@@ -1296,11 +1295,9 @@ void Station::AddTake(std::shared_ptr<LoopTake> take)
 	_backLoopTakes.push_back(take);
 	_liveRacks._QueueRestoredMidiStreamRacks(take);
 	_ApplyMidiQuantisationPhaseOffset();
-	_ArrangeChildren();
 	_flipTakeBuffer = true;
 	_changesMade = true;
 	_PublishLoopTakeSnapshot();
-	_loopTakeRevision.fetch_add(1u, std::memory_order_release);
 }
 
 bool Station::DitchTake(const std::shared_ptr<LoopTake>& take) noexcept
@@ -1320,8 +1317,8 @@ std::vector<std::shared_ptr<LoopTake>> Station::GetLoopTakeSnapshot() const
 	if (!snapshot)
 		return takes;
 
-	takes.reserve(snapshot->size());
-	for (const auto& weakTake : *snapshot)
+	takes.reserve(snapshot->Members.size());
+	for (const auto& weakTake : snapshot->Members)
 	{
 		if (auto take = weakTake.lock())
 			takes.push_back(std::move(take));
@@ -1695,12 +1692,13 @@ bool Station::LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d vie
 	constexpr int padding = 8;
 	std::vector<std::pair<std::shared_ptr<LoopTake>, int>> visibleTakes;
 	std::optional<int> previousTop;
+	bool crossing = false;
 	bool changed = false;
 	const auto stationPosition = PresentationModelPosition();
 	const auto stationClip = viewProjection * glm::vec4(stationPosition.X, stationPosition.Y, stationPosition.Z, 1.0f);
 	if (stationClip.w <= 0.0f) return false;
 	const auto stationY = static_cast<int>((stationClip.y / stationClip.w + 1.0f) * 0.5f * viewport.Height);
-	for (const auto& take : GetLoopTakes())
+	for (const auto& take : GetLoopTakesInDisplayOrder())
 	{
 		const auto rack = take->GetGuiRack();
 		if (!rack || !take->IsVisible()) continue;
@@ -1713,6 +1711,7 @@ bool Station::LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d vie
 		if (clip.w <= 0.0f) continue;
 		const auto centreY = static_cast<int>((clip.y / clip.w + 1.0f) * 0.5f * viewport.Height);
 		visibleTakes.emplace_back(take, centreY);
+		crossing |= take->HasMovePreview();
 	}
 
 	// Keep the single-take size as the maximum, but use the projected spacing
@@ -1721,8 +1720,26 @@ bool Station::LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d vie
 		- 2 * static_cast<int>(_Gap.Height));
 	if (visibleTakes.size() > 1u)
 	{
-		for (size_t i = 1; i < visibleTakes.size(); ++i)
-			rackHeight = (std::min)(rackHeight, (std::max)(1, visibleTakes[i].second - visibleTakes[i - 1].second - padding));
+		// Size from projected slots, even when two moving centres coincide.
+		// During a crossing each rack follows its own actual projected Y.
+		if (crossing)
+		{
+			auto next = stationPosition;
+			next.Y += static_cast<float>(ModelScale()) * _CalcTakeHeight(_sizeParams.Size.Height,
+				static_cast<unsigned int>(_displayTakes.size()));
+			const auto clip = viewProjection * glm::vec4(next.X, next.Y, next.Z, 1.0f);
+			if (clip.w > 0)
+			{
+				const int step = std::abs(static_cast<int>((clip.y / clip.w + 1.0f) * 0.5f * viewport.Height) - stationY);
+				rackHeight = (std::min)(rackHeight, (std::max)(1, step - padding));
+			}
+		}
+		else
+		{
+			std::stable_sort(visibleTakes.begin(), visibleTakes.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+			for (size_t i = 1; i < visibleTakes.size(); ++i)
+				rackHeight = (std::min)(rackHeight, (std::max)(1, visibleTakes[i].second - visibleTakes[i - 1].second - padding));
+		}
 	}
 	for (const auto& [take, centreY] : visibleTakes)
 	{
@@ -1746,7 +1763,7 @@ bool Station::LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d vie
 		// Anchor the first rack to its take. Later racks stop approaching their
 		// predecessor at the padding limit, without switching layout modes.
 		auto bottom = visibleTakes.size() > 1u ? centreY - rackHeight / 2 + extension : centreY - height / 2;
-		if (previousTop) bottom = (std::max)(bottom, *previousTop + padding + extension);
+		if (!crossing && previousTop) bottom = (std::max)(bottom, *previousTop + padding + extension);
 		previousTop = bottom + height;
 		auto position = rack->Position();
 		position.Y = bottom - stationY - take->Position().Y;
@@ -1974,6 +1991,7 @@ void Station::_CommitChanges(std::vector<JobAction>& jobs)
 
 void Station::_AfterChildrenCommit()
 {
+	_RefreshTakeDisplay();
 	for (const auto& take : _loopTakes)
 		for (auto bus : take->ConsumeRecordedStereoBuses())
 			if (!StereoLayout::Member(_stereoLinks, bus) &&
@@ -2080,16 +2098,21 @@ std::shared_ptr<const Station::LoopTakeSnapshot> Station::_LoopTakeSnapshotState
 	return _loopTakeSnapshot.load(std::memory_order_acquire);
 }
 
-void Station::_PublishLoopTakeSnapshot()
+void Station::_PublishLoopTakeSnapshot(bool initial)
 {
 	auto state = std::make_shared<LoopTakeSnapshot>();
 	const auto& takes = (_HasUncommittedChanges() && _flipTakeBuffer) ?
 		_backLoopTakes :
 		_loopTakes;
-	state->reserve(takes.size());
+	state->Members.reserve(takes.size());
 	for (const auto& take : takes)
-		state->push_back(take);
+		state->Members.push_back(take);
+	// Tag the immutable list before publication so readers can detect the
+	// interval between the two stores. Structural writers are serialized.
+	const auto generation = LoopTakeRevision() + (initial ? 0u : 1u);
+	state->Generation = generation;
 	_loopTakeSnapshot.store(std::move(state), std::memory_order_release);
+	_loopTakeRevision.store(generation, std::memory_order_release);
 }
 
 bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::VstChain* requiredChain,
@@ -2445,25 +2468,6 @@ void Station::ReleaseRetiredAudioStates()
 		_PublishAudioState(); // Off callback: drop one-generation retirement pins.
 }
 
-void Station::_ArrangeChildren()
-{
-	auto numTakes = (unsigned int)_backLoopTakes.size();
-
-	auto takeHeight = _CalcTakeHeight(_sizeParams.Size.Height, numTakes);
-	utils::Size2d takeSize = { _sizeParams.Size.Width - (2 * _Gap.Width), static_cast<unsigned int>((std::max)(1, static_cast<int>(takeHeight) - 2 * static_cast<int>(_Gap.Height))) };
-
-	auto takeCount = 0;
-	for (auto& take : _backLoopTakes)
-	{
-		take->SetPosition({ 0, (int)(_Gap.Height + (takeCount * takeHeight)) });
-		take->SetSize(takeSize);
-		take->SetModelPosition({ 0.0f, (float)(takeCount * takeHeight), 0.0f });
-		take->SetModelScale(1.0);
-
-		takeCount++;
-	}
-}
-
 GuiRackParams Station::_GetRackParams(utils::Size2d size)
 {
 	GuiRackParams rackParams;
@@ -2654,11 +2658,9 @@ void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason
 		_backLoopTakes.erase(match);
 		if (_backLoopTakes.empty() && (reason == TakeRemoval::PerformanceDitch || reason == TakeRemoval::ExplicitDitch))
 			ResetMixerLevels();
-		_ArrangeChildren();
 		_flipTakeBuffer = true;
 		_changesMade = true;
 		_PublishLoopTakeSnapshot();
-		_loopTakeRevision.fetch_add(1u, std::memory_order_release);
 	}
 	RebuildAutomationDispatch();
 }

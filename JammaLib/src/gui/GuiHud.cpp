@@ -984,7 +984,7 @@ void GuiHud::PrepareOverdubSourcesLocked(const std::shared_ptr<engine::Trigger>&
 		if (source)
 			if (const auto station = std::dynamic_pointer_cast<engine::Station>(source->Parent()))
 			{
-				const auto& takes = station->GetLoopTakes();
+				const auto& takes = station->GetLoopTakesInDisplayOrder();
 				const auto found = std::find(takes.begin(), takes.end(), source);
 				if (found != takes.end()) label = "Next take " + std::to_string(std::distance(takes.begin(), found) + 1);
 			}
@@ -2160,16 +2160,24 @@ void GuiHud::ShowMoveGrips(bool show)
 	for (const auto& card : _triggerCards) card->Grip()->SetVisible(_showMoveGrips);
 }
 
-bool GuiHud::CaptureTriggerMove(Position2d point, MoveGesture::Request& request, int& grabbed) const
+std::optional<int> GuiHud::TriggerGripAt(Position2d point) const
 {
-	if (!_showMoveGrips || !TriggerViewport().Contains(point) || _displayedRevision != CurrentRigRevision() ||
-		_triggerCards.size() != _displayedRig.Triggers.size() || _triggers.size() != _triggerCards.size()) return false;
+	if (!_showMoveGrips || !TriggerViewport().Contains(point)) return {};
 	const auto hit = std::find_if(_triggerCards.begin(), _triggerCards.end(), [&](const auto& card) {
 		const auto& grip = card->Grip();
 		return grip->HitTest(grip->GlobalToLocal(point));
 	});
-	if (hit == _triggerCards.end()) return false;
-	grabbed = static_cast<int>(hit - _triggerCards.begin());
+	if (hit == _triggerCards.end()) return {};
+	return static_cast<int>(hit - _triggerCards.begin());
+}
+
+bool GuiHud::CaptureTriggerMove(Position2d point, MoveGesture::Request& request, int& grabbed) const
+{
+	const auto hit = TriggerGripAt(point);
+	if (!hit) return false;
+	if (_displayedRevision != CurrentRigRevision() || _triggerCards.size() != _displayedRig.Triggers.size() ||
+		_triggers.size() != _triggerCards.size()) return true; // Consume the stale grip without arming.
+	grabbed = *hit;
 	request.List = MoveGesture::Kind::Triggers;
 	const auto manual = _manualSelection ? _manualSelection() : nullptr;
 	for (size_t i = 0; i < _triggerCards.size(); ++i)

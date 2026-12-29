@@ -40,7 +40,8 @@ bool MoveGesture::Request::Matches(const Stations& stations) const
 		const auto parent = Parent.lock();
 		if (!parent || parent->IsRemote() || std::find(stations.begin(), stations.end(), parent) == stations.end() ||
 			Membership != parent->LoopTakeRevision()) return false;
-		const auto takes = parent->GetLoopTakeSnapshot();
+		const auto& takes = parent->GetLoopTakesInDisplayOrder();
+		if (!Undo && DisplayRevision != parent->TakeDisplayRevision()) return false;
 		if (takes.size() != Items.size()) return false;
 		for (size_t i = 0; i < Items.size(); ++i)
 			if (!takes[i] || takes[i]->IsCaptureCancelled() || takes[i] != Items[i].Owner.lock() ||
@@ -70,10 +71,19 @@ bool MoveGesture::ConsumeRelease(const TouchAction& action)
 }
 
 bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, const Stations& stations,
-	const GuiStationControls& controls, GuiHud& hud)
+	const GuiStationControls& controls, GuiHud& hud, bool enabled)
 {
-	if (Busy() || action.State != TouchAction::TOUCH_DOWN ||
+	if (Captured() || action.State != TouchAction::TOUCH_DOWN ||
 		(action.Touch == TouchAction::TOUCH_MOUSE && action.Index != 0)) return false;
+	// A grip from the last rendered frame still owns the click while an
+	// earlier move is settling or awaiting acknowledgement.
+	if (!enabled || Busy())
+	{
+		if (!controls.GripAt(action.Position) && !hud.TriggerGripAt(action.Position)) return false;
+		_press = action;
+		_consumeRelease = true;
+		return true;
+	}
 	_request = {};
 	_request.RigRevision = hud.CurrentRigRevision();
 	_grabbed = -1;
@@ -88,6 +98,7 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 			_request.List = Kind::Takes;
 			_request.Parent = parent;
 			_request.Membership = parent->LoopTakeRevision();
+			_request.DisplayRevision = parent->TakeDisplayRevision();
 		}
 		for (const auto& grip : controls.Grips())
 		{
@@ -190,7 +201,16 @@ void MoveGesture::Complete(bool accepted, GuiHud& hud)
 {
 	if (!Pending()) return;
 	_state = State::Idle;
-	if (accepted) { _Apply(hud, true); _slots.reset(); }
+	if (accepted && List() == Kind::Takes)
+	{
+		// Layout has installed the final slots. Keep the residual distance
+		// from each drawn centre so releasing mid-animation cannot snap.
+		for (size_t i = 0; i < _drawn.size(); ++i) _drawn[i] -= _target[i];
+		_Apply(hud, false);
+		_Target(true);
+		if (_drawn == _target) _slots.reset();
+	}
+	else if (accepted) { _Apply(hud, true); _slots.reset(); }
 	else _Target(true);
 }
 

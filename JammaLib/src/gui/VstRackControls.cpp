@@ -306,7 +306,7 @@ bool VstRackControls::UpdateLocked(base::SelectDepth depth, const glm::mat4& pro
 	{
 		_PresentStationLocked(station);
 		changed |= _PresentStationPanelLocked(station, depth, projection, viewport, visible);
-		for (const auto& take : station->GetLoopTakes())
+		for (const auto& take : station->GetLoopTakesInDisplayOrder())
 		{
 			auto rack = take->GetGuiRack();
 			if (depth != base::DEPTH_LOOP)
@@ -845,7 +845,7 @@ bool VstRackControls::_PresentStationPanelLocked(const std::shared_ptr<engine::S
 	else if (depth != base::DEPTH_STATION)
 	{
 		// Keep the template beneath the recorded racks.
-		for (const auto& take : station->GetLoopTakes())
+		for (const auto& take : station->GetLoopTakesInDisplayOrder())
 		{
 			const auto& rack = take->GetGuiRack()->VstRack();
 			if (rack && rack->IsPresented())

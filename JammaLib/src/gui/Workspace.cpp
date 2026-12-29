@@ -237,7 +237,7 @@ void Workspace::DrawWorldLocked(DrawContext& ctx, DrawPass pass, const std::vect
 		{
 			if (station->IsRemote()) continue;
 			livePreviewTargets.push_back({ GroupTargetKind::Station, station->Id(), {}, {} });
-			for (const auto& take : station->GetLoopTakes())
+			for (const auto& take : station->GetLoopTakesInDisplayOrder())
 			{
 				livePreviewTargets.push_back({ GroupTargetKind::Take, station->Id(), take->Id(), {} });
 				for (const auto& loop : take->GetLoops())
@@ -256,7 +256,7 @@ void Workspace::DrawWorldLocked(DrawContext& ctx, DrawPass pass, const std::vect
 		{
 			if (station->IsRemote()) continue;
 			previewMembers[station->GlobalId()] = backgroundPreview || member({ GroupTargetKind::Station, station->Id(), {}, {} });
-			for (const auto& take : station->GetLoopTakes())
+			for (const auto& take : station->GetLoopTakesInDisplayOrder())
 			{
 				for (const auto& loop : take->GetLoops())
 					if (const auto model = loop->Model())
@@ -356,7 +356,7 @@ void Workspace::UpdateRackVisibilityLocked(const std::vector<std::shared_ptr<Sta
 			const bool stationInView = station->IsVisible() && !editorEngaged &&
 				clip.w > 0.0f && clip.z >= -clip.w && clip.z <= clip.w;
 			visit(station->GetGuiRack(), stationInView);
-			for (const auto& take : station->GetLoopTakes())
+			for (const auto& take : station->GetLoopTakesInDisplayOrder())
 			{
 				const auto rack = take->GetGuiRack();
 				visit(rack, stationInView && take->IsVisible());
@@ -410,7 +410,7 @@ void Workspace::CollapseRacksLocked(const std::vector<std::shared_ptr<Station>>&
 	for (const auto& station : stations)
 	{
 		collapse(station->GetGuiRack());
-		for (const auto& take : station->GetLoopTakes()) collapse(take->GetGuiRack());
+		for (const auto& take : station->GetLoopTakesInDisplayOrder()) collapse(take->GetGuiRack());
 	}
 	_pointer.InvalidateHover();
 }
@@ -496,7 +496,7 @@ Camera::Presentation Workspace::ObserveCameraLocked(const std::vector<std::share
 		const auto& station = stations[index];
 		if (station->MembershipRemoving()) continue;
 		_camera.ObserveStation(index, station, station->LoopTakeRevision(), station->PresentationModelPosition());
-		const auto takes = station->GetLoopTakeSnapshot();
+		const auto& takes = station->GetLoopTakesInDisplayOrder();
 		const bool visible = station->IsVisible();
 		graphics::CameraBounds stationBounds = visible ? station->CameraDeckBoundsInWorld() : graphics::CameraBounds{};
 		const auto stationPosition = station->PresentationModelPosition();
@@ -669,7 +669,7 @@ std::map<std::vector<unsigned int>, bool> Workspace::_OverdubSourcePreviewMember
 	if (!_overdubSourceDrag || _overdubSourceDrag->Clear) return members;
 	const auto eligible = _overdubSourceDrag->Hover.lock();
 	for (const auto& station : stations)
-		for (const auto& take : station->GetLoopTakes())
+		for (const auto& take : station->GetLoopTakesInDisplayOrder())
 		{
 			members[take->GlobalId()] = take == eligible;
 			for (const auto& loop : take->GetLoops()) if (const auto model = loop->Model()) members[model->GlobalId()] = take == eligible;
@@ -777,13 +777,13 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 		return {true};
 	}
 	if (_move.ConsumeRelease(action)) return {true};
-	if (_ctrlHeld && !_MoveBlocked(presentation) && !_undoingMove && !_move.Busy() && !_vstCtrlHover && !_pointer.HasCapture() &&
+	if ((_ctrlHeld || _move.Busy() || _undoingMove) && !_MoveBlocked(presentation) && !_vstCtrlHover && !_pointer.HasCapture() &&
 		!_muteMarquee.HandlesInput() && !_overdubSourceDrag && !_interaction.OwnsPointer() && !CameraDragging() &&
 		!_isSceneTouching && !_selector->OwnsBackgroundClick() && _hudPanel && !_hudPanel->HasCableDrag() &&
 		!_hudPanel->HasLabelPress() && _ctrlHandleOverlay.HitTestButton(action.Position) < 0)
 	{
 		std::scoped_lock lock(access.Mutex);
-		if (_move.Press(action, _selector->CurrentSelectDepth(), access.Stations, _stationControls, *_hudPanel))
+		if (_move.Press(action, _selector->CurrentSelectDepth(), access.Stations, _stationControls, *_hudPanel, _ctrlHeld && !_undoingMove))
 		{
 			_cursorPos = action.Position;
 			_pointer.InvalidateHover();
@@ -1636,7 +1636,7 @@ Workspace::MasterCandidate Workspace::_MasterCandidateLocked(const std::vector<s
         if(!_quantiser.CanUseMasterTarget(target,depth,stations)) return {};
         for(const auto& station:stations) if(station)
         {
-            const auto& takes=station->GetLoopTakes(); const auto found=std::find(takes.begin(),takes.end(),take);
+            const auto& takes=station->GetLoopTakesInDisplayOrder(); const auto found=std::find(takes.begin(),takes.end(),take);
             if(found!=takes.end()) return {target,static_cast<unsigned int>(depth),station->Name()+" / take "+std::to_string(std::distance(takes.begin(),found)+1)+
                 (leaf ? " / audio "+std::to_string(loop->LoopChannel()+1u) : "")};
         }
@@ -1652,7 +1652,7 @@ Workspace::MasterCandidate Workspace::_MasterCandidateLocked(const std::vector<s
             if(auto recent=candidate(selected);recent.Target) return recent;
     MasterCandidate fallback; unsigned int count=0u;
     for(const auto& station:stations) if(station)
-        for(const auto& take:station->GetLoopTakes()) if(take && take->IsSelected())
+        for(const auto& take:station->GetLoopTakesInDisplayOrder()) if(take && take->IsSelected())
         {
             if(_selector->CurrentSelectDepth()!=base::DEPTH_LOOP)
             { if(auto current=candidate(take);current.Target) {fallback=std::move(current);++count;} }
@@ -1981,7 +1981,7 @@ void Workspace::_VisitVstRacksLocked(const std::vector<std::shared_ptr<Station>>
 	{
 		if (const auto rack = station->GetGuiRack()->VstRack()) visit(*rack);
 		// Loop depth presents the selected audio Loop through its take's rack view.
-		for (const auto& take : station->GetLoopTakes())
+		for (const auto& take : station->GetLoopTakesInDisplayOrder())
 			if (const auto rack = take->GetGuiRack()->VstRack()) visit(*rack);
 	}
 }

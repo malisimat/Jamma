@@ -961,3 +961,62 @@ TEST(Scene, MovingStationGripPreviewsOnlyAndConsumesLostCaptureRelease)
 	gesture.Move(MakeSceneTouchMove(end, LeftMouseButtonMask), *hud);
 	EXPECT_FALSE(gesture.Release(up)); // Both selected at Station depth.
 }
+
+TEST(Scene, TakeGripMovesOnlySelectedSiblingsAndRejectsChangedMembership)
+{
+	const auto a = MakeTestStation("A"), b = MakeTestStation("B");
+	a->SetSize({300, 800});
+	a->SetModelPosition({-300, -400, 0});
+	b->SetModelPosition({300, 0, 0});
+	const auto one = a->AddTake(), two = a->AddTake(), three = a->AddTake(), four = a->AddTake();
+	const auto foreign = b->AddTake();
+	a->CommitChanges();
+	b->CommitChanges();
+	one->Select();
+	three->Select();
+	foreign->Select();
+	gui::GuiHudParams params;
+	params.Size = {1000, 800};
+	auto hud = std::make_shared<gui::GuiHud>(params);
+	gui::GuiStationControls controls;
+	const auto view = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f));
+	gui::MoveGesture gesture;
+	const auto drag = [&] {
+		controls.Update({a, b}, view, params.Size, true, false, true, true, true);
+		std::vector<utils::Position2d> points;
+		for (const auto& grip : controls.Grips())
+			if (grip.IsTake) points.push_back(grip.Button->Position() + utils::Position2d{20, 18});
+		ASSERT_EQ(4u, points.size());
+		auto down = MakeSceneTouch(TouchAction::TOUCH_DOWN, points[0], 0, LeftMouseButtonMask);
+		ASSERT_TRUE(gesture.Press(down, base::DEPTH_LOOPTAKE, {a, b}, controls, *hud));
+		ASSERT_TRUE(gesture.Captured());
+		gesture.Move(MakeSceneTouchMove(points[3], LeftMouseButtonMask), *hud);
+	};
+	drag();
+	const auto request = gesture.Release(MakeSceneTouch(TouchAction::TOUCH_UP, {}, 0, 0));
+	ASSERT_TRUE(request && request->Matches({a, b}));
+	EXPECT_EQ((std::vector<int>{1, 3, 0, 2}), request->Order);
+	std::vector<std::string> ids;
+	for (auto index : request->Order) ids.push_back(request->Items[index].Id);
+	ASSERT_TRUE(a->ReorderTakes(request->Membership, request->DisplayRevision, ids));
+	gesture.Complete(true, *hud);
+	const auto busy = controls.Grips().back().Button->Position() + utils::Position2d{20, 18};
+	EXPECT_TRUE(gesture.Press(MakeSceneTouch(TouchAction::TOUCH_DOWN, busy, 0, LeftMouseButtonMask),
+		base::DEPTH_LOOPTAKE, {a, b}, controls, *hud));
+	EXPECT_FALSE(gesture.Captured());
+	EXPECT_TRUE(gesture.ConsumeRelease(MakeSceneTouch(TouchAction::TOUCH_UP, busy, 0, 0)));
+	gesture.Advance(0.2f, params.Size, *hud);
+	EXPECT_EQ((std::vector{one, two, three, four}), a->GetLoopTakes());
+	EXPECT_EQ((std::vector{two, four, one, three}), a->GetLoopTakesInDisplayOrder());
+	drag();
+	const auto added = a->AddTake();
+	EXPECT_FALSE(gesture.Current(base::DEPTH_LOOPTAKE, {a, b}, *hud));
+	ASSERT_TRUE(a->DitchTake(four));
+	a->CommitChanges();
+	const auto stale = gesture.Release(MakeSceneTouch(TouchAction::TOUCH_UP, {}, 0, 0));
+	ASSERT_TRUE(stale);
+	EXPECT_FALSE(stale->Matches({a, b}));
+	EXPECT_FALSE(a->ReorderTakes(stale->Membership, stale->DisplayRevision, ids));
+	EXPECT_EQ((std::vector{two, one, three, added}), a->GetLoopTakesInDisplayOrder());
+	EXPECT_TRUE(one->IsSelected() && three->IsSelected() && foreign->IsSelected());
+}

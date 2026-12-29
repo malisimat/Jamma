@@ -1678,7 +1678,13 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	take->AddLoop(leaf);
 	take->CommitChanges();
 	station->AddTake(take);
+	const auto last = IoSessionExporterTest::MakeTake("last-take");
+	last->AddLoop(IoSessionExporterTest::MakeAudioLoop(128u, 1u, 37u, 0.005f));
+	last->CommitChanges();
+	station->AddTake(last);
 	station->CommitChanges();
+	const std::vector<std::string> display{last->Id(), take->Id()};
+	ASSERT_TRUE(station->ReorderTakes(station->LoopTakeRevision(), station->TakeDisplayRevision(), display));
 
 	auto pass = chain->Freeze().Prepare({128u, 1u, leaf->AudioSourceGeneration()}, 1u, 8192u);
 	ASSERT_TRUE(pass);
@@ -1709,10 +1715,29 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	std::ifstream manifest(dir.Path / "session.jam");
 	std::stringstream contents;
 	contents << manifest.rdbuf();
+	const auto manifestText = contents.str();
 	const auto jam = io::JamFile::FromStream(std::move(contents));
 	ASSERT_TRUE(jam);
 	EXPECT_EQ(1u, jam->FormatMajor);
-	const auto& saved = jam->Stations.at(0).LoopTakes.at(0).Loops.at(0);
+	const auto& bus = jam->Stations.at(0);
+	EXPECT_EQ(display, bus.TakeDisplayOrder);
+	EXPECT_EQ(take->Id(), bus.LoopTakes.at(0).Id);
+	EXPECT_EQ(last->Id(), bus.LoopTakes.at(1).Id);
+	const auto start = manifestText.find("\"takeDisplayOrder\"");
+	ASSERT_NE(std::string::npos, start);
+	const auto end = manifestText.find("],", start);
+	ASSERT_NE(std::string::npos, end);
+	for (const auto replacement : {"", R"("takeDisplayOrder":["last-take"],)",
+		R"("takeDisplayOrder":["last-take","last-take"],)", R"("takeDisplayOrder":["last-take","missing"],)"})
+	{
+		auto text = manifestText;
+		text.replace(start, end + 2 - start, replacement);
+		const auto legacy = io::JamFile::FromStream(std::stringstream(text));
+		ASSERT_TRUE(legacy);
+		EXPECT_TRUE(legacy->Stations.at(0).TakeDisplayOrder.empty());
+		EXPECT_EQ(2u, legacy->Stations.at(0).LoopTakes.size());
+	}
+	const auto& saved = bus.LoopTakes.at(0).Loops.at(0);
 	ASSERT_TRUE(io::FreezeFile::Present(saved.VstChain));
 	EXPECT_FALSE(io::FreezeFile::Read(saved.VstChain, "wrong", dir.Path.wstring()));
 	auto unsafe = saved.VstChain;
@@ -1738,6 +1763,8 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	const auto restoredBus = engine::FreezeOperation::StationChain(**restored);
 	ASSERT_TRUE(restoredBus && restoredBus->Freeze().Frozen());
 	EXPECT_FALSE(restoredBus->Freeze().Current()->Incomplete);
+	EXPECT_EQ(last->Id(), (*restored)->GetLoopTakesInDisplayOrder().at(0)->Id());
+	EXPECT_EQ(take->Id(), (*restored)->GetLoopTakes().at(restoredBus->Freeze().Layout().TakeIndex)->Id());
 	EXPECT_TRUE(restoredBus->Freeze().Layout().Grouped);
 	EXPECT_EQ(layout.Step, restoredBus->Freeze().Layout().Step);
 	EXPECT_EQ(busPass->Audio.Origin, restoredBus->Freeze().Current()->Audio.Origin);
@@ -1779,6 +1806,10 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	float* channels[]{&sample};
 	ASSERT_TRUE(damaged->Freeze().Read(channels, 1, 0., {}));
 	EXPECT_EQ(0.0f, sample);
+	actions::TriggerAction overdub;
+	overdub.ActionType = actions::TriggerAction::TRIGGER_OVERDUB_START;
+	overdub.InputChannels = {0u};
+	EXPECT_EQ(last->Id(), (*restored)->OnAction(overdub).SourceId);
 }
 
 TEST(IoSessionExporter, AutomationUsesCompactedLoopsAndStagedSlotsWithOneStateRead)

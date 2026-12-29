@@ -164,6 +164,7 @@ namespace engine
 		virtual void EndMultiWrite(unsigned int numSamps,
 			bool updateIndex,
 			Audible::AudioSourceType source) override;
+		bool HasMovePreview() const noexcept { return _movePreview != 0; }
 		void SetMovePreview(float offset) noexcept { _movePreview = offset; }
 		utils::Position3d ModelPosition() const override
 		{

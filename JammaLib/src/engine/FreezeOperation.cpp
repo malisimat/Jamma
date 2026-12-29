@@ -108,7 +108,7 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 	return pass;
 }
 
-std::vector<FreezeOperation::Target> FreezeOperation::Targets(Scope scope, bool descendants)
+std::vector<FreezeOperation::Target> FreezeOperation::Targets(Scope scope, bool descendants, bool displayNames)
 {
 	std::vector<Target> result;
 	const auto state = scope.Bus->_AudioStateSnapshot();
@@ -121,7 +121,14 @@ std::vector<FreezeOperation::Target> FreezeOperation::Targets(Scope scope, bool 
 		const auto& render = *state->TakeRenders[t];
 		auto* take = state->OwnedLoopTakes[t].get();
 		if (scope.Take && scope.Take != take) continue;
-		const auto name = "Take " + std::to_string(t + 1);
+		auto number = t + 1;
+		if (displayNames)
+		{
+			const auto& order = scope.Bus->GetLoopTakesInDisplayOrder();
+			const auto slot = std::ranges::find(order, state->OwnedLoopTakes[t]);
+			if (slot != order.end()) number = static_cast<unsigned int>(slot - order.begin()) + 1;
+		}
+		const auto name = "Take " + std::to_string(number);
 		if ((descendants || scope.Leaf) && !scope.Stream && render.Audio)
 			for (auto i = 0u; i < render.LoopChains.size(); ++i)
 			{
@@ -187,7 +194,7 @@ bool FreezeOperation::Start(Session stations, Scope scope, Action action)
 {
 	if (!scope.Bus || Includes(scope) || std::ranges::none_of(stations, [&](const auto& item) { return item.get() == scope.Bus; }))
 		return false;
-	for (auto& target : Targets(scope))
+	for (auto& target : Targets(scope, false, true))
 	{
 		if (target.Owner != scope || (action != Action::Freeze && !target.Rack->Freeze().Frozen())) continue;
 		target.Rack->Freeze().ClearIntent();
