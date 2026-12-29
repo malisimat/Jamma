@@ -2549,7 +2549,7 @@ void LoopTake::_CreateMidiCaptureLoops(const std::vector<unsigned int>& midiChan
 			midiLoop->StartRecord();
 			midiLoop->SetQuantisation(ResolvedMidiQuantisation(), MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled());
 			_midiLoops.push_back(midiLoop);
-			_arpAttacks.emplace_back();
+			_arpAttacks.emplace_back().reserve(midi::MidiLoop::DefaultCapacity);
 			_midiLoopChannels.push_back(midiChan);
 			_midiLoopDevices.push_back(midiDevice);
 			midiModel->SetParent(GuiElement::shared_from_this());
@@ -2679,12 +2679,8 @@ bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
 				stamped.sampleOffset = _triggerCaptureConfigured && _midiRecordStartSample
 					? _MidiPhysicalCaptureOffset(ev.sampleOffset)
 					: ResolveMidiRecordSample(ev.sampleOffset, globalSampleNow, recordedNow);
-				if (_midiOverdubSession.AppendLiveEvent(i, stamped, _triggerCaptureConfigured))
-				{
-					recorded = true;
-					if (!seed && ev.IsNoteOn() && i < _arpAttacks.size())
-						_arpAttacks[i].push_back(ev.sampleOffset);
-				}
+				if (_midiOverdubSession.AppendLiveEvent(i, stamped, _triggerCaptureConfigured,
+					seed ? std::nullopt : std::optional{ev.sampleOffset})) recorded = true;
 			}
 			continue;
 		}
@@ -3115,6 +3111,9 @@ void LoopTake::_FinalizeMidiCapture(unsigned long loopLength, unsigned long inde
 
 		_midiOverdubSession.Reset();
 	}
+
+	// Release the temporary per-attack capture budget on the job owner.
+	for (auto& attacks : _arpAttacks) attacks.shrink_to_fit();
 
 	// Resolve one origin for every recording lane, including if a delayed
 	// capture boundary publishes its raw transport origin during finalisation.
@@ -4645,6 +4644,9 @@ void LoopTake::_FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t tar
 		return;
 
 	const auto events = _MergeMidiOverdub(loopIndex, targetLoopLength, false);
+	if (loopIndex < _arpAttacks.size())
+		if (const auto hit = _midiOverdubSession.LastAttack(loopIndex))
+			_arpAttacks[loopIndex].push_back(*hit);
 	if (_triggerCaptureConfigured)
     {
         midiLoop->StartRecord();
@@ -5208,7 +5210,7 @@ std::vector<LoopTake::ArpStream> LoopTake::ArpStreams() const
 	{
 		const auto& stream = _midiLoops[i];
 		if (!stream || i >= _midiLoopChannels.size() || i >= _midiLoopDevices.size()) continue;
-		std::optional<std::uint32_t> last;
+		auto last = _midiOverdubSession.LastAttack(i);
 		if (i < _arpAttacks.size() && !_arpAttacks[i].empty()) last = _arpAttacks[i].back();
 		result.push_back({stream, _midiLoopDevices[i], _midiLoopChannels[i], _arpClose,
 			last, _arpClose && !HasSettledPlayback()});
