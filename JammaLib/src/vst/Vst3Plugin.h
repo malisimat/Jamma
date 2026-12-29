@@ -88,7 +88,9 @@ namespace vst
 		// block; GetParameter reads the current normalized value from controller.
 		void SetParameter(unsigned int index, float value) noexcept override;
 		void SetPlaybackParameter(unsigned int index, float value) noexcept override;
-		void ApplyParameter(unsigned int index, float value, bool deliberate) noexcept;
+		bool ApplyParameter(unsigned int index, float value, bool deliberate) noexcept;
+		bool ApplyPerformanceControl(unsigned index, std::uint32_t id, float value) noexcept override;
+		bool ConsumeProgramEditFailure() noexcept override;
 		float GetParameter(unsigned int index) const noexcept override;
 
 		void BeginMidiBlock(std::uint32_t blockStartSample,
@@ -153,6 +155,7 @@ namespace vst
 		void SetBypassed(bool bypass) noexcept override
 		{
 			_isBypassed.store(bypass, std::memory_order_relaxed);
+			if (bypass) for (unsigned k = 0; k < 4; ++k) CancelControl(k);
 		}
 
 		bool IsBypassed() const noexcept override

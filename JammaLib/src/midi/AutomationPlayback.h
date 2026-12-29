@@ -48,6 +48,7 @@ namespace midi
 			vst::IVstPlugin* plugin = nullptr;          // pinned by AutomationDispatchSnapshot
 			unsigned int     paramIdx = 0u;
 			std::optional<unsigned> Native;
+			std::uint64_t MapGeneration = 0, Binding = 0;
 			const AutomationLane* lane = nullptr; // pinned by Loops in the dispatch snapshot
 			std::uint32_t                     loopLengthSamps = 0u;      // frozen at rebuild
 			std::uint32_t                     automationGlobalSampleOrigin = 0u; // frozen at rebuild; automation origin

@@ -304,7 +304,8 @@ namespace io
 			{
 				if (!slot.Plugin || saved->States.contains(slot.Plugin.get())) continue;
 				std::vector<std::uint8_t> state;
-				if (!slot.Plugin->TryReadStateOnUiThread(state)) return {};
+				if (slot.Plugin->ControlsPending() || !slot.Plugin->TryReadStateOnUiThread(state) ||
+					slot.Plugin->ControlsPending()) return {};
 				saved->States.emplace(slot.Plugin.get(), std::move(state));
 			}
 		return saved;
@@ -655,9 +656,11 @@ namespace io
 		// The lifecycle writer has excluded structural job work and audio/MIDI
 		// readers are stopped. Plugin SDK calls may still pump window messages.
 		std::shared_ptr<const VstSaveState> currentVstState;
+		const auto wet = host ? host->Fx.Current() : nullptr;
+		const auto master = host ? host->Master.Current() : nullptr;
 		if (host && (!host->Fx.Capture(jam.Fx) || !host->Master.Capture(jam.Master)))
 		{
-			appendError("FX A or Master busy. Retry saving the Jam.");
+			appendError("FX A or Master has pending edits or unreadable state. Resume processing or repair the rack and retry Save.");
 			return {};
 		}
 		if (host && !vstState)
@@ -680,6 +683,18 @@ namespace io
 				appendError(VstSaveState::PendingRackMessage);
 				return false;
 			}
+			if (host && (wet != host->Fx.Current() || master != host->Master.Current() ||
+				(wet && wet->Chain->PendingProgramEdits()) || (master && master->Chain->PendingProgramEdits())))
+			{
+				appendError("FX A or Master changed during capture. Resume processing and retry Save.");
+				return false;
+			}
+			if (vstState) for (const auto& rack : vstState->Racks)
+				for (const auto& slot : rack.Slots) if (slot.Plugin && slot.Plugin->ControlsPending())
+				{
+					appendError("A performance control is pending. Resume processing and retry Save.");
+					return false;
+				}
 			if (vstState && vstState->Racks != VstSaveState::Topology(stations))
 			{
 				appendError("VST racks changed during state capture. Retry saving the Jam.");

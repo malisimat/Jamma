@@ -20,11 +20,11 @@ namespace audio
 		bool InUse() const noexcept { return Automated || Value() > 0.f; }
 		void Set(float gain) noexcept
 		{
-			Schedule(gain, 0u, false);
+			Schedule(gain, 0u, false, 0, false);
 		}
 		// UI/job calls serialized by Scene. A packed last value recovers a full
 		// ring, including an explicit zero, without producer-side dequeue.
-		void Schedule(float gain, std::uint32_t sample, bool insert, std::uint64_t ticket = 0) noexcept;
+		void Schedule(float gain, std::uint32_t sample, bool insert, std::uint64_t ticket = 0, bool manual = true) noexcept;
 		float Value() const noexcept
 		{
 			const auto word = _latest.load();
@@ -59,13 +59,15 @@ namespace audio
 		bool Pending() const noexcept { return _consumed != _latest.load(); }
 		void ResetRamp() noexcept { _current = _target = _step = 0.f; _remaining = 0; }
 		float Next(float target, unsigned int duration) noexcept;
-		void Admit(std::uint64_t epoch) noexcept
+		void Admit(std::uint64_t epoch, std::uint64_t block) noexcept
 		{
-			if (_epoch != epoch) { _epoch = epoch; ResetRamp(); }
+			_resumed = _epoch != epoch || _lastBlock + 1 != block;
+			_lastBlock = block;
+			if (_resumed) { _epoch = epoch; _hold = 0; ResetRamp(); }
 		}
 		bool Silent() const noexcept { return _current == 0.f && !_remaining; }
 	private:
-		struct Edge { std::uint64_t Word; std::uint32_t Sample; std::uint64_t Ticket; };
+		struct Edge { std::uint64_t Word; std::uint32_t Sample; std::uint64_t Ticket; bool Manual; };
 		midi::MidiQueue<64, Edge> _edges;
 		std::atomic<std::uint64_t> _latest{0}, _closed{0}, _overflowTime{0}, _readback{0};
 		unsigned _hold = 0;
@@ -73,7 +75,8 @@ namespace audio
 		float _applied = 0;
 		float _current = 0.f, _target = 0.f, _step = 0.f;
 		unsigned int _remaining = 0;
-		std::uint64_t _epoch = 0;
+		std::uint64_t _epoch = 0, _lastBlock = 0;
+		bool _resumed = false;
 	};
 
 	class ProgramFx

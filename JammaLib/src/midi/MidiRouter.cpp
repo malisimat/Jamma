@@ -6,6 +6,8 @@
 #include <iostream>
 #include "../base/Action.h"
 #include "../engine/LoopTake.h"
+#include "../engine/HierarchySelection.h"
+#include "../graphics/MidiModel.h"
 #include "../engine/Station.h"
 #include "../engine/Trigger.h"
 #include "../engine/RigSnapshot.h"
@@ -93,32 +95,35 @@ std::pair<std::shared_ptr<engine::Station>, std::shared_ptr<midi::MidiLoop>> Mid
 	const std::vector<unsigned char>& hoverPath,
 	const std::shared_ptr<engine::LoopTake>& hoveredTake) const
 {
-	if (hoverPath.empty())
-		return { nullptr, nullptr };
-
-	const auto stationIndex = hoverPath[0];
-	if (stationIndex >= stations.size())
-		return { nullptr, nullptr };
-
-	auto station = stations[stationIndex];
-	if (!station || station->IsRemote())
-		return { nullptr, nullptr };
-
-	std::shared_ptr<engine::LoopTake> take = hoveredTake;
-	if (!take)
+	const auto hovered = engine::HierarchySelection::Resolve(engine::HierarchySelection::BorrowLocked(stations), hoverPath);
+	if (!hoverPath.empty() && !hovered && !hoveredTake) return {};
+	std::pair<std::shared_ptr<engine::Station>, std::shared_ptr<MidiLoop>> candidate;
+	bool ambiguous = false;
+	for (const auto& station : stations)
 	{
-		const auto takes = station->GetLoopTakeSnapshot();
-		if (!takes.empty())
-			take = takes.front();
+		if (!station || station->IsRemote() || station->MembershipRemoving()) continue;
+		for (const auto& take : station->GetLoopTakeSnapshot())
+		{
+			if (!take) continue;
+			for (const auto& loop : take->GetMidiLoopSnapshot())
+			{
+				if (!loop) continue;
+				const auto model = loop->Model();
+				if (hovered && model == hovered) return {station, loop};
+				const bool selected = Knobs.Depth == base::DEPTH_LOOP ? model && model->IsSelected() :
+					Knobs.Depth == base::DEPTH_LOOPTAKE ? take->IsSelected() : station->IsSelected();
+				if (hovered || hoveredTake)
+				{
+					if (hovered != station && hoveredTake != take && hovered != take) continue;
+				}
+				else if (!selected) continue;
+				if (candidate.second) ambiguous = true;
+				candidate = {station, loop};
+			}
+		}
 	}
-	if (!take)
-		return { nullptr, nullptr };
-
-	const auto midiLoops = take->GetMidiLoopSnapshot();
-	if (midiLoops.empty() || !midiLoops.front())
-		return { nullptr, nullptr };
-
-	return { station, midiLoops.front() };
+	if (ambiguous) return {};
+	return candidate;
 }
 
 actions::ActionResult MidiRouter::HandleAutomationKey(const actions::KeyAction& action,
@@ -139,6 +144,7 @@ actions::ActionResult MidiRouter::HandleAutomationKey(const actions::KeyAction& 
 	{
 		if (isDown && !_automationRecordKeyHeld)
 		{
+			_lastEditorAutomationSeq = vst::_lastTouchedParam.Sequence.load(std::memory_order_acquire);
 			Knobs.Insert(true);
 			_automationRecordKeyHeld = true;
 			_ResetEditorTouchStates();

@@ -60,12 +60,13 @@ void AutomationPlayback::Rebuild(const std::vector<std::shared_ptr<engine::LoopT
 					}
 				}
 				if (!plugin) continue; // Retain saved identity/curve, publish no unsafe observer.
+				const auto generation = plugin->ControlGeneration();
 				if (!target.Class.empty())
 				{
 					const auto control = plugin->Describe(target.NativeId);
 					if (!control || control->Name != target.Name || control->Class != target.Class) continue;
 					vst::IVstPlugin::PluginCallGuard guard(*plugin);
-					if (!guard || !plugin->ResolveControl(target.NativeId, lane.Mapping.TargetParameterIndex)) continue;
+					if (!guard || generation != plugin->ControlGeneration() || !plugin->ResolveControl(target.NativeId, lane.Mapping.TargetParameterIndex)) continue;
 				}
 				lane.ResolveTarget(plugin);
 				lane.Mapping.TargetPlugin = plugin.get();
@@ -82,6 +83,8 @@ void AutomationPlayback::Rebuild(const std::vector<std::shared_ptr<engine::LoopT
 				entry.plugin = plugin.get();
 				entry.paramIdx = lane.Mapping.TargetParameterIndex;
 				if (!target.Class.empty()) entry.Native = target.NativeId;
+				entry.MapGeneration = generation;
+				entry.Binding = lane.Binding.load();
 				entry.lane = &lane;
 				entry.loopLengthSamps = midiLoop->LoopLengthSamps();
 				entry.automationGlobalSampleOrigin = midiLoop->AutomationGlobalSampleOrigin();
@@ -151,7 +154,7 @@ void AutomationPlayback::ProcessBlock(std::uint32_t blockStartSample,
 
 		auto& state = _automationPlaybackState[i];
 		const auto val = entry.lane->ValueAtCursor(frac, state.cursorIdx);
-		if (!val) continue;
+		if (!val || entry.Binding != entry.lane->Binding.load()) continue;
 
 		const auto generation = entry.plugin->AutomationGeneration();
 		if (generation != state.stateGeneration || std::abs(*val - state.lastValue) > AutomationEpsilon)
@@ -159,7 +162,8 @@ void AutomationPlayback::ProcessBlock(std::uint32_t blockStartSample,
 			vst::IVstPlugin::PluginCallGuard call(*entry.plugin);
 			if (!call) continue;
 			unsigned index = entry.paramIdx;
-			if (entry.Native && !entry.plugin->ResolveControl(*entry.Native, index)) continue;
+			if (entry.Native && (entry.plugin->ControlGeneration() != entry.MapGeneration ||
+				!entry.plugin->ResolveControl(*entry.Native, index) || index != entry.paramIdx)) continue;
 			entry.plugin->SetPlaybackParameter(index, *val);
 			state.lastValue = *val;
 			state.stateGeneration = generation;

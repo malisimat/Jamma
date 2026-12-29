@@ -289,7 +289,9 @@ bool VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 			}
 		}
 
-		const auto controls = plugin->StageControls();
+		// The mono effect-only pass feeds bounce before the performance
+		// timeline starts. Leave live edits for the audible DAC render.
+		const auto controls = renderInstruments ? plugin->StageControls() : IVstPlugin::ControlBatch{};
 		plugin->BeginGeneratedMidi();
 		if (mono) plugin->ProcessBlock(buffers[0], numSamples);
 		else plugin->ProcessBlockMulti(buffers, numChannels, numSamples);
@@ -469,6 +471,7 @@ VstChain::ProgramResult VstChain::ProcessProgram(float* const* channels, unsigne
 		plugin->BeginGeneratedMidi();
 		plugin->ProcessBlockMulti(channels, 2, static_cast<int>(frames));
 		if (!plugin->MidiBlockWasProcessed()) return ProgramResult::Interrupted;
+		if (plugin->ConsumeProgramEditFailure()) return ProgramResult::Invalid;
 		plugin->CommitControls(controls);
 		if (!plugin->StereoEffect() || ProgramLatency() != latency) return ProgramResult::Invalid;
 		for (auto i = 0u; i < frames; ++i)

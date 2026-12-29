@@ -9,6 +9,7 @@
 #include "gtest/gtest.h"
 #include "AudioCaptureSink.h"
 #include "../vst/InertVstPlugin.h"
+#include "vst/ControllerEdits.h"
 #include "resources/ResourceLib.h"
 #include "utils/StringUtils.h"
 #include "engine/Station.h"
@@ -2494,6 +2495,12 @@ TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 	drums->FxSend.Close();
 	drums->FxSend.Render(envelope.data(), 512, 240, 2000);
 	EXPECT_EQ(*std::max_element(envelope.begin(), envelope.end()), 0.f);
+	drums->FxSend.Schedule(1, 2100, false);
+	drums->FxSend.Schedule(0, 2900, false);
+	drums->FxSend.Admit(1, 10);
+	drums->FxSend.Render(envelope.data(), 512, 240, 3000);
+	EXPECT_EQ(*std::max_element(envelope.begin(), envelope.end()), 0.f);
+	drums->FxSend.Admit(1, 11);
 	drums->FxSend.Schedule(1, 3066, false);
 	drums->FxSend.Schedule(0, 3074, false);
 	drums->FxSend.Render(envelope.data(), 64, 4, 3000);
@@ -2584,6 +2591,7 @@ public:
 	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
 	unsigned HostedChannelCount() const noexcept override { return 2; }
 	int GetLatencySamples() const noexcept override { return Reported; }
+	void SetParameter(unsigned id, float value) noexcept override { ObserveParameter(id, value, true); }
 	bool ReconfigureAudioFormat(float rate, unsigned block) override
 	{
 		Rate = rate;
@@ -3503,6 +3511,38 @@ TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring
 	EXPECT_EQ(limiter->Observed(0), 0.6f);
 	EXPECT_EQ(plugin->Observed(0), 0.25f);
 	EXPECT_EQ(plugin->Observed(1), 0.75f);
+
+	// Queue a change while playback is covered by a print. It must wake
+	// the print, survive a preceding bounce and expire if the knob moves.
+	const auto revision = limiter->EditRevision();
+	limiter->Pending = false;
+	master.Configuration.Slots.resize(1);
+	master.Configuration.Slots.front().Id = limiter->StateId();
+	io::JamFile::Performance saved;
+	ASSERT_TRUE(master.Capture(saved));
+	controls.Move(1, 0.9f, false, 51000, false);
+	EXPECT_FALSE(master.Capture(saved));
+	EXPECT_GT(limiter->EditRevision(), revision);
+	std::array<float, 64> audio{}, scratch{};
+	insert->ProcessRackMono(audio.data(), scratch.data(), 64, false);
+	EXPECT_EQ(limiter->Observed(0), 0.6f);
+	ASSERT_TRUE(limiter->ControlsPending());
+	controls.SetJob(1, {});
+	limiter->ApplyControls();
+	EXPECT_EQ(limiter->Observed(0), 0.6f);
+	EXPECT_FALSE(limiter->ControlsPending());
+	EXPECT_TRUE(master.Capture(saved));
+
+	// Keep the old callback lease while the Scene reuses its send lane.
+	for (unsigned i = 0; i < midi::MidiLoop::MaxAutomationLanes; ++i)
+	{
+		auto& lane = loop->GetLane(i);
+		if (lane.Mapping.SavedTarget.Scope != "stationSend") continue;
+		loop->ClearAutomationLane(i);
+		ASSERT_TRUE(lane.RecordFrame(1, 1024, 0.9f, {}));
+	}
+	ASSERT_NE(fx.Automation.For(station->FxSend), nullptr);
+	EXPECT_FALSE(fresh.Replay(fx.Automation.For(station->FxSend), replay.data(), 64, 4, 51200));
 }
 
 TEST(AudioCallbackRealtime, AppliedSendReceiptsFollowTakeSourceRateBeforeAdvance)
@@ -3620,6 +3660,27 @@ TEST(AudioCallbackRealtime, CompensatedWetImpulseKeepsStemsClickAndMusicalEchoSe
 		probe->Reported = 262145;
 		EXPECT_FALSE(fx.Publish(chain, 44100, 127, {2, true}));
 	}
+}
+
+TEST(ControllerEdits, PausedEditorSweepsKeepOneFinalPointPerNativeId)
+{
+	vst::ControllerEdits queue;
+	for (int i = 0; i <= 1024; ++i)
+	{
+		ASSERT_TRUE(queue.Push(0, i / 1024.f));
+		ASSERT_TRUE(queue.Push(UINT32_MAX, 1.f - i / 1024.f));
+	}
+	std::vector<std::pair<unsigned, float>> received;
+	const auto collect = [&](unsigned id, float value) { received.emplace_back(id, value); };
+	ASSERT_TRUE(queue.Stage(collect));
+	EXPECT_EQ(received, (std::vector<std::pair<unsigned, float>>{{0, 1.f}, {UINT32_MAX, 0.f}}));
+	EXPECT_FALSE(queue.Empty());
+	ASSERT_TRUE(queue.Push(0, 0.25f));
+	received.clear();
+	ASSERT_TRUE(queue.Stage(collect));
+	EXPECT_EQ(received, (std::vector<std::pair<unsigned, float>>{{0, 0.25f}, {UINT32_MAX, 0.f}}));
+	queue.Complete();
+	EXPECT_TRUE(queue.Empty());
 }
 
 TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassFaultAndLive)

@@ -6,12 +6,12 @@
 
 using namespace audio;
 
-void SendGain::Schedule(float gain, std::uint32_t sample, bool insert, std::uint64_t ticket) noexcept
+void SendGain::Schedule(float gain, std::uint32_t sample, bool insert, std::uint64_t ticket, bool manual) noexcept
 {
 	if (!std::isfinite(gain)) return;
 	const auto serial = (_latest.load(std::memory_order_relaxed) >> 32) + 1;
 	const auto word = (serial << 32) | std::bit_cast<std::uint32_t>(std::clamp(gain, 0.f, 1.f));
-	if (!_edges.Push({word, sample, insert ? ticket : 0})) _overflowTime.store((serial << 32) | sample);
+	if (!_edges.Push({word, sample, insert ? ticket : 0, manual})) _overflowTime.store((serial << 32) | sample);
 	_latest.store(word, std::memory_order_release);
 }
 
@@ -41,12 +41,20 @@ void SendGain::Render(float* envelope, unsigned int frames, unsigned int ramp, s
 			return;
 		}
 		_edges.Pop(edge);
+		// A throw made while muted or hidden must not start a new tail
+		// or leave an Insert receipt on the first audible block.
+		if (_resumed && edge.Sample && static_cast<std::int32_t>(edge.Sample - start) < 0)
+		{
+			_consumed = edge.Word;
+			_applied = std::bit_cast<float>(static_cast<std::uint32_t>(edge.Word));
+			continue;
+		}
 		if (edge.Sample && first && static_cast<std::int32_t>(edge.Sample - start) < 0) start = edge.Sample;
 		first = false;
 		const auto delta = edge.Sample ? static_cast<std::int32_t>(edge.Sample - start) : 0;
 		if (delta > 0) advance(std::min(frames - 1u, static_cast<unsigned int>(delta)));
 		midi::ControlBlock::Applied(edge.Ticket, static_cast<int>(at));
-		if (edge.Sample || edge.Ticket) _hold = ramp * 160;
+		if (edge.Manual) _hold = ramp * 160;
 		_consumed = edge.Word;
 		_applied = std::bit_cast<float>(static_cast<std::uint32_t>(edge.Word));
 	}
@@ -262,7 +270,7 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 	Fault.store(!ready);
 	if (!ready) { _quarantined = true; _active->Enabled.store(false); Trim.ResetRamp(); }
 	// VST3 needs process() to deliver editor edits even during wet setup.
-	if (!ready || (!_serial && !_enabled && Trim.Silent() && (_active->Killed.load() || !_active->Chain->PendingProgramEdits())))
+	if (!ready || (!_serial && !_enabled && Trim.Silent() && !_active->Chain->PendingProgramEdits()))
 	{
 		_active->Quiet.store(true);
 		InputPeak = ReturnPeak = 0.f;
@@ -279,7 +287,7 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 
 bool ProgramFx::BeginSource(SendGain& send) noexcept
 {
-	send.Admit(_sendEpoch);
+	send.Admit(_sendEpoch, _blockSerial);
 	const auto target = send.Value();
 	if (!_frames || !_enabled) return false;
 	if (send.Replay(Automation.For(send), _envelope.data(), _frames, _ramp, _start)) return true;
@@ -329,6 +337,7 @@ void ProgramFx::Finish(float* output, const vst::HostTimeState& time) noexcept
 	Automation.Parameters(chain, _start, _frames);
 	if (!_Completed(chain.ProcessProgram(wet, _frames, time, _active->Latency))) return;
 	if (!_enabled && Trim.Silent()) { ReturnPeak.store(0.f); return; }
+	if (_enabled) Trim.Admit(_sendEpoch, _blockSerial);
 	if (_enabled && !Trim.Replay(Automation.For(Trim), _envelope.data(), _frames, _ramp, _start)) Trim.Render(_envelope.data(), _frames, _ramp, _start);
 	for (unsigned int i = 0; i < _frames; ++i)
 	{
@@ -385,7 +394,9 @@ bool ProgramFx::Capture(io::JamFile::Performance& out) const
 	const auto rack = Current();
 	if (!rack) return true; // retain the original unavailable chain
 	out.Enabled = rack->Enabled.load() && !rack->Killed.load();
-	return vst::RackState::CaptureEntries(*rack->Chain, out.Slots) && rack == Current();
+	return !rack->Chain->PendingProgramEdits() &&
+		vst::RackState::CaptureEntries(*rack->Chain, out.Slots, vst::RackState::StateCapture::RackCopy) &&
+		!rack->Chain->PendingProgramEdits() && rack == Current();
 }
 
 bool ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay)
@@ -408,7 +419,7 @@ bool SendGain::Replay(const midi::PerformanceAutomation::Route* route, float* ou
 	if (_hold) { _hold -= std::min(frames, _hold); return false; }
 	if (!route || Pending()) return false;
 	const auto points = route->Lane->PublishedPoints.borrow();
-	if (!points || !points->PointCount) return false;
+	if (!points || !points->PointCount || route->Binding != route->Lane->Binding.load()) return false;
 	const auto begin = points->Points.begin();
 	const auto end = begin + points->PointCount;
 	// Zero-order hold, including across the seam. Binary search is bounded

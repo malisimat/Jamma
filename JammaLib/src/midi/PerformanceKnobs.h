@@ -65,9 +65,11 @@ namespace midi
 		void SelectSources(const std::vector<engine::SendSource>& sources, bool routed);
 		void Select(const std::vector<std::weak_ptr<engine::Station>>& sources, bool routed);
 		void Receive(std::string_view id, const KnobPort::Tick& tick, const io::RigFile* rig);
+		void MoveFader(bool trim, float value, bool insert);
 		void Move(unsigned int knob, float travel, bool relative, std::uint32_t sample, bool insert, bool hardware = false);
 		void RackChanged();
 		void ResetPickup();
+		std::uint64_t AssignmentRevision() const { return _assignmentRevision; }
 		void ChangedPorts();
 		void UseLastTouch(unsigned int knob, bool low, bool high);
 		void SetJob(unsigned int knob, Assignment job);
@@ -109,10 +111,11 @@ namespace midi
 		std::shared_ptr<Destination> _Destination(unsigned knob);
 		void _Commit(const Movement& movement, double frame);
 		void _CommitGroup(const Movement& movement, double frame, MidiLoop& loop);
+		void _CancelMovement(unsigned knob);
 		void _RefreshAutomation();
-		std::array<std::shared_ptr<Destination>, 4> _destinations{};
+		std::array<std::shared_ptr<Destination>, 6> _destinations{};
 		std::vector<Movement> _movements = std::vector<Movement>(2048);
-		std::uint64_t _ticket = 0, _generation = 1, _revision = 0, _pressFence = 0;
+		std::uint64_t _ticket = 0, _generation = 1, _revision = 0, _mapRevision = PerformanceAutomation::MapRevision.load(), _pressFence = 0;
 		std::uint32_t _now = 0, _rate = 48000;
 		bool _held = false, _parked = false;
 		std::vector<const engine::Station*> _owners;
@@ -131,7 +134,7 @@ namespace midi
 		std::array<Assignment, 4> _jobs{{{Job::Send}}};
 		std::array<Position, 4> _positions{};
 		const std::shared_ptr<std::atomic<std::uint64_t>> _sequence = std::make_shared<std::atomic<std::uint64_t>>(0);
-		std::uint64_t _fence = 0;
+		std::uint64_t _fence = 0, _assignmentRevision = 0;
 		KnobProfile _profile{}, _draft{};
 		unsigned int _learn = 4;
 		bool _setup = false;

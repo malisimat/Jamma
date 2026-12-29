@@ -8,6 +8,7 @@
 #pragma once
 namespace io { class FrozenSlot; }
 #include <algorithm>
+#include <utility>
 #include "../midi/PerformanceAutomation.h"
 
 #include <array>
@@ -73,7 +74,8 @@ namespace vst
 		{
 			++_controlGeneration;
 			_touchSequence.store(0);
-			++midi::PerformanceAutomation::Revision;
+			if (_stateAccess.load() & ExclusiveState) _mapChanged = true;
+			else _NotifyMapChange();
 		}
 		bool IsStateOperationActive() const noexcept
 		{
@@ -102,7 +104,7 @@ namespace vst
 			if (_blobSdkActive.load(std::memory_order_acquire)) return false;
 			std::uint32_t expected = 0;
 			if (!_stateAccess.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel)) return false;
-			ExclusiveRelease release{_stateAccess};
+			ExclusiveRelease release{*this};
 			if (waitForEditorEdits && HasPendingEditorEdits()) return false;
 			auto blob = GetState();
 			if (waitForEditorEdits && blob.empty() && !AcceptsEmptyState()) return false;
@@ -114,7 +116,7 @@ namespace vst
 			if (_blobSdkActive.load(std::memory_order_acquire)) return false;
 			std::uint32_t expected = 0;
 			if (!_stateAccess.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel)) return false;
-			ExclusiveRelease release{_stateAccess};
+			ExclusiveRelease release{*this};
 			const bool restored = TrySetState(blob);
 			_stateGeneration.fetch_add(1, std::memory_order_release);
 			return restored;
@@ -212,17 +214,25 @@ namespace vst
 			control.Generation.store(ControlGeneration());
 			control.Ticket.store(ticket);
 			++control.Version;
+			// A frozen effect may never run StageControls until its bake is
+			// invalidated. Publish the edit after the mailbox is readable.
+			MarkEdited();
+		}
+		void CancelControl(unsigned knob) noexcept
+		{
+			auto& control = _pendingControls[knob];
+			control.Cancelled.store(control.Version.load());
 		}
 		std::optional<float> PendingControl(unsigned int knob, std::uint32_t id) const noexcept
 		{
 			const auto& control = _pendingControls[knob];
 			const auto word = control.Value.load();
-			if (!word || (word >> 32) != id || control.Version.load() == control.Consumed.load()) return {};
+			if (!word || (word >> 32) != id || !control.Pending(control.Version.load())) return {};
 			return std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
 		}
 		bool ControlsPending() const noexcept
 		{
-			for (const auto& control : _pendingControls) if (control.Version.load() != control.Consumed.load()) return true;
+			for (const auto& control : _pendingControls) if (control.Pending(control.Version.load())) return true;
 			return false;
 		}
 		struct ControlBatch
@@ -230,6 +240,12 @@ namespace vst
 			std::uint64_t Versions[4]{}, Tickets[4]{};
 		};
 		virtual bool AttachingEditor() const noexcept { return false; }
+		virtual bool ApplyPerformanceControl(unsigned index, std::uint32_t, float value) noexcept
+		{
+			SetParameter(index, value);
+			return true; // VST2 setParameter is synchronous and has no result code.
+		}
+		virtual bool ConsumeProgramEditFailure() noexcept { return false; }
 		ControlBatch StageControls() noexcept
 		{
 			ControlBatch batch;
@@ -238,18 +254,18 @@ namespace vst
 			{
 				auto& control = _pendingControls[i];
 				const auto version = control.Version.load();
-				if ((version & 1) || version == control.Consumed.load()) continue;
+				if ((version & 1) || !control.Pending(version)) continue;
 				const auto word = control.Value.load();
 				const auto ticket = control.Ticket.load();
 				const auto generation = control.Generation.load();
-				if (control.Version.load() != version) continue;
+				if (control.Version.load() != version || control.Cancelled.load() == version) continue;
 				const auto native = static_cast<std::uint32_t>(word >> 32);
 				unsigned int index = 0;
 				if (generation == ControlGeneration() && ResolveControl(native, index))
 				{
 					const auto value = std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
-					SetParameter(index, value);
-					if (ticket && Observed(native) == value) batch.Tickets[i] = ticket;
+					if (!ApplyPerformanceControl(index, native, value)) continue;
+					batch.Tickets[i] = ticket;
 				}
 				batch.Versions[i] = version;
 			}
@@ -296,18 +312,18 @@ namespace vst
 		class ExclusivePluginCallGuard
 		{
 		public:
-			explicit ExclusivePluginCallGuard(const IVstPlugin& plugin) noexcept : _access(plugin._stateAccess)
+			explicit ExclusivePluginCallGuard(const IVstPlugin& plugin) noexcept : _plugin(plugin)
 			{
 				if (plugin._blobSdkActive.load(std::memory_order_acquire)) return;
 				std::uint32_t expected = 0;
-				_entered = _access.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel);
+				_entered = plugin._stateAccess.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel);
 			}
-			~ExclusivePluginCallGuard() { if (_entered) _access.fetch_and(~ExclusiveState, std::memory_order_release); }
+			~ExclusivePluginCallGuard() { if (_entered) _plugin._ReleaseExclusive(); }
 			ExclusivePluginCallGuard(const ExclusivePluginCallGuard&) = delete;
 			ExclusivePluginCallGuard& operator=(const ExclusivePluginCallGuard&) = delete;
 			explicit operator bool() const noexcept { return _entered; }
 		private:
-			std::atomic<std::uint32_t>& _access;
+			const IVstPlugin& _plugin;
 			bool _entered = false;
 		};
 
@@ -326,12 +342,24 @@ namespace vst
 		// It marks activity, and does not replace raw callers' audio quiescence.
 		mutable std::atomic<bool> _blobSdkActive{false};
 		static constexpr std::uint32_t ExclusiveState = 0x80000000u;
+		static void _NotifyMapChange() noexcept
+		{
+			++midi::PerformanceAutomation::MapRevision;
+			++midi::PerformanceAutomation::Revision;
+		}
+		// The exclusive owner invalidates stale readers before release. Only
+		// wake dispatch builders once Describe can see the complete new map.
+		mutable bool _mapChanged = false;
+		void _ReleaseExclusive() const noexcept
+		{
+			const auto changed = std::exchange(_mapChanged, false);
+			_stateAccess.fetch_and(~ExclusiveState, std::memory_order_release);
+			if (changed) _NotifyMapChange();
+		}
 		struct ExclusiveRelease
 		{
-			std::atomic<std::uint32_t>& Access;
-			// Preserve a rejected reader's transient count so its decrement cannot
-			// underflow if it overlaps exclusive release.
-			~ExclusiveRelease() { Access.fetch_and(~ExclusiveState, std::memory_order_release); }
+			const IVstPlugin& Plugin;
+			~ExclusiveRelease() { Plugin._ReleaseExclusive(); }
 		};
 		// Readers: callback/editor guards. Writer: UI state operation; atomics
 		// serialize entry. Lifetime follows the owner snapshot, no RT reclamation.
@@ -347,7 +375,9 @@ namespace vst
 		std::atomic<std::uint32_t> _touchId{0};
 		struct PendingMovement
 		{
-			std::atomic<std::uint64_t> Version{0}, Consumed{0}, Value{0}, Ticket{0}, Generation{0};
+			std::atomic<std::uint64_t> Version{0}, Consumed{0}, Cancelled{0}, Value{0}, Ticket{0}, Generation{0};
+			bool Pending(std::uint64_t version) const noexcept
+			{ return version != Consumed.load() && version != Cancelled.load(); }
 		};
 		std::array<PendingMovement, 4> _pendingControls{};
 		std::array<std::atomic<std::uint64_t>, 1024> _parameterValues{};

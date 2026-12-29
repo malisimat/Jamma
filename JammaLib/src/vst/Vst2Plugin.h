@@ -120,6 +120,7 @@ namespace vst
 		void SetBypassed(bool bypass) noexcept override
 		{
 			_isBypassed.store(bypass, std::memory_order_relaxed);
+			if (bypass) for (unsigned k = 0; k < 4; ++k) CancelControl(k);
 		}
 
 		bool IsBypassed() const noexcept override

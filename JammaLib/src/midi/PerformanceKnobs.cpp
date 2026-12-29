@@ -57,7 +57,7 @@ std::optional<PerformanceKnobs::Assignment> PerformanceKnobs::_Find(const Assign
 		for (const auto& slot : station->GetVstRackSlots()) probe(slot.Plugin, "station", station->Id());
 		if (!saved && !result)
 			for (unsigned char ch = 0; ch < 16; ++ch)
-				if (auto live = station->ResolveLiveRack(ch); live && live->Chain)
+				if (auto live = station->ResolveLiveRack(ch); live && live->Transient && live->Chain)
 					for (size_t i = 0; i < live->Chain->NumPlugins(); ++i) probe(live->Chain->GetPlugin(i), "live", station->Id());
 		for (const auto& take : station->GetLoopTakes())
 		{
@@ -74,7 +74,7 @@ std::optional<PerformanceKnobs::Assignment> PerformanceKnobs::_Find(const Assign
 bool PerformanceKnobs::_Valid(const Assignment& job) const
 {
 	const auto plugin = job.Plugin.lock();
-	if (!plugin || !plugin->IsLoaded() || plugin->StateId() != job.PluginId) return false;
+	if (!plugin || !plugin->IsLoaded() || plugin->IsBypassed() || plugin->StateId() != job.PluginId) return false;
 	const auto descriptor = plugin->Describe(job.Index);
 	if (!descriptor || job.Class != descriptor->Class || job.Name != descriptor->Name) return false;
 	if (job.Scope == "returnA" || job.Scope == "master")
@@ -100,6 +100,11 @@ bool PerformanceKnobs::_Valid(const Assignment& job) const
 	return false;
 }
 
+void PerformanceKnobs::_CancelMovement(unsigned knob)
+{
+	if (auto plugin = _jobs[knob].Plugin.lock()) plugin->CancelControl(knob);
+}
+
 void PerformanceKnobs::RestoreJobs()
 {
 	_pending.reset();
@@ -108,6 +113,7 @@ void PerformanceKnobs::RestoreJobs()
 	Status.clear();
 	for (unsigned i = 0; i < 4; ++i)
 	{
+		_CancelMovement(i);
 		const auto& j = _fx->Configuration.Jobs[i];
 		_jobs[i] = {j.Type, j.Low, j.High, {}, j.Index, j.Name, j.Class, j.PluginId, j.Scope, j.StationId, j.TakeId, j.LoopId};
 	}
@@ -118,12 +124,15 @@ void PerformanceKnobs::RackChanged()
 {
 	_revision = 0;
 	ResetPickup();
-	if (!_temporary)
-		for (auto& job : _jobs) if (job.Kind == Job::Parameter)
-		{
-			job.Plugin.reset();
-			if (auto found = _Find(&job)) job = *found;
-		}
+	for (unsigned i = 0; i < _jobs.size(); ++i)
+	{
+		auto& job = _jobs[i];
+		if (job.Kind != Job::Parameter) continue;
+		if (!_Valid(job)) _CancelMovement(i);
+		if (_temporary) continue;
+		job.Plugin.reset();
+		if (auto found = _Find(&job)) job = *found;
+	}
 	Poll();
 }
 
@@ -133,6 +142,7 @@ void PerformanceKnobs::Wire()
 	if (_pending) { _pending.reset(); Status = "Wire cancelled"; ResetPickup(); return; }
 	const auto job = _Find();
 	if (!job || !_Valid(*job)) { Status = "Touch an available editor parameter first"; return; }
+	_moveTo.reset();
 	_pending = job;
 	for (unsigned i = 0; i < 4; ++i) _baseline[i] = _positions[i].Raw;
 	_deadline = Clock::now() + std::chrono::seconds(10);
@@ -159,13 +169,27 @@ void PerformanceKnobs::Back()
 
 void PerformanceKnobs::SaveDefault(unsigned i)
 {
+	if (i >= _jobs.size() || !_fx) return;
 	const auto& job = _jobs[i];
+	if (_temporary && (job.Kind != Job::Parameter || !_Valid(job))) return;
 	if (job.Scope == "live" || (job.Kind == Job::Parameter && job.PluginId.empty()))
 	{
 		Status = "Live rack - temporary only";
 		return;
 	}
 	auto& jobs = _fx->Configuration.Jobs;
+	if (_temporary)
+	{
+		const auto confirmed = std::exchange(_moveTo, std::nullopt);
+		for (unsigned k = 0; k < jobs.size(); ++k)
+			if (k != i && jobs[k].Type == Job::Parameter && jobs[k].PluginId == job.PluginId &&
+				jobs[k].Index == job.Index && confirmed != 4 * k + i)
+			{
+				_moveTo = 4 * k + i;
+				Status = "Repeat to move from K" + std::to_string(k + 1);
+				return;
+			}
+	}
 	for (auto& prior : jobs) if (job.Kind == prior.Type && job.PluginId == prior.PluginId && job.Index == prior.Index) prior = {};
 	jobs[i] = {job.Kind, job.Low, job.High, job.Index, job.Name, job.Class, job.PluginId, job.Scope,
 		job.StationId, job.TakeId, job.LoopId};
@@ -176,6 +200,7 @@ void PerformanceKnobs::ResetPickup()
 {
 	if (_held) _parked = true;
 	_destinations = {};
+	++_assignmentRevision;
 	_fence = Fence();
 	for (auto& pos : _positions) pos.Picked = false;
 }
@@ -185,6 +210,7 @@ void PerformanceKnobs::ChangedPorts()
 	if (_setup) Status = "Devices changed - learn cancelled";
 	_setup = false;
 	_pending.reset();
+	for (unsigned i = 0; i < 4; ++i) _CancelMovement(i);
 	_positions = {};
 	ResetPickup();
 }
@@ -280,6 +306,7 @@ void PerformanceKnobs::SetJob(unsigned int knob, Assignment job)
 		auto& prior = _jobs[i];
 		if (i != knob && !(prior.Kind == job.Kind && (job.Kind == Job::Send || job.Kind == Job::Trim ||
 			(job.Kind == Job::Parameter && prior.PluginId == job.PluginId && prior.Index == job.Index)))) continue;
+		_CancelMovement(i);
 		prior = {};
 	}
 	_jobs[knob] = std::move(job);
@@ -314,6 +341,19 @@ std::optional<float> PerformanceKnobs::Value(unsigned int knob) const
 	return {};
 }
 
+void PerformanceKnobs::MoveFader(bool trim, float value, bool insert)
+{
+	if (!_fx || (!trim && !_routed && value != 0.f)) return;
+	const auto knob = trim ? 5u : 4u;
+	const auto ticket = _Record(knob, value, insert);
+	if (trim) _fx->Trim.Schedule(value, _now, insert, ticket);
+	else for (size_t i = 0; i < _sources.size(); ++i) if (auto gain = _sources[i].Gain.lock())
+	{
+		if (ticket && _sources.size() > 1) _movements[(ticket >> 4) % _movements.size()].Values[i] = value;
+		gain->Schedule(value, _now, insert, ticket);
+	}
+}
+
 void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std::uint32_t sample, bool insert, bool hardware)
 {
 	if (!hardware && knob < 4) _positions[knob].Picked = false;
@@ -335,6 +375,7 @@ void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std:
 		vst::IVstPlugin::PluginCallGuard guard(*plugin);
 		if (!guard || !_Valid(job) || !plugin->ResolveControl(job.Index, index)) return;
 		const auto value = job.Low + mapped * (job.High - job.Low);
+		if (!insert && !plugin->ControlsPending() && plugin->Observed(job.Index) == value) return;
 		const auto now = sample ? sample : _now;
 		MidiRouter::RefreshAutomationSuppression(plugin.get(), index, now, now + _rate * 4 / 5);
 		plugin->QueueControl(knob, job.Index, value, _Record(knob, value, insert));
@@ -390,13 +431,17 @@ void PerformanceKnobs::Receive(std::string_view id, const KnobPort::Tick& tick, 
 			if (std::abs(pos.Raw - _baseline[i]) < 2) return;
 		}
 		else if (pos.Raw == (input.Encoding == KnobInput::Mode::Offset64 ? 64 : 0)) return;
-		if (!_temporary) _jobs = {};
+		for (unsigned k = 0; k < _jobs.size(); ++k)
+		{
+			auto& job = _jobs[k];
+			if (_temporary && k != i && (job.Plugin.lock() != _pending->Plugin.lock() || job.Index != _pending->Index)) continue;
+			_CancelMovement(k);
+			job = {};
+		}
 		_temporary = true;
-		for (auto& job : _jobs)
-			if (job.Plugin.lock() == _pending->Plugin.lock() && job.Index == _pending->Index) job = {};
 		_jobs[i] = *_pending;
 		_pending.reset();
-		Status = "Wired K" + std::to_string(i+1) + " / " + _jobs[i].Name + " - Ctrl-click to save as default";
+		Status = "Wired K" + std::to_string(i+1) + " / " + _jobs[i].Name + " - click K to edit defaults";
 		ResetPickup();
 		return;
 	}
@@ -432,7 +477,9 @@ std::string PerformanceKnobs::DeviceLabel(unsigned int knob) const
 	return "K" + std::to_string(knob + 1) + " " + (input.Device.empty() ? "unassigned" :
 		input.Device + " ch" + std::to_string(input.Channel + 1) + " CC" + std::to_string(input.CC) +
 		" " + modes[static_cast<int>(input.Encoding)] + (input.Invert ? " -" : " +") +
-		std::to_string(input.Sensitivity).substr(0, 4) + " raw " + std::to_string(pos.Raw));
+		std::to_string(input.Sensitivity).substr(0, 4) + " raw " + std::to_string(pos.Raw) +
+		" [" + std::string(std::max(0, pos.Raw) * 10 / 127, '=') +
+		std::string(10 - std::max(0, pos.Raw) * 10 / 127, '-') + "]");
 }
 
 std::string PerformanceKnobs::Description(unsigned int i) const
@@ -455,6 +502,7 @@ std::string PerformanceKnobs::Description(unsigned int i) const
 void PerformanceKnobs::Insert(bool held)
 {
 	Drain();
+	if (!held && Status.starts_with("Insert -> ")) Status.clear();
 	_held = held;
 	_parked = false;
 	_pressFence = Fence();
@@ -466,6 +514,13 @@ void PerformanceKnobs::_RefreshAutomation()
 {
 	if (!_fx || !_stations) return;
 	_fx->Automation.Collect();
+	const auto maps = PerformanceAutomation::MapRevision.load();
+	if (maps != _mapRevision)
+	{
+		_mapRevision = maps;
+		for (const auto& station : *_stations)
+			if (station && !station->IsRemote() && !station->MembershipRemoving()) station->RebuildAutomationDispatch();
+	}
 	const auto revision = PerformanceAutomation::Revision.load();
 	if (_revision == revision && _owners.size() == _stations->size() && std::equal(_owners.begin(), _owners.end(),
 		_stations->begin(), [](auto old, const auto& current) { return old == current.get(); })) return;
@@ -482,7 +537,7 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(un
 {
 	if (!_stations) return {};
 	auto result = std::make_shared<Destination>();
-	auto& job = result->Target = _jobs[knob];
+	auto& job = result->Target = knob < 4 ? _jobs[knob] : Assignment{knob == 4 ? Job::Send : Job::Trim};
 	result->Generation = _generation;
 	if (job.Kind == Job::Parameter)
 	{
@@ -577,7 +632,7 @@ std::uint64_t PerformanceKnobs::_Record(unsigned knob, float value, bool insert)
 	const auto loop = destination->Loop.lock();
 	if (!take || !loop) { Status = "Live only - recording loop removed"; return 0; }
 	Status = "Insert -> " + take->Id() + " / " + loop->Id();
-	const auto ticket = (++_ticket << 4) | ((_generation & 3) << 2) | knob;
+	const auto ticket = (++_ticket << 4) | ((_generation & 1) << 3) | knob;
 	if (!destination->Length)
 	{
 		destination->Length = loop->CompletedLengthForEditor();

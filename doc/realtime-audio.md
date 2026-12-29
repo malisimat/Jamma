@@ -132,3 +132,20 @@ bus channel. At stereo width with 128 frames of parent time this costs
 2 × (4096 + 128) × 4 = 33,792 bytes of sample storage. The process budget
 is 64 MiB including retired histories. Exhaustion parks the affected isolated
 path. Discontinuities invalidate old delay contents in constant time per bus.
+
+### Pending performance edits
+
+The single editor producer coalesces offset-zero VST3 changes by native
+parameter ID. The callback keeps up to 256 distinct editor values for retry
+if processing fails. It stages those values before the current performance
+movement and only acknowledges a movement after successful processing.
+A lane binding revision prevents an old render view from applying a reused
+lane's new points. Map refresh invalidates the old parameter index under
+exclusive access and signals the Scene to rebuild after release.
+
+Save refuses pending performance controls and unprocessed global editor
+edits. Resume processing before saving a paused edit. Kill FX mutes before
+resetting the processor and allows a final silent block to deliver outstanding
+edits. If the rack cannot run, restore stereo processing or explicitly
+discard the failed rack. Repeated Loop wires that overwrite an earlier mix
+suspend isolated Loop sends on that Take.

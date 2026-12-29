@@ -69,13 +69,13 @@ namespace midi
 			audio::SendGain* Send = nullptr;
 			const AutomationLane* Lane = nullptr;
 			unsigned int NativeId = 0, Origin = 0, Length = 0;
-			std::uint64_t Generation = 0;
+			std::uint64_t Generation = 0, Binding = 0;
 			std::shared_ptr<audio::SendGain> PinnedSend;
 			double Phase(std::uint32_t start, unsigned frame) const noexcept;
 		};
 		using Routes = std::vector<Route>;
 		static constexpr unsigned MaxRoutes = 64;
-		inline static std::atomic<std::uint64_t> Revision{1};
+		inline static std::atomic<std::uint64_t> Revision{1}, MapRevision{1};
 		void Rebuild(const std::vector<std::shared_ptr<engine::Station>>& stations, audio::ProgramFx& fx, audio::ProgramFx* master = nullptr);
 		void Begin() noexcept
 		{

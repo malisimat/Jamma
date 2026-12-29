@@ -2128,6 +2128,8 @@ void MidiLoop::ClearAutomationLane(std::size_t laneIdx) noexcept
 
 	auto& lane = _lanes[laneIdx];
 	if (!lane.ClearPoints()) return; // Keep the old mapping and point set together.
+	++lane.Binding;
+	lane.Gesture = 0;
 	lane.Changed();
 	lane.ResolvedTarget.reset();
 	lane.Mapping.MatchKey.store(AutomationMapping::kInactive, std::memory_order_relaxed);

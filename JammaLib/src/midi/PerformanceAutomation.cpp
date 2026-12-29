@@ -64,6 +64,7 @@ void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::St
 					if (!lane.Mapping.IsActive()) continue;
 					Route route{station, take, loop};
 					route.Lane = &lane;
+					route.Binding = lane.Binding.load();
 					route.Origin = loop->AutomationGlobalSampleOrigin();
 					route.Length = loop->CompletedLengthForEditor();
 					if (target.Scope == "stationSend" && target.PluginId == station->Id()) route.Send = &station->FxSend;
@@ -130,7 +131,7 @@ void PerformanceAutomation::Parameters(const vst::VstChain& chain, std::uint32_t
 			MidiRouter::IsParameterSuppressed(plugin, index, start + frames - 1)) continue;
 		std::uint16_t cursor = 0;
 		if (const auto value = route.Lane->ValueAtCursor(route.Phase(start, frames - 1), cursor))
-			plugin->SetPlaybackParameter(index, *value);
+			if (route.Binding == route.Lane->Binding.load()) plugin->SetPlaybackParameter(index, *value);
 	}
 }
 

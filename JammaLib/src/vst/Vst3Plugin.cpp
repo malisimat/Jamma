@@ -6,6 +6,7 @@
 ///////////////////////////////////////////////////////////
 
 #include "Vst3Plugin.h"
+#include "ControllerEdits.h"
 #include "../midi/MidiQueue.h"
 #include "Vst2Plugin.h"
 #include "Vst3MidiMapping.h"
@@ -243,32 +244,20 @@ public:
 		return true;
 	}
 
-	struct ControllerEdit
-	{
-		std::uint32_t paramId;
-		double value;
-	};
-
-	// The editor is the sole producer and the audio callback the sole consumer.
-	// This uses the same lock-free handoff as MIDI ingress and holds 255 edits.
-	midi::MidiQueue<256, ControllerEdit> controllerEditQueue;
+	ControllerEdits controllerEditQueue;
 	std::atomic<bool> lostEditorPoint{false};
 	bool verifiedStereo = false;
+	bool editorStaged = false;
 
 	void PrepareProcessBlock() noexcept
 	{
-		ControllerEdit edit;
-		for (auto pending = controllerEditQueue.Size(); pending && controllerEditQueue.Pop(edit); --pending)
-		{
-			int32 queueIndex = -1;
-			auto* queue = inputParameterChanges->addParameterData(static_cast<ParamID>(edit.paramId), queueIndex);
-			if (queue)
-			{
-				int32 pointIndex = -1;
-				if (queue->addPoint(0, static_cast<ParamValue>(edit.value), pointIndex) == kResultOk) continue;
-			}
-			lostEditorPoint.store(true, std::memory_order_release);
-		}
+		if (editorStaged) return;
+		editorStaged = true;
+		if (!controllerEditQueue.Stage([&](std::uint32_t id, float value) {
+			int32 queueIndex = -1, pointIndex = -1;
+			auto* queue = inputParameterChanges->addParameterData(static_cast<ParamID>(id), queueIndex);
+			if (!queue || queue->addPoint(0, value, pointIndex) != kResultOk) lostEditorPoint.store(true);
+		})) lostEditorPoint.store(true);
 	}
 
 	// Small fixed set of parameters currently mid-gesture (between
@@ -1108,6 +1097,8 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 	_impl->midiMappingAdoptedSlot = 0;
 
 	_impl->controllerEditQueue.Clear();
+	_impl->lostEditorPoint = false;
+	_impl->editorStaged = false;
 	_impl->activeGestureCount = 0;
 	_impl->paramTitlesRebuildRequested.store(false, std::memory_order_relaxed);
 	_impl->paramValuesRefreshRequested.store(false, std::memory_order_relaxed);
@@ -1223,8 +1214,7 @@ bool Vst3Plugin::StereoEffect() const noexcept
 #ifdef JAMMA_VST3_ENABLED
 	return !_latencyRefreshRequested.load(std::memory_order_acquire) &&
 		Role() == RenderRole::Effect && !_midiOnly && _impl && _impl->verifiedStereo &&
-		_impl->inputChannels == 2 && _impl->outputChannels == 2 &&
-		!_impl->lostEditorPoint.load(std::memory_order_acquire) && !_impl->controllerEditQueue.DroppedCount();
+		_impl->inputChannels == 2 && _impl->outputChannels == 2;
 #else
 	return false;
 #endif
@@ -1243,6 +1233,7 @@ void Vst3Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannel
 	if (_editorOpening.load(std::memory_order_acquire))
 	{
 		// Discard this suppressed block, including mapped controller points.
+		_impl->editorStaged = false;
 		if (_impl->inputEvents) _impl->inputEvents->ClearEvents();
 		if (_impl->inputParameterChanges) _impl->inputParameterChanges->BeginBlock();
 		return;
@@ -1288,9 +1279,11 @@ void Vst3Plugin::ProcessCurrentBlock(int32_t numSamples) noexcept
 	if (events) events->ClearEvents();
 	_impl->processData.numSamples = numSamples;
 	_impl->PrepareProcessBlock();
+	_impl->editorStaged = false;
 	_impl->inputEvents->SortByOffset();
 	_impl->inputParameterChanges->SortByOffset();
 	_lastMidiBlockProcessed = _impl->processor->process(_impl->processData) == kResultOk;
+	if (_lastMidiBlockProcessed) _impl->controllerEditQueue.Complete();
 	_impl->inputEvents->ClearEvents();
 	_impl->inputParameterChanges->BeginBlock();
 	if (!_lastMidiBlockProcessed || !events) return;
@@ -1368,29 +1361,51 @@ void Vst3Plugin::SetPlaybackParameter(unsigned int index, float value) noexcept
 	ApplyParameter(index, value, false);
 }
 
-void Vst3Plugin::ApplyParameter(unsigned int index, float value, bool deliberate) noexcept
+bool Vst3Plugin::ConsumeProgramEditFailure() noexcept
+{
+#ifdef JAMMA_VST3_ENABLED
+	return _impl && _impl->lostEditorPoint.exchange(false);
+#else
+	return false;
+#endif
+}
+
+bool Vst3Plugin::ApplyPerformanceControl(unsigned index, std::uint32_t, float value) noexcept
+{
+#ifdef JAMMA_VST3_ENABLED
+	if (!_impl || !_impl->inputParameterChanges) return false;
+	// Editor and live moves use offset zero. Stage the pending editor batch
+	// first so an acknowledged performance point is the final value.
+	_impl->PrepareProcessBlock();
+#endif
+	return ApplyParameter(index, value, true);
+}
+
+bool Vst3Plugin::ApplyParameter(unsigned int index, float value, bool deliberate) noexcept
 {
 	PluginCallGuard stateCall(*this);
-	if (!stateCall) return;
+	if (!stateCall) return false;
 #ifdef JAMMA_VST3_ENABLED
 	if (!_impl || !_isLoaded || !_impl->inputParameterChanges)
-		return;
+		return false;
 
 	ParamID paramId = 0;
 	if (!_impl->TryGetParamIdForHostIndex(index, paramId))
-		return;
+		return false;
 
 	int32 queueIndex = -1;
 	auto* queue = _impl->inputParameterChanges->addParameterData(paramId, queueIndex);
 	if (!queue)
-		return;
+		return false;
 
 	const auto normalized = std::clamp<ParamValue>(static_cast<ParamValue>(value), 0.0, 1.0);
 	int32 pointIndex = -1;
-	if (queue->addPoint(0, normalized, pointIndex) == kResultOk)
-		ObserveParameter(paramId, static_cast<float>(normalized), deliberate);
+	if (queue->addPoint(0, normalized, pointIndex) != kResultOk) return false;
+	ObserveParameter(paramId, static_cast<float>(normalized), deliberate);
+	return true;
 #else
-	(void)index; (void)value;
+	(void)index; (void)value; (void)deliberate;
+	return false;
 #endif
 }
 
@@ -1459,7 +1474,7 @@ void Vst3Plugin::OnControllerEdit(std::uint32_t paramId, float normalizedValue) 
 	// Always enqueue for the processor, even if this ParamID is unknown to
 	// Jamma's host-index map (e.g. a plugin-only meta parameter) — the
 	// processor still needs the value on its next process() call.
-	_impl->controllerEditQueue.Push({ paramId, static_cast<double>(clamped) });
+	if (!_impl->controllerEditQueue.Push(paramId, clamped)) _impl->lostEditorPoint.store(true);
 	ObserveParameter(paramId, clamped, true);
 
 	unsigned int hostIndex = 0u;
@@ -1860,6 +1875,8 @@ bool Vst3Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
 	// Exclusive live restore (or unpublished startup): producers and consumer
 	// cannot touch this queue here. Discard editor edits predating the blob.
 	_impl->controllerEditQueue.Clear();
+	_impl->lostEditorPoint = false;
+	_impl->editorStaged = false;
 	if (_impl->inputParameterChanges) _impl->inputParameterChanges->BeginBlock();
 	Vst3StateBlob::ParsedState parsed;
 	if (!Vst3StateBlob::TryParse(blob, parsed))

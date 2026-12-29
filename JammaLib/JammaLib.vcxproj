@@ -433,6 +433,7 @@
     <ClInclude Include="src\vst\IVstPlugin.h" />
     <ClInclude Include="src\vst\Vst3Plugin.h" />
     <ClInclude Include="src\vst\Vst3ProcessBuffers.h" />
+    <ClInclude Include="src\vst\ControllerEdits.h" />
     <ClInclude Include="src\vst\Vst3SdkObjects.h" />
     <ClInclude Include="src\vst\Vst2Plugin.h" />
     <ClInclude Include="src\vst\Vst3StateBlob.h" />

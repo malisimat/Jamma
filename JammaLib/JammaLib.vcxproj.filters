@@ -127,6 +127,9 @@
     <ClInclude Include="src\vst\Vst3ProcessBuffers.h">
       <Filter>src\vst</Filter>
     </ClInclude>
+    <ClInclude Include="src\vst\ControllerEdits.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
     <ClInclude Include="src\vst\Vst3SdkObjects.h">
       <Filter>src\vst</Filter>
     </ClInclude>

@@ -145,6 +145,8 @@ namespace midi
 		// display stay bounded by the same predictable limit.
 		static constexpr std::size_t MaxPoints = 512u;
 
+		// A retired route must not read a reused slot's new point set.
+		std::atomic<std::uint64_t> Binding{0};
 		AutomationMapping Mapping;
 		// Serialized point/mapping writers only. Never dereference stale UI observers.
 		void ResolveTarget(const std::shared_ptr<vst::IVstPlugin>& plugin);
