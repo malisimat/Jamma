@@ -470,8 +470,11 @@ namespace test::freeze
 		replay.Bus->CommitChanges();
 		const auto& streamTake = replay.Takes[0];
 		const auto& takeRack = replay.Takes[1];
+		ASSERT_TRUE(streamTake->RestoreAudioRoutes({{2}, {1}}));
 		EXPECT_FALSE(takeRack->PrepareChildRemoval({takeRack->GetLoops().back()}, {}));
+		EXPECT_FALSE(streamTake->PrepareChildRemoval({streamTake->GetLoops().front()}, {}));
 		const auto reference = replay.Lap(false);
+		ASSERT_GT(reference[8], 0.f);
 		const auto& chain = streamTake->MidiStreamRacks().front().Chain;
 		std::string reason;
 		ASSERT_TRUE(engine::FreezeOperation::PreparePrivate(*replay.Bus, *chain, 1, 65536u, reason)) << reason;
@@ -480,7 +483,9 @@ namespace test::freeze
 		replay.Lap(false);
 		replay.Lap(false);
 		ASSERT_TRUE(chain->Freeze().Frozen());
+		EXPECT_FALSE(streamTake->PrepareChildRemoval({streamTake->GetLoops().front()}, {}));
 		EXPECT_FALSE(streamTake->PrepareChildRemoval(streamTake->GetLoops(), {}));
+		EXPECT_EQ((audio::StereoRows{{2}, {1}}), streamTake->SnapshotAudioRoutesForExport());
 		EXPECT_EQ(reference, replay.Lap(false));
 	}
 

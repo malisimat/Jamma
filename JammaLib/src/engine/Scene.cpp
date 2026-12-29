@@ -2153,7 +2153,7 @@ void Scene::_ConfirmTakeDitch()
 			auto edit = request.Take->PrepareChildRemoval(request.Audio, request.Midi);
 			if (!edit || _CaptureIsBusyLocked())
 			{
-				_workspace->SetFeedback("Check Loop wiring, plug-in width and frozen racks. Finish recording before deletion.");
+				_workspace->SetFeedback("Check recording, routing and plug-in outputs. A surviving instrument may need these lanes.");
 				return;
 			}
 			auto& prepared = edits.emplace_back(std::move(*edit));

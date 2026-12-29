@@ -115,26 +115,23 @@ std::optional<LoopTake::ChildEdit> LoopTake::PrepareChildRemoval(
 	const auto width = static_cast<unsigned>(state.OutputMixers.size());
 	if (!removedAudio.empty())
 	{
-		// Take racks reopen with the exact lane count. A wider processor
-		// could play from scratch today but would be unavailable on reload.
+		// Stream instruments and take generators render into positional output
+		// lanes shared with the audio Loops. Compaction could drop their right
+		// channel or move a surviving voice to another bus, even at the same
+		// processor width. Missing processors cannot prove a safe layout.
+		if (!edit.Racks.empty()) return {};
+		for (const auto& slot : GetVstRackSlots())
+			if (!slot.Plugin) return {};
 		if (const auto chain = _vstRack.ActiveChain())
 		{
 			for (size_t i = 0; i < chain->NumPlugins(); ++i)
-				if (const auto plugin = chain->GetPlugin(i); plugin && plugin->HostedChannelCount() > width) return {};
+			{
+				const auto plugin = chain->GetPlugin(i);
+				if (!plugin || plugin->Role() != vst::RenderRole::Effect || plugin->HostedChannelCount() > width)
+					return {};
+			}
 			if (const auto pass = chain->Freeze().Current(); pass && pass->Audio.Layout.Channels != width) return {};
 		}
-		// Private MIDI lanes can be wider than the take. Match the prepared
-		// render width exactly or a surviving print would read silence.
-		for (const auto& rack : edit.Racks)
-			if (rack.Chain)
-				if (const auto pass = rack.Chain->Freeze().Current())
-				{
-					auto channels = width;
-					for (size_t i = 0; i < rack.Chain->NumPlugins(); ++i)
-						if (const auto plugin = rack.Chain->GetPlugin(i))
-							channels = (std::max)(channels, plugin->HostedChannelCount());
-					if (pass->Audio.Layout.Channels != channels) return {};
-				}
 	}
 	_PrepareScratch(state, width);
 	return edit;

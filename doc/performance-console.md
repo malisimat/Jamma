@@ -185,8 +185,9 @@ The dialog flags each take that loses its last Loop and disappears too.
 Cancel or press Escape to keep it. Deletion cannot be undone. Finish recording
 before editing part of a take. Disconnect custom feeds into a lane before
 deleting it. Finish pending rack transfers first. If deletion would change
-the width of a frozen print, unfreeze it first. A take plug-in that needs
-more channels than would remain also blocks the edit. Finish other recordings,
+the width of a frozen print, unfreeze it first. A take effect that needs more
+channels than would remain also blocks the edit. Audio lanes shared with
+surviving take or stream instruments cannot be removed safely. Finish other recordings,
 including Record Output, before deleting Loops or takes. If the audio engine
 is busy, the whole request can be declined. Review the targets and retry.
 
