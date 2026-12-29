@@ -298,6 +298,8 @@ namespace gui
 		};
 		std::shared_ptr<MoveUndo> _undoingMove;
 		MoveGesture _move;
+		bool _TriggerMoveModifier() const;
+		bool _MovingStationOrTake() const { return _move.Captured() && _move.List() != MoveGesture::Kind::Triggers; }
 		bool _MoveBlocked(const InputPresentation& presentation) const;
 		MuteMarquee _muteMarquee;
 		MuteMarquee::Context _MarqueeContext(const MuteMarquee::Stations& stations) const;

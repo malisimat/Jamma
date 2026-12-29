@@ -284,14 +284,9 @@ std::shared_ptr<GuiHud::TriggerCard> GuiHud::TriggerCard::Build(GuiHud& hud, std
 	});
 	card->AddChild(card->_manual);
 
-	auto grip = GuiButtonParams::PanelButton(52u);
-	grip.Position = {42, 111};
-	grip.Size = grip.MinSize = {52u, 20u};
+	auto grip = GuiButtonParams::MoveGrip(22u, "trigger_grip");
+	grip.Position = {static_cast<int>((Width - grip.Size.Width) / 2), static_cast<int>(Height - grip.Size.Height)};
 	grip.GuiPassThrough = true;
-	grip.Text = ":::";
-	grip.TextPadding = 0u;
-	grip.TextFontSize = graphics::FontOptions::FONT_TINY;
-	grip.TintColor = {0.25f, 0.55f, 0.65f};
 	card->_grip = std::make_shared<GuiButton>(grip);
 	card->_grip->SetVisible(false);
 	card->AddChild(card->_grip);

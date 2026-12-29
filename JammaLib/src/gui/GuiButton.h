@@ -41,6 +41,16 @@ namespace gui
 			return params;
 		}
 
+		static GuiButtonParams MoveGrip(unsigned int side, const std::string& texture)
+		{
+			GuiButtonParams params;
+			params.Size = params.MinSize = {side, side};
+			params.Texture = texture;
+			params.OverTexture = texture + "_over";
+			params.DownTexture = texture + "_down";
+			return params;
+		}
+
 	public:
 		std::string Text;
 		glm::vec3 TextColor{1.0f};

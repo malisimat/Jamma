@@ -79,7 +79,7 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 	// earlier move is settling or awaiting acknowledgement.
 	if (!enabled || Busy())
 	{
-		if (!hud.MoveRailContains(action.Position) && !controls.GripAt(action.Position)) return false;
+		if (!hud.TriggerGripAt(action.Position) && !controls.GripAt(action.Position)) return false;
 		_press = action;
 		_consumeRelease = true;
 		return true;
@@ -89,8 +89,6 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 	_grabbed = -1;
 	if (!hud.CaptureTriggerMove(action.Position, _request, _grabbed))
 	{
-		// The opaque Ctrl rail occludes projected bins, labels and grips.
-		if (hud.MoveRailContains(action.Position)) { _press = action; _consumeRelease = true; return true; }
 		const auto hit = controls.GripAt(action.Position);
 		if (!hit) return false;
 		const auto parent = hit->Station.lock();

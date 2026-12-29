@@ -1714,12 +1714,22 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 		manual.Pump();
 	});
 	ASSERT_TRUE(applied(rig->Revision));
-	actions::KeyAction ctrl;
-	ctrl.KeyChar = VK_CONTROL;
-	ctrl.KeyActionType = actions::KeyAction::KEY_DOWN;
-	scene->OnAction(ctrl);
-	hud->ShowMoveGrips(true);
 	const auto oldGrip = Rail::GripOwner(*hud, 1);
+	actions::KeyAction modifier;
+	modifier.KeyChar = VK_CONTROL;
+	modifier.KeyActionType = actions::KeyAction::KEY_DOWN;
+	scene->OnAction(modifier);
+	scene->AdvanceUiAnimations();
+	EXPECT_FALSE(oldGrip.lock()->IsVisible());
+	modifier.KeyActionType = actions::KeyAction::KEY_UP;
+	scene->OnAction(modifier);
+	modifier.KeyChar = VK_MENU;
+	modifier.KeyActionType = actions::KeyAction::KEY_DOWN;
+	scene->OnAction(modifier);
+	scene->AdvanceUiAnimations();
+	ASSERT_TRUE(oldGrip.lock()->IsVisible());
+	EXPECT_EQ(22u, oldGrip.lock()->GetSize().Width);
+	EXPECT_EQ(22u, oldGrip.lock()->GetSize().Height);
 	{
 		gui::MoveGesture edge;
 		const auto first = Rail::Grip(*hud, 0);

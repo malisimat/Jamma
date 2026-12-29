@@ -164,9 +164,9 @@ to disconnect. Esc or right-click cancels the cable drag.
 
 ### Move Stations, takes and Triggers
 
-Hold **Ctrl** and drag the **:::** grip with the left mouse button. Neighbours
-slide aside as you pass the halfway point. Hold at the viewport edge to scroll
-or keep moving a group. Release to commit, even if you let go of Ctrl first.
+Hold **Ctrl** for Stations and takes or **Alt** for Triggers. Drag the **:::**
+grip with the left mouse button. Neighbours slide aside as you pass the halfway point. Hold at the viewport edge to scroll
+or keep moving a group. Release to commit, even if you let go of the modifier first.
 **Esc** cancels before release. **Ctrl+Z** undoes an accepted move while the
 same items are still in place.
 

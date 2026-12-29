@@ -29,7 +29,7 @@ namespace gui
 			bool IsTake;
 			std::shared_ptr<GuiButton> Button;
 			utils::Position2d Centre() const
-			{ return Button->Position() + utils::Position2d{20, static_cast<int>(Button->GetSize().Height / 2)}; }
+			{ return Button->Position() + utils::Position2d{24, static_cast<int>(Button->GetSize().Height / 2)}; }
 		};
 		~GuiStationControls()
 		{
@@ -64,21 +64,16 @@ namespace gui
 				auto button = grips.size() < _grips.size() ? _grips[grips.size()].Button : nullptr;
 				if (!button)
 				{
-					auto params = GuiButtonParams::PanelButton(40u);
-					params.Size = {40u, 36u};
-					params.MinSize = {40u, 1u};
-					params.TextPadding = 0;
-					params.TextFontSize = graphics::FontOptions::FONT_TINY;
-					params.Text = ":::";
-					params.TintColor = {0.25f, 0.55f, 0.65f};
+					auto params = GuiButtonParams::MoveGrip(48u, "move_grip");
+					params.MinSize.Height = 1u;
 					button = std::make_shared<GuiButton>(params);
 					button->Init();
 					if (_resources) button->InitResources(*_resources, false);
 				}
 				// Keep the Station grip on the opposite side of the bin column.
 				button->SetVisible(true);
-				if (!take && button->GetSize().Height != 36u) button->SetSize({40u, 36u});
-				button->SetPosition({bin.X + (take ? -44 : 52), bin.Y + 24 - static_cast<int>(button->GetSize().Height / 2)});
+				if (!take && button->GetSize().Height != 48u) button->SetSize({48u, 48u});
+				button->SetPosition({bin.X + (take ? -52 : 52), bin.Y + 24 - static_cast<int>(button->GetSize().Height / 2)});
 				grips.push_back({station, take, take != nullptr, button});
 			};
 			const auto add = [&](utils::Position3d p, Intent intent, bool bin, bool active)
@@ -137,7 +132,7 @@ namespace gui
 						{
 							// Keep projected centres fixed. Compact views need shorter grips,
 							// and a view down the stack has no vertical insertion axis.
-							int pitch = 38;
+							int pitch = 50;
 							for (auto i = firstGrip + 1; i < grips.size(); ++i)
 								pitch = (std::min)(pitch, grips[i].Centre().Y - grips[i - 1].Centre().Y);
 							const auto height = static_cast<unsigned int>((std::max)(1, pitch - 2));
@@ -147,8 +142,8 @@ namespace gui
 								button->SetVisible(pitch > 0 && grips.size() - firstGrip == takes.size());
 								if (button->GetSize().Height == height) continue;
 								const auto centre = grips[i].Centre();
-								button->SetSize({40, height});
-								button->SetPosition({centre.X - 20, centre.Y - static_cast<int>(height / 2)});
+								button->SetSize({48, height});
+								button->SetPosition({centre.X - 24, centre.Y - static_cast<int>(height / 2)});
 							}
 						}
 					}

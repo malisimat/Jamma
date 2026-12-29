@@ -941,6 +941,8 @@ TEST(Scene, MovingStationGripPreviewsOnlyAndConsumesLostCaptureRelease)
 	const auto view = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f));
 	controls.Update({a, b}, view, params.Size, true, false, false, true);
 	ASSERT_EQ(2u, controls.Grips().size());
+	EXPECT_EQ(48u, controls.Grips().front().Button->GetSize().Width);
+	EXPECT_EQ(48u, controls.Grips().front().Button->GetSize().Height);
 	const auto start = controls.Grips().front().Button->Position() + utils::Position2d{5, 5};
 	const auto end = start + utils::Position2d{350, 0};
 	gui::MoveGesture gesture;

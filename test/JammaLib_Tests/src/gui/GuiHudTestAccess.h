@@ -10,7 +10,7 @@ namespace gui
 		static void SetSubmitRigEdit(GuiHud& hud, std::function<bool(const io::RigFile&)> submit)
 		{ hud._submitRigEdit = std::move(submit); }
 		static utils::Position2d Grip(const GuiHud& hud, size_t index)
-		{ return hud._triggerCards.at(index)->Grip()->GlobalPosition() + utils::Position2d{26, 10}; }
+		{ return hud._triggerCards.at(index)->Grip()->GlobalPosition() + utils::Position2d{11, 11}; }
 		static std::weak_ptr<GuiButton> GripOwner(const GuiHud& hud, size_t index)
 		{ return hud._triggerCards.at(index)->Grip(); }
 		static int Scroll(const GuiHud& hud) { return hud._triggerScroll->ScrollOffset(); }

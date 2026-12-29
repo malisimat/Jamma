@@ -538,8 +538,8 @@ void Workspace::InitDynamicResourcesLocked(ResourceLib& resourceLib, const std::
 	const auto depth = _selector->CurrentSelectDepth();
 	const bool stationDitchVisible = depth == base::DEPTH_STATION;
 	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE || depth == base::DEPTH_LOOP;
-	_stationControls.Update(stations, _viewProj, _size, ctrlHeld || _move.Captured(), stationDitchVisible, takeDitchVisible,
-		controlsAvailable, depth == DEPTH_LOOPTAKE, _move.Captured());
+	_stationControls.Update(stations, _viewProj, _size, ctrlHeld || _MovingStationOrTake(), stationDitchVisible, takeDitchVisible,
+		controlsAvailable, depth == DEPTH_LOOPTAKE, _MovingStationOrTake());
 	_stationControls.InitResources(resourceLib);
 	// Confirmation dialogs are created in response to input, after the initial
 	// resource pass. Initialise them on the render thread before drawing.
@@ -577,7 +577,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	const bool moving = _move.Advance(elapsed, _size, *_hudPanel);
 	if (auto reveal = _move.TakeReveal())
 		_camera.RevealPosition(*reveal, _size, StationCentre(stations), 80);
-	_hudPanel->ShowMoveGrips((presentation.CtrlHeld && presentation.StationControlsAvailable && !_move.Busy()) ||
+	_hudPanel->ShowMoveGrips((_TriggerMoveModifier() && presentation.StationControlsAvailable && !_move.Busy()) ||
 		(_move.Busy() && _move.List() == MoveGesture::Kind::Triggers));
 	bool stationsMoved = moving;
 	for (const auto& station : stations) stationsMoved |= station->AdvancePresentationMove(elapsed);
@@ -598,8 +598,8 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 				!station->IsRemote() && !_popupManager.IsOpen() && !_editor->IsEngaged() && !presentation.StationChangePending && !presentation.RigSaveInProgress,
 				!presentation.RigEditsEnabled);
 		}
-	_stationControls.Update(stations, _viewProj, _size, presentation.CtrlHeld || _move.Captured(), stationDitchVisible, takeDitchVisible,
-		presentation.StationControlsAvailable, depth == DEPTH_LOOPTAKE, _move.Captured());
+	_stationControls.Update(stations, _viewProj, _size, presentation.CtrlHeld || _MovingStationOrTake(), stationDitchVisible, takeDitchVisible,
+		presentation.StationControlsAvailable, depth == DEPTH_LOOPTAKE, _MovingStationOrTake());
 	if (stationsMoved || cameraMoved)
 	{
 		_pointer.InvalidateHover();
@@ -755,6 +755,11 @@ std::optional<ActionResult> Workspace::_RouteOverdubSourceTouch(TouchAction acti
 	return ActionResult{true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, _hudPanel};
 }
 
+bool Workspace::_TriggerMoveModifier() const
+{
+	return !_ctrlHeld && (_learnKeysDown[VK_MENU] || _learnKeysDown[VK_LMENU] || _learnKeysDown[VK_RMENU]);
+}
+
 bool Workspace::_MoveBlocked(const InputPresentation& presentation) const
 {
 	return presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen ||
@@ -777,8 +782,8 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 		return {true};
 	}
 	if (_move.ConsumeRelease(action)) return {true};
-	const bool onMoveRail = _hudPanel && _hudPanel->MoveRailContains(action.Position);
-	if ((_ctrlHeld || _move.Busy() || _undoingMove) && !_MoveBlocked(presentation) && (!_vstCtrlHover || onMoveRail) && !_pointer.HasCapture() &&
+	const bool onTriggerGrip = _hudPanel && _hudPanel->TriggerGripAt(action.Position);
+	if ((_ctrlHeld || onTriggerGrip || _move.Busy() || _undoingMove) && !_MoveBlocked(presentation) && (!_vstCtrlHover || onTriggerGrip) && !_pointer.HasCapture() &&
 		!_muteMarquee.HandlesInput() && !_overdubSourceDrag && !_interaction.OwnsPointer() && !CameraDragging() &&
 		!_isSceneTouching && !_selector->OwnsBackgroundClick() && _hudPanel && !_hudPanel->HasCableDrag() &&
 		!_hudPanel->HasLabelPress())
@@ -792,7 +797,8 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 			if (auto result = _RouteQuantisationTouch(action, access, presentation)) return *result;
 		}
 		std::scoped_lock lock(access.Mutex);
-		if (_move.Press(action, _selector->CurrentSelectDepth(), access.Stations, _stationControls, *_hudPanel, _ctrlHeld && !_undoingMove))
+		if (_move.Press(action, _selector->CurrentSelectDepth(), access.Stations, _stationControls, *_hudPanel,
+			!_undoingMove && (onTriggerGrip ? _TriggerMoveModifier() : _ctrlHeld)))
 		{
 			_cursorPos = action.Position;
 			_pointer.InvalidateHover();

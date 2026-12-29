@@ -134,7 +134,7 @@ void GuiHud::Draw(base::DrawContext& ctx)
 	{
 		auto controlsOpacity = ctx.WithOpacity(1.0f - _editModeAlpha);
 		for (auto& child : _children)
-			if (child != _statusPanel && (!_showMoveGrips || child != _triggerRail)) child->Draw(ctx);
+			if (child != _statusPanel) child->Draw(ctx);
 
 		_DrawCables(ctx);
 
@@ -171,7 +171,6 @@ void GuiHud::Draw(base::DrawContext& ctx)
 		_LayoutCableMonitors();
 		_cableMonitors.Draw(ctx);
 	}
-	if (_showMoveGrips && _triggerRail) _triggerRail->Draw(ctx);
 	// The status bar keeps its incoming opacity while the surrounding controls fade.
 	if (_statusPanel) _statusPanel->Draw(ctx);
 
@@ -2173,12 +2172,6 @@ void GuiHud::ShowMoveGrips(bool show)
 	for (const auto& card : _triggerCards) card->Grip()->SetVisible(_showMoveGrips);
 }
 
-bool GuiHud::MoveRailContains(Position2d point) const
-{
-	return _showMoveGrips && _triggerRail && _triggerRail->IsVisible() &&
-		Size2d::RectTest(_triggerRail->GetSize(), _triggerRail->GlobalToLocal(point));
-}
-
 std::optional<int> GuiHud::TriggerGripAt(Position2d point) const
 {
 	if (!_showMoveGrips || !TriggerViewport().Contains(point)) return {};
@@ -2204,7 +2197,9 @@ bool GuiHud::CaptureTriggerMove(Position2d point, MoveGesture::Request& request,
 		const auto& id = _displayedRig.Triggers[i].Id;
 		const bool selected = manual && manual->RigRevision == _displayedRevision &&
 			std::find(manual->Selected.begin(), manual->Selected.end(), id) != manual->Selected.end();
-		request.Items.push_back({id, _triggers[i], -static_cast<float>(_triggerCards[i]->Grip()->GlobalPosition().Y + 10), selected});
+		const auto& grip = _triggerCards[i]->Grip();
+		const int centre = grip->GlobalPosition().Y + static_cast<int>(grip->GetSize().Height / 2);
+		request.Items.push_back({id, _triggers[i], -static_cast<float>(centre), selected});
 	}
 	return true;
 }
