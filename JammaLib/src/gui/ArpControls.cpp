@@ -170,7 +170,7 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 	}
 	if (!input)
 	{
-		if (prepareOnly) return;
+		if (prepareOnly) { Disarm(); return; }
 		Cancel();
 		_target = row;
 		return;
@@ -403,7 +403,17 @@ bool ArpControls::Key(const actions::KeyAction& key, bool contextual)
 	}
 	if (key.KeyChar == VK_BACK && Active())
 	{
-		if (down && !_back) { _back = true; Drain(); _lesson.Undo(); }
+		if (down && !_back)
+		{
+			_back = true;
+			Drain();
+			if (_source == Source::None)
+			{
+				_lesson.Draft = GridPattern();
+				if (_lesson.Draft.Count) _source = Source::Grid;
+			}
+			_lesson.Undo();
+		}
 		return true;
 	}
 	return false;
@@ -621,6 +631,17 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 	const int bottom = std::max(GuiStyle::StatusBarHeight, GuiStyle::StatusMessageBounds(size).Top);
 	if (_picker || _list || width < w + 2 * gap || top < bottom + h + 2 * gap) return {};
 	auto place = [&](int x, int y, Command command, const Target& row) {
+		// Keep Finish clickable when the pinned rack moves under the lesson.
+		if (!_gridBounds.IsEmpty())
+		{
+			const utils::Rect2d panel{_gridBounds.Left, _gridBounds.Bottom - KeyStripHeight,
+				_gridBounds.Right, _closeBounds.Top};
+			if (!panel.Intersected({x, y, x + w, y + h}).IsEmpty())
+			{
+				x = std::max(gap, _closeBounds.Left - gap - w);
+				y = std::min(static_cast<int>(size.Height) - h, _closeBounds.Bottom);
+			}
+		}
 		_button = Hit{x, y, w, h, command, row, 0};
 		return utils::Rect2d{x, y, x + w, y + h};
 	};
