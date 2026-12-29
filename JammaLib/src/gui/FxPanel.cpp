@@ -36,6 +36,8 @@ FxPanel::FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::Perf
 	_status = _Button("Send / Return", 0, -76, 428);
 	_send = _Slider(0, 0);
 	_trim = _Slider(1, 156);
+	_live = _Button("Live", 606, 0, 142);
+	_latency = _Button("0 frames", 606, 40, 176);
 	_wire = _Button("Wire last touch", 432, 0, 168);
 	_back = _Button("Back to FX", 432, -38, 168);
 	_activity = _Button("Sending: none", 0, 116, 600);
@@ -112,6 +114,27 @@ void FxPanel::_ApplyLocked(const actions::GuiAction& action)
 	if (!_host.EditsEnabled() || _killPending) return;
 	if (action.ElementType == actions::GuiAction::ACTIONELEMENT_BUTTON)
 	{
+		if (action.Index == _live->Index() && rack)
+		{
+			if (!_host.TimingEditable || !_host.TimingEditable())
+			{
+				_knobs.Status = "Pause audio and finish capture before changing latency";
+				return;
+			}
+			const auto stream = _audio.GetStreamParams();
+			const auto active = rack->Enabled.load();
+			const bool live = !_audio.Fx.Fault.load() && !rack->Live;
+			if (!_audio.Fx.Publish(rack->Chain, stream.SampleRate, stream.BufSize, {stream.NumOutputChannels, true, live}))
+			{
+				_knobs.Status = "Latency or format not supported";
+				return;
+			}
+			_audio.Fx.Current()->Enabled = active;
+			_knobs.RackChanged();
+			_knobs.Status = live ? "Live - FX A suspended" : "FX A timing prepared";
+			++_revision;
+			return;
+		}
 		if (action.Index == _wire->Index()) { _knobs.Wire(); return; }
 		if (action.Index == _back->Index()) { _knobs.Back(); return; }
 		for (unsigned int i = 0; i < 4; ++i) if (action.Index == _jobs[i]->Index())
@@ -181,7 +204,8 @@ void FxPanel::_ClearTail()
 		std::scoped_lock lock(_host.Mutex);
 		if (revision != _revision || prior != fx.Current()) return;
 		_killPending = false;
-		if (!fx.Publish(load.PreparedChain, prior->Rate, prior->Block)) { prior->Killed.store(true); return; }
+		if (!fx.Publish(load.PreparedChain, prior->Rate, prior->Block,
+			{_audio.GetStreamParams().NumOutputChannels, false, prior->Live})) { prior->Killed.store(true); return; }
 		load.Installed = true;
 		_knobs.RackChanged();
 		++_revision;
@@ -250,7 +274,12 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	const bool stereo = stream.NumOutputChannels >= 2;
 	const bool compatible = !rack || !rack->Chain->NumPlugins() ||
 		(rack->Rate == stream.SampleRate && rack->Block == stream.BufSize);
-	const bool ready = stereo && compatible && rack && rack->Chain->NumPlugins() && !fx.Fault.load() && !rack->Killed.load() && !_killPending;
+	const bool ready = stereo && compatible && rack && !rack->Live && rack->Chain->NumPlugins() && !fx.Fault.load() && !rack->Killed.load() && !_killPending;
+	_live->SetText(rack && rack->Live ? "Resume FX" : fx.Fault.load() ? "Re-align FX" : "Live");
+	_live->SetEnabled(stereo && rack && (rack->Live || rack->Latency || fx.Fault.load()) && _host.EditsEnabled());
+	const auto delay = fx.Latency();
+	const auto ms = stream.SampleRate ? (delay * 10000ull / stream.SampleRate) : 0;
+	_latency->SetText("F " + std::to_string(delay) + " / " + std::to_string(ms / 10) + "." + std::to_string(ms % 10) + " ms");
 	_toggle->SetText(!stereo ? "FX: no 1/2" : fx.Fault.load() ? "FX: fault" : "FX A");
 	for (const auto& child : _children)
 		if (child == _back || child == _view || child == _send || child == _trim || child == _zero || child == _confirm)
@@ -310,7 +339,7 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	if (!_open) return;
 	GuiVstRack::Model model;
 	model.OwnerName = model.OwnerId = "FX A";
-	model.Heading = "DAC 1/2 - wet only, dry off";
+	model.Heading = "DAC 1/2 - wet only. Monitor bypasses FX / Master";
 	model.Revision = _revision;
 	model.ShowMidiChannels = false;
 	model.Editable = editable && stereo;
@@ -411,7 +440,7 @@ void FxPanel::Pump()
 		if (prior) load.ReuseChain = prior->Chain;
 		if (!load.PrepareOnUiThread() || !load.PreparedChain->CanProcessProgram())
 		{
-			if (_host.ShowError) _host.ShowError(L"FX A requires a stereo effect with zero reported latency.");
+			if (_host.ShowError) _host.ShowError(L"FX A requires a supported stereo effect. Check bypass and latency.");
 			return;
 		}
 		chain = load.PreparedChain;
@@ -446,9 +475,14 @@ void FxPanel::Pump()
 	{
 		std::scoped_lock lock(_host.Mutex);
 		if (!_host.EditsEnabled() || command->Revision != _revision || prior != fx.Current() ||
-			_audio.GetStreamParams().StreamRevision != stream.StreamRevision ||
-			!fx.Publish(chain, prior && removed ? prior->Rate : stream.SampleRate,
-				prior && removed ? prior->Block : stream.BufSize)) return;
+			_audio.GetStreamParams().StreamRevision != stream.StreamRevision) return;
+		const bool drained = _host.TimingEditable && _host.TimingEditable();
+		if (!fx.Publish(chain, stream.SampleRate, stream.BufSize,
+			{stream.NumOutputChannels, drained, prior && prior->Live && !entries.empty()}))
+		{
+			_knobs.Status = drained ? "Unsupported FX format or delay budget" : "Latency change - pause audio and finish capture, then retry";
+			return;
+		}
 		load.Installed = true;
 		_knobs.RackChanged();
 		for (std::size_t i = 0; i < entries.size(); ++i)

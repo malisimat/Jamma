@@ -160,6 +160,9 @@ std::optional<TriggerCaptureTiming> Station::TriggerOperation::ResolveCaptureTim
 	const auto guard = static_cast<std::uint32_t>((static_cast<std::uint64_t>(rate) * 10u + 999u) / 1000u);
 	timing.SeamSamps = *delay > 0 ? (std::min)(*capacity, static_cast<unsigned int>(*delay) + guard) : 0u;
 	const auto sourceHistoryWindow = static_cast<std::uint64_t>(rate) * 2u + constants::MaxLoopFadeSamps + 128u;
+	const auto program = params ? params->ProgramDelay : 0u;
+	if (program && static_cast<std::uint64_t>(timing.SourceAgeSamps) + params->OutputLatency + program + 128u >
+		(std::min)(sourceHistoryWindow, static_cast<std::uint64_t>((std::numeric_limits<long>::max)()))) return std::nullopt;
 	if (static_cast<std::uint64_t>(timing.SourceAgeSamps) + timing.SeamSamps + 128u > sourceHistoryWindow)
 		return std::nullopt; // Reject before creating material; the callback cannot grow history.
 
@@ -404,7 +407,7 @@ ActionResult Station::TriggerOperation::FinishCapture()
 		}
 	}
 
-	const auto outputLatency = overdub && params ? params->OutputLatency : 0u;
+	const auto outputLatency = overdub && params ? params->HeardOutputLatency() : 0u;
 	// Keep the overdub capture cursor in hardware time. Playback plugin latency is
 	// compensated at rendering.
 	const auto playPos = !config ? 0ul : overdub ? config->LoopPlayPos(errorSamps, length, outputLatency)

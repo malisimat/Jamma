@@ -1675,7 +1675,7 @@ void Station::OnBounce(unsigned int numSamps,
 	const io::UserConfig& config,
 	const std::optional<audio::AudioStreamParams>& params)
 {
-	const auto outputLatency = params ? params->OutputLatency : 0u;
+	const auto outputLatency = params ? params->HeardOutputLatency() : 0u;
 	const auto sampleRate = params ? params->SampleRate : config.Audio.SampleRate;
 	const auto inputLatency = params ? params->InputLatency : 0u;
 	const auto sourceAge = (std::max)(inputLatency, config.TriggerLoopAlignmentSamps(sampleRate));

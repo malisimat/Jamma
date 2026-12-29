@@ -78,7 +78,7 @@ bool PerformanceKnobs::_Valid(const Assignment& job) const
 	if (job.Scope == "returnA")
 	{
 		const auto rack = _fx->Current();
-		return rack && !rack->Killed.load() && !_fx->Fault.load() && rack->Chain->ContainsPlugin(plugin.get());
+		return rack && !rack->Live && !rack->Killed.load() && !_fx->Fault.load() && rack->Chain->ContainsPlugin(plugin.get());
 	}
 	if (_stations) for (const auto& s : *_stations) if (!s->MembershipRemoving() && s->Id() == job.StationId)
 	{
@@ -281,7 +281,7 @@ std::optional<float> PerformanceKnobs::Value(unsigned int knob) const
 {
 	if (!_fx || knob >= 4) return {};
 	const auto rack = _fx->Current();
-	if (_jobs[knob].Kind != Job::Parameter && (!rack || !rack->Chain->NumPlugins() || rack->Killed.load() || _fx->Fault.load())) return {};
+	if (_jobs[knob].Kind != Job::Parameter && (!rack || !rack->Chain->NumPlugins() || rack->Live || rack->Killed.load() || _fx->Fault.load())) return {};
 	switch (_jobs[knob].Kind)
 	{
 	case Job::Send:

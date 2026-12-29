@@ -30,8 +30,10 @@ namespace gui
 			std::function<void(std::string)> Feedback;
 			GuiPopupManager* Popups = nullptr;
 			std::function<void(std::string)> HoverStatus;
+			std::function<bool()> TimingEditable;
 		};
 
+		bool FreezeBusy() const { return _freeze.Busy(); }
 		explicit VstRackControls(Host host) : _host(std::move(host)) {}
 		~VstRackControls();
 		std::optional<actions::ActionResult> OnKeyboard(const actions::KeyAction& action, base::SelectDepth depth,

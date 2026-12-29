@@ -99,6 +99,7 @@ std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain(const std::vector<io::Jam
 		if (!entry.ProgramClass.empty() && plugin->ProgramClass() != entry.ProgramClass) return {};
 		plugin->SetStateId(entry.Id);
 		if (RackState::RestoreUnpublishedState(*plugin, state, !entry.State.empty())) return {};
+		plugin->PollPendingChanges(); // state restoration may have changed lookahead
 		plugin->RefreshControlValues();
 		plugin->SetBypassed(entry.Bypass);
 		plugin->SetAudioEnabled(entry.AudioEnabled);

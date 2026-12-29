@@ -473,6 +473,8 @@ namespace audio
 	void AudioHost::PrepareStream(const AudioStreamParams& params)
 	{
 		// AudioDevice has checked the negotiated geometry and the effective pair.
+		if (!Fx.ReconfigureAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels))
+			throw std::runtime_error("FX A format or latency outside program limits");
 		PrepareCaptureCompensation(params);
 		_preparedStreamParams = params;
 		_callbackOutputChannels.store(params.NumOutputChannels, std::memory_order_release);
@@ -1639,6 +1641,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		}
 
 		ApplyPendingRigSnapshotAtAudioBoundary();
+		_preparedStreamParams->ProgramDelay = Fx.Latency();
 		const auto& audioStreamParams = *_preparedStreamParams;
 		const auto* stationsSnapshotValue = _SelectStationsForCallback();
 		ApplyPendingGroupMuteAtAudioBoundary();
@@ -1906,7 +1909,16 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		// Global controls and recording receipts use this block's source
 		// coordinates. Advance the same pinned Station list only afterwards.
 		for (const auto& station : stations) station->EndMultiPlay(numSamps);
-		if (outBuf)
+		if (outBuf && audioStreamParams.ProgramDelay && numSamps <= ProgramClick.size())
+		{
+			std::fill_n(ProgramClick.data(), numSamps, 0.f);
+			MixMetronome(ProgramClick.data(), 1, numSamps, audioStreamParams.SampleRate, liveTiming, timingClock, rateBlock);
+			Fx.DelayClick(ProgramClick.data(), numSamps);
+			for (unsigned i = 0; i < numSamps; ++i)
+				for (unsigned c = 0; c < audioStreamParams.NumOutputChannels; ++c)
+					outBuf[i * audioStreamParams.NumOutputChannels + c] += ProgramClick[i];
+		}
+		else if (outBuf)
 			MixMetronome(outBuf, audioStreamParams.NumOutputChannels, numSamps,
 				audioStreamParams.SampleRate, liveTiming, timingClock, rateBlock);
 

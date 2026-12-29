@@ -30,8 +30,9 @@ namespace vst
 		// callback state, so concurrent snapshot readers never share mutable buses.
 		// False when a required processor missed the block. The normal mix still runs.
 		bool PendingProgramEdits() const noexcept;
-		bool CanProcessProgram() const noexcept;
-		bool ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time) noexcept;
+		std::optional<unsigned> ProgramLatency() const noexcept;
+		bool CanProcessProgram() const noexcept { return ProgramLatency().has_value(); }
+		bool ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time, unsigned latency = 0) noexcept;
 		bool ProcessRack(float* const* channels, float* const* instrumentScratch,
 			int numChannels, int numSamples, bool routeMidi = true) noexcept;
 		// Preserve the mono host adapter (including its established output folding).
@@ -93,8 +94,7 @@ namespace vst
 		}
 
 		// Returns true if plugin is one of the instances held by this chain.
-		// Identity comparison only (never dereferences). Not RT-safe (walks the
-		// plugin vector); call from a non-RT thread only.
+		// Identity only. Audio callers require a sealed, bounded program chain.
 		bool ContainsPlugin(const IVstPlugin* plugin) const noexcept
 		{
 			if (!plugin)

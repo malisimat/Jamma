@@ -288,13 +288,13 @@ namespace engine
 			return (index + length - constants::MaxLoopFadeSamps) % length;
 		}
 		double FractionalBodyPlayIndex() const noexcept { return BodyPlayIndex() + _playbackFraction; }
-		void SetBodyPlayIndex(unsigned long index) noexcept
+		void SetBodyPlayIndex(unsigned long index, double fraction = 0.0) noexcept
 		{
 			const auto length = _loopLength.load(std::memory_order_relaxed);
 			if (length == 0ul)
 				return;
 			_playIndex.store(constants::MaxLoopFadeSamps + (index % length), std::memory_order_relaxed);
-			_playbackFraction = 0.0;
+			_playbackFraction = fraction;
 		}
 		void EndRecording();
 		// Capture cursor uses signed physical storage coordinates. Configure before

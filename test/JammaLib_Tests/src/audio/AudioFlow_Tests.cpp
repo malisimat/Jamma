@@ -3245,7 +3245,7 @@ TEST(AudioCallbackRealtime, DuplexCallbackBouncesActiveOverdubOncePerBlock)
 
 TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShift)
 {
-    constexpr auto trigger = 256u, age = 37u, outputLatency = 23u, length = 4096u;
+    constexpr auto trigger = 256u, age = 37u, outputLatency = 23u + 65u, length = 4096u;
     for (const auto speed : {0.5, 1.0, 1.5, 0.0})
     {
         std::vector<float> partitionReference;
@@ -3327,7 +3327,10 @@ TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShi
             }
             {
                 ASSERT_TRUE(target->GetLoops().front()->TriggerCaptureComplete());
-                target->Play(constants::MaxLoopFadeSamps, 128u, 0u);
+                target->Play(constants::MaxLoopFadeSamps, 128u, 0u, 0, false, outputLatency);
+                target->BeginCaptureAudioBoundary(768u, 768u, 768u);
+                const auto expectedPhase = std::fmod(positions[768] - positions[trigger - outputLatency], 128.0);
+                EXPECT_NEAR(expectedPhase, target->GetLoops().front()->FractionalBodyPlayIndex(), 1e-6);
                 target->EndRecording();
                 const auto captured = target->GetLoops().front()->ExportSamples();
                 ASSERT_EQ(128u, captured.size());
@@ -3354,6 +3357,7 @@ TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShi
     }
 }
 
+#ifdef _DEBUG
 TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring)
 {
 	const auto station = MakeStation(2);
@@ -3464,3 +3468,118 @@ TEST(AudioCallbackRealtime, AppliedSendReceiptsFollowTakeSourceRateBeforeAdvance
 	ASSERT_TRUE(host.Fx.Automation.Receipts.Pop(receipt));
 	EXPECT_DOUBLE_EQ(64.0, receipt.Frame);
 }
+
+class ProgramLatencyProbe final : public test::InertVstPlugin
+{
+public:
+	explicit ProgramLatencyProbe(unsigned delay, unsigned echo = 0) :
+		Reported(delay), History(2 * (delay + echo)) {}
+	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+	unsigned HostedChannelCount() const noexcept override { return 2; }
+	int GetLatencySamples() const noexcept override { return Reported; }
+	bool ReconfigureAudioFormat(float rate, unsigned block) override
+	{
+		Rate = rate;
+		Block = block;
+		return !RejectFormat;
+	}
+	bool RejectFormat = false;
+	void ProcessBlockMulti(float* const* channels, int32_t, int32_t frames) noexcept override
+	{
+		++Calls;
+		for (int i = 0; i < frames; ++i)
+			for (int c = 0; c < 2; ++c)
+			{
+				if (!History.empty())
+				{
+					std::swap(History[Cursor], channels[c][i]);
+					if (++Cursor == History.size()) Cursor = 0;
+				}
+				channels[c][i] *= Gain;
+			}
+	}
+	int Reported;
+	float Rate = 0, Gain = 1;
+	unsigned Block = 0, Calls = 0;
+	std::vector<float> History;
+	size_t Cursor = 0;
+};
+
+TEST(AudioCallbackRealtime, CompensatedWetImpulseKeepsStemsClickAndMusicalEchoSeparate)
+{
+	constexpr unsigned frames = 64;
+	for (unsigned delay : {0, 1, 63, 64, 65, 129})
+	{
+		const auto echo = delay == 129 ? 11u : 0u;
+		audio::ProgramFx fx;
+		audio::SendGain send;
+		send.Set(1.f);
+		fx.Trim.Set(1.f);
+		auto probe = std::make_shared<ProgramLatencyProbe>(delay, echo);
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(probe);
+		ASSERT_TRUE(fx.Publish(chain, 48000, frames, {3, true}));
+		fx.Current()->Enabled = true;
+		std::array<float, frames * 3> output{};
+		std::array<float, frames> impulse{}, click{};
+		const std::array<unsigned, 1> channel{0};
+		const auto render = [&](bool fire) {
+			output.fill(0);
+			click.fill(0);
+			impulse.fill(0);
+			if (fire) { output[0] = impulse[0] = 1; output[2] = 3; click[0] = 4; }
+			if (fx.Begin(3, frames, 48000, frames) && fx.BeginSource(send))
+				fx.Tap(channel, impulse.data(), 1, frames, 0);
+			fx.Finish(output.data(), {});
+			fx.DelayClick(click.data(), frames);
+		};
+		for (int i = 0; i < 5; ++i) render(false);
+		for (unsigned offset = 0; offset < 4 * frames; offset += frames)
+		{
+			AudioCallbackAllocationProbe::Counts counts;
+			{
+				AudioCallbackAllocationProbe::Scope scope;
+				render(!offset);
+				counts = scope.GetCounts();
+			}
+			EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+			for (unsigned i = 0; i < frames; ++i)
+			{
+				const auto dry = offset + i == delay ? 1.f : 0.f;
+				const auto wet = offset + i == delay + echo ? 1.f : 0.f;
+				EXPECT_FLOAT_EQ(output[i * 3], dry + wet);
+				EXPECT_FLOAT_EQ(output[i * 3 + 1], 0.f);
+				EXPECT_FLOAT_EQ(output[i * 3 + 2], 3 * dry);
+				EXPECT_FLOAT_EQ(click[i], 4 * dry);
+			}
+		}
+		const auto calls = probe->Calls;
+		++probe->Reported;
+		render(true);
+		EXPECT_TRUE(fx.Fault);
+		EXPECT_EQ(delay, fx.Latency());
+		EXPECT_EQ(calls, probe->Calls);
+		EXPECT_FALSE(fx.Publish(chain, 48000, frames, {3, false}));
+		ASSERT_TRUE(fx.Publish(chain, 48000, frames, {3, true, true}));
+		EXPECT_EQ(fx.Latency(), 0u);
+		render(true);
+		EXPECT_EQ(output.front(), 1.f);
+		EXPECT_EQ(calls, probe->Calls);
+		ASSERT_TRUE(fx.ReconfigureAfterDrain(44100, 127, 2));
+		EXPECT_EQ(probe->Block, 127u);
+		EXPECT_FLOAT_EQ(probe->Rate, 44100.f);
+		probe->RejectFormat = true;
+		EXPECT_FALSE(fx.ReconfigureAfterDrain(96000, 16, 2));
+		probe->RejectFormat = false;
+		ASSERT_TRUE(fx.ReconfigureAfterDrain(44100, 127, 2));
+		EXPECT_EQ(probe->Block, 127u);
+		EXPECT_FLOAT_EQ(probe->Rate, 44100.f);
+		fx.Current()->Killed = true;
+		ASSERT_TRUE(fx.ReconfigureAfterDrain(44100, 127, 0));
+		EXPECT_TRUE(fx.Current()->Killed.load());
+		EXPECT_EQ(0u, fx.Latency());
+		probe->Reported = 262145;
+		EXPECT_FALSE(fx.Publish(chain, 44100, 127, {2, true}));
+	}
+}
+#endif

@@ -6,6 +6,7 @@
 ///////////////////////////////////////////////////////////
 
 #include "VstChain.h"
+#include "../audio/PlaybackDelay.h"
 #include <cmath>
 #include "RackFreeze.h"
 #include "ReservedMidiEvents.h"
@@ -440,18 +441,23 @@ bool VstChain::PendingProgramEdits() const noexcept
 
 // Program inserts have no MIDI fanout, instrument summation or width adaptation.
 // A skipped SDK call must never be mistaken for a valid wet buffer.
-bool VstChain::CanProcessProgram() const noexcept
+std::optional<unsigned> VstChain::ProgramLatency() const noexcept
 {
+	unsigned total = 0;
 	for (const auto& plugin : _plugins)
+	{
 		if (!plugin || !plugin->IsLoaded() || !plugin->StereoEffect() ||
-			plugin->IsBypassed() || !plugin->AudioEnabled() || plugin->GetLatencySamples() != 0)
-			return false;
-	return true;
+			plugin->IsBypassed() || !plugin->AudioEnabled()) return {};
+		const auto delay = plugin->GetLatencySamples();
+		if (delay < 0 || static_cast<unsigned>(delay) > audio::PlaybackDelay::MaxDelaySamps - total) return {};
+		total += static_cast<unsigned>(delay);
+	}
+	return total;
 }
 
-bool VstChain::ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time) noexcept
+bool VstChain::ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time, unsigned latency) noexcept
 {
-	if (_plugins.empty() || !CanProcessProgram()) return false;
+	if (_plugins.empty() || ProgramLatency() != latency) return false;
 	for (const auto& plugin : _plugins)
 	{
 		IVstPlugin::PluginCallGuard guard(*plugin);
@@ -461,7 +467,7 @@ bool VstChain::ProcessProgram(float* const* channels, unsigned int frames, const
 		plugin->ApplyControls();
 		plugin->BeginGeneratedMidi();
 		plugin->ProcessBlockMulti(channels, 2, static_cast<int>(frames));
-		if (!plugin->MidiBlockWasProcessed() || !plugin->StereoEffect() || plugin->GetLatencySamples() != 0) return false;
+		if (!plugin->MidiBlockWasProcessed() || !plugin->StereoEffect() || ProgramLatency() != latency) return false;
 		for (auto i = 0u; i < frames; ++i)
 			if (!std::isfinite(channels[0][i]) || !std::isfinite(channels[1][i])) return false;
 	}

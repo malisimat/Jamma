@@ -1,4 +1,5 @@
 #include "ProgramFx.h"
+#include "PlaybackDelay.h"
 #include "../midi/MidiLoop.h"
 #include "../engine/LoopTake.h"
 #include "../vst/RackState.h"
@@ -84,6 +85,8 @@ ProgramFx::~ProgramFx() { ClearAfterDrain(); }
 void ProgramFx::ClearAfterDrain()
 {
 	_active.reset();
+	_latency = 0;
+	_formatDirty = false;
 	if (auto prior = _rack.exchange(nullptr)) vst::RackState::RetireChain(prior->Chain);
 	_rack.collect();
 	Automation.Reset();
@@ -94,21 +97,101 @@ void ProgramFx::ClearAfterDrain()
 	Fault = false;
 }
 
-bool ProgramFx::Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate, unsigned int block)
+ProgramFx::Alignment::Alignment(unsigned delay, unsigned channels) :
+	Channels(channels), Dry(static_cast<size_t>(delay) * channels), Click(delay) {}
+
+void ProgramFx::Alignment::Process(float* output, unsigned frames) noexcept
 {
-	if (!chain || !rate || !block || chain->NumPlugins() > MaxSlots || !chain->CanProcessProgram()) return false;
+	for (size_t i = 0; i < static_cast<size_t>(frames) * Channels; ++i)
+	{
+		std::swap(output[i], Dry[DryHead]);
+		if (++DryHead == Dry.size()) DryHead = 0;
+	}
+}
+
+void ProgramFx::Alignment::DelayClick(float* mono, unsigned frames) noexcept
+{
+	for (unsigned i = 0; i < frames; ++i)
+	{
+		std::swap(mono[i], Click[ClickHead]);
+		if (++ClickHead == Click.size()) ClickHead = 0;
+	}
+}
+
+void ProgramFx::DelayClick(float* mono, unsigned frames) noexcept
+{
+	if (_active && _active->Delay && frames == _alignFrames) _active->Delay->DelayClick(mono, frames);
+}
+
+bool ProgramFx::Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate, unsigned int block, Geometry format)
+{
+	if (!chain || !rate || !block || block > constants::MaxBlockSize || chain->NumPlugins() > MaxSlots) return false;
+	const auto reported = chain->ProgramLatency();
+	if (!reported || (*reported && !format.Channels && !format.Drained)) return false;
+	const auto latency = format.Live || format.Channels < 2 ? 0u : *reported;
+	if (latency != Latency() && !format.Drained) return false;
+	const auto total = static_cast<std::uint64_t>(latency) + format.OtherDelay;
+	// Bound storage and leave headroom in each Take's two-second rate history.
+	if (total > PlaybackDelay::MaxDelaySamps || total > rate / 2 ||
+		total * (static_cast<std::uint64_t>(format.Channels) + 1) > 32u * 1024u * 1024u / sizeof(float)) return false;
 	// A structural edit may reuse processors only in their prepared format.
-	if (const auto prior = _rack.load(); prior && (prior->Killed.load() || prior->Rate != rate || prior->Block != block))
+	const auto old = _rack.load();
+	const bool keepKilled = format.Drained && old && old->Killed.load() && old->Chain == chain;
+	if (old && !keepKilled && (old->Killed.load() || (!format.Drained && (old->Rate != rate || old->Block != block))))
 		for (std::size_t i = 0; i < chain->NumPlugins(); ++i)
-			if (prior->Chain->ContainsPlugin(chain->GetPlugin(i).get())) return false;
+			if (old->Chain->ContainsPlugin(chain->GetPlugin(i).get())) return false;
 	auto next = std::make_shared<Rack>();
 	next->Chain = std::move(chain);
 	next->Rate = rate;
 	next->Block = block;
+	next->Live = format.Live;
+	next->Killed = keepKilled;
+	next->Latency = latency;
+	if (latency)
+	{
+		const auto current = _rack.load();
+		if (!format.Drained && current && current->Delay && current->Latency == latency &&
+			current->Delay->Channels == format.Channels) next->Delay = current->Delay;
+		else
+		{
+			if (!format.Drained) return false;
+			try { next->Delay = std::make_shared<Alignment>(latency, format.Channels); }
+			catch (const std::bad_alloc&) { return false; }
+		}
+	}
 	if (auto prior = _rack.exchange(std::move(next)))
 		for (std::size_t i = 0; i < prior->Chain->NumPlugins(); ++i)
 			if (auto plugin = prior->Chain->GetPlugin(i); plugin && !_rack.load()->Chain->ContainsPlugin(plugin.get()))
 				vst::QueueForUiThreadDestroy(std::move(plugin));
+	if (format.Drained)
+	{
+		// Pin the first compatible graph before reopening admission. Even a
+		// racing same-delay edit on the first block can then keep old timing.
+		_active = _rack.borrow();
+		++_sendEpoch;
+		Trim.ResetRamp();
+		_prime = latency;
+		_latency = latency;
+	}
+	Fault = false;
+	return true;
+}
+
+bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay)
+{
+	const auto current = Current();
+	if (!current) return true;
+	const bool enabled = current->Enabled.load();
+	if (_formatDirty || current->Rate != rate || current->Block != block)
+	{
+		// A failed partial SDK update leaves the old metadata in place.
+		// Rollback must configure every processor even at the old geometry.
+		_formatDirty = true;
+		if (!current->Chain->ReconfigureAudioFormat(static_cast<float>(rate), block)) return false;
+	}
+	if (!Publish(current->Chain, rate, block, {channels, true, current->Live, otherDelay})) return false;
+	_formatDirty = false;
+	Current()->Enabled.store(enabled);
 	return true;
 }
 
@@ -123,17 +206,27 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 		++_sendEpoch;
 		Trim.ResetRamp();
 	}
-	_frames = 0;
+	_frames = _alignFrames = 0;
+	_channels = channels;
+	if (_active && _active->Delay && _active->Delay->Channels == channels && _active->Block == block &&
+		_active->Rate == rate && frames <= block) _alignFrames = frames;
 	if (!_active || !_active->Chain->NumPlugins())
 	{
 		if (Fault.load() || InputPeak.load() || ReturnPeak.load()) { Fault = false; InputPeak = ReturnPeak = 0.f; }
+		return false;
+	}
+	if (_active->Live || channels < 2)
+	{
+		_active->Quiet = true;
+		InputPeak = ReturnPeak = 0.f;
 		return false;
 	}
 	const bool wasEnabled = _enabled;
 	_enabled = _active->Enabled.load() && !_active->Killed.load();
 	if (!_enabled && wasEnabled) ++_sendEpoch;
 	const bool ready = channels >= 2 && frames && frames <= block && frames <= _left.size() &&
-		_active->Rate == rate && _active->Block == block && _active->Chain->CanProcessProgram();
+		_active->Rate == rate && _active->Block == block && _active->Chain->ProgramLatency() == _active->Latency &&
+		(!_active->Latency || _alignFrames);
 	Fault.store(!ready);
 	if (!ready) { _active->Enabled.store(false); Trim.ResetRamp(); }
 	// VST3 needs process() to deliver editor edits even during wet setup.
@@ -177,6 +270,7 @@ void ProgramFx::Tap(std::span<const unsigned int> outputs, const float* samples,
 
 void ProgramFx::Finish(float* output, const vst::HostTimeState& time) noexcept
 {
+	if (_alignFrames) _active->Delay->Process(output, _alignFrames);
 	if (!_frames) return;
 	float input = 0.f, peak = 0.f;
 	for (unsigned int i = 0; i < _frames; ++i)
@@ -185,7 +279,7 @@ void ProgramFx::Finish(float* output, const vst::HostTimeState& time) noexcept
 	float* wet[] = {_left.data(), _right.data()};
 	auto& chain = *_active->Chain;
 	Automation.Parameters(chain, _start, _frames);
-	if (!chain.ProcessProgram(wet, _frames, time))
+	if (!chain.ProcessProgram(wet, _frames, time, _active->Latency))
 	{
 		Fault.store(true);
 		_active->Enabled.store(false);
@@ -200,12 +294,13 @@ void ProgramFx::Finish(float* output, const vst::HostTimeState& time) noexcept
 		const float gain = _enabled ? _envelope[i] : Trim.Next(0.f, _ramp);
 		for (auto channel = 0u; channel < 2; ++channel)
 		{
-			const auto sample = wet[channel][i] * gain;
+			const auto sample = i < _prime ? 0.f : wet[channel][i] * gain;
 			peak = std::max(peak, std::abs(sample));
 			auto& dry = output[i * _channels + channel];
 			if (std::isfinite(dry + sample)) dry += sample;
 		}
 	}
+	_prime -= std::min(_prime, _frames);
 	ReturnPeak.store(peak);
 }
 
@@ -219,7 +314,7 @@ bool ProgramFx::Capture(io::JamFile::Performance& out) const
 	return vst::RackState::CaptureEntries(*rack->Chain, out.Slots) && rack == Current();
 }
 
-bool ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block)
+bool ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay)
 {
 	Configuration = std::move(settings);
 	Trim.SeedAfterDrain(Configuration.Trim);
@@ -227,7 +322,7 @@ bool ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, un
 	vst::RackGroupLoad load;
 	load.Configuration.Entries = Configuration.Slots;
 	load.TargetFormat = {static_cast<float>(rate), block, 2};
-	if (!rate || !block || !load.PrepareOnUiThread() || !Publish(load.PreparedChain, rate, block)) return false;
+	if (!rate || !block || !load.PrepareOnUiThread() || !Publish(load.PreparedChain, rate, block, {channels, true, false, otherDelay})) return false;
 	load.Installed = true;
 	Current()->Enabled.store(Configuration.Enabled);
 	return true;

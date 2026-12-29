@@ -391,12 +391,15 @@ TEST(RecordedPlaybackLatency, RapidReferenceChangeWaitsForAudioTransitionBeforeM
 }
 
 static void VerifyRecordedCaptureOriginWithHardwareRuler(bool returningOutput,
-	int quantisationError = 0, int acceptedCorrection = 0, unsigned int inputLatency = 11u)
+	int quantisationError = 0, int acceptedCorrection = 0, unsigned int inputLatency = 11u, unsigned int programDelay = 0)
 {
 	constexpr auto blockSize = 128u;
 	constexpr auto loopLength = 256u;
 	constexpr auto musicalSample = 37u;
-	constexpr auto outputLatency = 13u;
+	audio::AudioStreamParams stream{};
+	stream.OutputLatency = 13u;
+	stream.ProgramDelay = programDelay;
+	const auto outputLatency = stream.HeardOutputLatency();
 	constexpr auto preDelay = 0u;
 	constexpr auto referenceLatency = 47u;
 	io::UserConfig cfg;
@@ -432,7 +435,7 @@ static void VerifyRecordedCaptureOriginWithHardwareRuler(bool returningOutput,
 	// A returning DAC source reaches ADC after both device latencies. Ordinary
 	// first-record capture has no output trip. MIDI keeps its trigger ruler.
 	const auto physicalAdcImpulse = musicalSample + inputLatency
-		+ (returningOutput ? outputLatency : 0u);
+		+ (returningOutput ? 13u + programDelay : 0u);
 	audio::ChannelMixerParams mixerParams;
 	mixerParams.InputBufferSize = constants::MaxLoopFadeSamps + reserve + 2u * blockSize;
 	mixerParams.OutputBufferSize = blockSize;
@@ -505,6 +508,8 @@ TEST(RecordedPlaybackLatency, FirstRecordCaptureUsesInputLatencyAndPreDelayRuler
 TEST(RecordedPlaybackLatency, ReturningOutputCaptureAlsoUsesOutputLatencyRuler)
 {
 	VerifyRecordedCaptureOriginWithHardwareRuler(true);
+	VerifyRecordedCaptureOriginWithHardwareRuler(true, 0, 0, 11u, 65u);
+	VerifyRecordedCaptureOriginWithHardwareRuler(false, 0, 0, 11u, 65u);
 }
 
 TEST(RecordedPlaybackLatency, CaptureRulerIncludesPositiveErrorAndRoutineCorrection)

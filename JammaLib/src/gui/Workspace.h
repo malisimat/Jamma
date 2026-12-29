@@ -166,6 +166,7 @@ namespace gui
 		void UpdateEditorUi();
 		void CloseTakeDitch() { _popupManager.Close(_takeDitchDialog); }
 		void CloseStationRemoval() { _popupManager.Close(_stationDeleteDialog); }
+		bool FreezeBusy() const { return _racks && _racks->FreezeBusy(); }
 		void PumpNativeControls() { _racks->Pump(); if (_fx) _fx->Pump(); _runtimeDialogs.Pump(_popupManager, _size, _runtimeRendererReady); }
         void ResetSessionEditor() { _editor->ResetSession(); _undoHistory.Clear(); }
 		void ResetRackControls() { if (_fx) _fx->Reset(); _racks->Reset(); }

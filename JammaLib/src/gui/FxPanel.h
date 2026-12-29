@@ -33,7 +33,7 @@ namespace gui
 		std::array<std::weak_ptr<vst::IVstPlugin>, 4> _refreshAttempts{};
 		std::array<unsigned, 4> _refreshIds{};
 		bool _killPending = false, _changed = false, _routed = false;
-		std::shared_ptr<GuiButton> _activity, _wire, _back;
+		std::shared_ptr<GuiButton> _activity, _wire, _back, _live, _latency;
 		void _ClearTail();
 		void _ApplyLocked(const actions::GuiAction& action);
 		std::vector<actions::GuiAction> _pending;

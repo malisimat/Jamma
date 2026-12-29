@@ -962,8 +962,19 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
 		{
 			loop->SetTriggerCaptureCursor(cursor);
 			if (preparation != CapturePlaybackPreparation::None && loop->LoopLength() > 0)
-				loop->SetBodyPlayIndex(_NormalizeLoopIndex(contentPosition
-					+ _captureOutputAdvance.load(std::memory_order_relaxed), loop->LoopLength()));
+			{
+				const auto advance = _captureOutputAdvance.load(std::memory_order_relaxed);
+				// Bounce measured the heard interval on the source ruler at
+				// admission. Preserve that anchor through rate changes and ramps.
+				if (advance && _captureUsesRateMapping && _captureOutputLatencyProgress && sourcePosition)
+				{
+					const auto position = *sourcePosition + *_captureOutputLatencyProgress;
+					const auto whole = std::floor(position);
+					loop->SetBodyPlayIndex(_NormalizeLoopIndex(static_cast<long long>(whole), loop->LoopLength()),
+						position - whole);
+				}
+				else loop->SetBodyPlayIndex(_NormalizeLoopIndex(contentPosition + advance, loop->LoopLength()));
+			}
 		}
     publishPhase();
 }

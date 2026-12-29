@@ -157,11 +157,14 @@ namespace audio
 		AudioStreamParams GetStreamParams() const 
 		{ 
 			const auto params = _publishedStreamParams.load(std::memory_order_acquire);
-			return params ? *params : AudioStreamParams{};
+			auto result = params ? *params : AudioStreamParams{};
+			result.ProgramDelay = Fx.Latency();
+			return result;
 		}
 		
 		AudioDevice* GetDevice() const { return _audioDevice.get(); }
 		ProgramFx Fx;
+		std::array<float, constants::MaxBlockSize> ProgramClick{};
 		OutputRecorder& Recording() noexcept { return *_outputRecorder; }
 		// Both control owners have stopped or have yet to start their callbacks.
 		void TransferRecordingTo(AudioHost& successor) noexcept;

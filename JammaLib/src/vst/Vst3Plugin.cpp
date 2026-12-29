@@ -1011,6 +1011,12 @@ bool Vst3Plugin::ReconfigureAudioFormat(float sampleRate, unsigned int blockSize
 	_impl->componentActive = true;
 	if (_impl->processor->setProcessing(true) != kResultOk) return false;
 	_impl->processorProcessing = true;
+	// A new sample rate can change delay even without a restart notification.
+	// Keep requests arriving during or after the query for the next idle poll.
+	_latencyRefreshRequested.exchange(false, std::memory_order_acq_rel);
+	_latencySamples.store(_midiOnly ? 0 : static_cast<int>(std::min<std::uint32_t>(
+		_impl->processor->getLatencySamples(), static_cast<std::uint32_t>(std::numeric_limits<int>::max()))),
+		std::memory_order_release);
 	_isActivated.store(true, std::memory_order_release);
 #endif
 	return true;
@@ -1214,7 +1220,8 @@ std::optional<IVstPlugin::Control> Vst3Plugin::Describe(std::uint32_t id) const
 bool Vst3Plugin::StereoEffect() const noexcept
 {
 #ifdef JAMMA_VST3_ENABLED
-	return Role() == RenderRole::Effect && !_midiOnly && _impl && _impl->verifiedStereo &&
+	return !_latencyRefreshRequested.load(std::memory_order_acquire) &&
+		Role() == RenderRole::Effect && !_midiOnly && _impl && _impl->verifiedStereo &&
 		_impl->inputChannels == 2 && _impl->outputChannels == 2 &&
 		!_impl->lostEditorPoint.load(std::memory_order_acquire) && !_impl->controllerEditQueue.DroppedCount();
 #else
@@ -1866,6 +1873,7 @@ bool Vst3Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
 		return false; // Do not touch the controller with an unrestored component.
 	}
 
+	_latencyRefreshRequested.store(true, std::memory_order_release);
 	if (!_impl->controller && !parsed.ControllerState.empty()) return false;
 	bool restored = true;
 	if (_impl->controller)

@@ -331,3 +331,27 @@ that item. Canceling the picker returns to the prompt. **Cancel Load**, Escape
 at the prompt, or closing the prompt keeps the current session. Confirm the
 replacement VST before Jamma gives it the saved state and automation. A located
 module can still fail when the MIDI rack starts. Use **Retry VST** on the take.
+
+### Program output timing
+
+Recorded playback still lines up at the Station reference R. The stereo return
+adds its reported processing latency F downstream. A single preallocated delay
+holds every dry DAC channel and a separate mono line delays the click by F.
+A musical echo stays late by its repeat time. Closing sends and muting the
+return leave F in place. A plug-in restart or incomplete render mutes wet
+audio and retains the accepted dry delay.
+
+The stream exposes ProgramDelay separately from device latency. Returning
+overdub and bounce use HeardOutputLatency (device output plus ProgramDelay)
+once in their source-position queries. First capture, ADC history, punch
+input age, MIDI event time, transport, freeze prints and R remain unchanged.
+Export reads the original DAC block. The recorder receives the processed
+block and still aligns raw ADC against the physical device. Direct input
+monitoring follows program processing.
+
+Pause audio before changing latency, switching Live mode or re-aligning a
+faulted rack. Finish any capture, freeze and output recording first. The
+writer prepares zeroed history and pins a compatible graph before callbacks
+resume. Live suspends the rack and releases its delay. The total delay must
+fit PlaybackDelay, half a second of rate-history headroom and 32 MiB across
+all output and click lines. Recheck physical loopback on the target rig.

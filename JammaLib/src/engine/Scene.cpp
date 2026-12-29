@@ -136,7 +136,11 @@ Scene::Scene(SceneParams params,
 		[this]() { CommitChanges(); }, {},
 		[this](std::string title, std::string message, std::string accept) {
 			return _workspace->Notices().Confirm(std::move(title),std::move(message),std::move(accept)); },
-		[this](const std::wstring& error) { ReportRuntimeNotice("VST",utils::EncodeUtf8(error)); }}, _audioEngine.get(), &_inputSubsystem->Knobs());
+		[this](const std::wstring& error) { ReportRuntimeNotice("VST",utils::EncodeUtf8(error)); },
+		{}, nullptr, {}, [this] {
+			return _audioEngine->CallbackAdmissionIsQuiescent() && !_CaptureIsBusyLocked() && !_workspace->FreezeBusy() &&
+				_audioEngine->Recording().Current() == audio::OutputRecorder::State::Idle;
+		}}, _audioEngine.get(), &_inputSubsystem->Knobs());
 	_workspace->Initialize(std::move(hudParams), _inputSubsystem->ForcedChannelOverride(),
 		_transportOffsetLoopFrac, _globalMidiQuantState,
 		[this](const auto& subtree) { _workspace->OnSettingsHidden(subtree); },
@@ -409,7 +413,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	for (const auto& station : scene->_stations)
 		for (const auto& take : station->GetLoopTakes())
 			if (!take->FinishMidiRestore()) return std::nullopt;
-	scene->_audioEngine->Fx.Restore(jamStruct.Fx, restoreRate, rigStruct.User.Audio.BufSize);
+	scene->_audioEngine->Fx.Restore(jamStruct.Fx, restoreRate, rigStruct.User.Audio.BufSize, rigStruct.User.Audio.NumChannelsOut);
 	scene->_inputSubsystem->Knobs().RestoreJobs();
 	if (loaded.HasFrozenRacks) scene->CommitChanges(false);
 	scene->_PublishAudioStations();

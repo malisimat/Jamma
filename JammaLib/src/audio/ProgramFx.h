@@ -77,15 +77,40 @@ namespace audio
 	{
 	public:
 		static constexpr unsigned int MaxSlots = 8;
+		// One interleaved delay for all synchronous DACs. The click is a
+		// separate mono timeline, mixed equally onto all DACs after processing.
+		struct Alignment
+		{
+			Alignment(unsigned delay, unsigned channels);
+			void Process(float* output, unsigned frames) noexcept;
+			void DelayClick(float* mono, unsigned frames) noexcept;
+			unsigned Channels;
+			std::vector<float> Dry, Click;
+			size_t DryHead = 0, ClickHead = 0;
+		};
+		struct Geometry
+		{
+			unsigned Channels = 0;
+			bool Drained = false;
+			bool Live = false;
+			unsigned OtherDelay = 0;
+		};
 		struct Rack
 		{
 			std::shared_ptr<vst::VstChain> Chain;
-			unsigned int Rate = 0, Block = 0;
+			unsigned int Rate = 0, Block = 0, Latency = 0;
+			std::shared_ptr<Alignment> Delay;
+			bool Live = false;
 			std::atomic<bool> Enabled{false}, Quiet{true}, Killed{false};
 		};
 		// Structural writers and collection serialized by the Scene lock.
 		// A chain is sealed before publication. Slot edits build a new chain.
-		bool Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate, unsigned int block);
+		bool Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate, unsigned int block, Geometry format);
+		bool Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate, unsigned int block)
+		{ return Publish(std::move(chain), rate, block, {}); }
+		bool ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay = 0);
+		unsigned Latency() const noexcept { return _latency.load(); }
+		void DelayClick(float* mono, unsigned frames) noexcept;
 		auto Current() const { return _rack.load(); }
 		void Collect() { _rack.collect(); }
 		void ClearAfterDrain();
@@ -94,7 +119,7 @@ namespace audio
 		// under the session writer, without a Scene lock or active audio.
 		io::JamFile::Performance Configuration;
 		bool Capture(io::JamFile::Performance& out) const;
-		bool Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block);
+		bool Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay = 0);
 		midi::PerformanceAutomation Automation;
 		SendGain Trim;
 		std::atomic<float> InputPeak{0.f}, ReturnPeak{0.f};
@@ -108,12 +133,15 @@ namespace audio
 			unsigned int count, unsigned int offset) noexcept;
 		void Finish(float* output, const vst::HostTimeState& time) noexcept;
 	private:
+		std::atomic<unsigned> _latency{0};
+		unsigned _alignFrames = 0, _prime = 0;
 		base::PublishedAudioSnapshot<Rack> _rack;
 		base::PublishedAudioSnapshot<Rack>::Lease _active;
 		std::vector<float> _left, _right, _envelope;
 		unsigned int _channels = 0, _frames = 0, _ramp = 1;
 		std::uint32_t _start = 0;
 		bool _enabled = false;
+		bool _formatDirty = false; // device writer only
 		std::uint64_t _sendEpoch = 1;
 	};
 }
