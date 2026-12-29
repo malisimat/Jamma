@@ -9,6 +9,7 @@
 *.opendb
 .vs/
 .github/*
+!.github/workflows/
 .copilot/*
 !.copilot/plan.md
 .vscode/launch.json
