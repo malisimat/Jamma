@@ -42,7 +42,7 @@ namespace midi
 		std::optional<std::pair<std::uint8_t, std::string>> LatestNoteOn(
 			const std::vector<std::string>& devices, std::uint32_t through) const;
 		void TrackTarget(const std::shared_ptr<engine::LoopTake>& take) { _midiCaptureTargets.push_back({take, {}}); }
-		MidiNoteSnapshot ClearSources() noexcept;
+		void ClearSources() noexcept;
 		void LoseDevice(const std::string& deviceName) noexcept;
 		void FlushPendingReleases(MidiDelivery& delivery) noexcept;
 		void Reset();

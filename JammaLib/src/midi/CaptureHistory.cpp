@@ -175,24 +175,19 @@ std::optional<std::pair<std::uint8_t, std::string>> CaptureHistory::LatestNoteOn
 	return std::nullopt;
 }
 
-midi::MidiNoteSnapshot CaptureHistory::ClearSources() noexcept
+void CaptureHistory::ClearSources() noexcept
 {
-	midi::MidiNoteSnapshot heldSnapshot;
-	{
-		std::scoped_lock lock(_liveHeldMidiMutex);
-		auto liveHeld = std::find_if(_liveHeldMidi.begin(), _liveHeldMidi.end(),
-			[](const auto& pair) { return pair.first.empty(); });
-		if (liveHeld != _liveHeldMidi.end())
-			heldSnapshot = liveHeld->second;
-		_liveHeldMidi.clear();
-		for (const auto& pedal : _liveSustainMidi) _pendingLostSustain |= pedal.second;
-		_liveSustainMidi.clear();
-		_recentPhysicalMidi.clear();
-		_midiHistoryDroppedThroughSample.reset();
-		_anonymousLiveHeldMidi = {};
-	}
-
-	return heldSnapshot;
+	std::scoped_lock lock(_liveHeldMidiMutex);
+	// A full synthetic queue must not lose the releases of a Station
+	// that may stay live after a rejected membership transition.
+	for (const auto& source : _liveHeldMidi)
+		if (source.first.empty()) _pendingLostLiveMidiNoteOffs |= source.second.Held;
+	_liveHeldMidi.clear();
+	for (const auto& pedal : _liveSustainMidi) _pendingLostSustain |= pedal.second;
+	_liveSustainMidi.clear();
+	_recentPhysicalMidi.clear();
+	_midiHistoryDroppedThroughSample.reset();
+	_anonymousLiveHeldMidi = {};
 }
 
 void CaptureHistory::LoseDevice(const std::string& deviceName) noexcept

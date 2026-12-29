@@ -945,7 +945,7 @@ void Scene::_AdvanceRigPublication()
 				std::vector<std::shared_ptr<LoopTake>> removed;
 				for (const auto& station : _stationManagement.Scope)
 					for (const auto& item : station) removed.push_back(item.Take);
-				if (status != StationManagement::Validation::Ready ||
+				if (_quantisation.LocalMasterTimingPending() || status != StationManagement::Validation::Ready ||
 					std::ranges::any_of(accepted->Triggers, [&](const auto& trigger) {
 						return trigger.Instance->WouldCancelOtherCapture(removed);
 					}))
@@ -960,9 +960,9 @@ void Scene::_AdvanceRigPublication()
 					_inputSubsystem->OpenRigTriggerInput(accepted->Revision);
 					return;
 				}
+				_quantisation.SuspendStationMasters(_stationManagement.Targets);
 				for (const auto& station : _stationManagement.Targets)
 				{
-					_quantisation.DetachStationMaster(station);
 					station->FlushLiveHeldMidiNotes();
 					station->BeginMembershipRemoval();
 				}
@@ -1048,7 +1048,11 @@ void Scene::_AdvanceRigPublication()
 		if (station) station->SetSampleRate(station->GetSampleRate(), _userConfig.Loop.MidiSeamMergeWindowMs);
 	if (pending->RenamedStation)
 		_workspace->SetFeedback("Station renamed. Save both JAM session and rig explicitly for consistent reload.");
-	if (pending->MembershipChange) _stationManagement.Committed = true;
+	if (pending->MembershipChange)
+	{
+		_quantisation.FinishStationRemoval(true);
+		_stationManagement.Committed = true;
+	}
 	_audioEngine->ReleaseRigSnapshotsBefore(pending->Revision);
 	_rigCoordinator.ReleaseRetired();
 	if (_workspace->Hud())
@@ -2296,6 +2300,8 @@ void Scene::_RejectStationMembershipLocked()
 				}
 		station->SetMembershipRemoving(false);
 	}
+	_quantisation.FinishStationRemoval(false);
+	_quantisation.ReconcileMasterMembership(_stations);
 	_stationManagement.Failed = true;
 }
 

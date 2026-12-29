@@ -104,6 +104,7 @@ void Quantiser::Clear(bool clearTapTempo, bool preserveTiming)
 	}
 
 	_masterLoop.reset();
+    _suspendedMaster.reset();
     _acceptedMasterIdentity.reset(); _pendingMasterIdentity.reset(); _masterStatus.clear();
 	if (!preserveTiming)
 	{
@@ -130,6 +131,7 @@ void Quantiser::ArmReclock()
 
 void Quantiser::ArmReclock(const std::vector<std::shared_ptr<engine::Station>>& stations)
 {
+    _suspendedMaster.reset();
     _acceptedMasterIdentity.reset(); _pendingMasterIdentity.reset(); _masterStatus.clear();
 	_pendingLocalMasterTimingVersion = 0u;
 	_reclockGeneration.fetch_add(1u, std::memory_order_acq_rel);
@@ -242,6 +244,7 @@ void Quantiser::SetRemoteMidiGrid(const RemoteTransportGeometry& geometry,
 		_recordingRemoteGrid = geometry;
 		if (newBaseline && !preserveRecordedMaster)
 		{
+            _suspendedMaster.reset();
             _acceptedMasterIdentity.reset(); _masterStatus.clear();
 			_masterLoop.reset();
 			_masterLoopLengthSamps.store(0ul, std::memory_order_release);
@@ -1216,6 +1219,28 @@ void Quantiser::ReconcileMasterMembership(const std::vector<std::shared_ptr<Stat
     if(!loopPresent(_masterLoop)) { _masterLoop.reset(); if(!_localMasterTimingPending) { _acceptedMasterIdentity.reset(); _masterStatus=_pendingMasterIdentity ? "Applying - "+_pendingMasterIdentity->Name : "Master removed; timing preserved"; } }
 }
 
+void Quantiser::SuspendStationMasters(const std::vector<std::shared_ptr<Station>>& outgoing)
+{
+    // The accepted timing stays in force through the receiver handshake.
+    // Preserve the exact choice, including a restored MIDI-only master.
+    SuspendedMaster prior{_acceptedMasterIdentity, _masterLoop, _masterStatus};
+    for (const auto& station : outgoing) DetachStationMaster(station);
+    if ((prior.Identity && !_acceptedMasterIdentity) || (prior.Master && !_masterLoop))
+        _suspendedMaster = std::move(prior);
+}
+
+void Quantiser::FinishStationRemoval(bool accepted)
+{
+    if (!_suspendedMaster) return;
+    if (!accepted && !_localMasterTimingPending && !_acceptedMasterIdentity && !_masterLoop)
+    {
+        _acceptedMasterIdentity = std::move(_suspendedMaster->Identity);
+        _masterLoop = std::move(_suspendedMaster->Master);
+        _masterStatus = std::move(_suspendedMaster->Status);
+    }
+    _suspendedMaster.reset();
+}
+
 void Quantiser::DetachStationMaster(const std::shared_ptr<Station>& station)
 {
     if(station) for(const auto& take:station->GetLoopTakeSnapshot()) DetachTakeMaster(take);
@@ -1288,6 +1313,7 @@ std::optional<engine::ChosenMasterReference> engine::Quantiser::ExportChosenMast
 void engine::Quantiser::RestoreChosenMasterReference(const std::optional<ChosenMasterReference>& reference,
     const std::string& legacyAudioId,const std::vector<std::shared_ptr<Station>>& stations,unsigned int sampleRate)
 {
+    _suspendedMaster.reset();
     _acceptedMasterIdentity.reset(); _masterLoop.reset(); _masterStatus.clear();
     _restoredMasterCandidates.clear();
     std::shared_ptr<LoopTake> chosen;
@@ -1339,12 +1365,12 @@ void engine::Quantiser::RestoreChosenMasterReference(const std::optional<ChosenM
 
 void engine::Quantiser::AdoptRecordedMaster(const std::vector<std::shared_ptr<Station>>& stations)
 {
-	if (_masterLoop || (_acceptedMasterIdentity && !_acceptedMasterIdentity->Take.expired()) || _localMasterTimingPending) return;
+	if (_suspendedMaster || _masterLoop || (_acceptedMasterIdentity && !_acceptedMasterIdentity->Take.expired()) || _localMasterTimingPending) return;
 	if (_acceptedRemoteGrid.IntervalLengthSamps > 0ul
 		&& _masterLoopLengthSamps.load(std::memory_order_acquire) == 0ul)
 	{
 		for (const auto& station : stations)
-			if (station && !station->IsRemote())
+			if (station && !station->IsRemote() && !station->MembershipRemoving())
 				for (const auto& take : station->GetLoopTakes())
 					if (take && std::none_of(_restoredMasterCandidates.begin(),_restoredMasterCandidates.end(),[&](const auto& loaded) { return loaded.lock()==take; }) && take->IsIndependentRecording() && !take->IsCaptureCancelled() && take->IsCompletedRecording()
 						&& std::find(_preReclockTakeIds.begin(), _preReclockTakeIds.end(), take->Id()) == _preReclockTakeIds.end())
@@ -1360,7 +1386,7 @@ void engine::Quantiser::AdoptRecordedMaster(const std::vector<std::shared_ptr<St
 	}
 	for (const auto& station : stations)
 	{
-		if (!station || station->IsRemote()) continue;
+		if (!station || station->IsRemote() || station->MembershipRemoving()) continue;
 		const auto take = station->RecordedMasterTakeOnOwner();
 		if (!take || std::any_of(_restoredMasterCandidates.begin(),_restoredMasterCandidates.end(),[&](const auto& loaded) { return loaded.lock()==take; }) || std::find(_preReclockTakeIds.begin(), _preReclockTakeIds.end(), take->Id()) != _preReclockTakeIds.end()) continue;
 		const auto takes = station->GetLoopTakes();

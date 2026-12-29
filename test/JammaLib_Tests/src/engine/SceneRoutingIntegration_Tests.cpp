@@ -1896,6 +1896,9 @@ TEST_F(SceneRoutingIntegrationTest, StationBatchPinsConsentAndDrainsSharedHistor
 	scene->Shutdown();
 }
 
+static std::shared_ptr<engine::LoopTake> AddCompletedSourceChoiceTake(
+	const std::shared_ptr<engine::Station>& station, bool includeMidi, bool includeAudio, bool siblingMidi);
+
 TEST_F(SceneRoutingIntegrationTest, RejectedStationBatchReopensAllOwnersAfterSeparateAudioAcknowledgements)
 {
 	using Access = engine::SourceLossIntegrationTestAccess;
@@ -1905,6 +1908,12 @@ TEST_F(SceneRoutingIntegrationTest, RejectedStationBatchReopensAllOwnersAfterSep
 	const auto stations = scene->SnapshotStations();
 	const auto rig = scene->AcceptedRigSnapshot();
 	const auto trigger = rig->Triggers.front().Instance;
+	const auto chosen = AddCompletedSourceChoiceTake(stations[0], false, true, false);
+	scene->CommitChanges();
+	ASSERT_EQ(engine::Quantiser::MasterOutcome::Applying, Access::AssignMaster(*scene, chosen).Outcome);
+	Access::ActivateMaster(*scene);
+	ASSERT_TRUE(Access::ChosenMaster(*scene));
+	ASSERT_TRUE(trigger->BindNextOverdubSource(stations[0], chosen));
 	Access::SetDepth(*scene, engine::Scene::VIEW_STATION);
 	stations[0]->Select();
 	stations[1]->Select();
@@ -1934,6 +1943,7 @@ TEST_F(SceneRoutingIntegrationTest, RejectedStationBatchReopensAllOwnersAfterSep
 		EXPECT_TRUE(stations[0]->MembershipRemoving());
 		EXPECT_TRUE(stations[1]->MembershipRemoving());
 		EXPECT_EQ(stations, scene->SnapshotStations());
+		trigger->ProcessStructuralActionsOnJob(cfg, std::nullopt);
 		trigger->OnTick(utils::Timer::GetTime(), 0u, cfg, std::nullopt, rig->Revision);
 		ASSERT_TRUE(trigger->ReceiverRemovalReady());
 	}
@@ -1951,7 +1961,10 @@ TEST_F(SceneRoutingIntegrationTest, RejectedStationBatchReopensAllOwnersAfterSep
 	EXPECT_FALSE(stations[1]->MembershipRemoving());
 	EXPECT_FALSE(take->IsCaptureCancelled());
 	EXPECT_TRUE(recording->IsCaptureCancelled());
-	EXPECT_TRUE(stations[0]->GetLoopTakeSnapshot().empty());
+	ASSERT_EQ(1u, stations[0]->NumTakes());
+	ASSERT_TRUE(Access::ChosenMaster(*scene));
+	EXPECT_EQ(chosen->Id(), Access::ChosenMaster(*scene)->TakeId);
+	EXPECT_EQ(chosen, trigger->NextOverdubSource());
 	EXPECT_EQ(1u, stations[1]->NumTakes());
 	ASSERT_EQ(1u, trigger->GetTakes().size());
 	EXPECT_EQ(take->Id(), trigger->GetTakes().front().TargetTakeId);

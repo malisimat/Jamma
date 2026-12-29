@@ -1031,6 +1031,10 @@ void Trigger::_RefreshNextOverdubSource()
 	if (revision & 1u) return; // A routing boundary is in progress; admission will retry/reject.
 	const auto station = _nextSourceStation.lock();
 	const auto source = _nextSource.lock();
+	// A staged Station removal temporarily rejects starts. Only an accepted
+	// route change or actual source loss should invalidate the armed choice.
+	if (station && station->MembershipRemoving() && revision == _nextSourceRouteRevision &&
+		station.get() == _acceptedRouteIdentity.load(std::memory_order_acquire)) return;
 	if (!station || revision != _nextSourceRouteRevision ||
 		station.get() != _acceptedRouteIdentity.load(std::memory_order_acquire) ||
 		_removingReceiver.load(std::memory_order_acquire) == station.get() ||

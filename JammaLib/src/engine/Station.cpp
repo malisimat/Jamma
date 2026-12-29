@@ -1893,18 +1893,8 @@ void Station::CompleteMidiIngressPump(std::uint32_t deviceSample, bool overflow)
 
 void Station::FlushLiveHeldMidiNotes() noexcept
 {
-	const auto heldSnapshot = _captureHistory.ClearSources();
+	_captureHistory.ClearSources();
 	FlushPendingLostLiveMidiNotes();
-	if (heldSnapshot.Held.none()) return;
-
-	for (std::uint8_t ch = 0u; ch < 16u; ++ch)
-	{
-		for (std::uint8_t note = 0u; note < 128u; ++note)
-		{
-			if (heldSnapshot.Held.test(MidiNote::NoteSlot(ch, note)))
-				TryEnqueueSyntheticLiveMidi(MidiEvent::MakeNoteOff(0u, ch, note));
-		}
-	}
 }
 
 void Station::FlushLiveHeldMidiNotesForDevice(const std::string& deviceName) noexcept

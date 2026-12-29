@@ -129,6 +129,8 @@ namespace engine
 		bool CanEditMasterTempo(const std::vector<std::shared_ptr<Station>>& stations) const;
 		bool HasActivatedLocalMaster(const std::vector<std::shared_ptr<Station>>& stations) const;
 
+		void SuspendStationMasters(const std::vector<std::shared_ptr<Station>>& outgoing);
+		void FinishStationRemoval(bool accepted);
 		void DetachStationMaster(const std::shared_ptr<engine::Station>& station);
         void DetachTakeMaster(const std::shared_ptr<LoopTake>& take);
         void ReconcileMasterMembership(const std::vector<std::shared_ptr<Station>>& stations);
@@ -249,6 +251,13 @@ namespace engine
         void _RememberRecordedMaster(const std::shared_ptr<LoopTake>& take,const std::shared_ptr<Loop>& explicitLoop,
             const std::vector<std::shared_ptr<Station>>& stations,unsigned int sampleRate=0u);
         std::optional<MasterIdentity> _acceptedMasterIdentity,_pendingMasterIdentity;
+        struct SuspendedMaster
+        {
+            std::optional<MasterIdentity> Identity;
+            std::shared_ptr<Loop> Master;
+            std::string Status;
+        };
+        std::optional<SuspendedMaster> _suspendedMaster;
         std::chrono::steady_clock::time_point _pendingMasterStartedAt{};
         std::string _masterStatus;
         // Loaded material cannot become a newly recorded master on an ordinary job tick.
