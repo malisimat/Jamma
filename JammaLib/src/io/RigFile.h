@@ -84,8 +84,6 @@ namespace io
 			std::vector<std::string> Midi;
 			// Derived capture-slot links from RigFile::StereoLinks; not serialized here.
 			std::vector<unsigned int> StereoLinks;
-		midi::KnobProfile Knobs{};
-		static bool KnobConflict(const midi::KnobInput&, const RigFile&);
 			std::vector<unsigned int> AudioChannels() const;
 			bool operator==(const Capture&) const = default;
 		};
@@ -130,6 +128,8 @@ namespace io
 		std::vector<Trigger> Triggers;
 		// Zero-based physical ADC left slots. Right member is left + 1.
 		std::vector<unsigned int> StereoLinks;
+		midi::KnobProfile Knobs{};
+		static bool KnobConflict(const midi::KnobInput&, const RigFile&);
 		bool operator==(const RigFile&) const = default;
 
 	private:
