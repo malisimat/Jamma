@@ -224,6 +224,7 @@ std::string Station::ChildSendReason(const LoopTake& take, bool leaf) const
 		if (state->OwnedLoopTakes[i].get() != &take) continue;
 		const auto& render = *state->TakeRenders[i];
 		if (!leaf) return state->IndependentTakes[i] ? "" : "Shared instrument";
+		if (!render.IndependentLoops) return "Overlapping Loop wires";
 		if (render.Chain && render.Chain->Freeze().Active() && !render.Chain->Freeze().Layout().SeparateInput)
 			return "Take print hides loops";
 		return render.Sends.Available() ? "" : "Loop bus unavailable";

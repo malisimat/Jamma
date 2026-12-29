@@ -642,6 +642,7 @@ namespace engine
 		struct RenderState
 		{
 			mutable audio::ChildSend Sends;
+			bool IndependentLoops = true;
 			std::shared_ptr<const AudioState> Audio;
 			std::shared_ptr<vst::VstChain> Chain;
 			std::vector<std::shared_ptr<vst::VstChain>> LoopChains;

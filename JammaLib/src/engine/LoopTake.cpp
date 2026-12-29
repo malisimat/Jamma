@@ -13,6 +13,7 @@
 #include <fstream>
 #include <limits>
 #include <thread>
+#include <set>
 
 #include "../graphics/MidiModel.h"
 #include "../io/NativeMidiSidecar.h"
@@ -1182,7 +1183,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	const auto& mix = state->Mix->Read();
 	auto* fx = parentSend && !bounceWriter && !parentPrinted && !provisional ? parentSend->Fx : nullptr;
 	const bool hidden = prepared && prepared->Chain && prepared->Chain->Freeze().Active() && !separate;
-	auto children = prepared && fx && !hidden ? prepared->Sends.Begin(fx, numSamps,
+	auto children = prepared && fx && !hidden && prepared->IndependentLoops ? prepared->Sends.Begin(fx, numSamps,
 		prepared->Chain ? static_cast<unsigned>(std::max(0, prepared->Chain->GetLatencySamples())) : 0u) : audio::ChildSend::Lease{};
     for (auto i = 0u; i < state->Loops.size(); ++i)
         if (const auto& loop = state->Loops[i])
@@ -5000,9 +5001,24 @@ std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::s
 			state->OutputPathLatencySamps = std::max(state->OutputPathLatencySamps,
 				takeDryPath + static_cast<unsigned int>(chain.GetLatencySamplesFrom(index)));
 	};
+	// Wire replaces earlier material on a bus. A repeated wire or a wire
+	// following a mixed source cannot be isolated by an additive child sum.
+	std::set<unsigned> written;
 	if (state->Audio)
 		for (const auto& loop : state->Audio->Loops)
 		{
+			if (loop && loop->Mixer())
+			{
+				const auto mix = loop->Mixer()->GetBehaviourParams();
+				if (const auto* pan = std::get_if<audio::PanMixBehaviourParams>(&mix))
+				{
+					for (unsigned i = 0; i < pan->ChannelLevels.size(); ++i)
+						if (pan->ChannelLevels[i]) written.insert(i);
+				}
+				else for (auto bus : loop->Mixer()->RoutedOutputs())
+					if (!written.insert(bus).second && std::holds_alternative<audio::WireMixBehaviourParams>(mix))
+						state->IndependentLoops = false;
+			}
 			state->LoopChains.push_back(loop ? loop->PreparedVstChain() : nullptr);
 			const auto leafDelay = delayFor(state->LoopChains.back());
 			state->LoopOutputDelays.push_back(leafDelay ? leafDelay->Compensation : nullptr);
