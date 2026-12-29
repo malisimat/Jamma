@@ -1,0 +1,65 @@
+#pragma once
+#include "Station.h"
+#include "PerformanceGroups.h"
+
+namespace engine
+{
+	// Consent is tied to the complete inventory, including unselected/hidden siblings.
+	struct TakeRemovalRequest
+	{
+		struct Child
+		{
+			std::shared_ptr<Loop> Audio;
+			std::shared_ptr<midi::MidiLoop> Midi;
+			std::string Id, Label;
+			bool operator==(const Child&) const = default;
+		};
+		std::shared_ptr<Station> Owner;
+		std::shared_ptr<LoopTake> Take;
+		std::string StationId, TakeId;
+		std::vector<Child> Children;
+		std::vector<std::shared_ptr<Loop>> Audio;
+		std::vector<std::shared_ptr<midi::MidiLoop>> Midi;
+		std::string Label;
+		bool Whole() const { return Audio.size() + Midi.size() == Children.size() || (Audio.empty() && Midi.empty()); }
+
+		static std::vector<Child> Inventory(const LoopTake& take)
+		{
+			std::vector<Child> result;
+			unsigned i = 0;
+			for (const auto& loop : take.GetLoops())
+				result.push_back({loop, {}, loop->Id(), "Audio " + std::to_string(++i)});
+			i = 0;
+			for (const auto& stream : take.GetMidiLoops())
+			{
+				const auto& devices = take.MidiLoopDevices();
+				const auto& channels = take.MidiLoopChannels();
+				const auto device = i < devices.size() && !devices[i].empty() ? devices[i] : "Any device";
+				const auto channel = i < channels.size() ? std::to_string(channels[i] + 1) : "?";
+				result.push_back({{}, stream, stream->Id(), "MIDI " + std::to_string(++i) + " / ch " + channel + " / " + device});
+			}
+			return result;
+		}
+		bool Current(const std::vector<std::shared_ptr<Station>>& stations) const
+		{
+			if (!Owner || !Take || Owner->IsRemote() || Owner->MembershipRemoving() ||
+				Owner->Id() != StationId || Take->Id() != TakeId || Take->IsCaptureCancelled() || Take->PendingChildMembership() ||
+				std::ranges::find(stations, Owner) == stations.end()) return false;
+			const auto& takes = Owner->GetLoopTakes();
+			return std::ranges::find(takes, Take) != takes.end() && Children == Inventory(*Take);
+		}
+		void Forget(PerformanceGroups& groups) const
+		{
+			const auto removed = [&](const GroupTargetId& id) {
+				if (id.StationId != StationId || id.TakeId != TakeId || id.Kind == GroupTargetKind::Station) return false;
+				if (Whole()) return true;
+				return std::ranges::any_of(Children, [&](const auto& child) {
+					return child.Id == id.EntityId &&
+						((id.Kind == GroupTargetKind::AudioLoop && std::ranges::find(Audio, child.Audio) != Audio.end()) ||
+						(id.Kind == GroupTargetKind::MidiLoop && std::ranges::find(Midi, child.Midi) != Midi.end()));
+				});
+			};
+			groups.Forget(removed);
+		}
+	};
+}

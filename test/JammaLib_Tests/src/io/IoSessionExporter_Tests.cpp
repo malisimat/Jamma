@@ -1038,6 +1038,61 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	std::filesystem::remove_all(dir);
 }
 
+TEST(IoSessionExporter, ChildRemovalKeepsStereoLaneIdentityAndStationSendsOnReload)
+{
+	for (unsigned removed : {0u, 1u, 2u})
+	{
+		auto station = IoSessionExporterTest::MakeStation("three");
+		station->SetNumBusChannels(4);
+		auto take = station->AddTake();
+		for (unsigned i = 0; i < 3; ++i)
+			take->AddLoop(IoSessionExporterTest::MakeAudioLoop(128, i, 8, 0.001f));
+		station->CommitChanges();
+		ASSERT_TRUE(take->RestoreAudioRoutes({{3}, {0}, {1}}));
+		ASSERT_TRUE(take->SetChannelControl(1, 0.5));
+		ASSERT_TRUE(take->SetChannelControl(2, 0.25));
+		ASSERT_TRUE(take->ToggleStereoLink(1));
+		auto before = take->GetLoops();
+		auto routes = take->SnapshotAudioRoutesForExport();
+		auto edit = take->PrepareChildRemoval({before[removed]}, {});
+		ASSERT_TRUE(edit);
+		ASSERT_TRUE(station->RemoveChildren(take, *edit));
+		before.erase(before.begin() + removed);
+		routes.erase(routes.begin() + removed);
+		EXPECT_EQ(before, take->GetLoops());
+		EXPECT_EQ(routes, take->SnapshotAudioRoutesForExport());
+		EXPECT_EQ(removed == 0, !take->GetStereoLinks().empty());
+		Quantiser quantiser;
+		quantiser.SetClock(std::make_shared<utils::Timer>());
+		std::mutex mutex;
+		audio::AudioStreamParams stream{};
+		stream.SampleRate = 48000;
+		const auto dir = IoSessionExporterTest::MakeDirectory();
+		ASSERT_TRUE(io::IoSessionExporter::ExportSessionToDirectory({station}, {}, quantiser,
+			io::JamFile::GlobalMidiQuantState::Off, 0.0, {}, stream, nullptr, mutex, nullptr, dir.wstring()));
+		auto saved = IoSessionExporterTest::ReadManifest(dir / "session.jam");
+		ASSERT_TRUE(saved);
+		const auto& descriptor = saved->Stations.at(0).LoopTakes.at(0);
+		EXPECT_EQ(routes, descriptor.AudioRoutes);
+		LoopTakeParams params;
+		params.Id = take->Id();
+		params.Size = {100, 100};
+		auto restored = LoopTake::FromFile(params, descriptor, dir.wstring());
+		ASSERT_TRUE(restored);
+		(*restored)->CommitChanges();
+		ASSERT_EQ(2u, (*restored)->GetLoops().size());
+		for (unsigned i = 0; i < 2; ++i)
+		{
+			const auto& loop = (*restored)->GetLoops()[i];
+			EXPECT_EQ(before[i]->Id(), loop->Id());
+			EXPECT_EQ(before[i]->Mixer()->UnmutedLevel(), loop->Mixer()->UnmutedLevel());
+			EXPECT_EQ((std::vector<unsigned>{i}), loop->Mixer()->RoutedOutputs());
+			EXPECT_EQ(before[i]->BodyPlayIndex(), loop->BodyPlayIndex());
+		}
+		std::filesystem::remove_all(dir);
+	}
+}
+
 TEST(IoSessionExporter, AudioOnlyTakeRestoresTapBaseGridAfterReload)
 {
 	auto station = IoSessionExporterTest::MakeStation("audio-only");

@@ -15,6 +15,7 @@
 #include "GuiFocusManager.h"
 #include "GuiPopupManager.h"
 #include "GuiStationControls.h"
+#include "../engine/TakeRemovalRequest.h"
 #include "NinjamTempoPrompt.h"
 #include "RuntimeDialogs.h"
 #include "../graphics/Compositor.h"
@@ -121,10 +122,10 @@ namespace gui
 			bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard);
 		void InitializeRacks(VstRackControls::Host host);
 		VstRackControls& Racks() noexcept { return *_racks; }
-		struct TakeDitchTarget { std::shared_ptr<engine::Station> Station; std::shared_ptr<engine::LoopTake> Take; std::uint64_t Revision = 0u; };
+		struct TakeDitchTarget { engine::TakeRemovalRequest Request; std::uint64_t Revision = 0u; bool Choosing = false; };
 		TakeDitchTarget TakeDitchTargetLocked() { return std::exchange(_takeDitchTarget, {}); }
 		void AttachStationLabel(const std::shared_ptr<engine::Station>& station, std::function<std::string(const std::string&, std::uint64_t)> submit);
-		void OpenTakeDitch(std::shared_ptr<engine::Station> station, std::shared_ptr<engine::LoopTake> take, std::uint64_t revision, const std::shared_ptr<base::ActionReceiver>& receiver);
+		void OpenTakeDitch(TakeDitchTarget target, bool chooseMidi, const std::shared_ptr<base::ActionReceiver>& receiver);
 		void OpenStationRemoval(const std::string& name, const std::shared_ptr<base::ActionReceiver>& receiver);
 		void CompleteMembershipPresentationLocked(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const std::shared_ptr<engine::Station>& removed, const std::shared_ptr<engine::Station>& added, std::size_t affectedBindings);

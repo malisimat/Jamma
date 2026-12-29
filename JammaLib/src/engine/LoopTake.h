@@ -70,6 +70,7 @@ namespace engine
 	public:
 		struct AudioState;
 		struct RenderState;
+		struct ChildEdit;
 		enum LoopTakeState
 		{
 			STATE_INACTIVE,
@@ -149,7 +150,8 @@ namespace engine
 			unsigned int PathLatencySamps = 0u;
 			std::size_t IngressIndex = 0u;
 		};
-		std::shared_ptr<const RenderState> PrepareRenderState(std::span<const RackOutputDelay> outputDelays = {}) const;
+		std::shared_ptr<const RenderState> PrepareRenderState(std::span<const RackOutputDelay> outputDelays = {},
+			const ChildEdit* edit = nullptr) const;
 		void ZeroPrepared(unsigned int numSamps, base::Audible::AudioSourceType source, const RenderState* prepared);
 		void WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 			const std::shared_ptr<base::BounceWriter> bounceWriter,
@@ -207,6 +209,7 @@ namespace engine
 		std::string_view PendingProjectChangeAfterReadersStopped() const noexcept;
 		double MidiPhaseAfterReadersStopped(unsigned long length) const noexcept;
 		// Owner/job-side restoration admission, before staged audio publication.
+		bool PendingChildMembership() const noexcept { return _flipLoopBuffer || _loops != _backLoops; }
 		bool HasRestorableLoopMaterial() const noexcept { return !_backLoops.empty() || !_midiLoops.empty(); }
 		std::vector<std::vector<unsigned long>> SnapshotAudioRoutesForExport() const;
 		audio::StereoRows PlaybackRoutesForExport() const;
@@ -621,6 +624,23 @@ namespace engine
 			std::vector<float*> InstrumentPtrs;
 		};
 
+		// Structural owner only. Lane numbers belong to this prepared view, never to consent.
+		struct ChildEdit
+		{
+			std::shared_ptr<AudioState> Audio = std::make_shared<AudioState>();
+			std::vector<std::unique_ptr<audio::MixBehaviour>> Wiring;
+			audio::StereoLinks Links;
+			std::vector<unsigned> CapturePairs;
+			std::vector<std::shared_ptr<midi::MidiLoop>> Streams;
+			std::vector<unsigned> Channels;
+			std::vector<std::string> Devices;
+			std::vector<MidiStreamRack> Racks;
+			std::vector<std::shared_ptr<vst::VstChain>> Retired;
+		};
+		std::optional<ChildEdit> PrepareChildRemoval(const std::vector<std::shared_ptr<Loop>>& audio,
+			const std::vector<std::shared_ptr<midi::MidiLoop>>& midi) const;
+		void CommitChildRemoval(ChildEdit& edit);
+
 		// Captured off callback together with the Station delivery topology. Audio
 		// never independently borrows a newer chain or MIDI source membership.
 		struct MidiStreamRenderLane
@@ -677,6 +697,7 @@ namespace engine
 		std::shared_ptr<const MidiLoopSnapshot> _MidiLoopSnapshotState() const;
 		base::PublishedAudioSnapshot<const MidiLoopSnapshot>::Lease _BorrowMidiLoopSnapshot() const noexcept;
 		void _PublishAudioState();
+		void _PrepareScratch(AudioState& state, unsigned width) const;
 		std::shared_ptr<const AudioState> _AudioStateSnapshot() const;
 		base::PublishedAudioSnapshot<const AudioState>::Lease _BorrowAudioState() const noexcept;
 		const std::shared_ptr<base::AudioSink> _InputChannelFromState(const AudioState& state,

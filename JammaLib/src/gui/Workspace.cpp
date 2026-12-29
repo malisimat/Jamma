@@ -537,9 +537,9 @@ void Workspace::InitDynamicResourcesLocked(ResourceLib& resourceLib, const std::
 	UpdateViewProjectionLocked(stations);
 	const auto depth = _selector->CurrentSelectDepth();
 	const bool stationDitchVisible = depth == base::DEPTH_STATION;
-	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE || depth == base::DEPTH_LOOP;
+	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE;
 	_stationControls.Update(stations, _viewProj, _size, ctrlHeld, stationDitchVisible, takeDitchVisible,
-		controlsAvailable);
+		controlsAvailable, depth == base::DEPTH_LOOP);
 	_stationControls.InitResources(resourceLib);
 	// Confirmation dialogs are created in response to input, after the initial
 	// resource pass. Initialise them on the render thread before drawing.
@@ -576,7 +576,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	UpdateHudStationAnchorsLocked(stations);
 	const auto depth = _selector->CurrentSelectDepth();
 	const bool stationDitchVisible = depth == base::DEPTH_STATION;
-	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE || depth == base::DEPTH_LOOP;
+	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE;
 	if (_hudPanel && (_popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting))
 		_hudPanel->CancelTriggerRenames();
 	for (const auto& station : stations)
@@ -588,7 +588,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 				!presentation.RigEditsEnabled);
 		}
 	_stationControls.Update(stations, _viewProj, _size, presentation.CtrlHeld, stationDitchVisible, takeDitchVisible,
-		presentation.StationControlsAvailable);
+		presentation.StationControlsAvailable, depth == base::DEPTH_LOOP);
 	if (stationsMoved || cameraMoved)
 	{
 		_pointer.InvalidateHover();
@@ -2031,15 +2031,43 @@ void Workspace::AttachStationLabel(const std::shared_ptr<Station>& station,
 	}
 }
 
-void Workspace::OpenTakeDitch(std::shared_ptr<Station> station, std::shared_ptr<LoopTake> take, std::uint64_t revision,
+void Workspace::OpenTakeDitch(TakeDitchTarget target, bool chooseMidi,
 	const std::shared_ptr<base::ActionReceiver>& receiver)
 {
-	_takeDitchTarget = { std::move(station), std::move(take), revision };
+	_takeDitchTarget = std::move(target);
+	_takeDitchTarget.Choosing = chooseMidi;
+	const auto& request = _takeDitchTarget.Request;
 	if (_takeDitchDialog) _takeDitchDialog->ReleaseResources();
 	_takeDitchDialog = std::make_shared<GuiPopup>();
-	_takeDitchDialog->SetTitle("Ditch this take?");
-	_takeDitchDialog->SetBodyLines({"The whole LoopTake and all its loops will be removed.", "Active recording will be cancelled.", "This cannot be undone."});
-	_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex}, {"Ditch take", GuiStationControls::ConfirmTakeDitchControlIndex}}});
+	if (chooseMidi)
+	{
+		_takeDitchDialog->SetTitle("Choose MIDI stream");
+		std::vector<GuiPopupRow> rows;
+		for (const auto& child : request.Children)
+			if (child.Midi) rows.push_back({child.Label, "Choose"});
+		_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex}}});
+		_takeDitchDialog->SetRows(rows, [this](size_t index) {
+			const auto& request = _takeDitchTarget.Request;
+			for (const auto& child : request.Children)
+				if (child.Midi && index-- == 0)
+				{
+					_inputCommands.StationControl = GuiStationControls::Intent{false, {}, request.Owner, request.Take, {}, child.Midi};
+					_popupManager.Close();
+					return;
+				}
+		}, {});
+		_takeDitchDialog->SetRowText(request.Label, "Choose a stream to review deletion");
+	}
+	else
+	{
+		const bool leaf = !request.Audio.empty() || !request.Midi.empty();
+		_takeDitchDialog->SetTitle(leaf ? "Delete this Loop?" : "Ditch this take?");
+		_takeDitchDialog->SetBodyLines({request.Label, !leaf ? "All Loops and active recording will be lost." :
+			request.Whole() ? "Last Loop. Its take will also be removed." : "Other Loops in the take will be kept.",
+			"This cannot be undone."});
+		_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex},
+			{leaf ? "Delete Loop" : "Ditch take", GuiStationControls::ConfirmTakeDitchControlIndex}}, true});
+	}
 	_takeDitchDialog->SetButtonReceiver(receiver);
 	_takeDitchDialog->FitToViewport(_size);
 	_popupManager.Open(_takeDitchDialog);

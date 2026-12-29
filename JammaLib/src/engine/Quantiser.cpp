@@ -1209,6 +1209,10 @@ void Quantiser::ReconcileMasterMembership(const std::vector<std::shared_ptr<Stat
         return false;
     };
     if(!loopPresent(_previousMasterLoop)) _previousMasterLoop.reset();
+    // A take-level choice survives loss of its representative audio lane.
+    if (!loopPresent(_masterLoop) && _acceptedMasterIdentity && !_acceptedMasterIdentity->HasExplicitLoop)
+        if (const auto take = _acceptedMasterIdentity->Take.lock())
+            _masterLoop = take->TimingMaterialForRestore().first;
     if(!loopPresent(_masterLoop)) { _masterLoop.reset(); if(!_localMasterTimingPending) { _acceptedMasterIdentity.reset(); _masterStatus=_pendingMasterIdentity ? "Applying - "+_pendingMasterIdentity->Name : "Master removed; timing preserved"; } }
 }
 

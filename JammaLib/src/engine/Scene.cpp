@@ -2048,8 +2048,22 @@ void Scene::_RequestTakeDitch(gui::GuiStationControls::Intent intent)
 	const auto& takes = intent.TakeStation->GetLoopTakes();
 	if (std::find(takes.begin(), takes.end(), intent.Take) == takes.end()) return;
 	const auto accepted = _rigCoordinator.Accepted();
-	_workspace->OpenTakeDitch(std::move(intent.TakeStation), std::move(intent.Take), accepted ? accepted->Revision : 0u,
-		ActionReceiver::shared_from_this());
+	if (!accepted || intent.TakeStation->IsRemote() || intent.Take->IsCaptureCancelled()) return;
+	TakeRemovalRequest request{intent.TakeStation, intent.Take, intent.TakeStation->Id(), intent.Take->Id()};
+	request.Children = TakeRemovalRequest::Inventory(*intent.Take);
+	request.Label = intent.TakeStation->Name() + " / take " +
+		std::to_string(std::ranges::find(takes, intent.Take) - takes.begin() + 1);
+	if (intent.Audio || intent.Midi)
+	{
+		const auto child = std::ranges::find_if(request.Children, [&](const auto& entry) {
+			return entry.Audio == intent.Audio && entry.Midi == intent.Midi;
+		});
+		if (child == request.Children.end()) return;
+		if (intent.Audio) request.Audio.push_back(intent.Audio);
+		else request.Midi.push_back(intent.Midi);
+		request.Label += " / " + child->Label;
+	}
+	_workspace->OpenTakeDitch({std::move(request), accepted->Revision}, intent.ChooseMidi, ActionReceiver::shared_from_this());
 }
 
 void Scene::_CancelTakeDitch()
@@ -2061,27 +2075,51 @@ void Scene::_CancelTakeDitch()
 void Scene::_ConfirmTakeDitch()
 {
 	std::shared_ptr<LoopTake> ditched;
+	std::vector<std::shared_ptr<vst::VstChain>> retired;
 	{
 		std::scoped_lock lock(_sceneMutex);
 		auto target = _workspace->TakeDitchTargetLocked();
-		auto station = std::move(target.Station);
-		auto take = std::move(target.Take);
+		const auto& request = target.Request;
 		const auto accepted = _rigCoordinator.Accepted();
-		if (!accepted || accepted->Revision != target.Revision) return;
-		if (!station || !take || std::find(_stations.begin(), _stations.end(), station) == _stations.end()) return;
-		if (station->DitchTake(take))
+		if (!_StationManagementAvailableLocked() || !accepted || accepted->Revision != target.Revision ||
+			target.Choosing || !request.Current(_stations) || _quantisation.LocalMasterTimingPending())
 		{
-            _quantisation.DetachTakeMaster(take);
-			take->DeSelect();
-			_workspace->CollapseRacksLocked(_stations);
-			_workspace->InvalidateHover2d();
-			ditched = std::move(take);
+			_workspace->SetFeedback("Take changed or busy. Review deletion again.");
+			return;
 		}
+		if (request.Whole())
+		{
+			if (!request.Owner->DitchTake(request.Take)) return;
+			_quantisation.DetachTakeMaster(request.Take);
+			request.Take->DeSelect();
+			ditched = request.Take;
+		}
+		else
+		{
+			auto edit = request.Take->PrepareChildRemoval(request.Audio, request.Midi);
+			if (!edit || _CaptureIsBusyLocked() || !_audioEngine->EditBetweenBlocks([&] {
+				return !_CaptureIsBusyLocked() && request.Current(_stations) && !request.Take->IsArmed() &&
+					request.Owner->RemoveChildren(request.Take, *edit);
+			}))
+			{
+				_workspace->SetFeedback("Cannot preserve this routing or capture is busy. Check Loop wiring and retry.");
+				return;
+			}
+			retired = std::move(edit->Retired);
+			_quantisation.ReconcileMasterMembership(_stations);
+		}
+		request.Forget(_performanceGroups.Groups());
+		_PublishAudioStations();
+		_workspace->CollapseRacksLocked(_stations);
+		_workspace->InvalidateHover2d();
 	}
-	if (ditched)
+	// Native window teardown may synchronously reenter scene focus handling.
+	if (ditched) _windowSubsystem->CloseVstEditorsForTake(ditched);
+	for (auto& chain : retired)
 	{
-		// Native window teardown may synchronously reenter scene focus handling.
-		_windowSubsystem->CloseVstEditorsForTake(ditched);
+		for (size_t i = 0; i < chain->NumPlugins(); ++i)
+			_windowSubsystem->CloseVstEditorForPlugin(chain->GetPlugin(i));
+		vst::RackState::RetireChain(std::move(chain));
 	}
 }
 

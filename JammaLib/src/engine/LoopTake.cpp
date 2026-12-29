@@ -4224,15 +4224,19 @@ void LoopTake::_PublishAudioState()
 		_guiRack->SetStereoLinks(_stereoLinks, _ChannelLevels());
 	}
 	state->Mix = _mix;
+	_PrepareScratch(*state, width);
+	_audioState.store(state, std::memory_order_release);
+	if (_automationTopologyChanged) _automationTopologyChanged();
+}
+
+void LoopTake::_PrepareScratch(AudioState& state, unsigned width) const
+{
 	auto renderWidth = width;
 	if (const auto chain = _vstRack.ActiveChain())
 		for (std::size_t index=0u;index<chain->NumPlugins();++index)
 			if (const auto plugin=chain->GetPlugin(index)) renderWidth=std::max(renderWidth,plugin->HostedChannelCount());
-	vst::PreparePlanarScratch(state->VstBlockScratch, state->VstBlockPtrs, renderWidth);
-	vst::PreparePlanarScratch(state->InstrumentScratch, state->InstrumentPtrs, renderWidth);
-
-	_audioState.store(state, std::memory_order_release);
-	if (_automationTopologyChanged) _automationTopologyChanged();
+	vst::PreparePlanarScratch(state.VstBlockScratch, state.VstBlockPtrs, renderWidth);
+	vst::PreparePlanarScratch(state.InstrumentScratch, state.InstrumentPtrs, renderWidth);
 }
 
 void LoopTake::_ArrangeChildren()
@@ -4948,10 +4952,10 @@ bool LoopTake::RestoreMidiRouting(const std::vector<int>& channels, std::array<m
 	return _MidiRoutingChanged(_vstRack.RestoreMidiRouting(channels, std::move(routes)));
 }
 
-std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::span<const RackOutputDelay> outputDelays) const
+std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::span<const RackOutputDelay> outputDelays, const ChildEdit* edit) const
 {
 	auto state = std::make_shared<RenderState>();
-	state->Audio = _AudioStateSnapshot();
+	state->Audio = edit ? edit->Audio : _AudioStateSnapshot();
 	state->Chain = _vstRack.ActiveChain();
 	const auto delayFor = [&](const auto& chain) -> const RackOutputDelay* {
 		const auto delay = std::ranges::find(outputDelays, chain, &RackOutputDelay::Chain);
@@ -4982,7 +4986,7 @@ std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::s
 			state->LoopOutputPathLatencySamps.push_back(outputPath(leafDelay));
 			if (takeDelay && state->LoopChains.back()) includeChildPath(*state->LoopChains.back());
 		}
-	state->MidiSources = GetMidiLoopSnapshot();
+	state->MidiSources = edit ? edit->Streams : GetMidiLoopSnapshot();
 	if (state->Audio)
 		for (const auto& rack : _midiStreamRacks)
 		{

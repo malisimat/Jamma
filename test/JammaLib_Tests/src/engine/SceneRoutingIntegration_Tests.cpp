@@ -589,6 +589,16 @@ namespace engine
 		static bool ConfirmationOpen(const Scene& scene) { return scene._workspace->PopupOpen(); }
 		static void RequestTakeDitch(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take)
 		{ scene._RequestTakeDitch({ false, {}, station, take }); }
+		static void RequestLoop(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take,
+			const std::shared_ptr<Loop>& loop)
+		{ scene._RequestTakeDitch({false, {}, station, take, loop}); }
+		static void AnswerDitch(Scene& scene, bool yes)
+		{
+			actions::GuiAction action;
+			action.ElementType = actions::GuiAction::ACTIONELEMENT_BUTTON;
+			action.Index = yes ? gui::GuiStationControls::ConfirmTakeDitchControlIndex : gui::GuiStationControls::CancelTakeDitchControlIndex;
+			scene.OnAction(action);
+		}
 		static void AdvanceAcceptedRevision(Scene& scene)
 		{
 			std::scoped_lock lock(scene._sceneMutex);
@@ -2938,6 +2948,46 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundMuteStopsUnownedCameraCoastButPres
     right.Value = 4;
     scene->OnAction(right);
     scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, LoopBinPinsSiblingsAndRequiresConsentForLastChild)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({ Station("A") }, {});
+	ASSERT_TRUE(scene);
+	auto station = scene->SnapshotStations().front();
+	auto take = station->AddTake();
+	auto first = take->AddLoop(0u, station->Id());
+	auto second = take->AddLoop(1u, station->Id());
+	scene->CommitChanges();
+	{
+		auto excludeJob = Access::ExcludeJob(*scene);
+		Access::RequestLoop(*scene, station, take, first);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		Access::AnswerDitch(*scene, false);
+		ASSERT_EQ(2u, take->GetLoops().size());
+		Access::RequestLoop(*scene, station, take, first);
+		auto edit = take->PrepareChildRemoval({second}, {});
+		ASSERT_TRUE(edit);
+		ASSERT_TRUE(station->RemoveChildren(take, *edit));
+		Access::AnswerDitch(*scene, true);
+		ASSERT_EQ(1u, station->NumTakes());
+		ASSERT_EQ(1u, take->GetLoops().size());
+		EXPECT_EQ(first, take->GetLoops().front());
+		Access::RequestLoop(*scene, station, take, first);
+		auto staged = take->AddLoop(1u, station->Id());
+		Access::AnswerDitch(*scene, true);
+		ASSERT_EQ(1u, station->NumTakes());
+		station->CommitChanges();
+		auto restore = take->PrepareChildRemoval({staged}, {});
+		ASSERT_TRUE(restore);
+		ASSERT_TRUE(station->RemoveChildren(take, *restore));
+		Access::RequestLoop(*scene, station, take, first);
+		Access::AnswerDitch(*scene, true);
+		EXPECT_EQ(0u, station->NumTakes());
+		EXPECT_EQ(1u, scene->SnapshotStations().size());
+	}
+	scene->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, MembershipConfirmationRejectsChangedAcceptedRevision)

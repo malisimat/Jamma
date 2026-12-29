@@ -211,6 +211,7 @@ namespace engine
 		void AddTake(std::shared_ptr<LoopTake> take);
 		// Window/job owner only while Scene::_sceneMutex serializes topology changes.
 		// Audio readers retain the published AudioState until its callback lease ends.
+		bool RemoveChildren(const std::shared_ptr<LoopTake>& take, LoopTake::ChildEdit& edit);
 		bool DitchTake(const std::shared_ptr<LoopTake>& take) noexcept;
 		unsigned int NumTakes() const;
 		std::string Name() const;
@@ -481,7 +482,7 @@ namespace engine
 			std::uint16_t AllowedChannels;
 		};
 		bool _PublishAudioState(const StationRackPublication* rack = nullptr, const vst::VstChain* requiredChain = nullptr,
-			const LoopTake* removedTake = nullptr);
+			const LoopTake* removedTake = nullptr, const LoopTake* edited = nullptr, const LoopTake::ChildEdit* edit = nullptr);
 		std::shared_ptr<const AudioState> _AudioStateSnapshot() const;
 		base::PublishedAudioSnapshot<const AudioState>::Lease _BorrowAudioState() const noexcept;
 

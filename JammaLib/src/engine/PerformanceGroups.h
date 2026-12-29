@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <algorithm>
+#include <functional>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -147,6 +149,16 @@ namespace engine
             _active = active && Get(*active) ? active : std::nullopt;
         }
 
+        void Forget(const std::function<bool(const GroupTargetId&)>& removed)
+        {
+            for (auto& slot : _slots) if (slot)
+            {
+                std::erase_if(slot->Targets, [&](const auto& state) { return removed(state.Target); });
+                if constexpr (requires { slot->Plugins; })
+                    std::erase_if(slot->Plugins, [&](const auto& state) { return removed(state.Owner); });
+            }
+        }
+
         std::size_t VisibleSlots() const noexcept
         {
             for (std::size_t i = SlotCount; i != 0u; --i)
@@ -211,5 +223,10 @@ namespace engine
     {
         PerformanceGroupRow<MuteGroupSnapshot> Mute;
         PerformanceGroupRow<SelectionGroupSnapshot> Selection;
+        void Forget(const std::function<bool(const GroupTargetId&)>& removed)
+        {
+            Mute.Forget(removed);
+            Selection.Forget(removed);
+        }
     };
 }

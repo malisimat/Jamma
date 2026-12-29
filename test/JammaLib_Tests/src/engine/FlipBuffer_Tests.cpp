@@ -926,6 +926,53 @@ TEST(LoopTakeCompletionHandoff, CancelledTakeFlushesHeldMidiWithoutReplayingOldS
 	EXPECT_EQ(1u, sink.NoteOffs);
 }
 
+TEST(LoopTakeFlipBuffer, MixedRemovalKeepsOtherKindAndOldReader)
+{
+	for (bool removeMidi : {false, true})
+	{
+		auto station = MakeStation();
+		auto take = station->AddTake();
+		auto audioLoop = take->AddLoop(0u, "mixed");
+		LoopTake::MidiExportState midi;
+		midi.LoopLengthSamps = 128;
+		auto& stream = midi.Streams.emplace_back();
+		stream.Channel = 7;
+		stream.Device = "keys";
+		stream.Loop.LoopLengthSamps = 128;
+		stream.Loop.EventCount = 1;
+		stream.Loop.Events[0] = midi::MidiEvent::MakeNoteOn(0, 7, 64, 100);
+		ASSERT_TRUE(take->RestoreMidiFromExport(midi));
+		station->CommitChanges();
+		auto old = take->PrepareRenderState();
+		auto source = take->GetMidiLoops().front();
+		auto edit = removeMidi ? take->PrepareChildRemoval({}, {source}) : take->PrepareChildRemoval({audioLoop}, {});
+		ASSERT_TRUE(edit);
+		ASSERT_TRUE(station->RemoveChildren(take, *edit));
+		ASSERT_EQ(1u, station->NumTakes());
+		EXPECT_EQ(1u, old->Audio->Loops.size());
+		EXPECT_EQ(1u, old->MidiSources.size());
+		auto now = take->PrepareRenderState();
+		if (removeMidi)
+		{
+			ASSERT_EQ(1u, now->Audio->Loops.size());
+			EXPECT_EQ(audioLoop, now->Audio->Loops.front());
+			EXPECT_TRUE(now->MidiSources.empty());
+		}
+		else
+		{
+			EXPECT_TRUE(now->Audio->Loops.empty());
+			ASSERT_EQ(1u, now->MidiSources.size());
+			EXPECT_EQ(source, now->MidiSources.front());
+			ASSERT_TRUE(take->SnapshotMidiForExport(midi));
+			ASSERT_EQ(1u, midi.Streams.size());
+			EXPECT_EQ("keys", midi.Streams.front().Device);
+			EXPECT_EQ(7u, midi.Streams.front().Channel);
+			CancelledTakeMidiSink sink;
+			EXPECT_EQ(1u, take->ReadMidiBlock(0u, 32u, sink));
+		}
+	}
+}
+
 TEST(LoopTakeCompletionHandoff, RestoredContentsPlayBeforeTakeCaptureLifecycle)
 {
 	auto take = MakeLoopTake("restored-contents");

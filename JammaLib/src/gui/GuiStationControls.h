@@ -21,16 +21,19 @@ namespace gui
 			std::shared_ptr<engine::Station> Remove;
 			std::shared_ptr<engine::Station> TakeStation;
 			std::shared_ptr<engine::LoopTake> Take;
+			std::shared_ptr<engine::Loop> Audio;
+			std::shared_ptr<midi::MidiLoop> Midi;
+			bool ChooseMidi = false;
 		};
 		void Update(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const glm::mat4& view, utils::Size2d viewport, bool ctrl,
-			bool stationDitchVisible, bool takeDitchVisible, bool enabled)
+			bool stationDitchVisible, bool takeDitchVisible, bool enabled, bool loopVisible = false)
 		{
 			_enabled = enabled;
 			if (!ctrl) CancelBinPress();
 			const auto locals = engine::StationManagement::LocalCount(stations);
 			std::vector<Control> next;
-			const auto add = [&](utils::Position3d p, Intent intent, bool bin, bool active)
+			const auto add = [&](utils::Position3d p, Intent intent, bool bin, bool active, int offset = 0, const std::string& label = {})
 			{
 				const auto projected = CableInteraction::ProjectAnchor(view * glm::vec4(p.X, p.Y, p.Z, 1.0f), viewport);
 				if (!projected) return;
@@ -39,12 +42,14 @@ namespace gui
 				auto old = std::find_if(_controls.begin(), _controls.end(), [&](const auto& c) {
 					return c.Bin == bin && c.Action.Remove == intent.Remove &&
 						c.Action.TakeStation == intent.TakeStation && c.Action.Take == intent.Take &&
-						c.Action.Prepend == intent.Prepend; });
+						c.Action.Audio == intent.Audio && c.Action.Midi == intent.Midi &&
+						c.Action.ChooseMidi == intent.ChooseMidi && c.Action.Prepend == intent.Prepend; });
 				auto button = old == _controls.end() ? MakeButton(bin) : old->Button;
 				if (old == _controls.end() && _resources)
 					button->InitResources(*_resources, false);
 				const int half = bin ? 24 : 32;
-				button->SetPosition({x - half, y - half});
+				button->SetPosition({x - half + offset, y - half});
+				if (!label.empty()) button->SetText(label);
 				button->SetEnabled(enabled && active);
 				next.push_back({button, intent, bin});
 			};
@@ -62,7 +67,7 @@ namespace gui
 							if (auto label = station->GetGuiRack()->StationLabel())
 								next.back().Button->SetPosition(label->BinPosition(next.back().Button->Position()));
 					}
-					if (ctrl && takeDitchVisible)
+					if (ctrl && (takeDitchVisible || loopVisible))
 					{
 						const auto stationPosition = station->PresentationModelPosition();
 						const auto stationScale = static_cast<float>(station->ModelScale());
@@ -71,7 +76,20 @@ namespace gui
 							if (!take || !take->IsVisible()) continue;
 							auto p = stationPosition + take->ModelPosition() * utils::Position3d{stationScale, stationScale, stationScale};
 							p.Y += 65.0f * stationScale;
-							add(p, {false, {}, station, take}, true, !take->IsCaptureCancelled());
+							const bool active = !take->IsCaptureCancelled();
+							if (!loopVisible) { add(p, {false, {}, station, take}, true, active); continue; }
+							const auto& streams = take->GetMidiLoops();
+							const auto count = static_cast<int>(take->GetLoops().size()) + !streams.empty();
+							int offset = (1 - count) * 25;
+							unsigned channel = 0;
+							for (const auto& loop : take->GetLoops())
+							{
+								if (loop) add(p, {false, {}, station, take, loop}, true, active, offset, std::to_string(++channel));
+								offset += 50;
+							}
+							if (!streams.empty())
+								add(p, {false, {}, station, take, {}, streams.size() == 1 ? streams.front() : nullptr,
+									streams.size() > 1}, true, active, offset, "M");
 						}
 					}
 				}

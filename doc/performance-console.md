@@ -155,6 +155,12 @@ MIDI refresh and Save rig as default are explicit actions.
 
 Station **+** buttons add at either end. Hold Ctrl to reveal station bins, then
 click a bin and confirm Delete to remove a local station; at least one remains.
+At take depth a Ctrl bin ditches that take. At Loop depth use a numbered
+audio bin or **M** for MIDI. Choose the device and channel when streams share
+a ring. The dialog warns when removing the last Loop also removes its take.
+Cancel or press Escape to keep it. Deletion cannot be undone. Finish recording
+before editing part of a take. Disconnect custom feeds into a lane before
+deleting it.
 Trigger **+** adds a trigger and **x** asks to delete it. Click input cards to
 inspect full identities; Esc closes popups.
 

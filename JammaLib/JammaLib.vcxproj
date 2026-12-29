@@ -225,6 +225,8 @@
     <ClInclude Include="src\gui\SceneSettingsControls.h" />
     <ClInclude Include="src\gui\NinjamTempoPrompt.h" />
     <ClInclude Include="src\ninjam\NinjamTempoProposal.h" />
+    <ClCompile Include="src\engine\LoopTakeRemoval.cpp" />
+    <ClInclude Include="src\engine\TakeRemovalRequest.h" />
     <ClInclude Include="src\engine\StationManagement.h" />
     <ClInclude Include="src\gui\GuiStationControls.h" />
     <ClInclude Include="src\midi\MidiPitchViewGesture.h" />

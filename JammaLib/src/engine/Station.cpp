@@ -1302,6 +1302,21 @@ void Station::AddTake(std::shared_ptr<LoopTake> take)
 	_loopTakeRevision.fetch_add(1u, std::memory_order_release);
 }
 
+bool Station::RemoveChildren(const std::shared_ptr<LoopTake>& take, LoopTake::ChildEdit& edit)
+{
+	if (!_HasCaptureTake(take) || PendingProjectChanges() || _liveRacks.HasPendingRackWorkForSave()) return false;
+	// Admission checks, including MIDI capacity, precede binding retirement. The
+	// old destinations remain pinned until audio has drained their notes and pedals.
+	if (!_PublishAudioState(nullptr, nullptr, nullptr, take.get(), &edit)) return false;
+	take->CommitChildRemoval(edit);
+	_PruneSharedTemplateRoutes();
+	RefreshStereoAvailability();
+	RebuildAutomationDispatch();
+	FreezeOperation::CheckBeforeSave(*this);
+	_loopTakeRevision.fetch_add(1u, std::memory_order_release);
+	return true;
+}
+
 bool Station::DitchTake(const std::shared_ptr<LoopTake>& take) noexcept
 {
 	if (!take) return false;
@@ -2092,7 +2107,7 @@ void Station::_PublishLoopTakeSnapshot()
 }
 
 bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::VstChain* requiredChain,
-	const LoopTake* removedTake)
+	const LoopTake* removedTake, const LoopTake* edited, const LoopTake::ChildEdit* edit)
 {
 	const auto stationChain = rack ? rack->Chain :
 		(_rackState.Inactive() || _rackState.LatencySuspended()) ? nullptr : _rackState.ActiveChain();
@@ -2244,7 +2259,7 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	};
 	for (const auto& take : state->OwnedLoopTakes)
 	{
-		const auto render = take->PrepareRenderState(state->CapturedRackDelays);
+		const auto render = take->PrepareRenderState(state->CapturedRackDelays, take.get() == edited ? edit : nullptr);
 		const auto assignCapturedMidiSource = [&](midi::MidiDelivery::PreparedRack& rack, const std::string& streamId) {
 			if (streamId.empty()) return;
 			rack.RecordedOnly = true;
@@ -2256,8 +2271,8 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 		};
 		state->TakeRenders.push_back(render);
 		auto& source = sources.emplace_back(midi::MidiDelivery::SourceGroup{take, render->MidiSources, render->Audio});
-		const auto& streams = take->GetMidiLoops();
-		const auto& channels = take->MidiLoopChannels();
+		const auto& streams = take.get() == edited ? edit->Streams : take->GetMidiLoops();
+		const auto& channels = take.get() == edited ? edit->Channels : take->MidiLoopChannels();
 		for (auto index = std::size_t{0u}; index < std::min(streams.size(), channels.size()); ++index)
 			if (const auto& stream = streams[index])
 				if (const auto bound = _sharedTemplateRoutes.find(stream->Id()); bound != _sharedTemplateRoutes.end())

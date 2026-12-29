@@ -123,6 +123,7 @@ namespace graphics
 			const midi::MidiQuantisationSettings& settings, std::uint64_t transportStart);
 		unsigned int NoteInstanceCount() const noexcept { return _backNoteInstanceCount; }
 		unsigned int TotalInstanceCount() const noexcept { return _backInstanceCount; }
+		void SetSelectionRing(bool visible) { _midiParams.DrawSelectionRing = visible; }
 		void UpdateModel(const std::vector<midi::MidiNote>& spans, std::uint32_t loopLengthSamps);
 		void QueueModelUpdate(const std::vector<midi::MidiNote>& spans, std::uint32_t loopLengthSamps);
 		static std::vector<float> BuildBaseVerts(unsigned int segments);

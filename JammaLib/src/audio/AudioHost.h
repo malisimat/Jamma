@@ -131,6 +131,8 @@ namespace audio
 		// It proves engine-reader quiescence, not driver teardown: stream geometry
 		// and AudioHost lifetime still require the existing driver lifecycle barrier.
 		void CloseCallbackAdmission() noexcept;
+		// Structural writer only. Exclude a block spanning a hierarchy replacement.
+		bool EditBetweenBlocks(const std::function<bool()>& commit);
 		bool CallbackAdmissionIsQuiescent() const noexcept;
 		// Lifecycle failure can leave admission closed even if the device still runs.
 		bool IsCallbackRecoveryBlocked() const noexcept

@@ -1301,6 +1301,38 @@ TEST(StationMidiInstrument, RejectedPlaybackReleasePreservesVelocity)
 	EXPECT_EQ(23u, plugin->ProcessedEvents[1].data2);
 }
 
+TEST(StationMidiInstrument, RemovingStreamRetriesItsHeldNoteAndPedalThroughOldBinding)
+{
+	auto station = MakeStation("remove-stream");
+	auto plugin = AddPlugin(station, L"fake-keys.dll");
+	AllowAllMidiChannels(station);
+	auto take = MakeMidiTake("two-streams");
+	take->Record({}, station->Name(), {0u, 1u}, {"keys"});
+	take->Play(0, 10000, 0);
+	const auto streams = take->GetMidiLoopSnapshot();
+	ASSERT_EQ(2u, streams.size());
+	const std::array source{MidiEvent{0u, 0xb0u, 64u, 127u}, MidiEvent::MakeNoteOn(1, 0, 43, 100)};
+	streams[0]->ReplaceRecordedEvents(source.data(), source.size(), 10000);
+	station->AddTake(take);
+	station->CommitChanges();
+	RenderStationBlock(station, 0);
+	ASSERT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.IsNoteOn(); }));
+	plugin->ProcessedEvents.clear();
+	auto edit = take->PrepareChildRemoval({}, {streams[0]});
+	ASSERT_TRUE(edit);
+	ASSERT_TRUE(station->RemoveChildren(take, *edit));
+	plugin->MaxAcceptedPerBlock = 0;
+	RenderStationBlock(station, 128);
+	plugin->MaxAcceptedPerBlock = 32;
+	RenderStationBlock(station, 256);
+	RenderStationBlock(station, 384);
+	EXPECT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.IsNoteOff() && e.data1 == 43; }));
+	EXPECT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.status == 0xb0 && e.data1 == 64 && e.data2 == 0; }));
+	ASSERT_EQ(1u, take->GetMidiLoops().size());
+	EXPECT_EQ(streams[1], take->GetMidiLoops().front());
+	EXPECT_EQ(1u, take->MidiLoopChannels().front());
+}
+
 TEST(StationMidiInstrument, OrdinaryDitchReleasesSharedLiveAndPlaybackVoice)
 {
 	for (const bool recording : { false, true })

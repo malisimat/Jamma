@@ -1485,6 +1485,21 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
                         _retainedNinjamSourceLengthSamps);
 	}
 
+	bool AudioHost::EditBetweenBlocks(const std::function<bool()>& commit)
+	{
+		std::unique_lock lock(_audioMutex, std::try_to_lock);
+		if (!lock || IsCallbackRecoveryBlocked()) return false;
+		const auto previous = _callbackAdmission.fetch_or(_CallbackAdmissionClosed, std::memory_order_acq_rel);
+		struct Restore
+		{
+			AudioHost& Host;
+			bool Open;
+			~Restore() { if (Open) Host.ReopenCallbackAdmission(); }
+		} restore{*this, !(previous & _CallbackAdmissionClosed)};
+		while (!CallbackAdmissionIsQuiescent()) std::this_thread::yield();
+		return commit();
+	}
+
 	void AudioHost::CloseCallbackAdmission() noexcept
 	{
 		_callbackAdmission.fetch_or(_CallbackAdmissionClosed, std::memory_order_acq_rel);
