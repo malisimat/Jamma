@@ -1758,7 +1758,7 @@ QuantisationInteractionContext Workspace::InteractionContextLocked(unsigned int 
 actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess access, const InputPresentation& presentation,
 	bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard)
 {
-	if (MoveOwnsKey(action.KeyChar))
+	if (MoveOwnsKey(action))
 	{
 		if (action.KeyChar == 27u) { _move.Cancel(); InvalidateHover2d(); }
 		return {true};

@@ -147,9 +147,11 @@ namespace gui
 		base::PointerCursor CursorHint(bool altHeld) const;
 		bool NeedsOverdubSourceReleasePick() const noexcept { return _overdubSourceDrag && !_overdubSourceDrag->Clear; }
 		bool OverdubSourceDragActive() const noexcept { return _overdubSourceDrag.has_value(); }
-		bool MoveOwnsKey(unsigned int key) const
+		bool MoveOwnsKey(const actions::KeyAction& action) const
 		{
-			return (_move.Captured() && (key == 27u || key == 9u || key == 'E')) || ((_move.Busy() || _undoingMove) && key == 'Z');
+			const auto key = action.KeyChar;
+			return (_move.Captured() && (key == 27u || key == 9u || key == 'E')) ||
+				((_move.Busy() || _undoingMove) && key == 'Z' && (action.Modifiers & base::Action::MODIFIER_CTRL));
 		}
 		bool HasPointerCapture() const noexcept { return _pointer.HasCapture() || _move.Captured(); }
 		bool QuantisationOwnsPointer() const noexcept { return _interaction.OwnsPointer(); }

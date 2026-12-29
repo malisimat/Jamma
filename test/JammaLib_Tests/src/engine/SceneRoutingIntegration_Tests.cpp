@@ -1720,7 +1720,11 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 		EXPECT_GT(Rail::Scroll(*hud), 0);
 		EXPECT_EQ(0, hud->ScrollTriggers(1));
 		EXPECT_TRUE(hud->TriggerViewport().Contains(Rail::Grip(*hud, 1))); // Leading selected card.
-		edge.Cancel();
+		const auto outside = bottom - utils::Position2d{0, 300};
+		edge.Move(test::MakeSceneTouchMove(outside, 1), *hud);
+		edge.Move(test::MakeSceneTouchMove(outside + utils::Position2d{0, 142}, 1), *hud);
+		edge.Advance(0.2f, hud->GetSize(), *hud);
+		EXPECT_FALSE(edge.Release(test::MakeSceneTouch(actions::TouchAction::TOUCH_UP, outside, 0, 0)));
 		edge.Advance(0.2f, hud->GetSize(), *hud);
 		hud->ScrollTriggers(-Rail::Scroll(*hud));
 	}
@@ -2182,6 +2186,11 @@ TEST_F(SceneRoutingIntegrationTest, StationGripCommitsOncePreservesRoutesRoundTr
 	EXPECT_EQ(before, scene->SnapshotStations());
 	ctrl.KeyActionType = actions::KeyAction::KEY_UP;
 	scene->OnAction(ctrl);
+	actions::KeyAction plain;
+	plain.KeyChar = 'Z';
+	EXPECT_FALSE(scene->OnAction(plain).IsEaten); // Only the undo chord belongs to the move.
+	plain.KeyActionType = actions::KeyAction::KEY_UP;
+	EXPECT_FALSE(scene->OnAction(plain).IsEaten);
 	ASSERT_TRUE(scene->OnAction(test::MakeSceneTouch(actions::TouchAction::TOUCH_UP, points[2], 0, 0)).IsEaten);
 	Settle(scene);
 	const auto after = scene->SnapshotStations();

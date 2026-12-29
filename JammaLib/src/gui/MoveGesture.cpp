@@ -145,6 +145,7 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 	_drawn.assign(items.size(), 0);
 	_Target(false);
 	_edgeTime = 0;
+	_reversingEdge = 0;
 	_state = State::Pressed;
 	return true;
 }
@@ -175,13 +176,26 @@ void MoveGesture::Move(const TouchMoveAction& action, GuiHud& hud)
 	if (_state == State::Pressed && std::abs(next - _pointer) < 3) return;
 	_state = State::Dragging;
 	int travel = next - _pointer;
+	if (travel)
+	{
+		const int direction = travel > 0 ? 1 : -1;
+		if (!_slots->CanStep(-direction)) _reversingEdge = -direction;
+		else if (_reversingEdge == direction) _reversingEdge = 0;
+	}
 	if (List() == Kind::Triggers)
 	{
 		// Outside the rail only actual scrolling (then timed edge steps)
 		// advances the ruler. A jump past the clip cannot skip hidden cards.
 		const auto clip = hud.TriggerViewport();
 		if (clip.IsEmpty()) return Cancel();
-		travel = std::clamp(next, -clip.Top, -clip.Bottom) - std::clamp(_pointer, -clip.Top, -clip.Bottom);
+		// Once compressed, reverse immediately even if both samples
+		// are outside the same edge. Still clip travel past the far edge.
+		const auto axis = [&](int value) {
+			if (_reversingEdge > 0) return (std::max)(value, -clip.Top);
+			if (_reversingEdge < 0) return (std::min)(value, -clip.Bottom);
+			return std::clamp(value, -clip.Top, -clip.Bottom);
+		};
+		travel = axis(next) - axis(_pointer);
 	}
 	if (_slots->Travel(static_cast<float>(travel))) _Target(false);
 	_pointer = next;
@@ -271,7 +285,8 @@ bool MoveGesture::Advance(float elapsed, utils::Size2d viewport, GuiHud& hud)
 		const int high = List() == Kind::Triggers ? -clip.Bottom :
 			static_cast<int>(List() == Kind::Stations ? viewport.Width : viewport.Height);
 		const int direction = _pointer <= low + 20 ? -1 : _pointer >= high - 20 ? 1 : 0;
-		if (!direction || (List() != Kind::Triggers && !_slots->CanStep(direction))) _edgeTime = 0;
+		if (!direction || direction == _reversingEdge ||
+			(List() != Kind::Triggers && !_slots->CanStep(direction))) _edgeTime = 0;
 		else if ((_edgeTime += direction * elapsed) * direction >= 0.14f)
 		{
 			_edgeTime = 0;

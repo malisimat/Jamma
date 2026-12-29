@@ -61,7 +61,7 @@ namespace gui
 		base::SelectDepth _depth = base::DEPTH_STATION;
 		actions::TouchAction _press;
 		std::optional<MoveSlots> _slots;
-		int _grabbed = 0, _pointer = 0;
+		int _grabbed = 0, _pointer = 0, _reversingEdge = 0;
 		bool _consumeRelease = false;
 		std::optional<utils::Position3d> _reveal;
 		float _edgeTime = 0, _elapsed = 0, _spacing = 0;
