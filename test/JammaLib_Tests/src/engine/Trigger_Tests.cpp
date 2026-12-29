@@ -1922,6 +1922,11 @@ TEST(Trigger, OverdubFromRestoredInactiveSourceIsNotMistakenForCancellation)
     ASSERT_EQ(1u, trigger->GetTakes().size());
     EXPECT_EQ(source->Id(), trigger->GetTakes().front().SourceTakeId);
     EXPECT_FALSE(trigger->HasPendingSourceLoss());
+    ASSERT_EQ(2u, station->GetLoopTakeSnapshot().size());
+    const auto target = station->GetLoopTakeSnapshot().back();
+    EXPECT_TRUE(trigger->WouldCancelOtherCapture({source}));
+    EXPECT_FALSE(trigger->WouldCancelOtherCapture({target}));
+    EXPECT_FALSE(trigger->WouldCancelOtherCapture({source, target}));
 }
 
 TEST(Trigger, EmptyAudioRouteRemainsMidiOnlyAndStreamReplacementCancelsItsPunch)

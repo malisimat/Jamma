@@ -2154,7 +2154,7 @@ void Workspace::OpenTakeDitch(TakeDitchTarget target, bool chooseMidi,
 {
 	_takeDitchTarget = std::move(target);
 	_takeDitchTarget.Choosing = chooseMidi;
-	const auto& request = _takeDitchTarget.Request;
+	const auto& request = _takeDitchTarget.Requests.front();
 	if (_takeDitchDialog) _takeDitchDialog->ReleaseResources();
 	_takeDitchDialog = std::make_shared<GuiPopup>();
 	if (chooseMidi)
@@ -2165,7 +2165,7 @@ void Workspace::OpenTakeDitch(TakeDitchTarget target, bool chooseMidi,
 			if (child.Midi) rows.push_back({child.Label, "Choose", false, false, true, false});
 		_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex}}});
 		_takeDitchDialog->SetRows(rows, [this](size_t index) {
-			const auto& request = _takeDitchTarget.Request;
+			const auto& request = _takeDitchTarget.Requests.front();
 			for (const auto& child : request.Children)
 				if (child.Midi && index-- == 0)
 				{
@@ -2175,6 +2175,18 @@ void Workspace::OpenTakeDitch(TakeDitchTarget target, bool chooseMidi,
 				}
 		}, {});
 		_takeDitchDialog->SetRowText(request.Label, "Choose a stream to review deletion");
+	}
+	else if (_takeDitchTarget.Requests.size() > 1)
+	{
+		const auto& requests = _takeDitchTarget.Requests;
+		const auto count = std::to_string(requests.size()) + " takes";
+		auto names = requests.front().Label + ", " + requests[1].Label;
+		if (requests.size() > 2) names += " and " + std::to_string(requests.size() - 2) + " more";
+		_takeDitchDialog->SetTitle("Ditch " + count + "?");
+		_takeDitchDialog->SetBodyLines({names, "All their Loops and rack settings will be lost.",
+			"Active recordings cancelled. Cannot undo."});
+		_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex},
+			{"Ditch " + count, GuiStationControls::ConfirmTakeDitchControlIndex}}, true});
 	}
 	else
 	{

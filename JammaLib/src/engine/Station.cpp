@@ -1307,17 +1307,49 @@ void Station::AddTake(std::shared_ptr<LoopTake> take)
 
 bool Station::RemoveChildren(const std::shared_ptr<LoopTake>& take, LoopTake::ChildEdit& edit)
 {
-	if (!_HasCaptureTake(take) || PendingProjectChanges() || _liveRacks.HasPendingRackWorkForSave()) return false;
-	// Admission checks, including MIDI capacity, precede binding retirement. The
-	// old destinations remain pinned until audio has drained their notes and pedals.
-	if (!_PublishAudioState(nullptr, nullptr, nullptr, take.get(), &edit)) return false;
-	take->CommitChildRemoval(edit);
+	Removal batch;
+	batch.Partial.emplace(take, &edit);
+	if (!PrepareRemoval(batch)) return false;
+	CommitRemoval(batch);
+	return true;
+}
+
+bool Station::PrepareRemoval(Removal& batch)
+{
+	if (IsRemote() || MembershipRemoving() || PendingProjectChanges() || _backLoopTakes != _loopTakes ||
+		_liveRacks.HasPendingRackWorkForSave() || (batch.Whole.empty() && batch.Partial.empty())) return false;
+	for (const auto& take : batch.Whole)
+		if (!_HasCaptureTake(take) || batch.Partial.contains(take) ||
+			std::ranges::count(batch.Whole, take) != 1) return false;
+	for (const auto& [take, edit] : batch.Partial)
+		if (!_HasCaptureTake(take) || !edit || take->IsArmed() || take->PendingChildMembership()) return false;
+	// The render list also filters cancelled captures. Never use it to
+	// decide structural membership or to retire an unrequested sibling.
+	batch.Survivors = _backLoopTakes;
+	for (const auto& take : batch.Whole) std::erase(batch.Survivors, take);
+	return _PublishAudioState(nullptr, nullptr, nullptr, &batch);
+}
+
+void Station::CommitRemoval(Removal& batch)
+{
+	// No eligibility checks or fallible routing preparations beyond this point.
+	for (const auto& take : batch.Whole) _RetireTake(take, TakeRemoval::ExplicitDitch);
+	if (!batch.Whole.empty())
+	{
+		_backLoopTakes = std::move(batch.Survivors);
+		if (_backLoopTakes.empty()) ResetMixerLevels();
+		_ArrangeChildren();
+		_CommitStagedChildren(_loopTakes, _backLoopTakes);
+		_PublishLoopTakeSnapshot();
+	}
+	for (const auto& [take, edit] : batch.Partial) take->CommitChildRemoval(*edit);
+	_midiDelivery.CommitPrepared(batch.Next->Midi);
+	_CommitAudioState(batch.Next);
 	_PruneSharedTemplateRoutes();
 	RefreshStereoAvailability();
 	RebuildAutomationDispatch();
 	FreezeOperation::CheckBeforeSave(*this);
 	_loopTakeRevision.fetch_add(1u, std::memory_order_release);
-	return true;
 }
 
 bool Station::DitchTake(const std::shared_ptr<LoopTake>& take) noexcept
@@ -2110,7 +2142,7 @@ void Station::_PublishLoopTakeSnapshot()
 }
 
 bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::VstChain* requiredChain,
-	const LoopTake* removedTake, const LoopTake* edited, const LoopTake::ChildEdit* edit)
+	const LoopTake* removedTake, Removal* batch)
 {
 	const auto stationChain = rack ? rack->Chain :
 		(_rackState.Inactive() || _rackState.LatencySuspended()) ? nullptr : _rackState.ActiveChain();
@@ -2120,7 +2152,8 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	state->Generation = _nextAudioStateGeneration++;
 	state->OwnedLoopTakes = _loopTakes;
 	std::erase_if(state->OwnedLoopTakes, [&](const auto& take) {
-		return take.get() == removedTake || take->IsCaptureCancelled();
+		return take.get() == removedTake || take->IsCaptureCancelled() ||
+			(batch && std::ranges::find(batch->Whole, take) != batch->Whole.end());
 	});
 	state->LoopTakes.reserve(state->OwnedLoopTakes.size());
 	for (const auto& take : state->OwnedLoopTakes)
@@ -2262,7 +2295,8 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	};
 	for (const auto& take : state->OwnedLoopTakes)
 	{
-		const auto render = take->PrepareRenderState(state->CapturedRackDelays, take.get() == edited ? edit : nullptr);
+		const auto* edit = batch && batch->Partial.contains(take) ? batch->Partial.at(take) : nullptr;
+		const auto render = take->PrepareRenderState(state->CapturedRackDelays, edit);
 		const auto assignCapturedMidiSource = [&](midi::MidiDelivery::PreparedRack& rack, const std::string& streamId) {
 			if (streamId.empty()) return;
 			rack.RecordedOnly = true;
@@ -2274,8 +2308,8 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 		};
 		state->TakeRenders.push_back(render);
 		auto& source = sources.emplace_back(midi::MidiDelivery::SourceGroup{take, render->MidiSources, render->Audio});
-		const auto& streams = take.get() == edited ? edit->Streams : take->GetMidiLoops();
-		const auto& channels = take.get() == edited ? edit->Channels : take->MidiLoopChannels();
+		const auto& streams = edit ? edit->Streams : take->GetMidiLoops();
+		const auto& channels = edit ? edit->Channels : take->MidiLoopChannels();
 		for (auto index = std::size_t{0u}; index < std::min(streams.size(), channels.size()); ++index)
 			if (const auto& stream = streams[index])
 				if (const auto bound = _sharedTemplateRoutes.find(stream->Id()); bound != _sharedTemplateRoutes.end())
@@ -2337,7 +2371,7 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	})) return false;
 	state->Midi.Generation = state->Generation;
 	if (!_midiDelivery.Prepare(state->Midi, previous ? &previous->Midi : nullptr,
-		legacyChain, state->OwnedLoopTakes, stationMask, stationRoutes, renderWidth, childRacks, sources))
+		legacyChain, state->OwnedLoopTakes, stationMask, stationRoutes, renderWidth, childRacks, sources, batch != nullptr))
 		{
 		_midiRoutingDiagnostic = "Routing update is too large. Remove a plugin, take or MIDI route and try again. Previous routing remains active.";
 		return false;
@@ -2389,6 +2423,13 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 		rackDelay.PathLatencySamps = static_cast<unsigned int>(*rack->AudioCompensationPath);
 		return false;
 	});
+	if (batch) batch->Next = std::move(state);
+	else _CommitAudioState(state);
+	return true;
+}
+
+void Station::_CommitAudioState(const std::shared_ptr<AudioState>& state)
+{
 	FreezeOperation::PrepareInputs(*state);
 	std::uint8_t expected = 0u;
 	while (!_promotionTopologyGate.compare_exchange_weak(expected, 2u,
@@ -2402,7 +2443,6 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	_promotionTopologyGate.store(0u, std::memory_order_seq_cst);
 	if (retired)
 		_retiredAudioStates.push_back({ state->Generation, std::move(retired) });
-	return true;
 }
 
 void Station::AcknowledgeRenderedAudioBoundary() noexcept
@@ -2639,7 +2679,7 @@ void Station::_AdmitCapturedRack(const TriggerAction& action, const std::shared_
 		_sharedTemplateRoutes.insert_or_assign(stream->Id(), _liveRacks.ActiveRackTemplate()->Configuration.Entries.front().GroupId);
 }
 
-void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason) noexcept
+void Station::_RetireTake(const std::shared_ptr<LoopTake>& take, TakeRemoval reason) noexcept
 {
 	FreezeOperation::WakeForMembership(*this, take.get());
 	const bool returnedRack = _liveRacks.RemoveTake(take, reason == TakeRemoval::PerformanceDitch);
@@ -2665,6 +2705,11 @@ void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason
 	take->CancelCapture();
 	if (reason != TakeRemoval::SourceLoss) _midiDelivery.QueueLostPlaybackMidi(take);
 	take->DetachGuiOwnershipForRetirement();
+}
+
+void Station::_DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason) noexcept
+{
+	_RetireTake(take, reason);
 	const auto match = std::find(_backLoopTakes.begin(), _backLoopTakes.end(), take);
 	if (match != _backLoopTakes.end())
 	{

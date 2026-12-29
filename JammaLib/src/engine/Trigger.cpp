@@ -1416,6 +1416,20 @@ void Trigger::_FlushDelayedPunchActions(unsigned int samps) noexcept
 	_delayedPunchActionCount = write;
 }
 
+bool Trigger::WouldCancelOtherCapture(const std::vector<std::shared_ptr<LoopTake>>& removed) const
+{
+	const auto live = _publishedLiveSessionToken.load(std::memory_order_acquire);
+	const auto included = [&](const auto& target) {
+		return std::any_of(removed.begin(), removed.end(), [&](const auto& take) { return take == target; });
+	};
+	for (const auto& session : _captureSessions)
+		if (session && !session->RetiredByAudio.load(std::memory_order_acquire) &&
+			session->SourceTake && session->TargetTake &&
+			(session->Token == live || session->TargetTake->HasPendingTriggerCapture()) &&
+			included(session->SourceTake) && !included(session->TargetTake)) return true;
+	return false;
+}
+
 bool Trigger::HasPendingSourceLoss() const noexcept
 {
 	return _sourceLossScanRequested.load(std::memory_order_acquire) ||

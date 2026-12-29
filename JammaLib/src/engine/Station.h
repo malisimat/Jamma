@@ -212,6 +212,9 @@ namespace engine
 		void AddTake(std::shared_ptr<LoopTake> take);
 		// Window/job owner only while Scene::_sceneMutex serializes topology changes.
 		// Audio readers retain the published AudioState until its callback lease ends.
+		struct Removal;
+		bool PrepareRemoval(Removal& batch);
+		void CommitRemoval(Removal& batch);
 		bool RemoveChildren(const std::shared_ptr<LoopTake>& take, LoopTake::ChildEdit& edit);
 		bool DitchTake(const std::shared_ptr<LoopTake>& take) noexcept;
 		unsigned int NumTakes() const;
@@ -440,12 +443,20 @@ namespace engine
 			std::uint64_t ManualRevision() const noexcept;
 		};
 
-		struct AudioState
+	public:
+		// An off-thread reader can pin the exact hierarchy in a host publication,
+		// even after the Station has switched to a newer render graph.
+		struct Material
 		{
 			std::uint64_t Generation = 0u;
-			// Retire strong ownership after the boundary acknowledgement so LoopTakes cannot die in the callback.
 			std::vector<std::shared_ptr<LoopTake>> OwnedLoopTakes;
 			std::vector<std::shared_ptr<const LoopTake::RenderState>> TakeRenders;
+		};
+		std::shared_ptr<const Material> PublishedMaterial() const { return _AudioStateSnapshot(); }
+
+	protected:
+		struct AudioState : Material
+		{
 			std::vector<std::weak_ptr<LoopTake>> LoopTakes;
 			std::vector<std::shared_ptr<audio::AudioMixer>> AudioMixers;
 			std::shared_ptr<audio::RackMix> Mix;
@@ -468,6 +479,21 @@ namespace engine
 			std::vector<PrintInputs> Prints;
 		};
 
+	public:
+		// Single-use preparation under the Scene writer lock. Commit only once
+		// every affected Station has a replacement and callbacks are drained.
+		struct Removal
+		{
+			std::vector<std::shared_ptr<LoopTake>> Whole;
+			std::map<std::shared_ptr<LoopTake>, LoopTake::ChildEdit*> Partial;
+		private:
+			friend class Station;
+			std::vector<std::shared_ptr<LoopTake>> Survivors;
+			std::shared_ptr<AudioState> Next;
+		};
+
+	protected:
+		void _CommitAudioState(const std::shared_ptr<AudioState>& state);
 		using LoopTakeSnapshot = std::vector<std::weak_ptr<LoopTake>>;
 
 		void _CollapseMidiGrids();
@@ -483,7 +509,7 @@ namespace engine
 			std::uint16_t AllowedChannels;
 		};
 		bool _PublishAudioState(const StationRackPublication* rack = nullptr, const vst::VstChain* requiredChain = nullptr,
-			const LoopTake* removedTake = nullptr, const LoopTake* edited = nullptr, const LoopTake::ChildEdit* edit = nullptr);
+			const LoopTake* removedTake = nullptr, Removal* batch = nullptr);
 		std::shared_ptr<const AudioState> _AudioStateSnapshot() const;
 		base::PublishedAudioSnapshot<const AudioState>::Lease _BorrowAudioState() const noexcept;
 
@@ -509,6 +535,7 @@ namespace engine
 		// Cancel and remove without resetting resources borrowed by callback snapshots.
 		// Job/UI owners enqueue held NoteOffs; retirement releases resources off callback.
 		enum class TakeRemoval { Ordinary, ExplicitDitch, PerformanceDitch, SourceLoss };
+		void _RetireTake(const std::shared_ptr<LoopTake>& take, TakeRemoval reason) noexcept;
 		void _DitchLoopTake(std::shared_ptr<LoopTake>& take, TakeRemoval reason = TakeRemoval::Ordinary) noexcept;
 
 		bool _flipTakeBuffer;

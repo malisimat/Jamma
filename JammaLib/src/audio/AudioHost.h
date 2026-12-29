@@ -44,6 +44,9 @@ namespace audio
 
 	struct StationInventory : std::vector<std::shared_ptr<engine::Station>>
 	{
+		// One immutable commit receipt. Normal rack edits can advance individual
+		// Stations again after this boundary, without changing rig membership.
+		std::vector<std::uint64_t> MaterialGenerations;
 		std::uint64_t TopologyRevision = 0u;
 	};
 
@@ -144,6 +147,14 @@ namespace audio
 			GetStationsSnapshot() const { return _audioStations.load(); }
 		base::PublishedAudioSnapshot<const StationInventory>::Lease
 			BorrowStationsSnapshot() const noexcept { return _audioStations.borrow(); }
+		struct MaterialLease
+		{
+			std::shared_ptr<const StationInventory> Inventory;
+			std::vector<std::shared_ptr<const engine::Station::Material>> Materials;
+		};
+		// Structural readers hold the Scene writer lock only during acquisition.
+		// The returned pins can outlive acknowledgement and retirement collection.
+		std::optional<MaterialLease> PinMaterialLocked() const;
 		// Audio owner or quiescent caller. The retained leases pin the chosen view.
 		const std::vector<std::shared_ptr<engine::Station>>& AudioStationsForCallback() const noexcept
 		{

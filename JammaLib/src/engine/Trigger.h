@@ -391,6 +391,7 @@ namespace engine
 		void ConfirmAudioAvailabilityOnJob(std::uint64_t streamEpoch,
 			const std::string& deviceName, unsigned int availableChannels);
 		bool HasPendingSourceLoss() const noexcept;
+		bool WouldCancelOtherCapture(const std::vector<std::shared_ptr<LoopTake>>& removed) const;
 
 		bool AddBinding(DualBinding activate, DualBinding ditch);
 		void RemoveBinding(DualBinding activate, DualBinding ditch);

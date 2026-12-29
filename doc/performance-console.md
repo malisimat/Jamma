@@ -168,7 +168,11 @@ MIDI refresh and Save rig as default are explicit actions.
 
 Station **+** buttons add at either end. Hold Ctrl to reveal station bins, then
 click a bin and confirm Delete to remove a local station; at least one remains.
-At take depth a Ctrl bin ditches that take. At Loop depth use a numbered
+At take depth a Ctrl bin on a selected take asks once before ditching all
+selected local takes across Stations, including their recordings and racks.
+A bin on an unselected take affects only that take. Changing the selection
+while confirming keeps the original targets. A changed recording or membership
+can require fresh confirmation. At Loop depth use a numbered
 audio bin or **M** for MIDI. Choose the device and channel when streams share
 a ring. The dialog warns when removing the last Loop also removes its take.
 Cancel or press Escape to keep it. Deletion cannot be undone. Finish recording

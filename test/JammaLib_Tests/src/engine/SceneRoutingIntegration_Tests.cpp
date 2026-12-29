@@ -587,6 +587,11 @@ namespace engine
 		static bool ControlsAvailable(Scene& scene)
 		{ std::scoped_lock lock(scene._sceneMutex); return scene._StationManagementAvailableLocked(); }
 		static bool ConfirmationOpen(const Scene& scene) { return scene._workspace->PopupOpen(); }
+		static auto MaterialSnapshot(Scene& scene)
+		{
+			std::scoped_lock lock(scene._sceneMutex);
+			return scene._audioEngine->PinMaterialLocked();
+		}
 		static void RequestTakeDitch(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take)
 		{ scene._RequestTakeDitch({ false, {}, station, take }); }
 		static void RequestLoop(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take,
@@ -2950,6 +2955,69 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundMuteStopsUnownedCameraCoastButPres
     right.Value = 4;
     scene->OnAction(right);
     scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, TakeBinPublishesAllStationsTogetherOnlyAfterCompleteConsent)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B")}, {});
+	ASSERT_TRUE(scene);
+	auto stations = scene->SnapshotStations();
+	auto a = stations[0], b = stations[1];
+	auto recording = a->AddTake(), second = a->AddTake(), untouched = a->AddTake(), third = b->AddTake();
+	recording->Record({0u}, a->Name(), {}, {});
+	second->AddLoop(0, a->Id());
+	untouched->AddLoop(0, a->Id());
+	third->AddLoop(0, b->Id());
+	scene->CommitChanges();
+	{
+		auto excludeJob = Access::ExcludeJob(*scene);
+		Access::SelectTakeDepth(*scene);
+		for (const auto& take : {recording, second, third}) take->Select();
+		Access::RequestTakeDitch(*scene, a, second);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		Access::AnswerDitch(*scene, false);
+		ASSERT_EQ(3u, a->NumTakes());
+		Access::RequestTakeDitch(*scene, a, second);
+		third->AddLoop(1, b->Id()); // Only the final member goes stale.
+		Access::AnswerDitch(*scene, true);
+		EXPECT_FALSE(recording->IsCaptureCancelled());
+		ASSERT_EQ(3u, a->NumTakes());
+		ASSERT_EQ(1u, b->NumTakes());
+		auto cancelled = b->AddTake();
+		b->CommitChanges();
+		cancelled->CancelCapture();
+
+		auto before = Access::MaterialSnapshot(*scene);
+		ASSERT_TRUE(before);
+		Access::RequestTakeDitch(*scene, b, third);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		second->DeSelect();
+		untouched->Select(); // Changing selection cannot redirect consent.
+		Access::AnswerDitch(*scene, true);
+		auto after = Access::MaterialSnapshot(*scene);
+		ASSERT_TRUE(after);
+		for (const auto& station : stations)
+		{
+			station->AcknowledgeAudioBoundary();
+			station->ReleaseRetiredAudioStates();
+		}
+		auto oldA = before->Materials.at(0), oldB = before->Materials.at(1);
+		auto newA = after->Materials.at(0), newB = after->Materials.at(1);
+		EXPECT_NE(before->Inventory, after->Inventory);
+		ASSERT_TRUE(newA && newB);
+		EXPECT_TRUE(recording->IsCaptureCancelled());
+		ASSERT_EQ(1u, newA->OwnedLoopTakes.size());
+		EXPECT_EQ(untouched, newA->OwnedLoopTakes.front());
+		EXPECT_TRUE(newB->OwnedLoopTakes.empty());
+		ASSERT_EQ(1u, b->NumTakes());
+		EXPECT_EQ(cancelled, b->GetLoopTakes().front());
+		EXPECT_EQ(3u, oldA->OwnedLoopTakes.size());
+		ASSERT_FALSE(oldB->OwnedLoopTakes.empty());
+		EXPECT_EQ(2u, oldB->TakeRenders.at(0)->Audio->Loops.size());
+		EXPECT_EQ(2u, scene->SnapshotStations().size());
+	}
+	scene->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, LoopBinPinsSiblingsAndRequiresConsentForLastChild)

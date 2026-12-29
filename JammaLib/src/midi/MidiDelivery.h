@@ -215,13 +215,15 @@ namespace midi
 			std::vector<std::shared_ptr<MidiDestination>> RetiredMidiDestinations;
 			mutable std::atomic<bool> RetiredMidiQueueCancelled{ false };
 			std::vector<std::vector<std::shared_ptr<MidiPlaybackBinding>>> MidiPlaybackRoutes;
+			std::vector<std::shared_ptr<MidiPlaybackBinding>> NewBindings; // Cleared before publication.
 		};
 
 		bool Prepare(PreparedState& state, const PreparedState* previous,
 			std::shared_ptr<vst::VstChain> chain, const std::vector<std::shared_ptr<engine::LoopTake>>& takes,
 			std::uint16_t enabledChannels, const std::array<MidiChannelRoute, 16>& channelRoutes,
 			unsigned int renderChannels, std::span<const PreparedRack> childRacks = {},
-			std::span<const SourceGroup> sources = {});
+			std::span<const SourceGroup> sources = {}, bool deferCommit = false);
+		void CommitPrepared(PreparedState& state);
 		static bool LatencyPathsChanged(const PreparedState& state) noexcept; // Structural owner only.
 		static bool LiveInputAvailabilityChanged(const PreparedState& state) noexcept; // Structural owner only.
 		static bool CanConfigureCompensation(const PreparedState& state, unsigned int referenceLatencySamps) noexcept;

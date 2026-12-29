@@ -21,6 +21,16 @@ namespace engine
 		std::vector<std::shared_ptr<Loop>> Audio;
 		std::vector<std::shared_ptr<midi::MidiLoop>> Midi;
 		std::string Label;
+		bool Recording = false;
+		static TakeRemovalRequest Capture(const std::shared_ptr<Station>& owner, const std::shared_ptr<LoopTake>& take)
+		{
+			TakeRemovalRequest request{owner, take, owner->Id(), take->Id()};
+			request.Children = Inventory(*take);
+			request.Recording = take->IsArmed();
+			const auto& takes = owner->GetLoopTakes();
+			request.Label = owner->Name() + " / take " + std::to_string(std::ranges::find(takes, take) - takes.begin() + 1);
+			return request;
+		}
 		bool Whole() const { return Audio.size() + Midi.size() == Children.size() || (Audio.empty() && Midi.empty()); }
 
 		static std::vector<Child> Inventory(const LoopTake& take)
@@ -43,7 +53,7 @@ namespace engine
 		bool Current(const std::vector<std::shared_ptr<Station>>& stations) const
 		{
 			if (!Owner || !Take || Owner->IsRemote() || Owner->MembershipRemoving() ||
-				Owner->Id() != StationId || Take->Id() != TakeId || Take->IsCaptureCancelled() || Take->PendingChildMembership() ||
+				Owner->Id() != StationId || Take->Id() != TakeId || Take->IsCaptureCancelled() || Take->PendingChildMembership() || (!Recording && Take->IsArmed()) ||
 				std::ranges::find(stations, Owner) == stations.end()) return false;
 			const auto& takes = Owner->GetLoopTakes();
 			return std::ranges::find(takes, Take) != takes.end() && Children == Inventory(*Take);

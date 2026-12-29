@@ -985,6 +985,19 @@ namespace audio
 		return true;
 	}
 
+	std::optional<AudioHost::MaterialLease> AudioHost::PinMaterialLocked() const
+	{
+		MaterialLease lease{_audioStations.load()};
+		if (!lease.Inventory) return {};
+		for (const auto& station : *lease.Inventory)
+		{
+			auto graph = station ? station->PublishedMaterial() : nullptr;
+			if (!graph || graph->Generation < lease.Inventory->MaterialGenerations[lease.Materials.size()]) return {};
+			lease.Materials.push_back(std::move(graph));
+		}
+		return lease;
+	}
+
 	void AudioHost::SetStations(std::shared_ptr<const std::vector<std::shared_ptr<Station>>> stations, std::uint64_t revision)
 	{
 		std::scoped_lock lock(_retainedRigSnapshotsMutex);
@@ -992,6 +1005,11 @@ namespace audio
 		auto inventory = std::make_shared<StationInventory>();
 		if (stations) inventory->assign(stations->begin(), stations->end());
 		inventory->TopologyRevision = revision;
+		for (const auto& station : *inventory)
+		{
+			const auto graph = station ? station->PublishedMaterial() : nullptr;
+			inventory->MaterialGenerations.push_back(graph ? graph->Generation : 0u);
+		}
 		_audioStations.store(std::move(inventory));
 	}
 
@@ -1497,7 +1515,12 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			~Restore() { if (Open) Host.ReopenCallbackAdmission(); }
 		} restore{*this, !(previous & _CallbackAdmissionClosed)};
 		while (!CallbackAdmissionIsQuiescent()) std::this_thread::yield();
-		return commit();
+		if (!commit()) return false;
+		// The callback owner is quiescent. Advance its fallback lease too, so
+		// even a failed paired timing borrow resumes on the new inventory.
+		auto published = _audioStations.borrow();
+		if (published.ReadSucceeded()) _lastAudioStations = std::move(published);
+		return true;
 	}
 
 	void AudioHost::CloseCallbackAdmission() noexcept

@@ -123,7 +123,7 @@ namespace gui
 			bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard);
 		void InitializeRacks(VstRackControls::Host host);
 		VstRackControls& Racks() noexcept { return *_racks; }
-		struct TakeDitchTarget { engine::TakeRemovalRequest Request; std::uint64_t Revision = 0u; bool Choosing = false; };
+		struct TakeDitchTarget { std::vector<engine::TakeRemovalRequest> Requests; std::uint64_t Revision = 0u; bool Choosing = false; };
 		TakeDitchTarget TakeDitchTargetLocked() { return std::exchange(_takeDitchTarget, {}); }
 		void AttachStationLabel(const std::shared_ptr<engine::Station>& station, std::function<std::string(const std::string&, std::uint64_t)> submit);
 		void OpenTakeDitch(TakeDitchTarget target, bool chooseMidi, const std::shared_ptr<base::ActionReceiver>& receiver);
