@@ -1,5 +1,8 @@
 #pragma once
 #include <bitset>
+#include <memory>
+#include <string>
+#include <vector>
 #include "MidiQueue.h"
 
 namespace midi
@@ -25,6 +28,11 @@ namespace midi
 			_state.store(id * 8 + Ready);
 		}
 		void Cancel() noexcept { _state.store(Idle); }
+		void RetireReady() noexcept
+		{
+			auto value = _state.load();
+			if ((value & 7) == Ready) _state.compare_exchange_strong(value, Idle);
+		}
 		void Toggle() noexcept
 		{
 			auto value = _state.load();
@@ -87,5 +95,26 @@ namespace midi
 		bool _switch = false;
 		std::atomic<bool> _live{false}, _writing{false};
 		std::atomic<std::uint64_t> _state{Idle}, _overflow{0};
+	};
+
+	// Scene-serialized admission. The endpoint owns any trailing physical
+	// releases even when a recording takes priority between two job pumps.
+	struct ArpReservation
+	{
+		std::weak_ptr<ArpInput> Port;
+		std::string Device;
+		void Recording(const std::vector<std::string>& inputs) const
+		{
+			for (const auto& name : inputs)
+				if (name.empty() || name == Device)
+				{
+					if (auto input = Port.lock()) input->Cancel();
+					return;
+				}
+		}
+		void Closing() const
+		{
+			if (auto input = Port.lock()) input->RetireReady();
+		}
 	};
 }

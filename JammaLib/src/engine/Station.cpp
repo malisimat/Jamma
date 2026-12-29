@@ -213,6 +213,34 @@ float Station::CameraTakeVisualScale() const noexcept
 	return _masterMixer ? static_cast<float>(_masterMixer->UnmutedLevel()) : 1.0f;
 }
 
+bool Station::FrozenMidiInput(const midi::MidiLoop& stream) const
+{
+	if (const auto state = _AudioStateSnapshot())
+		for (const auto& inputs : state->Prints)
+			if (inputs.Rack->Freeze().Frozen() && std::ranges::count(inputs.Streams, &stream)) return true;
+	return false;
+}
+
+std::string Station::MidiDestinationNames(const midi::MidiLoop& stream, unsigned channel) const
+{
+	std::string names;
+	if (channel >= 16) return names;
+	if (const auto state = _AudioStateSnapshot())
+	{
+		const auto& playback = state->Midi;
+		for (std::size_t output = 0; output < playback.PlaybackDestinations.size(); ++output)
+			for (std::size_t route = 0; route < playback.PlaybackDestinations[output].size(); ++route)
+			{
+				const auto& binding = playback.MidiPlaybackRoutes[output][route];
+				const auto& accepted = playback.PlaybackDestinations[output][route];
+				if (binding && binding->Loop.get() == &stream && (accepted.Channels & (1u << channel))
+					&& binding->Destination && binding->Destination->Plugin)
+					names += "  " + binding->Destination->Plugin->Name();
+			}
+	}
+	return names;
+}
+
 bool Station::HasFrozenRack() const
 {
 	const auto rack = FreezeOperation::StationChain(*this);

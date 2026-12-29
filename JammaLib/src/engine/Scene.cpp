@@ -734,13 +734,6 @@ void Scene::OnJobTick(Time curTime)
 	}
 	_AdvanceRigPublication();
 	_operation.PumpMidi({ _sceneMutex, _stations });
-	{
-		std::scoped_lock lock(_sceneMutex);
-		if (const auto rig = _rigCoordinator.Accepted())
-			_workspace->Arp().Pump(_sceneMutex, _stations, *rig, *_inputSubsystem, _operation.HoldsWriter() ||
-				!_inputSubsystem->ArpGateOpen(rig->Revision));
-		else _workspace->Arp().Reset();
-	}
 	_operation.PumpSerial({ _sceneMutex, _stations });
 	_ConsumeTriggerOutcomes();
 	_UpdateRecordedPlaybackCompensation();
@@ -918,13 +911,20 @@ void Scene::_PumpTriggerStructuralActions()
 {
 	const auto accepted = _rigCoordinator.Accepted();
 	if (!accepted)
+	{
+		std::scoped_lock lock(_sceneMutex);
+		_workspace->Arp().Reset();
 		return;
+	}
 	const auto streamParams = _audioEngine->GetStreamParams();
 	std::scoped_lock lock(_sceneMutex);
 	const auto forcedLiveCaptureChannel = _inputSubsystem->ForcedLiveCaptureChannel();
 	for (const auto& runtime : accepted->Triggers)
 		if (runtime.Instance)
 			runtime.Instance->ProcessStructuralActionsOnJob(_userConfig, streamParams, forcedLiveCaptureChannel);
+	// Publish the closing target before late recording ingress drains.
+	_workspace->Arp().Pump(_sceneMutex, _stations, *accepted, _inputSubsystem->TeachingInputs(), _operation.HoldsWriter() || _inputSubsystem->ArpBlocked() ||
+		!_inputSubsystem->ArpGateOpen(accepted->Revision));
 	// Deferred punch transitions publish only a bounded audio revision. Refresh
 	// current capture truth here so even a complete between-frame punch is retained.
 	for (const auto& station : _stations)
@@ -1583,6 +1583,7 @@ std::vector<std::shared_ptr<Station>> Scene::SnapshotStations() const
 void Scene::_PrepareStation(const std::shared_ptr<Station>& station)
 {
 	station->SetCameraRecordingPublisher(_cameraRecordings);
+	station->SetArpReservation(_workspace->Arp().Reservation);
 	station->SetReceiver(ActionReceiver::shared_from_this());
 	station->SetLogging(_loggingConfig);
 	station->SetClock(_quantisation.Clock());
@@ -2246,6 +2247,7 @@ void Scene::Draw(DrawContext& ctx)
 		hud->SetClockStatus(clock ? clock->SeedSourceLength() : 0ul,
 			_quantisation.DefaultMidiQuantisationFraction());
 	}
+	_UpdateArpContextLocked();
 	_workspace->DrawOverlayLocked(ctx, _stations, presentation);
 }
 
@@ -2296,8 +2298,16 @@ gui::Workspace::InputPresentation Scene::_WorkspaceInputPresentation() const
 		.Verbose = IsUiVerbose() };
 }
 
+void Scene::_UpdateArpContextLocked()
+{
+	_workspace->Arp().Context(_operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
+		_workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEditingText(),
+		_workspace->Editor().IsEngaged());
+}
+
 void Scene::_CompleteWorkspaceInput()
 {
+	{ std::scoped_lock lock(_sceneMutex); _UpdateArpContextLocked(); }
 	_ApplyRemoteTempoPromptDecision();
 	auto commands = _workspace->TakeInputCommands();
 	if (commands.CancelTakeDitch) _CancelTakeDitch();
@@ -2321,6 +2331,8 @@ ActionResult Scene::OnAction(TouchAction action)
 	if (!_operation.HoldsWriter() && !_operation.RigSaveDialogOpen() && !_workspace->PopupOpen())
 	{
 		std::scoped_lock lock(_sceneMutex);
+		_UpdateArpContextLocked();
+		if (action.State == actions::TouchAction::TOUCH_DOWN) _workspace->Arp().Refresh(_stations);
 		if (_workspace->Arp().Touch(action)) return {true};
 	}
 	const auto result = _workspace->OnTouch(action, { _sceneMutex, _stations }, _WorkspaceInputPresentation());
@@ -2352,6 +2364,8 @@ ActionResult Scene::OnAction(KeyAction action)
 		_workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged();
 	{
 		std::scoped_lock lock(_sceneMutex);
+		_UpdateArpContextLocked();
+		if (action.KeyChar == VK_F11) _workspace->Arp().Refresh(_stations);
 		if (_workspace->Arp().Key(action, contextual)) return {true};
 	}
 	const auto inputRig = _rigCoordinator.Accepted();

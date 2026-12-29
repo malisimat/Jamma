@@ -92,6 +92,7 @@ outside the console; the loop editor consumes contextual key input.
 | **Sync to server (Timing settings)** | Cancel local tempo intent and follow a fresh observation of current server timing |
 | **Ctrl+Shift+E** | Open the first VST editor on that hovered target |
 | Hold **`** or **numpad 0** | Reveal routing cables |
+| **F11** | Start or finish [ARP Learn](#teach-a-midi-part-an-arpeggio) unless a Rig trigger owns F11 |
 | **F1–F9** | Recall a mute group, or capture an empty slot |
 | **Shift+F1–F9** | Store/overwrite a mute group |
 | **Alt+F1–F9** | Clear a mute group |
@@ -109,6 +110,35 @@ empty row, F1 captures the first group; F2–F9 do nothing. Digits continue thro
 normal routing to configured triggers. On either group row, click recalls or
 stores, Shift-click overwrites and Alt-click clears. The **+** button captures
 into the first empty slot. Selection groups use mouse controls.
+
+### Teach a MIDI part an arpeggio
+
+Finish a MIDI recording, release the keys and sustain pedal, then press **ARP**
+or **F11**. Check the target beside the button. When several streams played,
+choose one from the picker. After loading a session, choose a stream explicitly.
+**Streams** also lets you cycle the teaching input if you want to use another
+connected keyboard. A [Rig footswitch](midi-trigger-mapping.md#arp-footswitch)
+can perform both presses.
+
+Play C, D, C♯ and B, lifting each key before the next. These four steps play
+the lowest, third and second pitches of each recorded chord, then a rest.
+The eleven keys C through B♭ select positions in ascending chromatic order,
+in any octave. Overlap fingers to build one step. Each position keeps its
+strongest attack in that shape. Mixing B with other notes discards the shape.
+Take as long as you like. **Backspace** removes a pending shape or the last
+step. **Esc** cancels. A phrase holds up to 32 steps.
+
+Press **ARP** again to include any held shape and return the keyboard to live
+play. The pattern follows the loop phase and affects all layers fed by that
+stream. Use the row's **ON/OFF** control to hear the original performance.
+**Ctrl+Z** in the performance window undoes a phrase edit. Unfreeze a printed
+destination before changing its pattern.
+
+To change the speed, select the owning take at Take depth and hold **Ctrl**.
+Check for **Take (1)** before dragging **DIV**. Each cell advances one step,
+even with snapping off. This changes every ARP on the take and may also
+resnap inherited source notes. See [MIDI editing](loop-grid-editor.md#midi-editing)
+for gate and single-step changes.
 
 ### Selection and mouse/touch gestures
 

@@ -183,7 +183,15 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 		_selectionPanel->Draw(ctx);
 	}
 	_arp.TransferUndo(_undoHistory);
-	if (!_popupManager.IsOpen()) _arp.Draw(ctx, _size, _cursorPos, _editor->TargetMidiLoop());
+	if (!_popupManager.IsOpen())
+	{
+		int top = static_cast<int>(_size.Height);
+		if (!loopEditorEngaged)
+			for (const auto& bounds : {_selectionPanel->TopPanelLayout().PresentedBounds,
+				_hudPanel ? _hudPanel->OccupiedTopStripBounds() : Rect2d{}})
+				if (!bounds.IsEmpty()) top = std::min(top, bounds.Bottom);
+		_arp.Draw(ctx, _size, _cursorPos, _editor->TargetMidiLoop(), top);
+	}
 	_popupManager.Draw(ctx);
 
 	_compositor.EndOverlay(glCtx);

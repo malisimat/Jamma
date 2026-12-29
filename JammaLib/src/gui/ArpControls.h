@@ -38,12 +38,15 @@ namespace gui
 			std::mutex& Mutex;
 		};
 	public:
-		void Pump(std::mutex& mutex, const Stations&, const engine::RigSnapshot&, io::IoInputSubsystem&, bool blocked);
+		std::shared_ptr<midi::ArpReservation> Reservation = std::make_shared<midi::ArpReservation>();
+		void Context(bool modal, bool editor);
+		void Refresh(const Stations&);
+		void Pump(std::mutex& mutex, const Stations&, const engine::RigSnapshot&, midi::MidiRouter::ArpPorts ports, bool blocked);
 		void Cancel(std::string reason = {});
 		void Reset(bool session = false);
 		bool Key(const actions::KeyAction&, bool contextual);
 		bool Touch(const actions::TouchAction&);
-		void Draw(base::DrawContext&, utils::Size2d, utils::Position2d, const std::shared_ptr<midi::MidiLoop>& editor);
+		void Draw(base::DrawContext&, utils::Size2d, utils::Position2d, const std::shared_ptr<midi::MidiLoop>& editor, int top);
 		void Init(resources::ResourceLib&, bool force);
 		void Release();
 		void TransferUndo(actions::ActionUndoHistory& history);
@@ -55,11 +58,11 @@ namespace gui
 		enum class Command { Badge, Quick, List, Learn, Power, Input, Gate, Replace, Cancel, Page };
 		struct Hit { int X, Y, W, H; Command Action; Target Row; unsigned Step; };
 		void Run(const Hit&);
-		void Start(const Target&, bool quick);
+		void Start(const Target&, bool prepareOnly);
+		void Disarm();
 		void Drain();
 		void Change(const Target&, const Pattern&);
-		void Refresh(const Stations&);
-		static std::string Layers(const Target&);
+		bool _modal = false, _editor = false;
 		std::string Status(const Target&) const;
 		std::shared_ptr<Port> Input(const Target&) const;
 		bool Active() const;

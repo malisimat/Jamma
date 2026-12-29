@@ -59,6 +59,16 @@ Rig files support multiple configured MIDI input devices. MIDI activation and di
 - **Matching**: Hardware names are matched exactly against MIDI input names; `default` selects the first unclaimed input. Startup logs report unavailable devices while retaining their configured selections.
 - **Overlap**: Controls and capture may use the same registry ID. Shared bindings may reach multiple triggers; within one trigger, the earliest defined binding wins and a later conflicting binding is discarded with a warning.
 
+## ARP footswitch
+
+For an optional momentary [Quick ARP](performance-console.md#teach-a-midi-part-an-arpeggio)
+switch, add both `"arpDevice": "keys-a"` and `"arpCC": 81` to the existing
+`settings.midi` object. Use the input's registry ID and a free controller
+number from 0 to 127, excluding sustain (64). A trigger using either edge
+of that controller on the device conflicts with this binding. The switch
+works across channels. Values 64–127 press it once and 0–63 re-arm it.
+Both edges are reserved. Omit both fields to remove the binding.
+
 ## Trigger predelay
 
 Each trigger may specify signed fractional `preDelayMs` in `[-200, 200]`;

@@ -385,7 +385,8 @@ namespace engine
 		void Play(unsigned long index,
 			unsigned long loopLength,
 			unsigned int endRecordSamps,
-			int midiQuantisationErrorSamps = 0, bool deferFirstMasterActivation = false, unsigned int outputAdvanceSamps = 0);
+			int midiQuantisationErrorSamps = 0, bool deferFirstMasterActivation = false, unsigned int outputAdvanceSamps = 0,
+			std::optional<std::uint32_t> closeSample = {});
 		bool FirstMasterActivationPending() const noexcept
 			{ return _firstMasterActivationPending.load(std::memory_order_acquire); }
 		bool ActivateFirstMasterMidiAtAudioBoundary(std::int64_t triggerPositionSamps, std::uint32_t recordOrigin) noexcept;
@@ -521,6 +522,7 @@ namespace engine
 			bool Closing;
 		};
 		std::vector<ArpStream> ArpStreams() const;
+		bool ArpFrozen(const midi::MidiLoop& stream) const;
 		bool PublishArp(const std::shared_ptr<midi::MidiLoop>& loop, const std::optional<midi::ArpPattern>& pattern);
 		bool PublishMidiEdit(const std::shared_ptr<midi::MidiLoop>& loop,
 			const midi::MidiLoop::EditState& edit,

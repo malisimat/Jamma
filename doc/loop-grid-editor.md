@@ -20,6 +20,19 @@ The loop grid editor opens one completed audio or MIDI loop as a flattened, time
 
 Edits commit once on release. Escape, lost pointer capture, or a changed edit target cancels an in-progress gesture. MIDI events that cannot be mapped unambiguously to source notes are left unchanged.
 
+### ARP on the selected stream
+
+**ARP Learn** starts a fresh [phrase](performance-console.md#teach-a-midi-part-an-arpeggio).
+To replace one step, click its column, play one shape or a B rest, then
+press **ARP** to finish. **Gate** cycles through 25%, 50%, 75% and 100%.
+The highlight follows the stream position. The take's **DIV** controls all
+of its arpeggios. A loop-level DIV override affects source snapping only.
+
+The editor and JAM sidecar retain the original notes and velocities. The JAM
+manifest stores the phrase, gate and power state. Project export and freeze
+use the audible version. An overdub inherits the phrase on the corresponding
+replacement stream.
+
 ## Audio spectral editing
 
 On the audio surface, left-drag boosts and right-drag cuts. Alt-left-drag sweeps

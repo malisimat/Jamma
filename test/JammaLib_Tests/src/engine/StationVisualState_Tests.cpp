@@ -7,6 +7,7 @@
 #include "engine/Station.h"
 #include "engine/Trigger.h"
 #include "midi/MidiLoop.h"
+#include "gui/ArpControls.h"
 #include "utils/Timer.h"
 
 using actions::TriggerAction;
@@ -454,4 +455,71 @@ TEST(StationVisualState, ImmutableMembershipRemainsSafeAcrossPendingAdditionAndR
 	ASSERT_EQ(1u, oldMembership.size());
 	EXPECT_EQ(started.TargetId, oldMembership.front()->Id());
 	EXPECT_EQ(engine::LoopTake::PresentationMode::Inactive, oldMembership.front()->GetPresentation().Mode);
+}
+
+TEST(StationVisualState, QuickArpPinsClosingPartThroughLateIngressAndYieldsToNewRecording)
+{
+	const auto older = MakeStation("older"), newer = MakeStation("newer");
+	const auto keys = std::make_shared<midi::ArpInput>();
+	gui::ArpControls arp;
+	std::mutex mutex;
+	engine::RigSnapshot rig;
+	rig.Revision = 7;
+	rig.Rig.User.Midi.ArpDevice = "Keys";
+	rig.Rig.User.Midi.ArpCC = 81;
+	auto pump = [&] { arp.Pump(mutex, {newer, older}, rig, {{"Keys", keys}}, false); };
+	auto pedal = [&] {
+		EXPECT_TRUE(keys->Divert({0, 0xb0, 81, 127}, 7));
+		EXPECT_TRUE(keys->Divert({0, 0xb0, 81, 0}, 7));
+	};
+	auto start = MakeTriggerAction(TriggerAction::TRIGGER_REC_START);
+	start.MidiSample = 0u;
+	start.MidiInputDevices = {"Keys"};
+	for (const auto& bus : {older, newer})
+	{
+		bus->SetArpReservation(arp.Reservation);
+		const auto result = bus->OnAction(start);
+		ASSERT_TRUE(result.IsEaten);
+		bus->CommitChanges();
+		const auto length = bus == older ? 4000u : 8000u;
+		auto stop = MakeTriggerAction(TriggerAction::TRIGGER_REC_END, length);
+		stop.MidiSample = length;
+		stop.TargetId = result.TargetId;
+		ASSERT_TRUE(bus->OnAction(stop).IsEaten);
+	}
+	pump();
+	pedal();
+	const auto tap = midi::MidiEvent::MakeNoteOn(0, 3, 60, 117);
+	ASSERT_TRUE(keys->Divert(tap, 7));
+	pedal();
+	ASSERT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOff(0, 3, 60), 7));
+	EXPECT_FALSE(keys->Divert(midi::MidiEvent::MakeNoteOn(0, 4, 67, 90), 7));
+	EXPECT_FALSE(keys->Divert(midi::MidiEvent::MakeNoteOff(0, 4, 67), 7));
+	pump();
+	for (const auto& bus : {newer, older})
+	{
+		const auto take = bus->GetLoopTakes().front();
+		ASSERT_TRUE(take->RecordMidiEvent(midi::MidiEvent::MakeNoteOn(100, 3, 64, 80), "Keys", 8000));
+		ASSERT_TRUE(take->RecordMidiEvent(midi::MidiEvent::MakeNoteOff(2000, 3, 64), "Keys", 8000));
+		bus->CompleteMidiIngressPump(13000);
+		pump();
+	}
+	const auto stream = newer->GetLoopTakes().front()->GetMidiLoops()[3];
+	ASSERT_TRUE(stream->Arp());
+	EXPECT_EQ(117, stream->Arp()->Steps[0].Velocity[0]);
+	EXPECT_FALSE(older->GetLoopTakes().front()->GetMidiLoops()[3]->Arp());
+	actions::ActionUndoHistory history;
+	arp.TransferUndo(history);
+	ASSERT_TRUE(history.Undo());
+	EXPECT_FALSE(stream->Arp());
+	ASSERT_TRUE(history.Redo());
+	ASSERT_TRUE(stream->Arp());
+	EXPECT_EQ(117, stream->Arp()->Steps[0].Velocity[0]);
+	pump();
+	pedal();
+	EXPECT_TRUE(keys->Divert(tap, 7));
+	start.MidiSample = 15000;
+	ASSERT_TRUE(older->OnAction(start).IsEaten);
+	EXPECT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOff(0, 3, 60), 7));
+	EXPECT_FALSE(keys->Divert(tap, 7));
 }

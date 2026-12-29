@@ -2822,7 +2822,8 @@ std::uint32_t LoopTake::ResolveMidiRecordSampleFromTrigger(
 void LoopTake::Play(unsigned long index,
 	unsigned long loopLength,
 	unsigned int endRecordSamps,
-	int midiQuantisationErrorSamps, bool deferFirstMasterActivation, unsigned int outputAdvanceSamps)
+	int midiQuantisationErrorSamps, bool deferFirstMasterActivation, unsigned int outputAdvanceSamps,
+	std::optional<std::uint32_t> closeSample)
 {
 	std::scoped_lock midiLock(_midiCaptureMutex);
 
@@ -2908,7 +2909,9 @@ void LoopTake::Play(unsigned long index,
     if (_triggerCaptureConfigured && !_midiLoops.empty())
     {
         // Device time preserves close order across independently delayed finalisers.
-		_arpClose = 1 + std::max<std::uint64_t>(CaptureBoundarySample(), _captureRateDeviceAnchor.load());
+		const auto anchor = _captureRateDeviceAnchor.load();
+		const auto edge = closeSample.value_or(CaptureBoundarySample());
+		_arpClose = 1 + (anchor ? anchor + midi::MidiSampleDelta(edge, static_cast<std::uint32_t>(anchor)) : edge);
 		_midiCaptureCloseRequested = true;
         _midiCaptureFinalLength = loopLength;
         _midiCaptureFinalIndex = index;
@@ -5213,13 +5216,20 @@ std::vector<LoopTake::ArpStream> LoopTake::ArpStreams() const
 	return result;
 }
 
+bool LoopTake::ArpFrozen(const midi::MidiLoop& stream) const
+{
+	if (auto station = _routingStation.lock(); station && (station->HasFrozenRack() || station->FrozenMidiInput(stream)))
+		return true;
+	if (const auto chain = PreparedVstChain(); chain && chain->Freeze().Frozen()) return true;
+	for (const auto& rack : _midiStreamRacks)
+		if (rack.Stream.get() == &stream && rack.Chain && rack.Chain->Freeze().Frozen()) return true;
+	return false;
+}
+
 bool LoopTake::PublishArp(const std::shared_ptr<midi::MidiLoop>& loop, const std::optional<midi::ArpPattern>& pattern)
 {
 	std::scoped_lock lock(_midiCaptureMutex);
-	if (const auto chain = PreparedVstChain(); chain && chain->Freeze().Frozen()) return false;
-	for (const auto& rack : _midiStreamRacks)
-		if (rack.Stream == loop && rack.Chain && rack.Chain->Freeze().Frozen()) return false;
-	if (!HasSettledPlayback() || !loop || !std::ranges::count(_midiLoops, loop) || !loop->SetArp(pattern))
+	if (!HasSettledPlayback() || !loop || ArpFrozen(*loop) || !std::ranges::count(_midiLoops, loop) || !loop->SetArp(pattern))
 		return false;
 	_changesMade = true;
 	return true;

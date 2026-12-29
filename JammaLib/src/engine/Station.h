@@ -30,6 +30,7 @@
 #include "../io/InitFile.h"
 #include "../midi/MidiDelivery.h"
 #include "../midi/CaptureHistory.h"
+#include "../midi/ArpInput.h"
 #include "../midi/AutomationPlayback.h"
 #include "../midi/MidiChannelRoute.h"
 #include "../vst/VstChain.h"
@@ -114,6 +115,9 @@ namespace engine
 		// Presentation query: callers serialize take membership with the scene lock.
 		bool AllTakesMuted() const;
 		bool HasFrozenRack() const;
+		void SetArpReservation(const std::shared_ptr<midi::ArpReservation>& reservation) { _arpReservation = reservation; }
+		bool FrozenMidiInput(const midi::MidiLoop& stream) const;
+		std::string MidiDestinationNames(const midi::MidiLoop& stream, unsigned channel) const;
 		bool IsMuted() const override { return RetainedMuted(); }
 		bool RetainedMuted() const noexcept { return _retainedMute->load(std::memory_order_acquire); }
 		void SetRetainedMuted(bool muted) noexcept { _retainedMute->store(muted, std::memory_order_release); }
@@ -598,6 +602,7 @@ namespace engine
 		midi::MidiDelivery _midiDelivery;
 		std::string _midiRoutingDiagnostic; // Structural owner; rendered topology remains coherent on admission failure.
 		bool _midiBlockDiscontinuity = false; // Callback-only bounded-borrow recovery.
+		std::weak_ptr<midi::ArpReservation> _arpReservation;
 		midi::CaptureHistory _captureHistory;
 		// Coherent correspondence: callback writes, structural owner reads via
 		// the existing Timer observation plus this device boundary publication.

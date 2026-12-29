@@ -301,6 +301,7 @@ namespace engine
 		void _RestoreGroupSelectionDepthLocked();
 		// Selection helpers require _sceneMutex throughout hierarchy access.
 		gui::Workspace::InputPresentation _WorkspaceInputPresentation() const;
+		void _UpdateArpContextLocked();
 		void _CompleteWorkspaceInput();
 		SessionControl::Effects _ControlEffects();
 		bool _RequestSettingsPage(gui::SettingsPage current, gui::SettingsPage requested);

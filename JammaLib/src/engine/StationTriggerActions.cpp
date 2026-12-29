@@ -233,6 +233,8 @@ ActionResult Station::TriggerOperation::StartCapture()
 
 	// All rejection paths above have finished. Playback rejoins on the
 	// next render boundary, independently of trigger delays or quantisation.
+	if (captureMidi)
+		if (auto lesson = _station._arpReservation.lock()) lesson->Recording(_action.MidiInputDevices);
 	FreezeOperation::WakeForRecording(_station, source.get());
 	auto take = _station.AddTake();
 	take->ConfigureTriggerCapture(*timing);
@@ -415,7 +417,9 @@ ActionResult Station::TriggerOperation::FinishCapture()
 	{
 		const auto midiBefore = overdub ? 0ul : _target->MidiPlayIndex();
 		const auto midiError = midiInitialPhase ? static_cast<int>(*midiInitialPhase) : errorSamps;
-		_target->Play(playPos, length, endTail, midiError, static_cast<bool>(firstSeed), outputLatency);
+		if (!_target->GetMidiLoops().empty())
+			if (auto lesson = _station._arpReservation.lock()) lesson->Closing();
+		_target->Play(playPos, length, endTail, midiError, static_cast<bool>(firstSeed), outputLatency, _action.MidiSample);
 		if (firstSeed)
 			_station._firstMasterRecording.store(std::make_shared<const FirstMasterRecording>(
 				FirstMasterRecording{*firstSeed, _target, activeClock}));
@@ -437,6 +441,9 @@ ActionResult Station::TriggerOperation::Punch()
 	const bool entering = _action.ActionType == TriggerAction::TRIGGER_PUNCHIN_START;
 	if (entering)
 	{
+		if (_action.ApplyToTargetMidi && _target)
+			if (auto lesson = _station._arpReservation.lock())
+				for (const auto& row : _target->ArpStreams()) lesson->Recording({row.Device});
 		FreezeOperation::WakeForRecording(_station, _target.get());
 		if (const auto source = _station._TryGetTake(_action.SourceId))
 			FreezeOperation::WakeForRecording(_station, source->get());
