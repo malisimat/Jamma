@@ -324,6 +324,7 @@ namespace engine
 		std::string _RequestStationRenameLocked(const std::shared_ptr<Station>& station,
 			std::uint64_t revision, const std::string& name);
 		bool _JobReceiverAvailableLocked(const std::shared_ptr<base::ActionReceiver>& receiver) const;
+		void _RequestMoveLocked(const gui::MoveGesture::Request& move);
 		bool _StationManagementAvailableLocked() const;
 
 		// Pass a locked station list or a snapshot; remote updates can erase entries.

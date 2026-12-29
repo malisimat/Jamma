@@ -21,6 +21,8 @@ namespace actions
 		void Clear();
 		void Remove(const std::shared_ptr<base::ActionUndo>& action);
 
+		// An asynchronous command must stay on the stack until acknowledged.
+		std::shared_ptr<base::ActionUndo> NextUndo() const { return _history.empty() ? nullptr : _history.back(); }
 		bool Undo();
 		bool Redo();
 

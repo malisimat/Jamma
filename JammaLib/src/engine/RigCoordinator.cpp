@@ -318,7 +318,7 @@ RigCoordinator::EditResult RigCoordinator::SubmitStationRename(
 }
 
 RigCoordinator::EditResult RigCoordinator::SubmitInventory(
-	const std::vector<std::shared_ptr<Station>>& stations, std::shared_ptr<Station> removed)
+	const std::vector<std::shared_ptr<Station>>& stations, std::shared_ptr<Station> removed, bool reorder)
 {
 	bool enabled = true;
 	if (!_editsEnabled.compare_exchange_strong(enabled, false, std::memory_order_acq_rel)) return EditResult::EditsDisabled;
@@ -327,8 +327,17 @@ RigCoordinator::EditResult RigCoordinator::SubmitInventory(
 	{ _editsEnabled.store(false, std::memory_order_release); return EditResult::TransitionRejected; }
 	auto rig = accepted->Rig;
 	std::vector<io::JamFile::Station> descriptors;
-	for (const auto& station : stations) { io::JamFile::Station descriptor; descriptor.Name = station->Name(); descriptors.push_back(std::move(descriptor)); }
-	for (size_t i = 0; i < rig.Triggers.size(); ++i)
+	for (const auto& station : stations)
+	{
+		// Connected users remain in the audio suffix but are never local rig targets.
+		if (reorder && station->IsRemote()) continue;
+		io::JamFile::Station descriptor{};
+		descriptor.Name = station->Name();
+		descriptors.push_back(std::move(descriptor));
+	}
+	// A reorder preserves even unresolved target text. Only membership
+	// changes can require detaching or normalising a previous target.
+	for (size_t i = 0; !reorder && i < rig.Triggers.size(); ++i)
 	{
 		const auto& route = accepted->Triggers[i];
 		const auto receiver = route.BoundReceiver;
@@ -347,7 +356,9 @@ RigCoordinator::EditResult RigCoordinator::SubmitInventory(
 	{
 		const auto receiver = accepted->Triggers[i].BoundReceiver;
 		const auto expected = std::find(stations.begin(), stations.end(), receiver) == stations.end() ? nullptr : receiver;
-		if (snapshot->Triggers[i].BoundReceiver != expected)
+		if (snapshot->Triggers[i].BoundReceiver != expected || (reorder &&
+			(expected != receiver || snapshot->Triggers[i].Instance != accepted->Triggers[i].Instance ||
+			 snapshot->Rig.Triggers[i].StationTarget != accepted->Rig.Triggers[i].StationTarget)))
 		{ _editsEnabled.store(true, std::memory_order_release); return EditResult::ValidationFailed; }
 	}
 	auto prepared = std::const_pointer_cast<RigSnapshot>(snapshot);

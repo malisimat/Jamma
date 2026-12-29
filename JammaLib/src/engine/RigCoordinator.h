@@ -49,7 +49,7 @@ namespace engine
 			std::uint64_t expectedRevision, const std::string& name);
 		// Serialized Scene owner, off callback. Normalize against the old inventory.
 		EditResult SubmitInventory(const std::vector<std::shared_ptr<Station>>& stations,
-			std::shared_ptr<Station> removed = {});
+			std::shared_ptr<Station> removed = {}, bool reorder = false);
 		// Refresh source availability after the audio stream and MIDI inputs actually open.
 		SnapshotPtr RefreshRuntimeAvailability(unsigned int availableAdcChannels,
 			std::vector<std::string> availableMidiDevices,

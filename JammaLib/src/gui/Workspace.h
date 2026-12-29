@@ -149,7 +149,7 @@ namespace gui
 		bool OverdubSourceDragActive() const noexcept { return _overdubSourceDrag.has_value(); }
 		bool MoveOwnsKey(unsigned int key) const
 		{
-			return (_move.Captured() && (key == 27u || key == 9u || key == 'E')) || (_move.Busy() && key == 'Z');
+			return (_move.Captured() && (key == 27u || key == 9u || key == 'E')) || ((_move.Busy() || _undoingMove) && key == 'Z');
 		}
 		bool HasPointerCapture() const noexcept { return _pointer.HasCapture() || _move.Captured(); }
 		bool QuantisationOwnsPointer() const noexcept { return _interaction.OwnsPointer(); }
@@ -188,12 +188,8 @@ namespace gui
 		bool OwnsBackgroundClick() const { return _selector->OwnsBackgroundClick(); }
 		const std::shared_ptr<GuiPopup>& StationRemovalConfirmation() const { return _stationDeleteDialog; }
 		void ApplyControlPresentation(engine::SessionControl::Presentation presentation, const std::shared_ptr<base::ActionReceiver>& receiver);
-		void CompleteMoveLocked(bool accepted, std::string reason = {})
-		{
-			_move.Complete(accepted, *_hudPanel);
-			if (!reason.empty()) SetFeedback(std::move(reason));
-			_pointer.InvalidateHover();
-		}
+		void CompleteMoveLocked(bool accepted, std::string reason = {}, bool obsolete = false);
+		void LayoutStationsLocked(const MoveGesture::Stations& stations, bool reorder, const std::shared_ptr<engine::Station>& added = {});
 		InputCommands TakeInputCommands() { return std::exchange(_inputCommands, {}); }
 		actions::ActionResult OnTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
 		actions::ActionResult OnMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
@@ -292,6 +288,13 @@ namespace gui
 		void _CancelOverdubSourceDrag();
 		bool _OverdubSourceDragCurrentLocked(const std::vector<std::shared_ptr<engine::Station>>& stations) const;
 		std::optional<actions::ActionResult> _RouteOverdubSourceTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
+		class MoveUndo final : public base::ActionUndo
+		{
+		public:
+			explicit MoveUndo(const MoveGesture::Request& move) : ActionUndo(std::weak_ptr<base::ActionSender>{}), Inverse(move.Inverse()) {}
+			MoveGesture::Request Inverse;
+		};
+		std::shared_ptr<MoveUndo> _undoingMove;
 		MoveGesture _move;
 		bool _MoveBlocked(const InputPresentation& presentation) const;
 		MuteMarquee _muteMarquee;

@@ -6,6 +6,33 @@ using namespace gui;
 using actions::TouchAction;
 using actions::TouchMoveAction;
 
+bool MoveGesture::Request::ChangedPermutation() const
+{
+	if (Order.size() != Items.size()) return false;
+	std::vector<bool> seen(Order.size());
+	bool changed = false;
+	for (size_t i = 0; i < Order.size(); ++i)
+	{
+		const auto index = static_cast<size_t>(Order[i]);
+		if (index >= seen.size() || seen[index]) return false;
+		seen[index] = true;
+		changed |= index != i;
+	}
+	return changed;
+}
+
+MoveGesture::Request MoveGesture::Request::Inverse() const
+{
+	auto inverse = *this;
+	inverse.Undo = true;
+	for (size_t i = 0; i < Order.size(); ++i)
+	{
+		inverse.Items[i] = Items[Order[i]];
+		inverse.Order[Order[i]] = static_cast<int>(i);
+	}
+	return inverse;
+}
+
 bool MoveGesture::Request::Matches(const Stations& stations) const
 {
 	if (List == Kind::Takes)
@@ -203,7 +230,24 @@ bool MoveGesture::Advance(float elapsed, utils::Size2d viewport, GuiHud& hud)
 		{
 			_edgeTime = 0;
 			const int scroll = List() == Kind::Triggers ? hud.ScrollTriggers(direction * 48) : 0;
-			if (scroll ? _slots->Travel(static_cast<float>(scroll)) : _slots->Step(direction)) _Target(false);
+			if (scroll ? _slots->Travel(static_cast<float>(scroll)) : _slots->Step(direction))
+			{
+				_Target(false);
+				// Pan only on held-edge steps. The press ruler never uses the
+				// moving camera or the current interpolated neighbour positions.
+				if (List() == Kind::Stations)
+				{
+					const auto slot = static_cast<size_t>(_grabbed + static_cast<int>(_target[_grabbed]));
+					if (auto station = std::static_pointer_cast<engine::Station>(_request.Items[slot].Owner.lock()))
+						_reveal = station->ModelPosition();
+				}
+				else if (List() == Kind::Takes)
+					if (const auto station = _request.Parent.lock())
+					{
+						_reveal = station->ModelPosition();
+						_reveal->Y += (_grabbed + _target[_grabbed]) * _spacing * static_cast<float>(station->ModelScale());
+					}
+			}
 		}
 	}
 	_elapsed += elapsed;

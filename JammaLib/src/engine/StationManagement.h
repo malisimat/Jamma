@@ -11,6 +11,7 @@ namespace engine
 	{
 	public:
 		enum class Validation { Ready, Confirm, Stale, FinalStation, Busy, Limit };
+		bool Reordering = false;
 		bool Busy() const noexcept { return static_cast<bool>(Candidate); }
 		Validation Validate(const std::vector<std::shared_ptr<Station>>& stations,
 			std::uint64_t revision, bool consent) const
@@ -24,7 +25,7 @@ namespace engine
 		static size_t LocalCount(const std::vector<std::shared_ptr<Station>>& stations)
 		{ return std::count_if(stations.begin(), stations.end(), [](const auto& s) { return s && !s->IsRemote(); }); }
 		void Cancel() { Target.reset(); Revision = 0u; }
-		void Finish() { Candidate.reset(); Added.reset(); Cancel(); CancellationStarted = Committed = Confirmed = NeedsConfirmation = Failed = false; }
+		void Finish() { Candidate.reset(); Added.reset(); Cancel(); Reordering = false; CancellationStarted = Committed = Confirmed = NeedsConfirmation = Failed = false; }
 		std::shared_ptr<Station> Target;
 		std::uint64_t Revision = 0u;
 		RigCoordinator::SnapshotPtr Candidate;

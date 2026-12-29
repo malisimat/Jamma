@@ -31,10 +31,14 @@ namespace gui
 			std::weak_ptr<engine::Station> Parent;
 			std::vector<std::weak_ptr<engine::Station>> Remote;
 			std::uint64_t RigRevision = 0, Membership = 0, DisplayRevision = 0;
+			bool Undo = false;
+			bool ChangedPermutation() const;
+			Request Inverse() const;
 			bool Matches(const Stations& stations) const;
 		};
 		bool Captured() const { return _state == State::Pressed || _state == State::Dragging; }
 		bool Pending() const { return _state == State::AwaitingAcceptance; }
+		const Request& Submitted() const { return _request; }
 		bool Busy() const { return _slots.has_value(); }
 		Kind List() const { return _request.List; }
 		bool ConsumeRelease(const actions::TouchAction& action);
@@ -45,6 +49,7 @@ namespace gui
 		std::optional<Request> Release(const actions::TouchAction& action);
 		void Cancel();
 		void Complete(bool accepted, GuiHud& hud);
+		std::optional<utils::Position3d> TakeReveal() { return std::exchange(_reveal, {}); }
 		bool Advance(float elapsed, utils::Size2d viewport, GuiHud& hud);
 	private:
 		enum class State { Idle, Pressed, Dragging, AwaitingAcceptance };
@@ -58,6 +63,7 @@ namespace gui
 		std::optional<MoveSlots> _slots;
 		int _grabbed = 0, _pointer = 0;
 		bool _consumeRelease = false;
+		std::optional<utils::Position3d> _reveal;
 		float _edgeTime = 0, _elapsed = 0, _spacing = 0;
 		std::vector<float> _from, _drawn, _target;
 	};

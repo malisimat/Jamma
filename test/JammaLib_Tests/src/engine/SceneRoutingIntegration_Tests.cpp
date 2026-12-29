@@ -575,6 +575,18 @@ namespace engine
                 scene._quantisation, scene._globalMidiQuantState, scene._transportOffsetLoopFrac,
                 scene._userConfig, scene._audioEngine->GetStreamParams(), nullptr, scene._sceneMutex, nullptr, directory);
         }
+        static std::vector<utils::Position2d> MoveGrips(Scene& scene, bool takes = false)
+        {
+            std::scoped_lock lock(scene._sceneMutex);
+            auto& controls = gui::WorkspaceTestAccess::StationControls(*scene._workspace);
+            const auto view = glm::scale(glm::mat4(1.0f), glm::vec3(0.0005f, 0.001f, 0.001f));
+            controls.Update(scene._stations, view, {1200, 800}, true, !takes, takes,
+                scene._StationManagementAvailableLocked(), takes);
+            std::vector<utils::Position2d> points;
+            for (const auto& grip : controls.Grips())
+                if (grip.IsTake == takes) points.push_back(grip.Button->Position() + utils::Position2d{20, 18});
+            return points;
+        }
         static void Manage(Scene& scene, bool prepend, std::shared_ptr<Station> remove = {})
         {
 			// Existing topology tests have no render pump; finish the previous
@@ -1989,6 +2001,76 @@ TEST_F(SceneRoutingIntegrationTest, PhaseSliderSceneCaptureFocusLossRestoresAcce
  scene->OnAction(press); // Delayed release must not replay a canceled phase preview.
  EXPECT_DOUBLE_EQ(0.125, field->Value());
  exclusion.unlock(); scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, StationGripCommitsOncePreservesRoutesRoundTripsAndUndoes)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B"), Station("C")},
+		{Trigger("record", "A"), Trigger("missing", "Gone"), Trigger("unbound", "")});
+	ASSERT_TRUE(scene);
+	scene->SetSize({1200, 800});
+	engine::StationParams remoteParams;
+	remoteParams.Name = "A"; // Must not make the local rig target ambiguous.
+	remoteParams.Size = {160u, 320u};
+	remoteParams.ModelPosition = {1800, 0, 0};
+	auto remote = std::make_shared<engine::RemoteSelectionStation>(remoteParams,
+		engine::Station::GetMixerParams(remoteParams.Size, audio::MergeMixBehaviourParams{}));
+	Access::AddStation(*scene, remote);
+	const auto before = scene->SnapshotStations();
+	const auto old = scene->AcceptedRigSnapshot();
+	before[1]->Select();
+	actions::KeyAction ctrl;
+	ctrl.KeyChar = VK_CONTROL;
+	ctrl.KeyActionType = actions::KeyAction::KEY_DOWN;
+	scene->OnAction(ctrl);
+	const auto points = Access::MoveGrips(*scene);
+	ASSERT_EQ(3u, points.size());
+	ASSERT_TRUE(scene->OnAction(test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN, points[0], 0, 1)).IsEaten);
+	ASSERT_TRUE(scene->OnAction(test::MakeSceneTouchMove(points[2], 1)).IsEaten);
+	EXPECT_FLOAT_EQ(before[2]->ModelPosition().X, before[0]->PresentationModelPosition().X);
+	EXPECT_EQ(before, scene->SnapshotStations());
+	ctrl.KeyActionType = actions::KeyAction::KEY_UP;
+	scene->OnAction(ctrl);
+	ASSERT_TRUE(scene->OnAction(test::MakeSceneTouch(actions::TouchAction::TOUCH_UP, points[2], 0, 0)).IsEaten);
+	Settle(scene);
+	const auto after = scene->SnapshotStations();
+	ASSERT_EQ((std::vector{before[1], before[2], before[0], before[3]}), after);
+	EXPECT_TRUE(before[1]->IsSelected());
+	EXPECT_FLOAT_EQ(1800.0f, remote->ModelPosition().X);
+	EXPECT_EQ(before[0], old->Stations->front());
+	const auto accepted = scene->AcceptedRigSnapshot();
+	EXPECT_EQ(old->Revision + 1, accepted->Revision);
+	for (size_t i = 0; i < old->Triggers.size(); ++i)
+	{
+		EXPECT_EQ(old->Triggers[i].Instance, accepted->Triggers[i].Instance);
+		EXPECT_EQ(old->Triggers[i].BoundReceiver, accepted->Triggers[i].BoundReceiver);
+		EXPECT_EQ(old->Rig.Triggers[i].StationTarget, accepted->Rig.Triggers[i].StationTarget);
+	}
+	EXPECT_EQ(2u, accepted->Triggers[0].StationIndex);
+	ScopedMuteDirectory directory("station-order-");
+	ASSERT_TRUE(Access::Export(*scene, directory.Path.wstring()));
+	std::ifstream file(directory.Path / "session.jam");
+	std::stringstream json;
+	json << file.rdbuf();
+	const auto jam = io::JamFile::FromStream(std::move(json));
+	ASSERT_TRUE(jam);
+	auto restored = engine::Scene::FromFile(engine::SceneParams({""}, {}, {640u, 480u}), *jam, accepted->Rig, directory.Path.wstring());
+	ASSERT_TRUE(restored);
+	EXPECT_EQ(after[0]->Id(), (*restored)->SnapshotStations()[0]->Id());
+	EXPECT_EQ(before[0]->Id(), (*restored)->SnapshotStations()[2]->Id());
+	EXPECT_EQ((*restored)->SnapshotStations()[2], (*restored)->AcceptedRigSnapshot()->Triggers[0].BoundReceiver);
+	(*restored)->Shutdown();
+
+	Access::FinishMotion(*scene);
+	actions::KeyAction undo;
+	undo.KeyChar = 'Z';
+	undo.KeyActionType = actions::KeyAction::KEY_UP;
+	undo.Modifiers = base::Action::MODIFIER_CTRL;
+	ASSERT_TRUE(scene->OnAction(undo).IsEaten);
+	Settle(scene);
+	EXPECT_EQ(before, scene->SnapshotStations());
+	scene->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, StationMotionPreservesFinalTopologyAndAppendLeavesSurvivorsStill)

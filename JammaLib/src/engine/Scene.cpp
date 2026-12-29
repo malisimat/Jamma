@@ -2001,6 +2001,33 @@ bool Scene::_StationManagementAvailableLocked() const
 		!_workspace->HasPointerCapture() && (!_workspace->Hud() || !_workspace->Hud()->HasCableDrag());
 }
 
+void Scene::_RequestMoveLocked(const gui::MoveGesture::Request& move)
+{
+	using Kind = gui::MoveGesture::Kind;
+	const auto accepted = _rigCoordinator.Accepted();
+	if (!accepted || accepted->Revision != move.RigRevision || !_StationManagementAvailableLocked() ||
+		_isSceneQuitting.load(std::memory_order_acquire))
+		return _workspace->CompleteMoveLocked(false, "Move unavailable while the session is busy.");
+	if (!move.ChangedPermutation() || !move.Matches(_stations))
+		return _workspace->CompleteMoveLocked(false, "Items changed. Move cancelled.", true);
+	if (move.List != Kind::Stations) return _workspace->CompleteMoveLocked(false, "Move unavailable.");
+	auto candidate = _stations;
+	for (size_t i = 0; i < move.Order.size(); ++i) candidate[i] = _stations[move.Order[i]];
+	if (_audioEngine->AppliedRigRevision() != accepted->Revision ||
+		_rigCoordinator.SubmitInventory(candidate, {}, true) != RigCoordinator::EditResult::Pending)
+		return _workspace->CompleteMoveLocked(false, "Station routing changed. Move cancelled.");
+	const auto staged = _rigCoordinator.Staged();
+	if (!_inputSubsystem->RequestCloseRigTriggerInputFromUi(accepted->Revision))
+	{
+		_rigCoordinator.CompleteTransition(staged->Revision, false, {});
+		return _workspace->CompleteMoveLocked(false, "Trigger input busy. Retry the move.");
+	}
+	_stationManagement.Cancel();
+	_stationManagement.Candidate = staged;
+	_stationManagement.Reordering = true;
+	_rigTransitionRequestedRevision = 0u;
+}
+
 void Scene::_RequestStationControl(gui::GuiStationControls::Intent intent)
 {
 	if (intent.Remove)
@@ -2112,6 +2139,7 @@ void Scene::_CommitStationMembershipLocked()
 {
 	if (_stationManagement.Failed)
 	{
+		if (_stationManagement.Reordering) _workspace->CompleteMoveLocked(false);
 		if (_stationManagement.Added)
 		{ _stationManagement.Added->ReleaseResources(); _stationManagement.Added->DetachGuiOwnershipForRetirement(); }
 		if (_stationManagement.Target) _stationManagement.Target->SetMembershipRemoving(false);
@@ -2136,11 +2164,18 @@ void Scene::_CommitStationMembershipLocked()
 	}
 	_stations = *_stationManagement.Candidate->Stations;
 	for (size_t i = 0u; i < _stations.size(); ++i) _stations[i]->SetIndex(static_cast<unsigned int>(i));
-	_workspace->CompleteMembershipPresentationLocked(_stations, removed, _stationManagement.Added, affectedBindings);
+	const bool reordered = _stationManagement.Reordering;
+	if (reordered)
+	{
+		// Capture each currently drawn X before clearing the preview offset.
+		_workspace->LayoutStationsLocked(_stations, true);
+		_workspace->CompleteMoveLocked(true);
+	}
+	else _workspace->CompleteMembershipPresentationLocked(_stations, removed, _stationManagement.Added, affectedBindings);
 	_PublishAudioStations();
 	_inputSubsystem->OpenRigTriggerInput(_rigCoordinator.Accepted()->Revision);
 	_stationManagement.Finish();
-	_ResetIfEmpty();
+	if (!reordered) _ResetIfEmpty();
 }
 
 bool Scene::ConsumeRigSaveRequest()
@@ -2303,7 +2338,7 @@ void Scene::_CompleteWorkspaceInput()
 	if (commands.Move)
 	{
 		std::scoped_lock lock(_sceneMutex);
-		_workspace->CompleteMoveLocked(false, "Move unavailable");
+		_RequestMoveLocked(*commands.Move);
 	}
 	if (commands.StationControl)
 	{

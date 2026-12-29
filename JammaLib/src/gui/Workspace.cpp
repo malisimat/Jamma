@@ -576,6 +576,8 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 		_pointer.InvalidateHover();
 	}
 	const bool moving = _move.Advance(elapsed, _size, *_hudPanel);
+	if (auto reveal = _move.TakeReveal())
+		_camera.RevealPosition(*reveal, _size, StationCentre(stations), 80);
 	_hudPanel->ShowMoveGrips((presentation.CtrlHeld && presentation.StationControlsAvailable && !_move.Busy()) ||
 		(_move.Busy() && _move.List() == MoveGesture::Kind::Triggers));
 	bool stationsMoved = moving;
@@ -775,7 +777,7 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 		return {true};
 	}
 	if (_move.ConsumeRelease(action)) return {true};
-	if (_ctrlHeld && !_MoveBlocked(presentation) && !_move.Busy() && !_vstCtrlHover && !_pointer.HasCapture() &&
+	if (_ctrlHeld && !_MoveBlocked(presentation) && !_undoingMove && !_move.Busy() && !_vstCtrlHover && !_pointer.HasCapture() &&
 		!_muteMarquee.HandlesInput() && !_overdubSourceDrag && !_interaction.OwnsPointer() && !CameraDragging() &&
 		!_isSceneTouching && !_selector->OwnsBackgroundClick() && _hudPanel && !_hudPanel->HasCableDrag() &&
 		!_hudPanel->HasLabelPress() && _ctrlHandleOverlay.HitTestButton(action.Position) < 0)
@@ -1929,6 +1931,14 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 
 	if ((90 == action.KeyChar) && (actions::KeyAction::KEY_UP == action.KeyActionType) && (Action::MODIFIER_CTRL & action.Modifiers))
 	{
+		if (auto move = std::dynamic_pointer_cast<MoveUndo>(_undoHistory.NextUndo()))
+		{
+			std::scoped_lock lock(access.Mutex);
+			_undoingMove = std::move(move);
+			_inputCommands.Move = _undoingMove->Inverse;
+			_inputCommands.Move->RigRevision = _hudPanel->CurrentRigRevision();
+			return {true};
+		}
 		return { _undoHistory.Undo() };
 	}
 
@@ -2117,6 +2127,40 @@ void Workspace::OpenStationRemoval(const std::string& name, const std::shared_pt
 	_popupManager.Open(_stationDeleteDialog);
 }
 
+void Workspace::CompleteMoveLocked(bool accepted, std::string reason, bool obsolete)
+{
+	if (_undoingMove)
+	{
+		if (accepted || obsolete) _undoHistory.Remove(_undoingMove);
+		_undoingMove.reset();
+	}
+	else if (accepted && _move.Pending())
+		_undoHistory.Add(std::make_shared<MoveUndo>(_move.Submitted()));
+	_move.Complete(accepted, *_hudPanel);
+	_hoverElement3d.reset();
+	_hoverPath3d.clear();
+	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);
+	_pointer.ClearHoverPath();
+	_pointer.InvalidateHover();
+	if (!reason.empty()) SetFeedback(std::move(reason));
+}
+
+void Workspace::LayoutStationsLocked(const MoveGesture::Stations& stations, bool reorder, const std::shared_ptr<Station>& added)
+{
+	for (size_t i = 0u; i < stations.size(); ++i)
+	{
+		const auto& station = stations[i];
+		if (reorder && station->IsRemote()) continue;
+		const float startX = station == added
+			? (-50.0f + static_cast<float>(i) * 600.0f + (i == 0u ? -600.0f : 600.0f))
+			: station->PresentationModelPosition().X;
+		station->SetPosition({20 + static_cast<int>(i) * 600, 20});
+		station->SetModelPosition({-50.0f + static_cast<float>(i) * 600.0f, -20.0f, 0.0f});
+		station->BeginPresentationMove(startX);
+		_camera.RegisterStation(i, station, station->LoopTakeRevision());
+	}
+}
+
 void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shared_ptr<Station>>& stations,
 	const std::shared_ptr<Station>& removed, const std::shared_ptr<Station>& added, std::size_t affectedBindings)
 {
@@ -2130,17 +2174,7 @@ void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shar
 		_popupManager.CloseOwnedBy(removed);
 		_undoHistory.Clear(); // Retained undo cannot resurrect outgoing hierarchy.
 	}
-	for (size_t i = 0u; i < stations.size(); ++i)
-	{
-		const auto& station = stations[i];
-		const float startX = station == added
-			? (-50.0f + static_cast<float>(i) * 600.0f + (i == 0u ? -600.0f : 600.0f))
-			: station->PresentationModelPosition().X;
-		station->SetPosition({20 + static_cast<int>(i) * 600, 20});
-		station->SetModelPosition({-50.0f + static_cast<float>(i) * 600.0f, -20.0f, 0.0f});
-		station->BeginPresentationMove(startX);
-		_camera.RegisterStation(i, station, station->LoopTakeRevision());
-	}
+	LayoutStationsLocked(stations, false, added);
 	_pointer.ReleaseCapture(); _hoverElement3d.reset();
 	_hoverPath3d.clear(); _pointer.ClearHoverPath();
 	_selector->ClearPointerState();
