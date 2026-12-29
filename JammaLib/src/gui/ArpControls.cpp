@@ -111,7 +111,7 @@ void ArpControls::Cancel(std::string reason)
 void ArpControls::Reset(bool session)
 {
 	Cancel();
-	for (auto& [name, port] : _ports) { port->Controller.store(128); port->Cancel(); }
+	for (auto& [name, port] : _ports) port->Cancel();
 	_ports.clear();
 	_hits.clear();
 	if (session) _edits.clear();
@@ -225,8 +225,6 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 	if (_blocked && _input) Cancel("ARP unavailable during Learn or recording");
 	for (auto& [name, port] : _ports)
 	{
-		port->Rig.store(_rig);
-		port->Controller.store(name == rig.Rig.User.Midi.ArpDevice ? rig.Rig.User.Midi.ArpCC : 128);
 		if (port->State() == Port::Choose)
 		{
 			port->Cancel();

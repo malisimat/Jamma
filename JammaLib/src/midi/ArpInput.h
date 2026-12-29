@@ -14,8 +14,13 @@ namespace midi
 	public:
 		enum Phase : unsigned { Idle, Ready, Learning, Finished, Failed, Busy, Choose };
 		struct Item { std::uint64_t Lesson; MidiEvent Event; };
-		std::atomic<unsigned> Controller{128};
-		std::atomic<std::uint64_t> Rig{0};
+		// The router publishes the reservation before stamping this Rig on
+		// either queue. Cancelling a draft never unbinds the physical switch.
+		void Bind(std::uint64_t rig, unsigned cc) noexcept
+		{
+			if (_bindingRig.exchange(rig) != rig) Cancel();
+			_controller.store(cc);
+		}
 		MidiQueue<256, Item> Notes;
 		Phase State() const noexcept { return static_cast<Phase>(_state.load() & 7); }
 		bool Overflowed(std::uint64_t id) const noexcept { return _overflow.load() == id; }
@@ -24,10 +29,20 @@ namespace midi
 		{
 			Item stale;
 			for (unsigned n = 0; n < Notes.capacity && Notes.Pop(stale); ++n) {}
-			Rig.store(rig);
+			_lessonRig.store(rig);
 			_state.store(id * 8 + Ready);
 		}
 		void Cancel() noexcept { _state.store(Idle); }
+		// Only after the backend writer has drained and live ownership is
+		// being flushed. Releases during a suspended session are discarded.
+		void ResetAfterSuspend() noexcept
+		{
+			Cancel();
+			_switches.reset();
+			_owned.reset();
+			_ordinary.reset();
+			_live.store(false);
+		}
 		void RetireReady() noexcept
 		{
 			auto value = _state.load();
@@ -47,11 +62,12 @@ namespace midi
 		bool Divert(MidiEvent event, std::uint64_t rig) noexcept
 		{
 			const bool cc = event.MessageType() == 0xb0;
-			if (cc && event.data1 == Controller.load() && Rig.load() == rig)
+			if (cc && event.data1 < 128 && (event.data1 == _controller.load() || _switches[event.data1]))
 			{
 				const bool down = event.data2 >= 64;
-				if (down && !_switch) Toggle();
-				_switch = down;
+				if (down && !_switches[event.data1] && rig && _bindingRig.load() == rig
+					&& (State() == Idle || _lessonRig.load() == rig)) Toggle();
+				_switches[event.data1] = down;
 				return true;
 			}
 			const bool pedal = cc && event.data1 == 64;
@@ -60,7 +76,7 @@ namespace midi
 			const bool down = pedal ? event.data2 >= 64 : event.IsNoteOn();
 			_writing.store(true);
 			auto value = _state.load();
-			const bool active = (value & 7) == Learning && Rig.load() == rig;
+			const bool active = (value & 7) == Learning && _lessonRig.load() == rig;
 			const bool owned = _owned[slot];
 			const bool capture = active && !_ordinary[slot] && (down || owned);
 			if (capture || (owned && !down))
@@ -92,7 +108,9 @@ namespace midi
 		}
 	private:
 		std::bitset<2064> _owned, _ordinary;
-		bool _switch = false;
+		std::bitset<128> _switches;
+		std::atomic<unsigned> _controller{128};
+		std::atomic<std::uint64_t> _bindingRig{0}, _lessonRig{0};
 		std::atomic<bool> _live{false}, _writing{false};
 		std::atomic<std::uint64_t> _state{Idle}, _overflow{0};
 	};

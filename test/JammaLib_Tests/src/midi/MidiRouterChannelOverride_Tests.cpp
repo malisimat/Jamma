@@ -238,7 +238,7 @@ TEST(MidiRouterChannelOverride, StaleAndUntaggedIngressCannotCrossRoutingRevisio
 TEST(MidiRouter, ArpPedalGatesBothConsumersBeforePumpAndOwnsTrailingReleases)
 {
 	midi::ArpInput keys, other;
-	keys.Controller = 81;
+	keys.Bind(7, 81);
 	keys.Prepare(1, 7);
 	auto send = [&](midi::MidiEvent event) { return keys.Divert(event, 7); };
 	const midi::MidiEvent pedal{0, 0xb0, 81, 127};
@@ -269,4 +269,16 @@ TEST(MidiRouter, ArpPedalGatesBothConsumersBeforePumpAndOwnsTrailingReleases)
 	keys.Cancel();
 	EXPECT_TRUE(send(midi::MidiEvent::MakeNoteOff(0, 3, 60)));
 	EXPECT_FALSE(send(on));
+	keys.Bind(8, 82);
+	EXPECT_TRUE(keys.Divert({0, 0xb0, 81, 0}, 8)); // Previous Rig still owns the up edge.
+	EXPECT_FALSE(keys.Divert(pedal, 8));
+	EXPECT_TRUE(keys.Divert({0, 0xb0, 82, 127}, 8));
+	EXPECT_EQ(midi::ArpInput::Choose, keys.State());
+	keys.Cancel();
+	EXPECT_TRUE(keys.Divert({0, 0xb0, 82, 0}, 8));
+	EXPECT_TRUE(keys.Divert({0, 0xb0, 82, 127}, 8));
+	keys.ResetAfterSuspend();
+	keys.Prepare(4, 8);
+	EXPECT_TRUE(keys.Divert({0, 0xb0, 82, 127}, 8));
+	EXPECT_TRUE(keys.Divert(on, 8));
 }

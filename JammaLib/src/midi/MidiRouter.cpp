@@ -622,6 +622,13 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 					previous->Device->Close();
 		auto endpoint = std::make_shared<MidiInputEndpoint>();
 		endpoint->ConfiguredName = attempt.RegistryId;
+		// A hot reconnect can start delivering inside OpenPort.
+		if (_retainedRigInputSnapshot)
+		{
+			const auto& binding = _retainedRigInputSnapshot->Rig.User.Midi;
+			endpoint->Arp->Bind(_retainedRigInputSnapshot->Revision,
+				attempt.RegistryId == binding.ArpDevice ? binding.ArpCC : 128u);
+		}
 		endpoint->SampleRate = sampleRate;
 		endpoint->Device = std::make_unique<midi::MidiDevice>();
 		endpoint->LastClockAnchor = initialAnchor;
@@ -805,7 +812,11 @@ void MidiRouter::SuspendMidiDispatch()
 	const auto inputs = _midiInputs.load(std::memory_order_acquire);
 	if (inputs)
 		for (const auto& input : *inputs)
-			if (input && input->Device) input->Device->SuspendCallbacks();
+			if (input && input->Device)
+			{
+				input->Device->SuspendCallbacks();
+				input->Arp->ResetAfterSuspend();
+			}
 	_ReleaseHeldLiveMidi();
 	_PublishEmptyRigInputDispatch();
 }
@@ -955,6 +966,11 @@ void MidiRouter::_PublishRigInputDispatch(std::shared_ptr<const engine::RigSnaps
 		}
 	}
 
+	const auto& binding = published->Snapshot->Rig.User.Midi;
+	if (midiInputs)
+		for (const auto& input : *midiInputs)
+			if (input) input->Arp->Bind(published->Revision,
+				input->ConfiguredName == binding.ArpDevice ? binding.ArpCC : 128u);
 	_rigInputDispatch.store(published, std::memory_order_release);
 	if (_liveMidiDispatchNotification)
 		_liveMidiDispatchNotification->RigRevision.store(published->Revision, std::memory_order_release);

@@ -465,8 +465,7 @@ TEST(StationVisualState, QuickArpPinsClosingPartThroughLateIngressAndYieldsToNew
 	std::mutex mutex;
 	engine::RigSnapshot rig;
 	rig.Revision = 7;
-	rig.Rig.User.Midi.ArpDevice = "Keys";
-	rig.Rig.User.Midi.ArpCC = 81;
+	keys->Bind(rig.Revision, 81);
 	auto pump = [&] { arp.Pump(mutex, {newer, older}, rig, {{"Keys", keys}}, false); };
 	auto pedal = [&] {
 		EXPECT_TRUE(keys->Divert({0, 0xb0, 81, 127}, 7));
