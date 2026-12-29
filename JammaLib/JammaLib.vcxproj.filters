@@ -80,6 +80,9 @@
     <ClInclude Include="src\engine\HierarchySelection.h">
       <Filter>src\engine</Filter>
     </ClInclude>
+    <ClInclude Include="src\engine\SendSelection.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
     <ClInclude Include="src\engine\SessionControls.h">
       <Filter>src\engine</Filter>
     </ClInclude>
@@ -360,6 +363,9 @@
       <Filter>src\audio</Filter>
     </ClInclude>
     <ClInclude Include="src\audio\ProgramFx.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\audio\ChildSend.h">
       <Filter>src\audio</Filter>
     </ClInclude>
     <ClInclude Include="src\audio\StereoLinks.h">
@@ -898,6 +904,9 @@
     <ClCompile Include="src\engine\HierarchySelection.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
+    <ClCompile Include="src\engine\SendSelection.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
     <ClCompile Include="src\engine\SessionControl.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
@@ -1127,6 +1136,9 @@
       <Filter>src\audio</Filter>
     </ClCompile>
     <ClCompile Include="src\audio\ProgramFx.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\audio\ChildSend.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>
     <ClCompile Include="src\audio\StationOutputRoutes.cpp">

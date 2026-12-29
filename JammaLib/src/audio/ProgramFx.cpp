@@ -227,6 +227,7 @@ bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned ch
 
 bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start) noexcept
 {
+	++_blockSerial;
 	_start = start;
 	Automation.Begin();
 	auto lease = _rack.borrow();

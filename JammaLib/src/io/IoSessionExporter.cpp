@@ -805,6 +805,7 @@ namespace io
 						continue;
 					io::JamFile::LoopTake jamTake;
 					jamTake.Id = take->Id();
+					jamTake.FxSend = take->FxSend.Value();
 					jamTake.Name = take->Id();
 					jamTake.Muted = take->Tweakable::IsMuted();
 					jamTake.ReplacementMuted = take->IsReplacementMuted();
@@ -948,6 +949,7 @@ namespace io
 							lane.ParameterName = exportedLane.SavedTarget.Name;
 							lane.NativeParameter = exportedLane.SavedTarget.NativeId;
 							if (!lane.ParameterClass.empty() || exportedLane.SavedTarget.Scope == "stationSend" ||
+								exportedLane.SavedTarget.Scope == "takeSend" || exportedLane.SavedTarget.Scope == "loopSend" ||
 								exportedLane.SavedTarget.Scope == "trim") jam.Fx.HasAutomation = true;
 							if (!childTargets)
 							{

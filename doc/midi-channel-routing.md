@@ -86,3 +86,19 @@ while audio is paused. After a lookahead change pause and click **Re-align**,
 then enable the rack again. Click an unavailable slot to relink the original
 effect, or Alt-click to remove it. Ctrl+W and Insert work on Master parameters
 with a selected completed MIDI timeline.
+
+### Choosing the source
+
+**Whole Station** is the default. **Follow depth** addresses a Take or audio
+Loop at the current selection depth. A child send is **Before parent FX**.
+Its own processing and fader are audible, and parent routing and faders
+apply once. Child and parent levels persist when switching depth. Close an
+overlapping send with **Zero send** first. An ineligible member blocks the
+group. Use **Whole Station** explicitly for MIDI events, shared instruments,
+a hidden print or an unavailable independent path.
+
+Insert can record sibling audio Loops together on their Take's last completed
+MIDI timeline when all lanes fit. If timing or capacity is ambiguous the
+movement stays live. JAM 1.1 stores `targeting` as `followDepth` or
+`wholeStation` and `fxSendA` on the individual source. MIDI sidecar 0.6
+uses distinct `stationSend`, `takeSend` and `loopSend` tags and stable IDs.

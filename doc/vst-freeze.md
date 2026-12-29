@@ -65,3 +65,7 @@ frame and scrolling at each display scale in use.
 
 FX A receives the audible Station mix after print substitution. A send or
 return change leaves the print intact. The shared tail stays outside prints.
+
+A parent print covering the mix suspends sends from the hidden children.
+Their saved levels remain intact. A source's own printed output can still
+feed its send. The shared return and Master never enter a freeze capture.

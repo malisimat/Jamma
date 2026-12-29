@@ -1,5 +1,5 @@
 #pragma once
-#include "../audio/ProgramFx.h"
+#include "../audio/ChildSend.h"
 #include "../audio/RackMix.h"
 #include "StationLiveRacks.h"
 #include "../audio/InputHistory.h"
@@ -204,6 +204,8 @@ namespace engine
 		// Returns true if this station receives audio from a remote ninjam user.
 		// Overriding this instead of dynamic_cast keeps the audio callback path safe.
 		audio::SendGain FxSend;
+		// Scene writer only. Empty when the isolated source can reach the parent.
+		std::string ChildSendReason(const LoopTake& take, bool leaf) const;
 		virtual bool IsRemote() const noexcept { return false; }
 		void BeginMembershipRemoval(); // Job owner, after input producer closure.
 		void SetMembershipRemoving(bool removing) noexcept { _membershipRemoving.store(removing, std::memory_order_release); }
@@ -442,6 +444,8 @@ namespace engine
 
 		struct AudioState
 		{
+			mutable audio::ChildSend Sends;
+			std::vector<bool> IndependentTakes;
 			std::uint64_t Generation = 0u;
 			// Retire strong ownership after the boundary acknowledgement so LoopTakes cannot die in the callback.
 			std::vector<std::shared_ptr<LoopTake>> OwnedLoopTakes;

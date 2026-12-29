@@ -12,9 +12,40 @@ double PerformanceAutomation::Route::Phase(std::uint32_t start, unsigned frame) 
 	return std::fmod(position, static_cast<double>(Length)) / Length;
 }
 
+void PerformanceAutomation::Reset()
+{
+	if (const auto previous = _routes.load())
+		for (const auto& route : *previous) if (route.Send) route.Send->Automated = false;
+	_current.reset();
+	_routes.store(nullptr);
+	_routes.collect();
+	Receipts.Clear();
+}
+
+static bool Overlaps(const PerformanceAutomation::Route& route, const audio::ProgramFx& fx)
+{
+	if (!route.Send || route.Send == &fx.Trim) return false;
+	const auto& station = *route.Owner;
+	if (route.Send == &station.FxSend)
+	{
+		for (const auto& take : station.GetLoopTakes())
+		{
+			if (take->FxSend.InUse()) return true;
+			for (const auto& loop : take->GetLoops()) if (loop->FxSend.InUse()) return true;
+		}
+		return false;
+	}
+	if (station.FxSend.InUse()) return true;
+	if (route.Send != &route.Take->FxSend) return route.Take->FxSend.InUse();
+	for (const auto& loop : route.Take->GetLoops()) if (loop->FxSend.InUse()) return true;
+	return false;
+}
+
 void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::Station>>& stations, audio::ProgramFx& fx, audio::ProgramFx* master)
 {
 	Receipts.Prune(stations);
+	const auto previous = _routes.load();
+	if (previous) for (const auto& route : *previous) if (route.Send) route.Send->Automated = false;
 	Conflict = false;
 	auto routes = std::make_shared<Routes>();
 	const auto wet = fx.Current();
@@ -36,6 +67,16 @@ void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::St
 					route.Origin = loop->AutomationGlobalSampleOrigin();
 					route.Length = loop->CompletedLengthForEditor();
 					if (target.Scope == "stationSend" && target.PluginId == station->Id()) route.Send = &station->FxSend;
+					else if (target.Scope == "takeSend" && target.PluginId == take->Id()) route.Send = &take->FxSend;
+					else if (target.Scope == "loopSend")
+					{
+						for (const auto& child : take->GetLoops()) if (child->Id() == target.PluginId)
+						{
+							route.PinnedSend = std::shared_ptr<audio::SendGain>(child, &child->FxSend);
+							route.Send = route.PinnedSend.get();
+							break;
+						}
+					}
 					else if (target.Scope == "trim" && target.PluginId == "returnA") route.Send = &fx.Trim;
 					else if (target.Scope == "returnA" || target.Scope == "master")
 					{
@@ -54,13 +95,18 @@ void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::St
 						}
 					}
 					if (!route.Send && !route.Plugin) continue;
-					if (routes->size() == MaxRoutes || std::any_of(routes->begin(), routes->end(), [&](const auto& prior) {
+					if (routes->size() == MaxRoutes || Overlaps(route, fx) || std::any_of(routes->begin(), routes->end(), [&](const auto& prior) {
 						return route.Send ? prior.Send == route.Send : prior.Plugin == route.Plugin && prior.NativeId == route.NativeId;
 					})) { Conflict = true; continue; }
+					if (route.Send) route.Send->Automated = true;
 					routes->push_back(std::move(route));
 				}
 			}
 	}
+	// Fence readback from an already borrowed route before another source
+	// can open. The final audible value becomes the new manual setting.
+	if (previous) for (const auto& route : *previous)
+		if (route.Send && !route.Send->Automated) route.Send->Set(route.Send->Value());
 	_routes.store(routes->empty() ? nullptr : std::move(routes));
 }
 

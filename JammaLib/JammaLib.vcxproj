@@ -219,6 +219,7 @@
     <ClInclude Include="src\io\IoSessionLoader.h" />
     <ClInclude Include="src\midi\MidiRefreshPolicy.h" />
     <ClInclude Include="src\engine\HierarchySelection.h" />
+    <ClInclude Include="src\engine\SendSelection.h" />
     <ClInclude Include="src\engine\SessionControls.h" />
     <ClInclude Include="src\engine\SessionControl.h" />
     <ClInclude Include="src\engine\LocalTiming.h" />
@@ -373,6 +374,7 @@
     <ClInclude Include="src\audio\OutputRecorder.h" />
     <ClInclude Include="src\audio\LiveInputMonitor.h" />
     <ClInclude Include="src\audio\ProgramFx.h" />
+    <ClInclude Include="src\audio\ChildSend.h" />
     <ClInclude Include="src\audio\StereoLinks.h" />
     <ClInclude Include="src\audio\RackMix.h" />
     <ClInclude Include="src\audio\StationOutputRoutes.h" />
@@ -501,6 +503,7 @@
   <ItemGroup>
     <ClCompile Include="src\io\IoSessionLoader.cpp" />
     <ClCompile Include="src\engine\HierarchySelection.cpp" />
+    <ClCompile Include="src\engine\SendSelection.cpp" />
     <ClCompile Include="src\engine\SessionControl.cpp" />
     <ClCompile Include="src\engine\LocalTiming.cpp" />
     <ClCompile Include="src\gui\SceneSettingsControls.cpp" />
@@ -603,6 +606,7 @@
     <ClCompile Include="src\audio\OutputRecorder.cpp" />
     <ClCompile Include="src\audio\LiveInputMonitor.cpp" />
     <ClCompile Include="src\audio\ProgramFx.cpp" />
+    <ClCompile Include="src\audio\ChildSend.cpp" />
     <ClCompile Include="src\audio\StationOutputRoutes.cpp" />
     <ClCompile Include="src\io\FloatWaveWriter.cpp" />
     <ClCompile Include="src\io\IoInputSubsystem.cpp" />

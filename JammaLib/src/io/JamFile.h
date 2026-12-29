@@ -139,6 +139,7 @@ namespace io
 			float Trim = InitialTrim;
 			std::array<KnobJob, 4> Jobs{{{KnobJob::Kind::Send}}};
 			bool HasAutomation = false;
+			bool FollowDepth = false;
 		};
 		Performance Fx, Master;
 		static bool ValidSavedRouting(const std::vector<VstEntry>& entries,
@@ -192,6 +193,7 @@ namespace io
 				return true;
 			}
 
+			float FxSend = 0;
 			static std::optional<Loop> FromJson(const Json::JsonPart& json);
 		};
 
@@ -279,6 +281,7 @@ namespace io
 			bool ReplacementMuted = false;
 			std::string ReplacementSourceTakeId;
 
+			float FxSend = 0;
 			static std::optional<LoopTake> FromJson(const Json::JsonPart& json);
 		};
 

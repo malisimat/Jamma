@@ -1,6 +1,7 @@
 #pragma once
 #include "../vst/ChildRackState.h"
 #include "../audio/InputHistory.h"
+#include "../audio/ChildSend.h"
 #include "../audio/PlaybackRate.h"
 
 // Audio recording/playback entity within a LoopTake; owns its buffers, logical
@@ -71,6 +72,7 @@ namespace engine
 		public base::AudioSink
 	{
 	public:
+		audio::SendGain FxSend;
 		enum LoopPlayState
 		{
 			STATE_INACTIVE,
@@ -132,7 +134,7 @@ namespace engine
             std::uint32_t trigger = 0u, std::int64_t delay = 0, unsigned int channel = 0u,
 			vst::VstChain* preparedChain = nullptr, bool usePreparedChain = false,
 			const SourceReadTrajectory* sourceTrajectory = nullptr, audio::PlaybackDelay* rackOutputDelay = nullptr,
-			bool parentPrinted = false, const double* gainTarget = nullptr);
+			bool parentPrinted = false, const double* gainTarget = nullptr, audio::ChildSend::Buffer* parentSend = nullptr);
 		virtual void EndMultiPlay(unsigned int numSamps) override;
 		// Audio boundary only. All readers replay the same immutable block; only
 		// EndMultiPlay commits the fractional source phase.

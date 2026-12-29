@@ -455,7 +455,8 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 				auto& mapping = stream->GetLane(laneIndex).Mapping;
 				if (!mapping.IsActive()) continue;
 				auto& savedTarget = mapping.SavedTarget;
-				if (savedTarget.Scope == "returnA" || savedTarget.Scope == "master" || savedTarget.Scope == "stationSend" || savedTarget.Scope == "trim") continue;
+				if (savedTarget.Scope == "returnA" || savedTarget.Scope == "master" || savedTarget.Scope == "stationSend" ||
+					savedTarget.Scope == "takeSend" || savedTarget.Scope == "loopSend" || savedTarget.Scope == "trim") continue;
 				// Migrate old station indices through the saved chain even if the rack
 				// is inactive/missing: compaction must never redirect this lane later.
 				if (savedTarget.PluginId.empty() && savedTarget.Scope == "station"

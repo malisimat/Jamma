@@ -213,6 +213,24 @@ float Station::CameraTakeVisualScale() const noexcept
 	return _masterMixer ? static_cast<float>(_masterMixer->UnmutedLevel()) : 1.0f;
 }
 
+std::string Station::ChildSendReason(const LoopTake& take, bool leaf) const
+{
+	const auto state = _AudioStateSnapshot();
+	if (!state || !state->Sends.Available()) return "Parent bus unavailable";
+	if (state->StationRack && state->StationRack->Freeze().Active() && !state->StationRack->Freeze().Layout().SeparateInput)
+		return "Station print hides children";
+	for (size_t i = 0; i < state->OwnedLoopTakes.size(); ++i)
+	{
+		if (state->OwnedLoopTakes[i].get() != &take) continue;
+		const auto& render = *state->TakeRenders[i];
+		if (!leaf) return state->IndependentTakes[i] ? "" : "Shared instrument";
+		if (render.Chain && render.Chain->Freeze().Active() && !render.Chain->Freeze().Layout().SeparateInput)
+			return "Take print hides loops";
+		return render.Sends.Available() ? "" : "Loop bus unavailable";
+	}
+	return "Waiting for parent";
+}
+
 bool Station::HasFrozenRack() const
 {
 	const auto rack = FreezeOperation::StationChain(*this);
@@ -398,11 +416,14 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 	const bool printing = !trigger && owner && owner->Freeze().Active();
 	const bool covered = printing && owner->Freeze().Frozen();
 	const bool separate = printing && owner->Freeze().Layout().SeparateInput;
+	auto* fx = !trigger && dac && !IsRemote() ? dac->Fx : nullptr;
+	auto children = state->Sends.Begin(!printing || separate ? fx : nullptr, sampsToRead,
+		chain ? static_cast<unsigned>(std::max(0, chain->GetLatencySamples())) : 0u);
 	auto stationSink = std::dynamic_pointer_cast<MultiAudioSink>(ptr);
 	for (auto index = std::size_t{0u}; index < state->OwnedLoopTakes.size(); ++index)
 		if (const auto& take = state->OwnedLoopTakes[index])
 			take->WriteBlock(stationSink, trigger, indexOffset, numSamps, trigger ? nullptr : dac,
-				state->TakeRenders[index].get(), covered && !separate);
+				state->TakeRenders[index].get(), covered && !separate, children.get(), state->IndependentTakes[index]);
 	const auto mixInputs = [&] {
 		_PrepareVstScratch(*state, sampsToRead, separate);
 		if (!trigger)
@@ -451,8 +472,7 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 	auto* monitor = !trigger && dac ? dac->Monitor : nullptr;
 	if (monitor && !monitor->SelectStation(this)) monitor = nullptr;
 	const bool monitorMuted = monitor && RetainedMuted();
-	auto* fx = !trigger && dac && !IsRemote() ? dac->Fx : nullptr;
-	if (fx && !fx->BeginSource(FxSend)) fx = nullptr;
+	const bool ownSend = fx && fx->BeginSource(FxSend);
 	const auto& mix = state->Mix->Read();
 	const auto* routes = state->OutputRoutes->ReadAtAudioBoundary();
 	for (auto i = 0u; i < channelCount; i++)
@@ -469,7 +489,9 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 		const auto* bus = routes ? &routes->Buses[i] : nullptr;
 		const auto outputs = bus ? std::span<const unsigned int>{bus->Playback} : std::span<const unsigned int>{};
 		const bool monitorBus = monitor && bus && monitor->SelectBus(i, routes->Revision, bus->Monitor, masterLevel, monitorMuted);
-		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, monitorBus ? monitor : nullptr, mix.Target(i), fx);
+		const audio::SendTap tap{fx, nullptr, children ? children->Output(i) : nullptr, masterLevel, ownSend};
+		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, monitorBus ? monitor : nullptr,
+			mix.Target(i), ownSend || tap.Children ? &tap : nullptr);
 	}
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);
@@ -558,6 +580,8 @@ bool Station::ConfigureRecordedPlaybackCompensation(unsigned int referenceLatenc
 		for (const auto& delay : *rack.Compensation)
 			if (!delay->Configure(referenceLatencySamps - rack.PathLatencySamps)) return false;
 	if (!ConfigureRecordedMidiCompensation(referenceLatencySamps)) return false;
+	if (!IsRemote() && !state->OwnedLoopTakes.empty())
+		state->Sends.Prepare(std::min(state->AudioMixers.size(), state->AudioBuffers.size()), stationLatency, stationLatency);
 	if (state->StationRack) state->StationRack->Freeze().SetReference(referenceLatencySamps);
 	for (const auto& rack : state->Midi.Racks)
 		if (rack.Chain) rack.Chain->Freeze().SetReference(referenceLatencySamps);
@@ -2261,6 +2285,12 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 			if (const auto& stream = streams[index])
 				if (const auto bound = _sharedTemplateRoutes.find(stream->Id()); bound != _sharedTemplateRoutes.end())
 					source.SharedTemplateRoutes.push_back({stream.get(), bound->second, channels[index]});
+		bool independent = (render->Audio && !render->Audio->Loops.empty()) || !render->MidiStreamLanes.empty();
+		if (render->Chain)
+			for (size_t i = 0; i < render->Chain->NumPlugins(); ++i)
+				if (auto plugin = render->Chain->GetPlugin(i); plugin && plugin->Role() == vst::RenderRole::Instrument)
+					independent = true;
+		state->IndependentTakes.push_back(independent && source.SharedTemplateRoutes.empty());
 		// A newly playing capture can cross its first seam before the job pump
 		// installs the admitted child rack. Keep that stream off the fallback
 		// route until the same publication can include its own processor.

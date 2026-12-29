@@ -3700,4 +3700,82 @@ TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassFaultAndLive)
 	ASSERT_TRUE(fx.SetLiveAfterDrain(master, false, 3));
 	EXPECT_EQ(fx.Latency() + master.Latency(), f + m);
 }
+
+TEST(AudioCallbackRealtime, DepthSendsIsolateSiblingsAndRecordAllSelectedLoopsTogether)
+{
+	constexpr unsigned frames = 256;
+	audio::AudioHost host(io::UserConfig{});
+	const auto station = MakeStation(2);
+	const audio::AudioStreamParams params{"depth-test", 48000, 2, frames, 0, 0, 0, 2};
+	auto owners = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{station});
+	audio::AudioHostRealtimeTestAccess::Prepare(host, owners, params);
+	auto take = station->AddTake();
+	take->Record({}, "guitar", {0u}, {"keys"});
+	auto left = take->AddLoop(0, "left");
+	auto right = take->AddLoop(1, "right");
+	left->Record();
+	right->Record();
+	station->CommitChanges();
+	WriteLoopSamples(left, std::vector<float>(constants::MaxLoopFadeSamps + 4 * frames, 0.125f));
+	WriteLoopSamples(right, std::vector<float>(constants::MaxLoopFadeSamps + 4 * frames, 0.5f));
+	take->Play(constants::MaxLoopFadeSamps, 4 * frames, 0);
+	station->CommitChanges();
+	ASSERT_TRUE(station->ConfigureRecordedPlaybackCompensation(0));
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+	ASSERT_TRUE(host.Fx.Publish(chain, 48000, frames));
+	host.Fx.Current()->Enabled = true;
+	host.Fx.Trim.Set(1.f);
+	std::array<float, frames * 2> output{};
+	const auto render = [&] { return audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, frames); };
+	for (int i = 0; i < 8; ++i) ASSERT_EQ(0, render());
+	const auto dry = output;
+	ASSERT_FLOAT_EQ(dry[0], 0.125f);
+	ASSERT_FLOAT_EQ(dry[1], 0.5f);
+	left->Select();
+	right->DeSelect();
+	const auto selection = [&] { return engine::SendSelection::Resolve(*owners, base::DEPTH_LOOP, true); };
+	const auto one = selection();
+	ASSERT_TRUE(one.Reason.empty()) << one.Reason;
+	ASSERT_EQ(one.Sources.size(), 1u);
+	midi::PerformanceKnobs controls;
+	controls.Bind(host.Fx, owners.get());
+	controls.Depth = base::DEPTH_LOOP;
+	controls.SelectSources(one.Sources, true);
+	controls.Move(0, 1.f, false, 0, false);
+	AudioCallbackAllocationProbe::Counts counts;
+	{
+		AudioCallbackAllocationProbe::Scope probe;
+		render();
+		counts = probe.GetCounts();
+	}
+	EXPECT_EQ(counts.Allocations + counts.Reallocations + counts.Frees, 0u);
+	EXPECT_FLOAT_EQ(output[2 * frames - 2], 2 * dry[0]);
+	EXPECT_FLOAT_EQ(output.back(), dry[1]);
+	EXPECT_FALSE(engine::SendSelection::Resolve(*owners, base::DEPTH_LOOP, false).Reason.empty());
+	right->Select();
+	const auto both = selection();
+	ASSERT_EQ(both.Sources.size(), 2u);
+	ASSERT_TRUE(both.Reason.empty());
+	controls.SelectSources(both.Sources, true);
+	controls.Insert(true);
+	controls.Move(0, 0.5f, false, 0, true);
+	ASSERT_EQ(0, render());
+	controls.Insert(false);
+	ASSERT_EQ(0, render());
+	EXPECT_FLOAT_EQ(output[0], dry[0] * 1.25f);
+	EXPECT_FLOAT_EQ(output[1], dry[1] * 1.25f);
+	ASSERT_NE(nullptr, host.Fx.Automation.For(left->FxSend));
+	ASSERT_NE(nullptr, host.Fx.Automation.For(right->FxSend));
+	EXPECT_NE(host.Fx.Automation.For(left->FxSend)->Lane, host.Fx.Automation.For(right->FxSend)->Lane);
+	EXPECT_FLOAT_EQ(station->FxSend.Value(), 0.f);
+	// The next recorded pulse owns the path even while both levels are zero.
+	controls.Move(0, 0.f, false, 0, false);
+	ASSERT_FLOAT_EQ(left->FxSend.Value(), 0.f);
+	ASSERT_FLOAT_EQ(right->FxSend.Value(), 0.f);
+	EXPECT_FALSE(engine::SendSelection::Resolve(*owners, base::DEPTH_LOOP, false).Reason.empty());
+	for (int i = 0; i < 160; ++i) ASSERT_EQ(0, render());
+	EXPECT_FLOAT_EQ(left->FxSend.Value(), 0.25f);
+	EXPECT_FLOAT_EQ(right->FxSend.Value(), 0.25f);
+}
 #endif

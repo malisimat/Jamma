@@ -1,5 +1,6 @@
 #pragma once
 #include "MidiQueue.h"
+#include "../engine/SendSelection.h"
 #include "../io/RigFile.h"
 #include "../audio/ProgramFx.h"
 #include <string_view>
@@ -61,6 +62,7 @@ namespace midi
 		void Drain();
 		void ClockAt(std::uint32_t sample, unsigned rate) { _now = sample; if (rate) _rate = rate; }
 		unsigned Depth = 0;
+		void SelectSources(const std::vector<engine::SendSource>& sources, bool routed);
 		void Select(const std::vector<std::weak_ptr<engine::Station>>& sources, bool routed);
 		void Receive(std::string_view id, const KnobPort::Tick& tick, const io::RigFile* rig);
 		void Move(unsigned int knob, float travel, bool relative, std::uint32_t sample, bool insert, bool hardware = false);
@@ -90,6 +92,7 @@ namespace midi
 			std::weak_ptr<engine::LoopTake> Take;
 			std::weak_ptr<MidiLoop> Loop;
 			Assignment Target;
+			std::vector<engine::SendSource> Group;
 			unsigned HostIndex = 0, Length = 0;
 			std::uint64_t Generation = 0;
 		};
@@ -98,10 +101,14 @@ namespace midi
 			std::shared_ptr<Destination> To;
 			std::uint64_t Ticket = 0;
 			float Value = 0;
+			std::array<float, 8> Values{};
+			unsigned Received = 0;
+			double Frame = 0;
 		};
 		std::uint64_t _Record(unsigned knob, float value, bool insert);
 		std::shared_ptr<Destination> _Destination(unsigned knob);
 		void _Commit(const Movement& movement, double frame);
+		void _CommitGroup(const Movement& movement, double frame, MidiLoop& loop);
 		void _RefreshAutomation();
 		std::array<std::shared_ptr<Destination>, 4> _destinations{};
 		std::vector<Movement> _movements = std::vector<Movement>(2048);
@@ -119,7 +126,7 @@ namespace midi
 		bool _Valid(const Assignment& job) const;
 		audio::ProgramFx* _fx = nullptr;
 		audio::ProgramFx* _master = nullptr;
-		std::vector<std::weak_ptr<engine::Station>> _sources;
+		std::vector<engine::SendSource> _sources;
 		bool _routed = true;
 		std::array<Assignment, 4> _jobs{{{Job::Send}}};
 		std::array<Position, 4> _positions{};

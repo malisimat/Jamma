@@ -49,8 +49,9 @@ public:
 
 	static bool ReadFx(const Json::JsonPart& json, Performance& fx, Performance& master)
 	{
-		if (Json::Value<unsigned long>(json, "version") != 1 ||
-			Json::Value<std::string>(json, "targeting") != "wholeStation") return false;
+		const auto targeting = Json::Value<std::string>(json, "targeting");
+		fx.FollowDepth = targeting == "followDepth";
+		if (Json::Value<unsigned long>(json, "version") != 1 || (!fx.FollowDepth && targeting != "wholeStation")) return false;
 		const auto rack = Json::Get<Json::JsonPart>(json, "returnA");
 		const auto jobs = Json::Array<Json::JsonPart>(Json::Field(json, "knobs"));
 		if (!rack || !jobs || jobs->size() != 4 || !Gain(*rack, "trim", fx.Trim)) return false;
@@ -681,11 +682,23 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 		}
 		for (const auto& object : *stations)
 		{
-			if (Json::Field(object, "fxSendA"))
-			{
-				float gain = 0;
-				if (!performance || !Reader::Gain(object, "fxSendA", gain)) return std::nullopt;
-			}
+			const auto validSend = [performance](const auto& owner, float& gain) {
+				return !Json::Field(owner, "fxSendA") || (performance && Reader::Gain(owner, "fxSendA", gain));
+			};
+			float parent = 0;
+			if (!validSend(object, parent)) return std::nullopt;
+			if (const auto takes = Reader::MaterialArray(Json::Field(object, "takes")))
+				for (const auto& take : *takes)
+				{
+					float middle = 0;
+					if (!validSend(take, middle) || (parent && middle)) return std::nullopt;
+					if (const auto loops = Reader::MaterialArray(Json::Field(take, "loops")))
+						for (const auto& loop : *loops)
+						{
+							float leaf = 0;
+							if (!validSend(loop, leaf) || (leaf && (parent || middle))) return std::nullopt;
+						}
+				}
 			if (auto station = Station::FromJson(object)) jam.Stations.push_back(std::move(*station));
 			else
 			{
@@ -776,6 +789,18 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 		return false;
 	};
 	if (!PerformanceGroupPersistence::ValidateIdentities(jam)) return fail("Duplicate or invalid session identity");
+	const auto sendLevel = [](float value) { return std::isfinite(value) && value >= 0 && value <= 1; };
+	for (const auto& station : jam.Stations)
+	{
+		if (!sendLevel(station.FxSend)) return fail("Invalid Station send");
+		for (const auto& take : station.LoopTakes)
+		{
+			if (!sendLevel(take.FxSend) || (station.FxSend && take.FxSend)) return fail("Invalid or overlapping Take send");
+			for (const auto& leaf : take.Loops)
+				if (!sendLevel(leaf.FxSend) || (leaf.FxSend && (station.FxSend || take.FxSend)))
+					return fail("Invalid or overlapping Loop send");
+		}
+	}
 	const auto validRoutes = [](const std::array<midi::MidiChannelRoute, 16>& routes)
 	{
 		std::size_t totalBytes = 0u;
@@ -1119,12 +1144,20 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 
 	ss << "{";
 	const auto& fx = jam.Fx;
-	const bool performance = !jam.Master.Slots.empty() || fx.HasAutomation || !fx.Slots.empty() || fx.Trim != Performance::InitialTrim ||
-		fx.Jobs != Performance{}.Jobs || std::any_of(jam.Stations.begin(), jam.Stations.end(), [](const auto& owner) { return owner.FxSend != 0; });
+	const bool performance = fx.FollowDepth || !jam.Master.Slots.empty() || fx.HasAutomation || !fx.Slots.empty() || fx.Trim != Performance::InitialTrim ||
+		fx.Jobs != Performance{}.Jobs || std::any_of(jam.Stations.begin(), jam.Stations.end(), [](const auto& owner) {
+			if (owner.FxSend != 0) return true;
+			for (const auto& take : owner.LoopTakes)
+			{
+				if (take.FxSend != 0) return true;
+				for (const auto& loop : take.Loops) if (loop.FxSend != 0) return true;
+			}
+			return false;
+		});
 	ss << kvStr("formatVersion", performance ? "1.1.0" : jam.FormatMajor == 1u ? "1.0.1" : "0.3.0") << ",";
 	if (performance)
 	{
-		ss << quoted("performanceFx") << ":{" << kvUlong("version",1) << "," << kvStr("targeting","wholeStation")
+		ss << quoted("performanceFx") << ":{" << kvUlong("version",1) << "," << kvStr("targeting", fx.FollowDepth ? "followDepth" : "wholeStation")
 			<< "," << quoted("returnA") << ":{" << kvBool("muted", !fx.Enabled) << "," << kvDouble("trim",fx.Trim)
 			<< "," << kvStr("wetSlotId",fx.WetId) << "," << quoted("slots") << ":" << vstChainToJson(fx.Slots)
 			<< "}," << quoted("master") << ":{" << kvBool("enabled", jam.Master.Enabled)
@@ -1203,6 +1236,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 			const auto& take = station.LoopTakes[takeIndex];
 			if (takeIndex > 0) ss << ",";
 			ss << "{" << kvStr("id", take.Id) << "," << kvStr("name", take.Name) << ","
+				<< (take.FxSend != 0 ? kvDouble("fxSendA", take.FxSend) + "," : "")
 				<< kvBool("muted", take.Muted) << ","
 				<< kvBool("replacementMuted", take.ReplacementMuted) << ","
 				<< kvStr("replacementSourceTakeId", take.ReplacementSourceTakeId) << ","
@@ -1230,6 +1264,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 					<< kvStr("name", loop.Name) << ","
 					<< kvStr("sidecar", loop.Name) << ","
 					<< kvStr("id", loop.Id) << ","
+					<< (loop.FxSend != 0 ? kvDouble("fxSendA", loop.FxSend) + "," : "")
 					<< kvUlong("channel", loop.Channel) << ","
 					<< kvUlong("length", loop.Length) << ","
 					<< kvUlong("bodyPlayIndex", loop.BodyPlayIndex) << ","
@@ -1412,6 +1447,7 @@ std::optional<JamFile::Loop> JamFile::Loop::FromJson(const Json::JsonPart& json)
 		return std::nullopt;
 
 	Loop loop{};
+	if (Json::Field(json, "fxSendA") && !Reader::Gain(json, "fxSendA", loop.FxSend)) return {};
 	loop.Name = *name;
 	loop.Length = *length;
 	if (const auto field = Json::Field(json, "sidecar"))
@@ -1522,6 +1558,7 @@ std::optional<JamFile::LoopTake> JamFile::LoopTake::FromJson(const Json::JsonPar
 {
 	// A named empty take still owns routes, levels, quantisation and plugins.
 	LoopTake take;
+	if (Json::Field(json, "fxSendA") && !Reader::Gain(json, "fxSendA", take.FxSend)) return {};
 	take.Name = Json::Value<std::string>(json, "name");
 	if (take.Name.empty() || !Reader::MixerLevels(json, take.MasterLevel, take.BusLevels)
 			|| !Reader::AudioRoutes(json, MaxLoopsPerTake, take)

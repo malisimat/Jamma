@@ -120,3 +120,15 @@ An ordinary bypass keeps the insert running with its matched dry line ready.
 Only a drained writer may reclaim the processing delay or rebuild geometry.
 JAM 1.1 stores the optional `performanceFx.master` object with `enabled`
 and ordered `slots`. The MIDI sidecar preserves a distinct `master` scope.
+
+### Isolated child sends
+
+A Station and each independently rendered Take share one auxiliary sum
+among their children. The mixer copies the existing post-fade sample into
+that sum only for an active send. Its parent consumes the sum at the normal
+fader, using the exact gain curve. No child or instrument is rendered twice.
+The writer reserves one block plus the missing parent delay per actual
+bus channel. At stereo width with 128 frames of parent time this costs
+2 × (4096 + 128) × 4 = 33,792 bytes of sample storage. The process budget
+is 64 MiB including retired histories. Exhaustion parks the affected isolated
+path. Discontinuities invalidate old delay contents in constant time per bus.

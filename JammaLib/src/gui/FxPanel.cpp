@@ -43,6 +43,7 @@ FxPanel::FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::Perf
 	_wire = _Button("Wire last touch", 432, 0, 168);
 	_back = _Button("Back to FX", 432, -38, 168);
 	_activity = _Button("Sending: none", 0, 116, 600);
+	_depth = _Button("Whole Station", 612, 116, 228);
 	_kill = _Button("Kill FX", 314, 0, 114);
 	for (unsigned int i = 0; i < 4; ++i)
 	{
@@ -76,7 +77,7 @@ void FxPanel::Reset()
 	_entries.clear();
 	_masterOpen = _open = false;
 	_repair = {};
-	_selected.clear();
+	_selection = {};
 	++_revision;
 	_view->CancelInteraction();
 	_view->Update({}, {});
@@ -106,8 +107,10 @@ void FxPanel::Prefer(const std::shared_ptr<base::GuiElement>& source)
 {
 	_knobs.Back();
 	auto item = source;
-	while (item && !std::dynamic_pointer_cast<engine::Station>(item)) item = item->Parent();
-	_reference = std::dynamic_pointer_cast<engine::Station>(item);
+	while (item && !std::dynamic_pointer_cast<engine::Station>(item) &&
+		!(_audio.Fx.Configuration.FollowDepth && (std::dynamic_pointer_cast<engine::LoopTake>(item)
+			|| std::dynamic_pointer_cast<engine::Loop>(item)))) item = item->Parent();
+	_reference = item;
 }
 
 void FxPanel::_ApplyLocked(const actions::GuiAction& action)
@@ -116,7 +119,7 @@ void FxPanel::_ApplyLocked(const actions::GuiAction& action)
 	if (action.ElementType == actions::GuiAction::ACTIONELEMENT_BUTTON && action.Index == _kill->Index())
 	{
 		if (rack && rack->Chain->NumPlugins()) { rack->Killed.store(true); rack->Enabled.store(false); }
-		for (const auto& station : _host.Stations) if (!station->IsRemote()) station->FxSend.Close();
+		engine::SendSelection::CloseAll(_host.Stations);
 		_knobs.ResetPickup();
 		_killPending = rack && rack->Chain->NumPlugins();
 		return;
@@ -124,6 +127,20 @@ void FxPanel::_ApplyLocked(const actions::GuiAction& action)
 	if (!_host.EditsEnabled() || _killPending) return;
 	if (action.ElementType == actions::GuiAction::ACTIONELEMENT_BUTTON)
 	{
+		if (action.Index == _depth->Index())
+		{
+			auto& follow = _audio.Fx.Configuration.FollowDepth;
+			follow = !follow;
+			_knobs.Back();
+			_knobs.ResetPickup();
+			_reference.reset();
+			return;
+		}
+		if (action.Index == _zero->Index())
+		{
+			for (const auto& source : _selection.Sources) if (auto send = source.Gain.lock()) send->Set(0.f);
+			return;
+		}
 		const auto insert = _audio.Master.Current();
 		if (action.Index == _bypass->Index() && insert && !insert->Live && !_audio.Master.Fault.load() && insert->Chain->NumPlugins())
 		{
@@ -183,8 +200,6 @@ void FxPanel::_ApplyLocked(const actions::GuiAction& action)
 		}
 		if (!rack || !rack->Chain->NumPlugins()) return;
 		if (action.Index == _confirm->Index()) { rack->Enabled.store(!rack->Enabled.load()); return; }
-		if (action.Index == _zero->Index())
-			for (const auto& source : _selected) if (auto station = source.lock()) station->FxSend.Set(0.f);
 		return;
 	}
 	if (auto data = std::get_if<actions::GuiAction::GuiDouble>(&action.Data))
@@ -193,8 +208,8 @@ void FxPanel::_ApplyLocked(const actions::GuiAction& action)
 		if (action.Index >= 2 && action.Index < 6)
 			_knobs.Move(action.Index - 2, value, false, 0, midi::MidiRouter::IsAutomationRecordHeld());
 		else if (action.Index == 1) _audio.Fx.Trim.Set(value);
-		else for (const auto& source : _selected)
-			if (auto station = source.lock(); station && !station->MembershipRemoving()) station->FxSend.Set(value);
+		else if (_routed || value == 0.f)
+			for (const auto& source : _selection.Sources) if (auto send = source.Gain.lock()) send->Set(value);
 	}
 }
 
@@ -233,41 +248,12 @@ void FxPanel::SelectLocked(base::SelectDepth depth)
 {
 	for (const auto& action : _pending) _ApplyLocked(action);
 	_pending.clear();
-	auto previous = std::move(_selected);
-	_selected.clear();
-	bool routed = true;
-	for (const auto& station : _host.Stations)
-	{
-		if (station->IsRemote() || station->MembershipRemoving()) continue;
-		bool selected = depth == base::DEPTH_STATION && station->IsSelected();
-		if (depth != base::DEPTH_STATION)
-			for (const auto& take : station->GetLoopTakes())
-			{
-				if (depth == base::DEPTH_LOOPTAKE) selected |= take->IsSelected();
-				else
-				{
-					for (const auto& loop : take->GetLoops()) selected |= loop->IsSelected();
-					for (const auto& loop : take->GetMidiLoops()) if (auto model = loop->Model()) selected |= model->IsSelected();
-				}
-			}
-		if (!selected) continue;
-		const auto routes = station->SnapshotAudioRoutesForExport();
-		routed &= std::any_of(routes.begin(), routes.end(), [](const auto& bus) {
-			return std::any_of(bus.begin(), bus.end(), [](auto channel) { return channel < 2; });
-		});
-		_selected.push_back(station);
-	}
-	if (const auto reference = _reference.lock())
-	{
-		const auto item = std::find_if(_selected.begin(), _selected.end(), [&](const auto& s){ return s.lock() == reference; });
-		if (item != _selected.end()) std::rotate(_selected.begin(), item, item + 1);
-		else _reference.reset();
-	}
-	_routed = routed;
+	auto next = engine::SendSelection::Resolve(_host.Stations, depth, _audio.Fx.Configuration.FollowDepth, _reference.lock().get());
+	_routed = next.Reason.empty();
+	_changed |= _selection.Sources != next.Sources;
+	_selection = std::move(next);
 	_knobs.Depth = static_cast<unsigned>(depth);
-	_knobs.Select(_selected, routed);
-	_changed |= !std::equal(_selected.begin(), _selected.end(), previous.begin(), previous.end(),
-		[](const auto& a, const auto& b) { return a.lock() == b.lock(); });
+	_knobs.SelectSources(_selection.Sources, _routed);
 }
 
 void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool visible)
@@ -323,21 +309,20 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	SelectLocked(depth);
 	const bool changed = std::exchange(_changed, false);
 	const bool routed = _routed;
-	std::string names, active;
+	const bool follow = fx.Configuration.FollowDepth;
+	_depth->SetText(follow ? (routed ? "Follow depth" : "Use whole Station") : "Whole Station");
+	_depth->SetEnabled(editable);
+	std::string names;
+	const auto& active = _selection.Activity;
 	float first = 0;
 	bool mixed = false;
-	auto drops = fx.Trim.Drops() + _knobs.Drops + fx.Automation.Receipts.DroppedCount() + fx.Automation.Receipts.Missed.load();
-	for (const auto& item : _selected) if (const auto station = item.lock())
+	const auto drops = fx.Trim.Drops() + _knobs.Drops + fx.Automation.Receipts.DroppedCount() +
+		fx.Automation.Receipts.Missed.load() + _selection.Drops;
+	for (const auto& item : _selection.Sources) if (const auto gain = item.Gain.lock())
 	{
-		if (names.empty()) first = station->FxSend.Value();
-		else { names += " + "; mixed |= first != station->FxSend.Value(); }
-		names += station->Name();
-	}
-	for (const auto& station : _host.Stations) if (!station->IsRemote())
-	{
-		drops += station->FxSend.Drops();
-		const auto value = station->FxSend.Value();
-		if (value > 0.f) active += " " + station->Name() + " " + std::to_string(static_cast<int>(100 * value)) + "%";
+		if (names.empty()) first = gain->Value();
+		else { names += " + "; mixed |= first != gain->Value(); }
+		names += item.Label;
 	}
 	_activity->SetText((!_knobs.Status.empty() && !_knobs.Setup()) ? _knobs.Status : "Sending:" + (active.empty() ? std::string(" none") : active));
 	if (!ready || !editable || changed) _send->InvalidateUndoHistory();
@@ -351,15 +336,15 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 		_controls[i]->SetValue(value.value_or(0.f), true);
 	}
 	if (!ready || !editable) _trim->InvalidateUndoHistory();
-	_send->SetEnabled(ready && routed && editable && !_selected.empty());
-	_zero->SetEnabled(editable && !_selected.empty());
+	_send->SetEnabled(ready && routed && editable && !_selection.Sources.empty());
+	_zero->SetEnabled(editable && !_selection.Sources.empty());
 	_send->SetValue(first, true);
 	const auto percent = [](float v) { return std::to_string(static_cast<int>(std::min(10.f, v) * 100.f)) + "%"; };
 	_status->SetPosition({0, _open ? -76 : -38});
 	_status->SetSize({600, GuiButtonParams::DefaultHeight});
 	_status->SetText(!rack && !_entries.empty() ? "Unavailable - click a slot to relink or Alt-click to remove" : rack && rack->Killed.load() && !_killPending ? "Reset failed - Alt+Shift-click slot to discard rack" : !compatible ? "Format changed - Alt-click to remove old slots" :
-		!routed ? "Not routed to 1/2" : "Send " + (mixed ? std::string("Mixed") : percent(first)) + " / Return " +
-		percent(fx.Trim.Value()) + " | " + (names.empty() ? "Select a Station" : std::to_string(_selected.size()) + " Stations: " + names) +
+		!routed ? _selection.Reason : (follow && depth != base::DEPTH_STATION ? "Before parent FX  " : "Send ") + (mixed ? std::string("Mixed") : percent(first)) + " / Return " +
+		percent(fx.Trim.Value()) + " | " + (names.empty() ? "Select a source" : std::to_string(_selection.Sources.size()) + " sources: " + names) +
 		" | In " + percent(fx.InputPeak.load()) + " Wet " + percent(fx.ReturnPeak.load()) +
 		(fx.ReturnPeak.load() >= 1 ? " CLIP" : "") + (drops ? " drops " + std::to_string(drops) : ""));
 	if (!_open) return;

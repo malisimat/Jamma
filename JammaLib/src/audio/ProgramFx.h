@@ -15,6 +15,9 @@ namespace audio
 	class SendGain
 	{
 	public:
+		// Scene writer only. A playing lane owns this source even between pulses.
+		bool Automated = false;
+		bool InUse() const noexcept { return Automated || Value() > 0.f; }
 		void Set(float gain) noexcept
 		{
 			Schedule(gain, 0u, false);
@@ -129,6 +132,9 @@ namespace audio
 		// One audio reader. BeginSource reuses the same envelope across all buses.
 		bool Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start = 0) noexcept;
 		bool BeginSource(SendGain& send) noexcept;
+		std::uint64_t BlockSerial() const noexcept { return _blockSerial; }
+		float* ProgramChannel(unsigned bus) noexcept { return bus < 2 ? (bus ? _right : _left).data() : nullptr; }
+		float SourceGain(unsigned frame) const noexcept { return _envelope[frame]; }
 		void Tap(std::span<const unsigned int> outputs, const float* samples, float scale,
 			unsigned int count, unsigned int offset) noexcept;
 		void Finish(float* output, const vst::HostTimeState& time) noexcept;
@@ -150,6 +156,6 @@ namespace audio
 		bool _enabled = false;
 		bool _quarantined = false; // callback only, cleared by a prepared revision
 		bool _formatDirty = false; // device writer only
-		std::uint64_t _sendEpoch = 1;
+		std::uint64_t _sendEpoch = 1, _blockSerial = 0;
 	};
 }

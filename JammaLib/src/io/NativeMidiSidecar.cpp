@@ -6,7 +6,7 @@
 
 using namespace io;
 
-static constexpr std::string_view TargetScopes[]{"station", "take", "loop", "returnA", "stationSend", "trim", "master"};
+static constexpr std::string_view TargetScopes[]{"station", "take", "loop", "returnA", "stationSend", "trim", "master", "takeSend", "loopSend"};
 
 static std::uint8_t TargetTag(const std::string& scope)
 {
@@ -243,7 +243,8 @@ bool NativeMidiSidecar::Validate(const Stream& stream, std::string* error) noexc
 			!ValidatePluginIdentity(lane.ParameterName) || lane.ParameterName.empty() != lane.ParameterClass.empty() ||
 			((lane.TargetScope == "returnA" || lane.TargetScope == "master") && lane.ParameterClass.empty()) ||
 			(TargetTag(lane.TargetScope) >= 3 && (lane.TargetPluginId.empty() || lane.Mapping != JamFile::AutomationLane::MappingType::Editor)) ||
-			((lane.TargetScope == "stationSend" || lane.TargetScope == "trim") && (!lane.ParameterClass.empty() || lane.TargetParameterIndex || lane.NativeParameter)))
+			((lane.TargetScope == "stationSend" || lane.TargetScope == "takeSend" ||
+				lane.TargetScope == "loopSend" || lane.TargetScope == "trim") && (!lane.ParameterClass.empty() || lane.TargetParameterIndex || lane.NativeParameter)))
 		{
 			SetError(error, "invalid MIDI automation lane");
 			return false;

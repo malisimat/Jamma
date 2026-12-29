@@ -28,8 +28,8 @@ namespace gui
 		midi::PerformanceKnobs& _knobs;
 		std::array<std::shared_ptr<GuiButton>, 4> _jobs;
 		std::array<std::shared_ptr<GuiSlider>, 4> _controls;
-		std::shared_ptr<GuiButton> _kill, _master, _bypass;
-		std::weak_ptr<engine::Station> _reference;
+		std::shared_ptr<GuiButton> _kill, _master, _bypass, _depth;
+		std::weak_ptr<base::GuiElement> _reference;
 		std::array<std::weak_ptr<vst::IVstPlugin>, 4> _refreshAttempts{};
 		std::array<unsigned, 4> _refreshIds{};
 		bool _killPending = false, _changed = false, _routed = false;
@@ -40,7 +40,7 @@ namespace gui
 		std::shared_ptr<GuiButton> _toggle, _confirm, _zero, _status;
 		std::shared_ptr<GuiSlider> _send, _trim;
 		std::shared_ptr<GuiVstRack> _view;
-		std::vector<std::weak_ptr<engine::Station>> _selected;
+		engine::SendSelection _selection;
 		std::vector<io::JamFile::VstEntry>& _entries;
 		std::optional<GuiVstRack::Command> _intent;
 		std::array<std::optional<std::vector<io::JamFile::VstEntry>>, 2> _repair;

@@ -1336,6 +1336,7 @@ TEST(RecordedPlaybackLatency, FreezeNestedMixPreservesImpulseLatencyAndRestoresO
 		fixture.ExpectImpulses(fixture.Render(), {output, output + fixture.LoopLength}, 1.0f);
 		ASSERT_TRUE(rack->Freeze().Frozen());
 	}
+	EXPECT_FALSE(fixture.Station->ChildSendReason(*fixture.Take, true).empty());
 	const auto calls = delay->ProcessCalls;
 	const auto childCalls = reverb->ProcessCalls;
 	fixture.Station->SetRetainedMuted(true);
@@ -1586,5 +1587,55 @@ TEST(RecordedPlaybackLatency, DynamicInstrumentLatencyRefreshesReferenceAndDesti
 		fixture.ExpectImpulses(samples,{output,output+fixture.LoopLength},2.0f);
 		EXPECT_EQ(2u,instrument->AttackCount);
 		EXPECT_EQ(fixture.MusicalSample,instrument->FirstAttackSample);
+	}
+}
+
+TEST(RecordedPlaybackLatency, IsolatedSendsKeepTheRecordedReferenceBeforeParentEffects)
+{
+	class UnityReturn final : public test::InertVstPlugin
+	{
+	public:
+		vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+		unsigned HostedChannelCount() const noexcept override { return 2; }
+	};
+	for (bool leaf : {false, true})
+	{
+		RecordedChildLatencyFixture fixture(true);
+		fixture.Install(fixture.Loop, vst::RenderRole::Effect, 11);
+		const auto takeFx = fixture.Install(fixture.Take, vst::RenderRole::Effect, 17);
+		const auto stationFx = fixture.Install(fixture.Station, vst::RenderRole::Effect, 19);
+		fixture.Station->CommitChanges();
+		ASSERT_TRUE(fixture.Station->ConfigureRecordedPlaybackCompensation(fixture.Reference));
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(std::make_shared<UnityReturn>());
+		audio::ProgramFx fx;
+		constexpr auto frames = RecordedChildLatencyFixture::BlockSize;
+		ASSERT_TRUE(fx.Publish(chain, 48000, frames));
+		fx.Current()->Enabled = true;
+		fx.Trim.Set(1.f);
+		(leaf ? fixture.Loop->FxSend : fixture.Take->FxSend).Set(1.f);
+		audio::DacRenderContext context{};
+		context.Fx = &fx;
+		std::vector<float> heard;
+		for (unsigned block = 0; block < 8; ++block)
+		{
+			auto sink = std::make_shared<RecordedLatencyCaptureBus>(frames);
+			std::array<float, 2 * frames> output{};
+			ASSERT_TRUE(fx.Begin(2, frames, 48000, frames, block * frames));
+			fixture.Station->Zero(frames, base::Audible::AUDIOSOURCE_LOOPS);
+			fixture.Station->WriteBlock(sink, nullptr, 0, frames, block * frames, &context);
+			fx.Finish(output.data(), {});
+			fixture.Station->EndMultiPlay(frames);
+			if (block >= 4)
+				for (unsigned i = 0; i < frames; ++i)
+				{
+					heard.push_back(output[2 * i]);
+					EXPECT_NEAR(output[2 * i], sink->Sink->Samples[i], 1e-5);
+				}
+		}
+		const auto hit = fixture.MusicalSample + fixture.Reference;
+		fixture.ExpectImpulses(heard, {hit, hit + fixture.LoopLength}, 1.f);
+		EXPECT_EQ(takeFx->ProcessCalls, 8u);
+		EXPECT_EQ(stationFx->ProcessCalls, 8u);
 	}
 }

@@ -168,6 +168,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	auto take = std::make_shared<LoopTake>(takeParams, mixerParams);
 	take->SetGroupMutedAudio(takeStruct.Muted); // Restore only this owner, without child fanout.
 	take->_vstRack.RestoreCapturedMidiStreamId(std::move(takeStruct.CapturedMidiStreamId));
+	take->FxSend.SeedAfterDrain(takeStruct.FxSend);
 	take->RestoreRecordingPlaybackRate(takeStruct.RecordingPlaybackRate);
 	take->_recordingBaselinePacked.store((static_cast<std::uint64_t>(takeStruct.RecordingMasterLengthSamps) << 32u)
 		| takeStruct.RecordingBeatsPerInterval, std::memory_order_release);
@@ -1105,13 +1106,21 @@ bool LoopTake::ConfigureRecordedPlaybackCompensation(
 			static_cast<unsigned int>(std::max(0, leaf)), prepared, index);
 		if (!delay || !loop->ConfigureRecordedPlaybackDelay(*delay)) return false;
 	}
+	if (prepared && !state->Loops.empty())
+	{
+		// Loop output already passed its material and inherited leaf delay.
+		// Reproduce only the skipped Take chain and inherited Take output pad.
+		const auto pad = prepared->OutputDelay ?
+			referenceLatencySamps - stationLatencySamps - prepared->OutputPathLatencySamps : 0u;
+		prepared->Sends.Prepare(state->AudioBuffers.size(), own + pad, own);
+	}
 	return true;
 }
 
 void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	const std::shared_ptr<base::BounceWriter> bounceWriter,
 	int indexOffset,
-	unsigned int numSamps, const audio::DacRenderContext* dac, const RenderState* prepared, bool parentPrinted)
+	unsigned int numSamps, const audio::DacRenderContext* dac, const RenderState* prepared, bool parentPrinted, audio::ChildSend::Buffer* parentSend, bool independent)
 {
 	if (_captureCancelled.load(std::memory_order_acquire))
 	{
@@ -1171,6 +1180,10 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		&& prepared->Chain->Freeze().Layout().SeparateInput;
 	const bool covered = parentPrinted || (!separate && !bounceWriter && prepared && prepared->Chain && prepared->Chain->Freeze().Frozen());
 	const auto& mix = state->Mix->Read();
+	auto* fx = parentSend && !bounceWriter && !parentPrinted && !provisional ? parentSend->Fx : nullptr;
+	const bool hidden = prepared && prepared->Chain && prepared->Chain->Freeze().Active() && !separate;
+	auto children = prepared && fx && !hidden ? prepared->Sends.Begin(fx, numSamps,
+		prepared->Chain ? static_cast<unsigned>(std::max(0, prepared->Chain->GetLatencySamples())) : 0u) : audio::ChildSend::Lease{};
     for (auto i = 0u; i < state->Loops.size(); ++i)
         if (const auto& loop = state->Loops[i])
             loop->WriteBlock(loopDest, bounceWriter, indexOffset, numSamps, provisional ? dac : nullptr,
@@ -1178,7 +1191,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
                 provisional ? state->RecordInputChannels[i] : 0u,
 				prepared ? prepared->LoopChains[i].get() : nullptr, prepared != nullptr, nullptr,
 				prepared && prepared->LoopOutputDelays[i] && !prepared->LoopOutputDelays[i]->empty()
-					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered, mix.Target(i));
+					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered, mix.Target(i), children.get());
 	if (IsMuted())
 		for (const auto& loop : state->Loops)
 			if (loop) loop->ClearRecordedPlaybackDelay();
@@ -1306,6 +1319,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 
 	if (!separate) processBus();
 
+	const bool ownSend = fx && independent && fx->BeginSource(FxSend);
 	for (auto i = 0u; i < channelCount; i++)
 	{
 		auto* scratch = state->VstBlockPtrs[i];
@@ -1324,7 +1338,9 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		}
 
 		const auto outputs = std::span<const unsigned>{(*mix.Outputs)[i]};
-		state->OutputMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs);
+		const audio::SendTap tap{fx, parentSend, children ? children->Output(i) : nullptr, masterLevel, ownSend};
+		state->OutputMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, nullptr, nullptr,
+			ownSend || tap.Children ? &tap : nullptr);
 	}
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);

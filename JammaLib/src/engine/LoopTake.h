@@ -68,6 +68,7 @@ namespace engine
 		public base::TriggerPunchTarget
 	{
 	public:
+		audio::SendGain FxSend;
 		struct AudioState;
 		struct RenderState;
 		enum LoopTakeState
@@ -155,7 +156,7 @@ namespace engine
 			const std::shared_ptr<base::BounceWriter> bounceWriter,
 			int indexOffset,
 			unsigned int numSamps, const audio::DacRenderContext* dac = nullptr,
-			const RenderState* prepared = nullptr, bool parentPrinted = false);
+			const RenderState* prepared = nullptr, bool parentPrinted = false, audio::ChildSend::Buffer* parentSend = nullptr, bool independent = true);
 		void SetActiveBounce(std::shared_ptr<LoopTake> sourceTake,
 			std::shared_ptr<base::BounceWriter> writer) noexcept;
 		void ProcessActiveBounce(int sourceOffset, unsigned int numSamps);
@@ -640,6 +641,7 @@ namespace engine
 
 		struct RenderState
 		{
+			mutable audio::ChildSend Sends;
 			std::shared_ptr<const AudioState> Audio;
 			std::shared_ptr<vst::VstChain> Chain;
 			std::vector<std::shared_ptr<vst::VstChain>> LoopChains;

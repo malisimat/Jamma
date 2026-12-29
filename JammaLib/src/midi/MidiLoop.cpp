@@ -2227,9 +2227,9 @@ std::vector<MidiLoop::ProjectedNote> MidiLoop::BuildEditorNotes(const EditState&
 	return std::move(snapshot->Notes);
 }
 
-bool AutomationLane::RecordFrame(double frame, unsigned length, float value, std::optional<double> previous)
+std::shared_ptr<const AutomationLane::PointSet> AutomationLane::StageFrame(double frame, unsigned length, float value, std::optional<double> previous) const
 {
-	if (!length || frame >= length || !std::isfinite(value)) return false;
+	if (!length || frame >= length || !std::isfinite(value)) return {};
 	const auto current = PublishedPoints.load();
 	auto updated = current ? std::make_shared<PointSet>(*current) : std::make_shared<PointSet>();
 	const float at = static_cast<float>(frame) / length;
@@ -2238,11 +2238,18 @@ bool AutomationLane::RecordFrame(double frame, unsigned length, float value, std
 	auto last = std::remove_if(first, first + updated->PointCount, [&](const auto& p) {
 		return p.first == at || (from > at ? p.first > from || p.first < at : p.first > from && p.first < at);
 	});
-	if (last == updated->Points.end()) return false;
+	if (last == updated->Points.end()) return {};
 	const auto position = std::lower_bound(first, last, at, [](const auto& p, float t) { return p.first < t; });
 	std::move_backward(position, last, last + 1);
 	*position = {at, value};
 	updated->PointCount = static_cast<std::size_t>(last - first) + 1;
+	return updated;
+}
+
+bool AutomationLane::RecordFrame(double frame, unsigned length, float value, std::optional<double> previous)
+{
+	auto updated = StageFrame(frame, length, value, previous);
+	if (!updated) return false;
 	PublishedPoints.store(std::move(updated));
 	Changed();
 	return true;

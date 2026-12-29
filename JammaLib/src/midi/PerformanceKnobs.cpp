@@ -218,8 +218,14 @@ void PerformanceKnobs::Command(unsigned int action, const io::RigFile* rig)
 
 void PerformanceKnobs::Select(const std::vector<std::weak_ptr<engine::Station>>& sources, bool routed)
 {
-	if (routed == _routed && std::equal(sources.begin(), sources.end(), _sources.begin(), _sources.end(),
-		[](const auto& a, const auto& b) { return a.lock() == b.lock(); })) return;
+	std::vector<engine::SendSource> whole;
+	for (const auto& source : sources) if (const auto owner = source.lock()) whole.push_back(engine::SendSource::Whole(owner));
+	SelectSources(whole, routed);
+}
+
+void PerformanceKnobs::SelectSources(const std::vector<engine::SendSource>& sources, bool routed)
+{
+	if (routed == _routed && sources == _sources) return;
 	_sources = sources;
 	_routed = routed;
 	ResetPickup();
@@ -289,7 +295,7 @@ std::optional<float> PerformanceKnobs::Value(unsigned int knob) const
 	switch (_jobs[knob].Kind)
 	{
 	case Job::Send:
-		if (_routed && !_sources.empty()) if (auto s = _sources.front().lock()) return std::sqrt(s->FxSend.Value());
+		if (_routed && !_sources.empty()) if (auto gain = _sources.front().Gain.lock()) return std::sqrt(gain->Value());
 		break;
 	case Job::Trim: return _fx->Trim.Value();
 	case Job::Parameter:
@@ -336,8 +342,21 @@ void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std:
 		return;
 	}
 	if (_jobs[knob].Kind == Job::Trim) apply(_fx->Trim, false);
-	else for (const auto& item : _sources)
-		if (auto s = item.lock(); s && !s->MembershipRemoving()) apply(s->FxSend, true);
+	else if (_sources.size() == 1)
+	{
+		if (auto gain = _sources.front().Gain.lock()) apply(*gain, true);
+	}
+	else
+	{
+		const auto ticket = _Record(knob, 0.f, insert);
+		for (size_t i = 0; i < _sources.size(); ++i) if (auto gain = _sources[i].Gain.lock())
+		{
+			const float next = std::clamp(relative ? std::sqrt(gain->Value()) + travel : travel, 0.f, 1.f);
+			const float value = next * next;
+			if (ticket) _movements[(ticket >> 4) % _movements.size()].Values[i] = value;
+			gain->Schedule(value, sample ? sample : _now, insert, ticket);
+		}
+	}
 	_positions[knob].Expected = Value(knob).value_or(*before);
 }
 
@@ -489,16 +508,44 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(un
 			return {};
 		}
 	}
-	if (_sources.size() != 1) return {};
-	const auto station = _sources.front().lock();
+	// A MIDI selection remains a valid recording timeline even when Follow
+	// depth has no independent audio tap for K1.
+	if (job.Kind == Job::Trim) { job.Scope = "trim"; job.PluginId = "returnA"; }
+	if (job.Kind != Job::Send && Depth == base::DEPTH_LOOP)
+	{
+		for (const auto& station : *_stations) if (!station->IsRemote() && !station->MembershipRemoving())
+			for (const auto& take : station->GetLoopTakes())
+				for (const auto& loop : take->GetMidiLoops())
+				{
+					if (!loop || !loop->Model() || !loop->Model()->IsSelected()) continue;
+					if (!result->Loop.expired() || !loop->CompletedLengthForEditor()) return {};
+					result->Owner = station;
+					result->Take = take;
+					result->Loop = loop;
+				}
+		return result->Loop.expired() ? nullptr : result;
+	}
+	if (_sources.empty()) return {};
+	const auto& source = _sources.front();
+	if (_sources.size() > 1)
+	{
+		// Independent siblings can share only their own Take's timeline.
+		if (job.Kind != Job::Send || _sources.size() > MidiLoop::MaxAutomationLanes ||
+			source.Scope != "loopSend" || source.Take.expired()) return {};
+		for (const auto& sibling : _sources)
+			if (sibling.Scope != source.Scope || sibling.Take.lock() != source.Take.lock()) return {};
+		result->Group = _sources;
+	}
+	const auto station = source.Owner.lock();
 	if (!station || station->MembershipRemoving()) return {};
 	result->Owner = station;
-	if (job.Kind == Job::Send) { job.Scope = "stationSend"; job.PluginId = station->Id(); }
-	if (job.Kind == Job::Trim) { job.Scope = "trim"; job.PluginId = "returnA"; }
+	if (job.Kind == Job::Send) { job.Scope = source.Scope; job.PluginId = source.Id; }
 	bool selectedTake = false;
 	for (const auto& take : station->GetLoopTakes())
 	{
-		if (Depth == base::DEPTH_LOOPTAKE)
+		const bool child = job.Kind == Job::Send && source.Scope != "stationSend";
+		if (child && source.Take.lock() != take) continue;
+		if (Depth == base::DEPTH_LOOPTAKE && !child)
 		{
 			if (!take->IsSelected()) continue;
 			if (selectedTake) return {};
@@ -507,7 +554,7 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(un
 		for (const auto& loop : take->GetMidiLoops())
 		{
 			if (!loop || !loop->CompletedLengthForEditor()) continue;
-			if (Depth == base::DEPTH_LOOP)
+			if (Depth == base::DEPTH_LOOP && !child)
 			{
 				if (!loop->Model() || !loop->Model()->IsSelected()) continue;
 				if (!result->Loop.expired()) return {};
@@ -549,6 +596,17 @@ void PerformanceKnobs::Drain()
 	{
 		auto& movement = _movements[(receipt.Ticket >> 4) % _movements.size()];
 		if (movement.Ticket != receipt.Ticket || !movement.To) { ++Drops; continue; }
+		if (!movement.To->Group.empty())
+		{
+			if (movement.Received && movement.Frame != receipt.Frame)
+			{
+				Status = "Live only - group timing changed";
+				movement = {};
+				continue;
+			}
+			movement.Frame = receipt.Frame;
+			if (++movement.Received < movement.To->Group.size()) continue;
+		}
 		_Commit(movement, receipt.Frame);
 		movement = {};
 	}
@@ -568,6 +626,11 @@ void PerformanceKnobs::_Commit(const Movement& movement, double frame)
 	const auto& loops = take->GetMidiLoops();
 	if (std::find(takes.begin(), takes.end(), take) == takes.end() ||
 		std::find(loops.begin(), loops.end(), loop) == loops.end()) return;
+	if (!destination.Group.empty())
+	{
+		if (destination.Length == loop->CompletedLengthForEditor()) _CommitGroup(movement, frame, *loop);
+		return;
+	}
 	const auto plugin = target.Plugin.lock();
 	const bool shared = target.Kind != Job::Parameter || target.Scope == "returnA" || target.Scope == "master";
 	const auto matches = [&](const AutomationMapping& mapping) {
@@ -595,7 +658,7 @@ void PerformanceKnobs::_Commit(const Movement& movement, double frame)
 						continue;
 					}
 					const auto& scope = lane.Mapping.SavedTarget.Scope;
-					if (scope == "stationSend" || scope == "returnA" || scope == "master" || scope == "trim") ++sharedCount;
+					if (scope == "stationSend" || scope == "takeSend" || scope == "loopSend" || scope == "returnA" || scope == "master" || scope == "trim") ++sharedCount;
 					if (!matches(lane.Mapping)) continue;
 					if (timeline != loop || exact) { Status = "Live only - target already automated"; return; }
 					exact = &lane;
@@ -634,6 +697,79 @@ void PerformanceKnobs::_Commit(const Movement& movement, double frame)
 	if (!exact)
 	{
 		station->RebuildAutomationDispatch();
+		_RefreshAutomation();
+	}
+}
+
+void PerformanceKnobs::_CommitGroup(const Movement& movement, double frame, MidiLoop& loop)
+{
+	const auto& destination = *movement.To;
+	const auto& group = destination.Group;
+	const auto take = destination.Take.lock();
+	if (!take || group.size() > MidiLoop::MaxAutomationLanes) return;
+	struct Edit
+	{
+		AutomationLane* Lane = nullptr;
+		std::shared_ptr<const AutomationLane::PointSet> Points;
+	};
+	std::array<Edit, MidiLoop::MaxAutomationLanes> edits{};
+	std::vector<AutomationLane*> free;
+	size_t shared = 0;
+	for (const auto& station : *_stations) if (!station->IsRemote())
+		for (const auto& item : station->GetLoopTakes())
+			for (const auto& timeline : item->GetMidiLoops())
+				for (unsigned i = 0; i < MidiLoop::MaxAutomationLanes; ++i)
+				{
+					auto& lane = timeline->GetLane(i);
+					if (!lane.Mapping.IsActive())
+					{
+						if (timeline.get() == &loop) free.push_back(&lane);
+						continue;
+					}
+					const auto& saved = lane.Mapping.SavedTarget;
+					if (saved.Scope != "station" && saved.Scope != "take" && saved.Scope != "loop") ++shared;
+					if (saved.Scope != "loopSend") continue;
+					for (size_t j = 0; j < group.size(); ++j) if (group[j].Id == saved.PluginId)
+					{
+						if (timeline.get() != &loop || edits[j].Lane) { Status = "Live only - conflicting group lane"; return; }
+						edits[j].Lane = &lane;
+					}
+				}
+	for (size_t j = 0; j < group.size(); ++j)
+	{
+		const auto gain = group[j].Gain.lock();
+		if (!gain || !std::ranges::any_of(take->GetLoops(), [&](const auto& leaf) { return gain.get() == &leaf->FxSend; })) return;
+		auto& edit = edits[j];
+		if (!edit.Lane)
+		{
+			if (free.empty() || ++shared > PerformanceAutomation::MaxRoutes) { Status = "No free lane for group"; return; }
+			edit.Lane = free.back();
+			free.pop_back();
+		}
+		const auto previous = edit.Lane->Mapping.IsActive() && edit.Lane->Gesture == destination.Generation ?
+			std::optional<double>(edit.Lane->LastFrame) : std::nullopt;
+		edit.Points = edit.Lane->StageFrame(frame, destination.Length, movement.Values[j], previous);
+		if (!edit.Points) { Status = "Group automation lane full"; return; }
+	}
+	// Publish only after every source and lane passed admission.
+	bool changed = false;
+	for (size_t j = 0; j < group.size(); ++j)
+	{
+		auto& lane = *edits[j].Lane;
+		lane.PublishedPoints.store(std::move(edits[j].Points));
+		lane.Changed();
+		lane.Gesture = destination.Generation;
+		lane.LastFrame = frame;
+		if (lane.Mapping.IsActive()) continue;
+		lane.Mapping.SavedTarget = {"loopSend", group[j].Id};
+		lane.Mapping.TargetPlugin = nullptr;
+		lane.Mapping.TargetParameterIndex = 0;
+		lane.Mapping.MatchKey.store(AutomationMapping::MakeEditorMatchKey());
+		changed = true;
+	}
+	if (changed)
+	{
+		if (const auto owner = destination.Owner.lock()) owner->RebuildAutomationDispatch();
 		_RefreshAutomation();
 	}
 }

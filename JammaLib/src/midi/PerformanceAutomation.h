@@ -70,6 +70,7 @@ namespace midi
 			const AutomationLane* Lane = nullptr;
 			unsigned int NativeId = 0, Origin = 0, Length = 0;
 			std::uint64_t Generation = 0;
+			std::shared_ptr<audio::SendGain> PinnedSend;
 			double Phase(std::uint32_t start, unsigned frame) const noexcept;
 		};
 		using Routes = std::vector<Route>;
@@ -85,13 +86,7 @@ namespace midi
 		void Parameters(const vst::VstChain& chain, std::uint32_t start, unsigned frames) const noexcept;
 		void Collect() { _routes.collect(); Receipts.Collect(); }
 		bool Conflict = false;
-		void Reset()
-		{
-			_current.reset();
-			_routes.store(nullptr);
-			_routes.collect();
-			Receipts.Clear();
-		}
+		void Reset();
 		PerformanceReceipts Receipts;
 	private:
 		base::PublishedAudioSnapshot<const Routes> _routes;

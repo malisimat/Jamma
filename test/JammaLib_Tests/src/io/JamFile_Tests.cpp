@@ -211,6 +211,8 @@ TEST(JamFile, RoundTripsFileWithIntegerValuedDoubles) {
 	JamFile::LoopTake take;
 	take.Name = "take";
 	take.TakePhaseOffsetSamps = 45;
+	jam.Fx.FollowDepth = true;
+	loop.FxSend = 0.375f;
 	take.Loops.push_back(loop);
 
 	JamFile::Station station;
@@ -257,9 +259,22 @@ TEST(JamFile, RoundTripsFileWithIntegerValuedDoubles) {
 	EXPECT_EQ("other-target", parsed->TriggerHistories[1].Takes[0].TargetTakeId);
 	ASSERT_EQ(1, parsed->Stations[0].LoopTakes.size());
 	ASSERT_EQ(45, parsed->Stations[0].LoopTakes[0].TakePhaseOffsetSamps);
+	EXPECT_TRUE(parsed->Fx.FollowDepth);
+	auto& recording = jam.Stations.front().LoopTakes.front();
+	recording.FxSend = 0.5f;
+	std::stringstream jamBytes;
+	EXPECT_FALSE(JamFile::ToStream(jam, jamBytes));
+	recording.Loops.front().FxSend = 0;
+	ASSERT_TRUE(JamFile::ToStream(jam, jamBytes));
+	auto takeMix = JamFile::FromStream(std::move(jamBytes));
+	ASSERT_TRUE(takeMix);
+	ASSERT_FALSE(takeMix->Stations.empty());
+	ASSERT_FALSE(takeMix->Stations.front().LoopTakes.empty());
+	EXPECT_FLOAT_EQ(takeMix->Stations.front().LoopTakes.front().FxSend, 0.5f);
 	ASSERT_EQ(1, parsed->Stations[0].LoopTakes[0].Loops.size());
 
 	const auto& parsedLoop = parsed->Stations[0].LoopTakes[0].Loops[0];
+	EXPECT_FLOAT_EQ(parsedLoop.FxSend, 0.375f);
 	ASSERT_EQ("loop\"1.wav", parsedLoop.Name);
 	ASSERT_EQ(1.0, parsedLoop.Level);
 	ASSERT_EQ(2.0, parsedLoop.Speed);

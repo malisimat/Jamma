@@ -182,6 +182,7 @@ namespace midi
 		bool ClearPoints() noexcept;
 		// Performance recording preserves distinct adjacent frames, unlike
 		// the editor's merge window. Only replace the performed interval.
+		std::shared_ptr<const PointSet> StageFrame(double frame, unsigned length, float value, std::optional<double> previous) const;
 		bool RecordFrame(double frame, unsigned length, float value, std::optional<double> previous);
 
 		// Advances the cursor within a single borrowed point set. Empty lanes
