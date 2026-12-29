@@ -149,11 +149,7 @@ actions::ActionResult SceneSelector::OnAction(actions::TouchAction action)
 				(SELECT_UNMUTE == _selectMode))
 			{
 				res.IsEaten = true;
-				// A coalesced move can arrive only as a distant release. Cancel
-				// that pending click instead of expanding a drag to the selection.
-				const auto delta = action.Position - _initPos;
-				const bool click = _clickPressed && delta.X * delta.X + delta.Y * delta.Y < 16;
-				res.ResultType = !click ? actions::ACTIONRESULT_DEFAULT : (SELECT_MUTE == _selectMode) ?
+				res.ResultType = !_clickPressed ? actions::ACTIONRESULT_DEFAULT : (SELECT_MUTE == _selectMode) ?
 					actions::ACTIONRESULT_MUTE :
 					actions::ACTIONRESULT_UNMUTE;
 
@@ -163,6 +159,12 @@ actions::ActionResult SceneSelector::OnAction(actions::TouchAction action)
 	}
 
 	return res;
+}
+
+bool SceneSelector::PastDragThreshold(utils::Position2d position) const
+{
+	const auto delta = position - _initPos;
+	return delta.X * delta.X + delta.Y * delta.Y >= 16;
 }
 
 actions::ActionResult SceneSelector::OnAction(actions::TouchMoveAction action)
@@ -182,9 +184,7 @@ actions::ActionResult SceneSelector::OnAction(actions::TouchMoveAction action)
 
 	if (SELECT_SELECT == _selectMode || (muting && _clickPressed))
 	{
-		const auto dx = action.Position.X - _initPos.X;
-		const auto dy = action.Position.Y - _initPos.Y;
-		if (dx * dx + dy * dy >= 16)
+		if (PastDragThreshold(action.Position))
 		{
 			if (!muting)
 				_selectMode = _pressHoverSelected ? SELECT_SELECTREMOVE : SELECT_SELECTADD;

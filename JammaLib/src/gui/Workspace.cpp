@@ -1631,6 +1631,9 @@ void Workspace::UpdateSelection(actions::ActionResultType res, StationAccess acc
 				if (_muteDepth != DEPTH_LOOP || target->Kind == GroupTargetKind::AudioLoop)
 					for (const auto& item : HierarchySelection::SelectedFor(view, _muteDepth, grabbed))
 						if (!item.Midi) targets.push_back(item.Id);
+				// Without a move event the original single-item click still
+				// commits its press target. Never expand a distant release.
+				if (targets.size() > 1 && _selector->PastDragThreshold(_selector->ParentToLocal(_cursorPos))) continue;
 			}
 			if (targets.empty()) targets.push_back(*target);
 			_muteController->SetTargetsMuted(targets, operation == HierarchySelection::Edit::Mute, access.Stations, _publishMute);

@@ -3201,6 +3201,7 @@ TEST_F(SceneRoutingIntegrationTest, SelectedLoopBinExhaustsOnlyTheFullySelectedT
 	auto scene = FreshScene({Station("A"), Station("B")}, {});
 	ASSERT_TRUE(scene);
 	auto excludeJob = Access::ExcludeJob(*scene);
+	scene->SetSize({1200u, 900u}); // Keep the supplied pick point clear of the trigger rail.
 	auto stations = scene->SnapshotStations();
 	auto a = stations[0]->AddTake(), b = stations[1]->AddTake();
 	auto left = a->AddLoop(0, stations[0]->Id());
