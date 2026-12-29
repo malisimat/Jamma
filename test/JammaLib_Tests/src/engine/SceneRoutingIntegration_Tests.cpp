@@ -1625,6 +1625,69 @@ TEST_F(SceneRoutingIntegrationTest, SelectingAnotherTakeCollapsesRackButHoverAnd
 	scene->Shutdown();
 }
 
+TEST_F(SceneRoutingIntegrationTest, SuppressedRackFinishesSingleAndLinkedFaderDrags)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	for (const bool linked : {false, true})
+	{
+		SCOPED_TRACE(linked);
+		auto scene = FreshScene({Station("Keys"), Station("Bass")}, {});
+		ASSERT_TRUE(scene);
+		auto exclusion = Access::ExcludeJob(*scene);
+		scene->SetSize({1280, 900});
+		Access::SetDepth(*scene, engine::Scene::VIEW_STATION);
+		const auto stations = scene->SnapshotStations();
+		stations[0]->Select();
+		if (linked) stations[1]->Select();
+		else stations[1]->DeSelect();
+		const auto rack = stations[0]->GetGuiRack();
+		const auto otherRack = stations[1]->GetGuiRack();
+		rack->SetPosition({500, 350});
+		otherRack->SetPosition({800, 350});
+		Access::RefreshRackVisibility(*scene);
+		const auto slider = rack->GetMasterSlider();
+		const double start = stations[0]->MasterLevelForExport();
+		const double peerStart = stations[1]->MasterLevelForExport();
+		actions::TouchAction press;
+		press.State = actions::TouchAction::TOUCH_DOWN;
+		press.Position = slider->GlobalPosition() + utils::Position2d{10, 10};
+		Access::ExpectUncoveredRackPoint(*scene, press.Position);
+		const auto down = scene->OnAction(press);
+		ASSERT_TRUE(down.IsEaten);
+		ASSERT_EQ(slider, down.ActiveElement.lock());
+		actions::TouchMoveAction move;
+		move.MouseButtonsDown = 1u;
+		move.Position = press.Position + utils::Position2d{0, -20};
+		scene->OnAction(move);
+		const double published = stations[0]->MasterLevelForExport();
+		const double peerPublished = stations[1]->MasterLevelForExport();
+		ASSERT_NE(start, published);
+		EXPECT_EQ(linked, peerPublished != peerStart);
+
+		otherRack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+		Access::RefreshRackVisibility(*scene);
+		EXPECT_FALSE(rack->MasterControlsVisible());
+		EXPECT_FALSE(slider->Dragging());
+		EXPECT_FALSE(Access::Workspace(*scene).HasPointerCapture());
+		press.State = actions::TouchAction::TOUCH_UP;
+		EXPECT_TRUE(scene->OnAction(press).IsEaten);
+		EXPECT_DOUBLE_EQ(published, stations[0]->MasterLevelForExport());
+		EXPECT_DOUBLE_EQ(peerPublished, stations[1]->MasterLevelForExport());
+
+		otherRack->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+		Access::RefreshRackVisibility(*scene);
+		actions::KeyAction undo;
+		undo.KeyChar = 'Z';
+		undo.KeyActionType = actions::KeyAction::KEY_UP;
+		undo.Modifiers = base::Action::MODIFIER_CTRL;
+		EXPECT_TRUE(scene->OnAction(undo).IsEaten);
+		EXPECT_DOUBLE_EQ(start, stations[0]->MasterLevelForExport());
+		EXPECT_DOUBLE_EQ(peerStart, stations[1]->MasterLevelForExport());
+		exclusion.unlock();
+		scene->Shutdown();
+	}
+}
+
 TEST_F(SceneRoutingIntegrationTest, SharedRackCollapseCancelsChannelOwnerCableAndFooterCapture)
 {
     using Access = engine::SourceLossIntegrationTestAccess;

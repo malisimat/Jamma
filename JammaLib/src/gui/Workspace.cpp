@@ -389,7 +389,26 @@ void Workspace::UpdateRackVisibilityLocked(const std::vector<std::shared_ptr<Sta
 			rack->SetRackState(GuiRackParams::RACK_MASTER, true);
 		if (rack->MasterControlsVisible() != visible)
 		{
-			if (!visible) _pointer.OnSubtreeHidden(rack, _focusManager);
+			if (!visible)
+			{
+				if (const auto slider = std::dynamic_pointer_cast<GuiSlider>(_pointer.Captured()))
+				{
+					for (auto parent = slider->Parent(); parent; parent = parent->Parent())
+					{
+						if (parent != rack) continue;
+						if (_linkedGain && _linkedGain->Leader() == slider)
+						{
+							slider->AbandonDrag();
+							if (_linkedGain->Current(stations)) _undoHistory.Add(_linkedGain->Finish());
+							_linkedGain.reset();
+							_quantisationFeedback = "Gain interrupted. Published values kept.";
+						}
+						else _undoHistory.Add(slider->InterruptDrag().Undo);
+						break;
+					}
+				}
+				_pointer.OnSubtreeHidden(rack, _focusManager);
+			}
 			else _pointer.InvalidateHover();
 			rack->SetMasterControlsVisible(visible);
 		}

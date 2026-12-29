@@ -178,6 +178,7 @@ namespace gui
 		Gesture LastGesture() const { return _gesture; }
 		const GuiSliderParams& ScaleParams() const { return _sliderParams; }
 		void AbandonDrag();
+		actions::ActionResult InterruptDrag();
 		bool Dragging() const noexcept { return _isDragging; }
 		void InvalidateUndoHistory() noexcept
 		{

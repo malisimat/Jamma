@@ -301,22 +301,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 	// ancestor disappeared. Cancel a pending reset, but retain drag values that
 	// were already published: a hidden receiver cannot accept a rollback.
 	if (!_InteractionAvailable())
-	{
-		auto cancelled = ActionResult::NoAction();
-		cancelled.IsEaten = _isDragging;
-		if (_isDragging)
-		{
-			const auto previous = _initValue;
-			_initValue += _valueOffset;
-			_valueOffset = 0.0;
-			_isDragging = false;
-			if (_initValue != previous)
-				cancelled.Undo = std::make_shared<GuiSliderUndo>(previous, GuiElement::shared_from_this(), _undoEpoch);
-		}
-		ClearPointerState();
-		_gesture = Gesture::Interrupted;
-		return cancelled;
-	}
+		return InterruptDrag();
 
 	if (_isDragging && (action.Touch != _dragTouch || action.Index != _dragIndex ||
 		action.State != TouchAction::TOUCH_UP))
@@ -537,6 +522,17 @@ void GuiSlider::AbandonDrag()
 	_valueOffset = 0.;
 	_isDragging = false;
 	ClearPointerState();
+}
+
+ActionResult GuiSlider::InterruptDrag()
+{
+	auto result = ActionResult::NoAction();
+	result.IsEaten = _isDragging;
+	if (_isDragging && Value() != _initValue)
+		result.Undo = std::make_shared<GuiSliderUndo>(_initValue, shared_from_this(), _undoEpoch);
+	AbandonDrag();
+	_gesture = Gesture::Interrupted;
+	return result;
 }
 
 void GuiSlider::ClearPointerState()
