@@ -1,3 +1,14 @@
+# Temporary cloud task - VST rack Ctrl-hover controls
+
+Implement only this section. Remove it through the divider before merging, preserving the existing REAPER plan below.
+
+- In JammaLib/src/gui/GuiVstRack.cpp, keep WriteTemplate as a text button for the whole rack group. Replace the two per-slot stream labels with the registered vst_audio (speaker) and vst_midi (five-pin socket) textures. Use the untinted texture shader at 100% scale and opacity. The 28 x 28 TGAs already include translucent fills.
+- In the StreamButtons setup and RefreshStreamLabels, select the base family for off and _toggled for on, each with _over and _down variants. Drive state from AudioEnabled() and MidiEnabled() on the hovered plugin. Preserve Button capture, slot identity, revision checks, Ctrl release cancellation and existing edit, suspension and HasMidiOutput() gates. Keep disabled visually distinct from off.
+- In _LayoutRows, use the standard 36 px height for Save template, give it the remaining width and centre the two fixed 28 px icons alongside it with small gaps. Override the default 36 px minimum on the icons. In narrow racks stack Template above a centred pair. Update _StripHeight() and check reserved space, hover bounds, scrolling and adjacent racks together.
+- Extend the Ctrl-hover tests in test/JammaLib_Tests/src/engine/VstStaging_Tests.cpp for both layouts, state refresh, disabled controls and per-slot commands. Verify group save still works. Follow AGENTS.md for Windows CI on the exact pushed commit. Leave visual checks at native scale to the user.
+
+---
+
 # Export a Jam to REAPER
 
 Export the current in-memory Jam as an editable `.rpp` with relative media. Include completed local audio and MIDI Loops in Station → LoopTake → Loop order, including muted material. Exclude remote stations, discarded takes, live inputs, the metronome and credentials. REAPER is a verification tool for this feature. Preserve JAM Save and keep export work off the audio callback.
