@@ -652,3 +652,88 @@ TEST(LoopTakeMidiOverdub, NoPunchDoubleLengthOverdubIgnoresSourceAudioPlayPos)
 	EXPECT_TRUE(events[3].IsNoteOff());
 	EXPECT_EQ(190u, events[3].sampleOffset);
 }
+
+TEST(MidiLoopTriggerCapture, PedalSurvivesSidecarWrapAndRelocationWithExactValue)
+{
+	MidiLoop source;
+	source.StartRecord();
+	ASSERT_TRUE(source.RecordEvent({5u, 0xb1u, 64u, 38u}));
+	ASSERT_TRUE(source.RecordEvent({80u, 0xb1u, 64u, 81u}));
+	ASSERT_TRUE(source.NormalizeTriggerCapture(100u, 2));
+	source.EndRecord(100u);
+	MidiLoop::ExportState saved;
+	ASSERT_TRUE(source.SnapshotForExport(saved));
+	io::NativeMidiSidecar::Stream asset;
+	asset.LogicalLength = 100u;
+	for (const auto& e : source.ProjectPlaybackEvents())
+		asset.Events.push_back({e.sampleOffset, e.status, e.data1, e.data2, e.flags});
+	std::stringstream bytes(std::ios::in | std::ios::out | std::ios::binary);
+	ASSERT_TRUE(io::NativeMidiSidecar::ToStream(asset, bytes));
+	bytes.seekg(0);
+	const auto loaded = io::NativeMidiSidecar::FromStream(bytes);
+	ASSERT_TRUE(loaded);
+	ASSERT_EQ(2u, loaded->Events.size());
+	for (std::size_t i = 0; i < 2u; ++i)
+	{
+		const auto& e = loaded->Events[i];
+		saved.Events[i] = {e.SampleOffset, e.Status, e.Data1, e.Data2, e.Flags};
+	}
+	MidiLoop loop;
+	ASSERT_TRUE(loop.RestoreFromExport(saved));
+	MidiLoopCapturingSink sink;
+	loop.ReadBlock(0u, 105u, sink);
+	ASSERT_EQ(3u, sink.events.size());
+	EXPECT_EQ(81u, sink.events[0].data2);
+	EXPECT_EQ(7u, sink.events[1].sampleOffset);
+	EXPECT_EQ(38u, sink.events[1].data2);
+	EXPECT_EQ(82u, sink.events[2].sampleOffset);
+	loop.ReadBlock(105u, 5u, sink);
+	ASSERT_EQ(4u, sink.events.size());
+	EXPECT_EQ(38u, sink.events.back().data2);
+	loop.RequestRelocationChase();
+	loop.ReadBlock(90u, 1u, sink);
+	ASSERT_EQ(5u, sink.events.size());
+	EXPECT_EQ(81u, sink.events.back().data2);
+	loop.FlushPlaybackHeldNotes(91u, sink);
+	ASSERT_EQ(6u, sink.events.size());
+	EXPECT_EQ(0u, sink.events.back().data2);
+}
+
+TEST(MidiLoopTriggerCapture, ControllerStaysBetweenSameSampleKeyEdges)
+{
+	MidiLoop loop;
+	const std::array events{MidiEvent::MakeNoteOn(1u, 0u, 60u, 90u),
+		MidiEvent::MakeNoteOn(5u, 0u, 62u, 92u), MidiEvent{5u, 0xb0u, 64u, 91u},
+		MidiEvent::MakeNoteOff(5u, 0u, 60u), MidiEvent::MakeNoteOff(9u, 0u, 62u)};
+	loop.ReplaceRecordedEvents(events.data(), events.size(), 100u);
+	MidiLoop::ExportState saved;
+	ASSERT_TRUE(loop.SnapshotForExport(saved));
+	ASSERT_EQ(events.size(), saved.EventCount);
+	for (std::size_t i = 0; i < events.size(); ++i) EXPECT_EQ(events[i].status, saved.Events[i].status);
+}
+
+TEST(MidiOverdubSession, ReplacesOnlyWindowAndRestoresBothPedalsAtPunchEdges)
+{
+	MidiLoop source;
+	const std::array events{MidiEvent{2u, 0xb2u, 64u, 88u}, MidiEvent{24u, 0xb2u, 7u, 9u},
+		MidiEvent{29u, 0xb2u, 64u, 102u}, MidiEvent{70u, 0xb2u, 64u, 20u}};
+	source.ReplaceRecordedEvents(events.data(), events.size(), 100u);
+	midi::MidiOverdubSession session;
+	session.Begin(1u);
+	session.SetSource(0u, source, 100u, 0u);
+	ASSERT_TRUE(session.AppendLiveEvent(0u, {10u, 0xb2u, 64u, 79u}, true));
+	session.OpenPunch(20u);
+	ASSERT_TRUE(session.AppendLiveEvent(0u, {25u, 0xb2u, 74u, 44u}, true));
+	session.ClosePunch(50u);
+	ASSERT_TRUE(session.AppendLiveEvent(0u, {49u, 0xb2u, 64u, 91u}, true));
+	ASSERT_TRUE(session.AppendLiveEvent(0u, {50u, 0xb2u, 64u, 0u}, true));
+	const auto merged = session.Merge(0u, 100u, false);
+	const std::array values{88u, 79u, 44u, 91u, 102u, 20u};
+	const std::array times{2u, 20u, 25u, 49u, 50u, 70u};
+	ASSERT_EQ(values.size(), merged.size());
+	for (std::size_t i = 0; i < values.size(); ++i)
+	{
+		EXPECT_EQ(values[i], merged[i].data2);
+		EXPECT_EQ(times[i], merged[i].sampleOffset);
+	}
+}

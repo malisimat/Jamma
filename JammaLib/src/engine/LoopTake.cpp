@@ -2619,6 +2619,15 @@ void LoopTake::Record(std::vector<unsigned int> channels,
 	_state.store(STATE_RECORDING, std::memory_order_release);
 }
 
+void LoopTake::SeedMidiPedal(std::size_t index, std::uint8_t value)
+{
+	std::scoped_lock lock(_midiCaptureMutex);
+	if (index >= _midiLoops.size()) return;
+	midi::MidiEvent pedal{0u, static_cast<std::uint8_t>(0xb0u | _midiLoopChannels[index]), 64u, value};
+	if (_midiOverdubSession.Active()) _midiOverdubSession.SeedPedal(index, pedal);
+	else if (!_midiLoops[index]->RecordEvent(pedal)) CancelCapture(true);
+}
+
 bool LoopTake::RecordMidiEvent(const midi::MidiEvent& ev, std::uint32_t globalSampleNow) noexcept
 {
 	return RecordMidiEvent(ev, "", globalSampleNow);
@@ -2669,13 +2678,14 @@ bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
 		if (isOverdubCapture)
 		{
 			_midiOverdubSession.TrackLiveNote(i, ev);
-			if (punchActive)
+			if (punchActive || ev.IsControlChange())
 			{
 				auto stamped = ev;
 				stamped.sampleOffset = _triggerCaptureConfigured && _midiRecordStartSample
 					? _MidiPhysicalCaptureOffset(ev.sampleOffset)
 					: ResolveMidiRecordSample(ev.sampleOffset, globalSampleNow, recordedNow);
 				recorded = _midiOverdubSession.AppendLiveEvent(i, stamped, _triggerCaptureConfigured) || recorded;
+				if (_midiOverdubSession.Overflowed()) CancelCapture(true);
 			}
 			continue;
 		}
@@ -2704,6 +2714,7 @@ bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
             continue;
         }
 
+		if (ev.IsControlChange()) { recorded = true; continue; }
 		// Drive visual updates directly from MIDI ingress so note rendering does
 		// not depend on audio-loop update cadence.
 		const auto displayLength = (stamped.sampleOffset < std::numeric_limits<std::uint32_t>::max())
@@ -3119,6 +3130,7 @@ void LoopTake::_FinalizeMidiCapture(unsigned long loopLength, unsigned long inde
 			}
 			else if (rotation)
 				midiLoop->NormalizeTriggerCapture(midiLoopLength, *rotation);
+			if (_triggerCaptureConfigured && midiLoop->DroppedEventCount()) { CancelCapture(true); return; }
 			// Compute the global sample that corresponds to loop-relative position 0 so
 			// automation frac calculations stay in phase with _midiVisualPlayIndex.
 			// _midiVisualPlayIndex was just set to P0 = InitialMidiPlayIndex(...) above.
@@ -4601,6 +4613,7 @@ void LoopTake::_FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t tar
 		return;
 
 	const auto events = _MergeMidiOverdub(loopIndex, targetLoopLength, false);
+	if (_midiOverdubSession.Overflowed()) { CancelCapture(true); return; }
 	if (_triggerCaptureConfigured)
     {
         midiLoop->StartRecord();

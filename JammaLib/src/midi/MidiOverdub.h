@@ -46,7 +46,12 @@ namespace midi
 		};
 
 		void Begin(std::size_t loopCount);
-		void Reset() noexcept { _loops.clear(); }
+		void Reset() noexcept { _loops.clear(); _overflow = false; }
+		bool Overflowed() const noexcept { return _overflow; }
+		void SeedPedal(std::size_t index, MidiEvent pedal) noexcept
+		{
+			if (HasLoop(index)) _loops[index].InitialPedal = pedal;
+		}
 		bool Active() const noexcept { return !_loops.empty(); }
 		bool HasLoop(std::size_t index) const noexcept { return index < _loops.size(); }
 		void SetSource(std::size_t index, const MidiLoop& source, std::uint32_t length, std::uint32_t start) noexcept;
@@ -93,6 +98,7 @@ namespace midi
 			std::array<MidiEvent, MidiLoop::DefaultCapacity> LiveEvents{};
 			std::size_t LiveEventCount = 0u;
 			MidiNoteSnapshot LiveHeld{};
+			std::optional<MidiEvent> InitialPedal;
 		};
 
 		static MidiNoteSnapshot _SnapshotSource(const LoopState& state, std::uint32_t targetSample) noexcept;
@@ -100,8 +106,9 @@ namespace midi
 		static std::size_t _PruneSharedTransitions(const LoopState& state, std::span<const MidiPunchWindow> windows,
 			std::uint32_t targetLoopLength, MidiEvent* events, std::size_t eventCount) noexcept;
 
+		bool _overflow = false;
 		std::vector<LoopState> _loops;
-		std::array<MidiEvent, MidiLoop::DefaultCapacity> _mergeScratch{};
+		std::array<MidiEvent, MidiLoop::DefaultCapacity + 1u> _mergeScratch{};
 	};
 
 	// Build source-derived base events for a MIDI overdub target.

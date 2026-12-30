@@ -493,6 +493,7 @@ namespace engine
 		void SetTriggerSourceMutedAudio(bool muted) noexcept override;
 		bool IsPunchInActive() const noexcept { return _isPunchInActive.load(std::memory_order_relaxed); }
 
+		void SeedMidiPedal(std::size_t index, std::uint8_t value);
 		bool RecordMidiEvent(const midi::MidiEvent& ev, std::uint32_t globalSampleNow) noexcept;
 		bool RecordMidiEvent(const midi::MidiEvent& ev,
 			const std::string& device,

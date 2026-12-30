@@ -1175,6 +1175,42 @@ public:
 		EXPECT_FALSE(slow.PluginSustain.test(0u));
 		EXPECT_FALSE(fast.PluginSustain.test(0u));
 	}
+	static void CheckSharedHalfPedal()
+	{
+		PreparedState state;
+		auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+		plugin->Load(L"", 44100.f, 128u, 2u);
+		auto destination = std::make_shared<MidiDestination>();
+		destination->Plugin = plugin;
+		state.MidiDestinations.push_back(destination);
+		state.LiveChannelDestinations[0].push_back(destination);
+		MidiPlaybackBinding first, second;
+		auto send = [&](MidiPlaybackBinding& owner, std::uint8_t value) {
+			return _TryDeliverRecordedMidiNow(*destination, {0u, 0xb0u, 64u, value}, owner, true);
+		};
+		ASSERT_TRUE(send(first, 17u));
+		ASSERT_TRUE(send(first, 17u));
+		ASSERT_TRUE(send(first, 79u));
+		ASSERT_TRUE(send(second, 91u));
+		ASSERT_TRUE(send(first, 39u));
+		ASSERT_TRUE(send(first, 21u));
+		ASSERT_EQ(4u, plugin->Events.size());
+		_DispatchLiveMidi(state, {0u, 0xb0u, 64u, 90u}, false, 1u);
+		ASSERT_TRUE(send(second, 22u));
+		ASSERT_EQ(5u, plugin->Events.size());
+		_DispatchLiveMidi(state, {0u, 0xb0u, 64u, 15u}, false, 2u);
+		ASSERT_EQ(6u, plugin->Events.size());
+		EXPECT_EQ(15u, plugin->Events.back().data2);
+		ASSERT_TRUE(send(first, 82u));
+		plugin->MaxAcceptedPerBlock = 0u;
+		ASSERT_TRUE(send(first, 41u));
+		EXPECT_TRUE(destination->PendingSustainRelease.test(0u));
+		plugin->MaxAcceptedPerBlock = 100u;
+		_DrainPendingMidiReleases(state, 128u);
+		EXPECT_EQ(41u, plugin->Events.back().data2);
+		EXPECT_FALSE(destination->PluginSustain.test(0u));
+	}
+
 	static void CheckReplacementPedalOrdering()
 	{
 		for (const bool live : {false, true})
@@ -1270,6 +1306,11 @@ TEST(StationMidiInstrument, OrdinaryEditReconcilesDelayedArticulationsInMappedDe
 	PlaybackReviewDelivery::CheckOrdinaryEditDelayedQueue();
 	PlaybackReviewDelivery::CheckOrdinaryEditPartialFanoutRetry();
 	PlaybackReviewDelivery::CheckCircularQueuedReleaseExtension();
+}
+
+TEST(StationMidiInstrument, RecordedHalfPedalRespectsLiveAndRecordedOwnersAndRetriesExactRelease)
+{
+	PlaybackReviewDelivery::CheckSharedHalfPedal();
 }
 
 TEST(StationMidiInstrument, FullDelayedDestinationRetainsReleaseUntilRetry)

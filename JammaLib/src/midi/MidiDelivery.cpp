@@ -350,6 +350,8 @@ bool MidiDelivery::_TryDeliverMidi(MidiDestination& destination, const MidiEvent
 	entry.IsRealtime = isRealtime;
 	entry.Owner = owner;
 	if (owner) owner->QueuedEvents.fetch_add(1u, std::memory_order_release);
+	// The loop already orders note retriggers. Preserve that order across
+	// compensation, including a CC immediately before a same-frame release.
 	entry.Sequence = ++destination.ScheduleSequence;
 	auto precedes = [](const MidiDestination::ScheduledMidi& left,
 		const MidiDestination::ScheduledMidi& right) noexcept {
@@ -357,7 +359,6 @@ bool MidiDelivery::_TryDeliverMidi(MidiDestination& destination, const MidiEvent
 		const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset,
 			right.Event.sampleOffset);
 		if (delta != 0) return delta < 0;
-		if (left.Event.IsNoteOff() != right.Event.IsNoteOff()) return left.Event.IsNoteOff();
 		return left.Sequence < right.Sequence;
 	};
 	auto index = destination.ScheduledCount++;
@@ -384,7 +385,6 @@ void MidiDelivery::_DrainScheduledMidi(const PreparedState& state,
 			const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset,
 				right.Event.sampleOffset);
 			if (delta != 0) return delta < 0;
-			if (left.Event.IsNoteOff() != right.Event.IsNoteOff()) return left.Event.IsNoteOff();
 			return left.Sequence < right.Sequence;
 		};
 		while (destination->ScheduledCount > 0u
@@ -444,7 +444,6 @@ std::bitset<midi::MidiNote::TotalNoteSlots> MidiDelivery::_CancelScheduledMidiFo
 		const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset,
 			right.Event.sampleOffset);
 		if (delta != 0) return delta < 0;
-		if (left.Event.IsNoteOff() != right.Event.IsNoteOff()) return left.Event.IsNoteOff();
 		return left.Sequence < right.Sequence;
 	};
 	for (auto root = destination.ScheduledCount / 2u; root > 0u;)
@@ -676,7 +675,6 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
                 if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
 				const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset, right.Event.sampleOffset);
 				if (delta != 0) return delta < 0;
-				if (left.Event.IsNoteOff() != right.Event.IsNoteOff()) return left.Event.IsNoteOff();
 				return left.Sequence < right.Sequence;
 			};
 			for (auto root = retained / 2u; root > 0u;)
@@ -753,6 +751,10 @@ bool MidiDelivery::_TryDeliverRecordedMidiNow(MidiDestination& destination, cons
 			owner.AudibleSustain.reset(channel);
 			--destination.RecordedSustainOwners[channel];
 		}
+		// Unowned low values still carry half-pedal information. Never let
+		// one stream lift another recorded or live owner's pedal.
+		else if (!destination.RecordedSustainOwners[channel] && !destination.LiveSustain.test(channel))
+			return _TryDeliverMidiNow(destination, event, isRealtime);
 		return true;
 	}
 	if (!event.IsNoteOn() && !event.IsNoteOff())
@@ -793,8 +795,9 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 	// order. Reject its attack if the old release still cannot be accepted.
 	if (sustain && event.data2 >= 64u && destination.PendingSustainRelease.test(event.Channel()))
 	{
-		if (!destination.Plugin->TrySendDirectMidiEvent({event.sampleOffset, event.status, 64u, 0u}, true)) return false;
+		if (!destination.Plugin->TrySendDirectMidiEvent({event.sampleOffset, event.status, 64u, destination.PendingPedalValue[event.Channel()]}, true)) return false;
 		destination.PendingSustainRelease.reset(event.Channel());
+		destination.PendingPedalValue[event.Channel()] = 0u;
 		destination.PluginSustain.reset(event.Channel());
 	}
 	if (event.IsNoteOn() && destination.PendingReleases.test(slot))
@@ -812,6 +815,7 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 		if (sustain && event.data2 < 64u)
 		{
 			destination.PendingSustainRelease.set(event.Channel());
+			destination.PendingPedalValue[event.Channel()] = event.data2;
 			return true;
 		}
 		if (event.IsNoteOff())
@@ -826,7 +830,11 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 	if (sustain)
 	{
 		destination.PluginSustain.set(event.Channel(), event.data2 >= 64u);
-		if (event.data2 < 64u) destination.PendingSustainRelease.reset(event.Channel());
+		if (event.data2 < 64u)
+		{
+			destination.PendingSustainRelease.reset(event.Channel());
+			destination.PendingPedalValue[event.Channel()] = 0u;
+		}
 	}
 	else if (event.IsNoteOff())
 	{
@@ -846,7 +854,7 @@ void MidiDelivery::_DrainPendingMidiReleases(const PreparedState& state, std::ui
 		if (destination && destination->Plugin)
 			for (auto channel = 0u; channel < 16u; ++channel)
 				if (destination->PendingSustainRelease.test(channel))
-					_TryDeliverMidiNow(*destination, {sample, static_cast<std::uint8_t>(0xb0u | channel), 64u, 0u}, true);
+					_TryDeliverMidiNow(*destination, {sample, static_cast<std::uint8_t>(0xb0u | channel), 64u, destination->PendingPedalValue[channel]}, true);
 		if (!destination || !destination->Plugin || !destination->Plugin->IsLoaded()
 			|| destination->PendingReleases.none()) continue;
 		auto budget = MaxRecoveryReleasesPerDestination;
@@ -1028,6 +1036,7 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 		if (suppressSource && release)
 			MidiDelivery::_RecoverCancelledScheduledMidi(destination,
 				MidiDelivery::_CancelScheduledMidiForOwner(destination, binding.get()));
+		if (voice.PedalCleanup && !binding->AcceptedSustain.test(channel) && !binding->AudibleSustain.test(channel)) continue;
 		if (event.IsNoteOff() && !binding->Held.test(slot))
 			continue;
 		const bool immediateRelease = release && destination.RecoveringCompensationChange;
@@ -1349,7 +1358,7 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 		{
 			for (auto channel = 0u; channel < 16u; ++channel)
 				if (destination->PendingSustainRelease.test(channel))
-					_TryDeliverMidiNow(*destination, {blockStartSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, 0u}, true);
+					_TryDeliverMidiNow(*destination, {blockStartSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, destination->PendingPedalValue[channel]}, true);
 			auto budget = 64u;
 			for (auto slot = 0u; slot < midi::MidiNote::TotalNoteSlots && budget; ++slot)
 				if (destination->PendingReleases.test(slot))

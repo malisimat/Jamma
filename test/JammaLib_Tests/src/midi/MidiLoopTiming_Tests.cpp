@@ -82,12 +82,16 @@ TEST(MidiPlaybackRate, CapturedEndpointsUseIntegratedSourceHistory)
 	loop.StartRecord();
 	ASSERT_TRUE(loop.RecordEvent(MidiEvent::MakeNoteOn(4u, 0u, 60u, 100u)));
 	ASSERT_TRUE(loop.RecordEvent(MidiEvent::MakeNoteOff(12u, 0u, 60u)));
+	ASSERT_TRUE(loop.RecordEvent({13u, 0xb0u, 64u, 89u}));
 	ASSERT_TRUE(loop.MapRecordedCaptureSamples(history, 100u, origin->Coordinate, 1.0));
 	MidiEvent event;
 	ASSERT_TRUE(loop.TryGetEvent(0u, event));
 	EXPECT_EQ(4u, event.sampleOffset);
 	ASSERT_TRUE(loop.TryGetEvent(1u, event));
 	EXPECT_EQ(16u, event.sampleOffset);
+	ASSERT_TRUE(loop.TryGetEvent(2u, event));
+	EXPECT_EQ(18u, event.sampleOffset);
+	EXPECT_EQ(89u, event.data2);
 }
 
 static std::shared_ptr<MidiLoop> FindRecordedMidiStream(const std::shared_ptr<LoopTake>& take,

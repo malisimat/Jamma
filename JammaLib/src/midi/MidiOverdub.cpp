@@ -398,12 +398,16 @@ bool MidiOverdubSession::AppendLiveEvent(std::size_t index, MidiEvent event, boo
 {
 	if (!HasLoop(index)) return false;
 	auto& state = _loops[index];
-	if (event.sampleOffset < state.ActivePunchStart)
+	// Punch edges can arrive before or after the corresponding device pump.
+	// Select controllers by mapped timestamp at merge, including pre-roll.
+	if (!event.IsControlChange() && event.sampleOffset < state.ActivePunchStart)
 	{
 		if (discardBeforePunch) return false;
 		event.sampleOffset = state.ActivePunchStart;
 	}
-	return AppendEvent(event, state.LiveEvents.data(), state.LiveEvents.size(), state.LiveEventCount);
+	if (AppendEvent(event, state.LiveEvents.data(), state.LiveEvents.size(), state.LiveEventCount)) return true;
+	_overflow = true;
+	return false;
 }
 
 MidiNoteSnapshot MidiOverdubSession::_SnapshotSource(const LoopState& loopState,
@@ -459,6 +463,7 @@ void MidiOverdubSession::OpenPunch(std::uint32_t punchSample) noexcept
 			state.SharedHeldAtPunchStart[state.PunchWindowCount] = sourceSnapshot.Held & state.LiveHeld.Held;
 			state.PunchWindowCount++;
 		}
+		else _overflow = true;
 
 		state.ActivePunchStart = punchSample;
 		state.ActivePunchLiveEventStart = state.LiveEventCount;
@@ -471,8 +476,8 @@ void MidiOverdubSession::OpenPunch(std::uint32_t punchSample) noexcept
 
 			const auto channel = static_cast<std::uint8_t>((slot >> 7) & MidiEvent::ChannelMask);
 			const auto note = static_cast<std::uint8_t>(slot & 0x7Fu);
-			AppendEvent(MidiEvent::MakeNoteOn(punchSample, channel, note, velocity),
-				state.LiveEvents.data(), state.LiveEvents.size(), state.LiveEventCount);
+			if (!AppendEvent(MidiEvent::MakeNoteOn(punchSample, channel, note, velocity),
+				state.LiveEvents.data(), state.LiveEvents.size(), state.LiveEventCount)) _overflow = true;
 		}
 	}
 }
@@ -491,7 +496,10 @@ void MidiOverdubSession::ClosePunch(std::uint32_t punchSample) noexcept
 
 			if (window.EndSample <= window.StartSample)
 			{
-				state.LiveEventCount = state.ActivePunchLiveEventStart;
+				auto kept = state.ActivePunchLiveEventStart;
+				for (auto i = kept; i < state.LiveEventCount; ++i)
+					if (state.LiveEvents[i].IsControlChange()) state.LiveEvents[kept++] = state.LiveEvents[i];
+				state.LiveEventCount = kept;
 				state.ActivePunchStart = _NoPunch;
 				continue;
 			}
@@ -506,8 +514,8 @@ void MidiOverdubSession::ClosePunch(std::uint32_t punchSample) noexcept
 
 			const auto channel = static_cast<std::uint8_t>((slot >> 7) & MidiEvent::ChannelMask);
 			const auto note = static_cast<std::uint8_t>(slot & 0x7Fu);
-			AppendEvent(MidiEvent::MakeNoteOff(punchSample, channel, note),
-				state.LiveEvents.data(), state.LiveEvents.size(), state.LiveEventCount);
+			if (!AppendEvent(MidiEvent::MakeNoteOff(punchSample, channel, note),
+				state.LiveEvents.data(), state.LiveEvents.size(), state.LiveEventCount)) _overflow = true;
 		}
 	}
 }
@@ -648,7 +656,7 @@ std::span<const MidiEvent> MidiOverdubSession::Merge(std::size_t index, std::uin
 		renderWindows[renderWindowCount++] = MidiPunchWindow{ start, end };
 	}
 
-	std::array<MidiEvent, MidiLoop::DefaultCapacity> rebasedSourceEvents{};
+	std::array<MidiEvent, MidiLoop::DefaultCapacity + 1u> rebasedSourceEvents{};
 	const auto rebasedSourceCount = _RebaseSource(state,
 		rebasedSourceEvents.data(),
 		rebasedSourceEvents.size());
@@ -661,7 +669,51 @@ std::span<const MidiEvent> MidiOverdubSession::Merge(std::size_t index, std::uin
 	renderParams.PunchWindows = (renderWindowCount > 0u) ? renderWindows.data() : nullptr;
 	renderParams.PunchWindowCount = renderWindowCount;
 
-	auto mergedCount = BuildMidiOverdubBaseEvents(renderParams, _mergeScratch.data(), _mergeScratch.size());
+	// Reconstruct only the pedal. A punch replaces [start,end), so restore
+	// the source before any real events at end, including at the next wrap.
+	std::size_t prefix = 0u;
+	auto addPedal = [&](MidiEvent event, std::uint32_t sample) {
+		event.sampleOffset = sample;
+		if (!AppendEvent(event, _mergeScratch.data(), _mergeScratch.size(), prefix)) _overflow = true;
+	};
+	for (std::size_t i = 0; i < renderWindowCount; ++i)
+	{
+		const auto& window = renderWindows[i];
+		auto live = state.InitialPedal;
+		auto last = live;
+		for (std::size_t j = 0; j < state.LiveEventCount; ++j)
+		{
+			const auto& event = state.LiveEvents[j];
+			if (!event.IsSustain() || event.sampleOffset >= window.EndSample) continue;
+			if (event.sampleOffset < window.StartSample && (!live || event.sampleOffset >= live->sampleOffset)) live = event;
+			if (!last || event.sampleOffset >= last->sampleOffset) last = event;
+		}
+		auto sourceBefore = [&](std::uint32_t sample) {
+			std::optional<MidiEvent> result;
+			if (!state.SourceLoopLengthSamps) return result;
+			const auto phase = sample % state.SourceLoopLengthSamps;
+			for (std::size_t j = 0; j < rebasedSourceCount; ++j)
+			{
+				const auto& event = rebasedSourceEvents[j];
+				if (!event.IsSustain()) continue;
+				if (result && result->sampleOffset < phase && event.sampleOffset >= phase) break;
+				result = event;
+			}
+			return result;
+		};
+		const auto before = sourceBefore(window.StartSample);
+		if (live) addPedal(*live, window.StartSample);
+		else if (before && before->data2) addPedal({0u, before->status, 64u, 0u}, window.StartSample);
+		const auto resume = window.EndSample % targetLoopLength;
+		if (std::any_of(renderWindows.begin(), renderWindows.begin() + renderWindowCount,
+			[&](const auto& next) { return next.StartSample == resume; })) continue;
+		if (const auto source = sourceBefore(resume)) addPedal(*source, resume);
+		else if (last && last->data2) addPedal({0u, last->status, 64u, 0u}, resume);
+	}
+
+	auto mergedCount = prefix + BuildMidiOverdubBaseEvents(renderParams, _mergeScratch.data() + prefix, _mergeScratch.size() - prefix);
+	if (rebasedSourceCount > MidiLoop::DefaultCapacity || mergedCount > MidiLoop::DefaultCapacity)
+		_overflow = true;
 	mergedCount = _PruneSharedTransitions(state, std::span(localWindows).first(localWindowCount),
 		targetLoopLength, _mergeScratch.data(), mergedCount);
 
@@ -671,6 +723,9 @@ std::span<const MidiEvent> MidiOverdubSession::Merge(std::size_t index, std::uin
 			break;
 
 		auto event = state.LiveEvents[liveIndex];
+		if (event.IsControlChange() && std::none_of(renderWindows.begin(), renderWindows.begin() + renderWindowCount,
+			[&](const auto& window) { return event.sampleOffset >= window.StartSample && event.sampleOffset < window.EndSample; }))
+			continue;
 		if (event.sampleOffset >= targetLoopLength)
 		{
 			if (event.IsNoteOff())
@@ -682,6 +737,7 @@ std::span<const MidiEvent> MidiOverdubSession::Merge(std::size_t index, std::uin
 		_mergeScratch[mergedCount++] = event;
 	}
 
+	if (mergedCount > MidiLoop::DefaultCapacity) _overflow = true;
 	MidiNote::SortMidiEvents(_mergeScratch.data(), mergedCount);
 
 	if (diagnostics)

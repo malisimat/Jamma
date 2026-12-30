@@ -51,6 +51,8 @@ namespace midi
 		constexpr std::uint8_t MessageType() const noexcept { return status & StatusMask; }
 		constexpr std::uint8_t Channel()     const noexcept { return status & ChannelMask; }
 
+		constexpr bool IsControlChange() const noexcept { return MessageType() == 0xb0u; }
+		constexpr bool IsSustain() const noexcept { return IsControlChange() && data1 == 64u; }
 		constexpr bool IsNoteOn()  const noexcept { return MessageType() == NoteOn && data2 != 0; }
 		constexpr bool IsNoteOff() const noexcept
 		{

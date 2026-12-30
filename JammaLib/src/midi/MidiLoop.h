@@ -34,6 +34,7 @@ namespace midi
 		std::uint64_t Token = 0u;
 		std::uint32_t Start = 0u, Duration = 0u, LoopLength = 0u;
         double SourceFrameResidual = 0.0;
+		bool PedalCleanup = false; // Fanout retries target only routes still owning the pedal.
 	};
 
 	// Sink for MIDI playback. Implementations should not allocate or block.
@@ -262,7 +263,8 @@ namespace midi
 			std::bitset<TotalNoteSlots> Held;
 			std::bitset<TotalNoteSlots> Continuing;
 			std::bitset<TotalNoteSlots> MergedContinuing;
-			std::bitset<16> Sustain;
+			std::array<std::optional<std::uint8_t>, 16> Sustain{};
+			bool HasPedal = false;
 			std::array<std::uint8_t, TotalNoteSlots> Velocity{};
 			std::array<std::uint8_t, TotalNoteSlots> Flags{};
 			std::array<std::uint16_t, TotalNoteSlots> ContinuationRoot{};
@@ -525,7 +527,7 @@ namespace midi
 		static void AdvanceChaseState(ChaseState& state, const MidiEvent& event,
 			std::uint8_t startKind, std::uint16_t root, std::uint16_t owner) noexcept;
 		static void BuildChaseHead(PlaybackSnapshot& snapshot, bool quantised) noexcept;
-		bool ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink, bool routeChase = false) noexcept;
+		bool ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink, bool routeChase = false, bool pedalOnly = false) noexcept;
 		class OwnerPublicationGuard
 		{
 		public:
@@ -603,6 +605,8 @@ namespace midi
 		std::atomic<std::uint32_t> _completedLengthForEditor{ 0u };
 		std::bitset<TotalNoteSlots> _held;
 		std::bitset<16> _sustainHeld; // Callback-owned accepted pedal downs.
+		bool _pedalChaseNeeded = true;
+		std::array<std::uint8_t, 16> _pendingPedalValue{};
 		std::bitset<16> _pendingSustainReleases; // Callback-owned bounded release retry.
 		// Callback-only state, cleared by played releases and full flushes.
 		std::bitset<TotalNoteSlots> _continuing;

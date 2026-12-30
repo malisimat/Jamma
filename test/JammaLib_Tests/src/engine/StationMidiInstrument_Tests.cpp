@@ -1266,3 +1266,85 @@ TEST(StationMidiInstrument, JamSaveReadsPluginOnUiOwnerOutsideSceneLockAndReject
 	EXPECT_NE(std::string::npos, stale.Error.find("VST racks changed"));
 	EXPECT_EQ(1u, readCount);
 }
+
+TEST(CaptureHistory, RewindsPedalsPerSourceWithoutRewindingControllerNumbersAsNotes)
+{
+	midi::CaptureHistory history;
+	history.Observe(MidiEvent::MakeNoteOn(1u, 2u, 64u, 95u), "A", 44100.f, true);
+	history.Observe({2u, 0xb2u, 64u, 86u}, "A", 44100.f, true);
+	history.Observe({3u, 0xb2u, 64u, 19u}, "B", 44100.f, true);
+	history.Observe({4u, 0xb2u, 64u, 0u}, "B", 44100.f, true);
+	history.Observe({4u, 0xb2u, 64u, 42u}, "A", 44100.f, true);
+	const auto replay = history.PrepareReplay(4u);
+	ASSERT_TRUE(replay);
+	EXPECT_EQ(86u, replay->PedalFor("A", 2u));
+	EXPECT_EQ(19u, replay->PedalFor("B", 2u));
+	EXPECT_FALSE(replay->PedalFor("", 2u));
+	EXPECT_FALSE(replay->PedalFor("A", 1u));
+	ASSERT_EQ(2u, replay->Events.size());
+	EXPECT_EQ("B", replay->Events.front().Device);
+	ASSERT_FALSE(replay->Held.empty());
+	EXPECT_EQ(95u, replay->Held.front().second.Velocity[midi::MidiNote::NoteSlot(2u, 64u)]);
+	history.LoseDevice("A");
+	const auto remaining = history.PrepareReplay(5u);
+	ASSERT_TRUE(remaining);
+	EXPECT_FALSE(remaining->PedalFor("A", 2u));
+	EXPECT_EQ(0u, remaining->PedalFor("", 2u));
+}
+
+TEST(StationMidiInstrument, ControllerHistoryAndIngressShareStreamWindowAndPreserveProtocolOrder)
+{
+	auto station = MakeStation("cc-record");
+	station->ObservePhysicalMidiForRecording({50u, 0xb2u, 64u, 92u}, "Keys");
+	station->ObservePhysicalMidiForRecording({99u, 0xb2u, 64u, 14u}, "Other");
+	for (const auto cc : {99u, 98u, 6u, 6u})
+		station->ObservePhysicalMidiForRecording({110u, 0xb2u, static_cast<std::uint8_t>(cc), 33u}, "Keys");
+	station->ObservePhysicalMidiForRecording({110u, 0xb2u, 7u, 88u}, "Other");
+	TriggerAction start;
+	start.ActionType = TriggerAction::TRIGGER_REC_START;
+	start.MidiSample = 100u;
+	start.MidiInputDevices = {"Keys"};
+	ASSERT_TRUE(station->OnAction(start).IsEaten);
+	station->CommitChanges();
+	ASSERT_FALSE(station->GetLoopTakes().empty());
+	auto take = station->GetLoopTakes().back();
+	station->ObservePhysicalMidiForRecording({120u, 0xb2u, 64u, 22u}, "Keys");
+	station->ObservePhysicalMidiForRecording({121u, 0xb3u, 123u, 0u}, "Keys");
+	take->Play(0u, 128u, 0u);
+	station->ObservePhysicalMidiForRecording({228u, 0xb2u, 64u, 127u}, "Keys");
+	station->CompleteMidiIngressPump(5000u);
+	ASSERT_FALSE(take->MidiTriggerCapturePending());
+	auto loop = take->GetMidiLoops().at(2u);
+	const auto events = loop->ProjectPlaybackEvents();
+	const std::array numbers{64u, 99u, 98u, 6u, 6u, 64u};
+	ASSERT_EQ(numbers.size(), events.size());
+	for (std::size_t i = 0; i < events.size(); ++i)
+	{
+		EXPECT_EQ(0xb2u, events[i].status);
+		EXPECT_EQ(numbers[i], events[i].data1);
+		EXPECT_EQ(i == 0 ? 0u : i == 5 ? 20u : 10u, events[i].sampleOffset);
+		EXPECT_EQ(i == 0 ? 92u : i == 5 ? 22u : 33u, events[i].data2);
+	}
+	EXPECT_EQ(1u, take->GetMidiLoops().at(3u)->EventCount());
+	midi::MidiLoop::ExportState saved;
+	ASSERT_TRUE(loop->SnapshotForExport(saved));
+	for (const auto& lane : saved.AutomationLanes) EXPECT_EQ(0u, lane.PointCount);
+}
+
+TEST(CaptureHistory, WildcardFiltersChannelAndDenseTrafficFailsClosed)
+{
+	midi::CaptureHistory history;
+	auto take = MakeMidiTake("wildcard-controller");
+	take->Record({}, "station", {1u}, {});
+	history.TrackTarget(take);
+	history.Observe({1u, 0xb0u, 1u, 10u}, "A", 44100.f, true);
+	history.Observe({2u, 0xb1u, 1u, 10u}, "A", 44100.f, true);
+	history.Observe({3u, 0xb1u, 1u, 10u}, "B", 44100.f, true);
+	EXPECT_EQ(2u, take->GetMidiLoops().front()->EventCount());
+	for (auto i = 0u; i < 4096u; ++i)
+		history.Observe({4u + i, 0xb0u, 11u, 78u}, "A", 44100.f, true);
+	EXPECT_FALSE(history.PrepareReplay(1u));
+	history.CompletePump(4100u, true);
+	EXPECT_TRUE(take->IsCaptureCancelled());
+	EXPECT_FALSE(history.PrepareReplay(4100u));
+}

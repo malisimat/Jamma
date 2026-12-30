@@ -220,7 +220,7 @@ ActionResult Station::TriggerOperation::StartCapture()
 	if (!timing) return ActionResult::NoAction();
 
 	midi::CaptureHistory::Replay replay;
-	if (!overdub && captureMidi)
+	if (captureMidi)
 	{
 		auto history = _station._captureHistory.PrepareReplay(*timing->TriggerSample - timing->SeamSamps);
 		if (!history)
@@ -247,10 +247,18 @@ ActionResult Station::TriggerOperation::StartCapture()
 		take->Record(_action.InputChannels, _station.Name(), midiChannels, _action.MidiInputDevices,
 			std::move(replay.Held), transportStart, timing->TriggerSample);
 		take->StageCaptureLinks(_action.StereoLinks);
-		for (const auto& entry : replay.Events)
-			take->RecordMidiEvent(entry.Event, entry.Device, *timing->TriggerSample);
 	}
-	if (captureMidi) _station._captureHistory.TrackTarget(take);
+	if (captureMidi)
+	{
+		for (std::size_t i = 0; i < take->MidiLoopDevices().size(); ++i)
+			if (const auto value = replay.PedalFor(take->MidiLoopDevices()[i],
+				static_cast<std::uint8_t>(take->MidiLoopChannels()[i])))
+				take->SeedMidiPedal(i, *value);
+		for (const auto& entry : replay.Events)
+			if (!overdub || entry.Event.IsControlChange())
+				take->RecordMidiEvent(entry.Event, entry.Device, *timing->TriggerSample);
+		_station._captureHistory.TrackTarget(take);
+	}
 	_station._AdmitCapturedRack(_action, take, timing->TriggerSample);
 	if (!overdub && _pendingSeed && !_station.IsRemote())
 		take->SetTransportMidiBaseGrid(static_cast<std::uint32_t>(_pendingSeed->LengthSamps),
