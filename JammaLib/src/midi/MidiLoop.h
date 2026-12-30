@@ -34,6 +34,7 @@ namespace midi
 		std::uint64_t Token = 0u;
 		std::uint32_t Start = 0u, Duration = 0u, LoopLength = 0u;
         double SourceFrameResidual = 0.0;
+		bool PreserveControllerOrder = false;
 		bool PedalCleanup = false; // Fanout retries target only routes still owning the pedal.
 	};
 
@@ -307,6 +308,7 @@ namespace midi
 			std::uint32_t LoopLengthSamps = 0u;
 			std::uint64_t Revision = 0u;
 			std::uint64_t SourceRevision = 0u;
+			bool HasControllers = false;
 			bool QuantisationActive = false;
 			// Quantised also holds seam-merged playback when quantisation is off.
 			bool PlaybackViewActive = false;

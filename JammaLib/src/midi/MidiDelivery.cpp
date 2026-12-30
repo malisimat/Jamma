@@ -321,6 +321,20 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 	return true;
 }
 
+bool MidiDelivery::_ScheduledBefore(const MidiDestination::ScheduledMidi& left,
+	const MidiDestination::ScheduledMidi& right) noexcept
+{
+	if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
+	const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset, right.Event.sampleOffset);
+	if (delta != 0) return delta < 0;
+	// Keep legacy release priority for note-only streams. Mixed streams
+	// already order retriggers around controllers at their source.
+	const bool leftFirst = left.Event.IsNoteOff() && !left.Voice.PreserveControllerOrder;
+	const bool rightFirst = right.Event.IsNoteOff() && !right.Voice.PreserveControllerOrder;
+	if (leftFirst != rightFirst) return leftFirst;
+	return left.Sequence < right.Sequence;
+}
+
 bool MidiDelivery::_TryDeliverMidi(MidiDestination& destination, const MidiEvent& event,
 	bool isRealtime, MidiPlaybackBinding* owner, const midi::MidiVoiceEvent& voice) noexcept
 {
@@ -353,19 +367,11 @@ bool MidiDelivery::_TryDeliverMidi(MidiDestination& destination, const MidiEvent
 	// The loop already orders note retriggers. Preserve that order across
 	// compensation, including a CC immediately before a same-frame release.
 	entry.Sequence = ++destination.ScheduleSequence;
-	auto precedes = [](const MidiDestination::ScheduledMidi& left,
-		const MidiDestination::ScheduledMidi& right) noexcept {
-                if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
-		const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset,
-			right.Event.sampleOffset);
-		if (delta != 0) return delta < 0;
-		return left.Sequence < right.Sequence;
-	};
 	auto index = destination.ScheduledCount++;
 	while (index > 0u)
 	{
 		const auto parent = (index - 1u) / 2u;
-		if (!precedes(entry, scheduled[parent])) break;
+		if (!_ScheduledBefore(entry, scheduled[parent])) break;
 		destination.Scheduled[index] = scheduled[parent];
 		index = parent;
 	}
@@ -379,14 +385,6 @@ void MidiDelivery::_DrainScheduledMidi(const PreparedState& state,
 	for (const auto& destination : state.MidiDestinations)
 	{
 		if (!destination) continue;
-		auto precedes = [](const MidiDestination::ScheduledMidi& left,
-			const MidiDestination::ScheduledMidi& right) noexcept {
-                if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
-			const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset,
-				right.Event.sampleOffset);
-			if (delta != 0) return delta < 0;
-			return left.Sequence < right.Sequence;
-		};
 		while (destination->ScheduledCount > 0u
             && !destination->Scheduled[0].PendingSourceEndpoint
 			&& midi::ClassifyMidiSampleInBlock(destination->Scheduled[0].Event.sampleOffset,
@@ -399,8 +397,8 @@ void MidiDelivery::_DrainScheduledMidi(const PreparedState& state,
 			{
 				auto child = parent * 2u + 1u;
 				if (child + 1u < destination->ScheduledCount
-					&& precedes(destination->Scheduled[child + 1u], destination->Scheduled[child])) ++child;
-				if (!precedes(destination->Scheduled[child], last)) break;
+					&& _ScheduledBefore(destination->Scheduled[child + 1u], destination->Scheduled[child])) ++child;
+				if (!_ScheduledBefore(destination->Scheduled[child], last)) break;
 				destination->Scheduled[parent] = destination->Scheduled[child];
 				parent = child;
 			}
@@ -438,14 +436,6 @@ std::bitset<midi::MidiNote::TotalNoteSlots> MidiDelivery::_CancelScheduledMidiFo
 		owner->QueuedEvents.fetch_sub(1u, std::memory_order_release);
 		destination.Scheduled[index] = destination.Scheduled[--destination.ScheduledCount];
 	}
-	auto precedes = [](const MidiDestination::ScheduledMidi& left,
-		const MidiDestination::ScheduledMidi& right) noexcept {
-                if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
-		const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset,
-			right.Event.sampleOffset);
-		if (delta != 0) return delta < 0;
-		return left.Sequence < right.Sequence;
-	};
 	for (auto root = destination.ScheduledCount / 2u; root > 0u;)
 	{
 		--root;
@@ -455,8 +445,8 @@ std::bitset<midi::MidiNote::TotalNoteSlots> MidiDelivery::_CancelScheduledMidiFo
 		{
 			auto child = parent * 2u + 1u;
 			if (child + 1u < destination.ScheduledCount
-				&& precedes(destination.Scheduled[child + 1u], destination.Scheduled[child])) ++child;
-			if (!precedes(destination.Scheduled[child], entry)) break;
+				&& _ScheduledBefore(destination.Scheduled[child + 1u], destination.Scheduled[child])) ++child;
+			if (!_ScheduledBefore(destination.Scheduled[child], entry)) break;
 			destination.Scheduled[parent] = destination.Scheduled[child];
 			parent = child;
 		}
@@ -670,13 +660,6 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 		if (retained != destination->ScheduledCount || reconciled)
 		{
 			destination->ScheduledCount = retained;
-			auto precedes = [](const MidiDestination::ScheduledMidi& left,
-				const MidiDestination::ScheduledMidi& right) noexcept {
-                if (left.PendingSourceEndpoint != right.PendingSourceEndpoint) return !left.PendingSourceEndpoint;
-				const auto delta = midi::MidiSampleDelta(left.Event.sampleOffset, right.Event.sampleOffset);
-				if (delta != 0) return delta < 0;
-				return left.Sequence < right.Sequence;
-			};
 			for (auto root = retained / 2u; root > 0u;)
 			{
 				--root;
@@ -685,8 +668,8 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 				while (parent * 2u + 1u < retained)
 				{
 					auto child = parent * 2u + 1u;
-					if (child + 1u < retained && precedes(destination->Scheduled[child + 1u], destination->Scheduled[child])) ++child;
-					if (!precedes(destination->Scheduled[child], entry)) break;
+					if (child + 1u < retained && _ScheduledBefore(destination->Scheduled[child + 1u], destination->Scheduled[child])) ++child;
+					if (!_ScheduledBefore(destination->Scheduled[child], entry)) break;
 					destination->Scheduled[parent] = destination->Scheduled[child];
 					parent = child;
 				}
@@ -1036,7 +1019,9 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 		if (suppressSource && release)
 			MidiDelivery::_RecoverCancelledScheduledMidi(destination,
 				MidiDelivery::_CancelScheduledMidiForOwner(destination, binding.get()));
-		if (voice.PedalCleanup && !binding->AcceptedSustain.test(channel) && !binding->AudibleSustain.test(channel)) continue;
+		// An accepted delayed release may still be waiting in the heap.
+		// Only retry routes that have not accepted it yet.
+		if (voice.PedalCleanup && !binding->AcceptedSustain.test(channel) && !suppressSource) continue;
 		if (event.IsNoteOff() && !binding->Held.test(slot))
 			continue;
 		const bool immediateRelease = release && destination.RecoveringCompensationChange;

@@ -1156,6 +1156,7 @@ void MidiLoop::EmitEventsInRange(std::uint32_t lo,
 			const auto& description = snapshot.Owners[owner];
 			provenance = {snapshot.Tokens[description.SourceOn], description.Start, description.Duration, snapshot.LoopLengthSamps};
 		}
+		provenance.PreserveControllerOrder = snapshot.HasControllers;
 		if (!sink.TryOnVoiceEvent(out, provenance))
 		{
 			if (src.MessageType() == 0xb0u && src.data1 == 64u && src.data2 < 64u && _sustainHeld.test(src.Channel()))
@@ -1201,7 +1202,9 @@ void MidiLoop::EmitEventsInRange(std::uint32_t lo,
 void MidiLoop::RetryPendingReleases(std::uint32_t atGlobalSample, IMidiSink& sink) noexcept
 {
 	for (auto channel = 0u; channel < 16u; ++channel)
-		if (_pendingSustainReleases.test(channel) && sink.TryOnVoiceEvent({atGlobalSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, _pendingPedalValue[channel]}, { .PedalCleanup = true }))
+		if (_pendingSustainReleases.test(channel) && sink.TryOnVoiceEvent(
+			{atGlobalSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, _pendingPedalValue[channel]},
+			{ .PedalCleanup = true }))
 		{
 			_pendingSustainReleases.reset(channel);
 			_sustainHeld.reset(channel);
@@ -1880,6 +1883,8 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 	snapshot.PlaybackQuantisation = effectiveQuantisation;
 	if (_takePhaseTrajectory) snapshot.PlaybackQuantisation.PhaseOffsetSamps = _loopQuantisationOverride.PhaseOffsetSamps.value_or(0);
 	snapshot.QuantisationTransportStartSamps = effectiveTransportStart;
+	snapshot.HasControllers = std::any_of(snapshot.Raw.begin(), snapshot.Raw.begin() + count,
+		[](const auto& event) { return event.IsControlChange(); });
 	ClassifyUnmatchedStarts(snapshot);
 	snapshot.QuantisationActive = effectiveQuantisation.Enabled
 		&& effectiveQuantisation.GridInterval() > 0u && effectiveQuantisation.GridDivisions() > 0u && count > 0u;

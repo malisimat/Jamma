@@ -570,6 +570,38 @@ std::size_t MidiOverdubSession::_RebaseSource(const LoopState& state,
 	return outCount;
 }
 
+// Rendering splits notes into spans and copies controllers separately.
+// Recover mixed ties from the original stream before adding punch events.
+void MidiOverdubSession::_RestoreSourceOrder(const LoopState& state, std::span<MidiEvent> events) noexcept
+{
+	if (!state.SourceLoopLengthSamps) return;
+	const auto source = std::span(state.SourceEvents).first(state.SourceEventCount);
+	for (auto first = events.begin(); first != events.end();)
+	{
+		auto end = first + 1;
+		while (end != events.end() && end->sampleOffset == first->sampleOffset) ++end;
+		if (end - first > 1 && first->IsControlChange() && !(end - 1)->IsControlChange())
+		{
+			const auto phase = (static_cast<std::uint64_t>(state.SourceStartSample) + first->sampleOffset)
+				% state.SourceLoopLengthSamps;
+			auto original = std::lower_bound(source.begin(), source.end(), phase,
+				[](const MidiEvent& event, auto sample) { return event.sampleOffset < sample; });
+			auto next = first;
+			for (; original != source.end() && original->sampleOffset == phase && next != end; ++original)
+			{
+				auto match = std::find_if(next, end, [&](const MidiEvent& event) {
+					return event.Channel() == original->Channel() && event.data1 == original->data1 &&
+						(event.MessageType() == original->MessageType() || (event.IsNoteOff() && original->IsNoteOff()));
+				});
+				if (match == end) continue;
+				std::rotate(next, match, match + 1);
+				++next;
+			}
+		}
+		first = end;
+	}
+}
+
 std::size_t MidiOverdubSession::_PruneSharedTransitions(const LoopState& loopState,
 	std::span<const MidiPunchWindow> windows,
 	std::uint32_t targetLoopLength,
@@ -712,8 +744,11 @@ std::span<const MidiEvent> MidiOverdubSession::Merge(std::size_t index, std::uin
 	}
 
 	auto mergedCount = prefix + BuildMidiOverdubBaseEvents(renderParams, _mergeScratch.data() + prefix, _mergeScratch.size() - prefix);
-	if (rebasedSourceCount > MidiLoop::DefaultCapacity || mergedCount > MidiLoop::DefaultCapacity)
+	// One sentinel slot distinguishes an exactly full take from truncation.
+	// A transient preview can be longer than the final quantised window.
+	if (!includeOpenPunchWindow && (rebasedSourceCount > MidiLoop::DefaultCapacity || mergedCount > MidiLoop::DefaultCapacity))
 		_overflow = true;
+	_RestoreSourceOrder(state, std::span(_mergeScratch).subspan(prefix, mergedCount - prefix));
 	mergedCount = _PruneSharedTransitions(state, std::span(localWindows).first(localWindowCount),
 		targetLoopLength, _mergeScratch.data(), mergedCount);
 
@@ -737,7 +772,11 @@ std::span<const MidiEvent> MidiOverdubSession::Merge(std::size_t index, std::uin
 		_mergeScratch[mergedCount++] = event;
 	}
 
-	if (mergedCount > MidiLoop::DefaultCapacity) _overflow = true;
+	if (mergedCount > MidiLoop::DefaultCapacity)
+	{
+		if (!includeOpenPunchWindow) _overflow = true;
+		mergedCount = MidiLoop::DefaultCapacity;
+	}
 	MidiNote::SortMidiEvents(_mergeScratch.data(), mergedCount);
 
 	if (diagnostics)

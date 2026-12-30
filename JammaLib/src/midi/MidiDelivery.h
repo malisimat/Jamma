@@ -268,6 +268,8 @@ namespace midi
 			std::bitset<MaxSources> _chasedThisBlock;
 		};
 
+		static bool _ScheduledBefore(const MidiDestination::ScheduledMidi& left,
+			const MidiDestination::ScheduledMidi& right) noexcept;
 		static bool _TryDeliverMidi(MidiDestination& destination, const midi::MidiEvent& event, bool isRealtime, MidiPlaybackBinding* owner = nullptr, const midi::MidiVoiceEvent& voice = {}) noexcept;
 		static bool _TryDeliverMidiNow(MidiDestination& destination, const midi::MidiEvent& event, bool isRealtime) noexcept;
 		static bool _TryDeliverRecordedMidiNow(MidiDestination& destination, const midi::MidiEvent& event,

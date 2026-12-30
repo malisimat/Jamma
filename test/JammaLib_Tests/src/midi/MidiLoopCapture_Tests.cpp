@@ -737,3 +737,43 @@ TEST(MidiOverdubSession, ReplacesOnlyWindowAndRestoresBothPedalsAtPunchEdges)
 		EXPECT_EQ(times[i], merged[i].sampleOffset);
 	}
 }
+
+TEST(MidiOverdubSession, RebasedSourcePreservesControllerAfterSameSampleRelease)
+{
+	MidiLoop source;
+	const std::array events{MidiEvent::MakeNoteOn(10u, 2u, 60u, 90u),
+		MidiEvent::MakeNoteOff(50u, 2u, 60u), MidiEvent{50u, 0xb2u, 64u, 95u}};
+	source.ReplaceRecordedEvents(events.data(), events.size(), 100u);
+	midi::MidiOverdubSession session;
+	session.Begin(1u);
+	session.SetSource(0u, source, 100u, 5u);
+	const auto merged = session.Merge(0u, 200u, false);
+	ASSERT_EQ(6u, merged.size());
+	for (auto index : {1u, 4u})
+	{
+		EXPECT_TRUE(merged[index].IsNoteOff());
+		EXPECT_TRUE(merged[index + 1u].IsSustain());
+		EXPECT_EQ(merged[index].sampleOffset, merged[index + 1u].sampleOffset);
+	}
+}
+
+TEST(MidiOverdubSession, RejectsControllerOverflowAtAppendAndRepeatedSourceMerge)
+{
+	midi::MidiOverdubSession session;
+	session.Begin(1u);
+	session.OpenPunch(0u);
+	const MidiEvent control{1u, 0xb0u, 11u, 23u};
+	for (auto i = 0u; i < MidiLoop::Capacity(); ++i)
+		ASSERT_TRUE(session.AppendLiveEvent(0u, control, true));
+	EXPECT_FALSE(session.Overflowed());
+	EXPECT_FALSE(session.AppendLiveEvent(0u, control, true));
+	EXPECT_TRUE(session.Overflowed());
+	session.Begin(1u);
+	MidiLoop source;
+	source.ReplaceRecordedEvents(&control, 1u, 10u);
+	session.SetSource(0u, source, 10u, 0u);
+	EXPECT_EQ(MidiLoop::Capacity(), session.Merge(0u, 40960u, false).size());
+	EXPECT_FALSE(session.Overflowed());
+	session.Merge(0u, 40970u, false);
+	EXPECT_TRUE(session.Overflowed());
+}

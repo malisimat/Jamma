@@ -103,6 +103,7 @@ namespace midi
 
 		static MidiNoteSnapshot _SnapshotSource(const LoopState& state, std::uint32_t targetSample) noexcept;
 		static std::size_t _RebaseSource(const LoopState& state, MidiEvent* outEvents, std::size_t outCapacity) noexcept;
+		static void _RestoreSourceOrder(const LoopState& state, std::span<MidiEvent> events) noexcept;
 		static std::size_t _PruneSharedTransitions(const LoopState& state, std::span<const MidiPunchWindow> windows,
 			std::uint32_t targetLoopLength, MidiEvent* events, std::size_t eventCount) noexcept;
 

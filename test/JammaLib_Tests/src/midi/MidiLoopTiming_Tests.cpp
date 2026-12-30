@@ -389,6 +389,7 @@ static void CheckPredelayRepeatsOnAcceptedMasterGrid(int startFromActivation, do
 	const auto expectedRecordingOnset = static_cast<std::uint32_t>(masterStart
 		+ ((minimumNote - masterStart + interval - 1u) / interval) * interval);
 	station->ObservePhysicalMidiForRecording(MidiEvent::MakeNoteOn(expectedRecordingOnset - 100u, 0u, 60u, 100u), "Keys");
+	station->ObservePhysicalMidiForRecording({expectedRecordingOnset + 37u, 0xb0u, 74u, 38u}, "Keys");
 	station->ObservePhysicalMidiForRecording(MidiEvent::MakeNoteOff(expectedRecordingOnset + 400u, 0u, 60u), "Keys");
 	ASSERT_NO_FATAL_FAILURE(runBlock(trigger + loopLength - deviceSample));
 	stop.TargetId = take->Id();
@@ -401,6 +402,14 @@ static void CheckPredelayRepeatsOnAcceptedMasterGrid(int startFromActivation, do
 	station->CommitChanges();
 
 	ASSERT_NO_FATAL_FAILURE(runBlock(loopLength));
+	// The CC remains off-grid even though the attack is quantised.
+	const auto stream = FindRecordedMidiStream(take, "Keys", 0u);
+	ASSERT_TRUE(stream);
+	MidiEvent rawController{};
+	ASSERT_TRUE(stream->TryGetEvent(1u, rawController));
+	ASSERT_TRUE(rawController.IsControlChange());
+	EXPECT_EQ(expectedRecordingOnset + 37u - effective, rawController.sampleOffset);
+	std::optional<std::uint32_t> previousController;
 	const auto recordingPhase = (expectedRecordingOnset - masterStart) % loopLength;
 	constexpr auto lead = 2048u;
 	const auto toOnset = (loopLength + recordingPhase - clock->SampOffset()) % loopLength;
@@ -416,6 +425,12 @@ static void CheckPredelayRepeatsOnAcceptedMasterGrid(int startFromActivation, do
 			[](const auto& captured) { return captured.event.IsNoteOn(); });
 		ASSERT_NE(output.events.end(), onset);
 		EXPECT_EQ(expected, onset->event.sampleOffset);
+		const auto controller = std::find_if(output.events.begin(), output.events.end(),
+			[](const auto& captured) { return captured.event.IsControlChange(); });
+		ASSERT_NE(output.events.end(), controller);
+		if (previousController) EXPECT_EQ(loopLength, controller->event.sampleOffset - *previousController);
+		previousController = controller->event.sampleOffset;
+		EXPECT_EQ(38u, controller->event.data2);
 		EXPECT_EQ(1, std::count_if(output.events.begin(), output.events.end(),
 			[](const auto& captured) { return captured.event.IsNoteOn(); }));
 		if (repeat == 1u) ASSERT_NO_FATAL_FAILURE(runBlock(loopLength - 2u * lead));

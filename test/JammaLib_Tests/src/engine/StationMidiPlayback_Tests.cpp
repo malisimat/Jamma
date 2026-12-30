@@ -1956,3 +1956,29 @@ TEST(StationMidiInstrument, CapturedMidiRackOnlyBindsItsStreamAndWaitsForLiveRel
 	EXPECT_EQ(62u, instrument->Events[1].data1);
 	delivery.ClearAfterReadersStopped();
 }
+
+TEST(StationMidiInstrument, CompensationPreservesPedalBeforeKeyReleaseAndRepeatedCommands)
+{
+	auto station = MakeStation("controller-compensation");
+	auto plugin = AddPlugin(station, L"controller-compensation.dll");
+	auto take = MakeMidiTake("cc-delay");
+	take->Record({}, station->Name(), {0u}, {"source"});
+	take->Play(0u, 1000u, 0u);
+	const std::array events{MidiEvent::MakeNoteOn(1u, 0u, 60u, 100u),
+		MidiEvent{20u, 0xb0u, 64u, 81u}, MidiEvent::MakeNoteOff(20u, 0u, 60u),
+		MidiEvent{20u, 0xb0u, 96u, 1u}, MidiEvent{20u, 0xb0u, 96u, 1u},
+		MidiEvent{90u, 0xb0u, 64u, 15u}};
+	take->GetMidiLoops().front()->ReplaceRecordedEvents(events.data(), events.size(), 1000u);
+	station->AddTake(take);
+	station->CommitChanges();
+	ASSERT_TRUE(station->ConfigureRecordedMidiCompensation(256u));
+	for (auto sample = 0u; sample <= 256u; sample += 128u) RenderStationBlock(station, sample);
+	ASSERT_EQ(events.size(), plugin->ProcessedEvents.size());
+	for (std::size_t i = 0; i < events.size(); ++i)
+	{
+		EXPECT_EQ(events[i].sampleOffset + 256u, plugin->ProcessedEvents[i].sampleOffset);
+		EXPECT_EQ(events[i].status, plugin->ProcessedEvents[i].status);
+		EXPECT_EQ(events[i].data1, plugin->ProcessedEvents[i].data1);
+		if (events[i].IsControlChange()) EXPECT_EQ(events[i].data2, plugin->ProcessedEvents[i].data2);
+	}
+}
