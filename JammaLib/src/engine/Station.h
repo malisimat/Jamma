@@ -284,7 +284,8 @@ namespace engine
 		const std::vector<int>& AllowedMidiChannels() const noexcept { return _allowedMidiChannels; }
 		// Called only by the live MIDI dispatcher after route and channel eligibility
 		// have been resolved.
-		bool TryEnqueueImmediateLiveMidi(const midi::MidiEvent& event) noexcept;
+		midi::LiveArp& LiveArpeggiator() noexcept { return _midiDelivery.Arp; }
+		bool TryEnqueueImmediateLiveMidi(const midi::MidiEvent& event, std::string_view device = {}) noexcept;
 		// UI lifecycle owner only, with audio callback, job and live dispatcher
 		// stopped. Discards stale monitoring input; preserves recorded/playback MIDI.
 		void ResetLiveMidiWhileQuiescent() noexcept;

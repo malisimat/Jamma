@@ -1909,7 +1909,11 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 	if (_takePhaseTrajectory) snapshot.PlaybackQuantisation.PhaseOffsetSamps = _loopQuantisationOverride.PhaseOffsetSamps.value_or(0);
 	snapshot.QuantisationTransportStartSamps = effectiveTransportStart;
 	ClassifyUnmatchedStarts(snapshot);
-	snapshot.QuantisationActive = effectiveQuantisation.Enabled
+	// A live-style retrigger samples the chord actually held on the boundary.
+	// Nearest-note snapping could move a late key back onto the previous step.
+	if (_arp && _arp->Enabled && _arp->Retrigger && snapshot.TakeGrid.GridInterval())
+		snapshot.PlaybackQuantisation.Enabled = false;
+	snapshot.QuantisationActive = snapshot.PlaybackQuantisation.Enabled
 		&& effectiveQuantisation.GridInterval() > 0u && effectiveQuantisation.GridDivisions() > 0u && count > 0u;
 	MidiQuantisation::BuildPlaybackEvents(snapshot.Raw.data(), count,
 		length, snapshot.PlaybackQuantisation, effectiveTransportStart, snapshot.Quantised.data(), false);

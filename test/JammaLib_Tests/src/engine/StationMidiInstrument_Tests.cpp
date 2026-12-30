@@ -39,6 +39,50 @@ TEST(StationMidiInstrument, LiveMidiIsDeliveredToStationVstPlugin)
 	EXPECT_EQ(128u, plugin->BlockSamples);
 }
 
+TEST(StationMidiInstrument, LiveArpArmingRetainsDirectReleasesAndFiltersByKeyboard)
+{
+	auto station = MakeStation("arp");
+	auto plugin = AddPlugin(station, L"fake-live.dll");
+	AllowAllMidiChannels(station);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(0, 0, 60, 70), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi({1, 0xb0, 64, 127}, "Keys"));
+	RenderStationBlock(station, 0);
+	const auto before = plugin->Events.size();
+	ASSERT_EQ(2u, before);
+	station->LiveArpeggiator().Set(midi::LiveArpSettings::Rising("Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOff(129, 0, 60), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi({130, 0xb0, 64, 0}, "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(131, 0, 62, 71), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(132, 0, 67, 72), "Other"));
+	RenderStationBlock(station, 128);
+	ASSERT_EQ(before + 3, plugin->Events.size());
+	EXPECT_TRUE(plugin->Events[before].IsNoteOff());
+	EXPECT_EQ(64, plugin->Events[before+1].data1);
+	EXPECT_EQ(0, plugin->Events[before+1].data2);
+	EXPECT_EQ(67, plugin->Events.back().data1);
+}
+
+TEST(CaptureHistory, LiveArpReplaysPedalHeldKeysWithoutChangingOrdinaryCapture)
+{
+	midi::CaptureHistory history;
+	const auto arp = midi::LiveArpSettings::Rising("Keys");
+	history.Observe(MidiEvent::MakeNoteOn(1, 0, 60, 90), "Keys", 44100, true);
+	history.Observe({5, 0xb0, 64, 127}, "Keys", 44100, true);
+	history.Observe(MidiEvent::MakeNoteOff(10, 0, 60), "Keys", 44100, true);
+	history.Observe({400, 0xb0, 64, 0}, "Keys", 44100, true);
+	const auto dry = history.PrepareReplay(200);
+	ASSERT_TRUE(dry);
+	EXPECT_TRUE(dry->Events.empty());
+	const auto replay = history.PrepareReplay(200, &arp);
+	ASSERT_TRUE(replay);
+	ASSERT_EQ(4u, replay->Events.size());
+	EXPECT_EQ(64, replay->Events[0].Event.data1);
+	EXPECT_TRUE(replay->Events[1].Event.IsNoteOn());
+	EXPECT_EQ(90, replay->Events[1].Event.data2);
+	EXPECT_TRUE(replay->Events[2].Event.IsNoteOff());
+	EXPECT_EQ(400, replay->Events[3].Event.sampleOffset);
+}
+
 TEST(CaptureHistory, LatestNoteOnUsesCaptureDevicesAndPhysicalEventTime)
 {
 	midi::CaptureHistory history;

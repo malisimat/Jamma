@@ -8,8 +8,26 @@ using namespace gui;
 using namespace midi;
 using namespace engine;
 
+LiveArpSettings ArpControls::Target::LiveSettings() const
+{
+	if (auto bus = Bus.lock())
+		if (auto current = bus->LiveArpeggiator().Settings(); current && current->Device == Device)
+			return *current;
+	auto initial = LiveArpSettings::Rising(Device);
+	initial.Pattern.Enabled = false;
+	return initial;
+}
+
+ArpControls::Pattern ArpControls::Target::Current() const
+{
+	if (Live) return LiveSettings().Pattern;
+	if (auto loop = Stream.lock()) return loop->Arp();
+	return {};
+}
+
 bool ArpControls::Target::Same(const Target& other) const
 {
+	if (Live || other.Live) return Live && other.Live && Bus.lock() == other.Bus.lock() && Device == other.Device;
 	return Id == other.Id && Bus.lock() == other.Bus.lock() && Take.lock() == other.Take.lock()
 		&& Stream.lock() == other.Stream.lock() && !Stream.expired();
 }
@@ -19,6 +37,7 @@ bool ArpControls::Target::Frozen() const
 	auto bus = Bus.lock();
 	auto take = Take.lock();
 	auto stream = Stream.lock();
+	if (Live) return !bus || bus->MembershipRemoving();
 	return !bus || !take || !stream || take->ArpFrozen(*stream);
 }
 
@@ -29,6 +48,25 @@ bool ArpControls::Target::Apply(const Pattern& value) const
 	auto stream = Stream.lock();
 	return bus && take && stream && !bus->MembershipRemoving() && !bus->IsRemote() && !take->IsReplacementMuted()
 		&& std::ranges::count(bus->GetLoopTakes(), take) && !Frozen() && take->PublishArp(stream, value);
+}
+
+void ArpControls::RefreshLive(const RigSnapshot& rig)
+{
+	_live.clear();
+	for (const auto& route : rig.InputDispatch.LiveMidi)
+	{
+		const std::string device = route.DeviceName.empty() ? "default" : route.DeviceName;
+		for (const auto& bus : route.Recipients)
+		{
+			if (!bus || bus->IsRemote() || bus->MembershipRemoving()) continue;
+			Target row{};
+			row.Bus = bus;
+			row.Live = true;
+			row.Device = device;
+			row.Label = bus->Name() + " / " + device;
+			_live.push_back(std::move(row));
+		}
+	}
 }
 
 void ArpControls::Refresh(const Stations& stations)
@@ -83,7 +121,7 @@ void ArpControls::Refresh(const Stations& stations)
 std::shared_ptr<ArpInput> ArpControls::Input(const Target& row) const
 {
 	for (const auto& [name, port] : _ports)
-		if (name == (_device.empty() ? row.Device : _device)) return port;
+		if (name == (row.Live || _device.empty() ? row.Device : _device)) return port;
 	return {};
 }
 
@@ -108,7 +146,7 @@ void ArpControls::Disarm()
 void ArpControls::Cancel(std::string reason)
 {
 	Disarm();
-	_picker = _list = false;
+	_liveMenu = _picker = _list = false;
 	_filter.reset();
 	Notify(std::move(reason));
 }
@@ -129,6 +167,7 @@ void ArpControls::Reset(bool session)
 	_closeBounds = _gridBounds = {};
 	if (session) _edits.clear();
 	_rows.clear();
+	_live.clear();
 	_latest.clear();
 	_pressed = _keyHeld = _back = _escape = false;
 }
@@ -147,12 +186,12 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 	const auto loop = row.Stream.lock();
 	const auto take = row.Take.lock();
 	const auto bus = row.Bus.lock();
-	const auto& device = _device.empty() ? row.Device : _device;
+	const auto& device = row.Live || _device.empty() ? row.Device : _device;
 	std::string failure;
 	if (_blocked || _modal) failure = "Finish other Learn or recording";
-	else if (!loop || !take || !bus || bus->MembershipRemoving() || take->IsReplacementMuted() ||
+	else if (!row.Live && (!loop || !take || !bus || bus->MembershipRemoving() || take->IsReplacementMuted() ||
 		!std::ranges::count(bus->GetLoopTakes(), take) ||
-		(!row.Closing && (!take->HasSettledPlayback() || !loop->HasMusicalAttack())))
+		(!row.Closing && (!take->HasSettledPlayback() || !loop->HasMusicalAttack()))))
 		failure = "Recorded stream unavailable - choose Streams";
 	else if (!input && row.Closing) failure = "Choose a connected input";
 	else if (row.Frozen()) failure = "Unfreeze " + row.Label + " to change ARP";
@@ -164,7 +203,7 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 		if (!prepareOnly)
 		{
 			Notify(std::move(failure));
-			if (!input && !_modal) { _filter = row.Take; _list = true; }
+			if (!input && !_modal && !row.Live) { _filter = row.Take; _list = true; }
 		}
 		return;
 	}
@@ -188,7 +227,7 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 	_target = row;
 	if (!prepareOnly)
 	{
-		_list = _picker = false;
+		_liveMenu = _list = _picker = false;
 		_feedback.clear();
 		_input->Toggle();
 	}
@@ -209,6 +248,17 @@ void ArpControls::Drain()
 
 void ArpControls::Change(const Target& row, const Pattern& pattern)
 {
+	if (row.Live)
+	{
+		if (auto bus = row.Bus.lock())
+		{
+			auto settings = row.LiveSettings();
+			if (pattern) settings.Pattern = *pattern;
+			else settings.Pattern.Enabled = false;
+			bus->LiveArpeggiator().Set(std::move(settings));
+		}
+		return;
+	}
 	auto loop = row.Stream.lock();
 	if (!loop) return;
 	const auto previous = loop->Arp();
@@ -241,10 +291,18 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 				if (b.Source == io::RigFile::BindingSource::Keyboard &&
 					(b.Press.Code == VK_F11 || b.Release.Code == VK_F11)) _keyBound = true;
 	Refresh(stations);
+	RefreshLive(rig);
+	for (const auto& station : stations)
+		if (station && !station->IsRemote())
+			if (const auto armed = station->LiveArpeggiator().Settings(); armed &&
+				std::ranges::none_of(_live, [&](const Target& row) {
+					return row.Bus.lock() == station && row.Device == armed->Device;
+				})) station->LiveArpeggiator().Clear();
+	const auto& targets = _target && _target->Live ? _live : _rows;
 	if (Offline())
 	{
 		if (_blocked || _target->Frozen() ||
-			!std::ranges::any_of(_rows, [&](const auto& row) { return row.Same(*_target); })) Cancel();
+			!std::ranges::any_of(targets, [&](const auto& row) { return row.Same(*_target); })) Cancel();
 		return;
 	}
 	if (_input && _input->State() == Port::Idle) Cancel();
@@ -281,7 +339,7 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 				if (_latest.size() > 1) { _picker = true; return; }
 				_target = _latest.front();
 			}
-			if (!std::ranges::any_of(_rows, [&](const auto& row) { return row.Same(*_target); }) ||
+			if (!std::ranges::any_of(targets, [&](const auto& row) { return row.Same(*_target); }) ||
 				_target->Frozen() || std::ranges::any_of(_recording, [&](const auto& device) {
 					return device.empty() || device == Reservation->Device;
 				}))
@@ -305,8 +363,7 @@ ArpPattern ArpControls::GridPattern() const
 {
 	// The first key starts a fresh lesson. The first click edits the saved phrase.
 	if (_source == Source::None && _target && !_replace)
-		if (auto loop = _target->Stream.lock())
-			if (auto pattern = loop->Arp()) return *pattern;
+		if (auto pattern = _target->Current()) return *pattern;
 	return _lesson.Draft;
 }
 
@@ -317,9 +374,8 @@ void ArpControls::Finish()
 	const auto replacement = _replace;
 	const auto source = _source;
 	Cancel();
-	const auto loop = row.Stream.lock();
-	if (!loop || source == Source::None) return;
-	const auto current = loop->Arp();
+	if (source == Source::None) return;
+	const auto current = row.Current();
 	if (replacement)
 	{
 		if (!current || *replacement >= current->Count || pattern.Count != 1)
@@ -328,11 +384,47 @@ void ArpControls::Finish()
 		pattern = *current;
 		pattern.Steps[*replacement] = step;
 	}
-	else if (current) pattern.Gate = current->Gate;
+	else if (current)
+	{
+		pattern.Gate = current->Gate;
+		pattern.Retrigger = current->Retrigger;
+		pattern.FirstCellDelay = current->FirstCellDelay;
+		pattern.StartStep = pattern.Count ? current->StartStep % pattern.Count : 0;
+	}
+	if (row.Live) pattern.Enabled = true;
 	if (pattern == current) return;
 	if (pattern.Valid()) Change(row, pattern);
 	else if (source == Source::Grid && current) Change(row, std::nullopt);
 	else Notify("No playable phrase - kept previous ARP");
+}
+
+void ArpControls::ChangeLive(const Hit& hit)
+{
+	const auto bus = hit.Row.Bus.lock();
+	if (!bus || bus->MembershipRemoving()) return;
+	const auto found = std::ranges::find_if(_live, [&](const auto& row) {
+		return row.Bus.lock() == bus && row.Device == hit.Row.Device;
+	});
+	if (found == _live.end()) { Notify("Connect this MIDI input to the Station first"); return; }
+	auto settings = found->LiveSettings();
+	if (hit.Action == Command::SendLive)
+	{
+		auto pattern = hit.Row.Current();
+		auto take = hit.Row.Take.lock();
+		if (!pattern || !take) return;
+		settings.Pattern = *pattern;
+		settings.Pattern.StartStep = settings.Pattern.FirstCellDelay = 0;
+		settings.Pattern.Enabled = settings.Pattern.Retrigger = true;
+		settings.Fraction = take->ResolvedMidiQuantisation().Fraction;
+		Cancel();
+		Notify("Live ARP on   " + found->Label);
+	}
+	else if (hit.Action == Command::Channel) settings.Channel = (settings.Channel + 1) % 17;
+	else if (hit.Action == Command::Division)
+		settings.Fraction = MidiQuantisation::FractionDisplayOrder[
+			(MidiQuantisation::FractionDisplayIndex(settings.Fraction) + 1) % MidiQuantisationFractionCount];
+	else return;
+	bus->LiveArpeggiator().Set(std::move(settings));
 }
 
 void ArpControls::Run(const Hit& hit)
@@ -346,6 +438,13 @@ void ArpControls::Run(const Hit& hit)
 		else if (_picker && hit.Action == Command::Learn && _target && hit.Row.Close == _target->Close)
 		{ _target = hit.Row; _picker = false; }
 		else if (hit.Action == Command::Learn && _target && _target->Same(hit.Row)) _input->Toggle();
+		return;
+	}
+	if (hit.Action == Command::LiveMenu)
+	{
+		Disarm();
+		_page = 0;
+		_list = _liveMenu = true;
 		return;
 	}
 	if (hit.Action == Command::Streams || hit.Action == Command::Input ||
@@ -366,17 +465,19 @@ void ArpControls::Run(const Hit& hit)
 		else if (!_latest.empty() || !_rows.empty()) { _picker = true; _page = 0; Notify("Choose a MIDI stream"); }
 		return;
 	}
-	if (!std::ranges::any_of(_rows, [&](const auto& t) { return t.Same(hit.Row); })) return;
+	if (!std::ranges::any_of(hit.Row.Live ? _live : _rows, [&](const auto& t) { return t.Same(hit.Row); })) return;
+	if (hit.Action == Command::SendLive || hit.Action == Command::Channel || hit.Action == Command::Division)
+	{ ChangeLive(hit); return; }
 	if (hit.Action == Command::Learn || hit.Action == Command::Replace)
 	{
 		Start(hit.Row, false);
 		if (Active() && hit.Action == Command::Replace) _replace = hit.Step;
 		return;
 	}
-	auto stream = hit.Row.Stream.lock();
-	auto pattern = stream ? stream->Arp() : Pattern{};
+	auto pattern = hit.Row.Current();
 	if (!pattern) return;
 	if (hit.Action == Command::Power) pattern->Enabled = !pattern->Enabled;
+	else if (hit.Action == Command::Retrigger) pattern->Retrigger = !pattern->Retrigger;
 	else if (hit.Action == Command::Gate) pattern->Gate = pattern->Gate % 100 + 25;
 	else return;
 	Change(hit.Row, pattern);
@@ -666,6 +767,7 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 		return {};
 	}
 	if (_editor) return {};
+	if (chosen && chosen->Live) return place((width - w) / 2, top - h - gap, command, *chosen);
 
 	// Selection affects only this button. The pedal and F11 retain recording recency.
 	if (!chosen) for (const auto& row : _rows)
@@ -755,6 +857,14 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 std::string ArpControls::Feedback(utils::Position2d cursor) const
 {
 	if (Active() && _closeBounds.Contains(cursor)) return "Cancel ARP Learn (Esc)";
+	for (const auto& hit : _hits)
+		if (cursor.X >= hit.X && cursor.X < hit.X + hit.W && cursor.Y >= hit.Y && cursor.Y < hit.Y + hit.H)
+		{
+			if (hit.Action == Command::LiveMenu) return "Live ARP   Choose a Station and keyboard to audition or record";
+			if (hit.Action == Command::SendLive) return "Copy phrase, gate and Take DIV to Live ARP with retrigger";
+			if (hit.Action == Command::Retrigger) return "Retrig restarts after releasing all notes and sustain. Cont. keeps counting.";
+			if (hit.Row.Live) return hit.Row.Label + "   Edit phrase / Channel / DIV / Gate / Retrigger / Power";
+		}
 
 	if (!_feedback.empty() && std::chrono::steady_clock::now() < _feedbackUntil) return _feedback;
 	if (Active() && (_gridBounds.Contains(cursor) || Offline()))
@@ -780,28 +890,6 @@ void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Positi
 	const int width = static_cast<int>(size.Width), height = std::clamp(top, 70, static_cast<int>(size.Height));
 	const int w = std::min(610, width - 16), x = (width - w) / 2;
 	const glm::vec3 mint{.44f,1,.79f}, white{.93f,.96f,1};
-	if (!_list && !_picker)
-	{
-		const auto rect = LayoutButton(depth, view, size, top, editor);
-		const bool active = Active();
-		if (_button)
-			(active ? _learning : _shortcut)->Paint(ctx, {rect.Left, rect.Bottom}, rect.Contains(cursor));
-		if (active)
-		{
-			DrawLesson(ctx, size);
-			_close->Paint(ctx, {_closeBounds.Left, _closeBounds.Bottom}, _closeBounds.Contains(cursor));
-		}
-		return;
-	}
-	auto rows = _picker && !_latest.empty() ? _latest : _rows;
-	if (!_picker)
-	{
-		const auto filter = _filter.lock();
-		std::erase_if(rows, [&](const Target& row) {
-			return !filter || row.Take.lock() != filter || (editor && row.Stream.lock() != editor);
-		});
-	}
-	if (rows.empty()) { Cancel(); return; }
 	unsigned used = 0;
 	auto text = [&](int left, int bottom, int span, const std::string& title, glm::vec3 color) {
 		if (used >= _labels.size() || span < 1) return;
@@ -813,12 +901,57 @@ void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Positi
 		label->Draw(ctx);
 	};
 	auto& flat = *_art[0];
-	const unsigned count = std::clamp((height - 160)/34, 1, 9);
+	auto control = [&](int left, int bottom, int span, const std::string& title, Command command,
+		const Target& row, bool lit = false) {
+		const utils::Rect2d bounds{left, bottom, left + span, bottom + 28};
+		flat.Paint(ctx, left, bottom, span - 2, 28, lit ? glm::vec3{.06f,.39f,.29f} : glm::vec3{.08f,.15f,.19f},
+			bounds.Contains(cursor) || lit ? 1.f : .94f, 4);
+		text(left + 6, bottom + 2, span - 10, title, lit || bounds.Contains(cursor) ? mint : white);
+		_hits.push_back({left, bottom, span, 28, command, row, 0});
+	};
+	if (!_list && !_picker)
+	{
+		const auto rect = LayoutButton(depth, view, size, top, editor);
+		const bool active = Active();
+		if (_button)
+			(active ? _learning : _shortcut)->Paint(ctx, {rect.Left, rect.Bottom}, rect.Contains(cursor));
+		if (!active && !editor && !_editor && !_live.empty() && width >= 436)
+		{
+			const bool enabled = std::ranges::any_of(_live, [](const Target& row) {
+				return row.LiveSettings().Pattern.Enabled;
+			});
+			const int left = width - 114;
+			int bottom = height - 36;
+			if (!rect.Intersected({left, bottom, width, height}).IsEmpty()) bottom -= 34;
+			control(left, bottom, 108, enabled ? "LIVE ARP  ON" : "LIVE ARP", Command::LiveMenu, {}, enabled);
+		}
+		if (active)
+		{
+			DrawLesson(ctx, size);
+			_close->Paint(ctx, {_closeBounds.Left, _closeBounds.Bottom}, _closeBounds.Contains(cursor));
+		}
+		return;
+	}
+	if (_liveMenu && width < 436) { Cancel(); return; }
+	auto rows = _liveMenu ? _live : _picker && !_latest.empty() ? _latest : _rows;
+	if (!_picker && !_liveMenu)
+	{
+		const auto filter = _filter.lock();
+		std::erase_if(rows, [&](const Target& row) {
+			return !filter || row.Take.lock() != filter || (editor && row.Stream.lock() != editor);
+		});
+	}
+	if (rows.empty()) { Cancel(); return; }
+	const unsigned count = std::clamp((height - 160)/34, 1, 7);
 	if (_page >= rows.size()) _page = 0;
 	const int base = height - 38;
 	flat.Paint(ctx,x,base,w,30,{.09f,.14f,.18f},.98f,5);
-	text(x+8,base+3,w-164,"Input   " + (_device.empty() ? std::string("Recorded device") : _device) + "   >   All layers on channel",mint);
-	_hits.push_back({x,base,w-156,30,Command::Input,{},0});
+	if (_liveMenu) text(x+8,base+3,w-164,"Live ARP   /   One keyboard per Station",mint);
+	else
+	{
+		text(x+8,base+3,w-164,"Input   " + (_device.empty() ? std::string("Recorded device") : _device) + "   >   All layers on channel",mint);
+		_hits.push_back({x,base,w-156,30,Command::Input,{},0});
+	}
 	text(x+w-68,base+3,64,"Close",white);
 	_hits.push_back({x+w-74,base,74,30,Command::Cancel,{},0});
 	if (rows.size() > count)
@@ -830,17 +963,37 @@ void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Positi
 	for (unsigned i = _page; i < rows.size() && i < _page + count; ++i)
 	{
 		const auto& row = rows[i];
+		const int bottom = base - 34 * (int(i-_page)+1);
+		if (row.Live)
+		{
+			const auto settings = row.LiveSettings();
+			const auto& phrase = settings.Pattern;
+			const auto channel = settings.Channel ? std::to_string(settings.Channel) : "All";
+			const int right = x + w;
+			control(x, bottom, w-356, row.Label + "   Edit", Command::Learn, row);
+			control(right-356, bottom, 76, "Ch " + channel, Command::Channel, row);
+			control(right-280, bottom, 88, std::string("DIV ") + MidiQuantisation::FractionLabel(settings.Fraction), Command::Division, row);
+			control(right-192, bottom, 64, std::to_string(phrase.Gate) + "%", Command::Gate, row);
+			control(right-128, bottom, 74, phrase.Retrigger ? "Retrig" : "Cont.", Command::Retrigger, row);
+			control(right-54, bottom, 54, phrase.Enabled ? "ON" : "OFF", Command::Power, row, phrase.Enabled);
+			continue;
+		}
 		auto loop = row.Stream.lock();
 		auto take = row.Take.lock();
 		if (!loop || !take) continue;
 		const auto pattern = loop->Arp();
-		const int bottom = base - 34 * (int(i-_page)+1);
 		flat.Paint(ctx,x,bottom,w,32,{.08f,.12f,.16f},.97f,5);
 		auto detail = row.Label + (take->IsMuted() ? "  MUTED" : "");
 		if (auto bus = row.Bus.lock()) detail += bus->MidiDestinationNames(*loop, row.Channel);
-		text(x+8,bottom+4,w-160,detail,
+		const int extra = pattern && !_picker && w >= 390 ? 160 : 0;
+		text(x+8,bottom+4,w-160-extra,detail,
 			_picker && row.Played && &row == &*last ? mint : white);
 		text(x+w-148,bottom+4,104,"ARP Learn",mint);
+		if (extra)
+		{
+			control(x+w-315, bottom+2, 76, pattern->Retrigger ? "Retrig" : "Cont.", Command::Retrigger, row);
+			control(x+w-239, bottom+2, 84, "> LIVE", Command::SendLive, row);
+		}
 		_hits.push_back({x,bottom,w-69,32,Command::Learn,row,0});
 		if (pattern)
 		{
@@ -862,7 +1015,7 @@ void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Positi
 		{
 			const int left = x + w*int(j)/int(pattern->Count), cell = w/int(pattern->Count);
 			const auto& step = pattern->Steps[j];
-			const bool lit = pattern->Enabled && k % pattern->Count == j;
+			const bool lit = pattern->Enabled && !pattern->Retrigger && (k + pattern->StartStep) % pattern->Count == j;
 			flat.Paint(ctx,left+1,bottom-67,cell-2,32,mint,lit ? .4f : .09f,3);
 			if (!step.Mask) flat.Paint(ctx,left+cell/2-4,bottom-52,8,2,white,.9f);
 			for (int r = 0; r < 11; ++r)

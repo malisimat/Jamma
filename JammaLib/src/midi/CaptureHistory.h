@@ -3,6 +3,7 @@
 #include <bitset>
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -16,6 +17,7 @@ namespace engine { class LoopTake; }
 namespace midi
 {
 	class MidiDelivery;
+	struct LiveArpSettings;
 
 	// Physical input history and source-loss tracking. The serialized non-audio
 	// owner feeds capture targets; held/pedal/history state keeps its existing
@@ -38,12 +40,13 @@ namespace midi
 		};
 		void Observe(const MidiEvent& event, const std::string& deviceName, float sampleRate, bool channelAllowed);
 		void CompletePump(std::uint32_t deviceSample, bool overflow);
-		std::optional<Replay> PrepareReplay(std::uint32_t earliest) const;
+		std::optional<Replay> PrepareReplay(std::uint32_t earliest, const LiveArpSettings* arp = nullptr) const;
 		std::optional<std::pair<std::uint8_t, std::string>> LatestNoteOn(
 			const std::vector<std::string>& devices, std::uint32_t through) const;
-		void TrackTarget(const std::shared_ptr<engine::LoopTake>& take, bool receiveLiveMidi)
+		void TrackTarget(const std::shared_ptr<engine::LoopTake>& take, bool receiveLiveMidi,
+			std::shared_ptr<const LiveArpSettings> arp = {})
 		{
-			_midiCaptureTargets.push_back({take, receiveLiveMidi, {}});
+			_midiCaptureTargets.push_back({take, receiveLiveMidi, {}, std::move(arp)});
 		}
 		MidiNoteSnapshot ClearSources() noexcept;
 		void LoseDevice(const std::string& deviceName) noexcept;
@@ -59,11 +62,21 @@ namespace midi
 		std::bitset<16> _pendingLostSustain; // Job retry, protected by held-state mutex.
 		// Structural/MIDI job owner; guarded with the existing held-state mutex.
 		std::vector<RecentPhysicalMidi> _recentPhysicalMidi;
+		// State just before retained history, so a pedal-held chord predating
+		// the trigger window can be replayed without retaining a whole performance.
+		struct PedalState
+		{
+			std::bitset<16> Down;
+			MidiNoteSnapshot Tails;
+			void Apply(const RecentPhysicalMidi& item);
+		};
+		std::map<std::string, PedalState> _pedalBeforeHistory;
 		struct CaptureTarget
 		{
 			std::weak_ptr<engine::LoopTake> Take;
 			bool ReceiveLiveMidi;
 			std::vector<std::pair<MidiEvent, std::string>> Pending;
+			std::shared_ptr<const LiveArpSettings> Arp;
 		};
 		std::vector<CaptureTarget> _midiCaptureTargets;
 		std::optional<std::uint32_t> _midiHistoryDroppedThroughSample;

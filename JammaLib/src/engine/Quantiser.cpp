@@ -388,6 +388,19 @@ bool Quantiser::HandleTapTempo(std::uint64_t estimatedSampleAt,
         if (smoothedGap > 0.0) requestedDivisions = interval / smoothedGap;
     }
     if (!timing) return false;
+    if (!eligible && !interval && !remote && smoothedGap >= 1)
+    {
+        bool preview = false;
+        for (const auto& station : stations)
+            if (station && !station->IsRemote())
+                if (auto arp = station->LiveArpeggiator().Settings(); arp && arp->Pattern.Enabled)
+                {
+                    station->LiveArpeggiator().Tap(static_cast<std::uint32_t>(estimatedSampleAt),
+                        static_cast<unsigned>(std::round(smoothedGap)));
+                    preview = true;
+                }
+        if (preview) return true;
+    }
     if (eligible != 1u || (remote && !editRemoteMaster))
     {
         const auto grain = _clock ? _clock->QuantiseSamps() : 0u;

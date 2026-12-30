@@ -168,6 +168,46 @@ even with snapping off. This changes every ARP on the take and may also
 resnap inherited source notes. See [MIDI editing](loop-grid-editor.md#midi-editing)
 for gate and single-step changes.
 
+### Play and record with Live ARP
+
+Wire a MIDI keyboard to a Station and load an instrument. Click **LIVE ARP**
+at the top right of the performance view. Each row names a Station and its
+input. Click **OFF** to start with a rising three-step phrase at 75% gate.
+Hold three keys to hear all three steps. Missing pitches leave rests.
+
+Click the input name to edit the phrase with the same grid or keyboard
+shapes as a recorded ARP. Click **ARP** to finish. The other controls cycle
+through channel, DIV, gate and retrigger mode. One keyboard can run Live ARP
+per Station. **Ch All** plays each channel separately and follows you onto
+another template channel. Selecting a channel leaves the others playing dry.
+The Station's usual MIDI routing chooses the instrument. Release your keys
+and pedal before switching settings, then play again.
+
+To reuse a recorded phrase, right-click its **ARP** button and click **> LIVE**
+on the stream row. This copies its steps, gate and take DIV to the original
+keyboard on that Station and enables **Retrig**. The loop can keep playing,
+or you can mute it. Selecting, changing or deleting the loop leaves Live ARP
+alone. Open **LIVE ARP** and click **ON** to switch it off.
+
+- **Retrig** plays step one at the next grid boundary after the first key
+  goes down. Overlap keys to keep the phrase running. Sustain keeps released
+  notes in the chord until pedal up. Release everything to restart.
+  Retrig samples the unsnapped chord so late notes wait for the next cell.
+  Bypassing the phrase restores normal note snapping.
+- **Cont.** keeps counting through gaps. Existing recorded phrases use this
+  mode by default. Switch modes in the recorded stream menu.
+
+Before the first master, Live ARP runs at 120 BPM. Tap **Space** to set the
+preview tempo. When you finish the first take, Jamma fits the nearest whole
+beat count to its length. Once a musical clock is available the arp follows it.
+
+A new recording keeps your original MIDI notes and sustain on the matching
+input. It copies the live phrase and its starting position when recording
+begins. DIV belongs to the new take and is shared by its streams. Subsequent
+edits are independent. Live ARP stays on for the next part. Overdubs retain
+their source phrase. Saved takes keep their patterns. Live arming lasts for
+the current session.
+
 ### Selection and mouse/touch gestures
 
 Choose station, take or loop depth in the Selection panel. Left-click selects;

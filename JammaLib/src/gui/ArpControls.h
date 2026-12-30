@@ -25,6 +25,9 @@ namespace gui
 			std::uint64_t Close;
 			bool Closing, Played;
 			std::uint32_t Last;
+			bool Live = false;
+			midi::LiveArpSettings LiveSettings() const;
+			Pattern Current() const;
 			bool Same(const Target& other) const;
 			bool Frozen() const;
 			bool Apply(const Pattern& value) const;
@@ -62,13 +65,17 @@ namespace gui
 		std::mutex* _mutex = nullptr;
 		std::weak_ptr<engine::LoopTake> _filter;
 		bool _groupClosing = false;
+		bool _liveMenu = false;
+		std::vector<Target> _live;
+		void RefreshLive(const engine::RigSnapshot&);
 		bool _back = false, _escape = false;
-		enum class Command { Streams, Quick, Learn, Power, Input, Gate, Replace, Cancel, Page };
+		enum class Command { Streams, Quick, Learn, Power, Input, Gate, Replace, Cancel, Page, LiveMenu, SendLive, Division, Channel, Retrigger };
 		struct Hit { int X, Y, W, H; Command Action; Target Row; unsigned Step; };
 		std::optional<Hit> _button;
 		utils::Rect2d _closeBounds, _gridBounds;
 		void Notify(std::string message);
 		void Run(const Hit&);
+		void ChangeLive(const Hit&);
 		void Start(const Target&, bool prepareOnly);
 		void Disarm();
 		void Drain();

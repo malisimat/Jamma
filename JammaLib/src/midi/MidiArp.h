@@ -20,6 +20,10 @@ namespace midi
 		unsigned Count = 0;
 		unsigned Gate = 75;
 		bool Enabled = true;
+		bool Retrigger = false;
+		unsigned StartStep = 0;
+		// Fraction of a cell until the first boundary at capture (millionths).
+		unsigned FirstCellDelay = 0;
 		bool Valid() const noexcept;
 		bool operator==(const ArpPattern&) const = default;
 	};

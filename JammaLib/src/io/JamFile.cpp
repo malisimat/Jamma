@@ -936,6 +936,8 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 			{
 				const auto& arp = *stream.Arp;
 				out += "," + quoted("arp") + ":{" + kvInt("version", 1) + "," + kvBool("enabled", arp.Enabled)
+					+ "," + kvBool("retrigger", arp.Retrigger) + "," + kvInt("startStep", arp.StartStep)
+					+ "," + kvInt("firstCellDelay", arp.FirstCellDelay)
 					+ "," + kvInt("gate", arp.Gate) + "," + quoted("steps") + ":[";
 				for (unsigned column = 0; column < arp.Count; ++column)
 				{
@@ -1371,6 +1373,9 @@ std::optional<midi::ArpPattern> JamFile::Reader::ReadArp(const Json::JsonValue& 
 	if (!enabled || !gate || !steps || steps->size() > pattern.Steps.size()) return {};
 	pattern.Enabled = *enabled;
 	pattern.Gate = *gate;
+	if (const auto retrigger = Json::Get<bool>(*object, "retrigger")) pattern.Retrigger = *retrigger;
+	pattern.StartStep = Json::GetUnsigned(*object, "startStep").value_or(0);
+	pattern.FirstCellDelay = Json::GetUnsigned(*object, "firstCellDelay").value_or(0);
 	for (const auto& column : *steps)
 	{
 		const auto mask = Json::GetUnsigned(column, "mask");

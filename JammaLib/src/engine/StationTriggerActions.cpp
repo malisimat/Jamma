@@ -1,4 +1,5 @@
 #include "Station.h"
+#include "Quantiser.h"
 #include "FreezeOperation.h"
 #include "TriggerCaptureTiming.h"
 #include "../midi/MidiBlockTiming.h"
@@ -219,13 +220,19 @@ ActionResult Station::TriggerOperation::StartCapture()
 		}
 	}
 	const auto sourceId = source ? source->Id() : "";
-	const auto timing = ResolveCaptureTiming();
+	auto timing = ResolveCaptureTiming();
 	if (!timing) return ActionResult::NoAction();
 
+	auto arp = _station.LiveArpeggiator().Settings();
+	if (overdub || !captureMidi || !arp || !arp->Pattern.Enabled ||
+		!std::ranges::count(_action.MidiInputDevices, arp->Device)) arp.reset();
+	if (arp)
+		timing->LiveArpBeatSamps = static_cast<unsigned>(_station.LiveArpeggiator().Preview(
+			*timing->TriggerSample, static_cast<unsigned>(_station._sampleRate)).SamplesPerBeat);
 	midi::CaptureHistory::Replay replay;
 	if (!overdub && captureMidi)
 	{
-		auto history = _station._captureHistory.PrepareReplay(*timing->TriggerSample - timing->SeamSamps);
+		auto history = _station._captureHistory.PrepareReplay(*timing->TriggerSample - timing->SeamSamps, arp.get());
 		if (!history)
 		{
 			std::cout << "[MIDI] Capture rejected: physical history overflow\n";
@@ -251,13 +258,26 @@ ActionResult Station::TriggerOperation::StartCapture()
 	{
 		take->Record(_action.InputChannels, _station.Name(), midiChannels, _action.MidiInputDevices,
 			std::move(replay.Held), transportStart, timing->TriggerSample);
+		if (arp)
+		{
+			auto grid = take->MidiQuantisation();
+			grid.Fraction = arp->Fraction;
+			take->SetMidiQuantisation(grid);
+			const auto origin = *timing->TriggerSample - static_cast<std::uint32_t>(timing->DelaySamps);
+			for (std::size_t i = 0; i < take->GetMidiLoops().size(); ++i)
+			{
+				const auto channel = take->MidiLoopChannels()[i];
+				if (arp->Matches(take->MidiLoopDevices()[i], channel))
+					take->GetMidiLoops()[i]->InheritArp(_station.LiveArpeggiator().Capture(*arp, channel, origin));
+			}
+		}
 		take->StageCaptureLinks(_action.StereoLinks);
 		for (const auto& entry : replay.Events)
 			take->RecordMidiEvent(entry.Event, entry.Device, *timing->TriggerSample);
 	}
 	if (hasMidi)
 	{
-		_station._captureHistory.TrackTarget(take, captureMidi);
+		_station._captureHistory.TrackTarget(take, captureMidi, arp);
 		_station._AdmitCapturedRack(_action, take, timing->TriggerSample);
 	}
 	if (!overdub && _pendingSeed && !_station.IsRemote())
@@ -288,6 +308,16 @@ utils::Timer::RecordingSeed Station::TriggerOperation::InferRecordingSeed(unsign
 {
 	const auto policy = config.value_or(io::UserConfig());
 	const auto rate = _ResolveSampleRate(config, params);
+	if (_target && _target->CaptureTiming().LiveArpBeatSamps)
+		if (const auto tapped = Quantiser::DeduceTapSeedTimingFromMaster(
+			_target->CaptureTiming().LiveArpBeatSamps, length, rate))
+		{
+			utils::Timer::RecordingSeed seed;
+			seed.GrainSamps = tapped->SeedSamps;
+			seed.LengthSamps = tapped->MasterLoopSamps;
+			seed.Type = utils::Timer::QUANTISE_MULTIPLE;
+			return seed;
+		}
 	const auto timing = policy.DeduceLoopTiming(length, rate);
 	if (!timing) return {};
 

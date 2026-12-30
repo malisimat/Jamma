@@ -14,6 +14,7 @@
 #include "MidiNote.h"
 #include "MidiChannelRoute.h"
 #include "MidiLoop.h"
+#include "LiveArp.h"
 #include "../engine/LoopTake.h"
 
 namespace engine { class LoopTake; class Loop; }
@@ -37,6 +38,7 @@ namespace midi
 			std::shared_ptr<vst::IVstPlugin> Plugin;
 			unsigned int RenderChannels = 0u; // Immutable captured hosted width.
 			std::bitset<midi::MidiNote::TotalNoteSlots> LiveHeld;
+			std::bitset<midi::MidiNote::TotalNoteSlots> ArpHeld, DirectHeld;
 			// Callback-owned pedal accounting, independent of changing live routes.
 			std::bitset<16> LiveSustain;
 			bool LiveActivity = false; // Includes events released within a single block.
@@ -125,6 +127,7 @@ namespace midi
 		{
 			midi::MidiEvent Event;
 			std::uint64_t Generation = 0u; // Accepted topology observed by producer.
+			std::uint64_t ArpRevision = 0;
 		};
 		struct SyntheticMidi
 		{
@@ -231,10 +234,11 @@ namespace midi
 		void ProcessBlock(const PreparedState& state,
 			std::span<float* const> instrumentPtrs, const std::atomic<bool>& membershipRemoving,
 			unsigned int numSamps,
-			std::uint32_t blockStartSample, bool discontinuity = false) noexcept;
+			std::uint32_t blockStartSample, bool discontinuity = false, LiveArp::Clock clock = {}) noexcept;
+		LiveArp Arp;
 		static void RecoverSkippedBlocks(const PreparedState& state) noexcept { _RecoverSkippedMidiBlocks(state); }
 		bool TryEnqueueImmediateLiveMidi(const MidiEvent& event, const PreparedState* state = nullptr,
-			std::uint64_t fallbackGeneration = 0u) noexcept;
+			std::uint64_t fallbackGeneration = 0u, std::string_view device = {}) noexcept;
 		bool TryEnqueueSyntheticLiveMidi(const MidiEvent& event) noexcept { return _TryEnqueueSyntheticMidi({event}); }
 		bool TryEnqueueSourceLossRelease(const MidiEvent& event, std::uint32_t revision) noexcept
 		{ return _TryEnqueueSyntheticMidi({event, nullptr, true, revision}); }
@@ -252,6 +256,15 @@ namespace midi
 
 	protected:
 		static bool _LiveInputReady(const vst::IVstPlugin* plugin) noexcept;
+		class LiveArpSink final : public IMidiOutputSink
+		{
+		public:
+			explicit LiveArpSink(const PreparedState& state) : _state(state) {}
+			void OnEvent(unsigned, const MidiEvent& event) noexcept override
+			{ _DispatchLiveMidi(_state, event, false, 0, true); }
+		private:
+			const PreparedState& _state;
+		};
 		class MidiPlaybackSink final : public midi::IMidiOutputSink
 		{
 		public:
@@ -284,7 +297,7 @@ namespace midi
 		static void _DrainPendingMidiReleases(const PreparedState& state, std::uint32_t sample) noexcept;
 		static void _RecoverSkippedMidiBlocks(const PreparedState& state) noexcept;
 		static void _DispatchLiveMidi(const PreparedState& state, const midi::MidiEvent& event,
-			bool sourceLossNoteOff, std::uint32_t liveNoteOnRevision) noexcept;
+			bool sourceLossNoteOff, std::uint32_t liveNoteOnRevision, bool arp = false) noexcept;
 		static bool _ReleaseLostPlaybackMidi(MidiPlaybackBinding& binding, std::uint32_t sample,
 			unsigned int& budget, unsigned int& slotBudget) noexcept;
 		bool _TryEnqueueSyntheticMidi(SyntheticMidi entry) noexcept;

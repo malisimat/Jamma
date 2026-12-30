@@ -748,6 +748,43 @@ TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 	EXPECT_EQ(recent.Left, layout().Left);
 }
 
+TEST(StationVisualState, LiveArpCopiesOnlyTheArmedStreamAtRecordStart)
+{
+	const auto station = MakeStation("synth");
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Channel = 2;
+	settings.Fraction = midi::MidiQuantisationFraction::Third;
+	station->LiveArpeggiator().Set(settings);
+	auto start = MakeTriggerAction(TriggerAction::TRIGGER_REC_START);
+	start.MidiInputDevices = {"Keys"};
+	start.MidiSample = 0;
+	const auto result = station->OnAction(start);
+	ASSERT_TRUE(result.IsEaten);
+	station->CommitChanges();
+	const auto take = station->GetLoopTakes().front();
+	settings.Pattern.Gate = 25;
+	station->LiveArpeggiator().Set(settings);
+	auto stop = MakeTriggerAction(TriggerAction::TRIGGER_REC_END, 8000);
+	stop.MidiSample = 8000;
+	stop.TargetId = result.TargetId;
+	ASSERT_TRUE(station->OnAction(stop).IsEaten);
+	for (unsigned char ch : {0, 1})
+	{
+		ASSERT_TRUE(take->RecordMidiEvent(midi::MidiEvent::MakeNoteOn(100, ch, 64, 81), "Keys", 8000));
+		ASSERT_TRUE(take->RecordMidiEvent(midi::MidiEvent::MakeNoteOff(2000, ch, 64), "Keys", 8000));
+	}
+	station->CompleteMidiIngressPump(13000);
+	EXPECT_FALSE(take->GetMidiLoops()[0]->Arp());
+	const auto& recorded = take->GetMidiLoops()[1];
+	ASSERT_TRUE(recorded->Arp());
+	EXPECT_EQ(75u, recorded->Arp()->Gate);
+	EXPECT_TRUE(recorded->Arp()->Retrigger);
+	EXPECT_EQ(2u, recorded->EventCount());
+	EXPECT_EQ(settings.Fraction, take->MidiQuantisation().Fraction);
+	EXPECT_TRUE(station->LiveArpeggiator().Settings()->Pattern.Enabled);
+	EXPECT_EQ(25u, station->LiveArpeggiator().Settings()->Pattern.Gate);
+}
+
 TEST(StationVisualState, QuickArpPinsClosingPartThroughLateIngressAndYieldsToNewRecording)
 {
 	const auto older = MakeStation("older"), newer = MakeStation("newer");

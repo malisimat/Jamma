@@ -1725,7 +1725,7 @@ void MidiRouter::_DispatchAvailableLiveMidi() noexcept
 				continue;
 
 			hasRecipient = true;
-			const auto queued = recipient.Station->TryEnqueueImmediateLiveMidi(dispatchedEvent.Event);
+			const auto queued = recipient.Station->TryEnqueueImmediateLiveMidi(dispatchedEvent.Event, selectedInput->ConfiguredName);
 			if (_loggingVerbose)
 			{
 				std::cout << "[MIDI Live] device=\"" << selectedInput->ConfiguredName

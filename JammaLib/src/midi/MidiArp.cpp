@@ -1,4 +1,5 @@
 #include "MidiArp.h"
+#include <cmath>
 
 using namespace midi;
 
@@ -12,7 +13,7 @@ bool ArpStep::Valid() const noexcept
 
 bool ArpPattern::Valid() const noexcept
 {
-	if (Count > Steps.size() || !Gate || Gate > 100 || Gate % 25) return false;
+	if (StartStep >= Count || FirstCellDelay > 1000000 || Count > Steps.size() || !Gate || Gate > 100 || Gate % 25) return false;
 	bool audible = false;
 	for (unsigned i = 0; i < Count; ++i)
 	{
@@ -113,6 +114,8 @@ bool ArpCompiler::Compile(const ArpPattern& pattern, const MidiQuantisationSetti
 	std::array<Key, 2048> keys{};
 	std::bitset<16> sustain;
 	std::bitset<2048> sounding;
+	unsigned phrase = pattern.StartStep;
+	bool priming = true;
 	const auto apply = [&](Input item) {
 		const auto e = item.Event;
 		const unsigned ch = e.Channel();
@@ -134,22 +137,28 @@ bool ArpCompiler::Compile(const ArpPattern& pattern, const MidiQuantisationSetti
 				for (unsigned i = ch * 128; i < (ch + 1) * 128; ++i)
 					if (!keys[i].Held) sounding.reset(i);
 		}
+		if (pattern.Retrigger && sounding.none() && !priming && e.sampleOffset) phrase = 0;
 	};
 	// One lap establishes pedal position, another seeds any sustained tail.
 	for (unsigned lap = 0; lap < 2; ++lap)
 		for (auto item : source) apply(item);
 
+	priming = false;
+	const auto delay = static_cast<std::int64_t>(std::llround(
+		double(interval) * pattern.FirstCellDelay / (1000000.0 * divisions)));
 	std::vector<Voice> voices;
 	std::size_t cursor = 0;
 	for (unsigned k = 0; k < MaxCells; ++k)
 	{
-		const auto start = MidiQuantisation::BoundarySampleAt(k, interval, divisions);
+		const auto start = delay + MidiQuantisation::BoundarySampleAt(k, interval, divisions);
 		if (start >= length) break;
-		const auto next = MidiQuantisation::BoundarySampleAt(k + 1, interval, divisions);
+		const auto next = delay + MidiQuantisation::BoundarySampleAt(k + 1, interval, divisions);
 		const auto gate = std::max<std::int64_t>(1, ((next - start) * pattern.Gate + 50) / 100);
 		const auto end = std::min<std::int64_t>(length, start + gate);
 		while (cursor < source.size() && source[cursor].Event.sampleOffset <= start) apply(source[cursor++]);
-		const auto& step = pattern.Steps[k % pattern.Count];
+		if (pattern.Retrigger && sounding.none()) { phrase = 0; continue; }
+		const auto& step = pattern.Steps[phrase];
+		phrase = (phrase + 1) % pattern.Count;
 		const auto first = voices.size();
 		unsigned rank = 0;
 		for (unsigned pitch = 0; pitch < 128 && rank < 11 && step.Mask; ++pitch)

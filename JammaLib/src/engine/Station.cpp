@@ -724,8 +724,11 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 			rack.Chain->UpdateHostTime(hostTime);
 			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead, _midiBlockDiscontinuity);
 		}
+	const auto arpClock = hostTime.hasPpqPos && hostTime.tempo > 0
+		? midi::LiveArp::Clock{hostTime.ppqPos, hostTime.sampleRate * 60.0 / hostTime.tempo}
+		: _midiDelivery.Arp.Preview(blockStartSample, static_cast<unsigned>(_sampleRate));
 	_midiDelivery.ProcessBlock(state.Midi, state.InstrumentPtrs,
-		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity);
+		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity, arpClock);
 	// Dispatch wins even on the block that would have adopted a checked lap.
 	std::bitset<midi::MidiDelivery::MaxRacks + 1> live;
 	bool stationLive = false;
@@ -1218,6 +1221,7 @@ void Station::_SetTakePresentation(LoopTake& take, LoopTake::PresentationMode mo
 
 void Station::Reset()
 {
+	_midiDelivery.Arp.Clear();
 	if (const auto rack = _rackState.ActiveChain()) rack->Freeze().Discard();
 	_CancelMasterRecordingSeedOnOwner();
 	SetRetainedMuted(false);
@@ -1832,12 +1836,12 @@ void Station::SetAllowedMidiChannels(const std::vector<int>& channels)
 		_guiRack->SetAllowedMidiChannels(_allowedMidiChannels, true);
 }
 
-bool Station::TryEnqueueImmediateLiveMidi(const MidiEvent& event) noexcept
+bool Station::TryEnqueueImmediateLiveMidi(const MidiEvent& event, std::string_view device) noexcept
 {
 	if (MembershipRemoving()) return false;
 	const auto state = _BorrowAudioState();
 	return _midiDelivery.TryEnqueueImmediateLiveMidi(event, state ? &state->Midi : nullptr,
-		state ? 0u : _liveMidiAdmissionGeneration.load(std::memory_order_acquire));
+		state ? 0u : _liveMidiAdmissionGeneration.load(std::memory_order_acquire), device);
 }
 
 void Station::ResetLiveMidiWhileQuiescent() noexcept
@@ -1864,6 +1868,7 @@ void Station::CompleteMidiIngressPump(std::uint32_t deviceSample, bool overflow)
 
 void Station::FlushLiveHeldMidiNotes() noexcept
 {
+	_midiDelivery.Arp.Silence();
 	const auto heldSnapshot = _captureHistory.ClearSources();
 	FlushPendingLostLiveMidiNotes();
 	if (heldSnapshot.Held.none()) return;
@@ -1881,6 +1886,7 @@ void Station::FlushLiveHeldMidiNotes() noexcept
 void Station::FlushLiveHeldMidiNotesForDevice(const std::string& deviceName) noexcept
 {
 	if (deviceName.empty()) return;
+	if (auto arp = _midiDelivery.Arp.Settings(); arp && arp->Device == deviceName) _midiDelivery.Arp.Silence();
 	_captureHistory.LoseDevice(deviceName);
 	FlushPendingLostLiveMidiNotes();
 }

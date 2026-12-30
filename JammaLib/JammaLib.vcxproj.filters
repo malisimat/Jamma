@@ -482,6 +482,9 @@
     <ClInclude Include="src\midi\MidiArp.h">
       <Filter>src\midi</Filter>
     </ClInclude>
+    <ClInclude Include="src\midi\LiveArp.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
     <ClInclude Include="src\midi\MidiLoop.h">
       <Filter>src\midi</Filter>
     </ClInclude>
@@ -1154,6 +1157,9 @@
       <Filter>src\midi</Filter>
     </ClCompile>
     <ClCompile Include="src\midi\MidiArp.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\LiveArp.cpp">
       <Filter>src\midi</Filter>
     </ClCompile>
     <ClCompile Include="src\midi\MidiLoop.cpp">

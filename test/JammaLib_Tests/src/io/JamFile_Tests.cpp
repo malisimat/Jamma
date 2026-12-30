@@ -981,6 +981,9 @@ TEST(JamFile, MidiStreamOverridesRoundTripAndAbsentFieldsInherit)
 	first.Arp.emplace();
 	first.Arp->Enabled = false;
 	first.Arp->Count = 2;
+	first.Arp->Retrigger = true;
+	first.Arp->StartStep = 1;
+	first.Arp->FirstCellDelay = 370000;
 	first.Arp->Steps[0] = {5, {1, 0, 127}};
 	take.MidiStreams.push_back(first);
 	take.MidiStreams.push_back({ "second.jmid", 1u, "device", 480u, 0u });
