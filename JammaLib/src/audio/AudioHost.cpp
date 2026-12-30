@@ -565,11 +565,14 @@ namespace audio
 		settings.NumChannelsOut = stream.NumOutputChannels;
 	}
 
-	void AudioHost::TransferRecordingTo(AudioHost& successor) noexcept
+	void AudioHost::TransferOutputTo(AudioHost& successor) noexcept
 	{
 		assert(CallbackAdmissionIsQuiescent());
 		assert(!successor.GetDevice() && successor.Recording().Current() == OutputRecorder::State::Idle);
 		_outputRecorder.swap(successor._outputRecorder);
+		// A session change must not bring a muted DAC back up to unity.
+		successor._appliedOutputGain = OutputGain();
+		successor.SetOutputGain(successor._appliedOutputGain);
 	}
 
 	bool AudioHost::BeginQuiescence(QuiescenceState& state, std::string& error)
@@ -1601,6 +1604,23 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			monitor ? engine->_liveInputMonitor.OutputChannel(0u) : nullptr,
 			monitor ? engine->_liveInputMonitor.OutputChannel(1u) : nullptr);
 		if (monitor) engine->_liveInputMonitor.EndBlock(static_cast<float*>(outBuffer), outputChannels);
+		// DAC only, after Master, click, the recording tap and direct monitoring.
+		engine->ApplyOutputGain(static_cast<float*>(outBuffer), outputChannels, numSamps);
+		// Meter the final interleaved DAC pair, including any in-block gain ramp.
+		if (outBuffer && outputChannels)
+		{
+			const auto* samples = static_cast<const float*>(outBuffer);
+			for (unsigned int c = 0; c < std::min(2u, outputChannels); ++c)
+			{
+				float peak = 0.f;
+				for (unsigned int i = 0; i < numSamps; ++i)
+					peak = std::max(peak, std::abs(samples[static_cast<std::size_t>(i) * outputChannels + c]));
+				// One callback writer. The UI only exchanges a pending peak for zero.
+				auto& pending = engine->_outputPeaks[c];
+				if (peak > pending.load(std::memory_order_relaxed))
+					pending.store(peak, std::memory_order_relaxed);
+			}
+		}
 		if (numSamps && engine->_preparedStreamParams)
 		{
 			const auto work = std::chrono::duration<double>(Timer::GetTime() - start).count()
@@ -1609,6 +1629,41 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			engine->_recentWork = (std::max)(work, engine->_recentWork * 0.98);
 		}
 		return 0;
+	}
+
+	std::array<float, 2> AudioHost::ConsumeOutputPeaks() noexcept
+	{
+		return {_outputPeaks[0].exchange(0.f, std::memory_order_relaxed),
+			_outputPeaks[1].exchange(0.f, std::memory_order_relaxed)};
+	}
+
+	void AudioHost::SetOutputGain(float gain) noexcept
+	{
+		if (std::isfinite(gain))
+			_outputGain.store(std::clamp(gain, 0.f, 1.f), std::memory_order_relaxed);
+	}
+
+	void AudioHost::ApplyOutputGain(float* output, unsigned int channels, unsigned int frames) noexcept
+	{
+		if (!output || !channels || !frames) return;
+		const float target = OutputGain();
+		if (_appliedOutputGain != target)
+		{
+			// Share one short ramp across all channels, including auxiliary DACs.
+			const auto ramp = std::min(frames, 128u);
+			const float step = (target - _appliedOutputGain) / ramp;
+			for (unsigned int i = 1; i < ramp; ++i)
+			{
+				const float gain = _appliedOutputGain + step * i;
+				for (unsigned int c = 0; c < channels; ++c) *output++ *= gain;
+			}
+			frames -= ramp - 1;
+			_appliedOutputGain = target;
+		}
+		if (target == 1.f) return;
+		const auto count = static_cast<std::size_t>(frames) * channels;
+		if (target == 0.f) std::fill_n(output, count, 0.f);
+		else for (std::size_t i = 0; i < count; ++i) output[i] *= target;
 	}
 
 	bool AudioHost::_OnAudio(float* inBuf,

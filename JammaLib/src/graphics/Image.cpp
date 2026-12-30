@@ -258,8 +258,12 @@ bool Image::_InitVertexArray()
 					u1, v1
 				};
 
-				for (auto uv : cellUvs)
-					uvs[uvIndex++] = uv;
+				// Match the quarter turn used by ordinary quads for square nine-patches.
+				for (int i = 0; i < VertsPerCell * UvFloatsPerVertex; i += 2)
+				{
+					uvs[uvIndex++] = _imageParams.Rot90 ? cellUvs[i + 1] : cellUvs[i];
+					uvs[uvIndex++] = _imageParams.Rot90 ? 1.f - cellUvs[i] : cellUvs[i + 1];
+				}
 			}
 		}
 

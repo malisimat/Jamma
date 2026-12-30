@@ -1,9 +1,77 @@
 #include "FxPanel.h"
+#include "GuiVu.h"
 #include "../midi/MidiRouter.h"
 #include "../utils/PathUtils.h"
 #include "../utils/StringUtils.h"
+#include <format>
+#include <glm/ext.hpp>
 
 using namespace gui;
+
+class FxPanel::OutputFader final : public GuiSlider
+{
+public:
+	static constexpr int MeterHeight = 18;
+	explicit OutputFader(const GuiSliderParams& params) : GuiSlider(params)
+	{
+		base::GuiElementParams backing;
+		backing.TextureShader = "colour";
+		backing.TintColor = {0.055f, 0.06f, 0.07f};
+		backing.TextureOpacity = 0.85f;
+		backing.CornerRadius = 3.f;
+		backing.Position = {0, -MeterHeight};
+		backing.Size = {params.Size.Width, MeterHeight - 2};
+		_backing = std::make_shared<base::GuiElement>(backing);
+		_children.push_back(_backing);
+	}
+
+	void SetSize(utils::Size2d size) override
+	{
+		GuiSlider::SetSize(size);
+		_backing->SetSize({size.Width, MeterHeight - 2});
+	}
+
+	void UpdateMeters(const std::array<float, 2>& peaks)
+	{
+		// Advance the standard meter envelopes in UI time, even when audio is paused.
+		const auto now = std::chrono::steady_clock::now();
+		const auto seconds = std::chrono::duration<double>(now - _lastUpdate).count();
+		_lastUpdate = now;
+		const auto frames = static_cast<unsigned>(std::clamp(seconds * 48000., 1., 48000.));
+		for (unsigned i = 0; i < _meters.size(); ++i) _meters[i].SetPeak(peaks[i], frames);
+	}
+
+	void Draw(base::DrawContext& ctx) override
+	{
+		if (!IsVisible()) return;
+		GuiSlider::Draw(ctx);
+		auto& gl = static_cast<graphics::GlDrawContext&>(ctx);
+		const auto origin = glm::translate(glm::mat4(1.f), glm::vec3(Position().X + 3, Position().Y - 4, 0));
+		gl.PushMvp(glm::rotate(origin, glm::radians(-90.f), glm::vec3(0, 0, 1)));
+		for (int i = 0; i < 2; ++i)
+		{
+			_meters[i].SetPosition({i * 7, 0});
+			_meters[i].SetSize({5, GetSize().Width - 6});
+			_meters[i].Draw(ctx, true);
+		}
+		gl.PopMvp();
+	}
+
+private:
+	void _InitResources(resources::ResourceLib& resources, bool force) override
+	{
+		GuiSlider::_InitResources(resources, force);
+		for (auto& meter : _meters) meter.InitResources(resources, force);
+	}
+	void _ReleaseResources() override
+	{
+		for (auto& meter : _meters) meter.ReleaseResources();
+		GuiSlider::_ReleaseResources();
+	}
+	std::shared_ptr<base::GuiElement> _backing;
+	std::array<GuiVu, 2> _meters;
+	std::chrono::steady_clock::time_point _lastUpdate = std::chrono::steady_clock::now();
+};
 
 class FxPanel::SendBinding final : public base::ActionReceiver
 {
@@ -37,6 +105,27 @@ FxPanel::FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::Perf
 		view = std::make_shared<GuiVstRack>();
 		_frame->AddChild(view);
 	}
+	GuiSliderParams output;
+	output.ApplyFaderTextures();
+	output.Orientation = GuiSliderParams::SLIDER_HORIZONTAL;
+	output.Size = output.MinSize = {64, GuiSliderParams::DefaultHeight};
+	output.DragControlSize = {28, GuiSliderParams::DefaultHeight + 4};
+	output.DragControlOffset = {4, -2};
+	output.DragGap = {4, 0};
+	output.Rot90 = true;
+	output.ScaleMarksEnabled = true;
+	output.Scale = GuiSliderParams::SliderScale::Decibels;
+	output.InitValue = _audio.OutputGain();
+	output.DefaultValue = 1.0;
+	_output = std::make_shared<OutputFader>(output);
+	_frame->AddChild(_output);
+	auto label = GuiLabelParams::PanelHeader("Master out", 104);
+	label.GuiPassThrough = true;
+	_outputLabel = std::make_shared<GuiLabel>(label);
+	_frame->AddChild(_outputLabel);
+	label.CenterHorizontally = true;
+	_outputLevel = std::make_shared<GuiLabel>(label);
+	_frame->AddChild(_outputLevel);
 	_frame->SetVisible(false);
 	auto params = GuiToggleParams::PanelHandle(false);
 	params.FlipV = true;
@@ -49,6 +138,7 @@ FxPanel::FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::Perf
 void FxPanel::_InitReceivers()
 {
 	_handle->SetReceiver(base::ActionReceiver::shared_from_this());
+	_output->SetReceiver(std::make_shared<GuiCommandReceiver>(0, base::ActionReceiver::shared_from_this()));
 }
 
 void FxPanel::_SetExpanded(bool open)
@@ -76,6 +166,12 @@ void FxPanel::Reset()
 
 actions::ActionResult FxPanel::OnAction(actions::GuiAction action)
 {
+	if (action.ElementType == actions::GuiAction::ACTIONELEMENT_SLIDER)
+	{
+		if (const auto* gain = std::get_if<actions::GuiAction::GuiDouble>(&action.Data))
+			_audio.SetOutputGain(static_cast<float>(gain->Value));
+		return {true};
+	}
 	if (action.ElementType != actions::GuiAction::ACTIONELEMENT_TOGGLE) return {};
 	_SetExpanded(_handle->GetToggleState() == GuiToggleParams::TOGGLE_ON);
 	return {true};
@@ -156,6 +252,7 @@ std::string FxPanel::Feedback(base::GuiElement* target) const
 	if (!IsVisible()) return {};
 	if (!_message.empty() && std::chrono::steady_clock::now() < _until) return _message;
 	if (target == _handle.get() && !Expanded()) return "Global FX / Master";
+	if (target == _output.get()) return "All outputs   DAC 1/2 meters   Double-click for 0 dB";
 	if (const auto slider = dynamic_cast<GuiSlider*>(target))
 		if (const auto binding = std::dynamic_pointer_cast<SendBinding>(slider->GetReceiver()))
 			return binding->Label + " send " + std::to_string(std::lround(slider->Value() * 100)) + "%";
@@ -383,6 +480,7 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 {
 	_audio.Fx.Collect();
 	_audio.Master.Collect();
+	_output->UpdateMeters(_audio.ConsumeOutputPeaks());
 	FlushLocked();
 	_knobs.Poll();
 	if (!painting) SelectLocked(depth);
@@ -411,9 +509,16 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	if (!Expanded()) return;
 	const int frameBottom = GuiStyle::MainPanelBottom(static_cast<int>(viewport.Height));
 	// The status message can lift the handle in narrow windows. Keep the add buttons clear.
-	const int bottom = floor + static_cast<int>(_handle->GetSize().Height) - frameBottom + 5;
+	const int outputY = floor + static_cast<int>(_handle->GetSize().Height) - frameBottom + 9 + OutputFader::MeterHeight;
 	const int side = std::min(40, (static_cast<int>(width) - gap - 2 * 40) / 2);
 	const auto column = (width - 2 * side - gap) / 2u;
+	const int inner = static_cast<int>(width) - 2 * side;
+	// Stack the labels above the fader when the side panels squeeze the rack.
+	constexpr int titleWidth = 104, levelWidth = 80, sliderHeight = GuiSliderParams::DefaultHeight;
+	constexpr int labelHeight = GuiLabelParams::HeaderHeight;
+	constexpr int labelSpace = titleWidth + levelWidth + 2 * gap;
+	const bool compact = inner < labelSpace + 80;
+	const int bottom = outputY + sliderHeight + 2 + (compact ? labelHeight + 2 : 0);
 	const auto rows = std::max(_repair[0] ? _repair[0]->size() : _entries.size(),
 		_repair[1] ? _repair[1]->size() : _audio.Master.Configuration.Slots.size());
 	const int fixedHeight = top + 22 + 40 + bottom + 8;
@@ -423,6 +528,20 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	_frame->SetPosition({static_cast<int>(_handle->GetSize().Width / 2) - half, frameBottom - floor});
 	if (_frame->GetSize() != utils::Size2d{width, static_cast<unsigned>(height)})
 		_frame->SetSize({width, static_cast<unsigned>(height)});
+	const int labelY = outputY + (compact ? sliderHeight + 2 : (sliderHeight - labelHeight) / 2);
+	const bool shortTitle = inner < titleWidth + gap + levelWidth;
+	const int textInset = inner < 40 + levelWidth ? gap : side;
+	_outputLabel->SetString(shortTitle ? "Out" : "Master out");
+	_outputLabel->SetPosition({textInset, labelY});
+	_outputLabel->SetSize({shortTitle ? 40u : titleWidth, labelHeight});
+	_outputLevel->SetPosition({static_cast<int>(width) - textInset - levelWidth, labelY});
+	_outputLevel->SetSize({levelWidth, labelHeight});
+	_output->SetPosition({side + (compact ? 0 : titleWidth + gap), outputY});
+	const auto sliderWidth = static_cast<unsigned>(compact ? inner : inner - labelSpace);
+	if (_output->GetSize().Width != sliderWidth) _output->SetSize({sliderWidth, sliderHeight});
+	const auto gain = _audio.OutputGain();
+	if (static_cast<float>(_output->Value()) != gain) _output->SetValue(gain, true);
+	_outputLevel->SetString(gain > 0.f ? std::format("{:.1f} dB", 20.f * std::log10(gain)) : "Mute");
 	for (unsigned i = 0; i < _views.size(); ++i)
 	{
 		auto& view = _views[i];

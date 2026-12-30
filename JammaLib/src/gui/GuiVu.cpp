@@ -38,7 +38,7 @@ GuiVu::~GuiVu()
 	ReleaseResources();
 }
 
-void GuiVu::Draw(DrawContext& ctx)
+void GuiVu::Draw(DrawContext& ctx, bool showUnlit)
 {
 	if (!_isVisible)
 		return;
@@ -74,14 +74,21 @@ void GuiVu::Draw(DrawContext& ctx)
 	glCtx.SetUniform("DX", 0.0f);
 	glCtx.SetUniform("DY", 1.0f);
 	glCtx.SetUniform("NumInstances", shaderInstances);
-	glCtx.SetUniform("InstanceOffset", 0u);
 
 	glUseProgram(shader->GetId());
-	shader->SetUniforms(glCtx);
-
 	glBindVertexArray(_vertexArray);
 
+	if (showUnlit && numLeds < totalLeds)
+	{
+		auto dim = ctx.WithOpacity(0.16f);
+		glCtx.SetUniform("InstanceOffset", numLeds);
+		shader->SetUniforms(glCtx);
+		glDrawArraysInstanced(GL_TRIANGLES, 0, 6, totalLeds - numLeds);
+	}
+
 	// Draw current level bar.
+	glCtx.SetUniform("InstanceOffset", 0u);
+	shader->SetUniforms(glCtx);
 	if (numLeds > 0)
 		glDrawArraysInstanced(GL_TRIANGLES, 0, 6, numLeds);
 

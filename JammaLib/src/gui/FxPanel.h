@@ -52,6 +52,9 @@ namespace gui
 		std::shared_ptr<GuiToggle> _handle;
 		std::shared_ptr<GuiPanel> _frame;
 		std::array<std::shared_ptr<GuiVstRack>, 2> _views;
+		class OutputFader;
+		std::shared_ptr<OutputFader> _output;
+		std::shared_ptr<GuiLabel> _outputLabel, _outputLevel;
 		std::vector<io::JamFile::VstEntry>& _entries;
 		struct Intent { bool Master; GuiVstRack::Command Command; };
 		std::optional<Intent> _intent;

@@ -39,6 +39,17 @@ namespace gui
 			GuiPassThrough = false;
 		}
 
+		void ApplyFaderTextures()
+		{
+			Texture = "fader_back_panel";
+			TextureOpacity = 0.55f;
+			OverTexture = "fader_back_panel_over";
+			DownTexture = "fader_back_panel_down";
+			DragTexture = "fader_button";
+			DragOverTexture = "fader_button_over";
+			DragDownTexture = "fader_button_down";
+		}
+
 		static void ApplyPanelTextures(GuiSliderParams& params)
 		{
 			params.TextureShader = "texture_tinted";

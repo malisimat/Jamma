@@ -72,6 +72,7 @@ GuiSlider::GuiSlider(GuiSliderParams params) :
 				"",
 				{});
 			dragParams.Texture = params.DragTexture;
+			dragParams.Rot90 = params.Rot90;
 			dragParams.OverTexture = params.DragOverTexture;
 			dragParams.DownTexture = params.DragDownTexture;
 			dragParams.OutTexture = params.DragOutTexture;
@@ -203,6 +204,12 @@ void GuiSlider::Draw(DrawContext & ctx)
 	if (!rotary && _isVisible && _sliderParams.ScaleMarksEnabled)
 	{
 		_EnsureScaleLayout();
+		const bool horizontal = _sliderParams.Orientation == GuiSliderParams::SLIDER_HORIZONTAL;
+		if (horizontal)
+		{
+			const auto origin = glm::translate(glm::mat4(1.f), glm::vec3(0, GetSize().Height, 0));
+			glCtx.PushMvp(glm::rotate(origin, glm::radians(-90.f), glm::vec3(0, 0, 1)));
+		}
 		const auto previousTint = glCtx.GetUniform("TintColor");
 		if (_scaleTrackBounds.Valid)
 		{
@@ -253,6 +260,7 @@ void GuiSlider::Draw(DrawContext & ctx)
 			glCtx.SetUniform("TintColor", *previousTint);
 		else
 			glCtx.SetUniform("TintColor", glm::vec3(1.0f));
+		if (horizontal) glCtx.PopMvp();
 	}
 	if (!rotary)
 		_dragElement.Draw(ctx);
@@ -767,13 +775,38 @@ void GuiSlider::_EnsureScaleLayout()
 {
 	if (_ScaleLayoutKeyMatches())
 		return;
-	if (_scaleImagePanelWidth != _sizeParams.Size.Width)
+	const bool horizontal = _sliderParams.Orientation == GuiSliderParams::SLIDER_HORIZONTAL;
+	const auto breadth = horizontal ? GetSize().Height : GetSize().Width;
+	if (_scaleImagePanelWidth != breadth)
 	{
-		_UpdateScaleImageWidths(_sizeParams.Size.Width);
-		_scaleImagePanelWidth = _sizeParams.Size.Width;
+		_UpdateScaleImageWidths(breadth);
+		_scaleImagePanelWidth = breadth;
 	}
-	_BuildScaleMarks(_sliderParams, _sizeParams.Size, _scaleMarks);
-	_scaleTrackBounds = BuildScaleTrackBounds(_sliderParams, _sizeParams.Size);
+	if (horizontal && _sliderParams.Scale == GuiSliderParams::SliderScale::Decibels &&
+		_sliderParams.Min == 0. && _sliderParams.Max == 1. && _sliderParams.MinDecibels == -60.)
+	{
+		// The output fader ends at unity. In the rotated scale Y is horizontal travel.
+		const auto travel = CalcDragLength(_sliderParams, GetSize());
+		const int first = _sliderParams.DragControlOffset.X + static_cast<int>(_sliderParams.DragControlSize.Width / 2);
+		const int last = first + static_cast<int>(travel);
+		const int middle = static_cast<int>(breadth / 2);
+		_scaleTrackBounds = {{middle - 4, first, middle + 4, last}, travel >= 4};
+		_scaleMarks.clear();
+		_scaleMarks.push_back({first, 0.0, ScaleMarkKind::Endpoint});
+		const int step = travel >= 100 ? 6 : 12;
+		for (int db = -60 + step; db < 0 && travel >= 40; db += step)
+		{
+			const auto gain = std::pow(10., db / 20.);
+			const int x = first + static_cast<int>(std::round(_sliderParams.ValueToFraction(gain) * travel));
+			_scaleMarks.push_back({x, gain, ScaleMarkKind::Intermediate});
+		}
+		_scaleMarks.push_back({last, 1., ScaleMarkKind::Unity});
+	}
+	else
+	{
+		_BuildScaleMarks(_sliderParams, _sizeParams.Size, _scaleMarks);
+		_scaleTrackBounds = BuildScaleTrackBounds(_sliderParams, _sizeParams.Size);
+	}
 	utils::Rect2d trackRect;
 	if (_scaleTrackBounds.Valid)
 		trackRect = _scaleTrackBounds.Bounds;

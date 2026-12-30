@@ -135,6 +135,13 @@ Drag mixer faders to change gain. Double-left-click an input/output/overdub,
 station/take/loop or monitor fader to reset to **unity (0 dB)**; Ctrl+Z undoes the
 reset. A deliberate drag on the second press continues normal dragging.
 
+Open the bottom **Global FX / Master** panel and drag **Master out** to adjust
+all DAC channels together, from mute to 0 dB. Double-click to restore 0 dB.
+The fader follows the Master rack, click and direct monitoring. It leaves
+recordings and NINJAM sends unchanged and holds its level across JAM changes.
+The horizontal meters below the fader show post-fader peaks on DAC 1 (top)
+and DAC 2 (bottom), with a brief peak hold.
+
 Rack arrow/router toggles reveal channel faders and routing. In a rack router,
 drag between an input and output to toggle their connection. Rack MIDI channel
 buttons choose allowed channels independently of the global channel override.

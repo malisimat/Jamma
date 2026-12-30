@@ -1860,6 +1860,7 @@ TEST(AudioHostOutputRecording, CapturesSilenceAndFinalMetronomeMixAndSkipsReject
 	ASSERT_TRUE(WaitForOutputRecording(recorder));
 	std::array<float, 9> output;
 	output.fill(1.0f);
+	host.SetOutputGain(0.5f);
 	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 3u), 0);
 	EXPECT_EQ(output, (std::array<float, 9>{}));
 	audio::AudioHostRealtimeTestAccess::PrepareRecordingMetronome(host);
@@ -1872,7 +1873,8 @@ TEST(AudioHostOutputRecording, CapturesSilenceAndFinalMetronomeMixAndSkipsReject
 	audio::AudioHostRealtimeTestAccess::Leave(host);
 	recorder.Join();
 	std::vector<float> expected(output.size(), 0.0f);
-	expected.insert(expected.end(), mix.begin(), mix.end());
+	// Every DAC hears the attenuated click. The recording retains its original level.
+	for (float sample : mix) expected.push_back(sample * 2.f);
 	EXPECT_EQ(captured, expected);
 }
 
@@ -2684,6 +2686,14 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 	expectedDac[micFrame * deviceChannels + 2u] += 0.375f;
 
 	auto& recorder = host.Recording();
+	// The global fader follows the insert and dry monitor, outside both capture modes.
+	host.ConsumeOutputPeaks();
+	host.SetOutputGain(0.5f);
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
+	EXPECT_GT(output.front(), 0.5f * playbackOnly.front());
+	EXPECT_LT(output.front(), playbackOnly.front());
+	EXPECT_FLOAT_EQ(host.ConsumeOutputPeaks()[0], output[micFrame * deviceChannels]);
+	for (auto& sample : expectedDac) sample *= 0.5f;
 	for (const bool stereo : {true, false})
 	{
 		const auto fileChannels = stereo ? 2u : deviceChannels;
@@ -2702,6 +2712,12 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 			counts = probe.GetCounts();
 		}
 		EXPECT_EQ(output, expectedDac);
+		// Left carries the processed loop and monitor, right only the monitor.
+		// The louder third monitor channel must not leak into the right meter.
+		const auto peaks = host.ConsumeOutputPeaks();
+		EXPECT_FLOAT_EQ(peaks[0], 0.3125f);
+		EXPECT_FLOAT_EQ(peaks[1], 0.0625f);
+		EXPECT_EQ(host.ConsumeOutputPeaks(), (std::array<float, 2>{}));
 		EXPECT_EQ(counts.Allocations, 0u);
 		EXPECT_EQ(counts.Reallocations, 0u);
 		EXPECT_EQ(counts.Frees, 0u);
@@ -2724,6 +2740,13 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 		}
 		EXPECT_EQ(captured, expected);
 	}
+	host.SetOutputGain(0.f);
+	for (int i = 0; i < 2; ++i)
+		ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
+	EXPECT_TRUE(std::ranges::all_of(output, [](float sample) { return sample == 0.f; }));
+	EXPECT_GT(host.ConsumeOutputPeaks()[0], 0.f); // The fade survived a silent block between UI polls.
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
+	EXPECT_EQ(host.ConsumeOutputPeaks(), (std::array<float, 2>{}));
 }
 
 TEST(AudioHostOutputRecording, CapturesRawInputsWithLiveVstiAndLoopWithoutChangingDac)
@@ -3872,10 +3895,44 @@ TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShortcutsStayLocal)
 		EXPECT_LE(origin.X + static_cast<int>(view->AppendButton()->GetSize().Width), 620);
 		ASSERT_TRUE(view->SlotButton(0));
 	}
-	EXPECT_FALSE(frame->TryGetChild(2));
+	auto output = std::dynamic_pointer_cast<gui::GuiSlider>(frame->TryGetChild(2));
+	ASSERT_TRUE(output);
+	const auto origin = output->GlobalPosition();
+	auto meter = output->TryGetChild(1);
+	ASSERT_TRUE(meter);
+	EXPECT_GE(meter->GlobalPosition().Y, handle->GlobalPosition().Y + static_cast<int>(handle->GetSize().Height));
+	EXPECT_LE(meter->GlobalPosition().Y + static_cast<int>(meter->GetSize().Height), origin.Y);
+	EXPECT_EQ(meter->GetSize().Width, output->GetSize().Width);
+	EXPECT_GE(origin.X, 472);
+	EXPECT_LE(origin.X + static_cast<int>(output->GetSize().Width), 620);
+	EXPECT_EQ(output, panel->FindTopmostDescendant(origin - panel->GlobalPosition() + utils::Position2d{10, 10}));
+	EXPECT_DOUBLE_EQ(output->Value(), 1.);
+	actions::TouchAction press;
+	press.Position = {static_cast<int>(output->GetSize().Width) - 5, 10};
+	ASSERT_TRUE(output->OnAction(press).IsEaten);
+	actions::TouchMoveAction drag;
+	drag.Position = {0, 10};
+	ASSERT_TRUE(output->OnAction(drag).IsEaten);
+	press.State = actions::TouchAction::TOUCH_UP;
+	press.Position = drag.Position;
+	ASSERT_TRUE(output->OnAction(press).IsEaten);
+	EXPECT_FLOAT_EQ(audio.OutputGain(), 0.f);
+	update(); // Return to the wide panel before starting the double-click.
+	press.Position = {10, 10};
+	for (int i = 0; i < 2; ++i)
+	{
+		press.State = actions::TouchAction::TOUCH_DOWN;
+		ASSERT_TRUE(output->OnAction(press).IsEaten);
+		press.State = actions::TouchAction::TOUCH_UP;
+		ASSERT_TRUE(output->OnAction(press).IsEaten);
+		update();
+	}
+	EXPECT_FLOAT_EQ(audio.OutputGain(), 1.f);
+	output->SetValue(0.5);
 	handle->Toggle();
 	update();
 	EXPECT_FALSE(panel->Expanded());
+	EXPECT_FLOAT_EQ(audio.OutputGain(), 0.5f);
 	EXPECT_TRUE(audio.Fx.Current()->Enabled);
 	EXPECT_TRUE(audio.Master.Current()->Enabled);
 	next.KeyActionType = actions::KeyAction::KEY_UP;

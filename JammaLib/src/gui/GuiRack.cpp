@@ -682,13 +682,7 @@ gui::GuiSliderParams GuiRack::_GetSliderParams(unsigned int index, utils::Size2d
 	sliderParams.DragControlOffset = { -static_cast<int>(_DragOverhang), (int)_DragGap.Height };
 	sliderParams.DragControlSize = dragSize;
 	sliderParams.DragGap = _DragGap;
-	sliderParams.Texture = "fader_back_panel";
-	sliderParams.TextureOpacity = 0.55f;
-	sliderParams.OverTexture = "fader_back_panel_over";
-	sliderParams.DownTexture = "fader_back_panel_down";
-	sliderParams.DragTexture = "fader_button";
-	sliderParams.DragOverTexture = "fader_button_over";
-	sliderParams.DragDownTexture = "fader_button_down";
+	sliderParams.ApplyFaderTextures();
 
 	return sliderParams;
 }

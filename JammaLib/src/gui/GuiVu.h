@@ -51,7 +51,7 @@ namespace gui
 
 	public:
 		// Called from the render thread.
-		void Draw(base::DrawContext& ctx);
+		void Draw(base::DrawContext& ctx, bool showUnlit = false);
 
 		// Single producer (audio for mixer meters, UI for HUD meters).
 		// Publishes scalar levels; never reads UI visibility.

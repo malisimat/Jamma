@@ -166,9 +166,12 @@ namespace audio
 		ProgramFx Fx;
 		ProgramFx Master{true};
 		std::array<float, constants::MaxBlockSize> ProgramClick{};
+		void SetOutputGain(float gain) noexcept;
+		float OutputGain() const noexcept { return _outputGain.load(std::memory_order_relaxed); }
+		std::array<float, 2> ConsumeOutputPeaks() noexcept;
 		OutputRecorder& Recording() noexcept { return *_outputRecorder; }
 		// Both control owners have stopped or have yet to start their callbacks.
-		void TransferRecordingTo(AudioHost& successor) noexcept;
+		void TransferOutputTo(AudioHost& successor) noexcept;
 		bool HasMatchingStream(const io::UserConfig::AudioSettings& request);
 		bool HasOpenStream(); // Serialized control callers; includes paused streams.
 		// Window lifecycle owner: notification observation only, no hardware polling.
@@ -516,6 +519,10 @@ namespace audio
 		std::atomic<unsigned int> _callbackOutputChannels{ 0u };
 		std::unique_ptr<OutputRecorder> _outputRecorder = std::make_unique<OutputRecorder>();
 		LiveInputMonitor _liveInputMonitor;
+		void ApplyOutputGain(float* output, unsigned int channels, unsigned int frames) noexcept;
+		std::atomic<float> _outputGain{1.f};
+		float _appliedOutputGain = 1.f; // Callback only while running.
+		std::array<std::atomic<float>, 2> _outputPeaks{};
 		std::uint64_t _audioRigRevision = 0u;
 		std::shared_ptr<ninjam::NinjamController> _ninjamController;
 		// Audio-thread owned phase-map geometry. The map is rebased after every

@@ -425,7 +425,7 @@ void SessionControl::SetOutputRecordingMode(audio::OutputRecordingMode mode)
 
 void SessionControl::TransferOutputRecordingTo(SessionControl& successor) noexcept
 {
-	_audio->TransferRecordingTo(*successor._audio);
+	_audio->TransferOutputTo(*successor._audio);
 	successor._presentation.RecordingMode = _presentation.RecordingMode;
 	successor._presentation.RecordingAdcChannels = _presentation.RecordingAdcChannels;
 	successor._presentation.RecordingDacChannels = _presentation.RecordingDacChannels;
