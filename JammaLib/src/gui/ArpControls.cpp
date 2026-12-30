@@ -56,6 +56,9 @@ void ArpControls::RefreshLive(const RigSnapshot& rig)
 	for (const auto& route : rig.InputDispatch.LiveMidi)
 	{
 		const std::string device = route.DeviceName.empty() ? "default" : route.DeviceName;
+		const auto& devices = rig.Rig.User.Midi.Devices;
+		const auto input = std::ranges::find_if(devices, [&](const auto& entry) { return entry.Id == device; });
+		const auto& label = input != devices.end() && !input->Name.empty() ? input->Name : device;
 		for (const auto& bus : route.Recipients)
 		{
 			if (!bus || bus->IsRemote() || bus->MembershipRemoving()) continue;
@@ -63,7 +66,7 @@ void ArpControls::RefreshLive(const RigSnapshot& rig)
 			row.Bus = bus;
 			row.Live = true;
 			row.Device = device;
-			row.Label = bus->Name() + " / " + device;
+			row.Label = bus->Name() + " / " + label;
 			_live.push_back(std::move(row));
 		}
 	}
@@ -920,10 +923,13 @@ void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Positi
 			const bool enabled = std::ranges::any_of(_live, [](const Target& row) {
 				return row.LiveSettings().Pattern.Enabled;
 			});
-			const int left = width - 114;
+			// Keep the trigger rail and its Learn buttons clear at every depth.
+			constexpr int railInset = 156 + 8;
+			constexpr int span = 126;
+			const int right = width - railInset - 8;
 			int bottom = height - 36;
-			if (!rect.Intersected({left, bottom, width, height}).IsEmpty()) bottom -= 34;
-			control(left, bottom, 108, enabled ? "LIVE ARP  ON" : "LIVE ARP", Command::LiveMenu, {}, enabled);
+			if (!rect.Intersected({right - span, bottom, right, height}).IsEmpty()) bottom -= 34;
+			control(right - span, bottom, span, enabled ? "LIVE ARP  ON" : "LIVE ARP", Command::LiveMenu, {}, enabled);
 		}
 		if (active)
 		{
