@@ -3,6 +3,9 @@
 #include "audio/AudioHost.h"
 #include "engine/ManualTriggerRouting.h"
 #include "engine/SessionControl.h"
+#include "gui/FxPanel.h"
+#include "utils/StringUtils.h"
+#include "../vst/InertVstPlugin.h"
 #include "rtaudio/include/asio.h"
 #include "../../TestPaths.h"
 #include <gtest/gtest.h>
@@ -616,6 +619,138 @@ TEST(AsioStreamRecovery, PausedStreamAppliesManualCutoverAndCancelsControlWithou
 	EXPECT_EQ(trigger->DitchOutcomeCount(), 0u);
 	EXPECT_EQ(host.GetAudioSampleCounter(), sample);
 	EXPECT_EQ(routing.Applied()->Selected, std::vector<std::string>{configured.Id});
+}
+
+class ProgramFxLatencyEffect final : public test::InertVstPlugin
+{
+public:
+	explicit ProgramFxLatencyEffect(int latency) : _latency(latency) {}
+	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+	unsigned HostedChannelCount() const noexcept override { return 2; }
+	int GetLatencySamples() const noexcept override { return _latency; }
+private:
+	int _latency;
+};
+
+TEST(FxPanel, MasterLatencyChangeUsesSessionBoundaryAndRetainsGlobalRack)
+{
+	Access::Calls calls;
+	audio::AudioHost audio(io::UserConfig{});
+	Access::Install(audio, Access::Device(std::make_unique<Access::FakeBackend>(calls), 48000, 256));
+	for (auto* bus : {&audio.Fx, &audio.Master})
+	{
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(std::make_shared<ProgramFxLatencyEffect>(bus == &audio.Master ? 64 : 0));
+		ASSERT_TRUE(bus->Publish(chain, 48000, 256, {2, true}));
+		bus->Configuration.Slots.emplace_back().Id = utils::GetGuid();
+	}
+	const auto global = audio.Fx.Current();
+	std::mutex mutex;
+	const std::vector<std::shared_ptr<engine::Station>> stations;
+	vst::VstEditorWindowManager editors;
+	midi::PerformanceKnobs knobs;
+	knobs.Bind(audio.Fx, &stations, &audio.Master);
+	bool editing = false;
+	unsigned boundaries = 0;
+	gui::VstRackControls::Host host{mutex, stations, editors, [&] { return !editing; }};
+	host.TimingEditable = [] { return false; };
+	host.EditProgramFx = [&](const std::function<bool()>& edit) {
+		++boundaries;
+		editing = true;
+		const bool result = edit();
+		editing = false;
+		return result;
+	};
+	auto panel = std::make_shared<gui::FxPanel>(host, audio, knobs);
+	panel->Init();
+	panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+	auto handle = std::dynamic_pointer_cast<gui::GuiToggle>(panel->FindTopmostDescendant({32, 10}));
+	ASSERT_TRUE(handle);
+	handle->Toggle();
+	panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+	auto view = std::dynamic_pointer_cast<gui::GuiVstRack>(panel->TryGetChild(0)->TryGetChild(1));
+	ASSERT_TRUE(view);
+	auto slot = view->SlotButton(0);
+	ASSERT_TRUE(slot);
+	actions::TouchAction click;
+	click.Position = {10, 10};
+	click.Modifiers = base::Action::MODIFIER_ALT;
+	ASSERT_TRUE(slot->OnAction(click).IsEaten);
+	click.State = actions::TouchAction::TOUCH_UP;
+	ASSERT_TRUE(slot->OnAction(click).IsEaten);
+	panel->Pump();
+	EXPECT_EQ(1u, boundaries);
+	EXPECT_TRUE(audio.Master.Configuration.Slots.empty());
+	EXPECT_EQ(0u, audio.Master.Current()->Chain->NumPlugins());
+	EXPECT_EQ(0u, audio.Master.Latency());
+	EXPECT_EQ(global, audio.Fx.Current());
+	panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+	EXPECT_FALSE(view->SlotButton(0));
+	panel->DetachGuiOwnershipForRetirement();
+}
+
+TEST(AsioStreamRecovery, MasterLatencyEditDrainsRestoresAndPreservesBusyAndPausedState)
+{
+	Access::Calls calls;
+	io::UserConfig config{};
+	config.Audio.Name = "Primary ASIO device";
+	config.Audio.BufSize = 128;
+	config.Audio.NumBuffers = 2;
+	config.Audio.NumChannelsIn = config.Audio.NumChannelsOut = 2;
+	audio::AudioHost host(config);
+	engine::SessionControl control;
+	io::IoInputSubsystem input(config, io::LoggingConfig{});
+	engine::RigCoordinator rig;
+	const std::vector<std::shared_ptr<engine::Station>> stations;
+	std::mutex sceneMutex;
+	io::RigFile rigFile;
+	rigFile.Name = "Master latency edit";
+	rigFile.User = config;
+	ASSERT_TRUE(rig.BuildInitial(rigFile, {}, stations, 2, {}, {}, {}));
+	control.Bind(host, input, rig, config, 1);
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls)));
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramFxLatencyEffect>(64));
+	ASSERT_FALSE(host.Master.Publish(chain, 48000, 128, {2, false}));
+	bool busy = true;
+	engine::SessionControl::Effects effects;
+	effects.CheckEligibility = [&] { return engine::SessionControl::Eligibility{busy, false, false}; };
+	unsigned edits = 0;
+	const auto install = [&] {
+		++edits;
+		EXPECT_TRUE(control.HoldsWriter());
+		EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
+		EXPECT_FALSE(host.GetDevice()->IsRunning());
+		EXPECT_FALSE(control.EditProgramFx([] { return true; }, effects)); // Native reentry.
+		std::scoped_lock lock(sceneMutex);
+		return host.Master.Publish(chain, 48000, 128, {2, true});
+	};
+	EXPECT_FALSE(control.EditProgramFx(install, effects));
+	EXPECT_EQ(0u, calls.Stops);
+	busy = false;
+	calls.OnStop = [&] { busy = true; };
+	EXPECT_FALSE(control.EditProgramFx(install, effects));
+	EXPECT_EQ(0u, edits); // Capture became busy in the last block.
+	EXPECT_TRUE(host.GetDevice()->IsRunning());
+	calls.OnStop = {};
+	busy = false;
+	ASSERT_TRUE(control.EditProgramFx(install, effects));
+	ASSERT_TRUE(host.Master.Current());
+	EXPECT_EQ(chain, host.Master.Current()->Chain);
+	EXPECT_EQ(64u, host.Master.Latency());
+	EXPECT_FALSE(host.Fx.Current());
+	EXPECT_TRUE(host.GetDevice()->IsRunning());
+	EXPECT_FALSE(Access::AdmissionClosed(host));
+	EXPECT_FALSE(control.HoldsWriter());
+	EXPECT_FALSE(control.EditProgramFx([]() -> bool { throw std::runtime_error("failed edit"); }, effects));
+	EXPECT_TRUE(host.GetDevice()->IsRunning());
+	EXPECT_FALSE(control.HoldsWriter());
+	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	const auto starts = calls.Starts;
+	ASSERT_TRUE(control.EditProgramFx(install, effects));
+	EXPECT_FALSE(host.GetDevice()->IsRunning());
+	EXPECT_EQ(starts, calls.Starts);
+	EXPECT_TRUE(Access::AdmissionClosed(host));
 }
 
 TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)

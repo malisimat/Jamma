@@ -140,6 +140,10 @@ Scene::Scene(SceneParams params,
 		{}, nullptr, {}, [this] {
 			return _audioEngine->CallbackAdmissionIsQuiescent() && !_CaptureIsBusyLocked() && !_workspace->FreezeBusy() &&
 				_audioEngine->Recording().Current() == audio::OutputRecorder::State::Idle;
+		}, [this](const std::function<bool()>& edit) {
+			return _operation.EditProgramFx([&] {
+				return !_isSceneQuitting.load(std::memory_order_acquire) && edit();
+			}, _ControlEffects());
 		}}, _audioEngine.get(), &_inputSubsystem->Knobs());
 	_workspace->Initialize(std::move(hudParams), _inputSubsystem->ForcedChannelOverride(),
 		_transportOffsetLoopFrac, _globalMidiQuantState,

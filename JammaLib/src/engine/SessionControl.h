@@ -132,6 +132,7 @@ namespace engine
 		void CloseMidi();
 		void CloseAudio() override;
 		void ToggleAudioPause(StationAccess access, const Effects& effects);
+		bool EditProgramFx(const std::function<bool()>& edit, const Effects& effects);
 		void StartPreparedSessionAudio(StationAccess access, const Effects& effects);
 		void SetOutputRecording(bool start);
 		void SetOutputRecordingMode(audio::OutputRecordingMode mode);

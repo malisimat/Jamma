@@ -713,11 +713,11 @@ void FxPanel::Pump()
 		}
 	}
 	else return;
-	{
+	const auto install = [&](bool exclusive) {
 		std::scoped_lock lock(_host.Mutex);
-		if (!_host.EditsEnabled() || command->Revision != _revision || prior != fx.Current() ||
-			_audio.GetStreamParams().StreamRevision != stream.StreamRevision) return;
-		const bool drained = _host.TimingEditable && _host.TimingEditable();
+		if ((!exclusive && !_host.EditsEnabled()) || command->Revision != _revision || prior != fx.Current() ||
+			_audio.GetStreamParams().StreamRevision != stream.StreamRevision) return false;
+		const bool drained = exclusive || (_host.TimingEditable && _host.TimingEditable());
 		const auto& other = master ? _audio.Fx : _audio.Master;
 		const auto companion = other.Current();
 		const bool live = ((prior && prior->Live) || (companion && companion->Live)) && !entries.empty();
@@ -725,7 +725,7 @@ void FxPanel::Pump()
 			{stream.NumOutputChannels, drained, live, other.Latency()}))
 		{
 			_knobs.Status = drained ? "Unsupported FX format or delay budget" : "Latency change - pause audio and finish capture, then retry";
-			return;
+			return false;
 		}
 		load.Installed = true;
 		_knobs.RackChanged();
@@ -739,6 +739,26 @@ void FxPanel::Pump()
 		_message.clear();
 		if (!master) fx.Configuration.WetId = _entries.empty() ? std::string{} : _entries.front().Id;
 		++_revision;
+		return true;
+	};
+	bool timingChange;
+	{
+		std::scoped_lock lock(_host.Mutex);
+		if (!_host.EditsEnabled()) return;
+		const auto companion = (master ? _audio.Fx : _audio.Master).Current();
+		const bool live = (prior && prior->Live) || (companion && companion->Live);
+		const auto latency = chain->ProgramLatency();
+		timingChange = latency && (live || stream.NumOutputChannels < 2 ? 0u : *latency) != fx.Latency() &&
+			!(_host.TimingEditable && _host.TimingEditable());
+	}
+	const bool installed = timingChange && _host.EditProgramFx
+		? _host.EditProgramFx([&] { return install(true); }) : install(false);
+	if (!installed)
+	{
+		if (_host.ShowError) _host.ShowError(timingChange
+			? L"Could not change FX latency. Finish capture or recording, pause audio, then retry."
+			: L"Could not install the effect rack. Check the audio format and delay budget, then retry.");
+		return;
 	}
 	if (removed && prior->Killed.load())
 	{

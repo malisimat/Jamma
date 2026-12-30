@@ -366,6 +366,46 @@ void SessionControl::ToggleAudioPause(StationAccess access, const Effects& effec
 	_Notice("Audio", error);
 }
 
+bool SessionControl::EditProgramFx(const std::function<bool()>& edit, const Effects& effects)
+{
+	if (!edit || !_audio || Current() != None || HoldsWriter() || IsReplacing() ||
+		RigSaveInProgress() || RigSaveDialogOpen() || _manualPlaybackTransition) return false;
+	_writer = std::unique_lock(_lifecycleMutex, std::try_to_lock);
+	if (!HoldsWriter()) return false;
+	struct EditBoundary
+	{
+		SessionControl& Control;
+		~EditBoundary() { Control.ReleaseWriter(); }
+	} boundary{*this};
+	const auto eligible = [&] {
+		const auto state = effects.CheckEligibility();
+		return _rig->EditsEnabled() && !state.CaptureBusy && !state.StructuralBusy && !state.SaveRackBusy &&
+			_audio->Recording().Current() == OutputRecorder::State::Idle;
+	};
+	if (!eligible()) return false;
+	audio::AudioHost::QuiescenceState state;
+	std::string error;
+	if (!_audio->BeginQuiescence(state, error))
+	{
+		_Notice("VST", error);
+		return false;
+	}
+	bool installed = false;
+	try
+	{
+		// Recheck after draining: capture may have started before the final block.
+		if (eligible()) installed = edit();
+	}
+	catch (const std::exception& failure) { _Notice("VST", failure.what()); }
+	catch (...) { _Notice("VST", "Unexpected error installing program effects"); }
+	if (!_audio->EndQuiescence(state, error, [this] { return PlaybackRequested(); }))
+	{
+		RequireExplicitAudioRecovery();
+		_Notice("Audio", error);
+	}
+	return installed;
+}
+
 bool SessionControl::_ResumePausedAudio(audio::AudioHost::QuiescenceState& state, StationAccess access, std::string& error)
 {
 	try

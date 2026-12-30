@@ -31,6 +31,8 @@ namespace gui
 			GuiPopupManager* Popups = nullptr;
 			std::function<void(std::string)> HoverStatus;
 			std::function<bool()> TimingEditable;
+			// Synchronous window-thread edit with audio drained by SessionControl.
+			std::function<bool(const std::function<bool()>&)> EditProgramFx;
 		};
 
 		bool FreezeBusy() const { return _freeze.Busy(); }
