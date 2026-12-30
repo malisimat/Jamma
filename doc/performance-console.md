@@ -125,13 +125,17 @@ move the button there. Clear selection to return to the latest recording.
 After loading a session with MIDI notes, click **ARP** to choose a stream
 if there is no selection or recent recording.
 
-Release the keys and sustain pedal, then click **ARP**. Choose a stream if
-prompted. Right-click **ARP** for input selection and bypass. **F11** and the
+Click **ARP** to open the grid. If several streams share a take, hover the
+small grid icons to identify the stream, then click one. A new stream with a
+connected keyboard starts Learn and offers a rising three-step phrase.
+An existing phrase opens with Learn off so you can keep playing. Release
+the keys and sustain pedal, then click the red circle to start or finish Learn.
+
+Click **ARP** again to finish and close the grid. **×** or **Esc** cancels an
+unfinished phrase. Changes to gate, bypass, retrigger and DIV apply directly.
+Hover an icon for its function in the status bar. **F11** and the
 [Rig footswitch](midi-trigger-mapping.md#arp-footswitch) still start Learn on
-the latest recording regardless of selection. The dark **ARP** button lights
-up while the grid is visible and stays with the original take even if selection
-changes. The grid stays centred on the screen. Click **ARP** again to finish,
-or click **×** at the grid's top right to cancel and keep the previous phrase.
+the latest recording regardless of selection.
 
 The grid shows at least five columns. Fill the shaded last column with a
 click or a keyboard shape and another appears on the right, up to 32 steps.
@@ -144,7 +148,7 @@ selects the next pitch. Click the bottom row to make the whole step a rest.
 Skipped and emptied columns keep their time. **Backspace** trims the last
 step. Removing every note and applying clears the phrase.
 
-You can edit with just the mouse. Playing a key first starts a fresh phrase.
+You can edit with just the mouse. In Learn, playing a key first starts a fresh phrase.
 After a grid edit, keyboard shapes append to the draft. Finish with **ARP**
 before saving the session to keep the pattern on this stream.
 
@@ -158,12 +162,12 @@ step. **Esc** cancels. A phrase holds up to 32 steps.
 
 Press **ARP** again to include any held shape and return the keyboard to live
 play. The pattern follows the loop phase and affects all layers fed by that
-stream. Use the row's **ON/OFF** control to hear the original performance.
+stream. Use the grid's power icon to hear the original performance.
 **Ctrl+Z** in the performance window undoes a phrase edit. Unfreeze a printed
 destination before changing its pattern.
 
-To change the speed, select the owning take at Take depth and hold **Ctrl**.
-Check for **Take (1)** before dragging **DIV**. Each cell advances one step,
+The strip below the grid sets DIV from whole to 1/32. Hover to check a
+division before clicking. Each cell advances one step,
 even with snapping off. This changes every ARP on the take and may also
 resnap inherited source notes. See [MIDI editing](loop-grid-editor.md#midi-editing)
 for gate and single-step changes.
@@ -171,25 +175,27 @@ for gate and single-step changes.
 ### Play and record with Live ARP
 
 Wire a MIDI keyboard to a Station and load an instrument. At Station depth,
-click **LIVE ARP** above the Station name, centred on its master fader.
-If space is tight, look below the rack. The button lights up when enabled.
-With several keyboards, click **OFF** on the desired input to enable it.
-The default phrase rises through three steps at 75% gate.
-Hold three keys to hear all three steps. Missing pitches leave rests.
+click **Live** above the Station name, centred on its master fader.
+If space is tight, look below the rack. The button lights up and the grid
+opens. Hold three keys to hear the default rising phrase at 75% gate.
+Missing pitches leave rests. Click **Live** again to switch it off.
 
-Right-click **LIVE ARP**, then click the input name to edit with the same grid or keyboard
-shapes as a recorded ARP. Click **ARP** to finish. The other controls cycle
-through channel, DIV, gate and retrigger mode. One keyboard can run Live ARP
-per Station. **Ch All** plays each channel separately and follows you onto
-another template channel. Selecting a channel leaves the others playing dry.
-The Station's usual MIDI routing chooses the instrument. Release your keys
-and pedal before switching settings, then play again.
+Live grid edits apply as you click. The keyboard keeps playing until you
+click the red Learn circle. Click it again to apply the lesson and resume
+playing. **×** closes the grid and leaves Live running. Right-click a lit
+**Live** to reopen its grid without interrupting playback.
 
-To reuse a recorded phrase, right-click its **ARP** button and click **> LIVE**
-on the stream row. This copies its steps, gate and take DIV to the original
-keyboard on that Station and enables **Retrig**. The loop can keep playing,
-or you can mute it. Selecting, changing or deleting the loop leaves Live ARP
-alone. Click the lit button to switch it off, or **ON** in the keyboard list.
+If several keyboards feed the Station, click the keyboard icon to cycle
+through them. One keyboard can run Live per Station. The sixteen-dot icon
+cycles from all channels to individual channels. By default each channel
+plays separately. Selecting one leaves the others playing dry. The Station's
+usual MIDI routing chooses the instrument. Release your keys and pedal
+before changing settings, then play again.
+
+To reuse a recorded phrase, open its **ARP** grid and click the rising
+steps with the arrow. This copies the steps, gate and take DIV to the
+original keyboard on that Station and enables retrigger. You can mute,
+edit or delete the loop without changing Live.
 
 - **Retrig** plays step one at the next grid boundary after the first key
   goes down. Overlap keys to keep the phrase running. Sustain keeps released
@@ -197,7 +203,7 @@ alone. Click the lit button to switch it off, or **ON** in the keyboard list.
   Retrig samples the unsnapped chord so late notes wait for the next cell.
   Bypassing the phrase restores normal note snapping.
 - **Cont.** keeps counting through gaps. Existing recorded phrases use this
-  mode by default. Switch modes in the recorded stream menu.
+  mode by default. The arrow with a start line switches modes in the grid.
 
 Before the first master, Live ARP runs at 120 BPM. Tap **Space** to set the
 preview tempo. When you finish the first take, Jamma fits the nearest whole

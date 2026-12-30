@@ -28,10 +28,11 @@ Click **ARP** to open the [phrase grid](performance-console.md#teach-a-midi-part
 with or without a MIDI keyboard. Click a cell to add a note or click the same
 cell again to remove it. Click **ARP** to apply the phrase before saving the
 session. Click **×** or press **Esc** to discard your edits.
-Right-click **ARP** to show input, bypass and the stored phrase for this stream.
-To replace one step, click its column, click notes in the single column or play one shape or a B rest, then
-press **ARP** to finish. **Gate** cycles through 25%, 50%, 75% and 100%.
-The highlight follows the stream position. The take's **DIV** controls all
+The red circle toggles keyboard Learn. The power icon bypasses the phrase.
+To replace one step, right-click its column in a saved phrase, then click
+notes in the single column or play one shape or a B rest. Press **ARP** to
+finish. The four bars cycle gate through 25%, 50%, 75% and 100%.
+The strip below the grid sets the take's **DIV** and changes the speed
 of its arpeggios. A loop-level DIV override affects source snapping only.
 
 The editor and JAM sidecar retain the original notes and velocities. The JAM

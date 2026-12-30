@@ -67,18 +67,23 @@ namespace gui
 		std::mutex* _mutex = nullptr;
 		std::weak_ptr<engine::LoopTake> _filter;
 		bool _groupClosing = false;
-		bool _liveMenu = false;
-		std::weak_ptr<engine::Station> _liveStation;
+		bool _stayOpen = false;
 		std::vector<Target> _live;
 		void RefreshLive(const engine::RigSnapshot&);
 		bool _back = false, _escape = false;
-		enum class Command { Streams, Quick, Learn, Power, Input, Gate, Replace, Cancel, Page, LiveMenu, SendLive, Division, Channel, Retrigger };
+		enum class Command { Streams, Quick, Open, Learn, Power, Input, Gate, Page, Live, SendLive, Division, Channel, Retrigger };
 		struct Hit { int X, Y, W, H; Command Action; Target Row; unsigned Step; };
+		struct Tool { int X, Y, W, H; Command Action; unsigned Step; };
 		std::optional<Hit> _button;
 		utils::Rect2d _closeBounds, _gridBounds;
 		void Notify(std::string message);
 		void Run(const Hit&);
-		void ChangeLive(const Hit&);
+		void Open(const Target&);
+		void GridAction(Tool);
+		void LayoutTools();
+		void DrawTools(base::DrawContext&, utils::Position2d cursor);
+		void DrawShortcut(base::DrawContext&, const Hit&, bool enabled, utils::Position2d cursor);
+		void ApplyLiveCells();
 		void Start(const Target&, bool prepareOnly);
 		void Disarm();
 		void Drain();
@@ -92,9 +97,8 @@ namespace gui
 		int _columns = 5;
 		void Change(const Target&, const Pattern&);
 		bool _modal = false, _editor = false;
-		std::string Status(const Target&) const;
 		std::shared_ptr<Port> Input(const Target&) const;
-		bool Offline() const { return _target && !_input; }
+		bool Viewing() const { return _target && !_input; }
 		bool Active() const;
 		void DrawLesson(base::DrawContext&, utils::Size2d);
 		class Shape final : public GuiPanel
@@ -103,7 +107,7 @@ namespace gui
 			explicit Shape(base::GuiElementParams p) : GuiPanel(p) {}
 			void Paint(base::DrawContext&, int x, int y, int w, int h, glm::vec3 color, float alpha, float radius = 0);
 		};
-		static constexpr utils::Size2d ButtonSize{64, GuiButtonParams::DefaultHeight};
+		static constexpr utils::Size2d ButtonSize{92, GuiButtonParams::DefaultHeight};
 		static constexpr int KeyStripHeight = 23;
 		class Shortcut final : public GuiButton
 		{
@@ -118,10 +122,10 @@ namespace gui
 		};
 		static constexpr int CloseSize = 24;
 		std::shared_ptr<Shortcut> _shortcut, _learning, _close;
-		static constexpr utils::Size2d LiveSize{126, GuiButtonParams::DefaultHeight};
-		std::shared_ptr<Shortcut> _liveIdle, _liveOn;
+		static constexpr int DivisionHeight = 20;
 		std::array<std::shared_ptr<Shape>, 2> _art;
-		std::array<std::shared_ptr<GuiLabel>, 48> _labels;
+		std::shared_ptr<GuiLabel> _arpLabel, _liveLabel;
+		std::vector<Tool> _tools;
 		std::vector<Hit> _hits;
 		std::vector<Target> _rows, _latest;
 		std::vector<std::shared_ptr<Edit>> _edits;

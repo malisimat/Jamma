@@ -746,6 +746,44 @@ TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 	EXPECT_EQ(100, phrase->Steps[5].Velocity[10]);
 	EXPECT_FALSE(newer->GetLoopTakes().front()->GetMidiLoops().front()->Arp());
 	EXPECT_EQ(recent.Left, layout().Left);
+
+	// Reopening an existing phrase must leave the keyboard playing until Learn.
+	selected->Select();
+	rig.InputDispatch.LiveMidi.push_back({"Keys", {older}});
+	pump();
+	ASSERT_TRUE(click(layout()));
+	layout();
+	const auto on = midi::MidiEvent::MakeNoteOn(0, 0, 64, 90);
+	const auto off = midi::MidiEvent::MakeNoteOff(0, 0, 64);
+	EXPECT_FALSE(keys->Divert(on, 7));
+	EXPECT_FALSE(keys->Divert(off, 7));
+	const auto close = gui::ArpControls::LessonCloseBounds({800, 600});
+	auto tool = [&](int index) {
+		const int x = grid.Left + index * 32 + 4;
+		return utils::Rect2d{x, close.Bottom, x+2, close.Top};
+	};
+	// A draft and an immediate gate edit must both be included in the copy.
+	ASSERT_TRUE(click({grid.Left, grid.Top - 2, grid.Left + 2, grid.Top}));
+	ASSERT_TRUE(click(tool(2)));
+	ASSERT_TRUE(click(tool(4)));
+	ASSERT_TRUE(older->LiveArpeggiator().Settings());
+	EXPECT_EQ(100u, older->LiveArpeggiator().Settings()->Pattern.Gate);
+	EXPECT_EQ(1u, older->LiveArpeggiator().Settings()->Pattern.Steps[0].Mask);
+	EXPECT_EQ(phrase->Steps[1], older->LiveArpeggiator().Settings()->Pattern.Steps[1]);
+	EXPECT_TRUE(older->LiveArpeggiator().Settings()->Pattern.Retrigger);
+	ASSERT_TRUE(click(tool(0)));
+	EXPECT_TRUE(keys->Divert(on, 7));
+	EXPECT_TRUE(keys->Divert(off, 7));
+	layout();
+	ASSERT_TRUE(click(tool(0)));
+	pump();
+	layout();
+	EXPECT_FALSE(keys->Divert(on, 7));
+	EXPECT_FALSE(keys->Divert(off, 7));
+	ASSERT_TRUE(selected->GetMidiLoops().front()->Arp());
+	EXPECT_EQ(1u, selected->GetMidiLoops().front()->Arp()->Count);
+	EXPECT_EQ(6u, older->LiveArpeggiator().Settings()->Pattern.Count);
+	ASSERT_TRUE(click(close));
 }
 
 TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsInput)
@@ -763,12 +801,16 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	rig.InputDispatch.LiveMidi.push_back({"Keys", {left, right}});
 	gui::ArpControls arp;
 	std::mutex mutex;
-	arp.Pump(mutex, {left, right}, rig, {}, false);
+	const auto keys = std::make_shared<midi::ArpInput>();
+	keys->Bind(rig.Revision, 81);
+	auto pump = [&] { arp.Pump(mutex, {left, right}, rig, {{"Keys", keys}}, false); };
+	pump();
 	const auto rack = right->GetGuiRack();
 	const auto slider = rack->GetMasterSlider();
 	const auto name = rack->StationLabel();
 	ASSERT_TRUE(slider && name);
 	auto click = [&](utils::Position2d position, int button = 0) {
+		arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {1600, 1200}, 1150);
 		arp.LayoutLiveButtons({1600, 1200}, {}, {});
 		actions::TouchAction press;
 		press.Touch = actions::TouchAction::TOUCH_MOUSE;
@@ -785,6 +827,33 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	ASSERT_TRUE(right->LiveArpeggiator().Settings());
 	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
 	EXPECT_FALSE(left->LiveArpeggiator().Settings());
+	ASSERT_TRUE(keys->Divert({0, 0xb0, 81, 127}, 7));
+	ASSERT_TRUE(keys->Divert({0, 0xb0, 81, 0}, 7));
+	pump();
+	EXPECT_EQ(midi::ArpInput::Idle, keys->State());
+	const auto on = midi::MidiEvent::MakeNoteOn(0, 0, 64, 90);
+	const auto off = midi::MidiEvent::MakeNoteOff(0, 0, 64);
+	EXPECT_FALSE(keys->Divert(on, 7));
+	EXPECT_FALSE(keys->Divert(off, 7));
+	const auto grid = gui::ArpControls::LessonBounds({1600, 1200});
+	const auto close = gui::ArpControls::LessonCloseBounds({1600, 1200});
+	const utils::Position2d learn{grid.Left + 5, close.Bottom + 5};
+	ASSERT_TRUE(click({grid.Left + 3, grid.Top - 3}));
+	EXPECT_EQ(1025u, right->LiveArpeggiator().Settings()->Pattern.Steps[0].Mask);
+	ASSERT_TRUE(click({grid.Left + 3, grid.Bottom - 32}));
+	EXPECT_EQ(midi::MidiQuantisationFraction::Whole, right->LiveArpeggiator().Settings()->Fraction);
+	ASSERT_TRUE(click(learn));
+	ASSERT_TRUE(keys->Divert(on, 7));
+	ASSERT_TRUE(keys->Divert(off, 7));
+	ASSERT_TRUE(click(learn));
+	pump();
+	EXPECT_FALSE(keys->Divert(on, 7));
+	EXPECT_FALSE(keys->Divert(off, 7));
+	EXPECT_EQ(1u, right->LiveArpeggiator().Settings()->Pattern.Count);
+	ASSERT_TRUE(click({close.Left + 2, close.Bottom + 2}));
+	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
+	EXPECT_TRUE(click(centre, 2));
+	EXPECT_TRUE(click({close.Left + 2, close.Bottom + 2}));
 	rack->SetPosition({1150, 350});
 	EXPECT_FALSE(click(centre));
 	const auto moved = centre + utils::Position2d{200, 0};
