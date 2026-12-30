@@ -130,12 +130,14 @@ namespace gui
 		void _InitResources(resources::ResourceLib& resources, bool force) override;
 		void _ReleaseResources() override;
 	private:
-		class Button;
+		template<class Control> class CommandButton;
+		using Button = CommandButton<GuiButton>;
+		using StreamIcon = CommandButton<GuiToggle>;
 		class Socket;
 		std::optional<unsigned int> _hoveredMidiSocket;
 		std::optional<std::size_t> _hoveredSlot;
 		std::optional<std::size_t> _streamRow;
-		std::shared_ptr<Button> _streamPress;
+		std::shared_ptr<GuiButton> _streamPress;
 		class Expander;
 		struct Row
 		{
@@ -144,7 +146,7 @@ namespace gui
 			bool Missing = false;
 			bool Eligible = false;
 			std::array<std::shared_ptr<Button>, 4> Buttons;
-			std::array<std::shared_ptr<Button>, 3> StreamButtons;
+			std::array<std::shared_ptr<GuiButton>, 3> StreamButtons;
 			std::shared_ptr<base::GuiElement> Socket;
 		};
 		struct Link { unsigned int Channel; std::string Id; bool Template = false; };
@@ -176,6 +178,10 @@ namespace gui
 			int Index;
 			actions::TouchAction::TouchType Touch;
 		};
+		static constexpr unsigned int _IconSize = 28u;
+		static constexpr unsigned int _ControlGap = 2u;
+		static constexpr unsigned int _PairWidth = 2u * _IconSize + _ControlGap;
+		bool _CompactStrip() const noexcept { return _width < 180u; }
 		static constexpr unsigned int _RowHeight = 36u;
 		static constexpr unsigned int _RowPitch = 40u;
 		unsigned int _rowHeight = _RowHeight;

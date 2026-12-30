@@ -60,6 +60,12 @@ namespace gui
 		utils::Rect2d EffectiveContentRect(utils::Rect2d windowRect) const;
 
 		using base::GuiElement::OnAction;
+		void SetScrollBarWidth(unsigned int width)
+		{
+			if (_scrollBarWidth == width) return;
+			_scrollBarWidth = width;
+			SetSize(GetSize());
+		}
 		virtual void SetSize(utils::Size2d size) override;
 		virtual void Draw(base::DrawContext& ctx) override;
 		virtual void InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
