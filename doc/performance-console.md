@@ -170,12 +170,14 @@ for gate and single-step changes.
 
 ### Play and record with Live ARP
 
-Wire a MIDI keyboard to a Station and load an instrument. Click **LIVE ARP**
-at the top right of the performance view. Each row names a Station and its
-input. Click **OFF** to start with a rising three-step phrase at 75% gate.
+Wire a MIDI keyboard to a Station and load an instrument. At Station depth,
+click **LIVE ARP** above the Station name, centred on its master fader.
+If space is tight, look below the rack. The button lights up when enabled.
+With several keyboards, click **OFF** on the desired input to enable it.
+The default phrase rises through three steps at 75% gate.
 Hold three keys to hear all three steps. Missing pitches leave rests.
 
-Click the input name to edit the phrase with the same grid or keyboard
+Right-click **LIVE ARP**, then click the input name to edit with the same grid or keyboard
 shapes as a recorded ARP. Click **ARP** to finish. The other controls cycle
 through channel, DIV, gate and retrigger mode. One keyboard can run Live ARP
 per Station. **Ch All** plays each channel separately and follows you onto
@@ -187,7 +189,7 @@ To reuse a recorded phrase, right-click its **ARP** button and click **> LIVE**
 on the stream row. This copies its steps, gate and take DIV to the original
 keyboard on that Station and enables **Retrig**. The loop can keep playing,
 or you can mute it. Selecting, changing or deleting the loop leaves Live ARP
-alone. Open **LIVE ARP** and click **ON** to switch it off.
+alone. Click the lit button to switch it off, or **ON** in the keyboard list.
 
 - **Retrig** plays step one at the next grid boundary after the first key
   goes down. Overlap keys to keep the phrase running. Sustain keeps released

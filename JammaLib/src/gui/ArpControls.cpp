@@ -447,6 +447,7 @@ void ArpControls::Run(const Hit& hit)
 	{
 		Disarm();
 		_page = 0;
+		_liveStation = hit.Row.Bus;
 		_list = _liveMenu = true;
 		return;
 	}
@@ -562,14 +563,17 @@ bool ArpControls::Touch(const actions::TouchAction& action)
 		Run(hit);
 		return true;
 	}
-	if (right) return false;
 	for (const auto& hit : _hits)
 		if (p.X >= hit.X && p.X < hit.X + hit.W && p.Y >= hit.Y && p.Y < hit.Y + hit.H)
 		{
+			if (right && hit.Action != Command::LiveMenu) return false;
 			_pressed = true;
-			Run(hit);
+			if (hit.Action == Command::LiveMenu && !right && hit.Step == 1)
+				Run({0, 0, 0, 0, Command::Power, hit.Row, 0});
+			else Run(hit);
 			return true;
 		}
+	if (right) return false;
 	if ((_list || _picker) && !Active()) Cancel();
 	return false;
 }
@@ -594,6 +598,16 @@ void ArpControls::Init(resources::ResourceLib& lib, bool force)
 		p.OverTexture = "vst_open_over";
 		_learning = std::make_shared<Shortcut>(p);
 		_learning->Init();
+		// Share the recorded ARP's nine-patch states. The step glyph and text
+		// are drawn at native resolution instead of stretching with the frame.
+		p.Size = p.MinSize = LiveSize;
+		p.Text.clear();
+		_liveOn = std::make_shared<Shortcut>(p);
+		_liveOn->Init();
+		p.Texture = "arp_idle";
+		p.OverTexture = "arp_idle_over";
+		_liveIdle = std::make_shared<Shortcut>(p);
+		_liveIdle->Init();
 		GuiButtonParams close;
 		close.Size = close.MinSize = {CloseSize, CloseSize};
 		close.Texture = "trigger_close";
@@ -604,6 +618,8 @@ void ArpControls::Init(resources::ResourceLib& lib, bool force)
 	_shortcut->InitResources(lib, force);
 	_learning->InitResources(lib, force);
 	_close->InitResources(lib, force);
+	_liveIdle->InitResources(lib, force);
+	_liveOn->InitResources(lib, force);
 	const std::array names{"", "arp_ring"};
 	for (unsigned i = 0; i < _art.size(); ++i)
 	{
@@ -627,7 +643,7 @@ void ArpControls::Init(resources::ResourceLib& lib, bool force)
 
 void ArpControls::Release()
 {
-	for (auto* button : {&_shortcut, &_learning, &_close})
+	for (auto* button : {&_shortcut, &_learning, &_close, &_liveIdle, &_liveOn})
 	{
 		if (!*button) continue;
 		(*button)->ReleaseResources();
@@ -863,7 +879,8 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 	for (const auto& hit : _hits)
 		if (cursor.X >= hit.X && cursor.X < hit.X + hit.W && cursor.Y >= hit.Y && cursor.Y < hit.Y + hit.H)
 		{
-			if (hit.Action == Command::LiveMenu) return "Live ARP   Choose a Station and keyboard to audition or record";
+			if (hit.Action == Command::LiveMenu) return hit.Row.Label + (hit.Step == 1
+				? "   Click to toggle Live ARP / Right-click to edit" : "   Choose a keyboard for Live ARP");
 			if (hit.Action == Command::SendLive) return "Copy phrase, gate and Take DIV to Live ARP with retrigger";
 			if (hit.Action == Command::Retrigger) return "Retrig restarts after releasing all notes and sustain. Cont. keeps counting.";
 			if (hit.Row.Live) return hit.Row.Label + "   Edit phrase / Channel / DIV / Gate / Retrigger / Power";
@@ -883,8 +900,54 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 		+ "   Right-click for streams";
 }
 
+void ArpControls::LayoutLiveButtons(utils::Size2d size, utils::Rect2d sourceStrip, utils::Rect2d selection)
+{
+	_hits.clear();
+	constexpr int w = LiveSize.Width, h = LiveSize.Height, gap = 6;
+	if (Active() || _editor || _list || _picker) return;
+	for (const auto& row : _live)
+	{
+		const auto bus = row.Bus.lock();
+		if (!bus || !bus->IsVisible() || std::ranges::any_of(_hits, [&](const Hit& hit) {
+			return hit.Row.Bus.lock() == bus;
+		})) continue;
+		const auto rack = bus->GetGuiRack();
+		if (!rack || !rack->IsVisible() || !rack->IsInView(size)) continue;
+		const auto fader = rack->GetMasterSlider();
+		const auto name = rack->StationLabel();
+		if (!name || name->Active() || !fader || !fader->Parent() || !fader->Parent()->IsVisible()) continue;
+		const int left = fader->GlobalPosition().X + (static_cast<int>(fader->GetSize().Width) - w) / 2;
+		const auto clear = [&](int y) {
+			const utils::Rect2d bounds{left, y, left + w, y + h};
+			if (left < gap || left + w > int(size.Width) - gap || y < GuiStyle::StatusBarHeight + gap ||
+				y + h > int(size.Height) - gap || !bounds.Intersected(sourceStrip).IsEmpty() ||
+				!bounds.Intersected(selection).IsEmpty()) return false;
+			if (_button && !bounds.Intersected({_button->X, _button->Y,
+				_button->X + _button->W, _button->Y + _button->H}).IsEmpty()) return false;
+			return std::ranges::none_of(_hits, [&](const Hit& hit) {
+				return !bounds.Intersected({hit.X, hit.Y, hit.X + w, hit.Y + h}).IsEmpty();
+			});
+		};
+		int y = name->GlobalPosition().Y + static_cast<int>(name->GetSize().Height) + gap;
+		if (!clear(y))
+		{
+			y = rack->GlobalPosition().Y - h - gap;
+			if (const auto vst = rack->VstRack()) y -= static_cast<int>(vst->BottomExtension() + vst->BottomInset());
+			if (!clear(y)) continue;
+		}
+		const auto inputs = std::ranges::count_if(_live, [&](const Target& t) { return t.Bus.lock() == bus; });
+		const auto armed = bus->LiveArpeggiator().Settings();
+		const auto current = std::ranges::find_if(_live, [&](const Target& t) {
+			return armed && t.Bus.lock() == bus && t.Device == armed->Device;
+		});
+		_hits.push_back({left, y, w, h, Command::LiveMenu, current == _live.end() ? row : *current,
+			static_cast<unsigned>(inputs)});
+	}
+}
+
 void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Position2d cursor,
-	const std::shared_ptr<MidiLoop>& editor, int top, base::SelectDepth depth, const glm::mat4& view, bool suppressed)
+	const std::shared_ptr<MidiLoop>& editor, int top, base::SelectDepth depth, const glm::mat4& view, bool suppressed,
+	utils::Rect2d sourceStrip, utils::Rect2d selection)
 {
 	_hits.clear();
 	_button.reset();
@@ -918,18 +981,22 @@ void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Positi
 		const bool active = Active();
 		if (_button)
 			(active ? _learning : _shortcut)->Paint(ctx, {rect.Left, rect.Bottom}, rect.Contains(cursor));
-		if (!active && !editor && !_editor && !_live.empty() && width >= 436)
+		if (!active && !editor && !_live.empty())
 		{
-			const bool enabled = std::ranges::any_of(_live, [](const Target& row) {
-				return row.LiveSettings().Pattern.Enabled;
-			});
-			// Keep the trigger rail and its Learn buttons clear at every depth.
-			constexpr int railInset = 156 + 8;
-			constexpr int span = 126;
-			const int right = width - railInset - 8;
-			int bottom = height - 36;
-			if (!rect.Intersected({right - span, bottom, right, height}).IsEmpty()) bottom -= 34;
-			control(right - span, bottom, span, enabled ? "LIVE ARP  ON" : "LIVE ARP", Command::LiveMenu, {}, enabled);
+			LayoutLiveButtons(size, sourceStrip, selection);
+			for (const auto& hit : _hits)
+			{
+				const auto enabled = hit.Row.LiveSettings().Pattern.Enabled;
+				const utils::Rect2d bounds{hit.X, hit.Y, hit.X + hit.W, hit.Y + hit.H};
+				const bool over = bounds.Contains(cursor);
+				(enabled ? _liveOn : _liveIdle)->Paint(ctx, {hit.X, hit.Y}, over);
+				const glm::vec3 ink = enabled ? glm::vec3{.03f,.16f,.18f} : over ? white : mint;
+				for (int step = 0; step < 3; ++step)
+					for (int rank = 0; rank < 3; ++rank)
+						flat.Paint(ctx, hit.X + 11 + 9*step, hit.Y + 9 + 7*rank,
+							7, 5, ink, step == rank ? 1.f : .18f, 1.3f);
+				text(hit.X + 44, hit.Y + (hit.H - 24)/2, hit.W - 49, "LIVE ARP", ink);
+			}
 		}
 		if (active)
 		{
@@ -940,7 +1007,12 @@ void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Positi
 	}
 	if (_liveMenu && width < 436) { Cancel(); return; }
 	auto rows = _liveMenu ? _live : _picker && !_latest.empty() ? _latest : _rows;
-	if (!_picker && !_liveMenu)
+	if (_liveMenu)
+	{
+		const auto bus = _liveStation.lock();
+		std::erase_if(rows, [&](const Target& row) { return !bus || row.Bus.lock() != bus; });
+	}
+	else if (!_picker)
 	{
 		const auto filter = _filter.lock();
 		std::erase_if(rows, [&](const Target& row) {
@@ -952,7 +1024,7 @@ void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Positi
 	if (_page >= rows.size()) _page = 0;
 	const int base = height - 38;
 	flat.Paint(ctx,x,base,w,30,{.09f,.14f,.18f},.98f,5);
-	if (_liveMenu) text(x+8,base+3,w-164,"Live ARP   /   One keyboard per Station",mint);
+	if (_liveMenu) text(x+8,base+3,w-164,"Live ARP   /   " + rows.front().Label,mint);
 	else
 	{
 		text(x+8,base+3,w-164,"Input   " + (_device.empty() ? std::string("Recorded device") : _device) + "   >   All layers on channel",mint);

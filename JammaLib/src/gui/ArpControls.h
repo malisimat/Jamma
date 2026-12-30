@@ -56,7 +56,9 @@ namespace gui
 		static utils::Rect2d LessonBounds(utils::Size2d viewport);
 		static utils::Rect2d LessonCloseBounds(utils::Size2d viewport);
 		void Draw(base::DrawContext&, utils::Size2d, utils::Position2d, const std::shared_ptr<midi::MidiLoop>& editor,
-			int top, base::SelectDepth, const glm::mat4& view, bool suppressed);
+			int top, base::SelectDepth, const glm::mat4& view, bool suppressed,
+			utils::Rect2d sourceStrip = {}, utils::Rect2d selection = {});
+		void LayoutLiveButtons(utils::Size2d, utils::Rect2d sourceStrip, utils::Rect2d selection);
 		std::string Feedback(utils::Position2d cursor) const;
 		void Init(resources::ResourceLib&, bool force);
 		void Release();
@@ -66,6 +68,7 @@ namespace gui
 		std::weak_ptr<engine::LoopTake> _filter;
 		bool _groupClosing = false;
 		bool _liveMenu = false;
+		std::weak_ptr<engine::Station> _liveStation;
 		std::vector<Target> _live;
 		void RefreshLive(const engine::RigSnapshot&);
 		bool _back = false, _escape = false;
@@ -115,6 +118,8 @@ namespace gui
 		};
 		static constexpr int CloseSize = 24;
 		std::shared_ptr<Shortcut> _shortcut, _learning, _close;
+		static constexpr utils::Size2d LiveSize{126, GuiButtonParams::DefaultHeight};
+		std::shared_ptr<Shortcut> _liveIdle, _liveOn;
 		std::array<std::shared_ptr<Shape>, 2> _art;
 		std::array<std::shared_ptr<GuiLabel>, 48> _labels;
 		std::vector<Hit> _hits;

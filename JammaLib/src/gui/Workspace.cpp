@@ -192,7 +192,9 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 				_hudPanel ? _hudPanel->OccupiedTopStripBounds() : Rect2d{}})
 				if (!bounds.IsEmpty()) top = std::min(top, bounds.Bottom);
 		_arp.Draw(ctx, _size, _cursorPos, _editor->TargetMidiLoop(), top,
-			_selector->CurrentSelectDepth(), _viewProj, EditControlsSuppressed());
+			_selector->CurrentSelectDepth(), _viewProj, EditControlsSuppressed(),
+			_hudPanel ? _hudPanel->OccupiedTopStripBounds() : Rect2d{},
+			_selectionPanel->TopPanelLayout().PresentedBounds);
 	}
 	_popupManager.Draw(ctx);
 

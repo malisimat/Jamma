@@ -748,6 +748,52 @@ TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 	EXPECT_EQ(recent.Left, layout().Left);
 }
 
+TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsInput)
+{
+	const auto left = MakeStation("Left"), right = MakeStation("Right");
+	for (const auto& station : {left, right})
+	{
+		station->Init();
+		station->SetVisible(true);
+		station->SetRackVisibility(true, false);
+		station->GetGuiRack()->SetPosition({station == left ? 300 : 950, 350});
+	}
+	engine::RigSnapshot rig;
+	rig.Revision = 7;
+	rig.InputDispatch.LiveMidi.push_back({"Keys", {left, right}});
+	gui::ArpControls arp;
+	std::mutex mutex;
+	arp.Pump(mutex, {left, right}, rig, {}, false);
+	const auto rack = right->GetGuiRack();
+	const auto slider = rack->GetMasterSlider();
+	const auto name = rack->StationLabel();
+	ASSERT_TRUE(slider && name);
+	auto click = [&](utils::Position2d position, int button = 0) {
+		arp.LayoutLiveButtons({1600, 1200}, {}, {});
+		actions::TouchAction press;
+		press.Touch = actions::TouchAction::TOUCH_MOUSE;
+		press.Index = button;
+		press.Position = position;
+		const auto handled = arp.Touch(press);
+		press.State = actions::TouchAction::TOUCH_UP;
+		EXPECT_EQ(handled, arp.Touch(press));
+		return handled;
+	};
+	const utils::Position2d centre{slider->GlobalPosition().X + int(slider->GetSize().Width)/2,
+		name->GlobalPosition().Y + int(name->GetSize().Height) + 24};
+	ASSERT_TRUE(click(centre));
+	ASSERT_TRUE(right->LiveArpeggiator().Settings());
+	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
+	EXPECT_FALSE(left->LiveArpeggiator().Settings());
+	rack->SetPosition({1150, 350});
+	EXPECT_FALSE(click(centre));
+	const auto moved = centre + utils::Position2d{200, 0};
+	EXPECT_TRUE(click(moved));
+	EXPECT_FALSE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
+	EXPECT_TRUE(click(moved, 2));
+	EXPECT_FALSE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
+}
+
 TEST(StationVisualState, LiveArpCopiesOnlyTheArmedStreamAtRecordStart)
 {
 	const auto station = MakeStation("synth");
