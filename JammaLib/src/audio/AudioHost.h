@@ -167,6 +167,8 @@ namespace audio
 		ProgramFx Master{true};
 		std::array<float, constants::MaxBlockSize> ProgramClick{};
 		void SetOutputGain(float gain) noexcept;
+		// Loading owner only, before opening audio: seed the ramp at the saved level.
+		void RestoreOutputGain(float gain) noexcept;
 		float OutputGain() const noexcept { return _outputGain.load(std::memory_order_relaxed); }
 		std::array<float, 2> ConsumeOutputPeaks() noexcept;
 		OutputRecorder& Recording() noexcept { return *_outputRecorder; }

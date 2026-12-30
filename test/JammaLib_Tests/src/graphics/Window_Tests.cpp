@@ -6,6 +6,8 @@
 #include "engine/Scene.h"
 #include "engine/Station.h"
 #include "gui/GuiScrollPanel.h"
+#include "graphics/VstEditorWindow.h"
+#include "../vst/InertVstPlugin.h"
 
 using resources::ResourceLib;
 using graphics::Window;
@@ -1059,6 +1061,15 @@ namespace graphics
     class WindowInputTestAccess
     {
     public:
+        static bool RestoreRenderingContext(Window& window, HDC dc, HGLRC rc)
+        {
+            const auto previousDc = std::exchange(window._dc, dc);
+            const auto previousRc = std::exchange(window._rc, rc);
+            const bool restored = window._RestoreRenderingContext();
+            window._dc = previousDc;
+            window._rc = previousRc;
+            return restored;
+        }
         static void Begin(Window& window) { window._relativeButton=2; window._buttonsDown=4u; window._pendingRelativeDelta={}; }
         static void Queue(Window& window, utils::Position2d delta) { window._QueueRelativePointer(delta); }
         static void Flush(Window& window) { window._FlushRelativePointer(); }
@@ -1115,4 +1126,98 @@ TEST(WindowRelativeInput, ModifierFlushAndCancellationCannotReplayPendingMovemen
     graphics::WindowInputTestAccess::Begin(window); window.CancelDuringMove=true;
     graphics::WindowInputTestAccess::Queue(window,{0,12}); graphics::WindowInputTestAccess::Flush(window);
     const auto count=window.Moves.size(); graphics::WindowInputTestAccess::Flush(window); EXPECT_EQ(count,window.Moves.size());
+}
+
+class EditorGlContextTest : public testing::Test
+{
+protected:
+    HWND Host = nullptr;
+    HDC Dc = nullptr;
+    HGLRC Context = nullptr;
+    HDC PreviousDc = nullptr;
+    HGLRC PreviousContext = nullptr;
+    void SetUp() override
+    {
+        PreviousDc = wglGetCurrentDC();
+        PreviousContext = wglGetCurrentContext();
+        Host = CreateWindowExW(0, L"STATIC", L"Test context", WS_POPUP,
+            0, 0, 32, 32, nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+        ASSERT_NE(Host, nullptr);
+        Dc = GetDC(Host);
+        PIXELFORMATDESCRIPTOR format{};
+        format.nSize = sizeof(format);
+        format.nVersion = 1;
+        format.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL;
+        format.iPixelType = PFD_TYPE_RGBA;
+        format.cColorBits = 24;
+        const auto pixelFormat = ChoosePixelFormat(Dc, &format);
+        if (!pixelFormat || !SetPixelFormat(Dc, pixelFormat, &format)) GTEST_SKIP() << "No test OpenGL pixel format";
+        Context = wglCreateContext(Dc);
+        if (!Context || !wglMakeCurrent(Dc, Context)) GTEST_SKIP() << "No test OpenGL context";
+    }
+    void TearDown() override
+    {
+        wglMakeCurrent(PreviousDc, PreviousContext);
+        if (Context) wglDeleteContext(Context);
+        if (Dc) ReleaseDC(Host, Dc);
+        if (Host) DestroyWindow(Host);
+    }
+};
+
+class ContextSwitchingEditorPlugin final : public test::InertVstPlugin
+{
+public:
+    unsigned Resizes = 0;
+    bool Attached = false;
+    static constexpr const wchar_t* ClassName = L"JammaContextSwitchingEditorTest";
+    bool OpenEditor(HWND parent) override
+    {
+        WNDCLASSW type{};
+        type.hInstance = GetModuleHandle(nullptr);
+        type.lpfnWndProc = Procedure;
+        type.lpszClassName = ClassName;
+        if (!RegisterClassW(&type)) return false;
+        const auto child = CreateWindowExW(0, ClassName, L"", WS_CHILD | WS_VISIBLE,
+            0, 0, 16, 16, parent, nullptr, type.hInstance, this);
+        Attached = child != nullptr;
+        return Attached;
+    }
+    utils::Size2d GetEditorSize() const noexcept override { return {96u, 64u}; }
+    static LRESULT CALLBACK Procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l)
+    {
+        if (message == WM_NCCREATE)
+            SetWindowLongPtr(hwnd, GWLP_USERDATA,
+                reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
+        const auto self = reinterpret_cast<ContextSwitchingEditorPlugin*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
+        if (message == WM_SIZE && self && self->Attached)
+        {
+            ++self->Resizes;
+            wglMakeCurrent(nullptr, nullptr);
+        }
+        return DefWindowProcW(hwnd, message, w, l);
+    }
+};
+
+TEST_F(EditorGlContextTest, FirstNativeResizeAfterAttachRestoresHostContext)
+{
+    auto plugin = std::make_shared<ContextSwitchingEditorPlugin>();
+    auto editor = std::make_shared<graphics::VstEditorWindow>();
+    const bool created = editor->Create(GetModuleHandle(nullptr), plugin);
+    EXPECT_TRUE(created);
+    EXPECT_GT(plugin->Resizes, 0u);
+    EXPECT_EQ(Context, wglGetCurrentContext());
+    EXPECT_EQ(Dc, wglGetCurrentDC());
+    editor->Destroy();
+    UnregisterClassW(ContextSwitchingEditorPlugin::ClassName, GetModuleHandle(nullptr));
+}
+
+TEST_F(EditorGlContextTest, HostFrameRecoversWhenPluginMessagesClearCurrentContext)
+{
+    CameraActivityScene scene;
+    ResourceLib resources;
+    Window window(scene, resources);
+    ASSERT_TRUE(wglMakeCurrent(nullptr, nullptr));
+    EXPECT_TRUE(graphics::WindowInputTestAccess::RestoreRenderingContext(window, Dc, Context));
+    EXPECT_EQ(Context, wglGetCurrentContext());
+    EXPECT_EQ(Dc, wglGetCurrentDC());
 }

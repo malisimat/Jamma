@@ -142,6 +142,7 @@ namespace io
 			bool FollowDepth = false;
 		};
 		Performance Fx, Master;
+		float MasterOutputGain = 1.f;
 		static bool ValidSavedRouting(const std::vector<VstEntry>& entries,
 			const std::array<midi::MidiChannelRoute, 16>& routes, bool allowMissingIdentities = false);
 

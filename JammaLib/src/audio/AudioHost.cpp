@@ -570,9 +570,8 @@ namespace audio
 		assert(CallbackAdmissionIsQuiescent());
 		assert(!successor.GetDevice() && successor.Recording().Current() == OutputRecorder::State::Idle);
 		_outputRecorder.swap(successor._outputRecorder);
-		// A session change must not bring a muted DAC back up to unity.
-		successor._appliedOutputGain = OutputGain();
-		successor.SetOutputGain(successor._appliedOutputGain);
+		// The successor owns its saved master level, including the ramp's start.
+		successor._appliedOutputGain = successor.OutputGain();
 	}
 
 	bool AudioHost::BeginQuiescence(QuiescenceState& state, std::string& error)
@@ -1641,6 +1640,13 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 	{
 		if (std::isfinite(gain))
 			_outputGain.store(std::clamp(gain, 0.f, 1.f), std::memory_order_relaxed);
+	}
+
+	void AudioHost::RestoreOutputGain(float gain) noexcept
+	{
+		assert(!GetDevice());
+		SetOutputGain(gain);
+		_appliedOutputGain = OutputGain();
 	}
 
 	void AudioHost::ApplyOutputGain(float* output, unsigned int channels, unsigned int frames) noexcept

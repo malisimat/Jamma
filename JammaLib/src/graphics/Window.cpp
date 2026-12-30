@@ -500,9 +500,18 @@ void Window::_UpdateCameraEligibility()
 	_scene->SetCameraInteractionEligibility(visible && validViewport, held);
 }
 
+bool Window::_RestoreRenderingContext() noexcept
+{
+	// Plugin child-window messages run on this thread between host frames.
+	// Their paint/resize handlers can leave a different context (or none).
+	return !_rc || (wglGetCurrentContext() == _rc && wglGetCurrentDC() == _dc)
+		|| wglMakeCurrent(_dc, _rc);
+}
+
 void Window::Render()
 {
 	SceneDispatchScope dispatch(*this);
+	if (!_RestoreRenderingContext()) return;
 	UpdateSessionTitle();
 	ProcessDeferredInputLoss();
 	_ReconcileKeyboardState();
@@ -513,9 +522,12 @@ void Window::Render()
 	_UpdateCameraEligibility();
 	_scene->CommitChanges();
 	if (_nativeDestroyPending) return;
+	if (!_RestoreRenderingContext()) return;
 	if (_config.Size.Width == 0 || _config.Size.Height == 0) return;
 	_scene->UpdateCamera();
 	if (_scene->AdvanceUiAnimations()) _hover3dDirty = _forcePick = true;
+	// Rack controls can synchronously create/paint native plugin editors.
+	if (!_RestoreRenderingContext()) return;
 	_scene->InitResources(_resourceLib, false);
 	if (_nativeDestroyPending) return;
 	// A plugin state call can synchronously send WM_KILLFOCUS while Scene's

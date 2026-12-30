@@ -120,6 +120,9 @@ An ordinary bypass keeps the insert running with its matched dry line ready.
 Only a drained writer may reclaim the processing delay or rebuild geometry.
 JAM 1.1 stores the optional `performanceFx.master` object with `enabled`
 and ordered `slots`. The MIDI sidecar preserves a distinct `master` scope.
+The JAM's `masterOutputGain` stores the final output fader (linear 0–1),
+independently of rack enable. Older files default to unity. Loading seeds
+both the gain and its callback ramp before audio starts.
 
 ### Isolated child sends
 

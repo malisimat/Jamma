@@ -1551,6 +1551,38 @@ TEST(JamFile, InvalidChildMidiRoutesRejectWithoutTruncation)
 	}
 }
 
+TEST(JamFile, MasterOutputGainRoundTripsWithoutAnFxRackAndDefaultsToUnity)
+{
+	const auto legacy = JamFile::FromStream(std::stringstream(JamFile::DefaultJson));
+	ASSERT_TRUE(legacy);
+	EXPECT_FLOAT_EQ(legacy->MasterOutputGain, 1.f);
+	for (const float gain : {0.f, 0.37f, 1.f})
+	{
+		auto jam = *legacy;
+		jam.MasterOutputGain = gain;
+		std::stringstream bytes;
+		ASSERT_TRUE(JamFile::ToStream(jam, bytes));
+		const auto restored = JamFile::FromStream(std::move(bytes));
+		ASSERT_TRUE(restored);
+		EXPECT_FLOAT_EQ(restored->MasterOutputGain, gain);
+	}
+}
+
+TEST(JamFile, InvalidMasterOutputGainRejectsReadAndWrite)
+{
+	for (const auto* value : {"-0.1", "1.1", "true", "\"quiet\"", "null"})
+		EXPECT_FALSE(JamFile::FromStream(std::stringstream(
+			"{\"name\":\"invalid\",\"masterOutputGain\":" + std::string(value) + ",\"stations\":[]}")));
+	for (const float gain : {-0.1f, 1.1f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+	{
+		JamFile jam{};
+		jam.MasterOutputGain = gain;
+		std::stringstream bytes;
+		EXPECT_FALSE(JamFile::ToStream(jam, bytes));
+		EXPECT_TRUE(bytes.str().empty());
+	}
+}
+
 TEST(JamFile, PerformanceMixKeepsWetIdentityAndInvertedRange)
 {
 	auto jam = JamFile::FromStream(std::stringstream(JamFile::DefaultJson));

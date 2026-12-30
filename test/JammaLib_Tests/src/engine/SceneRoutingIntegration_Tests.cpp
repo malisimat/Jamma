@@ -92,6 +92,8 @@ namespace engine
     class SourceLossIntegrationTestAccess
     {
     public:
+        static float OutputGain(const Scene& scene) { return scene._audioEngine->OutputGain(); }
+        static void SetOutputGain(Scene& scene, float gain) { scene._audioEngine->SetOutputGain(gain); }
 		static unsigned int InteractionSampleRate(Scene& scene)
 		{
 			std::scoped_lock lock(scene._sceneMutex);
@@ -3427,8 +3429,10 @@ TEST_F(SceneRoutingIntegrationTest, PreparedReplacementStaysDetachedUntilOffline
 	using Access = engine::SourceLossIntegrationTestAccess;
 	auto oldScene = FreshScene({Station("Old local")}, {});
 	ASSERT_TRUE(oldScene);
+	Access::SetOutputGain(*oldScene, 0.f);
 	io::JamFile manifest;
 	manifest.Name = "prepared";
+	manifest.MasterOutputGain = 0.37f;
 	manifest.Stations.push_back(Station("Loaded local"));
 	manifest.TransportInitialised = false;
 	const engine::SceneParams params({""}, {}, {640u, 480u});
@@ -3436,11 +3440,13 @@ TEST_F(SceneRoutingIntegrationTest, PreparedReplacementStaysDetachedUntilOffline
 	const auto candidate = engine::Scene::FromFile(params, manifest, oldScene->AcceptedRigSnapshot()->Rig,
 		L"", {}, &media);
 	ASSERT_TRUE(candidate);
+	EXPECT_FLOAT_EQ(Access::OutputGain(**candidate), 0.37f);
 	EXPECT_TRUE(Access::InputGateOpen(*oldScene));
 	EXPECT_FALSE(Access::InputGateOpen(**candidate));
 	EXPECT_FALSE(Access::JobStarted(**candidate));
 	EXPECT_TRUE(Access::AudioQuiescent(**candidate));
 	oldScene->Shutdown(candidate->get());
+	EXPECT_FLOAT_EQ(Access::OutputGain(**candidate), 0.37f);
 	ASSERT_TRUE((*candidate)->ActivatePreparedSession(audio::AudioHost::InitialPlayback::Offline, {},
 		oldScene->AudioTeardownConfirmed(), false));
 	EXPECT_TRUE(Access::InputGateOpen(**candidate));

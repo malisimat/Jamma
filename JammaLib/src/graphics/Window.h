@@ -149,6 +149,7 @@ namespace graphics
 		void _FinishClose() noexcept;
 		void _InstallRelativePointerHost();
 		void _UpdateCameraEligibility();
+		bool _RestoreRenderingContext() noexcept;
 		void _UpdatePointerCursor();
 		void _ReleaseOwnedMouseCapture();
 		static constexpr UINT PointerRefreshMessage = WM_APP + 0x341u;

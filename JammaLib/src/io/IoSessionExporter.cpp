@@ -704,6 +704,7 @@ namespace io
 			const auto savedState = vstState ? &lookup : nullptr;
             if (host)
             {
+                jam.MasterOutputGain = host->OutputGain();
                 const auto rate = host->ObservePlaybackRate();
                 if (!rate) { appendError("Playback timing snapshot unavailable"); return false; }
                 jam.PlaybackRate = rate->Target;

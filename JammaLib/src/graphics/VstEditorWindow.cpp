@@ -7,6 +7,7 @@
 
 #include "VstEditorWindow.h"
 #include "../vst/IVstPlugin.h"
+#include "../vst/VstGlContextScope.h"
 #include <algorithm>
 #include <vector>
 
@@ -116,6 +117,9 @@ bool VstEditorWindow::Create(HINSTANCE hInstance,
 	if (!plugin || !plugin->IsLoaded())
 		return false;
 
+	// Native resize/show/paint messages after OpenEditor can also switch or
+	// clear the current context. Keep the guard through the first paint.
+	vst::VstGlContextScope glScope;
 	_plugin = plugin;
 
 	// Build a title from the plugin name.
@@ -262,6 +266,7 @@ void VstEditorWindow::_IdlePlugin()
 }
 void VstEditorWindow::Destroy()
 {
+	vst::VstGlContextScope glScope;
 	if (_closing) return;
 	if (_idleActive || (_plugin && _plugin->IsStateOperationActive()))
 	{

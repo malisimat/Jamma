@@ -1440,6 +1440,7 @@ TEST(IoSessionExporter, StoppedHostRemainsStoppedAndResumeFailureIsSeparateFromF
     Quantiser quantiser;
     quantiser.SetClock(std::make_shared<utils::Timer>());
     audio::AudioHost host(io::UserConfig{});
+    host.SetOutputGain(0.37f);
     host.CloseCallbackAdmission(); // Model a previously stopped, closed host.
     std::mutex mutex;
     const auto dir = IoSessionExporterTest::MakeDirectory();
@@ -1463,6 +1464,13 @@ TEST(IoSessionExporter, StoppedHostRemainsStoppedAndResumeFailureIsSeparateFromF
     EXPECT_NE(std::string::npos, saved.Error.find("injected restoration failure"));
     EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
     EXPECT_TRUE(std::filesystem::exists(saved.Path));
+    std::ifstream manifest(saved.Path);
+    std::stringstream bytes;
+    bytes << manifest.rdbuf();
+    manifest.close();
+    const auto persisted = io::JamFile::FromStream(std::move(bytes));
+    ASSERT_TRUE(persisted);
+    EXPECT_FLOAT_EQ(persisted->MasterOutputGain, 0.37f);
     std::filesystem::remove_all(dir);
 }
 

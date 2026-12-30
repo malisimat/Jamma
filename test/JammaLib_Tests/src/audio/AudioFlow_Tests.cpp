@@ -1847,6 +1847,29 @@ static bool WaitForOutputRecording(audio::OutputRecorder& recorder)
 	return recorder.Current() == audio::OutputRecorder::State::Recording;
 }
 
+TEST(AudioHostOutputGain, RestoredLevelAppliesFromFirstCallbackWithoutUnityRamp)
+{
+	std::array<float, 128> reference{};
+	for (const float gain : {1.f, 0.37f, 0.f})
+	{
+		audio::AudioHost host(io::UserConfig{});
+		host.RestoreOutputGain(gain);
+		const audio::AudioStreamParams params{"Test", 48000u, 2u, 64u, 0u, 0u, 0u, 2u};
+		audio::AudioHostRealtimeTestAccess::Prepare(host,
+			std::make_shared<const std::vector<std::shared_ptr<Station>>>(), params);
+		audio::AudioHostRealtimeTestAccess::PrepareRecordingMetronome(host);
+		std::array<float, 128> output{};
+		ASSERT_EQ(0, audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 64u));
+		if (gain == 1.f)
+		{
+			reference = output;
+			ASSERT_TRUE(std::ranges::any_of(reference, [](float sample) { return sample != 0.f; }));
+		}
+		for (std::size_t i = 0; i < output.size(); ++i)
+			EXPECT_FLOAT_EQ(output[i], reference[i] * gain);
+	}
+}
+
 TEST(AudioHostOutputRecording, CapturesSilenceAndFinalMetronomeMixAndSkipsRejectedAndNullOutput)
 {
 	std::vector<float> captured;

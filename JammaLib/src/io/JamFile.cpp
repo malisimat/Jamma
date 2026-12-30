@@ -643,6 +643,8 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 
 	JamFile jam{};
 	jam.Name = *name;
+	if (Json::Field(*json, "masterOutputGain") && !Reader::Gain(*json, "masterOutputGain", jam.MasterOutputGain))
+		return std::nullopt;
 	jam.Version = VERSION_LEGACY;
 	jam.FormatMajor = jam.FormatMinor = jam.FormatPatch = 0u;
 	jam.QuantiseSamps = 0u;
@@ -1103,6 +1105,8 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 		return out.str();
 	};
 
+	if (!std::isfinite(jam.MasterOutputGain) || jam.MasterOutputGain < 0.f || jam.MasterOutputGain > 1.f)
+		return fail("Invalid master output gain");
 	if (jam.TransportInitialised && (jam.MasterLengthSamps == 0u || jam.MasterLengthSamps > MaxLoopLengthSamps))
 	{
 		std::cout << "JamFile: refusing to write invalid local master length" << std::endl;
@@ -1179,6 +1183,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 		ss << "]},";
 	}
 	ss << kvStr("name", jam.Name) << ",";
+	ss << kvDouble("masterOutputGain", jam.MasterOutputGain) << ",";
 	ss << quoted("transport") << ":{";
 	ss << kvBool("initialized", jam.TransportInitialised) << ",";
 	if (jam.TransportInitialised)

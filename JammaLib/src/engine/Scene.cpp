@@ -417,6 +417,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	for (const auto& station : scene->_stations)
 		for (const auto& take : station->GetLoopTakes())
 			if (!take->FinishMidiRestore()) return std::nullopt;
+	scene->_audioEngine->RestoreOutputGain(jamStruct.MasterOutputGain);
 	scene->_audioEngine->Fx.Restore(jamStruct.Fx, restoreRate, rigStruct.User.Audio.BufSize, rigStruct.User.Audio.NumChannelsOut);
 	scene->_audioEngine->Master.Restore(jamStruct.Master, restoreRate, rigStruct.User.Audio.BufSize,
 		rigStruct.User.Audio.NumChannelsOut, scene->_audioEngine->Fx.Latency());

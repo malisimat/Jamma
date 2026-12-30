@@ -328,8 +328,9 @@ TEST(OutputRecordingLifecycle, QuiescenceAndReplacementDoNotWaitForStalledWriter
 	outgoing.Close();
 	EXPECT_TRUE(outgoing.CallbackAdmissionIsQuiescent());
 	outgoing.SetOutputGain(0.f);
+	successor.RestoreOutputGain(0.37f);
 	outgoing.TransferOutputTo(successor);
-	EXPECT_FLOAT_EQ(successor.OutputGain(), 0.f);
+	EXPECT_FLOAT_EQ(successor.OutputGain(), 0.37f);
 	EXPECT_EQ(&recorder, &successor.Recording());
 	EXPECT_EQ(outgoing.Recording().Current(), audio::OutputRecorder::State::Idle);
 	EXPECT_EQ(successor.Recording().Current(), audio::OutputRecorder::State::Finishing);
