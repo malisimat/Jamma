@@ -87,10 +87,12 @@ namespace audio
 		// separate mono timeline, mixed equally onto all DACs after processing.
 		struct Alignment
 		{
-			Alignment(unsigned delay, unsigned channels);
+			Alignment(unsigned delay, unsigned channels, unsigned capacity = 0);
+			void SetDelay(unsigned delay, unsigned ramp) noexcept;
 			void Process(float* output, unsigned frames) noexcept;
 			void DelayClick(float* mono, unsigned frames) noexcept;
-			unsigned Channels;
+			unsigned Channels, Capacity, Delay, Previous, Ramp = 1;
+			unsigned DryTransition = 0, ClickTransition = 0;
 			std::vector<float> Dry, Click;
 			size_t DryHead = 0, ClickHead = 0;
 		};
@@ -133,7 +135,7 @@ namespace audio
 
 		explicit ProgramFx(bool serial = false);
 		// One audio reader. BeginSource reuses the same envelope across all buses.
-		bool Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start = 0) noexcept;
+		bool Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start = 0, unsigned otherDelay = 0) noexcept;
 		bool BeginSource(SendGain& send) noexcept;
 		std::uint64_t BlockSerial() const noexcept { return _blockSerial; }
 		std::uint64_t SendEpoch() const noexcept { return _sendEpoch; }

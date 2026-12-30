@@ -2582,6 +2582,7 @@ TEST(AudioCallbackRealtime, SharedWetReturnSumsProgramRoutesOnceAndPreservesTail
 	auto chain = std::make_shared<vst::VstChain>();
 	chain->AddSlot(delay);
 	ASSERT_TRUE(host.Fx.Publish(chain, params.SampleRate, frames));
+	host.Fx.Current()->Enabled = false; // Deliver pending editor edits while explicitly bypassed.
 	ASSERT_EQ(render(), 0);
 	EXPECT_EQ(output, dry);
 	EXPECT_FALSE(delay->Pending);
@@ -2629,10 +2630,12 @@ public:
 		return !RejectFormat;
 	}
 	bool RejectFormat = false, Interrupted = false;
+	int ChangeDuringProcess = -1;
 	bool MidiBlockWasProcessed() const noexcept override { return !Interrupted; }
 	void ProcessBlockMulti(float* const* channels, int32_t, int32_t frames) noexcept override
 	{
 		++Calls;
+		if (ChangeDuringProcess >= 0) Reported = std::exchange(ChangeDuringProcess, -1);
 		for (int i = 0; i < frames; ++i)
 			for (int c = 0; c < 2; ++c)
 			{
@@ -3686,15 +3689,16 @@ TEST(AudioCallbackRealtime, CompensatedWetImpulseKeepsStemsClickAndMusicalEchoSe
 		const auto calls = probe->Calls;
 		++probe->Reported;
 		render(true);
-		EXPECT_TRUE(fx.Fault);
-		EXPECT_EQ(delay, fx.Latency());
-		EXPECT_EQ(calls, probe->Calls);
-		EXPECT_FALSE(fx.Publish(chain, 48000, frames, {3, false}));
+		EXPECT_FALSE(fx.Fault);
+		EXPECT_EQ(delay + 1, fx.Latency());
+		EXPECT_TRUE(fx.Current()->Enabled.load());
+		EXPECT_EQ(calls + 1, probe->Calls);
+		EXPECT_TRUE(fx.Publish(chain, 48000, frames, {3, false}));
 		ASSERT_TRUE(fx.Publish(chain, 48000, frames, {3, true, true}));
 		EXPECT_EQ(fx.Latency(), 0u);
 		render(true);
 		EXPECT_EQ(output.front(), 1.f);
-		EXPECT_EQ(calls, probe->Calls);
+		EXPECT_EQ(calls + 1, probe->Calls);
 		ASSERT_TRUE(fx.ReconfigureAfterDrain(44100, 127, 2));
 		EXPECT_EQ(probe->Block, 127u);
 		EXPECT_FLOAT_EQ(probe->Rate, 44100.f);
@@ -3710,6 +3714,152 @@ TEST(AudioCallbackRealtime, CompensatedWetImpulseKeepsStemsClickAndMusicalEchoSe
 		EXPECT_EQ(0u, fx.Latency());
 		probe->Reported = 262145;
 		EXPECT_FALSE(fx.Publish(chain, 44100, 127, {2, true}));
+	}
+}
+
+TEST(AudioCallbackRealtime, MasterAdoptsLatencyGrowthShrinkAndZeroWithoutAllocatingOrDisabling)
+{
+	constexpr unsigned frames = 64;
+	audio::ProgramFx master(true);
+	auto plugin = std::make_shared<ProgramLatencyProbe>(0);
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(master.Publish(chain, 48000, frames, {3, true}));
+	midi::PerformanceAutomation controls;
+	std::array<float, frames * 3> output{};
+	std::array<float, frames> click{};
+	const auto render = [&] {
+		output.fill(1.f);
+		click.fill(1.f);
+		master.Begin(3, frames, 48000, frames);
+		master.FinishMaster(output.data(), {}, controls);
+		master.DelayClick(click.data(), frames);
+	};
+	for (int i = 0; i < 12; ++i) render();
+	for (const auto delay : {129, 1, 0, 65, 0})
+	{
+		plugin->Reported = delay;
+		AudioCallbackAllocationProbe::Counts counts;
+		{
+			AudioCallbackAllocationProbe::Scope scope;
+			render();
+			counts = scope.GetCounts();
+		}
+		EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+		EXPECT_EQ(master.Latency(), delay);
+		EXPECT_FALSE(master.Fault.load());
+		EXPECT_TRUE(master.Current()->Enabled.load());
+		for (auto sample : output) EXPECT_FLOAT_EQ(sample, 1.f);
+		for (auto sample : click) EXPECT_FLOAT_EQ(sample, 1.f);
+		for (int i = 0; i < 12; ++i) render();
+	}
+	plugin->ChangeDuringProcess = 47;
+	render();
+	EXPECT_TRUE(master.Fault.load()); // The wet block used the previous timing.
+	EXPECT_TRUE(master.Current()->Enabled.load());
+	render();
+	EXPECT_EQ(master.Latency(), 47u);
+	EXPECT_FALSE(master.Fault.load());
+	EXPECT_TRUE(master.Current()->Enabled.load());
+	master.Current()->Enabled = false;
+	plugin->Reported = 31;
+	render();
+	EXPECT_EQ(master.Latency(), 31u);
+	EXPECT_FALSE(master.Current()->Enabled.load());
+	EXPECT_FALSE(master.Fault.load());
+}
+
+TEST(AudioCallbackRealtime, MasterLatencyChangeReachesStreamTimingOnTheAdoptingBlock)
+{
+	constexpr unsigned frames = 64;
+	audio::AudioHost host(io::UserConfig{});
+	const auto station = MakeStation(2);
+	const auto owners = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{station});
+	const audio::AudioStreamParams params{"dynamic-master", 48000, 2, frames, 0, 0, 0, 2};
+	audio::AudioHostRealtimeTestAccess::Prepare(host, owners, params);
+	auto plugin = std::make_shared<ProgramLatencyProbe>(0);
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(host.Master.Publish(chain, 48000, frames, {2, true}));
+	unsigned observedDelay = 0;
+	audio::AudioHostRealtimeTestAccess::SetTickCallback(host, [&](auto, unsigned,
+		const std::optional<io::UserConfig>&, const std::optional<audio::AudioStreamParams>& stream) {
+		observedDelay = stream ? stream->ProgramDelay : 0;
+	});
+	std::array<float, frames * 2> output{};
+	for (auto delay : {65, 0, 129, 1})
+	{
+		plugin->Reported = delay;
+		AudioCallbackAllocationProbe::Counts counts;
+		int result;
+		{
+			AudioCallbackAllocationProbe::Scope scope;
+			result = audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, frames);
+			counts = scope.GetCounts();
+		}
+		EXPECT_EQ(result, 0);
+		EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+		EXPECT_EQ(host.GetStreamParams().ProgramDelay, delay);
+		EXPECT_EQ(observedDelay, delay);
+		EXPECT_FALSE(host.Master.Fault.load());
+		EXPECT_TRUE(host.Master.Current()->Enabled.load());
+	}
+}
+
+TEST(AudioCallbackRealtime, ProgramAlignmentCrossfadesBothTimelinesAndSettlesAtExactDelay)
+{
+	audio::ProgramFx::Alignment alignment(0, 3, 256);
+	std::array<float, 64 * 3> output{};
+	std::array<float, 64> click{};
+	// A ramp exposes a discontinuous tap jump that a constant signal hides.
+	for (unsigned start = 0; start < 512; start += 64)
+	{
+		for (unsigned i = 0; i < 64; ++i)
+		{
+			click[i] = static_cast<float>(start + i);
+			for (unsigned c = 0; c < 3; ++c) output[i * 3 + c] = click[i];
+		}
+		alignment.Process(output.data(), 64);
+		alignment.DelayClick(click.data(), 64);
+	}
+	alignment.SetDelay(64, 240);
+	for (unsigned i = 0; i < 64; ++i)
+	{
+		click[i] = 512.f + i;
+		for (unsigned c = 0; c < 3; ++c) output[i * 3 + c] = click[i];
+	}
+	alignment.Process(output.data(), 64);
+	alignment.DelayClick(click.data(), 64);
+	for (unsigned i = 0; i < 64; ++i)
+	{
+		const auto expected = 512.f + i - 64.f * (i + 1) / 240.f;
+		for (unsigned c = 0; c < 3; ++c) EXPECT_NEAR(output[i * 3 + c], expected, 0.0001f);
+		EXPECT_NEAR(click[i], expected, 0.0001f);
+	}
+	for (const auto delay : {129u, 1u, 0u, 65u})
+	{
+		alignment.SetDelay(delay, 240);
+		for (int i = 0; i < 8; ++i)
+		{
+			output.fill(0);
+			click.fill(0);
+			alignment.Process(output.data(), 64);
+			alignment.DelayClick(click.data(), 64);
+		}
+		for (unsigned start = 0; start < 256; start += 64)
+		{
+			output.fill(0);
+			click.fill(0);
+			if (!start) { output[0] = 1; output[1] = 2; output[2] = 3; click[0] = 4; }
+			alignment.Process(output.data(), 64);
+			alignment.DelayClick(click.data(), 64);
+			for (unsigned i = 0; i < 64; ++i)
+			{
+				const auto pulse = start + i == delay ? 1.f : 0.f;
+				for (unsigned c = 0; c < 3; ++c) EXPECT_FLOAT_EQ(output[i * 3 + c], pulse * (c + 1));
+				EXPECT_FLOAT_EQ(click[i], 4 * pulse);
+			}
+		}
 	}
 }
 
@@ -3780,7 +3930,7 @@ TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassFaultAndLive)
 	for (unsigned pass = 0; pass < 3; ++pass)
 	{
 		master.Current()->Enabled = pass != 1;
-		if (pass == 2) ++limiter->Reported;
+		if (pass == 2) limiter->Reported = -1; // Invalid geometry still quarantines the rack.
 		for (int i = 0; i < 24; ++i) render(false);
 		const auto calls = limiter->Calls;
 		for (unsigned offset = 0; offset < 20 * block; offset += block)
@@ -3801,6 +3951,7 @@ TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassFaultAndLive)
 		EXPECT_EQ(master.Fault.load(), pass == 2);
 		EXPECT_EQ(master.Latency(), m);
 	}
+	limiter->Reported = m; // Restore valid plugin geometry before changing host timing mode.
 	ASSERT_TRUE(fx.SetLiveAfterDrain(master, true, 3));
 	EXPECT_EQ(fx.Latency() + master.Latency(), 0u);
 	render(true);

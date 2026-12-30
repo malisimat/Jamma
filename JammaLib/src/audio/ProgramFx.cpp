@@ -105,15 +105,36 @@ void ProgramFx::ClearAfterDrain()
 	Fault = false;
 }
 
-ProgramFx::Alignment::Alignment(unsigned delay, unsigned channels) :
-	Channels(channels), Dry(static_cast<size_t>(delay) * channels), Click(delay) {}
+ProgramFx::Alignment::Alignment(unsigned delay, unsigned channels, unsigned capacity) :
+	Channels(channels), Capacity(std::max(delay, capacity)), Delay(delay), Previous(delay),
+	Dry((static_cast<size_t>(Capacity) + 1) * channels), Click(static_cast<size_t>(Capacity) + 1) {}
+
+void ProgramFx::Alignment::SetDelay(unsigned delay, unsigned ramp) noexcept
+{
+	if (delay == Delay) return;
+	Previous = Delay;
+	Delay = delay;
+	Ramp = std::max(1u, ramp);
+	DryTransition = ClickTransition = Ramp;
+}
 
 void ProgramFx::Alignment::Process(float* output, unsigned frames) noexcept
 {
-	for (size_t i = 0; i < static_cast<size_t>(frames) * Channels; ++i)
+	const auto length = static_cast<size_t>(Capacity) + 1;
+	for (unsigned i = 0; i < frames; ++i)
 	{
-		std::swap(output[i], Dry[DryHead]);
-		if (++DryHead == Dry.size()) DryHead = 0;
+		const auto mix = DryTransition ? 1.f - static_cast<float>(--DryTransition) / Ramp : 1.f;
+		const auto currentFrame = (DryHead + length - Delay) % length;
+		const auto priorFrame = (DryHead + length - Previous) % length;
+		for (unsigned c = 0; c < Channels; ++c)
+		{
+			auto& sample = output[static_cast<size_t>(i) * Channels + c];
+			Dry[DryHead * Channels + c] = sample;
+			const auto current = Dry[currentFrame * Channels + c];
+			const auto prior = Dry[priorFrame * Channels + c];
+			sample = std::lerp(prior, current, mix);
+		}
+		if (++DryHead == length) DryHead = 0;
 	}
 }
 
@@ -121,7 +142,10 @@ void ProgramFx::Alignment::DelayClick(float* mono, unsigned frames) noexcept
 {
 	for (unsigned i = 0; i < frames; ++i)
 	{
-		std::swap(mono[i], Click[ClickHead]);
+		Click[ClickHead] = mono[i];
+		const auto mix = ClickTransition ? 1.f - static_cast<float>(--ClickTransition) / Ramp : 1.f;
+		mono[i] = std::lerp(Click[(ClickHead + Click.size() - Previous) % Click.size()],
+			Click[(ClickHead + Click.size() - Delay) % Click.size()], mix);
 		if (++ClickHead == Click.size()) ClickHead = 0;
 	}
 }
@@ -165,15 +189,21 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 	next->Enabled = !old || old->Enabled.load();
 	next->Killed = keepKilled;
 	next->Latency = latency;
-	if (latency)
+	if (format.Channels >= 2 && !format.Live)
 	{
 		const auto current = _rack.load();
-		if (!format.Drained && current && current->Delay && current->Latency == latency &&
+		if (!format.Drained && current && current->Delay && Latency() == latency &&
 			current->Delay->Channels == format.Channels) next->Delay = current->Delay;
 		else
 		{
-			if (!format.Drained) return false;
-			try { next->Delay = std::make_shared<Alignment>(latency, format.Channels); }
+			// Reserve bounded history off audio, including at zero latency. Editor
+			// changes only move read taps; no SDK restart or callback allocation.
+			const auto storageFrames = 32u * 1024u * 1024u / sizeof(float) /
+				(static_cast<std::uint64_t>(format.Channels) + 1);
+			if (!storageFrames || latency >= storageFrames) return false;
+			const auto capacity = std::min({PlaybackDelay::MaxDelaySamps, rate / 2,
+				static_cast<unsigned>(storageFrames - 1)});
+			try { next->Delay = std::make_shared<Alignment>(latency, format.Channels, capacity); }
 			catch (const std::bad_alloc&) { return false; }
 		}
 	}
@@ -235,7 +265,7 @@ bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned ch
 	return true;
 }
 
-bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start) noexcept
+bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start, unsigned otherDelay) noexcept
 {
 	++_blockSerial;
 	_start = start;
@@ -263,12 +293,22 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 		InputPeak = ReturnPeak = 0.f;
 		return false;
 	}
+	const auto reported = _active->Chain->ProgramLatency();
+	if (!_quarantined && reported && *reported != Latency() && _alignFrames &&
+		*reported <= _active->Delay->Capacity &&
+		static_cast<std::uint64_t>(*reported) + otherDelay <= std::min(rate / 2, PlaybackDelay::MaxDelaySamps))
+	{
+		_active->Delay->SetDelay(*reported, std::max(1u, rate / 200u));
+		_latency = *reported;
+		_prime = *reported;
+		Trim.ResetRamp();
+	}
 	const bool wasEnabled = _enabled;
 	_enabled = _active->Enabled.load() && !_active->Killed.load();
 	if (!_enabled && wasEnabled) ++_sendEpoch;
 	const bool ready = !_quarantined && channels >= 2 && frames && frames <= block && frames <= _left.size() &&
-		_active->Rate == rate && _active->Block == block && _active->Chain->ProgramLatency() == _active->Latency &&
-		(!_active->Latency || _alignFrames);
+		_active->Rate == rate && _active->Block == block && reported == Latency() &&
+		(!Latency() || _alignFrames);
 	Fault.store(!ready);
 	if (!ready) { _quarantined = true; _active->Enabled.store(false); Trim.ResetRamp(); }
 	// VST3 needs process() to deliver editor edits even during wet setup.
@@ -319,7 +359,7 @@ bool ProgramFx::_Completed(vst::VstChain::ProgramResult result) noexcept
 		_quarantined = true;
 		_active->Enabled = false;
 	}
-	_prime = _active->Latency;
+	_prime = Latency();
 	Fault = true;
 	Trim.ResetRamp();
 	ReturnPeak = 0.f;
@@ -337,7 +377,7 @@ void ProgramFx::Finish(float* output, const vst::HostTimeState& time) noexcept
 	float* wet[] = {_left.data(), _right.data()};
 	auto& chain = *_active->Chain;
 	Automation.Parameters(chain, _start, _frames);
-	if (!_Completed(chain.ProcessProgram(wet, _frames, time, _active->Latency))) return;
+	if (!_Completed(chain.ProcessProgram(wet, _frames, time, Latency()))) return;
 	if (!_enabled && Trim.Silent()) { ReturnPeak.store(0.f); return; }
 	if (_enabled) Trim.Admit(_sendEpoch, _blockSerial);
 	if (_enabled && !Trim.Replay(Automation.For(Trim), _envelope.data(), _frames, _ramp, _start)) Trim.Render(_envelope.data(), _frames, _ramp, _start);
@@ -373,7 +413,7 @@ void ProgramFx::FinishMaster(float* output, const vst::HostTimeState& time, cons
 	float* pair[] = {_left.data(), _right.data()};
 	auto& chain = *_active->Chain;
 	controls.Parameters(chain, _start, _frames);
-	if (!_Completed(chain.ProcessProgram(pair, _frames, time, _active->Latency))) return;
+	if (!_Completed(chain.ProcessProgram(pair, _frames, time, Latency()))) return;
 	peak = 0.f;
 	for (unsigned i = 0; i < _frames; ++i)
 	{

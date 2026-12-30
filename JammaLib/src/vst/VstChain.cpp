@@ -460,7 +460,8 @@ std::optional<unsigned> VstChain::ProgramLatency() const noexcept
 
 VstChain::ProgramResult VstChain::ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time, unsigned latency) noexcept
 {
-	if (_plugins.empty() || ProgramLatency() != latency) return ProgramResult::Invalid;
+	if (_plugins.empty() || !ProgramLatency()) return ProgramResult::Invalid;
+	if (ProgramLatency() != latency) return ProgramResult::LatencyChanged;
 	for (const auto& plugin : _plugins)
 	{
 		IVstPlugin::PluginCallGuard guard(*plugin);
@@ -473,7 +474,8 @@ VstChain::ProgramResult VstChain::ProcessProgram(float* const* channels, unsigne
 		if (!plugin->MidiBlockWasProcessed()) return ProgramResult::Interrupted;
 		if (plugin->ConsumeProgramEditFailure()) return ProgramResult::Invalid;
 		plugin->CommitControls(controls);
-		if (!plugin->StereoEffect() || ProgramLatency() != latency) return ProgramResult::Invalid;
+		if (!plugin->StereoEffect() || !ProgramLatency()) return ProgramResult::Invalid;
+		if (ProgramLatency() != latency) return ProgramResult::LatencyChanged;
 		for (auto i = 0u; i < frames; ++i)
 			if (!std::isfinite(channels[0][i]) || !std::isfinite(channels[1][i])) return ProgramResult::Invalid;
 	}

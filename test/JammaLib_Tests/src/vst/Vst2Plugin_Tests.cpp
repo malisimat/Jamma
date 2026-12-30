@@ -32,6 +32,10 @@ namespace vst
 			plugin._effect = &effect;
 			return plugin._OpenEffect(L"test-owned-effect.dll");
 		}
+		static bool IoChanged(AEffect* effect)
+		{
+			return Vst2Plugin::HostCallback(effect, audioMasterIOChanged, 0, 0, nullptr, 0.f) != 0;
+		}
 		static void Automate(AEffect* effect, float value)
 		{
 			Vst2Plugin::HostCallback(effect, audioMasterAutomate, 3, 0, nullptr, value);
@@ -65,6 +69,7 @@ protected:
 		int Editors = 0;
 		int ProcessCalls = 0;
 		int MidiCalls = 0;
+		std::array<bool, 4> Connected{};
 		bool EmitsMidi = false;
 		float Audio = 0.0f;
 		std::array<VstMidiEvent, 16> Received{};
@@ -79,10 +84,11 @@ protected:
 			Api.numInputs = 2;
 			Api.numOutputs = 2;
 		}
-		static VstIntPtr Dispatch(AEffect* api, VstInt32 opcode, VstInt32,
+		static VstIntPtr Dispatch(AEffect* api, VstInt32 opcode, VstInt32 index,
 			VstIntPtr value, void* data, float)
 		{
 			auto& self = *static_cast<Effect*>(api->user);
+			if (opcode == effConnectInput && index >= 0 && index < self.Connected.size()) self.Connected[index] = value != 0;
 			if (opcode == effOpen) ++self.Opens;
 			if (opcode == effClose) ++self.Closes;
 			if (opcode == effMainsChanged && value) ++self.Activations;
@@ -257,6 +263,58 @@ TEST_F(Vst2PluginCompatibility, PreservesAudioEffectsAndZeroInputInstruments)
 		plugin.Unload();
 		EXPECT_EQ(effect.Closes, 1);
 	}
+}
+
+TEST_F(Vst2PluginCompatibility, AcceptsLatencyNotificationButRejectsUnpreparedPinGrowth)
+{
+	Effect effect;
+	vst::Vst2Plugin plugin;
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::Open(plugin, effect.Api));
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::LoadPrepared(plugin));
+	for (auto delay : {512, 64, 0})
+	{
+		effect.Api.initialDelay = delay;
+		EXPECT_TRUE(vst::Vst2PluginTestAccess::IoChanged(&effect.Api));
+		EXPECT_EQ(plugin.GetLatencySamples(), delay);
+	}
+	effect.Api.numInputs = 4;
+	EXPECT_FALSE(vst::Vst2PluginTestAccess::IoChanged(&effect.Api));
+	effect.Api.numInputs = 2;
+}
+
+TEST_F(Vst2PluginCompatibility, StereoEffectWithAuxiliaryInputsUsesSilentDisconnectedSidechain)
+{
+	Effect effect;
+	effect.Api.numInputs = 4;
+	effect.Api.processReplacing = [](AEffect* api, float** inputs, float** outputs, VstInt32 frames)
+	{
+		for (VstInt32 i = 0; i < frames; ++i)
+		{
+			EXPECT_FLOAT_EQ(inputs[2][i], 0.f);
+			EXPECT_FLOAT_EQ(inputs[3][i], 0.f);
+			outputs[0][i] = inputs[0][i];
+			outputs[1][i] = inputs[1][i];
+		}
+	};
+	vst::Vst2Plugin plugin;
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::Open(plugin, effect.Api));
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::LoadPrepared(plugin));
+	ASSERT_TRUE(plugin.StereoEffect());
+	EXPECT_TRUE(effect.Connected[0]);
+	EXPECT_TRUE(effect.Connected[1]);
+	EXPECT_FALSE(effect.Connected[2]);
+	EXPECT_FALSE(effect.Connected[3]);
+	float left[] = {0.25f, 0.5f}, right[] = {0.75f, 1.f};
+	float* pair[] = {left, right};
+	plugin.ProcessBlockMulti(pair, 2, 2);
+	EXPECT_FLOAT_EQ(left[0], 0.25f);
+	EXPECT_FLOAT_EQ(right[0], 0.75f);
+	plugin.ProcessBlockStereo(left, right, 2);
+	EXPECT_FLOAT_EQ(left[1], 0.5f);
+	EXPECT_FLOAT_EQ(right[1], 1.f);
+	plugin.ProcessBlock(left, 2);
+	EXPECT_FLOAT_EQ(left[0], 0.25f);
+	EXPECT_FLOAT_EQ(left[1], 0.5f);
 }
 
 TEST_F(Vst2PluginCompatibility, MonoAndStereoFallbackProcessOnceAndWideBusPreservesOtherChannels)

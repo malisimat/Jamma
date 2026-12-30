@@ -117,7 +117,14 @@ it finishes FX A, then processes Master on the combined pair. Each rack owns
 a fixed planar scratch pair and a bounded, preallocated alignment history.
 Master uses the shared performance automation snapshot even with FX A empty.
 An ordinary bypass keeps the insert running with its matched dry line ready.
-Only a drained writer may reclaim the processing delay or rebuild geometry.
+The callback adopts valid reported latency changes before that block's playback
+and capture consumers read the program delay. History is reserved even at zero
+latency, bounded by the existing half-second, sample and memory budgets. Dry
+stems and click crossfade between delay taps over 5 ms; wet audio is primed and
+faded back in. A latency notification during processing discards that wet block
+and retries at the next boundary without changing the user's bypass setting.
+Invalid formats and out-of-budget delays still quarantine the rack. Only a
+drained writer may reclaim the processing history or rebuild stream geometry.
 JAM 1.1 stores the optional `performanceFx.master` object with `enabled`
 and ordered `slots`. The MIDI sidecar preserves a distinct `master` scope.
 The JAM's `masterOutputGain` stores the final output fader (linear 0–1),

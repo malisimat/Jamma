@@ -32,7 +32,7 @@ namespace vst
 		bool PendingProgramEdits() const noexcept;
 		std::optional<unsigned> ProgramLatency() const noexcept;
 		bool CanProcessProgram() const noexcept { return ProgramLatency().has_value(); }
-		enum class ProgramResult { Complete, Interrupted, Invalid };
+		enum class ProgramResult { Complete, Interrupted, LatencyChanged, Invalid };
 		ProgramResult ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time, unsigned latency = 0) noexcept;
 		bool ProcessRack(float* const* channels, float* const* instrumentScratch,
 			int numChannels, int numSamples, bool routeMidi = true) noexcept;

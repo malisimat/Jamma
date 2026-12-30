@@ -1703,6 +1703,12 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		}
 
 		ApplyPendingRigSnapshotAtAudioBoundary();
+		// Adopt effect timing before capture/playback consumers read this block's delay.
+		const auto& programFormat = *_preparedStreamParams;
+		const bool programSend = outBuf && Fx.Begin(programFormat.NumOutputChannels, numSamps,
+			programFormat.SampleRate, programFormat.BufSize, static_cast<std::uint32_t>(blockStartSample), Master.Latency());
+		if (outBuf) Master.Begin(programFormat.NumOutputChannels, numSamps,
+			programFormat.SampleRate, programFormat.BufSize, static_cast<std::uint32_t>(blockStartSample), Fx.Latency());
 		_preparedStreamParams->ProgramDelay = Fx.Latency() + Master.Latency();
 		const auto& audioStreamParams = *_preparedStreamParams;
 		const auto* stationsSnapshotValue = _SelectStationsForCallback();
@@ -1928,10 +1934,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			audioStreamParams.NumInputChannels, numSamps, _audioRigRevision, monitorRoutes);
 		if (monitor) dacContext.Monitor = &_liveInputMonitor;
 		midi::ControlBlock movements(Fx.Automation.Receipts, static_cast<std::uint32_t>(blockStartSample), numSamps);
-		if (outBuf) Master.Begin(audioStreamParams.NumOutputChannels, numSamps,
-			audioStreamParams.SampleRate, audioStreamParams.BufSize, static_cast<std::uint32_t>(blockStartSample));
-		if (outBuf && Fx.Begin(audioStreamParams.NumOutputChannels, numSamps,
-			audioStreamParams.SampleRate, audioStreamParams.BufSize, static_cast<std::uint32_t>(blockStartSample))) dacContext.Fx = &Fx;
+		if (programSend) dacContext.Fx = &Fx;
 		if (outBuf)
 			std::fill(outBuf, outBuf + numSamps * audioStreamParams.NumOutputChannels, 0.0f);
 		for (const auto& station : stations)
@@ -1974,7 +1977,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		// Global controls and recording receipts use this block's source
 		// coordinates. Advance the same pinned Station list only afterwards.
 		for (const auto& station : stations) station->EndMultiPlay(numSamps);
-		if (outBuf && audioStreamParams.ProgramDelay && numSamps <= ProgramClick.size())
+		// Keep click history primed at zero delay too, including a fade to zero.
+		if (outBuf && numSamps <= ProgramClick.size())
 		{
 			std::fill_n(ProgramClick.data(), numSamps, 0.f);
 			MixMetronome(ProgramClick.data(), 1, numSamps, audioStreamParams.SampleRate, liveTiming, timingClock, rateBlock);

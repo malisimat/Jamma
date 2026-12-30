@@ -1220,8 +1220,7 @@ std::optional<IVstPlugin::Control> Vst3Plugin::Describe(std::uint32_t id) const
 bool Vst3Plugin::StereoEffect() const noexcept
 {
 #ifdef JAMMA_VST3_ENABLED
-	return !_latencyRefreshRequested.load(std::memory_order_acquire) &&
-		Role() == RenderRole::Effect && !_midiOnly && _impl && _impl->verifiedStereo &&
+	return Role() == RenderRole::Effect && !_midiOnly && _impl && _impl->verifiedStereo &&
 		_impl->inputChannels == 2 && _impl->outputChannels == 2;
 #else
 	return false;
@@ -1282,6 +1281,9 @@ void Vst3Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannel
 void Vst3Plugin::ProcessCurrentBlock(int32_t numSamples) noexcept
 {
 #ifdef JAMMA_VST3_ENABLED
+	// A latency restart is temporary, not an unsupported stereo topology.
+	// Non-audio polling refreshes the cached delay; preserve edits for retry.
+	if (_latencyRefreshRequested.load(std::memory_order_acquire)) return;
 	BeginGeneratedMidi();
 	auto* events = _impl->outputEvents.get();
 	if (events) events->ClearEvents();
@@ -1290,7 +1292,8 @@ void Vst3Plugin::ProcessCurrentBlock(int32_t numSamples) noexcept
 	_impl->editorStaged = false;
 	_impl->inputEvents->SortByOffset();
 	_impl->inputParameterChanges->SortByOffset();
-	_lastMidiBlockProcessed = _impl->processor->process(_impl->processData) == kResultOk;
+	_lastMidiBlockProcessed = _impl->processor->process(_impl->processData) == kResultOk &&
+		!_latencyRefreshRequested.load(std::memory_order_acquire);
 	if (_lastMidiBlockProcessed) _impl->controllerEditQueue.Complete();
 	_impl->inputEvents->ClearEvents();
 	_impl->inputParameterChanges->BeginBlock();

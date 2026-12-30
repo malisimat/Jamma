@@ -288,7 +288,7 @@ bool Vst2Plugin::Load(const std::wstring& path,
 	}
 
 	for (int32_t input = 0; input < _effect->numInputs; ++input)
-		_effect->dispatcher(_effect, effConnectInput, input, 1, nullptr, 0.0f);
+		_effect->dispatcher(_effect, effConnectInput, input, input < _requestedChannels ? 1 : 0, nullptr, 0.0f);
 
 	for (int32_t output = 0; output < _effect->numOutputs; ++output)
 		_effect->dispatcher(_effect, effConnectOutput, output, 1, nullptr, 0.0f);
@@ -439,7 +439,7 @@ std::optional<IVstPlugin::Control> Vst2Plugin::Describe(std::uint32_t id) const
 bool Vst2Plugin::StereoEffect() const noexcept
 {
 #ifdef JAMMA_VST2_ENABLED
-	return Role() == RenderRole::Effect && !_midiOnly && _inputChannels == 2 && _outputChannels == 2;
+	return Role() == RenderRole::Effect && !_midiOnly && _inputChannels >= 2 && _outputChannels == 2;
 #else
 	return false;
 #endif
@@ -471,7 +471,7 @@ void Vst2Plugin::_ProcessAudioBlock(float* const* buffers, int32_t channels,
 	if (_inputChannelPtrs.empty() || _outputChannelPtrs.empty())
 		return;
 
-	if (layout == BlockLayout::Stereo && (_midiOnly || _inputChannels != 2 || _outputChannels != 2))
+	if (layout == BlockLayout::Stereo && (_midiOnly || _inputChannels < 2 || _outputChannels != 2))
 	{
 		// The fallback uses the left input once. A MIDI-only processor leaves both audio channels intact.
 		const bool copyToRight = !_midiOnly;
@@ -483,7 +483,14 @@ void Vst2Plugin::_ProcessAudioBlock(float* const* buffers, int32_t channels,
 
 	const bool mono = layout == BlockLayout::Mono;
 	if (mono)
-		CopyMonoToInputBuffers(buffers[0], samples, _inputChannels, _inputChannelPtrs.data());
+	{
+		// A mono source may feed both main stereo inputs, but auxiliary
+		// pins on a stereo effect remain disconnected and silent.
+		const auto mainInputs = _outputChannels == 2 ? std::min(2, _inputChannels) : _inputChannels;
+		CopyMonoToInputBuffers(buffers[0], samples, mainInputs, _inputChannelPtrs.data());
+		for (auto channel = mainInputs; channel < _inputChannels; ++channel)
+			std::fill_n(_inputChannelPtrs[channel], samples, 0.f);
+	}
 	else
 		CopyMultiToInputBuffers(buffers, channels, samples, _inputChannelPtrs.data(), _inputChannels);
 
@@ -906,6 +913,12 @@ VstIntPtr __cdecl Vst2Plugin::HostCallback(AEffect* effect,
 		// through audioMasterAutomate; publishing here (with no value supplied)
 		// would clobber the real automation value with a spurious one.
 		return 1;
+	case audioMasterIOChanged:
+		// Latency may change with an editor stage or lookahead setting. The
+		// program racks adopt it at the next audio boundary. Audio-pin growth
+		// still needs a new prepared instance; never resize scratch here.
+		return effect && effect->numInputs >= 0 && effect->numInputs <= self->_inputChannels &&
+			effect->numOutputs == self->_outputChannels ? 1 : 0;
 	case audioMasterUpdateDisplay:
 		if (self->_isEditorOpen.load(std::memory_order_acquire))
 		{
