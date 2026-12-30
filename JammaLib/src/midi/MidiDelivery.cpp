@@ -521,6 +521,7 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 				for (auto channel = 0u; channel < 16u; ++channel)
 				{
 					if (!(removed & (1u << channel))) continue;
+					binding->AcceptedSustain.reset(channel);
 					for (auto note = 0u; note < 128u; ++note)
 					{
 						const auto slot = midi::MidiNote::NoteSlot(static_cast<std::uint8_t>(channel),
@@ -1019,9 +1020,10 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 		if (suppressSource && release)
 			MidiDelivery::_RecoverCancelledScheduledMidi(destination,
 				MidiDelivery::_CancelScheduledMidiForOwner(destination, binding.get()));
-		// An accepted delayed release may still be waiting in the heap.
-		// Only retry routes that have not accepted it yet.
-		if (voice.PedalCleanup && !binding->AcceptedSustain.test(channel) && !suppressSource) continue;
+		// A newly connected route never accepted the press. A fanout
+		// sibling may already have its release queued for later delivery.
+		if (voice.PairedPedalRelease && !binding->AcceptedSustain.test(channel) &&
+			!(suppressSource && binding->AudibleSustain.test(channel))) continue;
 		if (event.IsNoteOff() && !binding->Held.test(slot))
 			continue;
 		const bool immediateRelease = release && destination.RecoveringCompensationChange;

@@ -35,7 +35,7 @@ namespace midi
 		std::uint32_t Start = 0u, Duration = 0u, LoopLength = 0u;
         double SourceFrameResidual = 0.0;
 		bool PreserveControllerOrder = false;
-		bool PedalCleanup = false; // Fanout retries target only routes still owning the pedal.
+		bool PairedPedalRelease = false; // Release only routes which accepted the preceding down.
 	};
 
 	// Sink for MIDI playback. Implementations should not allocate or block.

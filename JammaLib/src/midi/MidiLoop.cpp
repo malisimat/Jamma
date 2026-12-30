@@ -1157,6 +1157,9 @@ void MidiLoop::EmitEventsInRange(std::uint32_t lo,
 			provenance = {snapshot.Tokens[description.SourceOn], description.Start, description.Duration, snapshot.LoopLengthSamps};
 		}
 		provenance.PreserveControllerOrder = snapshot.HasControllers;
+		// A standalone low CC64 is a value for the current route. A lift
+		// after a press is also a release for the original routes only.
+		provenance.PairedPedalRelease = src.IsSustain() && src.data2 < 64u && _sustainHeld.test(src.Channel());
 		if (!sink.TryOnVoiceEvent(out, provenance))
 		{
 			if (src.MessageType() == 0xb0u && src.data1 == 64u && src.data2 < 64u && _sustainHeld.test(src.Channel()))
@@ -1204,7 +1207,7 @@ void MidiLoop::RetryPendingReleases(std::uint32_t atGlobalSample, IMidiSink& sin
 	for (auto channel = 0u; channel < 16u; ++channel)
 		if (_pendingSustainReleases.test(channel) && sink.TryOnVoiceEvent(
 			{atGlobalSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, _pendingPedalValue[channel]},
-			{ .PedalCleanup = true }))
+			{ .PairedPedalRelease = true }))
 		{
 			_pendingSustainReleases.reset(channel);
 			_sustainHeld.reset(channel);
@@ -1234,7 +1237,7 @@ void MidiLoop::FlushHeldNotes(std::uint32_t atGlobalSample, IMidiSink& sink,
 		for (auto channel = 0u; channel < 16u; ++channel)
 			if (_sustainHeld.test(channel))
 			{
-				if (sink.TryOnVoiceEvent({atGlobalSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, 0u}, { .PedalCleanup = true }))
+				if (sink.TryOnVoiceEvent({atGlobalSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, 0u}, { .PairedPedalRelease = true }))
 				{
 					_sustainHeld.reset(channel);
 					_pendingSustainReleases.reset(channel);
