@@ -1728,6 +1728,59 @@ protected:
  }
 };
 
+TEST_F(VstRackControlsTest, SavingFromSecondSlotStoresTheWholeRackGroup)
+{
+	std::vector<io::JamFile::VstEntry> entries(2u);
+	entries[0].Path = "instrument.vst3";
+	entries[1].Path = "effect.vst3";
+	const auto loadPair = [&](const auto& job) {
+		CompleteTemplateLoad(Station, job, {
+			std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument),
+			std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect)});
+	};
+	loadPair(Station->LiveRacks().EditActiveRackTemplate(entries));
+	loadPair(Station->LiveRacks().InstantiateRackTemplate());
+	const auto slots = Station->GetVstRackSlots();
+	ASSERT_EQ(2u, slots.size());
+	ASSERT_EQ(slots[0].GroupId, slots[1].GroupId);
+	ASSERT_FALSE(Station->LiveRacks().RackTemplate());
+
+	const auto rack = Station->GetGuiRack()->VstRack();
+	ASSERT_TRUE(rack);
+	rack->Init();
+	Update(base::DEPTH_STATION);
+	rack->SetPosition({150, 400});
+	rack->Layout(220u, 20, {}, {});
+	rack->SetViewport({900u, 650u});
+	const auto second = rack->SlotButton(1u);
+	ASSERT_TRUE(second);
+	const utils::Position2d inset{12, 12};
+	ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(second->GlobalPosition() + inset), true));
+	const auto save = rack->SlotControl(1u, gui::GuiVstRack::Command::Kind::WriteTemplate);
+	ASSERT_TRUE(save && save->IsEnabled());
+	actions::TouchAction click;
+	click.Index = 0;
+	click.Touch = actions::TouchAction::TOUCH_MOUSE;
+	click.Modifiers = base::Action::MODIFIER_CTRL;
+	click.Position = rack->GlobalToLocal(save->GlobalPosition() + inset);
+	click.State = actions::TouchAction::TOUCH_DOWN;
+	rack->OnAction(click);
+	click.State = actions::TouchAction::TOUCH_UP;
+	rack->OnAction(click);
+	Controls->Pump();
+
+	const auto& saved = Station->LiveRacks().RackTemplate();
+	ASSERT_TRUE(saved);
+	ASSERT_EQ(2u, saved->size());
+	for (auto i = 0u; i < saved->size(); ++i)
+	{
+		EXPECT_EQ(slots[i].Identity, saved->at(i).Id);
+		EXPECT_EQ(slots[i].GroupId, saved->at(i).GroupId);
+		EXPECT_EQ(entries[i].Path, saved->at(i).Path);
+	}
+	EXPECT_EQ(1u, Commits);
+}
+
 TEST_F(VstRackControlsTest, RemovalWaitsForDecisionAndCancellationPreservesSlot)
 {
  JobAction installed; installed.JobActionType = JobAction::JOB_LOADVST;
