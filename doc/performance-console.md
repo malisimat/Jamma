@@ -142,6 +142,13 @@ recordings and NINJAM sends unchanged and holds its level across JAM changes.
 The horizontal meters below the fader show post-fader peaks on DAC 1 (top)
 and DAC 2 (bottom), with a brief peak hold.
 
+New Global FX and Master racks start enabled. **Shift-click a plugin slot** in
+either rack to toggle the whole rack on/off; bypassed slots turn grey and show
+**[bypassed]**, but remain clickable. A plain click opens the editor and
+**Alt-click** removes the slot. Bypass remains in effect when editing a rack or
+restoring a saved JAM. A plugin's meters can keep moving while its rack is
+bypassed because it continues processing input for a smooth return to wet audio.
+
 Rack arrow/router toggles reveal channel faders and routing. In a rack router,
 drag between an input and output to toggle their connection. Rack MIDI channel
 buttons choose allowed channels independently of the global channel override.

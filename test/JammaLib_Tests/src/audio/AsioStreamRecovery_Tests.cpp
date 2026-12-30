@@ -628,9 +628,116 @@ public:
 	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
 	unsigned HostedChannelCount() const noexcept override { return 2; }
 	int GetLatencySamples() const noexcept override { return _latency; }
+	void SetBypassed(bool bypassed) noexcept override { Bypassed = bypassed; }
+	bool IsBypassed() const noexcept override { return Bypassed; }
+	void SetParameter(unsigned int, float value) noexcept override { Gain = value; }
+	void ProcessBlockMulti(float* const* channels, int32_t width, int32_t frames) noexcept override
+	{
+		++Calls;
+		for (int32_t channel = 0; channel < width; ++channel)
+			for (int32_t frame = 0; frame < frames; ++frame) channels[channel][frame] *= Gain;
+	}
+	float Gain = 1.f;
+	unsigned Calls = 0;
+	bool Bypassed = false;
 private:
 	int _latency;
 };
+
+TEST(GuiVstRack, AudioOffAndBypassTrackProcessorStateWithoutBlockingSlotClicks)
+{
+	auto effect = std::make_shared<ProgramFxLatencyEffect>(0);
+	effect->SetStateId("processor");
+	auto view = std::make_shared<gui::GuiVstRack>();
+	view->Init();
+	gui::GuiVstRack::Model model;
+	model.Editable = true;
+	model.TotalSlots = 1;
+	auto& slot = model.Slots.emplace_back();
+	slot.Value.Plugin = effect;
+	slot.Value.Identity = "processor";
+	unsigned clicks = 0;
+	const auto update = [&] { view->Update(model, [&](auto command) {
+		EXPECT_EQ(gui::GuiVstRack::Command::Kind::Slot, command.Operation);
+		++clicks;
+	}); };
+	update();
+	EXPECT_EQ(std::string::npos, view->SlotButton(0)->Text().find("[bypassed]"));
+	for (unsigned state = 0; state < 2; ++state)
+	{
+		effect->SetAudioEnabled(state != 0);
+		effect->SetBypassed(state != 0);
+		update();
+		auto button = view->SlotButton(0);
+		ASSERT_TRUE(button && button->IsEnabled());
+		EXPECT_NE(std::string::npos, button->Text().find("[bypassed]"));
+		actions::TouchAction press;
+		press.Position = {10, 10};
+		ASSERT_TRUE(button->OnAction(press).IsEaten);
+		press.State = actions::TouchAction::TOUCH_UP;
+		ASSERT_TRUE(button->OnAction(press).IsEaten);
+	}
+	EXPECT_EQ(2u, clicks);
+	effect->SetBypassed(false);
+	update();
+	EXPECT_EQ(std::string::npos, view->SlotButton(0)->Text().find("[bypassed]"));
+	view->DetachGuiOwnershipForRetirement();
+}
+
+TEST(ProgramFx, MasterStartsAudibleAndKeepsWetOutputOrBypassAcrossRackEdits)
+{
+	constexpr unsigned frames = 64;
+	audio::ProgramFx master(true), fx;
+	auto effect = std::make_shared<ProgramFxLatencyEffect>(0);
+	effect->SetParameter(0, 0.25f);
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(effect);
+	ASSERT_TRUE(master.Publish(chain, 48000, frames, {3, false}));
+	ASSERT_TRUE(master.Current()->Enabled);
+	ASSERT_TRUE(fx.Publish(chain, 48000, frames, {3, false}));
+	EXPECT_TRUE(fx.Current()->Enabled); // New returns also start enabled.
+	std::array<float, frames * 3> output{};
+	const auto render = [&](float gain) {
+		// Let the existing enable/bypass crossfade settle before checking output.
+		for (unsigned block = 0; block < 5; ++block)
+		{
+			for (unsigned i = 0; i < frames; ++i)
+			{
+				output[i * 3] = 1.f;
+				output[i * 3 + 1] = 0.5f;
+				output[i * 3 + 2] = 0.75f;
+			}
+			master.Begin(3, frames, 48000, frames);
+			master.FinishMaster(output.data(), {}, fx.Automation);
+		}
+		for (unsigned i = 0; i < frames; ++i)
+		{
+			EXPECT_FLOAT_EQ(gain, output[i * 3]);
+			EXPECT_FLOAT_EQ(0.5f * gain, output[i * 3 + 1]);
+			EXPECT_FLOAT_EQ(0.75f, output[i * 3 + 2]);
+		}
+	};
+	render(0.25f);
+	effect->SetParameter(0, 0.5f);
+	render(0.5f);
+	auto edited = std::make_shared<vst::VstChain>();
+	edited->AddSlot(effect);
+	auto second = std::make_shared<ProgramFxLatencyEffect>(0);
+	second->SetParameter(0, 0.5f);
+	edited->AddSlot(second);
+	ASSERT_TRUE(master.Publish(edited, 48000, frames, {3, false}));
+	EXPECT_TRUE(master.Current()->Enabled);
+	render(0.25f);
+	master.Current()->Enabled = false;
+	render(1.f);
+	const auto calls = effect->Calls;
+	ASSERT_TRUE(master.Publish(chain, 48000, frames, {3, false}));
+	EXPECT_FALSE(master.Current()->Enabled);
+	render(1.f);
+	EXPECT_GT(effect->Calls, calls); // A bypassed insert may still show active input meters.
+	master.Current()->Enabled = true;
+	render(0.5f);
+}
 
 TEST(FxPanel, MasterLatencyChangeUsesSessionBoundaryAndRetainsGlobalRack)
 {
@@ -668,6 +775,35 @@ TEST(FxPanel, MasterLatencyChangeUsesSessionBoundaryAndRetainsGlobalRack)
 	ASSERT_TRUE(handle);
 	handle->Toggle();
 	panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+	EXPECT_NE(std::string::npos,
+		panel->Feedback(panel->TryGetChild(0)->TryGetChild(1).get()).find("Shift-click"));
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		auto rack = std::dynamic_pointer_cast<gui::GuiVstRack>(panel->TryGetChild(0)->TryGetChild(i));
+		ASSERT_TRUE(rack);
+		auto& bus = i ? audio.Master : audio.Fx;
+		ASSERT_TRUE(bus.Current()->Enabled);
+		for (unsigned bypass = 0; bypass < 2; ++bypass)
+		{
+			auto button = rack->SlotButton(0);
+			ASSERT_TRUE(button && button->IsEnabled());
+			actions::TouchAction press;
+			press.Position = {10, 10};
+			press.Modifiers = base::Action::MODIFIER_SHIFT;
+			ASSERT_TRUE(button->OnAction(press).IsEaten);
+			press.State = actions::TouchAction::TOUCH_UP;
+			press.Modifiers = base::Action::MODIFIER_NONE; // Capture the press modifier.
+			ASSERT_TRUE(button->OnAction(press).IsEaten);
+			panel->Pump();
+			EXPECT_EQ(bypass != 0, bus.Current()->Enabled.load());
+			panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+			button = rack->SlotButton(0);
+			ASSERT_TRUE(button && button->IsEnabled()); // Grey slots can be re-enabled.
+			EXPECT_EQ(bypass == 0, button->Text().find("[bypassed]") != std::string::npos);
+			EXPECT_NE(std::string::npos, panel->Feedback(button.get()).find(bypass ? "on" : i ? "bypassed" : "muted"));
+		}
+	}
+	EXPECT_EQ(0u, boundaries); // Bypass keeps the latency and requires no restart.
 	auto view = std::dynamic_pointer_cast<gui::GuiVstRack>(panel->TryGetChild(0)->TryGetChild(1));
 	ASSERT_TRUE(view);
 	auto slot = view->SlotButton(0);

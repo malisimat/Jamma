@@ -161,6 +161,8 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 	next->Rate = rate;
 	next->Block = block;
 	next->Live = format.Live;
+	// New racks start audible; structural edits retain an explicit bypass.
+	next->Enabled = !old || old->Enabled.load();
 	next->Killed = keepKilled;
 	next->Latency = latency;
 	if (latency)

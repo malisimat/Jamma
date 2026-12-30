@@ -34,6 +34,7 @@ public:
 	std::function<Command()> Capture;
 	std::function<void(Command)> Submit;
 	bool KeepReadableWhenDisabled = false;
+	bool MutedAppearance = false;
 	std::function<void()> Hover;
 	bool Hovered = false;
 	bool CustomDraw = false;
@@ -68,8 +69,12 @@ public:
 	void Draw(base::DrawContext& context) override
 	{
 		if (CustomDraw) return;
-		auto opacity = context.WithOpacity(IsEnabled() || KeepReadableWhenDisabled ? 1.0f : 0.40f);
+		auto opacity = context.WithOpacity(MutedAppearance ? 0.55f : IsEnabled() || KeepReadableWhenDisabled ? 1.0f : 0.40f);
+		auto& gl = static_cast<graphics::GlDrawContext&>(context);
+		const auto grayscale = gl.GetUniform("Grayscale");
+		gl.SetUniform("Grayscale", MutedAppearance ? 1.f : 0.f);
 		GuiButton::Draw(context);
+		gl.SetUniform("Grayscale", grayscale.value_or(0.f));
 	}
 private:
 	std::optional<Command> _press;
@@ -136,7 +141,11 @@ std::shared_ptr<GuiVstRack::Button> GuiVstRack::_MakeButton(
 		return life.expired() ? Command{} : capture();
 	};
 	button->Submit = [this, life = std::weak_ptr<int>(_lifetime)](Command command) {
-		if (!life.expired() && _submit) { if (command.Operation != Command::Kind::Diagnostic && !_feedback.empty()) { _feedback.clear(); _presentationDirty = true; } _submit(std::move(command)); }
+		if (life.expired() || !_submit) return;
+		if (_model.ProcessingEnabled.has_value() && command.Operation == Command::Kind::Slot &&
+			command.Modifiers == base::Action::MODIFIER_SHIFT) command.Operation = Command::Kind::ToggleBypass;
+		if (command.Operation != Command::Kind::Diagnostic && !_feedback.empty()) { _feedback.clear(); _presentationDirty = true; }
+		_submit(std::move(command));
 	};
 	return button;
 }
@@ -285,7 +294,9 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 		slot.PluginName.clear();
 		slot.MidiKnown = false;
 		slot.Eligible = false;
+		slot.ProcessingDisabled = false;
 		if (!slot.Value.Plugin) continue;
+		slot.ProcessingDisabled = slot.Value.Plugin->IsBypassed() || !slot.Value.Plugin->AudioEnabled();
 		slot.PluginName = slot.Value.Plugin->Name();
 		const auto midi = slot.Value.Plugin->MidiInput();
 		slot.MidiKnown = midi.Known;
@@ -296,7 +307,8 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 		return a.Value.Identity == b.Value.Identity && a.Value.Path == b.Value.Path
 			&& a.Value.Pending == b.Value.Pending && a.Value.Failed == b.Value.Failed
 			&& a.Value.Plugin == b.Value.Plugin && a.EditorOpen == b.EditorOpen && a.Prefix == b.Prefix
-			&& a.PluginName == b.PluginName && a.MidiKnown == b.MidiKnown && a.Eligible == b.Eligible;
+			&& a.PluginName == b.PluginName && a.MidiKnown == b.MidiKnown && a.Eligible == b.Eligible
+			&& a.ProcessingDisabled == b.ProcessingDisabled;
 	};
 	const bool samePresentation = !_presentationDirty && _rowsBuilt
 		&& (_rows.empty() || _rows.front().Ordinal == _pageOffset)
@@ -307,6 +319,7 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 		&& _model.OwnerScope == model.OwnerScope && _model.Revision == model.Revision
 		&& _model.TotalSlots == model.TotalSlots && _model.Editable == model.Editable
 		&& _model.Inactive == model.Inactive && _model.Suspended == model.Suspended
+		&& _model.ProcessingEnabled == model.ProcessingEnabled
 		&& _model.Diagnostic == model.Diagnostic && _model.RetryCaptureRack == model.RetryCaptureRack
 		&& _model.ChannelRoutes == model.ChannelRoutes
 		&& _model.Slots.size() == model.Slots.size()
@@ -372,19 +385,23 @@ void GuiVstRack::Update(Model model, std::function<void(Command)> submit)
 	for (std::size_t index = 0u; index < _model.Slots.size(); ++index)
 	{
 		auto& row = _rows[index]; const auto& slot = _model.Slots[index];
-		const auto state = slot.Value.Pending ? 1u : slot.Value.Failed ? 3u : slot.Value.Plugin ? (slot.EditorOpen ? 2u : 1u) : 0u;
+		const bool disabled = slot.ProcessingDisabled || _model.ProcessingEnabled == false || _model.Suspended;
+		const auto state = slot.Value.Pending ? 1u : slot.Value.Failed ? 3u : slot.Value.Plugin ? (disabled ? 0u : slot.EditorOpen ? 2u : 1u) : 0u;
 		row.Eligible = slot.Eligible;
 		const auto savedName = !slot.Value.Failed || slot.Value.Pending || slot.Value.Path.empty() ? std::string{} :
 			utils::EncodeUtf8(std::filesystem::path(slot.Value.Path).stem().wstring());
 		auto label = slot.Value.Pending ? "Loading..." : slot.Value.Plugin ? slot.PluginName :
 			slot.Value.Failed ? (_model.ShowStructureControls ? "Retry " : "Unavailable ") + (savedName.empty() ? "VST" : savedName) : "Add VST";
 		label = slot.Prefix + label;
+		if (slot.Value.Plugin && disabled) label += " [bypassed]";
 		if (!_toggles.empty() && slot.Value.Plugin && !slot.MidiKnown) label = "MIDI? " + label;
 		for (auto i = 0u; i < row.Buttons.size(); ++i)
 		{
 			row.Buttons[i]->SetVisible(i == state);
 			row.Buttons[i]->SetEnabled(_model.Editable && !slot.Value.Pending);
 			row.Buttons[i]->SetText(label.empty() ? "VST" : label);
+			row.Buttons[i]->MutedAppearance = disabled;
+			row.Buttons[i]->SetTextHighlight(disabled ? std::optional{glm::vec3{0.65f}} : std::nullopt);
 		}
 		const bool linked = std::any_of(_model.ChannelRoutes.begin(), _model.ChannelRoutes.end(), [&](const auto& route) {
 			return std::find(route.PluginIds.begin(), route.PluginIds.end(), row.Id) != route.PluginIds.end();

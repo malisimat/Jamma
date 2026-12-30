@@ -256,6 +256,11 @@ std::string FxPanel::Feedback(base::GuiElement* target) const
 	if (const auto slider = dynamic_cast<GuiSlider*>(target))
 		if (const auto binding = std::dynamic_pointer_cast<SendBinding>(slider->GetReceiver()))
 			return binding->Label + " send " + std::to_string(std::lround(slider->Value() * 100)) + "%";
+	for (const auto& view : _views)
+		for (auto item = target; item; item = item->Parent().get())
+			if (item == view.get()) return view == _views[1]
+				? "Master: Shift-click a slot to enable/bypass the rack; Alt-click to remove"
+				: "Global FX: Shift-click a slot to enable/mute the rack; Alt-click to remove";
 	return Expanded() ? _Hint() : "";
 }
 
@@ -289,7 +294,7 @@ std::string FxPanel::_Hint() const
 		if (rack->Killed) return "FX muted - retry Kill FX";
 		if (rack->Live) return "FX suspended - use Timing";
 		if (_audio.Fx.ReturnPeak >= 1.f) return "Global FX clipping - lower trim";
-		return std::string("< FX >  Enter ") + (rack->Enabled ? "Mute" : "Confirm 100% wet") +
+		return std::string("< FX >  Enter ") + (rack->Enabled ? "Mute" : "Enable") +
 			"  Trim " + std::to_string(std::lround(_audio.Fx.Trim.Value() * 100)) + "%";
 	case Control::Master:
 		if (_audio.Master.Fault) return "Master fault - use Timing";
@@ -570,6 +575,7 @@ void FxPanel::_UpdateView(bool master, utils::Size2d viewport)
 	model.Revision = _revision;
 	model.ShowMidiChannels = false;
 	model.Editable = editable && (stereo || (shown && shown->Killed.load()));
+	model.ProcessingEnabled = shown && shown->Enabled && !shown->Killed && !shown->Live && !bus.Fault;
 	model.TotalSlots = entries.size();
 	for (std::size_t i = 0; i < entries.size(); ++i)
 	{
@@ -628,6 +634,15 @@ void FxPanel::Pump()
 		_killPending = false;
 	}
 	if (!command || command->Revision != _revision) return;
+	if (command->Operation == Kind::ToggleBypass)
+	{
+		std::scoped_lock lock(_host.Mutex);
+		if (!_host.EditsEnabled() || !prior || command->Ordinal >= fx.Configuration.Slots.size() ||
+			fx.Configuration.Slots[command->Ordinal].Id != command->Identity) return;
+		_control = master ? Control::Master : Control::Global;
+		_ActivateLocked();
+		return;
+	}
 	const auto stream = _audio.GetStreamParams();
 	auto& repair = _repair[master];
 	auto entries = repair ? *repair : fx.Configuration.Slots;

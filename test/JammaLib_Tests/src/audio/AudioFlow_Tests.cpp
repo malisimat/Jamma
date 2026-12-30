@@ -3827,6 +3827,7 @@ TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShortcutsStayLocal)
 		auto chain = std::make_shared<vst::VstChain>();
 		chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
 		ASSERT_TRUE(bus->Publish(chain, 48000, 256));
+		bus->Current()->Enabled = false; // Exercise keyboard toggles from an explicit bypass.
 		bus->Configuration.Slots.emplace_back().Id = utils::GetGuid();
 	}
 	std::mutex mutex;
