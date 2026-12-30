@@ -809,7 +809,10 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	if (_impl->componentActive)
 	{
 		processingRes = _impl->processor->setProcessing(true);
-		if (processingRes == kResultOk)
+		// The SDK's default setProcessing implementation returns kNotImplemented.
+		// It is a notification; accepting that default still requires setActive
+		// and each subsequent process call to succeed.
+		if (processingRes == kResultOk || processingRes == kNotImplemented)
 			_impl->processorProcessing = true;
 	}
 
@@ -987,7 +990,11 @@ bool Vst3Plugin::ReconfigureAudioFormat(float sampleRate, unsigned int blockSize
 	using namespace Steinberg;
 	using namespace Steinberg::Vst;
 	_isActivated.store(false, std::memory_order_release);
-	if (_impl->processorProcessing && _impl->processor->setProcessing(false) != kResultOk) return false;
+	if (_impl->processorProcessing)
+	{
+		const auto result = _impl->processor->setProcessing(false);
+		if (result != kResultOk && result != kNotImplemented) return false;
+	}
 	_impl->processorProcessing = false;
 	if (_impl->componentActive && _impl->component->setActive(false) != kResultOk) return false;
 	_impl->componentActive = false;
@@ -999,7 +1006,8 @@ bool Vst3Plugin::ReconfigureAudioFormat(float sampleRate, unsigned int blockSize
 	if (_impl->processor->setupProcessing(setup) != kResultOk) return false;
 	if (_impl->component->setActive(true) != kResultOk) return false;
 	_impl->componentActive = true;
-	if (_impl->processor->setProcessing(true) != kResultOk) return false;
+	const auto processingResult = _impl->processor->setProcessing(true);
+	if (processingResult != kResultOk && processingResult != kNotImplemented) return false;
 	_impl->processorProcessing = true;
 	// A new sample rate can change delay even without a restart notification.
 	// Keep requests arriving during or after the query for the next idle poll.
