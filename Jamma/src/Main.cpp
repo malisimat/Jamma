@@ -833,7 +833,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		return result;
 	}
 
-	scene.value()->InitGlobalKeyCapture();
+	bool globalCapture = scene.value()->InitGlobalKeyCapture();
 
 	scene.value()->Controls().SetMidiInputInventory(midiInventory);
 	{
@@ -1172,7 +1172,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				|| msg.message == WM_SYSKEYDOWN || msg.message == WM_SYSKEYUP)
 			{
 				const bool down = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
-				dispatch = globalConsoleKeys.Observe(static_cast<unsigned>(msg.wParam), down,
+				dispatch = !globalCapture || globalConsoleKeys.Observe(static_cast<unsigned>(msg.wParam), down,
 					consoleWindow.Contains(msg.hwnd), msg.hwnd == window.GetWindowHandle(),
 					(msg.lParam & (1LL << 30)) != 0);
 			}
@@ -1399,7 +1399,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				const bool activated = window.ActivatePreparedSession(playback, previousStream, teardownConfirmed,
 					requestedPlayback);
 				if (window.CloseRequested()) break;
-				if (activated) scene.value()->InitGlobalKeyCapture();
+				globalConsoleKeys = {};
+				globalCapture = activated && scene.value()->InitGlobalKeyCapture();
 				using Playback = audio::AudioHost::InitialPlayback;
 				std::string status = "Loaded session";
 				if (recovered.AudioLoops || recovered.MidiStreams || recovered.VstPlugins)

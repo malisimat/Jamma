@@ -1390,14 +1390,14 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 	_UpdateStationQuantisation(candidate, _selector->CurrentSelectDepth(), false, access);
 }
 
-void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPresentation& presentation)
+bool Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPresentation& presentation)
 {
 	// Ctrl edits the captured targets, so pointer motion must not change their feedback.
 	if (_ctrlHeld)
-		return;
+		return false;
 	// Keep active hover in sync with both deferred 2D hit-testing and latest 3D picker result.
 	if (!_pointer.HoverDirty())
-		return;
+		return false;
 
 	if (_popupManager.IsOpen())
 	{
@@ -1409,11 +1409,11 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 		}
 
 		_pointer.HoverResolved();
-		return;
+		return true;
 	}
 
 	if (_pointer.Captured() || _isSceneTouching || _selector->OwnsBackgroundClick())
-		return;
+		return false;
 
 	_pointer.HoverScratch().clear();
 	_ResolveHoverPath2d(_pointer.HoverScratch(), access);
@@ -1480,6 +1480,7 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 	}
 
 	_pointer.CommitHover(std::move(nextPath));
+	return true;
 }
 
 void Workspace::InvalidateHover2d()

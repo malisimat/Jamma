@@ -117,7 +117,7 @@ namespace audio
 		void ReleaseRigSnapshotsBefore(std::uint64_t revision);
 		// Called by the job owner to reclaim snapshots after callback leases end.
 		void CollectRetiredSnapshots();
-		void PublishAudition(std::shared_ptr<const engine::AuditionMix> mix) { _audition.store(std::move(mix)); }
+		void PublishAudition(std::shared_ptr<const engine::AuditionMix> mix);
 		void PublishGroupMuteApplication(std::shared_ptr<const engine::GroupMuteApplication> application);
 		std::uint64_t GroupMuteReceipt() const noexcept { return _groupMuteReceipt.load(std::memory_order_acquire); }
 		std::uint64_t AppliedRigRevision() const noexcept

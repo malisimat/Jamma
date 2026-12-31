@@ -154,6 +154,16 @@ namespace io
 		return _midiRouter.ConnectedSerialDeviceIds();
 	}
 
+	void IoInputSubsystem::ObserveAuditionKey(const actions::KeyAction& action) noexcept
+	{
+		// A native press may be released in another window before the next pump.
+		// Remember the delivered edge even if the hook has already seen both.
+		if (!_ownsGlobalKeyHook || (action.KeyChar != VK_F11 && action.KeyChar != VK_F12)) return;
+		for (std::size_t i = 0; i < std::size(GlobalKeys); ++i)
+			if (GlobalKeys[i] == action.KeyChar)
+				_lastDispatchedDown[i] = action.KeyActionType == actions::KeyAction::KEY_DOWN;
+	}
+
 	bool IoInputSubsystem::PumpGlobalKeyCapture(actions::KeyAction& action) noexcept
 	{
 		if (!_ownsGlobalKeyHook) return false;

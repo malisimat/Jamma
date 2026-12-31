@@ -156,6 +156,7 @@ namespace graphics
 		void _QueueRelativePointer(utils::Position2d delta) noexcept;
 		void _FlushRelativePointer();
 		void _RestoreRawInput();
+		void _CheckPeekPointer();
 		void _ResamplePointer();
 		void _HandleRawInput(HRAWINPUT input);
 		void _HandleRawMouse(const RAWINPUT& raw);

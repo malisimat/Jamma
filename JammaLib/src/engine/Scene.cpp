@@ -1465,7 +1465,6 @@ void Scene::CommitChanges(bool prepareRackGroups)
 			}
 		}
 
-		if (_soloHeld || _peekHeld) _RefreshAuditionLocked();
 		_workspace->SynchronizeTempoPrompt(_networkService->PendingRemoteTempoPrompt());
 
         if (const auto rate = _audioEngine->ObservePlaybackRate())
@@ -1511,6 +1510,7 @@ void Scene::CommitChanges(bool prepareRackGroups)
 			if (receiver && _JobReceiverAvailableLocked(receiver))
 				receiver->OnAction(job);
 		}
+		if (_soloHeld || _peekHeld) _RefreshAuditionLocked();
 	}
 
 	// Native/plugin teardown may synchronously dispatch focus messages. Keep strong
@@ -2369,12 +2369,16 @@ void Scene::SetHover3d(std::vector<unsigned char> path, Action::Modifiers modifi
 
 void Scene::ApplyDeferredHoverUpdates()
 {
-	_workspace->ApplyDeferredHoverUpdates({ _sceneMutex, _stations }, _WorkspaceInputPresentation());
-	if (_peekHeld) { std::scoped_lock lock(_sceneMutex); _RefreshAuditionLocked(); }
+	if (_workspace->ApplyDeferredHoverUpdates({ _sceneMutex, _stations }, _WorkspaceInputPresentation()) && _peekHeld)
+	{
+		std::scoped_lock lock(_sceneMutex);
+		_RefreshAuditionLocked();
+	}
 }
 
 ActionResult Scene::OnAction(KeyAction action)
 {
+	_inputSubsystem->ObserveAuditionKey(action);
 	const bool freshLearnKey = _workspace->PrepareKeyboard(action, { _sceneMutex, _stations });
 	const bool contextual = _operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
 		_workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged();
@@ -2460,7 +2464,6 @@ std::optional<ActionResult> Scene::_HandleKeyboardCommand(gui::Workspace::Keyboa
 	{
 		std::scoped_lock lock(_sceneMutex);
 		(action.KeyChar == VK_F11 ? _soloHeld : _peekHeld) = true;
-		_RefreshAuditionLocked();
 		return ActionResult{true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
 	}
 

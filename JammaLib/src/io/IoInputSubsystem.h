@@ -55,6 +55,7 @@ namespace io
 		bool InitGlobalKeyCapture();
 		bool HasGlobalKeyCapture() const noexcept { return _ownsGlobalKeyHook; }
 		void CloseGlobalKeyCapture();
+		void ObserveAuditionKey(const actions::KeyAction& action) noexcept;
 		bool PumpGlobalKeyCapture(actions::KeyAction& action) noexcept;
 
 		void PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,

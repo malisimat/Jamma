@@ -562,7 +562,7 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 			if (revision) binding->ObservedSourceRevision = *revision;
 			binding->ObservedRelocationGeneration = relocation;
 			binding->CancelScheduledThisBlock = recoveryChanged || relocate || binding->Take->IsMuted()
-				|| binding->Take->IsCaptureCancelled();
+				|| binding->Loop->AuditionExcludedAudio || binding->Take->IsCaptureCancelled();
 			if (recoveryChanged || relocate) binding->Loop->RequestHeldFlush();
 		}
     constexpr std::size_t MappingBudget = 4u;
@@ -1024,7 +1024,8 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 		if (_chasingRoute && ((event.IsNoteOn() && binding->Held.test(slot)) ||
 			(sustainAttack && binding->AcceptedSustain.test(channel)))) continue;
 		eligible = true;
-		const bool suppressSource = binding->Take->IsMuted() || binding->Take->IsSourceLossCancelled();
+		const bool suppressSource = binding->Loop->AuditionExcludedAudio ||
+			binding->Take->IsMuted() || binding->Take->IsSourceLossCancelled();
 		if (suppressSource && release)
 			MidiDelivery::_RecoverCancelledScheduledMidi(destination,
 				MidiDelivery::_CancelScheduledMidiForOwner(destination, binding.get()));

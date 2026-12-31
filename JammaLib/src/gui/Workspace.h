@@ -189,7 +189,7 @@ namespace gui
 		std::shared_ptr<base::GuiElement> PeekTargetLocked(StationAccess access);
 		void ClearPointerPick();
 		void SetHover3d(std::vector<unsigned char> path, base::Action::Modifiers modifiers, std::optional<utils::Position2d> pointerPosition, StationAccess access, const InputPresentation& presentation);
-		void ApplyDeferredHoverUpdates(StationAccess access, const InputPresentation& presentation);
+		bool ApplyDeferredHoverUpdates(StationAccess access, const InputPresentation& presentation);
 
         void UseMaster(StationAccess access,const InputPresentation& presentation);
 		void OnSettingsHidden(const std::shared_ptr<base::GuiElement>& subtree);

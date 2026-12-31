@@ -1050,7 +1050,14 @@ namespace audio
 			_groupMuteApplication.store(nullptr);
 			_groupLatestVersion = 0u;
 		}
+		_audition.collect();
 		_groupMuteApplication.collect();
+	}
+
+	void AudioHost::PublishAudition(std::shared_ptr<const engine::AuditionMix> mix)
+	{
+		std::scoped_lock lock(_retainedRigSnapshotsMutex);
+		_audition.store(std::move(mix));
 	}
 
 	void AudioHost::PublishGroupMuteApplication(std::shared_ptr<const engine::GroupMuteApplication> application)

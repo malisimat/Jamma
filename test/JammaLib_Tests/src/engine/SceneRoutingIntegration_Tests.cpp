@@ -2247,9 +2247,10 @@ TEST_F(SceneRoutingIntegrationTest, PeekOverridesLiveSoloUntilReleaseWithoutChan
     auto first = take->AddLoop(0u, station->Id());
     auto second = take->AddLoop(1u, station->Id());
     auto other = station->AddTake();
-    other->Record({}, station->Name(), {0u}, {"Keys"});
+    other->Record({}, station->Name(), {0u, 1u}, {"Keys"});
     scene->CommitChanges();
-    ASSERT_TRUE(first && second && !other->GetMidiLoops().empty());
+    ASSERT_TRUE(first && second);
+    ASSERT_EQ(2u, other->GetMidiLoops().size());
     auto stream = other->GetMidiLoops().front();
     const auto key = [&](unsigned code, bool down) {
         actions::KeyAction action;
@@ -2277,10 +2278,17 @@ TEST_F(SceneRoutingIntegrationTest, PeekOverridesLiveSoloUntilReleaseWithoutChan
     Access::ApplyAudition(*scene);
     EXPECT_FALSE(first->AuditionExcludedAudio);
     EXPECT_TRUE(second->AuditionExcludedAudio);
-    std::vector<unsigned char> path;
-    for (auto index : second->GlobalId()) path.push_back(static_cast<unsigned char>(index + 1u));
-    scene->SetHover3d(path, base::Action::MODIFIER_NONE);
+    const auto hover = [&](const auto& item) {
+        std::vector<unsigned char> path;
+        for (auto index : item->GlobalId()) path.push_back(static_cast<unsigned char>(index + 1u));
+        scene->SetHover3d(path, base::Action::MODIFIER_NONE);
+        Access::ApplyAudition(*scene);
+    };
+    hover(stream->Model());
     key(VK_F12, true);
+    EXPECT_FALSE(stream->AuditionExcludedAudio);
+    EXPECT_TRUE(other->GetMidiLoops().back()->AuditionExcludedAudio);
+    hover(second);
     EXPECT_TRUE(first->AuditionExcludedAudio);
     EXPECT_FALSE(second->AuditionExcludedAudio);
     EXPECT_FALSE(station->AuditionExcludedAudio);

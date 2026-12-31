@@ -522,15 +522,7 @@ void Window::Render()
 	// non-audio lock is held. Drain only after that call and its lock unwind.
 	ProcessDeferredInputLoss();
 
-	// A popup or another window can cover a stationary pointer without a move.
-	POINT cursor{};
-	if (_scene->PeekHeld() && _wnd && _cachedCursorPosition &&
-		(!GetCursorPos(&cursor) || WindowFromPoint(cursor) != _wnd))
-	{
-		_cachedCursorPosition.reset();
-		_forcePick = true;
-		_scene->OnPointerLeave();
-	}
+	if (_scene->PeekHeld()) _CheckPeekPointer();
 	const bool needsPick = (_hover3dDirty || _forcePick) && _cachedCursorPosition.has_value();
 	if (needsPick)
 	{
@@ -899,6 +891,7 @@ ActionResult Window::OnAction(KeyAction keyAction)
 {
 	SceneDispatchScope dispatch(*this);
 	_FlushRelativePointer();
+	if (keyAction.KeyChar == VK_F12 && keyAction.KeyActionType == KeyAction::KEY_DOWN) _CheckPeekPointer();
 	if (!keyAction.IsSynthetic)
 	{
 		const bool cameraTrigger = _scene->IsCameraTriggerKey(keyAction.KeyChar);
@@ -1712,6 +1705,26 @@ void Window::_RestoreRawInput()
 				}
 	}
 	_previousRawMouse.reset();
+}
+
+void Window::_CheckPeekPointer()
+{
+	// Another window can cover or uncover a stationary pointer without a move.
+	if (!_wnd || HasRelativePointer()) return;
+	POINT cursor{};
+	RECT client{};
+	const bool inside = GetCursorPos(&cursor) && WindowFromPoint(cursor) == _wnd &&
+		ScreenToClient(_wnd, &cursor) && GetClientRect(_wnd, &client) && PtInRect(&client, cursor);
+	if (inside)
+	{
+		if (!_cachedCursorPosition) _ResamplePointer();
+	}
+	else if (_cachedCursorPosition)
+	{
+		_cachedCursorPosition.reset();
+		_forcePick = true;
+		_scene->OnPointerLeave();
+	}
 }
 
 void Window::_ResamplePointer()
