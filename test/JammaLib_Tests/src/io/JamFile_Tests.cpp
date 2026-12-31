@@ -1572,6 +1572,9 @@ TEST(JamFile, MasterOutputGainRoundTripsWithoutAnFxRackAndDefaultsToUnity)
 		const auto restored = JamFile::FromStream(std::move(bytes));
 		ASSERT_TRUE(restored);
 		EXPECT_FLOAT_EQ(restored->MasterOutputGain, gain);
+		EXPECT_EQ(restored->FormatMajor, 0u);
+		EXPECT_EQ(restored->FormatMinor, 3u);
+		EXPECT_EQ(restored->FormatPatch, 0u);
 	}
 }
 

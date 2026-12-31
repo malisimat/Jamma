@@ -148,11 +148,6 @@ namespace engine
         static gui::RuntimeDialogChoice PumpReaperWarning(Scene& scene)
         {
             auto effects = scene._ControlEffects();
-            effects.CaptureProject = [capture = effects.CaptureProject](unsigned int rate) {
-                auto project = capture(rate);
-                project.Omissions.emplace_back("Xkey uses Freeze");
-                return project;
-            };
             auto& control = scene._operation;
             control.PumpOnWindow({scene._sceneMutex, scene._stations}, effects, false);
             if (control._reaperChoice) EXPECT_FALSE(control.HoldsWriter());
@@ -4325,6 +4320,10 @@ TEST_F(SceneRoutingIntegrationTest, ReaperWarningWaitsForGuiDecisionWithPlayback
     take->CommitChanges();
     scene->CommitChanges();
     Access::SetProjectGrid(*scene);
+    auto& audio = Access::Program(*scene);
+    auto master = std::make_shared<vst::VstChain>();
+    master->AddSlot(std::make_shared<RoutingStereoEffect>());
+    ASSERT_TRUE(audio.Master.Publish(master, 48000u, 128u));
     scene->Controls().SetCurrentJamPath(L"prior/keys.jam");
     unsigned picks = 0;
     Access::PickDirectory(*scene, [&](const auto&) { ++picks; return destination.Path.wstring(); });
@@ -5131,6 +5130,23 @@ TEST_F(SceneRoutingIntegrationTest, ReopenedStationPrintUsesFinalMidiGridBeforeF
 		EXPECT_TRUE(project.Stations.front().Takes.front().Leaves.at(0).Midi);
 		EXPECT_TRUE(std::ranges::any_of(project.Omissions, [](const auto& warning) { return warning.contains("Freeze"); }));
 		EXPECT_TRUE(std::ranges::any_of(project.Omissions, [](const auto& warning) { return warning.contains("MIDI may be silent"); }));
+		const auto hasReturn = [](const auto& snapshot) {
+			return std::ranges::any_of(snapshot.Omissions, [](const auto& warning) { return warning.contains("FX A"); });
+		};
+		EXPECT_FALSE(hasReturn(project));
+		auto fx = std::make_shared<vst::VstChain>();
+		fx->AddSlot(std::make_shared<RoutingStereoEffect>());
+		ASSERT_TRUE(exportHost.Fx.Publish(fx, format.SampleRate, 128u));
+		const auto originalSend = restored->FxSend.Value();
+		restored->FxSend.Set(0.5f);
+		const auto wet = io::ProjectCapture::Capture({restored}, mutex, grid, exportHost,
+			format.SampleRate, [] { return false; });
+		EXPECT_TRUE(hasReturn(wet));
+		exportHost.Fx.Current()->Enabled = false;
+		const auto bypassed = io::ProjectCapture::Capture({restored}, mutex, grid, exportHost,
+			format.SampleRate, [] { return false; });
+		EXPECT_FALSE(hasReturn(bypassed));
+		restored->FxSend.Set(originalSend);
 		EXPECT_TRUE(rack->Freeze().Frozen());
 		ScopedMuteDirectory second("resaved-print-");
 		ASSERT_TRUE(Access::Export(*scene, second.Path.wstring()));

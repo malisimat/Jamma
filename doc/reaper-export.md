@@ -6,6 +6,8 @@ Finish recording, pending edits and mute previews first. Use **Stay local** and 
 
 If a rack uses **Freeze**, Jamma lists the omissions in its own dialog after restoring playback. Choose **Export** to write the captured project, or **Cancel** to leave the destination untouched. REAPER gets the editable sources and available plug-ins. The frozen audio stays in Jamma. When the original instrument is missing, the exported MIDI may be silent until you assign an instrument in REAPER. Cancelling leaves the Jam and its prints intact.
 
+An enabled **Global FX (FX A)** or **Master** rack also triggers an omission warning. REAPER receives the local material without those inserts, sends or the shared return. Recheck levels before playback, especially if you use a Master limiter. The hardware **Master out** listening fader stays in Jamma.
+
 ## Translation decisions
 
 - Beat one is the start of the current local master interval. Master speed is the applied global rate, audio take speed is the reciprocal recording rate, and both pitch-preservation switches are off. Each float WAV lasts exactly one logical loop. Each channel's tail blends into the end of its recorded lead-in using the same Hann window and sample count as live playback (20 samples by default). A zero fade leaves the tail untouched. The blend repeats with the source, so REAPER item fades stay off and no timeline padding is needed. The original Jam stays unchanged. Live interpolation and spectral processing are also absent.
