@@ -1389,7 +1389,7 @@ std::optional<midi::ArpPattern> JamFile::Reader::ReadArp(const Json::JsonValue& 
 	const auto delay = Json::GetUnsigned(*object, "firstCellDelay");
 	if ((!retrigger && Json::Field(*object, "retrigger")) || (!start && Json::Field(*object, "startStep"))
 		|| (!delay && Json::Field(*object, "firstCellDelay"))) return {};
-	pattern.Retrigger = retrigger.value_or(false);
+	pattern.Retrigger = retrigger && *retrigger;
 	pattern.StartStep = start.value_or(0);
 	pattern.FirstCellDelay = delay.value_or(0);
 	for (const auto& column : *steps)
