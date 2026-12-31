@@ -1155,7 +1155,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 		&& !_camera.IsBackgroundDragging() && !_isSceneTouching && !_focusManager.IsEditingText())
 	{
 		std::scoped_lock lock(access.Mutex);
-		if (auto rack = _UpdateVstCtrlHoverLocked(access.Stations, true))
+		if (auto rack = _UpdateVstCtrlHoverLocked(access.Stations, true); rack && _vstCtrlHover)
 		{
 			_interaction.OnCtrlModifierChanged(false, action.GetActionTime(),
 				InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
@@ -1381,11 +1381,11 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 		const bool enabled = _ctrlHeld && !_popupManager.IsOpen() && !_editor->IsEngaged()
 			&& !presentation.RigSaveDialogOpen && !_focusManager.IsEditingText() && !_pointer.Captured()
 			&& !_interaction.OwnsPointer() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
-		const bool rackHovered = _UpdateVstCtrlHoverLocked(access.Stations, enabled) != nullptr;
-		if (rackHovered || (enabled && !_interaction.EditModeActive()))
-			_interaction.OnCtrlModifierChanged(!rackHovered, action.GetActionTime(),
+		const bool stripVisible = _UpdateVstCtrlHoverLocked(access.Stations, enabled) != nullptr;
+		if (stripVisible || (enabled && !_interaction.EditModeActive()))
+			_interaction.OnCtrlModifierChanged(!stripVisible, action.GetActionTime(),
 				InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
-		if (rackHovered)
+		if (_vstCtrlHover)
 		{
 			_stationControls.CancelBinPress();
 			return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
@@ -2014,8 +2014,8 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 			std::scoped_lock lock(access.Mutex);
 			const bool rackCtrl = !_move.Captured() && _ctrlHeld && !contextualText && !_editor->IsEngaged() &&
 				!_interaction.OwnsPointer() && !_pointer.Captured() && !_camera.IsBackgroundDragging() && !_isSceneTouching;
-			_UpdateVstCtrlHoverLocked(access.Stations, rackCtrl);
-			_interaction.OnCtrlModifierChanged(_ctrlHeld && !contextualText && !_vstCtrlHover && !hudCapture, action.GetActionTime(),
+			const bool stripVisible = _UpdateVstCtrlHoverLocked(access.Stations, rackCtrl) != nullptr;
+			_interaction.OnCtrlModifierChanged(_ctrlHeld && !contextualText && !stripVisible && !hudCapture, action.GetActionTime(),
 				InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 		}
 		if (_ctrlHeld && !wasCtrlHeld && !contextualText && !(*_editor).IsEngaged() && !_vstCtrlHover && !hudCapture)
@@ -2230,11 +2230,16 @@ GuiVstRack* Workspace::_UpdateVstCtrlHoverLocked(
 	const std::vector<std::shared_ptr<engine::Station>>& stations, bool enabled)
 {
 	GuiVstRack* hovered = nullptr;
+	GuiVstRack* retained = nullptr;
 	_VisitVstRacksLocked(stations, [&](GuiVstRack& rack) {
 		if (rack.UpdateStreamHover(rack.GlobalToLocal(_cursorPos), enabled && !hovered)) hovered = &rack;
+		else if (rack.StreamControlsVisible()) retained = &rack;
 	});
+	if (hovered && retained) retained->UpdateStreamHover({}, false);
+	// A retained strip suppresses the quantiser fade. Only a hit owns the
+	// pointer and hides the Station controls.
 	_vstCtrlHover = hovered != nullptr;
-	return hovered;
+	return hovered ? hovered : retained;
 }
 
 void Workspace::_VisitVstRacksLocked(const std::vector<std::shared_ptr<Station>>& stations,

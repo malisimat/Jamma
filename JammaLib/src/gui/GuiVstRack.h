@@ -116,6 +116,7 @@ namespace gui
 		void RefreshStreamLabels();
 		static bool CanToggleStreams(const vst::IVstPlugin& plugin) noexcept;
 		bool UpdateStreamHover(utils::Position2d point, bool enabled);
+		bool StreamControlsVisible() const noexcept { return _streamRow.has_value(); }
 		bool StreamPressActive() const noexcept { return bool(_streamPress); }
 		void BuildInteractionGeometry(std::vector<CableInteraction::Endpoint>& endpoints,
 			std::vector<CableInteraction::Cable>& cables) const;

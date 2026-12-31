@@ -963,9 +963,10 @@ bool GuiVstRack::UpdateStreamHover(Position2d point, bool enabled)
 		_streamPress.reset();
 		_consumeRelease = true;
 	}
-	if (_streamPress || (enabled && _streamRow && clip.Contains(global) && _OverSlotStrip(*_streamRow, global)))
+	const bool available = enabled && IsPresented() && IsEnabled() && !_drag && !_slotMove;
+	if (_streamPress || (available && _streamRow && clip.Contains(global) && _OverSlotStrip(*_streamRow, global)))
 		next = _streamRow;
-	else if (enabled && IsPresented() && IsEnabled() && !_drag && !_slotMove && clip.Contains(global))
+	else if (available && clip.Contains(global))
 	{
 		for (std::size_t i = 0u; i < _model.Slots.size(); ++i)
 		{
@@ -979,6 +980,9 @@ bool GuiVstRack::UpdateStreamHover(Position2d point, bool enabled)
 			}
 		}
 	}
+	// Retain the last strip while Ctrl is held without claiming a miss as a hit.
+	const bool hit = next.has_value();
+	if (!hit && available) next = _streamRow;
 	if (_streamRow && _streamRow != next)
 		for (auto& button : _rows[*_streamRow].StreamButtons) button->SetVisible(false);
 	if (_streamRow != next)
@@ -1011,7 +1015,7 @@ bool GuiVstRack::UpdateStreamHover(Position2d point, bool enabled)
 			button->ApplyHoverState(button->IsEnabled() && button->HitTest(button->GlobalToLocal(global)));
 		}
 	}
-	return _streamRow.has_value();
+	return hit;
 }
 
 void GuiVstRack::MovePointer(TouchMoveAction action)

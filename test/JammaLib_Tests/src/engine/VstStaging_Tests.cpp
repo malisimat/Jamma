@@ -1063,7 +1063,12 @@ TEST(VstStaging, RackStripScrollRevealsWholeControlsAndRestoresOffset)
 			EXPECT_LE(origin.X + static_cast<int>(control->GetSize().Width), clip.Right);
 			EXPECT_LE(origin.Y + static_cast<int>(control->GetSize().Height), clip.Top);
 		}
+		// Leaving the rack while Ctrl is down keeps the controls, without claiming the pointer.
+		EXPECT_FALSE(rack->UpdateStreamHover({-100, -100}, true));
+		EXPECT_TRUE(rack->SlotControl(6u, Kind::WriteTemplate)->IsVisible());
+		EXPECT_GT(scroll->ScrollOffset(), 0);
 		EXPECT_FALSE(rack->UpdateStreamHover({}, false));
+		EXPECT_FALSE(rack->SlotControl(6u, Kind::WriteTemplate)->IsVisible());
 		EXPECT_EQ(0, scroll->ScrollOffset());
 		rack->DetachGuiOwnershipForRetirement();
 	}
