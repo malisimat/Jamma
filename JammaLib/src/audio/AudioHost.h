@@ -34,6 +34,7 @@ namespace engine
 	struct RigSnapshot;
 	class SourceLossIntegrationTestAccess;
 	struct GroupMuteApplication;
+	struct AuditionMix;
 }
 
 namespace audio
@@ -121,6 +122,7 @@ namespace audio
 		void ReleaseRigSnapshotsBefore(std::uint64_t revision);
 		// Called by the job owner to reclaim snapshots after callback leases end.
 		void CollectRetiredSnapshots();
+		void PublishAudition(std::shared_ptr<const engine::AuditionMix> mix);
 		void PublishGroupMuteApplication(std::shared_ptr<const engine::GroupMuteApplication> application);
 		std::uint64_t GroupMuteReceipt() const noexcept { return _groupMuteReceipt.load(std::memory_order_acquire); }
 		std::uint64_t AppliedRigRevision() const noexcept
@@ -337,6 +339,7 @@ namespace audio
 		void _AdoptRecordedMasterReferenceAtAudioBoundary(
 			std::span<const engine::Station* const> candidates) noexcept;
 		void ApplyPendingRigSnapshotAtAudioBoundary() noexcept;
+		void ApplyAuditionAtAudioBoundary() noexcept;
 		void ApplyPendingGroupMuteAtAudioBoundary() noexcept;
 		void ApplyBorrowedGroupMuteAtAudioBoundary(const engine::GroupMuteApplication* application) noexcept;
 		void PublishRigTriggerTransitionAtAudioBoundary() noexcept;
@@ -497,6 +500,8 @@ namespace audio
 		base::PublishedAudioSnapshot<const StationInventory> _audioStations;
 		// Serialized job writes; audio borrows transiently and publishes receipt.
 		// Reclaim application references off callback. Stop reader before teardown.
+		base::PublishedAudioSnapshot<const engine::AuditionMix> _audition;
+		base::PublishedAudioSnapshot<const engine::AuditionMix>::Lease _appliedAudition;
 		base::PublishedAudioSnapshot<const engine::GroupMuteApplication> _groupMuteApplication;
 		std::uint64_t _groupLatestVersion = 0u; // writer only, under retention mutex
 		std::uint64_t _groupAppliedVersion = 0u; // audio only

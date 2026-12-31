@@ -1999,11 +1999,16 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 	const auto& unmatched = quantised ? snapshot.QuantisedUnmatchedStarts : snapshot.RawUnmatchedStarts;
 	const auto offset = sample % snapshot.LoopLengthSamps;
 	bool accepted = true;
-	for (std::size_t i = 0u; offset > 0u && i < (quantised ? snapshot.PlaybackEventCount : snapshot.EventCount); ++i)
+	for (std::size_t i = 0u; (routeChase || offset > 0u) && i < (quantised ? snapshot.PlaybackEventCount : snapshot.EventCount); ++i)
+	{
 		if (events[i].sampleOffset < offset)
 			AdvanceChaseState(state, events[i], unmatched[i],
 				quantised ? snapshot.QuantisedContinuationRoots[i] : 0u,
-			quantised ? snapshot.PlaybackOwners[i] : snapshot.RawOwners[i]);
+				quantised ? snapshot.PlaybackOwners[i] : snapshot.RawOwners[i]);
+		// Buffered releases sort before same-sample attacks. Never chase an ending voice.
+		else if (routeChase && events[i].sampleOffset == offset && events[i].IsNoteOff())
+			state.Held.reset(NoteSlot(events[i].Channel(), events[i].data1));
+	}
 	// The circular head includes the tail pedal. Let an event exactly at
 	// the cursor speak for itself, without an extra transient or duplicate.
 	if (state.HasPedal)

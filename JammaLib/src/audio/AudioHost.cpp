@@ -1069,7 +1069,14 @@ namespace audio
 			_groupMuteApplication.store(nullptr);
 			_groupLatestVersion = 0u;
 		}
+		_audition.collect();
 		_groupMuteApplication.collect();
+	}
+
+	void AudioHost::PublishAudition(std::shared_ptr<const engine::AuditionMix> mix)
+	{
+		std::scoped_lock lock(_retainedRigSnapshotsMutex);
+		_audition.store(std::move(mix));
 	}
 
 	void AudioHost::PublishGroupMuteApplication(std::shared_ptr<const engine::GroupMuteApplication> application)
@@ -1624,6 +1631,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		auto stations = _audioStations.borrow();
 		if (stations.ReadSucceeded()) _lastAudioStations = std::move(stations);
 		ApplyPendingGroupMuteAtAudioBoundary();
+		ApplyAuditionAtAudioBoundary();
 		return true;
 	}
 
@@ -1655,6 +1663,15 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 				return;
 			}
 		}
+	}
+
+	void AudioHost::ApplyAuditionAtAudioBoundary() noexcept
+	{
+		auto next = _audition.borrow();
+		if (!next.ReadSucceeded() || next.get() == _appliedAudition.get()) return;
+		if (_appliedAudition) _appliedAudition->ApplyAudio(false);
+		_appliedAudition = std::move(next);
+		if (_appliedAudition) _appliedAudition->ApplyAudio(true);
 	}
 
 	void AudioHost::ApplyPendingGroupMuteAtAudioBoundary() noexcept
@@ -1777,6 +1794,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		std::span<const Station* const> recordedMasterCandidates;
 		const auto* stationsSnapshotValue = _SelectStationsForCallback(&recordedMasterCandidates);
 		ApplyPendingGroupMuteAtAudioBoundary();
+		ApplyAuditionAtAudioBoundary();
 		const auto& stations = stationsSnapshotValue ? *stationsSnapshotValue : _emptyStations;
 		auto* timingClock = _lastAudioTimingClock.get();
         auto retainFrom = blockStartSample > _rateHistoryWindow ? blockStartSample - _rateHistoryWindow : 0u;

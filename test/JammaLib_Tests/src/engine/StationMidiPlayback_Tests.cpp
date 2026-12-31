@@ -319,6 +319,97 @@ TEST(StationMidiInstrument, RecordedMidiIsDelayedWhileLiveInputIsImmediate)
 	EXPECT_FALSE(plugin->RealtimeFlags[2]);
 }
 
+TEST(StationMidiInstrument, AuditionRetiresOnlyTheExcludedRouteAndChasesStillHeldNotesOnReturn)
+{
+	auto station = MakeStation("audition");
+	auto plugin = AddPlugin(station, L"fake-audition.dll");
+	auto take = MakeMidiTake("siblings");
+	take->Record({}, station->Name(), {0u}, {"first", "second"});
+	take->Play(0u, 1600u, 0u);
+	const auto& streams = take->GetMidiLoops();
+	ASSERT_EQ(2u, streams.size());
+	const std::array first{MidiEvent{0u, 0xb0u, 64u, 127u}, MidiEvent::MakeNoteOn(8u, 0u, 60u, 100u),
+		MidiEvent::MakeNoteOn(16u, 0u, 65u, 100u), MidiEvent::MakeNoteOn(320u, 0u, 67u, 100u),
+		MidiEvent::MakeNoteOff(336u, 0u, 67u), MidiEvent{430u, 0xb0u, 64u, 0u},
+		MidiEvent::MakeNoteOn(440u, 0u, 68u, 100u), MidiEvent::MakeNoteOff(470u, 0u, 65u),
+		MidiEvent::MakeNoteOff(512u, 0u, 68u), MidiEvent::MakeNoteOff(840u, 0u, 60u)};
+	const std::array second{MidiEvent::MakeNoteOn(16u, 0u, 65u, 100u), MidiEvent::MakeNoteOn(320u, 0u, 62u, 100u),
+		MidiEvent{400u, 0x90u, 62u, 0u}, MidiEvent::MakeNoteOff(480u, 0u, 65u)};
+	streams[0]->ReplaceRecordedEvents(first.data(), first.size(), 1600u);
+	streams[1]->ReplaceRecordedEvents(second.data(), second.size(), 1600u);
+	station->AddTake(take);
+	station->CommitChanges();
+	ASSERT_TRUE(station->ConfigureRecordedMidiCompensation(256u));
+	for (auto sample : {0u, 128u, 256u}) RenderStationBlock(station, sample);
+	auto& events = plugin->ProcessedEvents;
+	ASSERT_EQ(4u, events.size());
+	events.clear();
+	streams[0]->AuditionExcludedAudio = true;
+	plugin->MaxAcceptedPerBlock = 1u; // Pedal up accepted, note-off needs retry.
+	RenderStationBlock(station, 384u);
+	ASSERT_EQ(1u, events.size());
+	EXPECT_EQ(0xb0u, events[0].MessageType());
+	EXPECT_EQ(64u, events[0].data1);
+	EXPECT_EQ(0u, events[0].data2);
+	streams[0]->AuditionExcludedAudio = false;
+	plugin->MaxAcceptedPerBlock = 100u;
+	for (auto sample : {512u, 640u, 768u, 896u, 1024u}) RenderStationBlock(station, sample);
+	// 67 was fully buffered and cancelled. 65 still had a sibling owner.
+	ASSERT_EQ(8u, events.size());
+	const auto check = [&](unsigned index, unsigned sample, unsigned pitch, bool attack) {
+		EXPECT_EQ(sample, events[index].sampleOffset);
+		EXPECT_EQ(pitch, events[index].data1);
+		EXPECT_TRUE(attack ? events[index].IsNoteOn() : events[index].IsNoteOff());
+	};
+	check(1, 512, 60, false);
+	check(2, 576, 62, true);
+	check(3, 656, 62, false);
+	check(4, 736, 65, false);
+	// Reconstruct the physical pedal value before the delayed attack.
+	EXPECT_TRUE(events[5].IsSustain());
+	EXPECT_EQ(0u, events[5].data2);
+	EXPECT_EQ(768u, events[5].sampleOffset);
+	check(6, 768, 60, true);
+	check(7, 1096, 60, false);
+}
+
+TEST(StationMidiInstrument, AuditionReturnChasesExactPedalBeforeHeldAttackAndRespectsBoundaryLift)
+{
+	for (const auto lift : {256u, 300u})
+	{
+		auto station = MakeStation("audition-pedal");
+		auto plugin = AddPlugin(station, L"audition-pedal.dll");
+		auto take = MakeMidiTake("recorded");
+		take->Record({}, station->Name(), {0u}, {"Keys"});
+		take->Play(0u, 1024u, 0u);
+		auto stream = take->GetMidiLoops().at(0);
+		const std::array source{MidiEvent{0u, 0xb0u, 64u, 93u}, MidiEvent::MakeNoteOn(8u, 0u, 60u, 100u),
+			MidiEvent{lift, 0xb0u, 64u, 23u}, MidiEvent::MakeNoteOff(340u, 0u, 60u)};
+		stream->ReplaceRecordedEvents(source.data(), source.size(), 1024u);
+		station->AddTake(take);
+		station->CommitChanges();
+		RenderStationBlock(station, 0u);
+		stream->AuditionExcludedAudio = true;
+		RenderStationBlock(station, 128u);
+		auto& events = plugin->ProcessedEvents;
+		events.clear();
+		stream->AuditionExcludedAudio = false;
+		RenderStationBlock(station, 256u);
+		const auto midGesture = lift > 256u;
+		ASSERT_EQ(midGesture ? 4u : 3u, events.size());
+		if (midGesture)
+		{
+			EXPECT_TRUE(events.front().IsSustain());
+			EXPECT_EQ(93u, events.front().data2);
+		}
+		EXPECT_EQ(1, std::ranges::count_if(events, [](const auto& event) { return event.IsNoteOn(); }));
+		EXPECT_EQ(1, std::ranges::count_if(events, [lift](const auto& event) {
+			return event.IsSustain() && event.data2 == 23u && event.sampleOffset == lift;
+		}));
+		EXPECT_TRUE(events.back().IsNoteOff());
+	}
+}
+
 TEST(StationMidiInstrument, DisconnectingChannelCableCancelsDelayedMidiAndPreservesOtherOwners)
 {
 	for (const auto disconnectSample : {128u, 384u})

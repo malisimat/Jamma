@@ -67,7 +67,7 @@ namespace io
         {
             // Both edges must reach ordinary trigger matching in normal performance.
             // Reserve keys owned by camera/editor/channel/group/automation shortcuts too.
-            if (key == 0u || key >= 256u || (key >= 112u && key <= 120u) ||
+            if (key == 0u || key >= 256u || (key >= 112u && key <= 120u) || key == 122u || key == 123u ||
                 (key >= 160u && key <= 165u)) return false;
             switch (key)
             {

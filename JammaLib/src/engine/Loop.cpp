@@ -1019,7 +1019,8 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		if (IsMuted()) rackOutputDelay->Clear();
 		else rackOutputDelay->Process(tempBuf, rendered);
 	}
-	if (!bounceWriter) _mixer->WriteBlock(dest, tempBuf, rendered, nullptr, nullptr, gainTarget,
+	if (!bounceWriter) _mixer->WriteBlock(dest, tempBuf, rendered, nullptr, nullptr,
+		AuditionExcludedAudio ? &AudioMixer::Silence : gainTarget,
 		route ? route->Wiring.get() : nullptr);
 	else bounceWriter->WriteBlock(dest, tempBuf, rendered, route ? route->Channel : LoopChannel());
 }

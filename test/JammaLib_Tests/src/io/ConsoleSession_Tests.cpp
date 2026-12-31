@@ -275,7 +275,7 @@ TEST(ConsoleCommand, QueuedSubmissionUsesReplacementOwner)
 }
 TEST(ConsoleCommand, ConsoleFocusSwallowsPressesButReleasesForwardedHolds)
 {
-	for (const unsigned key : { 0x2d, 0x21, 0x22 })
+	for (const unsigned key : { 0x2d, 0x21, 0x22, 0x7a, 0x7b })
 	{
 		console::GlobalKeyGate gate;
 		EXPECT_TRUE(gate.Forward(key, true, false));
@@ -291,7 +291,7 @@ TEST(ConsoleCommand, ConsoleFocusSwallowsPressesButReleasesForwardedHolds)
 
 TEST(ConsoleCommand, NativeMainPressGetsReleaseWhenConsoleActivatesBeforeGlobalPump)
 {
-	for (const unsigned key : { 0x2d, 0x21, 0x22 })
+	for (const unsigned key : { 0x2d, 0x21, 0x22, 0x7a, 0x7b })
 	{
 		console::GlobalKeyGate gate;
 		EXPECT_TRUE(gate.Observe(key, true, false, true, false));
@@ -304,7 +304,7 @@ TEST(ConsoleCommand, NativeMainPressGetsReleaseWhenConsoleActivatesBeforeGlobalP
 }
 TEST(ConsoleCommand, ConsolePressCannotLeakNativeOrGlobalActionsAfterFocusTransfer)
 {
-	for (const unsigned key : { 0x2d, 0x21, 0x22 })
+	for (const unsigned key : { 0x2d, 0x21, 0x22, 0x7a, 0x7b })
 	{
 		console::GlobalKeyGate gate;
 		EXPECT_TRUE(gate.Observe(key, true, true, false, false));
@@ -313,7 +313,7 @@ TEST(ConsoleCommand, ConsolePressCannotLeakNativeOrGlobalActionsAfterFocusTransf
 		EXPECT_FALSE(gate.Observe(key, false, false, true, false));
 		EXPECT_FALSE(gate.Forward(key, false, false));
 		EXPECT_TRUE(gate.Observe(key, true, false, true, false));
-		EXPECT_TRUE(gate.Forward(key, true, false));
+		EXPECT_EQ(gate.Forward(key, true, false), key < 0x7a);
 		EXPECT_TRUE(gate.Observe(key, false, false, true, false));
 		EXPECT_FALSE(gate.Forward(key, false, false));
 	}
@@ -343,7 +343,7 @@ TEST(ConsoleCommand, CompletedNativeHoldCannotCreateLaterConsoleReleaseAction)
 
 TEST(ConsoleCommand, NativeMainHoldStillReleasesAfterConsoleAndMainFocusRoundTrip)
 {
-	for (const unsigned key : { 0x2d, 0x21, 0x22 })
+	for (const unsigned key : { 0x2d, 0x21, 0x22, 0x7a, 0x7b })
 	{
 		console::GlobalKeyGate gate;
 		EXPECT_TRUE(gate.Observe(key, true, false, true, false));

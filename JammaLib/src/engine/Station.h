@@ -115,6 +115,7 @@ namespace engine
 		// Presentation query: callers serialize take membership with the scene lock.
 		bool AllTakesMuted() const;
 		bool HasFrozenRack() const;
+		bool AuditionExcludedAudio = false; // Audio thread only.
 		bool IsMuted() const override { return RetainedMuted(); }
 		bool RetainedMuted() const noexcept { return _retainedMute->load(std::memory_order_acquire); }
 		void SetRetainedMuted(bool muted) noexcept { _retainedMute->store(muted, std::memory_order_release); }

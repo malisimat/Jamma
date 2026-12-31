@@ -402,6 +402,11 @@ namespace engine
         }
         static bool SelectionPreviewActive(const Scene& scene)
         { return BackgroundPreview(scene) == gui::SceneSelector::BackgroundCommand::SelectAll; }
+        static void SelectionSlot(Scene& scene, GroupCommand command)
+        {
+            std::scoped_lock lock(scene._sceneMutex);
+            scene._ExecuteGroupCommandLocked(true, command, 1u);
+        }
         static void SelectTakeDepth(Scene& scene) { scene._workspace->UpdateSelectDepth(Scene::VIEW_LOOPTAKE, { scene._sceneMutex, scene._stations }, scene._WorkspaceInputPresentation()); }
         static void RefreshRackVisibility(Scene& scene)
         {
@@ -2838,7 +2843,13 @@ TEST_F(SceneRoutingIntegrationTest, PluginFocusLossDefersSceneEntryUntilStateCal
     window.OnAction(control);
     ASSERT_TRUE(engine::SourceLossIntegrationTestAccess::ControlHeld(*scene));
     engine::SourceLossIntegrationTestAccess::OpenKeyboardModal(*scene);
-    actions::KeyAction modalKey; modalKey.KeyChar = 76u; modalKey.KeyActionType = actions::KeyAction::KEY_DOWN;
+    actions::KeyAction modalKey;
+    modalKey.KeyChar = VK_F12;
+    window.OnAction(modalKey);
+    EXPECT_FALSE(scene->PeekHeld());
+    modalKey.KeyActionType = actions::KeyAction::KEY_UP;
+    window.OnAction(modalKey);
+    modalKey.KeyChar = 76u; modalKey.KeyActionType = actions::KeyAction::KEY_DOWN;
     window.OnAction(modalKey);
     engine::SourceLossIntegrationTestAccess::CloseKeyboardModal(*scene);
     modalKey.KeyActionType = actions::KeyAction::KEY_UP;
@@ -2943,6 +2954,99 @@ TEST_F(SceneRoutingIntegrationTest, GroupFunctionKeyAndFocusLossDoNotReachConfig
     EXPECT_EQ(trigger->GetState(), engine::TRIGSTATE_DEFAULT);
     EXPECT_TRUE(trigger->GetTakes().empty());
     EXPECT_TRUE(scene->SnapshotStations()[0]->GetLoopTakeSnapshot().empty());
+}
+
+TEST_F(SceneRoutingIntegrationTest, PeekOverridesLiveSoloUntilReleaseWithoutChangingMutes)
+{
+    using Access = engine::SourceLossIntegrationTestAccess;
+    auto scene = FreshScene({ Station("Local") }, {});
+    ASSERT_TRUE(scene);
+    scene->SetSize({800, 600});
+    auto station = scene->SnapshotStations().front();
+    auto take = station->AddTake();
+    auto first = take->AddLoop(0u, station->Id());
+    auto second = take->AddLoop(1u, station->Id());
+    auto other = station->AddTake();
+    other->Record({}, station->Name(), {0u, 1u}, {"Keys"});
+    scene->CommitChanges();
+    ASSERT_TRUE(first && second);
+    ASSERT_EQ(2u, other->GetMidiLoops().size());
+    auto stream = other->GetMidiLoops().front();
+    const auto key = [&](unsigned code, bool down) {
+        actions::KeyAction action;
+        action.KeyChar = code;
+        action.KeyActionType = down ? actions::KeyAction::KEY_DOWN : actions::KeyAction::KEY_UP;
+        scene->OnAction(action);
+        Access::AudioBoundary(*scene);
+    };
+    station->Select();
+    take->SetGroupSelected(true);
+    first->Select();
+    second->DeSelect();
+    other->SetGroupSelected(false);
+    Access::SetDepth(*scene, base::DEPTH_STATION);
+    key(VK_F11, true);
+    EXPECT_FALSE(stream->AuditionExcludedAudio);
+    Access::SetDepth(*scene, base::DEPTH_LOOPTAKE);
+    scene->CommitChanges();
+    Access::AudioBoundary(*scene);
+    EXPECT_TRUE(stream->AuditionExcludedAudio);
+    EXPECT_FALSE(second->AuditionExcludedAudio);
+    Access::SetDepth(*scene, base::DEPTH_LOOP);
+    Access::SelectionSlot(*scene, engine::GroupCommand::Store);
+    scene->CommitChanges();
+    Access::AudioBoundary(*scene);
+    EXPECT_FALSE(first->AuditionExcludedAudio);
+    EXPECT_TRUE(second->AuditionExcludedAudio);
+    const auto hover = [&](const auto& item) {
+        std::vector<unsigned char> path;
+        for (auto index : item->GlobalId()) path.push_back(static_cast<unsigned char>(index + 1u));
+        scene->SetHover3d(path, base::Action::MODIFIER_NONE);
+        Access::AudioBoundary(*scene);
+    };
+    hover(stream->Model());
+    key(VK_F12, true);
+    EXPECT_FALSE(stream->AuditionExcludedAudio);
+    EXPECT_TRUE(other->GetMidiLoops().back()->AuditionExcludedAudio);
+    hover(second);
+    EXPECT_TRUE(first->AuditionExcludedAudio);
+    EXPECT_FALSE(second->AuditionExcludedAudio);
+    EXPECT_FALSE(station->AuditionExcludedAudio);
+    EXPECT_FALSE(take->AuditionExcludedAudio);
+    for (auto depth : {base::DEPTH_LOOPTAKE, base::DEPTH_STATION})
+    {
+        Access::SetDepth(*scene, depth);
+        scene->CommitChanges();
+        Access::AudioBoundary(*scene);
+        EXPECT_FALSE(first->AuditionExcludedAudio);
+        EXPECT_EQ(stream->AuditionExcludedAudio, depth == base::DEPTH_LOOPTAKE);
+    }
+    scene->OnPointerLeave();
+    Access::AudioBoundary(*scene);
+    EXPECT_TRUE(station->AuditionExcludedAudio);
+    first->DeSelect();
+    Access::SelectionSlot(*scene, engine::GroupCommand::RecallOrStore);
+    second->Mute();
+    Access::OpenKeyboardModal(*scene);
+    key(VK_F12, false);
+    EXPECT_FALSE(scene->PeekHeld());
+    Access::CloseKeyboardModal(*scene);
+    EXPECT_FALSE(first->AuditionExcludedAudio);
+    EXPECT_TRUE(second->AuditionExcludedAudio);
+    scene->OnInputFocusLost(); // Focused fallback without a hook.
+    Access::AudioBoundary(*scene);
+    EXPECT_FALSE(second->AuditionExcludedAudio);
+    EXPECT_TRUE(second->IsMuted());
+    key(VK_F11, false);
+
+    Access::OpenKeyboardModal(*scene);
+    key(VK_F12, true);
+    EXPECT_FALSE(scene->PeekHeld());
+    Access::CloseKeyboardModal(*scene);
+    scene->OnInputFocusLost(); // The blocked press is released outside Jamma.
+    key(VK_F12, true);
+    EXPECT_TRUE(scene->PeekHeld());
+    key(VK_F12, false);
 }
 
 TEST_F(SceneRoutingIntegrationTest, InWindowItemMiddlePaintUsesSelectionThresholdWithoutGlobalCapture)

@@ -271,7 +271,10 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 					state.NewBindings.push_back(binding);
 				}
 				PreparedPlaybackDestination prepared{index, 0u};
-				prepared.AudioLoop = state.Racks[destinationRacks[index]].Loop.get();
+				const auto& rack = state.Racks[destinationRacks[index]];
+				prepared.AudioLoop = rack.Loop.get();
+				prepared.TakeOutput = rack.Take != nullptr;
+				prepared.StreamOutput = rack.MidiStreamOwner;
 				if (shared != group.SharedTemplateRoutes.end() && shared->Channel < 16u)
 					prepared.Channels = static_cast<std::uint16_t>(1u << shared->Channel);
 				else
@@ -509,7 +512,7 @@ void MidiDelivery::_RecoverCancelledScheduledMidi(MidiDestination& destination,
 			destination.PendingReleases.set(slot);
 }
 
-void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& state, std::uint32_t blockStartSample, bool forceCancel) noexcept
+void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& state, std::uint32_t blockStartSample, bool forceCancel, bool stationExcluded) noexcept
 {
 	// Retired plugins are outside the active chain; their future notes must never drain.
 	for (const auto& destination : state.RetiredMidiDestinations)
@@ -538,8 +541,18 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 				binding->RetryRouteChase = false;
 				binding->AcceptedSustain.reset();
 			}
-			const auto channels = static_cast<std::uint16_t>(printed || (route.AudioLoop && route.AudioLoop->IsMuted())
-				? 0u : route.Channels);
+			// Keep instruments running behind a closed output fader. Only a shared,
+			// audible bus needs to retire this stream's notes, pedal and queued events.
+			const bool isolatedByAudio = stationExcluded || route.StreamOutput ||
+				(route.TakeOutput && binding->Take->AuditionExcludedAudio) ||
+				(route.AudioLoop && route.AudioLoop->AuditionExcludedAudio);
+			const bool blocked = binding->Loop->AuditionExcludedAudio && !isolatedByAudio;
+			const auto channels = static_cast<std::uint16_t>(printed || blocked ||
+				(route.AudioLoop && route.AudioLoop->IsMuted()) ? 0u : route.Channels);
+			if (blocked) binding->AcceptedSustain.reset();
+			if (binding->AuditionBlocked && channels && !binding->WaitForLiveRelease)
+				binding->RetryRouteChase = true;
+			binding->AuditionBlocked = blocked;
 			auto removed = static_cast<std::uint16_t>(binding->AllowedChannels & ~channels);
 			for (auto channel = 0u; channel < 16u; ++channel)
 				if (binding->AppliedRetirements[channel] != route.Retirements[channel])
@@ -552,7 +565,8 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 			// still owns the release. A synthetic live attack would strand it.
 			if (channels && !binding->WaitForLiveRelease && binding->Take->IsPunchMuted())
 				binding->RetryRouteChase = true;
-			if (removed)
+			if (removed && (binding->AudibleSlotCount || binding->AudibleSustain.any() ||
+				binding->AcceptedSustain.any() || binding->Held.any()))
 			{
 				// Channel cables retire only this binding's removed channels. A source-wide
 				// flush would also release surviving channels and fanout destinations.
@@ -1055,7 +1069,9 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 			(sustainAttack && binding->AcceptedSustain.test(channel)))) continue;
 		eligible = true;
 		const bool suppressSource = binding->Take->IsMuted() || binding->Take->IsSourceLossCancelled();
-		if (suppressSource && release)
+		// Block-start invalidation may have left only sibling events in this heap.
+		// Cancelling again drops audible ownership before the immediate off can run.
+		if (suppressSource && release && binding->QueuedEvents.load(std::memory_order_relaxed) != 0u)
 			MidiDelivery::_RecoverCancelledScheduledMidi(destination,
 				MidiDelivery::_CancelScheduledMidiForOwner(destination, binding.get()));
 		// A newly connected route never accepted the press. A fanout
@@ -1179,7 +1195,7 @@ void MidiDelivery::BeginRetiredBlock(const PreparedState& state,
 void MidiDelivery::ProcessBlock(const PreparedState& state,
 	std::span<float* const> instrumentPtrs, const std::atomic<bool>& membershipRemoving,
 	unsigned int sampsToRead,
-	std::uint32_t blockStartSample, bool discontinuity) noexcept
+	std::uint32_t blockStartSample, bool discontinuity, bool stationExcluded) noexcept
 {
 	if (discontinuity)
 	{
@@ -1262,7 +1278,7 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 		destination->BlockSustainAtStart = destination->PluginSustain;
 		destination->BlockTouched.reset();
 	}
-	_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, discontinuity);
+	_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, discontinuity, stationExcluded);
 	constexpr auto MaxLiveMidiEventsPerBlock = 64u;
 	// Reserve work for ingress even when many removed bindings need releases.
 	constexpr auto MaxBoundaryReleaseWork = MaxLiveMidiEventsPerBlock / 2u;

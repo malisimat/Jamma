@@ -151,6 +151,8 @@ namespace engine
 		virtual void InitResources(resources::ResourceLib& resourceLib, bool forceInit) override;
 		void InitReceivers();
 		void AddChild(std::shared_ptr<base::GuiElement> child);
+		void OnPointerLeave();
+		bool PeekHeld() const noexcept { return _peekHeld; }
 		void SetHover3d(std::vector<unsigned char> path, base::Action::Modifiers modifiers,
 			std::optional<utils::Position2d> pointerPosition = std::nullopt);
 		unsigned int Width() const { return _sizeParams.Size.Width; }
@@ -295,6 +297,7 @@ namespace engine
 		void _OnAudio(float* inBuffer,
 			float* outBuffer,
 			unsigned int numSamps);
+		void _RefreshAuditionLocked();
 		void _PublishGroupMuteApplication(std::shared_ptr<const GroupMuteApplication> application);
 		void _ExecuteGroupCommandLocked(bool selection, GroupCommand command, std::size_t slot);
 		GroupTargetKind _GroupSelectionDepthLocked() const;
@@ -404,6 +407,8 @@ namespace engine
 		std::atomic_bool _quantisationInputResetRequested{ false };
 		io::JamFile::GlobalMidiQuantState _globalMidiQuantState = io::JamFile::GlobalMidiQuantState::Mixed;
 		double _transportOffsetLoopFrac = 0.0;
+		bool _soloHeld = false, _peekHeld = false; // UI owner
+		std::shared_ptr<const AuditionMix> _audition;
 		PerformanceGroupController _performanceGroups; // scene mutex, never audio
 		ContextualKeyboardInput _contextualKeyboard; // Window thread only; no callback state.
 		ninjam::NinjamTimingDiagnosticPresenter _ninjamDiagnosticPresenter;

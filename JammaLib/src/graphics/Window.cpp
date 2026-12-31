@@ -418,6 +418,11 @@ void Window::Resize(Size2d size)
 	SceneDispatchScope dispatch(*this);
 	if (HasRelativePointer() || size.Width == 0 || size.Height == 0) CancelMouseCapture();
 
+	if (!size.Width || !size.Height)
+	{
+		_cachedCursorPosition.reset();
+		_scene->OnPointerLeave();
+	}
 	_config.Size = size;
 	_UpdateCameraEligibility();
 	if (_config.State == WINDOWED && size.Width > 0 && size.Height > 0)
@@ -522,6 +527,7 @@ void Window::Render()
 	// non-audio lock is held. Drain only after that call and its lock unwind.
 	ProcessDeferredInputLoss();
 
+	if (_scene->PeekHeld()) _CheckPeekPointer();
 	const bool needsPick = (_hover3dDirty || _forcePick) && _cachedCursorPosition.has_value();
 	if (needsPick)
 	{
@@ -890,6 +896,7 @@ ActionResult Window::OnAction(KeyAction keyAction)
 {
 	SceneDispatchScope dispatch(*this);
 	_FlushRelativePointer();
+	if (keyAction.KeyChar == VK_F12 && keyAction.KeyActionType == KeyAction::KEY_DOWN) _CheckPeekPointer();
 	if (!keyAction.IsSynthetic)
 	{
 		const bool cameraTrigger = _scene->IsCameraTriggerKey(keyAction.KeyChar);
@@ -1216,7 +1223,7 @@ bool Window::_DeferNativeSceneMessage(HWND hwnd, UINT message, WPARAM wParam, LP
 	case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
 	case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
 	case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
-	case WM_MOUSEMOVE: case WM_MOUSEWHEEL:
+	case WM_MOUSEMOVE: case WM_MOUSEWHEEL: case WM_MOUSELEAVE:
 	case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
 		if (_deferredNativeOverflow) return true;
 		if (message == WM_MOUSEMOVE && _deferredNativeMessageCount != 0u)
@@ -1444,7 +1451,10 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 	}
 	case WM_MOUSELEAVE:
 	{
-		std::cout << "Left Client Area...\n";
+		window->SetTrackingMouse(false);
+		window->_cachedCursorPosition.reset();
+		window->_forcePick = true;
+		window->_scene->OnPointerLeave();
 		return 0;
 	}
 	case WM_INPUT:
@@ -1700,6 +1710,26 @@ void Window::_RestoreRawInput()
 				}
 	}
 	_previousRawMouse.reset();
+}
+
+void Window::_CheckPeekPointer()
+{
+	// Another window can cover or uncover a stationary pointer without a move.
+	if (!_wnd || HasRelativePointer()) return;
+	POINT cursor{};
+	RECT client{};
+	const bool inside = GetCursorPos(&cursor) && WindowFromPoint(cursor) == _wnd &&
+		ScreenToClient(_wnd, &cursor) && GetClientRect(_wnd, &client) && PtInRect(&client, cursor);
+	if (inside)
+	{
+		if (!_cachedCursorPosition) _ResamplePointer();
+	}
+	else if (_cachedCursorPosition)
+	{
+		_cachedCursorPosition.reset();
+		_forcePick = true;
+		_scene->OnPointerLeave();
+	}
 }
 
 void Window::_ResamplePointer()

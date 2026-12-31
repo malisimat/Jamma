@@ -1500,6 +1500,24 @@ void Workspace::_SelectAllLocalLocked(StationAccess access)
 	HierarchySelection::SelectAllLocal(HierarchySelection::BorrowLocked(access.Stations), _selector->CurrentSelectDepth());
 }
 
+std::shared_ptr<GuiElement> Workspace::PeekTargetLocked(StationAccess access)
+{
+	// The selector accounts for overlays. Re-truncate the original pick when depth
+	// changes, and never let a recycled child index substitute a different object.
+	if (_move.Captured() || _vstCtrlHover || PopupOpen() || _editor->IsEngaged() || _pickCovered || _hoverPath3d.size() <= SelectionDepth()) return {};
+	auto picked = _hoverElement3d.lock();
+	if (!picked || picked != _ChildFromPathLocked(_hoverPath3d, access)) return {};
+	return _ChildFromPathLocked(SceneSelector::PathAtDepth(_hoverPath3d, SelectionDepth() + 1u), access);
+}
+
+void Workspace::ClearPointerPick()
+{
+	_hoverPath3d.clear();
+	_hoverElement3d.reset();
+	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);
+	InvalidateHover2d();
+}
+
 void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifiers modifiers, std::optional<utils::Position2d> pointerPosition, StationAccess access, const InputPresentation& presentation)
 {
 	if (_ctrlHeld || _move.Captured() || _editor->IsEngaged() || _selector->OwnsBackgroundClick())
@@ -1556,12 +1574,12 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 
 	elementPath = SceneSelector::PathAtDepth(elementPath, _selector->CurrentSelectDepth() + 1);
 	// Panels and rack controls own the pointer even when the 3D picker sees a model behind them.
-	if (std::any_of(guiPath.begin(), guiPath.end(), [this](const auto& element) {
+	_pickCovered = std::any_of(guiPath.begin(), guiPath.end(), [this](const auto& element) {
 		const auto shared = element.lock();
 		return nullptr != std::dynamic_pointer_cast<GuiRack>(shared) ||
 			shared == _mainPanel || shared == _selectionPanel || shared == _racks->StationViews();
-	}))
-		elementPath.clear();
+	});
+	if (_pickCovered) elementPath.clear();
 
 	if (elementPath != _lastLoggedHoverPath)
 	{
@@ -1603,14 +1621,14 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 	_UpdateStationQuantisation(candidate, _selector->CurrentSelectDepth(), false, access);
 }
 
-void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPresentation& presentation)
+bool Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPresentation& presentation)
 {
 	// Ctrl edits the captured targets, so pointer motion must not change their feedback.
 	if (_ctrlHeld || _move.Captured())
-		return;
+		return false;
 	// Keep active hover in sync with both deferred 2D hit-testing and latest 3D picker result.
 	if (!_pointer.HoverDirty())
-		return;
+		return false;
 
 	if (_popupManager.IsOpen())
 	{
@@ -1622,11 +1640,11 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 		}
 
 		_pointer.HoverResolved();
-		return;
+		return true;
 	}
 
 	if (_pointer.Captured() || _isSceneTouching || _selector->OwnsBackgroundClick())
-		return;
+		return false;
 
 	_pointer.HoverScratch().clear();
 	_ResolveHoverPath2d(_pointer.HoverScratch(), access);
@@ -1640,6 +1658,7 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 			shared == _mainPanel || shared == _selectionPanel;
 	});
 
+	if (guiOwnsHover) _pickCovered = true;
 	if (!nextPath.empty() && !guiOwnsHover)
 	{
 		const auto& nextShared = _pointer.HoverElements();
@@ -1692,6 +1711,7 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 	}
 
 	_pointer.CommitHover(std::move(nextPath));
+	return true;
 }
 
 void Workspace::InvalidateHierarchyPicksLocked(const std::vector<std::shared_ptr<Station>>& stations)
