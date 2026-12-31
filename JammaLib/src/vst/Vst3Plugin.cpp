@@ -64,12 +64,7 @@ public:
 	Steinberg::IPtr<Steinberg::Vst::IComponent> component;
 	Steinberg::IPtr<Steinberg::Vst::IAudioProcessor> processor;
 	Steinberg::IPtr<Steinberg::Vst::IEditController> controller;
-	// True only when controller was created via the separate IComponent2/
-	// legacy-CID fallback path in Load() and successfully initialize()'d —
-	// i.e. it is a distinct COM object from component that must receive its
-	// own terminate() exactly once. False when controller is the same
-	// object as component (obtained via component->queryInterface()),
-	// which must NOT be terminated a second time.
+	// Combined controllers share the lifetime of their component.
 	bool controllerIsSeparateObject = false;
 
 	// Explicit lifecycle state, tracked directly rather than guessed from
@@ -82,8 +77,9 @@ public:
 	bool processorProcessing = false;
 	Steinberg::IPtr<Steinberg::Vst::IConnectionPoint> componentConnection;
 	Steinberg::IPtr<Steinberg::Vst::IConnectionPoint> controllerConnection;
-	bool _connectionsDone = false; // true after connect() called in OpenEditor()
+	bool _connectionsDone = false;
 	DWORD controllerUiThreadId = 0; // Set before publication; reset with Impl teardown.
+	std::atomic<HWND> editorWindow{ nullptr };
 	Steinberg::IPtr<Steinberg::IPlugView> plugView;
 	std::unique_ptr<HostComponentHandler> componentHandler;
 	std::unique_ptr<HostPlugFrame> plugFrame;
@@ -131,6 +127,25 @@ public:
 		std::atomic_flag& _active;
 		bool _entered;
 	};
+
+	void InitializeController(const Vst3Plugin& plugin);
+
+	bool ConnectController()
+	{
+		if (_connectionsDone || !componentConnection || !controllerConnection) return false;
+		const auto c2k = componentConnection->connect(controllerConnection);
+		const auto k2c = controllerConnection->connect(componentConnection);
+		_connectionsDone = c2k == kResultOk && k2c == kResultOk;
+		// Leave a failed pair disconnected so editor attachment can safely retry.
+		if (!_connectionsDone)
+		{
+			if (c2k == kResultOk) componentConnection->disconnect(controllerConnection);
+			if (k2c == kResultOk) controllerConnection->disconnect(componentConnection);
+		}
+		std::cout << "[Vst3Plugin] ConnectionPoint connect: c2k=" << c2k
+			<< ", k2c=" << k2c << std::endl;
+		return _connectionsDone;
+	}
 
 	bool BuildParameterMaps() noexcept
 	{
@@ -215,7 +230,7 @@ public:
 		// restore and playback polls must leave the request pending for UI idle.
 		if (GetCurrentThreadId() != controllerUiThreadId)
 			return false;
-		if (!_connectionsDone && (componentConnection || controllerConnection))
+		if (!_connectionsDone && componentConnection && controllerConnection)
 			return false;
 		ControllerRebuildGuard rebuild(controllerRebuildActive);
 		if (!rebuild) return false;
@@ -416,6 +431,66 @@ bool Vst3Plugin::LoadModule(const std::wstring& path, const char* stage)
 }
 
 #ifdef JAMMA_VST3_ENABLED
+void Vst3Plugin::Impl::InitializeController(const Vst3Plugin& plugin)
+{
+	IEditController* rawController = nullptr;
+	if (component->queryInterface(IEditController::iid, (void**)&rawController) == kResultOk
+		&& rawController)
+	{
+		controller = IPtr<IEditController>(rawController, false);
+		// Same object as component: already initialized transitively by
+		// component->initialize(), no separate initialize()/terminate().
+		controllerInitialized = true;
+		std::cout << "[Vst3Plugin] Controller queryInterface: ok" << std::endl;
+	}
+	else
+	{
+		TUID controllerCid;
+		if (component->getControllerClassId(controllerCid) == kResultOk)
+		{
+			VstGlContextScope controllerGlScope;
+			if (factory->createInstance(controllerCid, IEditController::iid, (void**)&rawController) == kResultOk
+				&& rawController)
+			{
+				controller = IPtr<IEditController>(rawController, false);
+				auto initRes = controller->initialize(hostApplication);
+				std::cout << "[Vst3Plugin] Separate controller created, initialize=" << initRes << std::endl;
+
+				if (initRes == kResultOk)
+				{
+					controllerIsSeparateObject = true;
+					controllerInitialized = true;
+				}
+				else
+				{
+					// Failed initialize: tear down and continue processor-only
+					// rather than leaving a half-initialized controller object
+					// that would later receive a spurious terminate() (or none
+					// at all — either is a lifecycle bug).
+					std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(plugin._requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(plugin._resolvedModulePath) << "\" [Vst3Plugin] Separate controller initialize() failed; continuing processor-only" << std::endl;
+					controller->terminate();
+					controller = nullptr;
+				}
+			}
+		}
+	}
+
+	if (!controller)
+		std::cout << "[Vst3Plugin] No controller available (editor may not open)" << std::endl;
+	else
+	{
+		controller->setComponentHandler(componentHandler.get());
+	}
+
+	if (!controllerIsSeparateObject) return;
+	IConnectionPoint* processorPoint = nullptr;
+	IConnectionPoint* controllerPoint = nullptr;
+	if (component->queryInterface(IConnectionPoint::iid, (void**)&processorPoint) == kResultOk)
+		componentConnection = IPtr<IConnectionPoint>(processorPoint, false);
+	if (controller->queryInterface(IConnectionPoint::iid, (void**)&controllerPoint) == kResultOk)
+		controllerConnection = IPtr<IConnectionPoint>(controllerPoint, false);
+}
+
 IPtr<IPluginFactory> Vst3Plugin::Impl::GetModuleFactory(const Vst3Plugin& plugin, const char* stage)
 {
 	using GetFactoryProc = IPluginFactory* (PLUGIN_API*)();
@@ -556,6 +631,10 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 	}
 	_impl->componentInitialized = true;
 	_impl->controllerUiThreadId = GetCurrentThreadId();
+	// Connection can populate or change the parameter list. Do it before worker
+	// handoff, parameter discovery and state restore, even with no editor open.
+	_impl->InitializeController(*this);
+	_impl->ConnectController();
 
 	std::cout << "[Vst3Plugin] PreInit: success — factory, component, and initialize on main thread, plugin=" << _name << std::endl;
 	return true;
@@ -884,62 +963,11 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	_impl->processData.processContext = &_impl->processContext;
 	_impl->inputParameterChanges->BeginBlock();
 
-	// 10. Optionally retrieve IEditController (may be the same object or separate)
-	IEditController* rawController = nullptr;
-	if (_impl->component->queryInterface(IEditController::iid, (void**)&rawController) == kResultOk
-		&& rawController)
+	// Direct loads without UI preinitialization defer connection until editor open.
+	if (!_impl->controller && !componentWasPreInitialized)
+		_impl->InitializeController(*this);
+	if (_impl->controller)
 	{
-		_impl->controller = IPtr<IEditController>(rawController, false);
-		// Same object as component: already initialized transitively by
-		// component->initialize() above, no separate initialize()/terminate().
-		_impl->controllerInitialized = true;
-		std::cout << "[Vst3Plugin] Controller queryInterface: ok" << std::endl;
-	}
-	else
-	{
-		// Try separate controller via IComponent2 CID
-		// (This path is only needed for old-style VST3 plugins that separate
-		// the component and the controller into distinct CIDs.)
-		// For now we just leave _controller null — OpenEditor will be a no-op.
-		TUID controllerCid;
-		if (_impl->component->getControllerClassId(controllerCid) == kResultOk)
-		{
-			VstGlContextScope controllerGlScope;
-			if (factory->createInstance(controllerCid, IEditController::iid, (void**)&rawController) == kResultOk
-				&& rawController)
-			{
-				_impl->controller = IPtr<IEditController>(rawController, false);
-				auto initRes = _impl->controller->initialize(_impl->hostApplication);
-				std::cout << "[Vst3Plugin] Separate controller created, initialize=" << initRes << std::endl;
-
-				if (initRes == kResultOk)
-				{
-					_impl->controllerIsSeparateObject = true;
-					_impl->controllerInitialized = true;
-				}
-				else
-				{
-					// Failed initialize: tear down and continue processor-only
-					// rather than leaving a half-initialized controller object
-					// that would later receive a spurious terminate() (or none
-					// at all — either is a lifecycle bug).
-					std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] Separate controller initialize() failed; continuing processor-only" << std::endl;
-					_impl->controller->terminate();
-					_impl->controller = nullptr;
-				}
-			}
-		}
-	}
-
-	if (!_impl->controller)
-		std::cout << "[Vst3Plugin] No controller available (editor may not open)" << std::endl;
-	else
-	{
-		if (!_impl->BuildParameterMaps())
-			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
-		else ControlMapChanged();
-		_impl->controller->setComponentHandler(_impl->componentHandler.get());
-
 		IMidiMapping* rawMidiMapping = nullptr;
 		if (_impl->controller->queryInterface(IMidiMapping::iid, (void**)&rawMidiMapping) == kResultOk
 			&& rawMidiMapping)
@@ -949,24 +977,9 @@ bool Vst3Plugin::Load(const std::wstring& path,
 			_impl->midiMapRebuildRequested.store(true, std::memory_order_release);
 			std::cout << "[Vst3Plugin] IMidiMapping available; mapping refresh requested" << std::endl;
 		}
-	}
-
-	// Defer connect() to OpenEditor() on the main thread.
-	// Calling it here can route editor work through the job thread and hang attached().
-	if (_impl->controller)
-	{
-		IConnectionPoint* rawComponentConn = nullptr;
-		IConnectionPoint* rawControllerConn = nullptr;
-		if (_impl->component->queryInterface(IConnectionPoint::iid, (void**)&rawComponentConn) == kResultOk && rawComponentConn)
-			_impl->componentConnection = IPtr<IConnectionPoint>(rawComponentConn, false);
-
-		if (_impl->controller->queryInterface(IConnectionPoint::iid, (void**)&rawControllerConn) == kResultOk && rawControllerConn)
-			_impl->controllerConnection = IPtr<IConnectionPoint>(rawControllerConn, false);
-
-		if (_impl->componentConnection && _impl->controllerConnection)
-			std::cout << "[Vst3Plugin] ConnectionPoint available, will connect in OpenEditor()" << std::endl;
-		else
-			std::cout << "[Vst3Plugin] ConnectionPoint not available on component/controller" << std::endl;
+		if (!_impl->BuildParameterMaps())
+			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
+		else ControlMapChanged();
 	}
 
 	_latencySamples.store(_midiOnly ? 0 : static_cast<int>(std::min<std::uint32_t>(
@@ -1055,12 +1068,13 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 	_impl->processorProcessing = false;
 	_impl->componentActive = false;
 
-	if (_impl->componentConnection && _impl->controllerConnection)
+	if (_impl->_connectionsDone)
 	{
 		_impl->componentConnection->disconnect(_impl->controllerConnection);
 		_impl->controllerConnection->disconnect(_impl->componentConnection);
 	}
 	_impl->_connectionsDone = false;
+	_impl->editorWindow.store(nullptr);
 	_impl->controllerUiThreadId = 0;
 
 	if (_impl->controller)
@@ -1070,14 +1084,7 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 
 	_impl->processor = nullptr;
 
-	// A separately-initialized controller (the IComponent2/legacy fallback
-	// path in Load()) owns its own lifecycle and must receive terminate()
-	// exactly once. A controller obtained via component->queryInterface() is
-	// the same underlying object as the component and must NOT be terminated
-	// again here — component->terminate() below already covers it. Guard on
-	// controllerInitialized too so a controller whose initialize() failed
-	// (already terminated/released at the failure site in Load()) can never
-	// be terminated a second time here.
+	// Only a separately initialized controller needs its own terminate call.
 	if (_impl->controller && _impl->controllerIsSeparateObject && _impl->controllerInitialized)
 		_impl->controller->terminate();
 	_impl->controller = nullptr;
@@ -1492,9 +1499,17 @@ void Vst3Plugin::OnControllerEdit(std::uint32_t paramId, float normalizedValue) 
 	if (!_impl->TryGetHostIndexForParamId(static_cast<ParamID>(paramId), hostIndex))
 		return; // Unknown to Jamma: enqueued above, nothing to publish.
 
-	if (GetCurrentThreadId() == _impl->controllerUiThreadId && !_editorOpening.load() &&
-		_impl->plugView && _impl->activeGestureCount == 1 && _impl->activeGestureParamIds[0] == paramId &&
-		std::isfinite(normalizedValue)) EditorGesture(paramId);
+	// Startup restore can initialize the controller on a different thread from the editor.
+	const auto window = _impl->editorWindow.load();
+	if (window && !_editorOpening.load() && std::isfinite(normalizedValue) &&
+		GetCurrentThreadId() == GetWindowThreadProcessId(window, nullptr))
+	{
+		const bool singleEdit = _impl->activeGestureCount == 1 && _impl->activeGestureParamIds[0] == paramId;
+		// Some editors send performEdit alone. Require a foreground drag in that case.
+		const bool dragging = !_impl->activeGestureCount && (GetKeyState(VK_LBUTTON) & 0x8000) &&
+			GetForegroundWindow() == GetAncestor(window, GA_ROOT);
+		if (singleEdit || dragging) EditorGesture(paramId);
+	}
 	PublishLastTouchedParameter(this, hostIndex, clamped);
 #else
 	(void)paramId;
@@ -1658,13 +1673,11 @@ bool Vst3Plugin::OpenEditor(HWND parentHwnd)
 	// Connect on the main thread before createView().
 	// Some plugins require this to expose the editor, and doing it on the job
 	// thread can hang attached().
-	if (!_impl->_connectionsDone && _impl->componentConnection && _impl->controllerConnection)
+	if (_impl->ConnectController())
 	{
-		auto c2k = _impl->componentConnection->connect(_impl->controllerConnection);
-		auto k2c = _impl->controllerConnection->connect(_impl->componentConnection);
-		_impl->_connectionsDone = c2k == kResultOk && k2c == kResultOk;
-		std::cout << "[Vst3Plugin] ConnectionPoint connect: c2k=" << c2k
-			<< ", k2c=" << k2c << std::endl;
+		// Published racks rebuild under the exclusive poll guard.
+		_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
+		_impl->paramValuesRefreshRequested.store(true, std::memory_order_release);
 	}
 	// Build before createView: MIDI mapping does not depend on editor success.
 	if (_impl->midiMapping && !_impl->RebuildMidiControllerMap())
@@ -1715,6 +1728,8 @@ bool Vst3Plugin::OpenEditor(HWND parentHwnd)
 		};
 	}
 
+	_impl->activeGestureCount = 0;
+	_impl->editorWindow.store(parentHwnd);
 	std::cout << "[Vst3Plugin] OpenEditor success: size=" << _editorSize.Width << "x" << _editorSize.Height << std::endl;
 
 	return true;
@@ -1737,6 +1752,7 @@ void Vst3Plugin::CloseEditor()
 	std::lock_guard<std::mutex> pollLock(_controllerPollMutex);
 	if (_impl && _impl->plugView)
 	{
+		_impl->editorWindow.store(nullptr);
 		// removed() may switch the current GL context; restore ours after.
 		VstGlContextScope glScope;
 		_impl->plugView->setFrame(nullptr);
