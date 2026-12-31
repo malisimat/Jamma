@@ -908,6 +908,13 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	const auto grid = gui::ArpControls::LessonBounds({1600, 1200});
 	const auto close = gui::ArpControls::LessonCloseBounds({1600, 1200});
 	const utils::Position2d learn{grid.Left + 5, close.Bottom + 5};
+	auto& live = right->LiveArpeggiator();
+	test::MidiLoopCapturingOutputSink sink;
+	live.Begin({0, 400}, 0, 1, sink);
+	for (int pitch : {60, 64, 67})
+		ASSERT_TRUE(live.Accept(midi::MidiEvent::MakeNoteOn(0, 0, pitch, 90), live.InputRevision("Keys", 0), sink));
+	live.End(100, sink);
+	ASSERT_EQ(3u, live.Settings()->ResolvedPattern().Count);
 	// The fourth quarter of the grid is the spare column for a three-step phrase.
 	ASSERT_TRUE(click({grid.Left + 260, grid.Top - 3}, 2));
 	EXPECT_EQ(4u, right->LiveArpeggiator().Settings()->Pattern.Count);

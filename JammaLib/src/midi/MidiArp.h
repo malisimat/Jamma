@@ -13,6 +13,8 @@ namespace midi
 		std::array<std::uint8_t, 11> Velocity{};
 		// Zero follows the phrase gate. Overrides belong to a single rank.
 		std::array<std::uint8_t, 11> Gate{};
+		// A rising phrase wraps its display every eleven rows, but keeps ascending.
+		std::uint8_t RankOffset = 0;
 		unsigned GateAt(unsigned rank, unsigned fallback) const noexcept { return Gate[rank] ? Gate[rank] : fallback; }
 		bool HasOverrides() const noexcept;
 		bool Valid() const noexcept;
@@ -30,9 +32,19 @@ namespace midi
 		// Fraction of a cell until the first boundary at capture (millionths).
 		unsigned FirstCellDelay = 0; // Legacy file field. Playback follows the take's transport grid.
 		bool Valid() const noexcept;
+		static ArpPattern Rising(unsigned count) noexcept;
 		bool operator==(const ArpPattern&) const = default;
 		bool HasOverrides() const noexcept;
 		void CycleGate() noexcept;
+	};
+
+	// Pitches are distinct and sorted, just like the ranks in the editor.
+	struct ArpChord
+	{
+		std::array<std::uint8_t, 32> Notes{};
+		unsigned Count = 0;
+		std::uint8_t Source(unsigned rank) const noexcept { return Notes[rank % Count]; }
+		std::uint8_t Pitch(unsigned rank) const noexcept;
 	};
 
 	struct ArpLesson

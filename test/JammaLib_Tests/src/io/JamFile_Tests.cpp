@@ -984,7 +984,7 @@ TEST(JamFile, MidiStreamOverridesRoundTripAndAbsentFieldsInherit)
 	first.Arp->Retrigger = true;
 	first.Arp->StartStep = 1;
 	first.Arp->FirstCellDelay = 370000;
-	first.Arp->Steps[0] = {5, {1, 0, 127}, {25, 0, 100}};
+	first.Arp->Steps[0] = {5, {1, 0, 127}, {25, 0, 100}, 11};
 	take.MidiStreams.push_back(first);
 	take.MidiStreams.push_back({ "second.jmid", 1u, "device", 480u, 0u });
 	station.LoopTakes.push_back(take);
@@ -998,7 +998,7 @@ TEST(JamFile, MidiStreamOverridesRoundTripAndAbsentFieldsInherit)
 	const auto& streams = restored->Stations[0].LoopTakes[0].MidiStreams;
 	EXPECT_EQ(first.Arp, streams[0].Arp);
 	EXPECT_FALSE(streams[1].Arp);
-	for (const std::string key : {"mask", "version", "gate", "gates"})
+	for (const std::string key : {"mask", "version", "gate", "gates", "rankOffset"})
 	{
 		auto invalid = saved;
 		const auto at = invalid.find("\"" + key + "\"", invalid.find("\"arp\""));

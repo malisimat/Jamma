@@ -18,6 +18,13 @@ namespace midi
 		MidiQuantisationFraction Fraction = MidiQuantisationFraction::Quarter;
 		std::uint64_t Revision = 0, InputRevision = 0, TimingRevision = 0;
 		bool Playing() const noexcept { return Pattern.Enabled && Pattern.Count; }
+		ArpPattern ResolvedPattern() const noexcept;
+		void ReplacePattern(const ArpPattern& pattern)
+		{
+			Pattern = pattern;
+			_fresh = false;
+			_starter.reset();
+		}
 		static LiveArpSettings Rising(const std::string& device);
 		bool Matches(std::string_view device, unsigned channel) const noexcept
 		{
@@ -27,6 +34,9 @@ namespace midi
 		friend class LiveArp;
 		// Prepared off the callback. Only the audio reader mutates voice state.
 		struct Keyboard;
+		struct Starter;
+		bool _fresh = false;
+		std::shared_ptr<Starter> _starter;
 		std::shared_ptr<std::vector<Keyboard>> _keyboards;
 	};
 

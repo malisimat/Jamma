@@ -31,13 +31,39 @@ void ArpPattern::CycleGate() noexcept
 
 bool ArpStep::Valid() const noexcept
 {
-	if (Mask >= 2048) return false;
+	if (Mask >= 2048 || RankOffset > 22 || RankOffset % Velocity.size()) return false;
 	for (unsigned i = 0; i < Velocity.size(); ++i)
 	{
 		if (Velocity[i] > 127 || (Velocity[i] != 0) != ((Mask & (1u << i)) != 0)) return false;
 		if (Gate[i] && (!Velocity[i] || !ArpGate::Valid(Gate[i]))) return false;
 	}
 	return true;
+}
+
+ArpPattern ArpPattern::Rising(unsigned count) noexcept
+{
+	ArpPattern pattern;
+	pattern.Retrigger = true;
+	pattern.Count = std::min(count, static_cast<unsigned>(pattern.Steps.size()));
+	for (unsigned i = 0; i < pattern.Count; ++i)
+	{
+		auto& step = pattern.Steps[i];
+		const auto row = i % step.Velocity.size();
+		step.RankOffset = static_cast<std::uint8_t>(i - row);
+		step.Mask = static_cast<std::uint16_t>(1u << row);
+		step.Velocity[row] = 60;
+	}
+	return pattern;
+}
+
+std::uint8_t ArpChord::Pitch(unsigned rank) const noexcept
+{
+	if (rank < Count) return Notes[rank];
+	// Start each repetition above the highest key, even for open voicings.
+	const unsigned stride = 12 * (1 + (Notes[Count - 1] - Notes[0]) / 12);
+	unsigned pitch = Source(rank) + (rank / Count) * stride;
+	if (pitch > 127) pitch -= 12 * ((pitch - 116) / 12);
+	return static_cast<std::uint8_t>(pitch);
 }
 
 bool ArpPattern::Valid() const noexcept
@@ -201,31 +227,39 @@ bool ArpCompiler::Compile(const ArpPattern& pattern, const MidiQuantisationSetti
 		const auto& step = pattern.Steps[phrase];
 		phrase = (phrase + 1) % pattern.Count;
 		const auto first = voices.size();
-		unsigned rank = 0;
-		for (unsigned pitch = 0; pitch < 128 && rank < 11 && step.Mask; ++pitch)
+		ArpChord chord;
+		std::array<unsigned, 32> slots{};
+		for (unsigned pitch = 0; pitch < 128 && chord.Count < chord.Notes.size() && step.Mask; ++pitch)
 			for (unsigned ch = 0; ch < 16; ++ch)
 			{
 				const auto slot = ch * 128 + pitch;
 				if (!sounding[slot]) continue;
-				if (const auto velocity = step.Velocity[rank++])
-				{
-					if (voices.size() == 4096) return false;
-					const auto gate = step.GateAt(rank - 1, pattern.Gate);
-					const auto duration = std::max<std::int64_t>(1, ((next - start) * gate + 50) / 100);
-					voices.push_back({MidiEvent::MakeNoteOn(rotate(start + shift),
-						static_cast<std::uint8_t>(ch), static_cast<std::uint8_t>(pitch), velocity),
-						static_cast<std::uint32_t>(std::min<std::int64_t>(duration, end - start)), keys[slot].Owner});
-				}
+				slots[chord.Count] = slot;
+				chord.Notes[chord.Count++] = static_cast<std::uint8_t>(pitch);
 				break;
 			}
+		std::array<unsigned, 11> sources{};
+		for (unsigned row = 0; chord.Count && row < step.Velocity.size(); ++row)
+		{
+			const auto velocity = step.Velocity[row];
+			if (!velocity) continue;
+			if (voices.size() == 4096) return false;
+			const unsigned rank = step.RankOffset + row;
+			const auto slot = slots[rank % chord.Count];
+			sources[voices.size() - first] = slot;
+			const auto gate = step.GateAt(row, pattern.Gate);
+			const auto duration = std::max<std::int64_t>(1, ((next - start) * gate + 50) / 100);
+			voices.push_back({MidiEvent::MakeNoteOn(rotate(start + shift),
+				static_cast<std::uint8_t>(slot / 128), chord.Pitch(rank), velocity),
+				static_cast<std::uint32_t>(std::min<std::int64_t>(duration, end - start)), keys[slot].Owner});
+		}
 		while (cursor < source.size() && source[cursor].Event.sampleOffset < end)
 		{
 			const auto at = source[cursor].Event.sampleOffset;
 			apply(source[cursor++]);
 			for (auto i = first; i < voices.size(); ++i)
 			{
-				const auto& e = voices[i].Attack;
-				if (!sounding[e.Channel() * 128u + e.data1])
+				if (!sounding[sources[i - first]])
 					voices[i].Duration = std::min(voices[i].Duration, static_cast<std::uint32_t>(at - start));
 			}
 		}

@@ -45,7 +45,7 @@ void ArpControls::Target::SetDivision(MidiQuantisationFraction fraction) const
 
 ArpControls::Pattern ArpControls::Target::Current() const
 {
-	if (Live) return LiveSettings().Pattern;
+	if (Live) return LiveSettings().ResolvedPattern();
 	if (auto loop = Stream.lock()) return loop->Arp();
 	return {};
 }
@@ -73,7 +73,13 @@ bool ArpControls::Target::Apply(const Pattern& value) const
 	{
 		if (!bus) return false;
 		auto settings = LiveSettings();
-		if (value) settings.Pattern = *value;
+		if (value)
+		{
+			auto current = settings.ResolvedPattern();
+			current.Enabled = value->Enabled;
+			if (*value == current) settings.Pattern.Enabled = value->Enabled;
+			else settings.ReplacePattern(*value);
+		}
 		else settings.Pattern.Enabled = false;
 		bus->LiveArpeggiator().Set(std::move(settings));
 		return true;
@@ -493,7 +499,7 @@ ArpPattern ArpControls::GridPattern() const
 		if (auto pattern = _target->Current()) return *pattern;
 		if (_input)
 		{
-			auto pattern = LiveArpSettings::Rising(_target->Device).Pattern;
+			auto pattern = ArpPattern::Rising(3);
 			pattern.Retrigger = false;
 			return pattern;
 		}
@@ -584,7 +590,7 @@ void ArpControls::CopyToLive(const Target& row)
 	const auto found = std::ranges::find_if(_live, [&](const Target& t) { return t.Bus.lock() == bus; });
 	if (found == _live.end()) { Notify("Connect a MIDI input to this Station"); return; }
 	auto settings = found->LiveSettings();
-	settings.Pattern = *pattern;
+	settings.ReplacePattern(*pattern);
 	settings.Pattern.StartStep = settings.Pattern.FirstCellDelay = 0;
 	settings.Pattern.Enabled = settings.Pattern.Retrigger = true;
 	settings.Fraction = take->ResolvedMidiQuantisation().Fraction;
@@ -638,7 +644,7 @@ void ArpControls::Run(const Hit& hit)
 	if (hit.Action == Command::Live)
 	{
 		if (!std::ranges::any_of(_live, [&](const Target& t) { return t.Same(hit.Row); })) return;
-		auto pattern = hit.Row.LiveSettings().Pattern;
+		auto pattern = hit.Row.LiveSettings().ResolvedPattern();
 		pattern.Enabled = !pattern.Enabled;
 		Cancel();
 		Change(hit.Row, pattern);
@@ -937,10 +943,10 @@ void ArpControls::Init(resources::ResourceLib& lib, bool force)
 		if (!_art[i]) _art[i] = std::make_shared<Shape>(p);
 		_art[i]->InitResources(lib, force);
 	}
-	for (auto& label : {&_arpLabel, &_liveLabel, &_lengthLabel, &_divisionLabel})
+	for (auto& label : {&_arpLabel, &_liveLabel, &_lengthLabel, &_divisionLabel, &_gridLabel})
 	{
 		auto p = GuiLabelParams::PanelHeader("", 480, 24);
-		if (label == &_divisionLabel) p.CenterHorizontally = true;
+		if (label == &_divisionLabel || label == &_gridLabel) p.CenterHorizontally = true;
 		p.MinSize = {0, 0};
 		p.WrapWidth = 0;
 		p.Ellipsize = true;
@@ -959,7 +965,7 @@ void ArpControls::Release()
 		button->reset();
 	}
 	for (auto& shape : _art) if (shape) shape->ReleaseResources();
-	for (auto& label : {&_arpLabel, &_liveLabel, &_lengthLabel, &_divisionLabel}) if (*label) (*label)->ReleaseResources();
+	for (auto& label : {&_arpLabel, &_liveLabel, &_lengthLabel, &_divisionLabel, &_gridLabel}) if (*label) (*label)->ReleaseResources();
 }
 
 void ArpControls::Shape::Paint(base::DrawContext& ctx, int x, int y, int w, int h, glm::vec3 color, float alpha, float radius)
@@ -1206,8 +1212,10 @@ void ArpControls::LayoutTools()
 		x += slot;
 	};
 	const int bottom = _gridBounds.Bottom - KeyStripHeight - ToolGap - ToolHeight;
-	const int divisionWidth = std::min(100, width);
-	const int presetWidth = std::min(32, (width - divisionWidth - 4) / 3);
+	_gridLabelBounds = {};
+	const int divisionWidth = std::min(width, std::clamp(width - 108, 84, 100));
+	const int labelSpace = width >= 192 ? 56 : 0;
+	const int presetWidth = std::min(32, (width - divisionWidth - labelSpace - 4) / 3);
 	if (presetWidth >= 16)
 	{
 		int presetX = left;
@@ -1215,6 +1223,13 @@ void ArpControls::LayoutTools()
 		{
 			_tools.push_back({presetX, bottom, presetWidth - 2, ToolHeight, Command::Velocity, velocity});
 			presetX += presetWidth;
+		}
+		if (labelSpace)
+		{
+			const int right = _gridBounds.Right - divisionWidth - ToolGap;
+			const int labelWidth = std::min(76, right - presetX - ToolGap);
+			const int start = presetX + (right - presetX - labelWidth + ToolGap) / 2;
+			_gridLabelBounds = {start, bottom, start + labelWidth, bottom + ToolHeight};
 		}
 	}
 	_tools.push_back({_gridBounds.Right - divisionWidth, bottom, divisionWidth, ToolHeight, Command::Division, 0});
@@ -1277,6 +1292,16 @@ void ArpControls::DrawTools(base::DrawContext& ctx, utils::Position2d cursor)
 	auto& flat = *_art[0];
 	const glm::vec3 mint{.44f,1,.79f}, pale{.73f,.8f,.87f}, coral{1,.34f,.37f};
 	const glm::vec3 dark{.035f,.075f,.105f};
+	if (!_gridLabelBounds.IsEmpty())
+	{
+		const auto& b = _gridLabelBounds;
+		flat.Paint(ctx,b.Left,b.Bottom,b.Right-b.Left,ToolHeight,{.18f,.72f,1.f},.2f,4);
+		_gridLabel->SetPosition({b.Left, b.Bottom});
+		_gridLabel->SetSize({static_cast<unsigned>(b.Right-b.Left), ToolHeight});
+		_gridLabel->SetTextColor({.9f,.98f,1.f});
+		_gridLabel->SetString("ARP");
+		_gridLabel->Draw(ctx);
+	}
 	for (const auto& t : _tools)
 	{
 		const int x = t.X + t.W/2, y = t.Y + t.H/2;
@@ -1320,7 +1345,7 @@ void ArpControls::DrawTools(base::DrawContext& ctx, utils::Position2d cursor)
 		case Command::Velocity:
 		{
 			const bool selected = t.Step == _drawVelocity;
-			const int radius = std::min(t.W/2 - 2, 1 + int(t.Step)/16);
+			const int radius = std::min(8, t.W/2 - 1) * (1 + int(t.Step)/16) / 8;
 			flat.Paint(ctx,x-radius,y-radius,2*radius,2*radius,selected ? mint : ink,selected || over ? 1.f : .6f,radius);
 			if (selected) flat.Paint(ctx,t.X+2,t.Y,t.W-5,2,mint,1,1);
 			break;

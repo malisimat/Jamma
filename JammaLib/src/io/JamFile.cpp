@@ -943,7 +943,9 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 				{
 					const auto& step = arp.Steps[column];
 					if (column) out += ",";
-					out += "{" + kvInt("mask", step.Mask) + "," + quoted("velocities") + ":[";
+					out += "{" + kvInt("mask", step.Mask);
+					if (step.RankOffset) out += "," + kvInt("rankOffset", step.RankOffset);
+					out += "," + quoted("velocities") + ":[";
 					for (unsigned rank = 0; rank < step.Velocity.size(); ++rank)
 					{
 						if (rank) out += ",";
@@ -1392,6 +1394,9 @@ std::optional<midi::ArpPattern> JamFile::Reader::ReadArp(const Json::JsonValue& 
 		auto& step = pattern.Steps[pattern.Count++];
 		if (!mask || *mask >= 2048 || !velocities || velocities->size() != step.Velocity.size()) return {};
 		step.Mask = static_cast<std::uint16_t>(*mask);
+		const auto offset = Json::GetUnsigned(column, "rankOffset").value_or(0);
+		if (offset > 22) return {};
+		step.RankOffset = static_cast<std::uint8_t>(offset);
 		for (unsigned i = 0; i < velocities->size(); ++i)
 		{
 			if ((*velocities)[i] > 127) return {};

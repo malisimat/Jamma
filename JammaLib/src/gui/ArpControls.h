@@ -154,7 +154,8 @@ namespace gui
 		static constexpr int ToolGap = 4;
 		std::uint8_t _drawVelocity = midi::ArpStep::MediumVelocity;
 		std::array<std::shared_ptr<Shape>, 2> _art;
-		std::shared_ptr<GuiLabel> _arpLabel, _liveLabel, _lengthLabel, _divisionLabel;
+		std::shared_ptr<GuiLabel> _arpLabel, _liveLabel, _lengthLabel, _divisionLabel, _gridLabel;
+		utils::Rect2d _gridLabelBounds{};
 		std::vector<Tool> _tools;
 		std::vector<Hit> _hits;
 		std::vector<Target> _rows, _latest;

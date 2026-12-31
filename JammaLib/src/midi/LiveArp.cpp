@@ -12,7 +12,24 @@ struct LiveArpSettings::Keyboard
 		std::bitset<128> Held, Sounding, Playing, Direct;
 		bool Pedal = false, DirectPedal = false;
 		unsigned Step = 0, Column = 0;
-		std::array<std::uint8_t, 11> Pitch{};
+		std::array<std::uint8_t, 11> Pitch{}, Source{};
+		std::array<std::uint8_t, 128> Velocity{};
+		ArpChord Chord{};
+
+		void UpdateChord() noexcept
+		{
+			Chord.Count = 0;
+			for (unsigned pitch = 0; pitch < 128 && Chord.Count < Chord.Notes.size(); ++pitch)
+				if (Sounding[pitch]) Chord.Notes[Chord.Count++] = static_cast<std::uint8_t>(pitch);
+			if (Playing.none()) return;
+			Playing.reset();
+			for (unsigned row = 0; row < Pitch.size(); ++row)
+				if (Pitch[row] < 128)
+				{
+					if (Sounding[Source[row]]) Playing.set(Pitch[row]);
+					else Pitch[row] = 255;
+				}
+		}
 		std::uint32_t FirstAttack = 0;
 
 		// Retire dry ownership before the first gated attack. Keep the physical chord.
@@ -33,17 +50,61 @@ struct LiveArpSettings::Keyboard
 	std::array<std::atomic<std::uint64_t>, 16> Phase{};
 };
 
+struct LiveArpSettings::Starter
+{
+	// A single audio writer fills each chord size at most once. Previously
+	// published rows stay immutable for concurrent editor and capture readers.
+	std::array<std::array<std::uint8_t, 32>, 32> Velocities{};
+	std::atomic<unsigned> Count{0};
+	bool Finished = false; // Audio thread only.
+
+	void FinishIfReleased(const std::vector<Keyboard>& keyboards) noexcept
+	{
+		if (Finished || !Count.load(std::memory_order_relaxed)) return;
+		// Sustain can keep notes sounding after the first physical chord ends.
+		for (const auto& keyboard : keyboards)
+			for (const auto& voice : keyboard.Channels)
+				if (voice.Held.any()) return;
+		Finished = true;
+	}
+
+	ArpPattern Resolve(unsigned count, bool enabled) const noexcept
+	{
+		auto pattern = ArpPattern::Rising(count);
+		pattern.Enabled = enabled;
+		for (unsigned i = 0; i < count; ++i)
+		{
+			auto& step = pattern.Steps[i];
+			step.Velocity[i - step.RankOffset] = Velocities[count - 1][i];
+		}
+		return pattern;
+	}
+
+	void Grow(const Keyboard::Voice& voice, ArpPattern& pattern) noexcept
+	{
+		const auto& chord = voice.Chord;
+		if (Finished || chord.Count <= Count.load(std::memory_order_relaxed)) return;
+		auto& row = Velocities[chord.Count - 1];
+		for (unsigned i = 0; i < chord.Count; ++i) row[i] = voice.Velocity[chord.Notes[i]];
+		pattern = Resolve(chord.Count, true);
+		Count.store(chord.Count, std::memory_order_release);
+	}
+};
+
+ArpPattern LiveArpSettings::ResolvedPattern() const noexcept
+{
+	if (_starter)
+		if (const auto count = _starter->Count.load(std::memory_order_acquire))
+			return _starter->Resolve(count, Pattern.Enabled);
+	return Pattern;
+}
+
 LiveArpSettings LiveArpSettings::Rising(const std::string& device)
 {
 	LiveArpSettings settings;
 	settings.Devices.push_back(device);
-	settings.Pattern.Retrigger = true;
-	settings.Pattern.Count = 3;
-	for (unsigned i = 0; i < 3; ++i)
-	{
-		settings.Pattern.Steps[i].Mask = static_cast<std::uint16_t>(1u << i);
-		settings.Pattern.Steps[i].Velocity[i] = ArpStep::MediumVelocity;
-	}
+	settings.Pattern = ArpPattern::Rising(1);
+	settings._fresh = true;
 	return settings;
 }
 
@@ -54,6 +115,13 @@ void LiveArp::Set(LiveArpSettings settings)
 	// Playback edits must not retire held keys or orphan their queued releases.
 	// Capture still needs a new revision for every change of phrase or grid.
 	const auto previous = Settings();
+	// Only a new, untouched rising phrase listens for starter velocities.
+	auto initial = ArpPattern::Rising(1);
+	initial.Enabled = settings.Pattern.Enabled;
+	settings._fresh = settings._fresh && (!previous || previous->_fresh) && settings.Pattern == initial;
+	if (settings._fresh)
+		settings._starter = previous ? previous->_starter : std::make_shared<LiveArpSettings::Starter>();
+	else settings._starter.reset();
 	settings.Revision = ++_revision;
 	settings.InputRevision = previous &&
 		previous->Devices == settings.Devices && previous->Channel == settings.Channel
@@ -86,7 +154,7 @@ std::uint64_t LiveArp::InputRevision(std::string_view device, unsigned channel, 
 ArpPattern LiveArp::Capture(const LiveArpSettings& settings, unsigned channel, std::uint32_t start,
 	std::string_view device) const noexcept
 {
-	auto result = settings.Pattern;
+	auto result = settings.ResolvedPattern();
 	if (channel >= 16 || !result.Count || !settings._keyboards) return result;
 	const auto index = device.empty() ? 0u : static_cast<unsigned>(
 		std::ranges::find(settings.Devices, device) - settings.Devices.begin());
@@ -159,7 +227,11 @@ void LiveArp::ReleaseGate(unsigned gate, std::uint32_t sample, IMidiOutputSink& 
 			for (unsigned rank = 0; rank < voice.Pitch.size(); ++rank)
 			{
 				const auto length = voice.Column < _pattern.Count ? step.GateAt(rank, _pattern.Gate) : _pattern.Gate;
-				if (voice.Pitch[rank] < 128 && length == gate) voice.Playing.reset(voice.Pitch[rank]);
+				if (voice.Pitch[rank] < 128 && length == gate)
+				{
+					voice.Playing.reset(voice.Pitch[rank]);
+					voice.Pitch[rank] = 255;
+				}
 			}
 		}
 	for (unsigned ch = 0; ch < 16; ++ch) Release(ch, sample, sink, false);
@@ -199,7 +271,7 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 	if (edited)
 	{
 		_playingRevision = playing;
-		_pattern = settings->Pattern;
+		_pattern = settings->ResolvedPattern();
 		if (!restart && running) ScheduleGates(start);
 	}
 	for (auto& keyboard : *settings->_keyboards)
@@ -211,10 +283,12 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 			{
 				channel.Playing.reset();
 				channel.Step = 0;
+				if (running && settings->_starter) settings->_starter->Grow(channel, _pattern);
 				if (running && direct) channel.ReleaseDirect(start, static_cast<std::uint8_t>(ch), *direct);
 			}
 			else if (edited && running) channel.Step = channel.Sounding.none() && _pattern.Retrigger ? 0 : channel.Step % _pattern.Count;
 		}
+	if (settings->_starter) settings->_starter->FinishIfReleased(*settings->_keyboards);
 	if (!running) return;
 	const auto divisor = MidiQuantisation::Divisor(settings->Fraction);
 	_start = start;
@@ -246,12 +320,18 @@ bool LiveArp::Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutput
 	{
 		const auto pitch = event.data1 & 127;
 		if (channel.Sounding.none() && event.IsNoteOn()) channel.FirstAttack = event.sampleOffset;
+		if (event.IsNoteOn() && !channel.Held[pitch]) channel.Velocity[pitch] = event.data2;
 		channel.Held[pitch] = event.IsNoteOn();
 		channel.Direct[pitch] = !_running && event.IsNoteOn();
 		if (!channel.Pedal || event.IsNoteOn()) channel.Sounding[pitch] = event.IsNoteOn();
 	}
+	channel.UpdateChord();
+	if (_block->_starter)
+	{
+		if (_running && event.IsNoteOn()) _block->_starter->Grow(channel, _pattern);
+		else if (event.IsNoteOff() && channel.Held.none()) _block->_starter->FinishIfReleased(*_block->_keyboards);
+	}
 	if (!_running) return false;
-	channel.Playing &= channel.Sounding;
 	Release(event.Channel(), event.sampleOffset, sink, false);
 	if (channel.Sounding.none() && _pattern.Retrigger) channel.Step = 0;
 	return true;
@@ -287,20 +367,18 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 				if (channel.Sounding.none() && _pattern.Retrigger) continue;
 				channel.Step = (channel.Step + 1) % _pattern.Count;
 				channel.Pitch.fill(255);
-				unsigned rank = 0;
-				for (unsigned pitch = 0; pitch < 128 && rank < 11 && step.Mask; ++pitch)
+				const auto& chord = channel.Chord;
+				for (unsigned row = 0; chord.Count && row < step.Velocity.size(); ++row)
 				{
-					if (!channel.Sounding[pitch]) continue;
-					if (const auto velocity = step.Velocity[rank++])
-					{
-						channel.Pitch[rank - 1] = static_cast<std::uint8_t>(pitch);
-						channel.Playing.set(pitch);
-						// Match recorded stream delivery. Each device owns its attack
-						// velocity, and the last sounding owner sends the release.
-						_playing[ch].set(pitch);
-						sink.OnEvent(0, MidiEvent::MakeNoteOn(at, static_cast<std::uint8_t>(ch),
-							static_cast<std::uint8_t>(pitch), velocity));
-					}
+					const auto velocity = step.Velocity[row];
+					if (!velocity) continue;
+					const unsigned rank = step.RankOffset + row;
+					const auto pitch = chord.Pitch(rank);
+					channel.Source[row] = chord.Source(rank);
+					channel.Pitch[row] = pitch;
+					channel.Playing.set(pitch);
+					_playing[ch].set(pitch);
+					sink.OnEvent(0, MidiEvent::MakeNoteOn(at, static_cast<std::uint8_t>(ch), pitch, velocity));
 				}
 			}
 		ScheduleGates(at);

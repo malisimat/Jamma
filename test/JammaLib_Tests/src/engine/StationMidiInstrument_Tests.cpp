@@ -63,6 +63,30 @@ TEST(StationMidiInstrument, LiveArpArmingRetainsDirectReleasesAndFiltersByKeyboa
 	EXPECT_EQ(67, plugin->Events.back().data1);
 }
 
+TEST(StationMidiInstrument, LiveArpSendsStarterVelocitiesInPitchOrderToPlugin)
+{
+	auto station = MakeStation("arp");
+	auto plugin = AddPlugin(station, L"fake-live.dll");
+	AllowAllMidiChannels(station);
+	auto& arp = station->LiveArpeggiator();
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Pattern.Enabled = false;
+	arp.Set(settings);
+	settings = *arp.Settings();
+	settings.Pattern.Enabled = true;
+	arp.Set(settings);
+	arp.Tap(10, 400);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(1, 0, 67, 95), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(2, 0, 60, 43), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(3, 0, 64, 71), "Keys"));
+	RenderStationBlock(station, 0);
+	RenderStationBlock(station, 128);
+	ASSERT_EQ(5u, plugin->Events.size());
+	EXPECT_EQ(43, plugin->Events[0].data2);
+	EXPECT_EQ(71, plugin->Events[2].data2);
+	EXPECT_EQ(95, plugin->Events[4].data2);
+}
+
 TEST(StationMidiInstrument, FirstLoopAndLiveArpShareShiftedMasterTicksAfterOffGridPreview)
 {
 	for (bool retrigger : {false, true})
