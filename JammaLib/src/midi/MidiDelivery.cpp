@@ -876,7 +876,7 @@ void MidiDelivery::_RecoverSkippedMidiBlocks(const PreparedState& state) noexcep
 {
 	for (const auto& destination : state.MidiDestinations)
 	{
-		if (!destination || !destination->Plugin || destination->Plugin->MidiBlockWasProcessed()) continue;
+		if (!destination || !destination->Plugin || destination->Plugin->RackMidiBlockWasProcessed()) continue;
 		// All accepted events in this block were discarded by the adapter.
 		destination->PendingReleases |= destination->BlockHeldAtStart | destination->BlockTouched;
 		destination->PendingSustainRelease |= destination->BlockSustainAtStart | destination->PluginSustain;

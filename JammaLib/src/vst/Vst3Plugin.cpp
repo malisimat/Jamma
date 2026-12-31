@@ -116,6 +116,7 @@ public:
 	// Plugin SDK calls can pump the editor timer even during unpublished load.
 	// Serialize writers with a bounded gate; a nested caller leaves work pending.
 	std::atomic_flag controllerRebuildActive = ATOMIC_FLAG_INIT;
+	std::atomic_flag controllerPollActive = ATOMIC_FLAG_INIT;
 	class ControllerRebuildGuard
 	{
 	public:
@@ -263,6 +264,15 @@ public:
 	std::atomic<bool> lostEditorPoint{false};
 	bool verifiedStereo = false;
 	bool editorStaged = false;
+	bool mappedMidiStaged = false;
+
+	void DiscardBlockInputs() noexcept
+	{
+		editorStaged = false;
+		mappedMidiStaged = false;
+		if (inputEvents) inputEvents->ClearEvents();
+		if (inputParameterChanges) inputParameterChanges->BeginBlock();
+	}
 
 	void PrepareProcessBlock() noexcept
 	{
@@ -592,18 +602,24 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 
 	// Call GetPluginFactory() on the UI thread so thread-affine GUI state binds
 	// there before attached() runs on the same thread.
-	_impl->factory = Impl::GetModuleFactory(*this, "PreInit");
-	if (!_impl->factory)
-	{
-		ReleaseModule();
-		return false;
-	}
+	if (const auto factory = Impl::GetModuleFactory(*this, "PreInit"); factory && PreInitFactory(*factory))
+		return true;
+	ReleaseModule();
+	return false;
+#else
+	(void)path;
+	return false;
+#endif
+}
 
+bool Vst3Plugin::PreInitFactory(Steinberg::IPluginFactory& factory)
+{
+#ifdef JAMMA_VST3_ENABLED
+	_impl->factory = &factory;
 	const auto componentCid = Impl::FindEffectClass(_impl->factory, _name, _role);
 	if (!componentCid)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: no audio effect class found in plugin" << std::endl;
-		ReleaseModule();
 		return false;
 	}
 
@@ -617,7 +633,6 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 		|| !rawComponent)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: createInstance(IComponent) failed" << std::endl;
-		ReleaseModule();
 		return false;
 	}
 	_impl->component = IPtr<IComponent>(rawComponent, false);
@@ -626,7 +641,6 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: IComponent::initialize() failed" << std::endl;
 		_impl->component = nullptr;
-		ReleaseModule();
 		return false;
 	}
 	_impl->componentInitialized = true;
@@ -639,7 +653,7 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 	std::cout << "[Vst3Plugin] PreInit: success — factory, component, and initialize on main thread, plugin=" << _name << std::endl;
 	return true;
 #else
-	(void)path;
+	(void)factory;
 	return false;
 #endif
 }
@@ -671,7 +685,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	_hostedChannels = static_cast<unsigned int>(requestedChannels);
 
 	// 1. Load the DLL — skip if PreInit() already loaded it on the main thread
-	if (!_moduleHandle)
+	if (!_moduleHandle && !_impl->factory)
 	{
 		if (!LoadModule(path, "Load")) return false;
 	}
@@ -681,17 +695,15 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	}
 
 	// 2. Get the factory — use cached value from PreInit() when available
-	IPtr<IPluginFactory> factory = _impl->factory;
+	const auto& factory = _impl->factory;
 	if (!factory)
 	{
-		factory = Impl::GetModuleFactory(*this, "Load");
+		_impl->factory = Impl::GetModuleFactory(*this, "Load");
 		if (!factory)
 		{
 			Unload();
 			return false;
 		}
-
-		_impl->factory = factory; // cache for later
 	}
 	else
 	{
@@ -700,7 +712,9 @@ bool Vst3Plugin::Load(const std::wstring& path,
 
 	const bool componentWasPreInitialized = _impl->component != nullptr;
 	auto cleanupFailedLoad = [&]() {
-		ResetLoadedObjects(!componentWasPreInitialized);
+		// The pre-initialized SDK graph belongs to the UI thread. A managed
+		// load failure retires it there, or a retry reuses it before retirement.
+		if (!componentWasPreInitialized) ResetLoadedObjects();
 		_isLoaded = false;
 		_editorSize = { 0, 0 };
 		return false;
@@ -794,14 +808,17 @@ bool Vst3Plugin::Load(const std::wstring& path,
 		<< ", output=" << _impl->outputChannels << std::endl;
 
 	// 6. Query IAudioProcessor
-	IAudioProcessor* rawProcessor = nullptr;
-	if (_impl->component->queryInterface(IAudioProcessor::iid, (void**)&rawProcessor) != kResultOk
-		|| !rawProcessor)
+	if (!_impl->processor)
 	{
-		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] queryInterface(IAudioProcessor) failed" << std::endl;
-		return cleanupFailedLoad();
+		IAudioProcessor* rawProcessor = nullptr;
+		if (_impl->component->queryInterface(IAudioProcessor::iid, (void**)&rawProcessor) != kResultOk
+			|| !rawProcessor)
+		{
+			std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] queryInterface(IAudioProcessor) failed" << std::endl;
+			return cleanupFailedLoad();
+		}
+		_impl->processor = IPtr<IAudioProcessor>(rawProcessor, false);
 	}
-	_impl->processor = IPtr<IAudioProcessor>(rawProcessor, false);
 
 	_impl->verifiedStereo = inputBusCount == 1 && outputBusCount == 1;
 	if (inputBusCount > 0 || outputBusCount > 0)
@@ -876,9 +893,20 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	auto outActivateRes = (outputBusCount > 0) ? _impl->component->activateBus(kAudio, kOutput, 0, true) : kResultOk;
 
 	// This host maps its MIDI channel stream to event bus zero.
-	if (hasEventInput) _impl->component->activateBus(kEvent, kInput, 0, true);
+	const bool eventInputActive = hasEventInput && _impl->component->activateBus(kEvent, kInput, 0, true) == kResultOk;
 	_midiOutput = hasEventOutput && _impl->component->activateBus(kEvent, kOutput, 0, true) == kResultOk;
-	if (_midiOnly && !_midiOutput) return cleanupFailedLoad();
+	const auto rollbackActivation = [&] {
+		StopProcessing();
+		if (inputBusCount > 0 && inActivateRes == kResultOk)
+			_impl->component->activateBus(kAudio, kInput, 0, false);
+		if (outputBusCount > 0 && outActivateRes == kResultOk)
+			_impl->component->activateBus(kAudio, kOutput, 0, false);
+		if (eventInputActive) _impl->component->activateBus(kEvent, kInput, 0, false);
+		if (_midiOutput) _impl->component->activateBus(kEvent, kOutput, 0, false);
+		_midiOutput = false;
+		return cleanupFailedLoad();
+	};
+	if (_midiOnly && !_midiOutput) return rollbackActivation();
 
 	auto activeRes = _impl->component->setActive(true);
 	if (activeRes == kResultOk)
@@ -909,24 +937,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] Activation failed (setActive=" << activeRes
 			<< ", setProcessing=" << processingRes << "); tearing down" << std::endl;
 
-		// Reverse whichever transition succeeded, in the mandated teardown
-		// order: setProcessing(false) precedes setActive(false).
-		if (_impl->processorProcessing)
-		{
-			_impl->processor->setProcessing(false);
-			_impl->processorProcessing = false;
-		}
-		if (_impl->componentActive)
-		{
-			_impl->component->setActive(false);
-			_impl->componentActive = false;
-		}
-		if (inputBusCount > 0 && inActivateRes == kResultOk)
-			_impl->component->activateBus(kAudio, kInput, 0, false);
-		if (outputBusCount > 0 && outActivateRes == kResultOk)
-			_impl->component->activateBus(kAudio, kOutput, 0, false);
-
-		return cleanupFailedLoad();
+		return rollbackActivation();
 	}
 
 	_midiInput = { hasEventInput, false, true };
@@ -1037,11 +1048,13 @@ void Vst3Plugin::Unload()
 {
 #ifdef JAMMA_VST3_ENABLED
 	CloseEditor();
+	_editorOpening.store(true, std::memory_order_release);
 	std::lock_guard<std::mutex> pollLock(_controllerPollMutex);
 
 	if (_impl)
-		ResetLoadedObjects(true);
+		ResetLoadedObjects();
 	ReleaseModule();
+	_editorOpening.store(false, std::memory_order_release);
 #endif
 
 	_isLoaded = false;
@@ -1052,21 +1065,24 @@ void Vst3Plugin::Unload()
 	_editorSize = { 0, 0 };
 }
 
-void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
+void Vst3Plugin::StopProcessing()
+{
+#ifdef JAMMA_VST3_ENABLED
+	_isActivated.store(false, std::memory_order_release);
+	if (_impl->processorProcessing) _impl->processor->setProcessing(false);
+	if (_impl->componentActive) _impl->component->setActive(false);
+	_impl->processorProcessing = false;
+	_impl->componentActive = false;
+#endif
+}
+
+void Vst3Plugin::ResetLoadedObjects()
 {
 #ifdef JAMMA_VST3_ENABLED
 	if (!_impl)
 		return;
 
-	if (_isActivated.exchange(false, std::memory_order_acq_rel))
-	{
-		if (_impl->processor && _impl->processorProcessing)
-			_impl->processor->setProcessing(false);
-		if (_impl->component && _impl->componentActive)
-			_impl->component->setActive(false);
-	}
-	_impl->processorProcessing = false;
-	_impl->componentActive = false;
+	StopProcessing();
 
 	if (_impl->_connectionsDone)
 	{
@@ -1118,7 +1134,7 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 	_impl->paramTitlesRebuildRequested.store(false, std::memory_order_relaxed);
 	_impl->paramValuesRefreshRequested.store(false, std::memory_order_relaxed);
 
-	if (terminateComponent && _impl->component)
+	if (_impl->component)
 	{
 		if (_impl->componentInitialized)
 			_impl->component->terminate();
@@ -1136,8 +1152,6 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 	_impl->inputScratchStorage.clear();
 	_impl->outputScratchStorage.clear();
 	_latencyRefreshRequested.store(false, std::memory_order_relaxed);
-#else
-	(void)terminateComponent;
 #endif
 }
 
@@ -1158,8 +1172,13 @@ void Vst3Plugin::_ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t n
 	if (!stateCall) return;
 	FlushPendingMidiPanic();
 #ifdef JAMMA_VST3_ENABLED
-	if (!_impl || !_isLoaded || !_isActivated.load(std::memory_order_acquire)
-		|| _isBypassed.load(std::memory_order_relaxed) || _editorOpening.load(std::memory_order_acquire))
+	if (!_impl) return;
+	if (_editorOpening.load(std::memory_order_acquire))
+	{
+		_impl->DiscardBlockInputs();
+		return;
+	}
+	if (!_isLoaded || !_isActivated.load(std::memory_order_acquire) || _isBypassed.load(std::memory_order_relaxed))
 		return;
 
 	if (numSamples <= 0 || static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
@@ -1178,7 +1197,7 @@ void Vst3Plugin::_ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t n
 	{
 		// Process the left input once so a stateful effect only advances one block.
 		ProcessBlock(leftBuf, numSamples);
-		std::copy(leftBuf, leftBuf + numSamples, rightBuf);
+		if (_lastMidiBlockProcessed) std::copy(leftBuf, leftBuf + numSamples, rightBuf);
 		return;
 	}
 
@@ -1247,9 +1266,7 @@ void Vst3Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannel
 	if (_editorOpening.load(std::memory_order_acquire))
 	{
 		// Discard this suppressed block, including mapped controller points.
-		_impl->editorStaged = false;
-		if (_impl->inputEvents) _impl->inputEvents->ClearEvents();
-		if (_impl->inputParameterChanges) _impl->inputParameterChanges->BeginBlock();
+		_impl->DiscardBlockInputs();
 		return;
 	}
 	if (!_isLoaded || !_isActivated.load(std::memory_order_acquire)
@@ -1290,20 +1307,22 @@ void Vst3Plugin::ProcessCurrentBlock(int32_t numSamples) noexcept
 #ifdef JAMMA_VST3_ENABLED
 	// A latency restart is temporary, not an unsupported stereo topology.
 	// Non-audio polling refreshes the cached delay; preserve edits for retry.
-	if (_latencyRefreshRequested.load(std::memory_order_acquire)) return;
+	if (_latencyRefreshRequested.load(std::memory_order_acquire))
+	{
+		_impl->DiscardBlockInputs();
+		return;
+	}
 	BeginGeneratedMidi();
 	auto* events = _impl->outputEvents.get();
 	if (events) events->ClearEvents();
 	_impl->processData.numSamples = numSamples;
 	_impl->PrepareProcessBlock();
-	_impl->editorStaged = false;
 	_impl->inputEvents->SortByOffset();
 	_impl->inputParameterChanges->SortByOffset();
 	_lastMidiBlockProcessed = _impl->processor->process(_impl->processData) == kResultOk &&
 		!_latencyRefreshRequested.load(std::memory_order_acquire);
 	if (_lastMidiBlockProcessed) _impl->controllerEditQueue.Complete();
-	_impl->inputEvents->ClearEvents();
-	_impl->inputParameterChanges->BeginBlock();
+	_impl->DiscardBlockInputs();
 	if (!_lastMidiBlockProcessed || !events) return;
 	if (events->Overflowed()) MarkGeneratedMidiOverflow();
 	const auto midiByte = [](int value) { return static_cast<std::uint8_t>(value & 0x7f); };
@@ -1573,6 +1592,9 @@ void Vst3Plugin::BeginMidiBlock(std::uint32_t blockStartSample,
 	if (!_impl)
 		return;
 
+	// A busy rack can skip the adapter altogether after MIDI staging.
+	// Program automation can precede BeginMidiBlock and has no mapped MIDI.
+	if (_impl->mappedMidiStaged) _impl->DiscardBlockInputs();
 	if (_impl->inputEvents)
 		_impl->inputEvents->BeginBlock(blockStartSample, numSamples);
 
@@ -1622,7 +1644,9 @@ bool Vst3Plugin::TrySendMidiEvent(const midi::MidiEvent& event,
 				if (queue)
 				{
 					int32 pointIndex = -1;
-					return queue->addPoint(placement.SampleOffset, static_cast<ParamValue>(controllerValue.NormalizedValue), pointIndex) == kResultOk;
+					const bool accepted = queue->addPoint(placement.SampleOffset, static_cast<ParamValue>(controllerValue.NormalizedValue), pointIndex) == kResultOk;
+					_impl->mappedMidiStaged |= accepted;
+					return accepted;
 				}
 				// If the fixed parameter queue is full, addParameterData()
 				// returns null and the point is silently dropped — consistent
@@ -1781,11 +1805,13 @@ void Vst3Plugin::PollPendingControllerChanges() const noexcept
 {
 #ifdef JAMMA_VST3_ENABLED
 	// Controller SDK calls can reenter editor idle.
-	if (_editorOpening.load(std::memory_order_acquire)) return;
+	if (!_impl || _editorOpening.load(std::memory_order_acquire)) return;
+	Impl::ControllerRebuildGuard poll(_impl->controllerPollActive);
+	if (!poll) return;
 	std::lock_guard<std::mutex> pollLock(_controllerPollMutex);
 	{
 		PluginCallGuard probe(*this);
-		if (!probe || !_impl) return;
+		if (!probe) return;
 		if (!_latencyRefreshRequested.load(std::memory_order_acquire)
 			&& !_impl->midiMapRebuildRequested.load(std::memory_order_acquire)
 			&& !_impl->paramTitlesRebuildRequested.load(std::memory_order_acquire)

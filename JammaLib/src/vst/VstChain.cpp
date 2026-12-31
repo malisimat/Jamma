@@ -257,7 +257,7 @@ bool VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 		}
 
 		IVstPlugin::PluginCallGuard call(*plugin, true);
-		if (!call)
+		if (!call || plugin->_missedMidiBlock)
 		{
 			complete = false;
 			if (routeMidi) plugin->_releaseGeneratedMidi |= plugin->_generatedMidiSources != 0;
@@ -396,6 +396,9 @@ void VstChain::BeginMidiBlock(std::uint32_t blockStartSample, std::uint32_t numS
 		if (p)
 		{
 			IVstPlugin::PluginCallGuard call(*p, true);
+			// A poll can finish after this boundary and before ProcessRack.
+			// Never render with the previous block's MIDI window or points.
+			p->_missedMidiBlock = !call;
 			p->_releaseGeneratedMidi |= discontinuity && p->_generatedMidiSources != 0;
 			if (call) { p->BeginMidiBlock(blockStartSample, numSamples); p->FlushPendingMidiPanic(); }
 		}

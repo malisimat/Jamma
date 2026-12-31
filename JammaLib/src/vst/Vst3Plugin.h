@@ -19,6 +19,8 @@
 #include "VstAudioBuffers.h"
 #include "IVstPlugin.h"
 
+namespace Steinberg { class IPluginFactory; }
+
 namespace vst
 {
 	// Vst3Plugin hosts a single loaded VST3 effect plugin.
@@ -195,6 +197,7 @@ namespace vst
 		static RenderRole InferRoleFromAudioBuses(RenderRole reportedRole, int audioInputBuses, int audioOutputChannels) noexcept;
 		static std::wstring ResolveModulePath(const std::wstring& path, std::error_code& error);
 		bool LoadModule(const std::wstring& path, const char* stage);
+		bool PreInitFactory(Steinberg::IPluginFactory& factory);
 		void ReleaseModule();
 		std::wstring _requestedModulePath, _resolvedModulePath; // Non-RT lifecycle owner only.
 		friend void QueueForUiThreadDestroy(std::shared_ptr<IVstPlugin> plugin);
@@ -202,7 +205,8 @@ namespace vst
 		static std::mutex& _UiDestroyQueueMutex() noexcept;
 		static std::vector<std::shared_ptr<IVstPlugin>>& _UiDestroyQueue();
 		class Impl;
-		void ResetLoadedObjects(bool terminateComponent);
+		void ResetLoadedObjects();
+		void StopProcessing();
 
 		bool _isLoaded;
 		// True only after setActive(true) + setProcessing(true) have been called.

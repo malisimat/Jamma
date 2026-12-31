@@ -495,6 +495,7 @@ namespace vst
 		bool TrySendDirectMidiEvent(const midi::MidiEvent& event, bool isRealtime) noexcept;
 		// Queried by the route owner after ProcessBlockMulti.
 		virtual bool MidiBlockWasProcessed() const noexcept { return true; }
+		bool RackMidiBlockWasProcessed() const noexcept { return !_missedMidiBlock && MidiBlockWasProcessed(); }
 		virtual bool HasMidiOutput() const noexcept { return false; }
 
 	protected:
@@ -530,6 +531,7 @@ namespace vst
 		// Owned by the callback and retained with this receiver across rack publications.
 		std::size_t _generatedMidiSources = 0;
 		bool _generatedRouteReady = false;
+		bool _missedMidiBlock = false; // Audio owner, paired with VstChain::BeginMidiBlock.
 		struct HeldMidi
 		{
 			std::bitset<16 * 128> Notes;
