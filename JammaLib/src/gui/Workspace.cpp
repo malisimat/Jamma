@@ -97,10 +97,26 @@ void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset
 	_selectionPanel->SetPerformanceGroupHandler(std::move(groupCommand));
 }
 
+bool Workspace::PanelAt(Position2d position) const
+{
+	return (_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(position))) ||
+		(_selectionPanel && _selectionPanel->RouteHitTest(_selectionPanel->GlobalToLocal(position))) ||
+		(_hudPanel && _hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(position)));
+}
+
+bool Workspace::TouchArp(const actions::TouchAction& action)
+{
+	// A panel owns new presses over a shortcut. Preserve an existing drag or release.
+	if (action.State == TouchAction::TOUCH_DOWN && _arp.ShortcutAt(action.Position) && PanelAt(action.Position))
+		return false;
+	return _arp.Touch(action, _beginRelativePointer);
+}
+
 std::string Workspace::_RoutingFeedback() const
 {
 	if (_popupManager.IsOpen()) return {};
-	if (auto hint = _arp.Feedback(_cursorPos); !hint.empty()) return hint;
+	if (!_arp.ShortcutAt(_cursorPos) || !PanelAt(_cursorPos))
+		if (auto hint = _arp.Feedback(_cursorPos); !hint.empty()) return hint;
 	const auto capture = _pointer.Captured();
 	const auto& path = _pointer.HoverPath2d();
 	auto target = capture ? capture : path.empty() ? nullptr : path.back().lock();
@@ -150,11 +166,23 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 			_hudPanel->SetMidiInputPeak(channel, presentation.MidiPeaks[channel], samples);
 	}
 
+	_arp.TransferUndo(_undoHistory);
+	int top = static_cast<int>(_size.Height);
+	if (!loopEditorEngaged)
+		for (const auto& bounds : {_selectionPanel->TopPanelLayout().PresentedBounds,
+			_hudPanel ? _hudPanel->OccupiedTopStripBounds() : Rect2d{}})
+			if (!bounds.IsEmpty()) top = std::min(top, bounds.Bottom);
+	const auto drawShortcuts = [&] {
+		if (!_popupManager.IsOpen())
+			_arp.DrawShortcuts(ctx, _size, _cursorPos, _editor->TargetMidiLoop(), top,
+				_selector->CurrentSelectDepth(), _viewProj, EditControlsSuppressed());
+	};
 	if (!loopEditorEngaged)
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		for (auto& station : stations)
 			station->Draw(ctx);
+		drawShortcuts();
 	}
 
 	if (!loopEditorEngaged)
@@ -178,24 +206,14 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	_compositor.DrawStatus(ctx, _size, presentation.Tempo);
 	_editor->DrawFeedback(ctx, _RoutingFeedback());
 	if (!_popupManager.HasDialog()) _editor->Draw(ctx);
+	if (loopEditorEngaged) drawShortcuts();
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		_mainPanel->Draw(ctx);
 		_selectionPanel->Draw(ctx);
 	}
-	_arp.TransferUndo(_undoHistory);
 	if (!_popupManager.IsOpen())
-	{
-		int top = static_cast<int>(_size.Height);
-		if (!loopEditorEngaged)
-			for (const auto& bounds : {_selectionPanel->TopPanelLayout().PresentedBounds,
-				_hudPanel ? _hudPanel->OccupiedTopStripBounds() : Rect2d{}})
-				if (!bounds.IsEmpty()) top = std::min(top, bounds.Bottom);
-		_arp.Draw(ctx, _size, _cursorPos, _editor->TargetMidiLoop(), top,
-			_selector->CurrentSelectDepth(), _viewProj, EditControlsSuppressed(),
-			_hudPanel ? _hudPanel->OccupiedTopStripBounds() : Rect2d{},
-			_selectionPanel->TopPanelLayout().PresentedBounds);
-	}
+		_arp.DrawOverlay(ctx, _size, _cursorPos, top, EditControlsSuppressed());
 	_popupManager.Draw(ctx);
 
 	_compositor.EndOverlay(glCtx);
@@ -1607,9 +1625,7 @@ Workspace::MasterCandidate Workspace::_MasterCandidateLocked(const std::vector<s
         }
         return {};
     };
-    const bool gui=(_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(_cursorPos))) ||
-        (_selectionPanel && _selectionPanel->RouteHitTest(_selectionPanel->GlobalToLocal(_cursorPos))) ||
-        (_hudPanel && _hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(_cursorPos)));
+    const bool gui = PanelAt(_cursorPos);
     if(!gui) if(auto hovered=candidate(_hoverElement3d.lock());hovered.Target) return hovered;
     const auto history=_editor->CommittedSelectionHistoryLocked();
     for(auto entry=history.rbegin();entry!=history.rend();++entry)

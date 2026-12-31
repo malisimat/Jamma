@@ -129,10 +129,12 @@ void ArpControls::Refresh(const Stations& stations)
 	{
 		if (!bus || bus->MembershipRemoving() || bus->IsRemote()) continue;
 		unsigned number = 0;
+		const auto busStart = _rows.size();
 		for (const auto& take : bus->GetLoopTakes())
 		{
 			++number;
 			if (!take || take->IsReplacementMuted()) continue;
+			const auto takeStart = _rows.size();
 			for (const auto& row : take->ArpStreams())
 			{
 				if (!row.Closing && !take->HasSettledPlayback())
@@ -152,7 +154,9 @@ void ArpControls::Refresh(const Stations& stations)
 				if (row.Close > latest) { _latest.clear(); latest = row.Close; }
 				_latest.push_back(target);
 			}
+			if (const auto rack = take->GetGuiRack()) rack->SetArpRowVisible(_rows.size() != takeStart);
 		}
+		if (const auto rack = bus->GetGuiRack()) rack->SetArpRowVisible(_rows.size() != busStart);
 	}
 	_groupClosing = std::ranges::any_of(_latest, &Target::Closing);
 	if (_groupClosing) for (auto& row : _latest) row.Closing = true;
@@ -1155,39 +1159,17 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 	if (fader && fader->Parent() && fader->Parent()->IsVisible() && rack->IsInView(size))
 	{
 		const auto pos = fader->GlobalPosition();
-		double left = pos.X;
-		double above = pos.Y + static_cast<int>(fader->GetSize().Height) + gap;
-		double below = rack->GlobalPosition().Y - gap - h;
-		if (const auto vst = rack->VstRack())
-			below -= static_cast<int>(vst->BottomExtension() + vst->BottomInset());
+		double left = pos.X + (static_cast<int>(fader->GetSize().Width) - w) / 2;
+		double below = pos.Y - GuiRack::ArpGap - h;
 		if (atStation)
 		{
-			// Keep the recorded-stream shortcut above the station name.
 			const auto anchor = project(origin);
 			if (!anchor) return fit(width - w - gap, top - h - gap);
 			const auto offset = station->GlobalPosition();
 			left += anchor->x - offset.X;
-			if (const auto label = rack->StationLabel())
-				above = label->GlobalPosition().Y + static_cast<int>(label->GetSize().Height) + gap;
-			above += anchor->y - offset.Y;
 			below += anchor->y - offset.Y;
 		}
-		const auto x = left + (static_cast<int>(fader->GetSize().Width) - w) / 2;
-		// Stacked racks can leave only eight pixels between a fader and the next VST row.
-		const auto clear = [&](double y) {
-			if (y < bottom + gap || y + h > top - gap) return false;
-			return atStation || std::ranges::none_of(station->GetLoopTakes(), [&](const auto& sibling) {
-				if (!sibling || sibling == take) return false;
-				const auto other = sibling->GetGuiRack();
-				if (!other || !other->IsInView(size)) return false;
-				const int low = other->GlobalPosition().Y;
-				const int extension = other->VstRack() ? static_cast<int>(other->VstRack()->BottomExtension()) : 0;
-				return low + static_cast<int>(other->GetSize().Height) > y && low - extension < y + h;
-			});
-		};
-		if (clear(above)) return fit(x, above);
-		if (clear(below)) return fit(x, below);
-		return fit(left - w - gap, above - h - gap);
+		return fit(left, below);
 	}
 	// With the controls off screen, follow the projected take to the viewport edge.
 	const auto scale = static_cast<float>(station->ModelScale());
@@ -1396,10 +1378,10 @@ void ArpControls::LayoutStationLabel(const std::shared_ptr<Station>& station) co
 	if (pos.Y != name->Position().Y) name->SetPosition(pos);
 }
 
-void ArpControls::LayoutLiveButtons(utils::Size2d size, utils::Rect2d sourceStrip, utils::Rect2d selection)
+void ArpControls::LayoutLiveButtons(utils::Size2d size)
 {
 	_hits.clear();
-	constexpr int w = 84, h = ButtonSize.Height, gap = 6;
+	constexpr int w = ButtonSize.Width, h = ButtonSize.Height, gap = 6;
 	if ((Active() && !_target->Live) || _editor || _list || _picker) return;
 	for (const auto& row : _live)
 	{
@@ -1414,8 +1396,7 @@ void ArpControls::LayoutLiveButtons(utils::Size2d size, utils::Rect2d sourceStri
 		const auto clear = [&](int y) {
 			const utils::Rect2d bounds{left, y, left + w, y + h};
 			if (left < gap || left + w > int(size.Width) - gap || y < GuiStyle::StatusBarHeight + gap ||
-				y + h > int(size.Height) - gap || !bounds.Intersected(sourceStrip).IsEmpty() ||
-				!bounds.Intersected(selection).IsEmpty()) return false;
+				y + h > int(size.Height) - gap) return false;
 			if (!_gridBounds.IsEmpty() && !bounds.Intersected({_gridBounds.Left,
 				_gridBounds.Bottom - KeyStripHeight - ToolGap - ToolHeight, _gridBounds.Right, _closeBounds.Top}).IsEmpty()) return false;
 			if (_button && !bounds.Intersected({_button->X, _button->Y,
@@ -1435,28 +1416,42 @@ void ArpControls::LayoutLiveButtons(utils::Size2d size, utils::Rect2d sourceStri
 	}
 }
 
-void ArpControls::Draw(base::DrawContext& ctx, utils::Size2d size, utils::Position2d cursor,
-	const std::shared_ptr<MidiLoop>& editor, int top, base::SelectDepth depth, const glm::mat4& view, bool suppressed,
-	utils::Rect2d sourceStrip, utils::Rect2d selection)
+bool ArpControls::ShortcutAt(utils::Position2d p) const
+{
+	const auto contains = [p](const Hit& hit) {
+		return utils::Rect2d{hit.X, hit.Y, hit.X + hit.W, hit.Y + hit.H}.Contains(p);
+	};
+	return (_button && contains(*_button)) || std::ranges::any_of(_hits, [&](const Hit& hit) {
+		return hit.Action == Command::Live && contains(hit);
+	});
+}
+
+void ArpControls::DrawShortcuts(base::DrawContext& ctx, utils::Size2d size, utils::Position2d cursor,
+	const std::shared_ptr<MidiLoop>& editor, int top, base::SelectDepth depth, const glm::mat4& view, bool suppressed)
 {
 	_hits.clear();
 	_button.reset();
 	_closeBounds = _gridBounds = {};
 	_tools.clear();
 	if (!_shortcut || size.Width < 80 || size.Height < 70 || (suppressed && !Active())) return;
+	if (_list || _picker) return;
+	LayoutButton(depth, view, size, top, editor);
+	if (_button) DrawShortcut(ctx, *_button, Active() && !_target->Live, cursor);
+	if (!editor && !_live.empty())
+	{
+		LayoutLiveButtons(size);
+		for (const auto& hit : _hits)
+			DrawShortcut(ctx, hit, hit.Row.LiveSettings().Pattern.Enabled, cursor);
+	}
+}
+
+void ArpControls::DrawOverlay(base::DrawContext& ctx, utils::Size2d size, utils::Position2d cursor, int top, bool suppressed)
+{
+	if (!_shortcut || size.Width < 80 || size.Height < 70 || (suppressed && !Active())) return;
 	const int width = static_cast<int>(size.Width), height = std::clamp(top, 70, static_cast<int>(size.Height));
 	if (!_list && !_picker)
 	{
-		LayoutButton(depth, view, size, top, editor);
-		const bool active = Active();
-		if (_button) DrawShortcut(ctx, *_button, active && !_target->Live, cursor);
-		if (!editor && !_live.empty())
-		{
-			LayoutLiveButtons(size, sourceStrip, selection);
-			for (const auto& hit : _hits)
-				DrawShortcut(ctx, hit, hit.Row.LiveSettings().Pattern.Enabled, cursor);
-		}
-		if (active)
+		if (Active())
 		{
 			DrawLesson(ctx, size);
 			DrawTools(ctx, cursor);

@@ -61,11 +61,12 @@ namespace gui
 			const std::shared_ptr<midi::MidiLoop>& editor = {});
 		static utils::Rect2d LessonBounds(utils::Size2d viewport);
 		static utils::Rect2d LessonCloseBounds(utils::Size2d viewport);
-		void Draw(base::DrawContext&, utils::Size2d, utils::Position2d, const std::shared_ptr<midi::MidiLoop>& editor,
-			int top, base::SelectDepth, const glm::mat4& view, bool suppressed,
-			utils::Rect2d sourceStrip = {}, utils::Rect2d selection = {});
+		void DrawShortcuts(base::DrawContext&, utils::Size2d, utils::Position2d, const std::shared_ptr<midi::MidiLoop>& editor,
+			int top, base::SelectDepth, const glm::mat4& view, bool suppressed);
+		void DrawOverlay(base::DrawContext&, utils::Size2d, utils::Position2d, int top, bool suppressed);
+		bool ShortcutAt(utils::Position2d) const;
 		void LayoutStationLabel(const std::shared_ptr<engine::Station>& station) const;
-		void LayoutLiveButtons(utils::Size2d, utils::Rect2d sourceStrip, utils::Rect2d selection);
+		void LayoutLiveButtons(utils::Size2d);
 		std::string Feedback(utils::Position2d cursor) const;
 		void Init(resources::ResourceLib&, bool force);
 		void Release();
@@ -136,7 +137,7 @@ namespace gui
 			explicit Shape(base::GuiElementParams p) : GuiPanel(p) {}
 			void Paint(base::DrawContext&, int x, int y, int w, int h, glm::vec3 color, float alpha, float radius = 0);
 		};
-		static constexpr utils::Size2d ButtonSize{92, GuiButtonParams::DefaultHeight};
+		static constexpr utils::Size2d ButtonSize{84, GuiButtonParams::DefaultHeight};
 		static constexpr int KeyStripHeight = 23;
 		class Shortcut final : public GuiButton
 		{

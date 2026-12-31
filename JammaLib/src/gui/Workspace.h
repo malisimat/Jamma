@@ -115,7 +115,7 @@ namespace gui
 		midi::LoopGridEditor& Editor() noexcept { return *_editor; }
 		const midi::LoopGridEditor& Editor() const noexcept { return *_editor; }
 		ArpControls& Arp() { return _arp; }
-		bool TouchArp(const actions::TouchAction& action) { return _arp.Touch(action, _beginRelativePointer); }
+		bool TouchArp(const actions::TouchAction& action);
 		actions::ActionUndoHistory& Undo() noexcept { return _undoHistory; }
 		QuantisationInteractionContext InteractionContextLocked(unsigned int sampleRate) const;
 		enum class KeyboardCommand { TapTempo, ObserveTriggerLearnKey, ApplyKey };
@@ -290,6 +290,7 @@ namespace gui
 		engine::PerformanceGroupController* _muteController = nullptr; // Scene lifetime; only borrowed under its mutex.
 		engine::PerformanceGroupController::Publish _publishMute;
 		base::Tweakable::TweakState _DesiredTweakStateLocked(const std::vector<unsigned char>& path, const std::vector<std::shared_ptr<engine::Station>>& stations) const;
+		bool PanelAt(utils::Position2d position) const;
 		std::string _RoutingFeedback() const;
 		std::chrono::steady_clock::time_point _rejectedRouteUntil{};
 		std::string _quantisationFeedback;

@@ -523,21 +523,22 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	const auto offset = fader->GlobalPosition() - station->GlobalPosition();
 	EXPECT_NEAR((button.Left + button.Right) / 2., 200 + offset.X + fader->GetSize().Width / 2., .5);
 	EXPECT_EQ(gui::GuiButtonParams::DefaultHeight, button.Top - button.Bottom);
-	const auto label = station->GetGuiRack()->StationLabel();
-	EXPECT_GT(button.Bottom, 300 + (label->GlobalPosition() - station->GlobalPosition()).Y
-		+ static_cast<int>(label->GetSize().Height));
+	EXPECT_EQ(84, button.Right - button.Left);
+	EXPECT_EQ(300 + offset.Y - gui::GuiRack::ArpGap, button.Top);
 	const auto low = arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {800, 600}, 400);
 	EXPECT_EQ(button.Left, low.Left);
-	EXPECT_LT(low.Top, 300);
+	EXPECT_EQ(button.Top, low.Top);
 	EXPECT_EQ(button.Left, layout().Left);
 	click(button);
 	pump();
 	EXPECT_TRUE(arp.Reservation->Port.expired());
 	EXPECT_NE(std::string::npos, arp.Feedback({}).find("No MIDI input"));
 	const auto pinned = layout();
-	EXPECT_EQ(button.Left, pinned.Left);
-	EXPECT_EQ(button.Bottom, pinned.Bottom);
 	const auto close = gui::ArpControls::LessonCloseBounds({800, 600});
+	// The lesson covers the new below-fader position. Keep Finish accessible above it.
+	EXPECT_FALSE(button.Intersected(gui::ArpControls::LessonBounds({800, 600})).IsEmpty());
+	EXPECT_GT(pinned.Bottom, close.Top);
+	EXPECT_TRUE(arp.ShortcutAt({pinned.Left + 1, pinned.Bottom + 1}));
 	EXPECT_NE(std::string::npos, arp.Feedback({close.Left, close.Bottom}).find("Close"));
 	station->SetModelPosition({.75f, 0, 0});
 	EXPECT_GT(layout().Left, pinned.Left);
@@ -759,12 +760,16 @@ TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 	const auto slider = rack->GetMasterSlider();
 	const auto attached = layout(base::DEPTH_LOOPTAKE);
 	ASSERT_FALSE(attached.IsEmpty());
-	EXPECT_GT(attached.Bottom, slider->GlobalPosition().Y + static_cast<int>(slider->GetSize().Height));
+	EXPECT_EQ(slider->GlobalPosition().Y - gui::GuiRack::ArpGap, attached.Top);
+	EXPECT_EQ(84, attached.Right - attached.Left);
+	EXPECT_EQ(gui::GuiButtonParams::DefaultHeight, attached.Top - attached.Bottom);
 	EXPECT_NEAR((attached.Left + attached.Right) / 2.0,
 		slider->GlobalPosition().X + slider->GetSize().Width / 2.0, .5);
 	rack->SetPosition({150, 205});
 	EXPECT_EQ(layout(base::DEPTH_LOOPTAKE).Bottom, attached.Bottom + 25);
 	older->SetSelectDepth(base::DEPTH_STATION);
+	// Keep this rack clear of the lesson so the pinned button can stay put.
+	older->SetModelPosition({-.7f, 0, 0});
 	const auto button = layout();
 	ASSERT_FALSE(button.IsEmpty());
 	EXPECT_LT(button.Right, 400);
@@ -879,7 +884,7 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	arp.LayoutStationLabel(right);
 	auto click = [&](utils::Position2d position, int button = 0) {
 		arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {1600, 1200}, 1150);
-		arp.LayoutLiveButtons({1600, 1200}, {}, {});
+		arp.LayoutLiveButtons({1600, 1200});
 		actions::TouchAction press;
 		press.Touch = actions::TouchAction::TOUCH_MOUSE;
 		press.Index = button;
@@ -893,6 +898,8 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 		name->GlobalPosition().Y - 24};
 	EXPECT_GT(centre.Y - 18, slider->GlobalPosition().Y + int(slider->GetSize().Height));
 	ASSERT_TRUE(click(centre));
+	EXPECT_TRUE(arp.ShortcutAt(centre));
+	EXPECT_FALSE(arp.ShortcutAt({centre.X + 44, centre.Y}));
 	ASSERT_TRUE(right->LiveArpeggiator().Settings());
 	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
 	ASSERT_TRUE(left->LiveArpeggiator().Settings());

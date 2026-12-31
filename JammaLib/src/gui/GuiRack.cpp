@@ -203,11 +203,19 @@ GuiRack::GuiRack(GuiRackParams params) :
 }
 
 
+void GuiRack::SetArpRowVisible(bool visible)
+{
+	const auto space = visible ? GuiButtonParams::DefaultHeight + ArpGap : 0u;
+	if (_arpSpace == space) return;
+	_arpSpace = space;
+	SetSize(_rackParams.Size);
+}
+
 unsigned int GuiRack::ConstrainHeight(unsigned int height) const noexcept
 {
 	const auto vstSpace = _rackParams.EnableVstControl ? GuiButtonParams::DefaultHeight + _SliderGap.Height : 0u;
 	const auto stereoSpace = _stereoLinks.empty() ? 0u : GuiStyle::StereoLinkSize.Height + 2u + GuiSlider::BalanceHeight;
-	return std::max(height, _MinimumScaleLayoutHeight + std::max(vstSpace, stereoSpace));
+	return std::max(height, _MinimumScaleLayoutHeight + std::max(vstSpace + _arpSpace, stereoSpace));
 }
 
 void GuiRack::SetSize(utils::Size2d size)
@@ -264,7 +272,8 @@ void GuiRack::SetSize(utils::Size2d size)
 		// Share one clearance around the fader, so resizing keeps both expanders mirrored.
 		const int rightGap = channelToggleParams.Position.X -
 			(masterSliderParams.Position.X + static_cast<int>(masterSliderParams.Size.Width));
-		_vstRack->Layout(masterSliderParams.Size.Width, masterSliderParams.Position.Y,
+		// Keep the VST header below the recorded ARP row.
+		_vstRack->Layout(masterSliderParams.Size.Width, masterSliderParams.Position.Y - static_cast<int>(_arpSpace),
 			{-rightGap - static_cast<int>(channelToggleParams.Size.Width), channelToggleParams.Position.Y},
 			channelToggleParams.Size);
 	}
@@ -640,7 +649,7 @@ gui::GuiSliderParams GuiRack::_GetSliderParams(unsigned int index, utils::Size2d
 		sliderParams.Position = { (int)_SliderGap.Width, (int)_SliderGap.Height };
 		if (_rackParams.EnableVstControl)
 		{
-			const auto reserved = GuiButtonParams::DefaultHeight + _SliderGap.Height;
+			const auto reserved = GuiButtonParams::DefaultHeight + _SliderGap.Height + _arpSpace;
 			sliderSize.Height -= reserved;
 			sliderParams.Size.Height = sliderSize.Height;
 			sliderParams.MinSize.Height = std::max(47u, sliderSize.Height);
