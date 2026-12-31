@@ -1075,7 +1075,18 @@ TEST(IoSessionExporter, MixedTakeReloadsTheRemainingKindWithItsMediaAndAutomatio
 		take->AddLoop(loop);
 		LoopTake::MidiExportState midiState;
 		midiState.LoopLengthSamps = 128;
+		midiState.Streams.reserve(2);
 		auto& stream = midiState.Streams.emplace_back();
+		if (keepMidi)
+		{
+			stream.Arp = midi::ArpPattern::Rising(1);
+			auto& empty = midiState.Streams.emplace_back();
+			empty.Id = "empty-sibling";
+			empty.Device = "keyboard";
+			empty.Channel = 4;
+			empty.Arp = midi::ArpPattern::Rising(2);
+			empty.Loop.LoopLengthSamps = 128;
+		}
 		stream.Id = "keys";
 		stream.Device = "keyboard";
 		stream.Channel = 3;
@@ -1134,7 +1145,11 @@ TEST(IoSessionExporter, MixedTakeReloadsTheRemainingKindWithItsMediaAndAutomatio
 		{
 			LoopTake::MidiExportState result;
 			ASSERT_TRUE(restored->SnapshotMidiForExport(result));
-			ASSERT_EQ(1u, result.Streams.size());
+			ASSERT_EQ(2u, result.Streams.size());
+			EXPECT_EQ("empty-sibling", result.Streams.back().Id);
+			EXPECT_EQ(0u, result.Streams.back().Loop.EventCount);
+			EXPECT_EQ(midiState.Streams.back().Arp, result.Streams.back().Arp);
+			EXPECT_EQ(stream.Arp, result.Streams.front().Arp);
 			EXPECT_EQ(stream.Id, result.Streams.front().Id);
 			EXPECT_EQ(stream.Device, result.Streams.front().Device);
 			EXPECT_EQ(stream.Channel, result.Streams.front().Channel);

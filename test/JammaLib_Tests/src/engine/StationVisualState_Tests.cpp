@@ -652,9 +652,17 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	EXPECT_EQ(0, loop->Arp()->Steps[0].Mask);
 	cell(2, 11, 4);
 	EXPECT_FALSE(loop->Arp());
-	click(layout());
 	arp.TransferUndo(history);
 	ASSERT_TRUE(history.Undo());
+	const auto restored = loop->Arp();
+	ASSERT_TRUE(restored);
+	// Keep the same saved grid open through admission closure and Rig reorder.
+	arp.Pump(mutex, {station}, rig, {}, false, false);
+	rig.ReorderedFromRevision = rig.Revision;
+	++rig.Revision;
+	pump();
+	click(layout());
+	EXPECT_EQ(restored, loop->Arp());
 	ASSERT_TRUE(history.Undo());
 	EXPECT_EQ(phrase, loop->Arp());
 	click(layout());
@@ -753,6 +761,16 @@ TEST(StationVisualState, PickerFeedbackAndClickIdentifyTheSameStreamAndRetireOnC
 	const utils::Position2d second{415, 290};
 	EXPECT_NE(std::string::npos, arp.Feedback({383, 290}).find("Keys ch 1"));
 	EXPECT_NE(std::string::npos, arp.Feedback(second).find("Keys ch 2"));
+	EXPECT_NE(std::string::npos, arp.Feedback(second).find("Take 1"));
+	const auto sibling = station->AddTake();
+	station->CommitChanges();
+	ASSERT_EQ(2u, station->GetLoopTakesInDisplayOrder().size());
+	ASSERT_TRUE(station->ReorderTakes(station->LoopTakeRevision(), station->TakeDisplayRevision(),
+		{sibling->Id(), take->Id()}));
+	arp.Pump(mutex, {station}, rig, {}, false);
+	present(false);
+	EXPECT_NE(std::string::npos, arp.Feedback(second).find("Take 2"));
+	EXPECT_EQ(take, station->GetLoopTakes().front());
 	ASSERT_TRUE(click(second));
 	EXPECT_FALSE(click(second));
 	present(false);
@@ -765,6 +783,26 @@ TEST(StationVisualState, PickerFeedbackAndClickIdentifyTheSameStreamAndRetireOnC
 	ASSERT_EQ(16u, streams.size());
 	for (const auto& stream : streams)
 		EXPECT_EQ(stream.Channel == 1u, stream.Loop->Arp().has_value()) << stream.Channel;
+
+	// A retained reader must not let undo resurrect a removed stream.
+	actions::ActionUndoHistory history;
+	arp.TransferUndo(history);
+	const auto entry = history.NextUndo();
+	ASSERT_TRUE(entry);
+	EXPECT_FALSE(gui::ArpControls::IsStaleUndo(entry));
+	const auto target = streams.at(1).Loop;
+	const auto opened = arp.LayoutButton(base::DEPTH_LOOP, glm::mat4(1.f), {800, 600}, 550, target);
+	ASSERT_FALSE(opened.IsEmpty());
+	ASSERT_TRUE(click({opened.Left + 1, opened.Bottom + 1}));
+	present(false);
+	station->CommitChanges();
+	auto removal = take->PrepareChildRemoval({}, {target});
+	ASSERT_TRUE(removal && station->RemoveChildren(take, *removal));
+	arp.Pump(mutex, {station}, rig, {}, false);
+	EXPECT_TRUE(gui::ArpControls::IsStaleUndo(entry));
+	EXPECT_FALSE(history.Undo());
+	EXPECT_FALSE(arp.Covers({grid.Left + 5, grid.Bottom + 5}));
+	EXPECT_TRUE(target->Arp());
 }
 
 TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)

@@ -72,7 +72,7 @@ namespace midi
 	// A source owner links each generated articulation back to its dry attack.
 	struct ArpCompiler
 	{
-		struct Input { MidiEvent Event; std::uint16_t Owner; };
+		struct Input { MidiEvent Event; std::uint16_t Owner; bool SeamRelease = false; };
 		struct Voice { MidiEvent Attack; std::uint32_t Duration; std::uint16_t Source; };
 		static constexpr unsigned MaxCells = 8192;
 		static bool Compile(const ArpPattern& pattern, const MidiQuantisationSettings& grid,

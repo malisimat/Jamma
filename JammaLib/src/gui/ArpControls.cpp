@@ -60,6 +60,18 @@ ArpControls::Pattern ArpControls::Target::Current() const
 	return {};
 }
 
+// Called only by window feedback. Refresh on the job thread must never
+// reconcile presentation order or use it to decide Quick Learn recency.
+std::string ArpControls::Target::DisplayLabel() const
+{
+	const auto bus = Bus.lock();
+	if (Live || !bus) return Label;
+	const auto& takes = bus->GetLoopTakesInDisplayOrder();
+	const auto it = std::ranges::find(takes, Take.lock());
+	if (it == takes.end()) return Label;
+	return bus->Name() + " / Take " + std::to_string(it - takes.begin() + 1) + " / " + Label;
+}
+
 bool ArpControls::Target::Same(const Target& other) const
 {
 	if (Live || other.Live) return Live && other.Live && Bus.lock() == other.Bus.lock();
@@ -138,10 +150,8 @@ void ArpControls::Refresh(const Stations& stations)
 	for (const auto& bus : stations)
 	{
 		if (!bus || bus->MembershipRemoving() || bus->IsRemote()) continue;
-		unsigned number = 0;
 		for (const auto& take : bus->GetLoopTakes())
 		{
-			++number;
 			if (!take || take->IsReplacementMuted()) continue;
 			for (const auto& row : take->ArpStreams())
 			{
@@ -152,8 +162,7 @@ void ArpControls::Refresh(const Stations& stations)
 				}
 				if (!row.Closing && !row.Attack && !row.Loop->HasMusicalAttack()) continue;
 				const auto channel = std::to_string(row.Channel + 1);
-				auto label = bus->Name() + " / Take " + std::to_string(number) + " / " +
-					(row.Device.empty() ? "MIDI" : row.Device) + " ch " + channel;
+				auto label = (row.Device.empty() ? "MIDI" : row.Device) + " ch " + channel;
 				if (row.Loop->ArpWaitingForGrid()) label += "  Waiting for beat grid";
 				else if (row.Loop->AllocationFailed()) label += "  ARP out of memory";
 				else if (row.Loop->ArpTooDense() || row.Loop->ArpRateOverflow()) label += "  Try a coarser Take DIV";
@@ -429,13 +438,15 @@ void ArpControls::TransferUndo(actions::ActionUndoHistory& history)
 	_edits.clear();
 }
 
-void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSnapshot& rig, MidiRouter::ArpPorts ports, bool blocked)
+void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSnapshot& rig, MidiRouter::ArpPorts ports, bool blocked, bool gateOpen)
 {
 	_mutex = &mutex;
-	if (_rig != rig.Revision || _ports != ports) Reset();
+	// A saved grid has no teaching port. A reorder briefly closes input
+	// admission and republishes the Rig without replacing the grid's owner.
+	if ((_rig != rig.Revision && !Viewing()) || _ports != ports) Reset();
 	_rig = rig.Revision;
 	_ports = std::move(ports);
-	_blocked = blocked || _modal;
+	_blocked = blocked || _modal || !gateOpen;
 	_keyBound = false;
 	for (const auto& trigger : rig.Rig.Triggers)
 		for (const auto* list : {&trigger.ControlBindings.Activate, &trigger.ControlBindings.Ditch})
@@ -479,7 +490,7 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 		// Consume pedal edges here so closing a grid cannot arm a later lesson.
 		for (auto& [name, port] : _ports)
 			if (port->State() == Port::Choose) port->Cancel();
-		if (_blocked || _target->Frozen() ||
+		if (blocked || _modal || _target->Frozen() ||
 			!std::ranges::any_of(targets, [&](const auto& row) { return row.Same(*_target); })) Cancel();
 		return;
 	}
@@ -570,6 +581,7 @@ ArpPattern ArpControls::GridPattern() const
 
 void ArpControls::Finish()
 {
+	SyncGridUndo();
 	const auto row = *_target;
 	auto pattern = _lesson.Finish();
 	const auto replacement = _replace;
@@ -616,6 +628,18 @@ void ArpControls::Open(Target row)
 	Cancel();
 	if (row.Frozen()) { Notify("Unfreeze " + row.Label + " to change ARP"); return; }
 	_target = row;
+}
+
+void ArpControls::SyncGridUndo()
+{
+	// Empty columns are a local convenience after deleting the last cell.
+	// Once undo restores a saved phrase it owns the grid again.
+	if (Viewing() && !_target->Live && _source == Source::Grid && !_lesson.Draft.Valid()
+		&& _target->Current())
+	{
+		_lesson.Draft = {};
+		_source = Source::None;
+	}
 }
 
 void ArpControls::ApplyCells()
@@ -764,6 +788,7 @@ bool ArpControls::Key(const actions::KeyAction& key, bool contextual)
 	}
 	if (key.KeyChar == VK_BACK && Active())
 	{
+		SyncGridUndo();
 		if (_drag) return true;
 		if (down && !_back)
 		{
@@ -842,6 +867,7 @@ bool ArpControls::Move(const actions::TouchMoveAction& action)
 bool ArpControls::Touch(const actions::TouchAction& action,
 	const std::function<bool(int, utils::Position2d)>& beginRelative)
 {
+	SyncGridUndo();
 	const auto pointer = std::pair{action.Touch, action.Index};
 	if (action.State == actions::TouchAction::TOUCH_UP && _pressed != pointer) return false;
 	if (action.State == actions::TouchAction::TOUCH_DOWN && (_modal || _pressed)) return false;
@@ -1140,6 +1166,7 @@ void ArpControls::DrawLesson(base::DrawContext& ctx, utils::Size2d size)
 utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4& view,
 	utils::Size2d size, int top, const std::shared_ptr<MidiLoop>& editor)
 {
+	SyncGridUndo();
 	_button.reset();
 	_gridBounds = Active() && !_picker && !_list ? LessonBounds(size) : utils::Rect2d{};
 	if (!_gridBounds.IsEmpty())
@@ -1341,11 +1368,11 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 		}
 	for (const auto& hit : _hits)
 		if (cursor.X >= hit.X && cursor.X < hit.X+hit.W && cursor.Y >= hit.Y && cursor.Y < hit.Y+hit.H)
-			return hit.Action == Command::Page ? "Next" : hit.Row.Label;
+			return hit.Action == Command::Page ? "Next" : hit.Row.DisplayLabel();
 	if (Viewing() && !_target->Live && !Input(*_target)) return "No MIDI input";
 	if (_button && cursor.X >= _button->X && cursor.X < _button->X+_button->W &&
 		cursor.Y >= _button->Y && cursor.Y < _button->Y+_button->H)
-		return (Active() && !_target->Live ? std::string("Finish ARP") : _button->Row.Label) +
+		return (Active() && !_target->Live ? std::string("Finish ARP") : _button->Row.DisplayLabel()) +
 			(_button->Row.Current() ? "   Right-click to copy to Live" : "");
 	return {};
 }

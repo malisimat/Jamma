@@ -1481,7 +1481,7 @@ bool MidiLoop::PreparedQuantisationReadyAtAudioBoundary() const noexcept
 }
 
 bool MidiLoop::SetQuantisation(const MidiQuantisationSettings& inherited,
-	std::uint64_t transportStartSamps, std::optional<bool> forcedEnabled)
+	std::uint64_t transportStartSamps, std::optional<bool> forcedEnabled, GridUpdate update)
 {
 	OwnerPublicationGuard publication(*this);
 	if (!_prepareNextPublication && _preparedGridActivated.load(std::memory_order_seq_cst))
@@ -1502,7 +1502,8 @@ bool MidiLoop::SetQuantisation(const MidiQuantisationSettings& inherited,
 	if (_state == MidiLoopState::Playing &&
 		!PublishCompletedEvents(_events.data(), _eventCount, _loopLengthSamps,
 			_revision + 1u, settings, transportStartSamps, false, false, true,
-			sharedPhaseOnly ? PublicationKind::EditorEdit : PublicationKind::Recovery, nullptr, &inherited))
+			update == GridUpdate::Restore ? PublicationKind::RestoreGrid :
+				sharedPhaseOnly ? PublicationKind::EditorEdit : PublicationKind::Recovery, nullptr, &inherited))
 	{
 		if (!_prepareNextPublication && _arpTooDense.load())
 			_rejectedGrid = RejectedGrid{inherited, transportStartSamps, forcedEnabled};
@@ -2014,7 +2015,8 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 		{
 			// A mandatory replacement (e.g. overdub completion) cannot retry
 			// permanently invalid material. Retain its phrase but play the dry image.
-			if (!sourceChanged || !inheritActiveGrid)
+			// A reopened phrase also needs the saved snapping, even when too dense to compile.
+			if (kind != PublicationKind::RestoreGrid && (!sourceChanged || !inheritActiveGrid))
 			{
 				if (!ownerGateHeld) ReleaseOwnerPublicationGate();
 				return false;
@@ -2214,8 +2216,11 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 		for (std::uint8_t note = 0u; note < 128u; ++note)
 		{
 			const auto slot = NoteSlot(channel, note);
-			const bool tail = !routeChase && _chaseArpTransition && state.Sustained[channel][note]
-				&& _sustainHeld[channel] && !_chasedTails[slot];
+			// A returning route has its own pedal and may have missed a bypass
+			// while excluded. A lift at the cursor already cleared the local value.
+			const bool tail = state.Sustained[channel][note] && (routeChase
+				? state.Sustain[channel].value_or(0) >= 64
+				: _chaseArpTransition && _sustainHeld[channel] && !_chasedTails[slot]);
 			if ((!state.Held.test(slot) && !tail) || (!routeChase && _held.test(slot))) continue;
 			const auto attack = MidiEvent::MakeNoteOn(sample, channel, note,
 				state.Velocity[slot]).WithFlags(state.Flags[slot]);
@@ -2229,7 +2234,7 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 			if (tail)
 			{
 				// Reconstruct pedal-only sound without leaving a physically held key.
-				_chasedTails.set(slot);
+				if (!routeChase) _chasedTails.set(slot);
 				MidiVoiceEvent release;
 				release.OrderedRelease = true;
 				if (sink.TryOnVoiceEvent(MidiEvent::MakeNoteOff(sample, channel, note), release)) continue;
@@ -2565,7 +2570,7 @@ bool MidiLoop::BuildArpView(PlaybackSnapshot& dry, const PlaybackSnapshot* previ
 				static_cast<std::uint8_t>(slot % 128), state.Velocity[slot]), state.Owner[slot]});
 		else if (state.Held[slot] && !state.Continuing[slot])
 			input.push_back({MidiEvent::MakeNoteOff(0, static_cast<std::uint8_t>(slot / 128),
-				static_cast<std::uint8_t>(slot % 128)), state.Owner[slot]});
+				static_cast<std::uint8_t>(slot % 128)), state.Owner[slot], true});
 
 	std::vector<ArpCompiler::Voice> voices;
 	if (!ArpCompiler::Compile(*dry.Pattern, dry.TakeGrid, length, dry.PlaybackQuantisation.PhaseOffsetSamps,

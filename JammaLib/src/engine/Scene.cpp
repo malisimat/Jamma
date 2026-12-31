@@ -926,8 +926,8 @@ void Scene::_PumpTriggerStructuralActions()
 			runtime.Instance->ProcessStructuralActionsOnJob(_userConfig, streamParams, forcedLiveCaptureChannel);
 	});
 	// Publish the closing target before late recording ingress drains.
-	_workspace->Arp().Pump(_sceneMutex, _stations, *accepted, _inputSubsystem->TeachingInputs(), _operation.HoldsWriter() || _inputSubsystem->ArpBlocked() ||
-		!_inputSubsystem->ArpGateOpen(accepted->Revision));
+	_workspace->Arp().Pump(_sceneMutex, _stations, *accepted, _inputSubsystem->TeachingInputs(), _operation.HoldsWriter() || _inputSubsystem->ArpBlocked(),
+		_inputSubsystem->ArpGateOpen(accepted->Revision));
 	// Deferred punch transitions publish only a bounded audio revision. Refresh
 	// current capture truth here so even a complete between-frame punch is retained.
 	for (const auto& station : _stations)
@@ -2039,6 +2039,12 @@ void Scene::OnInputFocusLost()
 	_workspace->CommitFocus();
 	std::scoped_lock lock(_sceneMutex);
 
+	// F10 is window-only even when the global audition hook is installed.
+	if (!IsCameraTriggerKey(VK_F10) && _contextualKeyboard.Suppresses(VK_F10))
+	{
+		actions::KeyAction release; release.KeyChar = VK_F10; release.KeyActionType = KeyAction::KEY_UP;
+		_contextualKeyboard.Observe(release, false);
+	}
 	if (!_inputSubsystem->HasGlobalKeyCapture())
 	{
 		// A contextual press may receive its physical key-up in another window.
@@ -2785,7 +2791,7 @@ ActionResult Scene::OnAction(KeyAction action)
 		if (action.KeyChar == VK_F10) _workspace->Arp().Refresh(_stations);
 		// The accepted Rig can change between teaching-input pumps.
 		const bool reserved = action.KeyChar == VK_F10 && IsCameraTriggerKey(VK_F10);
-		arpConsumed = _workspace->Arp().Key(action, contextual || reserved ||
+		arpConsumed = !_workspace->MoveOwnsKey(action) && _workspace->Arp().Key(action, contextual || reserved ||
 			(action.KeyChar == VK_F10 && _contextualKeyboard.Suppresses(VK_F10)));
 		contextual |= arpConsumed;
 	}

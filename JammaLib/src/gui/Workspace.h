@@ -291,6 +291,9 @@ namespace gui
 		bool _cameraPointerPreservesIdle = false;
 		std::weak_ptr<base::GuiElement> _hoverElement3d;
 		std::vector<unsigned char> _hoverPath3d;
+		// Ctrl freezes edit feedback, while Peek follows the current picker.
+		std::weak_ptr<base::GuiElement> _peekElement;
+		std::vector<unsigned char> _peekPath;
 		bool _pickCovered = false;
 		std::vector<unsigned char> _lastLoggedHoverPath;
 		struct OverdubSourceDrag

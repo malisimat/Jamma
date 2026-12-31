@@ -4258,7 +4258,8 @@ bool LoopTake::RestoreMidiFromExport(const MidiExportState& state)
 	_ApplyAudioPhaseOffset();
 	_midiBaseGridPacked.store((static_cast<std::uint64_t>(state.BaseIntervalSamps) << 32u) | state.BaseDivisions, std::memory_order_release);
 	for (const auto& loop : _midiLoops)
-		loop->SetQuantisation(ResolvedMidiQuantisation(), state.QuantisationTransportStartSamps, _ForcedMidiQuantisationEnabled());
+		loop->SetQuantisation(ResolvedMidiQuantisation(), state.QuantisationTransportStartSamps,
+			_ForcedMidiQuantisationEnabled(), midi::MidiLoop::GridUpdate::Restore);
 	for (const auto& loop : _midiLoops)
 		if (loop && loop->Model())
 		{

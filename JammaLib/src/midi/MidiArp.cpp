@@ -180,9 +180,9 @@ bool ArpCompiler::Compile(const ArpPattern& pattern, const MidiQuantisationSetti
 		item.Event.sampleOffset = rotate(std::int64_t(item.Event.sampleOffset) - shift);
 	std::stable_sort(source.begin(), source.end(), [](const Input& a, const Input& b) {
 		if (a.Event.sampleOffset != b.Event.sampleOffset) return a.Event.sampleOffset < b.Event.sampleOffset;
-		// Match dry playback, including implicit seam offs before CC64.
-		if (a.Event.IsNoteOff() != b.Event.IsNoteOff()) return a.Event.IsNoteOff();
-		return a.Event.IsNoteOn() < b.Event.IsNoteOn();
+		// Preserve physical controller/key ordering within the sample.
+		// Only a synthetic end-of-lap release precedes the new lap.
+		return a.SeamRelease && !b.SeamRelease;
 	});
 
 	struct Key { std::uint16_t Owner = 0; bool Held = false; };

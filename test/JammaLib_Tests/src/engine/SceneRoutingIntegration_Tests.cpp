@@ -2972,7 +2972,13 @@ TEST_F(SceneRoutingIntegrationTest, QuickLearnSystemKeyDoesNotLatchAuditionOrSte
     SetWindowLongPtrW(host, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&window));
     EXPECT_EQ(0, graphics::Window::WindowProcedure(host, WM_SYSKEYDOWN, VK_F10, 0));
     EXPECT_EQ(0, graphics::Window::WindowProcedure(host, WM_SYSKEYDOWN, VK_F10, 1u << 30u));
+    EXPECT_TRUE(scene->CapturesContextualKeyboard(VK_F10));
+    scene->OnInputFocusLost(); // No system-key release arrives while unfocused.
+    EXPECT_FALSE(scene->CapturesContextualKeyboard(VK_F10));
+    EXPECT_EQ(0, graphics::Window::WindowProcedure(host, WM_SYSKEYDOWN, VK_F10, 0));
+    EXPECT_TRUE(scene->CapturesContextualKeyboard(VK_F10));
     EXPECT_EQ(0, graphics::Window::WindowProcedure(host, WM_SYSKEYUP, VK_F10, 0));
+    EXPECT_FALSE(scene->CapturesContextualKeyboard(VK_F10));
     Access::AudioBoundary(*scene);
     EXPECT_FALSE(station->AuditionExcludedAudio);
     EXPECT_FALSE(scene->PeekHeld());
@@ -3050,6 +3056,13 @@ TEST_F(SceneRoutingIntegrationTest, PeekOverridesLiveSoloUntilReleaseWithoutChan
     key(VK_F12, true);
     EXPECT_FALSE(stream->AuditionExcludedAudio);
     EXPECT_TRUE(other->GetMidiLoops().back()->AuditionExcludedAudio);
+    key(VK_CONTROL, true);
+    scene->SetHover3d({}, base::Action::MODIFIER_CTRL);
+    Access::AudioBoundary(*scene);
+    EXPECT_TRUE(station->AuditionExcludedAudio);
+    hover(second);
+    EXPECT_FALSE(second->AuditionExcludedAudio);
+    key(VK_CONTROL, false);
     hover(second);
     EXPECT_TRUE(first->AuditionExcludedAudio);
     EXPECT_FALSE(second->AuditionExcludedAudio);

@@ -8,6 +8,7 @@
 #include "midi/MidiDelivery.h"
 #include "midi/MidiIndexedOutputSink.h"
 #include "midi/MidiLoop.h"
+#include "vst/ReservedMidiEvents.h"
 
 using actions::TriggerAction;
 using namespace test::station_midi;
@@ -385,6 +386,7 @@ TEST(StationMidiInstrument, AuditionReturnsToSustainedArpWithOneControllerAndNoS
 	grid.Fraction = midi::MidiQuantisationFraction::Whole;
 	grid.Enabled = false;
 	take->SetMidiQuantisation(grid);
+	ASSERT_TRUE(take->FinishMidiRestore()); // Publish the pending grid before compiling the phrase.
 	auto lead = take->GetMidiLoops().at(0);
 	const std::array source{MidiEvent::MakeNoteOn(0, 0, 60, 90), MidiEvent{12, 0xb0, 64, 88},
 		MidiEvent::MakeNoteOff(32, 0, 60), MidiEvent{256, 0xb0, 74, 59}, MidiEvent{600, 0xb0, 64, 17}};
@@ -419,6 +421,49 @@ TEST(StationMidiInstrument, AuditionReturnsToSustainedArpWithOneControllerAndNoS
 	EXPECT_TRUE(events[6].IsNoteOff());
 	EXPECT_EQ(67, events[6].data1);
 	EXPECT_EQ(764u, events[6].sampleOffset);
+}
+
+TEST(StationMidiInstrument, AuditionRestoresPedalOnlyTailAfterExcludedArpBypass)
+{
+	for (const auto lift : {256u, 300u})
+	{
+		auto station = MakeStation("bypass");
+		auto plugin = AddPlugin(station, L"bypass.dll");
+		auto take = MakeMidiTake("pedal");
+		take->Record({}, station->Name(), {0u}, {"Keys"});
+		take->Play(0u, 1024u, 0u);
+		auto grid = take->MidiQuantisation();
+		grid.GrainSamps = 1024;
+		grid.Enabled = false;
+		take->SetMidiQuantisation(grid);
+		ASSERT_TRUE(take->FinishMidiRestore()); // Publish the pending grid before compiling the phrase.
+		auto stream = take->GetMidiLoops().front();
+		const std::array source{MidiEvent{0, 0xb0, 64, 93}, MidiEvent::MakeNoteOn(8, 0, 60, 100),
+			MidiEvent::MakeNoteOff(60, 0, 60), MidiEvent{lift, 0xb0, 64, 23}};
+		stream->ReplaceRecordedEvents(source.data(), source.size(), 1024);
+		ASSERT_TRUE(stream->SetArp(midi::ArpPattern::Rising(1)));
+		station->AddTake(take);
+		station->CommitChanges();
+		RenderStationBlock(station, 0);
+		stream->AuditionExcludedAudio = true;
+		ASSERT_TRUE(stream->SetArp(std::nullopt));
+		RenderStationBlock(station, 128);
+		auto& events = plugin->ProcessedEvents;
+		events.clear();
+		stream->AuditionExcludedAudio = false;
+		RenderStationBlock(station, 256);
+		ASSERT_EQ(lift == 256u ? 1u : 4u, events.size());
+		if (lift > 256u)
+		{
+			EXPECT_TRUE(events[0].IsSustain());
+			EXPECT_EQ(93, events[0].data2);
+			EXPECT_TRUE(events[1].IsNoteOn());
+			EXPECT_TRUE(events[2].IsNoteOff());
+			EXPECT_EQ(256u, events[2].sampleOffset);
+		}
+		EXPECT_EQ(lift, events.back().sampleOffset);
+		EXPECT_EQ(23, events.back().data2);
+	}
 }
 
 TEST(StationMidiInstrument, AuditionReturnChasesExactPedalBeforeHeldAttackAndRespectsBoundaryLift)
@@ -1011,7 +1056,7 @@ public:
 		}
 	}
 
-	static void CheckControllerRetry(unsigned delay)
+	static void CheckControllerRetry(unsigned delay, bool refuseAttack = false, bool fullBlock = false)
 	{
 		PreparedState state;
 		auto healthy = std::make_shared<StationMidiInstrumentFakePlugin>();
@@ -1032,16 +1077,22 @@ public:
 			state.MidiPlaybackRoutes[0].push_back(binding);
 		}
 		CompleteFixtureTopology(state);
-		refused->MaxAcceptedPerBlock = 0;
+		if (fullBlock) state.MidiDestinations.back()->BlockEvents = vst::MidiBlockCapacity::Ordinary - 1;
+		else refused->MaxAcceptedPerBlock = refuseAttack ? 1 : 0;
+		if (refuseAttack)
+			for (const auto& route : state.MidiPlaybackRoutes[0]) route->RetryRouteChase = true;
 		for (unsigned start : {0u, 256u})
 		{
 			MidiPlaybackSink output(state);
 			if (start)
 			{
-				ASSERT_TRUE(refused->Events.empty());
+				ASSERT_EQ(refuseAttack ? 1u : 0u, refused->Events.size());
+				EXPECT_TRUE(state.MidiPlaybackRoutes[0][0]->AudibleHeld.any());
+				EXPECT_FALSE(state.MidiPlaybackRoutes[0][1]->Held.any());
 				refused->MaxAcceptedPerBlock = 16;
-				ASSERT_TRUE(output.BeginRouteChase(0));
+				state.MidiDestinations.back()->BlockEvents = 0;
 			}
+			if (start || refuseAttack) ASSERT_TRUE(output.BeginRouteChase(0));
 			midi::MidiVoiceEvent restore;
 			restore.RestoringController = true;
 			EXPECT_TRUE(output.TryOnVoiceEvent(0, {start, 0xe0, 0, 72}, restore));
@@ -1051,7 +1102,7 @@ public:
 		}
 		for (const auto& plugin : {healthy, refused})
 		{
-			ASSERT_EQ(2u, plugin->Events.size());
+			ASSERT_EQ(refuseAttack && plugin == refused ? 3u : 2u, plugin->Events.size());
 			EXPECT_EQ(0xe0, plugin->Events.front().status);
 			EXPECT_TRUE(plugin->Events.back().IsNoteOn());
 		}
@@ -2514,6 +2565,8 @@ TEST(StationMidiInstrument, OnlyRouteRejectingControllerRetriesBeforeItsAttack)
 {
 	PlaybackReviewDelivery::CheckControllerRetry(0);
 	PlaybackReviewDelivery::CheckControllerRetry(50);
+	PlaybackReviewDelivery::CheckControllerRetry(50, true);
+	PlaybackReviewDelivery::CheckControllerRetry(50, true, true);
 }
 
 TEST(StationMidiInstrument, SharedMidiBudgetReservesReleasesForTwoStreamsIncludingDelayedEvents)

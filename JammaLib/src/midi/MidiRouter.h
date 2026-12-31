@@ -95,7 +95,13 @@ namespace midi
 
 		using ArpPorts = std::vector<std::pair<std::string, std::shared_ptr<ArpInput>>>;
 		ArpPorts TeachingInputs() const;
-		bool ArpGateOpen(std::uint64_t revision) const { return _rigTriggerInputGate.TryAcceptJob(revision); }
+		// Presentation may observe admission without becoming the job producer.
+		// Physical dispatch still calls TryAcceptJob for each batch.
+		bool ArpGateOpen(std::uint64_t revision) const noexcept
+		{
+			return revision != engine::RigTriggerInputGate::NoRevision &&
+				_rigTriggerInputGate.OpenRevision() == revision && !_rigTriggerInputGate.IsClosedForever();
+		}
 		bool ArpBlocked() const { return VstCcLearnActive() || IsAutomationRecordHeld() || _TriggerLearnArmed(); }
 		MidiRouter() = default;
 		~MidiRouter() { CloseMidi(); CloseSerial(); }

@@ -437,6 +437,37 @@ namespace test::freeze
 		EXPECT_FALSE(rack->Freeze().Frozen());
 	}
 
+	TEST_F(RackFreeze, BusPrintRetriesAfterTemporaryAuditionExclusion)
+	{
+		using Operation = engine::FreezeOperation;
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare(true));
+		const std::array<std::shared_ptr<engine::Station>, 1> stations{replay.Bus};
+		const Operation::Scope scope{replay.Bus.get()};
+		auto& freeze = Operation::StationChain(*replay.Bus)->Freeze();
+		const auto stream = replay.Takes.front()->GetMidiLoops().front();
+		Operation op;
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
+		stream->AuditionExcludedAudio = true;
+		for (unsigned i = 0; i < 12; ++i)
+		{
+			replay.Lap(false);
+			op.Tick(stations);
+			EXPECT_FALSE(freeze.Frozen());
+		}
+		ASSERT_TRUE(op.Busy()) << op.Status();
+		stream->AuditionExcludedAudio = false;
+		for (unsigned i = 0; i < 900 && op.Busy(); ++i)
+		{
+			replay.Lap(false);
+			op.Tick(stations);
+		}
+		ASSERT_TRUE(freeze.Frozen()) << op.Status();
+		stream->AuditionExcludedAudio = true;
+		replay.Lap(false);
+		EXPECT_TRUE(freeze.Frozen());
+	}
+
 	TEST_F(RackFreeze, LiveInputAtAdoptionRetriesAndCanBeCancelled)
 	{
 		using Operation = engine::FreezeOperation;

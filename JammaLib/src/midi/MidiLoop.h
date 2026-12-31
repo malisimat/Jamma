@@ -39,6 +39,7 @@ namespace midi
 		bool PairedPedalRelease = false; // Release only routes which accepted the preceding down.
 		bool OrderedRelease = false; // Keep after its attack if both map to one device frame.
 		bool RestoringController = false;
+		bool RouteAttack = false; // Delayed refusal belongs to this binding only.
 		bool RestoredAtCursor = false; // Skip only routes that already chased this assignment.
 	};
 
@@ -278,7 +279,7 @@ namespace midi
 			std::array<std::uint16_t, TotalNoteSlots> Owner{};
 		};
 
-		enum class PublicationKind { Recovery, EditorEdit };
+		enum class PublicationKind { Recovery, EditorEdit, RestoreGrid };
 		struct VoiceOwner
 		{
 			std::uint32_t Start = 0u, Duration = 0u;
@@ -525,9 +526,10 @@ namespace midi
 		bool PreparedQuantisationReadyAtAudioBoundary() const noexcept;
 		bool TryClaimPreparedQuantisationAtAudioBoundary() noexcept;
 		void ReleasePreparedQuantisationClaimAtAudioBoundary() noexcept;
+		enum class GridUpdate { Interactive, Restore };
 		bool SetQuantisation(const MidiQuantisationSettings& settings,
 			std::uint64_t transportStartSamps = 0u,
-			std::optional<bool> forcedEnabled = std::nullopt);
+			std::optional<bool> forcedEnabled = std::nullopt, GridUpdate update = GridUpdate::Interactive);
 		const QuantisationOverride& GetLoopQuantisationOverride() const noexcept { return _loopQuantisationOverride; }
 		// Owner thread only, under the owning take capture mutex. Publishes immediately.
 		bool SetLoopQuantisationOverride(const QuantisationOverride& value);

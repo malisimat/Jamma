@@ -1597,6 +1597,7 @@ TEST(StationMidiInstrument, ArpPreservesInitialPedalAndAttackIdentityAfterPartia
 	grid.GrainSamps = 1024;
 	grid.Fraction = midi::MidiQuantisationFraction::Quarter;
 	take->SetMidiQuantisation(grid);
+	ASSERT_TRUE(take->FinishMidiRestore()); // Publish the pending grid before compiling the phrase.
 	auto phrase = midi::ArpPattern::Rising(1);
 	ASSERT_TRUE(streams[1]->SetArp(phrase));
 	const auto generated = streams[1]->ProjectPlaybackEvents();

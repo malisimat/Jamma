@@ -232,6 +232,34 @@ static std::shared_ptr<TimingTestLoopTake> MakeTimingTestLoopTake(const std::str
 	return std::make_shared<TimingTestLoopTake>(params, mixerParams);
 }
 
+TEST(LoopTakeArp, ReopenedDensePhraseRetainsSavedSnappingAndRawTiming)
+{
+	LoopTake::MidiExportState state;
+	state.LoopLengthSamps = 5000000;
+	state.Quantisation.Enabled = true;
+	state.Quantisation.GrainSamps = 4000;
+	auto& stream = state.Streams.emplace_back();
+	stream.Arp = midi::ArpPattern::Rising(1);
+	stream.Loop.LoopLengthSamps = state.LoopLengthSamps;
+	stream.Loop.Events[0] = midi::MidiEvent::MakeNoteOn(200, 0, 60, 80);
+	stream.Loop.Events[1] = midi::MidiEvent::MakeNoteOff(4999200, 0, 60);
+	stream.Loop.EventCount = 2;
+	for (int reopen = 0; reopen < 2; ++reopen)
+	{
+		auto take = MakeTimingTestLoopTake();
+		take->SetGlobalMidiQuantState(io::JamFile::GlobalMidiQuantState::Mixed);
+		ASSERT_TRUE(take->RestoreMidiFromExport(state));
+		const auto loop = take->GetMidiLoops().front();
+		ASSERT_TRUE(loop->ArpTooDense());
+		const auto playback = loop->ProjectPlaybackEvents();
+		ASSERT_FALSE(playback.empty());
+		EXPECT_EQ(0u, playback.front().sampleOffset);
+		ASSERT_TRUE(take->SnapshotMidiForExport(state));
+		EXPECT_EQ(200u, state.Streams.front().Loop.Events[0].sampleOffset);
+		EXPECT_EQ(midi::ArpPattern::Rising(1), state.Streams.front().Arp);
+	}
+}
+
 TEST(LoopTakeArp, RejectsDenseSiblingBeforeSavingAndAllowsRetryAfterBypass)
 {
 	auto take = MakeTimingTestLoopTake();

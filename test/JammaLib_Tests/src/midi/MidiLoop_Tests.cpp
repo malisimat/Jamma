@@ -1474,6 +1474,26 @@ TEST(MidiLoop, ArpRoundsMasterThirdsBeforeTranslatingIntoALaterTake)
 	EXPECT_EQ((std::vector<unsigned>{3318, 6652, 9985}), ticks);
 }
 
+TEST(MidiLoop, ArpKeepsPhysicalOrderOfPedalAndKeyUpOnTheSameSample)
+{
+	auto phrase = midi::ArpPattern::Rising(1);
+	phrase.Gate = 100;
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 400;
+	for (bool pedalFirst : {false, true})
+	{
+		const midi::ArpCompiler::Input off{MidiEvent::MakeNoteOff(20, 0, 60), 1};
+		const midi::ArpCompiler::Input pedal{{20, 0xb0, 64, 81}, 0};
+		std::vector<midi::ArpCompiler::Voice> voices;
+		ASSERT_TRUE(midi::ArpCompiler::Compile(phrase, grid, 100, 0, {
+			{MidiEvent::MakeNoteOn(0, 0, 60, 90), 1}, pedalFirst ? pedal : off,
+			pedalFirst ? off : pedal, {{90, 0xb0, 64, 15}, 0}
+		}, voices));
+		ASSERT_EQ(1u, voices.size());
+		EXPECT_EQ(pedalFirst ? 90u : 20u, voices.front().Duration);
+	}
+}
+
 TEST(MidiLoop, ArpChordChangeBeforeFirstCellResetsAnInheritedStep)
 {
 	auto phrase = midi::ArpPattern::Rising(3);

@@ -33,6 +33,7 @@ namespace gui
 			bool SetDivision(midi::MidiQuantisationFraction fraction, std::string& refusal) const;
 			Pattern Current() const;
 			bool Same(const Target& other) const;
+			std::string DisplayLabel() const;
 			bool Frozen() const;
 			bool Apply(const Pattern& value) const;
 		};
@@ -48,10 +49,11 @@ namespace gui
 		};
 	public:
 		std::shared_ptr<midi::ArpReservation> Reservation = std::make_shared<midi::ArpReservation>();
+		void BindUndoMutex(std::mutex& mutex) { _mutex = &mutex; }
 		void Context(bool modal, bool editor);
 		void Refresh(const Stations&);
 		bool ApplyRackRows(const Stations&) const;
-		void Pump(std::mutex& mutex, const Stations&, const engine::RigSnapshot&, midi::MidiRouter::ArpPorts ports, bool blocked);
+		void Pump(std::mutex& mutex, const Stations&, const engine::RigSnapshot&, midi::MidiRouter::ArpPorts ports, bool blocked, bool gateOpen = true);
 		void Cancel(std::string reason = {});
 		void Reset(bool session = false);
 		bool Key(const actions::KeyAction&, bool contextual);
@@ -96,6 +98,7 @@ namespace gui
 		void DrawTools(base::DrawContext&, utils::Position2d cursor);
 		void DrawShortcut(base::DrawContext&, const Hit&, bool enabled, utils::Position2d cursor);
 		void ApplyCells();
+		void SyncGridUndo();
 		void CopyToLive(const Target&);
 		struct Drag
 		{

@@ -717,7 +717,18 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 			dac ? &dac->Timing : nullptr, blockStartSample, sampsToRead);
 	};
 	for (const auto& inputs : state.Prints)
-		if (inputs.Rack->Freeze().Active()) inputs.Rack->Freeze().CheckInputs(inputs.Revision());
+	{
+		auto& freeze = inputs.Rack->Freeze();
+		if (!freeze.Active()) continue;
+		freeze.CheckInputs(inputs.Revision());
+		// A temporary audition must never become a bus's permanent print.
+		// Private outputs fade downstream of their own print, and existing
+		// frozen material keeps its persistent revision across auditions.
+		const auto excluded = [](const auto* input) { return input->AuditionExcludedAudio; };
+		if (inputs.Bus && !freeze.Frozen() && (std::ranges::any_of(inputs.Takes, excluded)
+			|| std::ranges::any_of(inputs.Loops, excluded) || std::ranges::any_of(inputs.Streams, excluded)))
+			freeze.LiveInput(true, 0u);
+	}
 	if (state.StationRack) boundary(*state.StationRack);
 	for (const auto& rack : state.Midi.Racks)
 		if (rack.Chain && rack.Chain != state.StationRack) boundary(*rack.Chain);

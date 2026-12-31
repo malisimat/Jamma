@@ -40,11 +40,15 @@ namespace gui
 			for (auto& grip : _grips) grip.Button->DetachGuiOwnershipForRetirement();
 		}
 		bool HasPress() const { return _pressed.has_value(); }
+		bool ControlAt(utils::Position2d point) const
+		{
+			return std::any_of(_controls.begin(), _controls.end(), [&](const auto& control) {
+				return (!control.Bin || _binsVisible) && HitButton(*control.Button, control.Button->ParentToLocal(point));
+			});
+		}
 		const Grip* GripAt(utils::Position2d point) const
 		{
-			if (HasPress() || std::any_of(_controls.begin(), _controls.end(), [&](const auto& control) {
-				return HitButton(*control.Button, control.Button->ParentToLocal(point));
-			})) return nullptr;
+			if (HasPress() || ControlAt(point)) return nullptr;
 			const Grip* nearest = nullptr;
 			int best = 0;
 			for (const auto& grip : _grips)

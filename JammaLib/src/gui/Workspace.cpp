@@ -111,7 +111,7 @@ bool Workspace::TouchArp(const actions::TouchAction& action)
 	// A panel owns new presses over a shortcut. Preserve an existing drag or release.
 	if (action.State == TouchAction::TOUCH_DOWN && (_linkedGain || _vstCtrlHover ||
 		!_MoveGripPointerAvailable() || _HitMoveGrip(action.Position).Grip || _CtrlHandleAt(action.Position)
-		|| (_arp.ShortcutAt(action.Position) && PanelAt(action.Position))))
+		|| (_arp.ShortcutAt(action.Position) && (PanelAt(action.Position) || _stationControls.ControlAt(action.Position)))))
 		return false;
 	return _arp.Touch(action, _beginRelativePointer);
 }
@@ -1549,14 +1549,18 @@ std::shared_ptr<GuiElement> Workspace::PeekTargetLocked(StationAccess access)
 {
 	// The selector accounts for overlays. Re-truncate the original pick when depth
 	// changes, and never let a recycled child index substitute a different object.
-	if (_move.Captured() || _vstCtrlHover || _arp.Covers(_cursorPos) || PopupOpen() || _editor->IsEngaged() || _pickCovered || _hoverPath3d.size() <= SelectionDepth()) return {};
-	auto picked = _hoverElement3d.lock();
-	if (!picked || picked != _ChildFromPathLocked(_hoverPath3d, access)) return {};
-	return _ChildFromPathLocked(SceneSelector::PathAtDepth(_hoverPath3d, SelectionDepth() + 1u), access);
+	if (_move.Captured() || _vstCtrlHover || _arp.Covers(_cursorPos) || PopupOpen() || _editor->IsEngaged()
+		|| _pickCovered || _peekPath.size() <= SelectionDepth() || _stationControls.ControlAt(_cursorPos)
+		|| _CtrlHandleAt(_cursorPos) || _HitMoveGrip(_cursorPos).Grip) return {};
+	auto picked = _peekElement.lock();
+	if (!picked || picked != _ChildFromPathLocked(_peekPath, access)) return {};
+	return _ChildFromPathLocked(SceneSelector::PathAtDepth(_peekPath, SelectionDepth() + 1u), access);
 }
 
 void Workspace::ClearPointerPick()
 {
+	_peekPath.clear();
+	_peekElement.reset();
 	_hoverPath3d.clear();
 	_hoverElement3d.reset();
 	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);
@@ -1565,7 +1569,7 @@ void Workspace::ClearPointerPick()
 
 void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifiers modifiers, std::optional<utils::Position2d> pointerPosition, StationAccess access, const InputPresentation& presentation)
 {
-	if (_ctrlHeld || _move.Captured() || _editor->IsEngaged() || _selector->OwnsBackgroundClick())
+	if (_move.Captured() || _editor->IsEngaged() || _selector->OwnsBackgroundClick())
 		return;
 	if (pointerPosition)
 	{
@@ -1612,19 +1616,19 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 			: "Release to arm this take for the next overdub; Escape cancels");
 		return;
 	}
-	_hoverPath3d = fullElementPath;
-	_hoverElement3d = _ChildFromPathLocked(fullElementPath, access);
-	elementPath = fullElementPath;
-	// Keep the picked stream identity; MIDI layers are independent loop targets.
-
-	elementPath = SceneSelector::PathAtDepth(elementPath, _selector->CurrentSelectDepth() + 1);
+	_peekPath = fullElementPath;
+	_peekElement = _ChildFromPathLocked(fullElementPath, access);
 	// Panels and rack controls own the pointer even when the 3D picker sees a model behind them.
 	_pickCovered = std::any_of(guiPath.begin(), guiPath.end(), [this](const auto& element) {
 		const auto shared = element.lock();
 		return nullptr != std::dynamic_pointer_cast<GuiRack>(shared) ||
 			shared == _mainPanel || shared == _selectionPanel || shared == _racks->StationViews();
 	});
-	if (_pickCovered) elementPath.clear();
+	if (_ctrlHeld) return;
+	_hoverPath3d = fullElementPath;
+	_hoverElement3d = _peekElement;
+	if (!_pickCovered)
+		elementPath = SceneSelector::PathAtDepth(fullElementPath, _selector->CurrentSelectDepth() + 1);
 
 	if (elementPath != _lastLoggedHoverPath)
 	{
@@ -1766,6 +1770,8 @@ void Workspace::InvalidateHierarchyPicksLocked(const std::vector<std::shared_ptr
 	ApplyHoverPath2d({});
 	_pointer.ClearHoverPath();
 	_hoverElement3d.reset();
+	_peekPath.clear();
+	_peekElement.reset();
 	_hoverPath3d.clear();
 	_mutePress.reset();
 	_selector->ClearPointerState();
@@ -2013,6 +2019,7 @@ void Workspace::UpdateEditorUi()
 
 void Workspace::InitializeEditor(std::mutex& mutex, const std::vector<std::shared_ptr<Station>>& stations, std::function<void()> onOpened)
 {
+	_arp.BindUndoMutex(mutex);
 	_editor = std::make_unique<LoopGridEditor>(LoopGridEditor::Host{
 		_camera, _undoHistory, mutex, stations,
 		[this] { return _hoverElement3d.lock(); },
@@ -2553,6 +2560,8 @@ void Workspace::CompleteMoveLocked(bool accepted, std::string reason, bool obsol
 	_move.Complete(accepted, *_hudPanel);
 	ApplyHoverPath2d({});
 	_hoverElement3d.reset();
+	_peekPath.clear();
+	_peekElement.reset();
 	_hoverPath3d.clear();
 	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);
 	_pointer.ClearHoverPath();

@@ -465,6 +465,7 @@ namespace engine
 		struct PrintInputs
 		{
 			vst::VstChain* Rack = nullptr;
+			bool Bus = false;
 			std::vector<const LoopTake*> Takes;
 			std::vector<const Loop*> Loops;
 			std::vector<const audio::AudioMixer*> Mixers;
