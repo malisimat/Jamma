@@ -35,6 +35,7 @@ namespace midi
 		std::uint64_t Token = 0u;
 		std::uint32_t Start = 0u, Duration = 0u, LoopLength = 0u;
         double SourceFrameResidual = 0.0;
+		bool RestoringController = false;
 		bool OrderedRelease = false; // Keep after its attack if both map to one device frame.
 	};
 
@@ -291,7 +292,6 @@ namespace midi
 			// Dry source and editor indices remain on the outer image. Only the
 			// effective reader follows this child, under the same slot lease.
 			std::unique_ptr<PlaybackSnapshot> Generated;
-			std::vector<VoiceToken> SourceTokens;
 			std::optional<ArpPattern> Pattern;
 			MidiQuantisationSettings TakeGrid{};
 			bool IsArpView = false;
@@ -445,9 +445,7 @@ namespace midi
 		bool AllocationFailed() const noexcept { return _allocationFailed; }
 		bool LastPreparationTooDense() const noexcept { return _arpTooDense.load(); }
 		bool ArpRateOverflow() const noexcept { return _arpRateOverflow.load(); }
-		bool ArpApplying() const noexcept { const auto state = PublishedStateAtAudioBoundary(); return state && _heardRevision.load() != state->Revision; }
 		bool ArpWaitingForGrid() const noexcept;
-		std::pair<MidiQuantisationSettings, std::uint32_t> ArpClock(std::uint32_t cursor) const noexcept;
 		bool HasMusicalAttack() const noexcept;
 		bool TryGetPlaybackEvent(std::size_t index, MidiEvent& ev) const noexcept;
 		// Off callback, after capture readers stop. Includes the seam chase
@@ -545,7 +543,7 @@ namespace midi
 			std::uint32_t hi,
 			std::uint32_t globalBase,
 			const PlaybackSnapshot& snapshot,
-			IMidiSink& sink) noexcept;
+			IMidiSink& sink, bool restoredCursor) noexcept;
 		enum class HeldFlushPolicy { All, Seam };
 		void RetryPendingReleases(std::uint32_t atGlobalSample, IMidiSink& sink) noexcept;
 		void FlushHeldNotes(std::uint32_t atGlobalSample, IMidiSink& sink,
@@ -558,7 +556,7 @@ namespace midi
 		static void AdvanceChaseState(ChaseState& state, const MidiEvent& event,
 			std::uint8_t startKind, std::uint16_t root, std::uint16_t owner) noexcept;
 		static std::size_t ControllerSlot(const MidiEvent& event) noexcept;
-		static void ChaseControllers(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept;
+		static bool ChaseControllers(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept;
 		static void BuildChaseHead(PlaybackSnapshot& snapshot, bool quantised) noexcept;
 		bool ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink, bool routeChase = false) noexcept;
 		class OwnerPublicationGuard
@@ -593,11 +591,11 @@ namespace midi
 		unsigned _deliveryDepth = 0;
 		std::atomic<bool> _allocationFailed{false};
 		std::atomic<bool> _arpTooDense{false}, _arpRateOverflow{false};
-		std::atomic<std::uint64_t> _heardRevision{0}, _arpRevision{0};
+		std::atomic<std::uint64_t> _arpRevision{0};
 		std::optional<ArpPattern> _arp;
 		const PlaybackSnapshot* AcquireDeliveryImage() const noexcept;
 		static bool FitsDeliveryBudget(const PlaybackSnapshot& view, std::uint32_t window);
-		bool BuildArpView(PlaybackSnapshot& dry);
+		bool BuildArpView(PlaybackSnapshot& dry, const PlaybackSnapshot* previous);
 		const PlaybackSnapshot* AcquireEffectiveSnapshot() const noexcept;
 		const PlaybackSnapshot* AcquirePlaybackSnapshot() const noexcept;
 		void ReleasePlaybackSnapshot() const noexcept;

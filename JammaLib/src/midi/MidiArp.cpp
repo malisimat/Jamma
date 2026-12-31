@@ -66,6 +66,18 @@ std::uint8_t ArpChord::Pitch(unsigned rank) const noexcept
 	return static_cast<std::uint8_t>(pitch);
 }
 
+bool ArpChord::OwnsPitch(const ArpStep& step, unsigned row, unsigned gate) const noexcept
+{
+	if (!Count || !step.Velocity[row]) return false;
+	if (!(step.Mask & (step.Mask - 1))) return true;
+	const auto pitch = Pitch(step.RankOffset + row);
+	const auto length = step.GateAt(row, gate);
+	for (unsigned i = 0; i < step.Velocity.size(); ++i)
+		if (i != row && step.Velocity[i] && Pitch(step.RankOffset + i) == pitch
+			&& (step.GateAt(i, gate) > length || (step.GateAt(i, gate) == length && i < row))) return false;
+	return true;
+}
+
 bool ArpPattern::Valid() const noexcept
 {
 	if (StartStep >= Count || FirstCellDelay > 1000000 || Count > Steps.size() || !ArpGate::Valid(Gate)) return false;
@@ -242,7 +254,7 @@ bool ArpCompiler::Compile(const ArpPattern& pattern, const MidiQuantisationSetti
 		for (unsigned row = 0; chord.Count && row < step.Velocity.size(); ++row)
 		{
 			const auto velocity = step.Velocity[row];
-			if (!velocity) continue;
+			if (!chord.OwnsPitch(step, row, pattern.Gate)) continue;
 			if (voices.size() == 4096) return false;
 			const unsigned rank = step.RankOffset + row;
 			const auto slot = slots[rank % chord.Count];

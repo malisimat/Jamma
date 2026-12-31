@@ -371,7 +371,7 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 				for (unsigned row = 0; chord.Count && row < step.Velocity.size(); ++row)
 				{
 					const auto velocity = step.Velocity[row];
-					if (!velocity) continue;
+					if (!chord.OwnsPitch(step, row, _pattern.Gate)) continue;
 					const unsigned rank = step.RankOffset + row;
 					const auto pitch = chord.Pitch(rank);
 					channel.Source[row] = chord.Source(rank);

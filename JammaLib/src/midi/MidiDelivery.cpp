@@ -412,7 +412,9 @@ void MidiDelivery::_DrainScheduledMidi(const PreparedState& state,
 			const bool delivered = entry.Owner
 				? _TryDeliverRecordedMidiNow(*destination, entry.Event, *entry.Owner, entry.IsRealtime)
 				: _TryDeliverMidiNow(*destination, entry.Event, entry.IsRealtime);
-			if (!delivered && entry.Event.IsNoteOn() && entry.Owner)
+			// A full block must not cancel the owner's other queued releases.
+			if (!delivered && entry.Event.IsNoteOn() && entry.Owner
+				&& destination->BlockEvents < vst::MidiBlockCapacity::Ordinary)
 			{
 				if (entry.Owner->Loop) entry.Owner->Loop->RequestHeldFlush();
 				_RecoverCancelledScheduledMidi(*destination,
@@ -1022,6 +1024,7 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 			!(event.IsNoteOff() && binding->Held.test(slot)) &&
 			!(sustainRelease && binding->AudibleSustain.test(channel))) continue;
 		const bool sustainAttack = event.MessageType() == 0xb0u && event.data1 == 64u && !sustainRelease;
+		if (binding->RetryRouteChase && event.IsNoteOn()) continue;
 		if (_chasingRoute && ((event.IsNoteOn() && binding->Held.test(slot)) ||
 			(sustainAttack && binding->AcceptedSustain.test(channel)))) continue;
 		eligible = true;
@@ -1041,7 +1044,13 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 		}
 		const bool delivered = MidiDelivery::_TryDeliverMidi(destination, deliveredEvent,
 			suppressSource || immediateRelease, binding.get(), voice);
-		if (_chasingRoute && !suppressSource && !delivered) binding->RetryRouteChase = true;
+		if ((_chasingRoute || voice.RestoringController) && !suppressSource && !delivered)
+		{
+			binding->RetryRouteChase = true;
+			_chasedThisBlock.set(outputIndex);
+		}
+		// A rejected route owns its own retry. Do not flush healthy siblings.
+		if (voice.RestoringController && !delivered) accepted = true;
 		if (delivered && sustainRelease) binding->AcceptedSustain.reset(channel);
 		if (delivered && sustainAttack) binding->AcceptedSustain.set(channel);
 		if (release) accepted &= delivered;

@@ -45,6 +45,9 @@ namespace midi
 		unsigned Count = 0;
 		std::uint8_t Source(unsigned rank) const noexcept { return Notes[rank % Count]; }
 		std::uint8_t Pitch(unsigned rank) const noexcept;
+		// A folded pitch has one owner per keyboard. Prefer the longest
+		// gate, then the lowest rank, including that strike's velocity.
+		bool OwnsPitch(const ArpStep& step, unsigned row, unsigned gate) const noexcept;
 	};
 
 	struct ArpLesson

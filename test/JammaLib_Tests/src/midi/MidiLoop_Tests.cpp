@@ -1084,6 +1084,72 @@ TEST(MidiLoop, ArpIndividualGateClickCreatesThenCyclesAndResets)
 	EXPECT_EQ(0u, step.Mask);
 }
 
+TEST(LiveArp, FoldedRanksChooseOneLongestGateInBothOrders)
+{
+	for (bool reverse : {false, true})
+	{
+		midi::LiveArp player;
+		auto settings = midi::LiveArpSettings::Rising("Keys");
+		auto& step = settings.Pattern.Steps[0];
+		step = {3, {80, 110}, {25, 100}};
+		if (reverse) std::swap(step.Gate[0], step.Gate[1]);
+		player.Set(settings);
+		test::MidiLoopCapturingOutputSink sink;
+		player.Begin({0, 400}, 0, 1, sink);
+		const auto note = MidiEvent::MakeNoteOn(0, 0, 120, 90);
+		ASSERT_TRUE(player.Accept(note, player.InputRevision("Keys", 0), sink));
+		player.End(101, sink);
+		ASSERT_EQ(3u, sink.events.size());
+		EXPECT_EQ(100u, sink.events[1].event.sampleOffset);
+		MidiQuantisationSettings grid;
+		grid.GrainSamps = 400;
+		std::vector<midi::ArpCompiler::Voice> voices;
+		ASSERT_TRUE(midi::ArpCompiler::Compile(settings.Pattern, grid, 100, 0, {{note, 1}}, voices));
+		ASSERT_EQ(1u, voices.size());
+		EXPECT_EQ(100u, voices.front().Duration);
+		EXPECT_EQ(voices.front().Attack.data2, sink.events.front().event.data2);
+	}
+}
+
+TEST(MidiLoop, ControllerAtRecoveryCursorPrecedesReconstructedAttackOnce)
+{
+	auto loop = std::make_unique<MidiLoop>(48000.f, 0);
+	const std::array notes{MidiEvent::MakeNoteOn(0, 0, 60, 80),
+		MidiEvent{100, 0xe0, 0, 72}, MidiEvent::MakeNoteOff(7000, 0, 60)};
+	loop->ReplaceRecordedEvents(notes.data(), notes.size(), 8000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 4000;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	ASSERT_TRUE(loop->SetArp(midi::ArpPattern::Rising(1)));
+	MidiLoopCapturingSink sink;
+	loop->ReadBlock(100, 10, sink);
+	ASSERT_EQ(2u, sink.events.size());
+	EXPECT_EQ(0xe0, sink.events[0].status);
+	EXPECT_TRUE(sink.events[1].IsNoteOn());
+}
+
+TEST(MidiLoop, DryVelocityEditPreservesGeneratedPulse)
+{
+	auto loop = std::make_unique<MidiLoop>(48000.f, 0);
+	const std::array notes{MidiEvent::MakeNoteOn(0, 0, 60, 80), MidiEvent::MakeNoteOff(7000, 0, 60)};
+	loop->ReplaceRecordedEvents(notes.data(), notes.size(), 8000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 4000;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	ASSERT_TRUE(loop->SetArp(midi::ArpPattern::Rising(1)));
+	MidiLoopCapturingSink sink;
+	loop->ReadBlock(0, 100, sink);
+	ASSERT_EQ(1u, sink.events.size());
+	MidiLoop::EditState edit;
+	ASSERT_TRUE(loop->SnapshotForEdit(edit));
+	edit.Events[0].data2 = 99;
+	ASSERT_TRUE(loop->PublishEdit(edit));
+	loop->ReadBlock(100, 700, sink);
+	ASSERT_EQ(2u, sink.events.size());
+	EXPECT_TRUE(sink.events.back().IsNoteOff());
+	EXPECT_EQ(750u, sink.events.back().sampleOffset);
+}
+
 TEST(LiveArp, StackedStrikesReleaseSeparatelyAndMatchCompiledPlayback)
 {
 	midi::LiveArp player;

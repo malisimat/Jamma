@@ -148,7 +148,9 @@ void ArpControls::Refresh(const Stations& stations)
 				const auto channel = std::to_string(row.Channel + 1);
 				auto label = bus->Name() + " / Take " + std::to_string(number) + " / " +
 					(row.Device.empty() ? "MIDI" : row.Device) + " ch " + channel;
-				if (row.Loop->ArpTooDense() || row.Loop->ArpRateOverflow()) label += "  Try a coarser Take DIV";
+				if (row.Loop->ArpWaitingForGrid()) label += "  Waiting for beat grid";
+				else if (row.Loop->AllocationFailed()) label += "  ARP out of memory";
+				else if (row.Loop->ArpTooDense() || row.Loop->ArpRateOverflow()) label += "  Try a coarser Take DIV";
 				Target target{bus, take, row.Loop, bus->Id() + "/" + take->Id() + "/" + row.Loop->Id(),
 					row.Device, label, row.Channel, row.Close, row.Closing, row.Attack.has_value(), row.Attack.value_or(0)};
 				if (!row.Closing && row.Loop->HasMusicalAttack()) _rows.push_back(target);
