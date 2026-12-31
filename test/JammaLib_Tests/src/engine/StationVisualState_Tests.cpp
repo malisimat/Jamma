@@ -760,10 +760,11 @@ TEST(StationVisualState, PickerFeedbackAndClickIdentifyTheSameStreamAndRetireOnC
 	ASSERT_TRUE(click({grid.Left + 5, grid.Bottom + (grid.Top - grid.Bottom) / 8}));
 	arp.Cancel();
 	EXPECT_FALSE(click(second));
-	const auto& streams = take->GetMidiLoops();
-	ASSERT_EQ(2u, streams.size());
-	EXPECT_FALSE(streams.front()->Arp());
-	EXPECT_TRUE(streams.back()->Arp());
+	// The picker filters empty channels. Capture retains all 16 streams.
+	const auto streams = take->ArpStreams();
+	ASSERT_EQ(16u, streams.size());
+	for (const auto& stream : streams)
+		EXPECT_EQ(stream.Channel == 1u, stream.Loop->Arp().has_value()) << stream.Channel;
 }
 
 TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
