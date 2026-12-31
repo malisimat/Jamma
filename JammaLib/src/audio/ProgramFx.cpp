@@ -12,7 +12,8 @@ void SendGain::Schedule(float gain, std::uint32_t sample, bool insert, std::uint
 	if (!std::isfinite(gain)) return;
 	const auto serial = (_latest.load(std::memory_order_relaxed) >> 32) + 1;
 	const auto word = (serial << 32) | std::bit_cast<std::uint32_t>(std::clamp(gain, 0.f, 1.f));
-	if (!_edges.Push({word, sample, insert ? ticket : 0, manual})) _overflowTime.store(manual ? (serial << 32) | sample : 0);
+	if (!_edges.Push({word, sample, insert ? ticket : 0, manual}))
+		_overflowTime.store((word & OverflowSerial) | (manual ? OverflowManual : 0) | sample, std::memory_order_release);
 	_latest.store(word, std::memory_order_release);
 }
 
@@ -23,37 +24,52 @@ void SendGain::Render(float* envelope, unsigned int frames, unsigned int ramp, s
 	const auto advance = [&](unsigned int end) {
 		while (at < end) envelope[at++] = Next(_applied, ramp);
 	};
-	Edge edge{};
 	// Manual events carry real clock samples, including zero at wrap.
 	// Non-manual Set() calls take effect immediately.
-	auto left = _edges.Size();
+	auto queued = _edges.Size();
 	// Schedule publishes the queue tail first. Restrict both the deadline
 	// search and consumption to the same committed serial, even at wrap.
-	while (left && static_cast<std::int32_t>((_edges.At(left - 1).Word >> 32) - (latest >> 32)) > 0) --left;
+	while (queued && static_cast<std::int32_t>((_edges.At(queued - 1).Word >> 32) - (latest >> 32)) > 0) --queued;
+	// A full ring retains only the final movement, without an Insert
+	// ticket. If a newer writer replaced its time, defer until the next
+	// block. Otherwise include it in the same deadline and ramp logic.
+	Edge fallback{};
+	auto count = queued;
+	if (_consumed != latest && (!queued || _edges.At(queued - 1).Word != latest))
+	{
+		const auto time = _overflowTime.load(std::memory_order_acquire);
+		if ((time & OverflowSerial) == (latest & OverflowSerial))
+		{
+			fallback = {latest, static_cast<std::uint32_t>(time), 0, (time & OverflowManual) != 0};
+			++count;
+		}
+	}
+	const auto planned = [&](std::size_t i) -> const Edge& { return i < queued ? _edges.At(i) : fallback; };
 	// Preserve spacing within a late throw, bounded by the first real
 	// deadline. Never rebase the block clock or move a current edge.
 	std::uint32_t lateOrigin = start;
 	unsigned lateLimit = frames ? frames - 1 : 0;
-	if (!_resumed && left && _edges.Peek(edge) && edge.Manual && static_cast<std::int32_t>(edge.Sample - start) < 0)
+	if (!_resumed && count && planned(0).Manual && static_cast<std::int32_t>(planned(0).Sample - start) < 0)
 	{
-		lateOrigin = edge.Sample;
-		for (std::size_t i = 1; i < left; ++i)
+		lateOrigin = planned(0).Sample;
+		for (std::size_t i = 1; i < count; ++i)
 		{
-			const auto& next = _edges.At(i);
+			const auto& next = planned(i);
 			const auto offset = next.Manual ? static_cast<std::int32_t>(next.Sample - start) : 0;
 			if (offset < 0) continue;
 			lateLimit = std::min(lateLimit, static_cast<unsigned>(offset));
 			break;
 		}
 	}
-	for (; left && _consumed != latest && _edges.Peek(edge); --left)
+	for (std::size_t i = 0; i < count; ++i)
 	{
+		Edge edge = i < queued ? _edges.At(0) : fallback;
 		if (edge.Manual && static_cast<std::int32_t>(edge.Sample - start) >= static_cast<std::int32_t>(frames))
 		{
 			advance(frames);
 			return;
 		}
-		_edges.Pop(edge);
+		if (i < queued) _edges.Pop(edge);
 		// A throw made while muted or hidden must not start a new tail
 		// or leave an Insert receipt on the first audible block.
 		if (_resumed && edge.Manual && static_cast<std::int32_t>(edge.Sample - start) < 0)
@@ -74,15 +90,6 @@ void SendGain::Render(float* envelope, unsigned int frames, unsigned int ramp, s
 		_consumed = edge.Word;
 		_applied = std::bit_cast<float>(static_cast<std::uint32_t>(edge.Word));
 	}
-	const auto overflow = _overflowTime.load();
-	if (_consumed != latest && (overflow >> 32) == (latest >> 32) &&
-		overflow && static_cast<std::int32_t>(overflow - start) >= static_cast<std::int32_t>(frames))
-	{
-		advance(frames);
-		return;
-	}
-	if (_consumed != latest) _applied = std::bit_cast<float>(static_cast<std::uint32_t>(latest));
-	_consumed = latest;
 	advance(frames);
 }
 

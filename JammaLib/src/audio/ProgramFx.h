@@ -82,6 +82,10 @@ namespace audio
 		friend class AudioHostRealtimeTestAccess;
 		struct Edge { std::uint64_t Word; std::uint32_t Sample; std::uint64_t Ticket; bool Manual; };
 		midi::MidiQueue<64, Edge> _edges;
+		// Overflow keeps all 32 sample bits (zero is valid), a manual flag
+		// and the low 31 serial bits to match the gain across publication.
+		static constexpr std::uint64_t OverflowManual = 1ull << 63;
+		static constexpr std::uint64_t OverflowSerial = 0x7fffffff00000000ull;
 		std::atomic<std::uint64_t> _latest{0}, _overflowTime{0}, _readback{0};
 		unsigned _hold = 0;
 		std::uint64_t _consumed = 0;

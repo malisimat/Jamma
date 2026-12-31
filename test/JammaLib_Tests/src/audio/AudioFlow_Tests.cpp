@@ -1695,10 +1695,10 @@ namespace audio
 	public:
         static void ApplyMaster(AudioHost& host,const std::vector<std::shared_ptr<Station>>& stations,utils::Timer* clock) noexcept
         { host.ApplyLocalMasterTimingAtAudioBoundary(stations,clock); }
-		static std::uint64_t StageSendEdge(SendGain& send, float level, std::uint32_t sample)
+		static std::uint64_t StageSendEdge(SendGain& send, float level, std::uint32_t sample, bool manual = true)
 		{
 			const auto committed = send._latest.load();
-			send.Schedule(level, sample, false);
+			send.Schedule(level, sample, false, 0, manual);
 			return send._latest.exchange(committed);
 		}
 		static void CommitSendEdge(SendGain& send, std::uint64_t next) { send._latest.store(next); }
@@ -2846,6 +2846,45 @@ TEST(PerformanceKnobs, UnpublishedDeadlineCannotCompressCommittedLateEdges)
 	audio::AudioHostRealtimeTestAccess::CommitSendEdge(send, next);
 	send.Render(block.data(), 64, 1, 164);
 	EXPECT_EQ(block.front(), 0.5f);
+}
+
+TEST(PerformanceKnobs, OverflowPairsOnlyCommittedGainsAndDeadlinesEvenAtWrap)
+{
+	using Access = audio::AudioHostRealtimeTestAccess;
+	std::array<float, 64> block{};
+	for (const bool manual : {false, true})
+	{
+		audio::SendGain send;
+		for (unsigned i = 0; i < 63; ++i) send.Set(0.25f);
+		send.Schedule(1.f, 172, false);
+		const auto next = Access::StageSendEdge(send, 0.5f, 181, manual);
+		ASSERT_EQ(send.Drops(), 2u);
+		send.Render(block.data(), 64, 1, 100);
+		EXPECT_EQ(block.back(), 0.25f);
+		EXPECT_TRUE(send.Pending());
+		Access::CommitSendEdge(send, next);
+		send.Render(block.data(), 64, 1, 164);
+		EXPECT_EQ(block[16], manual ? 0.25f : 0.5f);
+		EXPECT_EQ(block[17], 0.5f);
+		EXPECT_FALSE(send.Pending());
+	}
+
+	// Both the serial and sample wrap to zero on the overflow edge.
+	audio::SendGain send;
+	Access::CommitSendEdge(send, 0xffffffc000000000ull);
+	for (unsigned i = 0; i < 63; ++i) send.Schedule(1.f, 0xffffff80u + i, false);
+	send.Schedule(0.5f, 0u, true, 1);
+	midi::PerformanceReceipts queue;
+	queue.Pin(1, MakeTake(), 0, 256);
+	{
+		midi::ControlBlock receipts(queue, 0xfffffff0u, 64);
+		send.Render(block.data(), 64, 1, 0xfffffff0u);
+	}
+	EXPECT_EQ(block[15], 1.f);
+	EXPECT_EQ(block[16], 0.5f);
+	EXPECT_FALSE(send.Pending());
+	midi::PerformanceReceipt receipt{};
+	EXPECT_FALSE(queue.Pop(receipt));
 }
 
 TEST(FxPanel, SelectionSendReachesLiveMidiDelayWithoutOpeningPanel)
