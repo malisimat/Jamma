@@ -26,6 +26,9 @@ void SendGain::Render(float* envelope, unsigned int frames, unsigned int ramp, s
 	// Manual events carry real clock samples, including zero at wrap.
 	// Non-manual Set() calls take effect immediately.
 	auto left = _edges.Size();
+	// Schedule publishes the queue tail first. Restrict both the deadline
+	// search and consumption to the same committed serial, even at wrap.
+	while (left && static_cast<std::int32_t>((_edges.At(left - 1).Word >> 32) - (latest >> 32)) > 0) --left;
 	// Preserve spacing within a late throw, bounded by the first real
 	// deadline. Never rebase the block clock or move a current edge.
 	std::uint32_t lateOrigin = start;
@@ -44,7 +47,6 @@ void SendGain::Render(float* envelope, unsigned int frames, unsigned int ramp, s
 	}
 	for (; left && _consumed != latest && _edges.Peek(edge); --left)
 	{
-		if (static_cast<std::int32_t>((edge.Word >> 32) - (latest >> 32)) > 0) break;
 		if (edge.Manual && static_cast<std::int32_t>(edge.Sample - start) >= static_cast<std::int32_t>(frames))
 		{
 			advance(frames);

@@ -1695,6 +1695,13 @@ namespace audio
 	public:
         static void ApplyMaster(AudioHost& host,const std::vector<std::shared_ptr<Station>>& stations,utils::Timer* clock) noexcept
         { host.ApplyLocalMasterTimingAtAudioBoundary(stations,clock); }
+		static std::uint64_t StageSendEdge(SendGain& send, float level, std::uint32_t sample)
+		{
+			const auto committed = send._latest.load();
+			send.Schedule(level, sample, false);
+			return send._latest.exchange(committed);
+		}
+		static void CommitSendEdge(SendGain& send, std::uint64_t next) { send._latest.store(next); }
 		static bool Enter(AudioHost& host) noexcept { return host.TryEnterCallback(); }
 		static void Leave(AudioHost& host) noexcept { host.LeaveCallback(); }
 		static void PresentStream(AudioHost& host, const AudioStreamParams& params)
@@ -2819,6 +2826,22 @@ TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 }
 
 #ifdef _DEBUG
+TEST(PerformanceKnobs, UnpublishedDeadlineCannotCompressCommittedLateEdges)
+{
+	audio::SendGain send;
+	std::array<float, 64> block{};
+	send.Schedule(1.f, 50, false);
+	send.Schedule(0.f, 65, false);
+	// Reproduce the instant between publishing the ring tail and the serial.
+	const auto next = audio::AudioHostRealtimeTestAccess::StageSendEdge(send, 0.5f, 101);
+	send.Render(block.data(), 64, 1, 100);
+	EXPECT_EQ(block[14], 1.f);
+	EXPECT_EQ(block[15], 0.f);
+	audio::AudioHostRealtimeTestAccess::CommitSendEdge(send, next);
+	send.Render(block.data(), 64, 1, 164);
+	EXPECT_EQ(block.front(), 0.5f);
+}
+
 TEST(FxPanel, SelectionSendReachesLiveMidiDelayWithoutOpeningPanel)
 {
 	constexpr unsigned frames = 256;

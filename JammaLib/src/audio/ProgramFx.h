@@ -77,6 +77,7 @@ namespace audio
 		}
 		bool Silent() const noexcept { return _current == 0.f && !_remaining; }
 	private:
+		friend class AudioHostRealtimeTestAccess;
 		struct Edge { std::uint64_t Word; std::uint32_t Sample; std::uint64_t Ticket; bool Manual; };
 		midi::MidiQueue<64, Edge> _edges;
 		std::atomic<std::uint64_t> _latest{0}, _overflowTime{0}, _readback{0};
