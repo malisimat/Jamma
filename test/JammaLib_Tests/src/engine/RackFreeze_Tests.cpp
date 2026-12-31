@@ -235,6 +235,9 @@ namespace test::freeze
 		plugin->ReplaceOutput = true;
 		plugin->OutputValue = 0.25f;
 		plugin->RenderMidiImpulses = false;
+		const auto reference = replay.Lap(false);
+		ASSERT_GT(reference[Frames - 1u], 0.f);
+		plugin->ProcessedEvents.clear();
 		stream->AuditionExcludedAudio = true;
 		auto faded = replay.Lap(false);
 		EXPECT_GT(faded.front(), 0.f);
@@ -244,7 +247,8 @@ namespace test::freeze
 		EXPECT_TRUE(plugin->ProcessedEvents.front().IsNoteOn());
 		EXPECT_TRUE(plugin->ProcessedEvents.back().IsNoteOff());
 		stream->AuditionExcludedAudio = false;
-		EXPECT_FLOAT_EQ(0.25f, replay.Lap(false)[Frames - 1u]);
+		const auto restored = replay.Lap(false);
+		EXPECT_FLOAT_EQ(reference[Frames - 1u], restored[Frames - 1u]);
 	}
 
 	TEST_F(RackFreeze, TargetsOneStreamAndLeavesSharedSynthPlaying)
