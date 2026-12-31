@@ -4,6 +4,8 @@
 #include <atomic>
 #include <cmath>
 #include <span>
+#include <optional>
+#include <utility>
 #include "../midi/PerformanceAutomation.h"
 #include "../io/JamFile.h"
 #include "../base/PublishedAudioSnapshot.h"
@@ -138,8 +140,10 @@ namespace audio
 		std::string ParkedReason;
 		void SetSlots(std::vector<io::JamFile::VstEntry> slots);
 		bool Capture(io::JamFile::Performance& out) const;
+		using PluginFactory = decltype(&vst::MakePluginForPath);
 		// Returns a diagnostic for a retained but unavailable rack.
-		std::string Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay = 0);
+		std::string Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels,
+			unsigned otherDelay = 0, PluginFactory create = nullptr);
 		midi::PerformanceAutomation Automation;
 		SendGain Trim, MonitorSend;
 		std::atomic<float> InputPeak{0.f}, ReturnPeak{0.f};
@@ -151,6 +155,8 @@ namespace audio
 		// During initial negotiation retain rejected graphs until the driver
 		// choice is final. Admission remains closed through FinishLoadAfterDrain.
 		void FinishLoadAfterDrain(bool accepted);
+		void PreparedStartFailed() noexcept;
+		bool RetryPairOnUiThread(unsigned rate, unsigned block, unsigned channels, PluginFactory create = nullptr);
 		std::string ReconfigurePairAfterDrain(unsigned rate, unsigned block, unsigned channels, bool loading = false);
 		bool BeginPair(unsigned channels, unsigned frames, unsigned rate, unsigned block, std::uint32_t start) noexcept;
 		// One audio reader. BeginSource reuses the same envelope across all buses.
@@ -173,7 +179,9 @@ namespace audio
 		bool _Completed(vst::VstChain::ProgramResult result) noexcept;
 		static unsigned _HistoryFrames(unsigned channels) noexcept;
 		static bool _DelayFits(unsigned latency, unsigned rate, Geometry format) noexcept;
-		std::string _Restore(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay);
+		std::optional<std::pair<unsigned, unsigned>> _rejectedFormat;
+		bool _deviceRejected = false;
+		std::string _Restore(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay, PluginFactory create);
 		struct FormatFailure { ProgramFx* Bus; const char* Reason; };
 		FormatFailure _PreparePair(unsigned rate, unsigned block, unsigned channels,
 			const std::shared_ptr<Rack>& fx, const std::shared_ptr<Rack>& insert);

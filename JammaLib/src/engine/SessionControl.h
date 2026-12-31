@@ -211,6 +211,7 @@ namespace engine
 		void RequestBoundary(io::IoInputSubsystem& input, std::uint64_t revision);
 		bool TryAcquireBoundary(io::IoInputSubsystem& input);
 		bool PauseAudio(audio::AudioHost& audio, std::string& error);
+		void _SettleProgramRacks(StationAccess access);
 		bool _InitInputs(bool generatedRig, bool refreshMidiOnly = false);
 		bool _ResumePausedAudio(audio::AudioHost::QuiescenceState& state, StationAccess access, std::string& error);
 		AudioRestoration RestoreAudio(audio::AudioHost& audio, std::string& error);

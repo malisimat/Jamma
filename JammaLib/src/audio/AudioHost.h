@@ -80,6 +80,8 @@ namespace audio
 		bool TeardownConfirmed();
 		void BlockAudioAfterUnconfirmedTeardown();
 		void SelectRetainedStream(const AudioStreamParams& stream);
+		void PreparedSessionStartFailed();
+		bool AwaitingFirstStream() const noexcept { return !_acceptedStream; } // lifecycle writer only
 		struct QuiescenceState
 		{
 			bool WasRunning = false;
@@ -254,7 +256,8 @@ namespace audio
 			InitialPlayback playback = InitialPlayback::Playing);
 		friend class LocalMasterPromotionSafetyTestAccess;
 		bool TryEnterCallback() noexcept;
-		void PrepareStream(const AudioStreamParams& params, bool loading = false);
+		void PrepareStream(const AudioStreamParams& params);
+		void FinishFirstOpen(bool accepted);
 		void PrepareCaptureCompensation(const AudioStreamParams& params);
 		bool CaptureBusyAtBoundary();
 		bool ApplyObservedLatencies(const io::UserConfig::AudioSettings& settings,
@@ -365,6 +368,9 @@ namespace audio
 		std::unique_ptr<AudioDevice> _audioDevice;
 		AsioOpenReport _asioOpenReport;
 		AsioInventory _asioInventory; // lifecycle owner writes; UI reads under control exclusion
+		// Offline JAMs and unsuccessful driver attempts have no prior live
+		// processor edits to roll back until a device is actually accepted.
+		bool _acceptedStream = false;
 		bool _backendLifetimeUncertain = false;
 		bool _backendResetObserved = false; // Serialized lifecycle owner.
 		std::uint64_t _nextQuiescenceGeneration = 0, _activeQuiescenceGeneration = 0; // Guarded by _audioMutex.

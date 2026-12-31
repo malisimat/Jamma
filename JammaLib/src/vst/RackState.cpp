@@ -24,6 +24,7 @@ bool RackGroupLoad::PrepareOnUiThread()
 {
 	FailedSlot.reset();
 	FailureReason.clear();
+	FormatRejected = false;
 	try
 	{
 		if (ReturnedChain)
@@ -102,9 +103,14 @@ std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain(const std::vector<io::Jam
 		}
 		const auto state = entry.DecodeState();
 		if (!entry.State.empty() && state.empty()) return fail("The saved plug-in state is invalid.");
-		if (!plugin || !plugin->Load(utils::DecodeUtf8(entry.Path), TargetFormat.SampleRate, TargetFormat.BlockSize,
-			std::max(1u, TargetFormat.Channels), HostedLayoutMode::Exact) || plugin->Role() == RenderRole::Unknown)
+		if (!plugin) return fail("The plug-in is unavailable.");
+		if (!plugin->Load(utils::DecodeUtf8(entry.Path), TargetFormat.SampleRate, TargetFormat.BlockSize,
+			std::max(1u, TargetFormat.Channels), HostedLayoutMode::Exact))
+		{
+			FormatRejected = true;
 			return fail("The module could not load in the required audio format.");
+		}
+		if (plugin->Role() == RenderRole::Unknown) return fail("The module has no supported render role.");
 		if (plugin->GetLatencySamples() > 262144) return fail("The plug-in exceeds the delay budget.");
 		if (!entry.ProgramClass.empty() && plugin->ProgramClass() != entry.ProgramClass)
 			return fail("The module does not contain the saved plug-in class.");

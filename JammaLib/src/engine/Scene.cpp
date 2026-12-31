@@ -418,14 +418,11 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 		for (const auto& take : station->GetLoopTakes())
 			if (!take->FinishMidiRestore()) return std::nullopt;
 	scene->_audioEngine->RestoreOutputGain(jamStruct.MasterOutputGain);
-	// Give the final output rack priority if the saved pair exceeds the delay budget.
+	// Use the retained stream's SDK format when available. Always defer
+	// paired history admission until ASIO prepares the candidate device.
 	const auto block = runtime.SampleRate ? runtime.BufSize : rigStruct.User.Audio.BufSize;
-	// At cold start ASIO can select a different rate and channel count.
-	// Reserve the pair's history only once the actual geometry is known.
-	const auto outputs = runtime.SampleRate ? runtime.NumOutputChannels : 0u;
-	scene->_audioEngine->Master.Restore(std::move(jamStruct.Master), restoreRate, block, outputs);
-	scene->_audioEngine->Fx.Restore(std::move(jamStruct.Fx), restoreRate, block, outputs,
-		scene->_audioEngine->Master.Latency());
+	scene->_audioEngine->Master.Restore(std::move(jamStruct.Master), restoreRate, block, 0u);
+	scene->_audioEngine->Fx.Restore(std::move(jamStruct.Fx), restoreRate, block, 0u);
 	scene->_inputSubsystem->Knobs().BeginSession();
 	if (loaded.HasFrozenRacks) scene->CommitChanges(false);
 	scene->_PublishAudioStations();
@@ -2717,7 +2714,9 @@ void Scene::PumpDeviceAndFileControls()
 	const bool quitting = _isSceneQuitting.load(std::memory_order_acquire);
 	if (!quitting) _PumpAudioSettings();
 	_operation.PumpOnWindow({ _sceneMutex, _stations }, _ControlEffects(), quitting);
-	_workspace->ApplyControlPresentation(_operation.TakePresentation(), ActionReceiver::shared_from_this());
+	auto presentation = _operation.TakePresentation();
+	if (!quitting && presentation.AudioAccepted) _ReportProgramRacks();
+	_workspace->ApplyControlPresentation(std::move(presentation), ActionReceiver::shared_from_this());
 	_workspace->Settings().RefreshAudioApply(_operation.AudioApplyPending());
 }
 
@@ -2743,26 +2742,37 @@ void Scene::_InitAudioWithLifecycle(bool generatedRig, const audio::AsioInventor
 {
 	const bool applied = _operation.InitAudio(_networkService->GetController(), _quantisation.Clock(), generatedRig,
 		inventory, exactSelection, {_sceneMutex, _stations}, _ControlEffects(), playback);
-	// Report both saved-state and negotiated-format failures once, even offline.
-	const auto& fxIssue = _audioEngine->Fx.ParkedReason;
-	const auto& masterIssue = _audioEngine->Master.ParkedReason;
-	if (!fxIssue.empty() || !masterIssue.empty())
-	{
-		{
-			std::scoped_lock lock(_sceneMutex);
-			_inputSubsystem->Knobs().RackChanged();
-		}
-		if (!fxIssue.empty())
-			std::cout << "[LOAD][FX A] Saved rack bypassed and retained. " << fxIssue << std::endl;
-		if (!masterIssue.empty())
-			std::cout << "[LOAD][Master] Saved rack bypassed and retained. " << masterIssue << std::endl;
-		_workspace->SetSessionLoadStatus(fxIssue.empty() ? "Master rack bypassed" :
-			masterIssue.empty() ? "FX A rack bypassed" : "FX A and Master bypassed");
-	}
+	_ReportProgramRacks();
 	if (loadedSession && !_audioEngine->GetStreamParams().SampleRate) _operation.RequireExplicitAudioRecovery();
 	if (!applied) return;
 	CommitChanges(false); // Group SDK calls run at the next UI commit after lifecycle release.
 	_PumpSourceLossRecovery();
+}
+
+void Scene::_ReportProgramRacks()
+{
+	// Window owner only. A mono device suspends a healthy stereo graph,
+	// whereas a rejected graph stays parked until the user repairs it.
+	const auto stream = _audioEngine->GetStreamParams();
+	const auto issue = [&](const audio::ProgramFx& bus) -> std::string {
+		if (!bus.ParkedReason.empty()) return "Saved rack bypassed and retained. " + bus.ParkedReason;
+		if (stream.SampleRate && stream.NumOutputChannels < 2 && !bus.Configuration.Slots.empty())
+			return "Rack suspended. Stereo output required.";
+		return {};
+	};
+	std::string fxIssue, masterIssue;
+	{
+		std::scoped_lock lock(_sceneMutex);
+		fxIssue = issue(_audioEngine->Fx);
+		masterIssue = issue(_audioEngine->Master);
+	}
+	const bool fx = !fxIssue.empty(), master = !masterIssue.empty();
+	if (fx) std::cout << "[Audio][FX A] " << fxIssue << std::endl;
+	if (master) std::cout << "[Audio][Master] " << masterIssue << std::endl;
+	if (fx || master)
+		_workspace->SetSessionLoadStatus(!fx ? "Master rack bypassed" :
+			!master ? "FX A rack bypassed" : "FX A and Master bypassed");
+	else _workspace->SetSessionLoadStatus({});
 }
 
 bool Scene::ActivatePreparedSession(audio::AudioHost::InitialPlayback playback,

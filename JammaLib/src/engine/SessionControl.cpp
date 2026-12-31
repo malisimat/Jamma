@@ -252,6 +252,7 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 	if (_audio->GetAsioInventory().EnumerationError.empty()) _deviceInventory = _audio->GetAsioInventory();
 	if (started)
 	{
+		_SettleProgramRacks(access);
 		// A retained endpoint clamps timestamps to its previous high water
 		// mark. A full stream replacement must also retire that mapper.
 		if (_midiActive.load(std::memory_order_acquire)) CloseMidi();
@@ -452,6 +453,7 @@ void SessionControl::StartPreparedSessionAudio(StationAccess access, const Effec
 	std::string error;
 	audio::AudioHost::QuiescenceState state;
 	if (_audio->BeginQuiescence(state, error) && _ResumePausedAudio(state, access, error)) return;
+	_audio->PreparedSessionStartFailed();
 	if (PlaybackRequested()) RequireExplicitAudioRecovery();
 	if (!_audio->GetStreamParams().SampleRate) _ConfirmAudioUnavailable(access, effects);
 	_SetDeviceStatus(error);
@@ -1245,6 +1247,7 @@ void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual
 	else
 	{
 		_SetDeviceStatus("Changing audio device");
+		const bool firstOpen = _audio->AwaitingFirstStream();
 		const bool applied = _audio->Reconfigure(requested, error, _admittedAudio.Revision, &_pause);
 		const auto acceptedParams = _audio->GetStreamParams();
 		const auto freshInventory = _audio->GetAsioInventory();
@@ -1252,6 +1255,7 @@ void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual
 		_devicePageDirty = true;
 		if (applied)
 		{
+			if (firstOpen) _SettleProgramRacks(access);
 			_AcceptAudioCandidate(actual, access, effects, refresh);
 			if (!_audio->GetStreamParams().SampleRate) return;
 		}
@@ -1270,6 +1274,19 @@ void SessionControl::_ApplyAudioCandidate(const audio::AudioStreamParams& actual
 			<< " actual='" << acceptedParams.Name << "' in=" << acceptedParams.NumInputChannels << " out=" << acceptedParams.NumOutputChannels << " rate=" << acceptedParams.SampleRate << " buffer=" << acceptedParams.BufSize << " " << error << std::endl;
 	}
 
+}
+
+void SessionControl::_SettleProgramRacks(StationAccess access)
+{
+	// Synchronous window owner with admission closed, outside driver and
+	// Scene locks. Refresh control identities after a park or successful retry.
+	const auto stream = _audio->GetStreamParams();
+	const bool retried = _audio->Fx.RetryPairOnUiThread(stream.SampleRate, stream.BufSize, stream.NumOutputChannels);
+	if (retried || !_audio->Fx.ParkedReason.empty() || !_audio->Master.ParkedReason.empty())
+	{
+		std::scoped_lock lock(access.Mutex);
+		_input->Knobs().RackChanged();
+	}
 }
 
 void SessionControl::_AcceptAudioCandidate(const audio::AudioStreamParams& actual, StationAccess access, const Effects& effects, bool refresh)

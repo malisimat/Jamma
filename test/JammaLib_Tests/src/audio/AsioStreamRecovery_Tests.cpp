@@ -85,6 +85,7 @@ namespace audio
 			const auto params = device->GetAudioStreamParams();
 			host._publishedStreamParams.store(std::make_shared<const AudioStreamParams>(params));
 			host._preparedStreamParams = params;
+			host._acceptedStream = true;
 			host._callbackOutputChannels.store(params.NumOutputChannels, std::memory_order_release);
 			host._audioDevice = std::move(device);
 		}
@@ -629,6 +630,10 @@ class ProgramFxLatencyEffect final : public test::InertVstPlugin
 {
 public:
 	explicit ProgramFxLatencyEffect(int latency) : _latency(latency) {}
+	bool Load(const std::wstring&, float, unsigned block, unsigned, vst::HostedLayoutMode) override
+	{ return !RequiredBlock || block == RequiredBlock; }
+	bool ReconfigureAudioFormat(float, unsigned block) override { return !RequiredBlock || block == RequiredBlock; }
+	unsigned RequiredBlock = 0;
 	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
 	unsigned HostedChannelCount() const noexcept override { return 2; }
 	std::string ProgramClass() const override { return "test/stereo"; }
@@ -690,6 +695,51 @@ TEST(GuiVstRack, AudioOffAndBypassTrackProcessorStateWithoutBlockingSlotClicks)
 	update();
 	EXPECT_EQ(std::string::npos, view->SlotButton(0)->Text().find("[bypassed]"));
 	view->DetachGuiOwnershipForRetirement();
+}
+
+TEST(ProgramFx, NegotiatedBlockRetriesMasterBeforeChoosingBetweenTwoValidRacks)
+{
+	audio::AudioHost host(io::UserConfig{});
+	const auto create = [](const std::wstring& path) -> std::shared_ptr<vst::IVstPlugin> {
+		auto effect = std::make_shared<ProgramFxLatencyEffect>(13000);
+		if (path == L"master.vst3") effect->RequiredBlock = 256;
+		return effect;
+	};
+	io::JamFile::Performance settings;
+	settings.Enabled = true;
+	auto& slot = settings.Slots.emplace_back();
+	slot.Path = "master.vst3";
+	slot.Id = utils::GetGuid();
+	slot.ProgramClass = "test/stereo";
+	slot.MidiEnabled = false;
+	ASSERT_FALSE(host.Master.Restore(settings, 48000, 512, 0, 0, create).empty());
+	slot.Path = "return.vst3";
+	slot.Id = utils::GetGuid();
+	slot.State = io::JamFile::VstEntry::EncodeState({3u, 1u, 4u});
+	ASSERT_TRUE(host.Fx.Restore(settings, 48000, 512, 0, 0, create).empty());
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 256, 2, true).empty());
+	host.Fx.FinishLoadAfterDrain(true);
+	host.Master.FinishLoadAfterDrain(true);
+	ASSERT_TRUE(host.Fx.Current());
+	ASSERT_TRUE(host.Fx.RetryPairOnUiThread(48000, 256, 2, create));
+	ASSERT_TRUE(host.Master.Current());
+	EXPECT_TRUE(host.Master.Current()->Enabled);
+	EXPECT_TRUE(host.Master.ParkedReason.empty());
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 13000u);
+	EXPECT_FALSE(host.Fx.Current());
+	EXPECT_NE(host.Fx.ParkedReason.find("combined"), std::string::npos);
+	io::JamFile::Performance saved;
+	ASSERT_TRUE(host.Fx.Capture(saved));
+	ASSERT_EQ(saved.Slots.size(), 1u);
+	EXPECT_EQ(slot.State, saved.Slots.front().State);
+	EXPECT_EQ(slot.Id, saved.Slots.front().Id);
+	// If this driver fails its first start, a wider budget can recover FX A.
+	host.Fx.PreparedStartFailed();
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(96000, 256, 2, true).empty());
+	ASSERT_TRUE(host.Fx.RetryPairOnUiThread(96000, 256, 2, create));
+	EXPECT_TRUE(host.Fx.Current());
+	EXPECT_TRUE(host.Master.Current());
+	EXPECT_EQ(26000u, host.GetStreamParams().ProgramDelay);
 }
 
 TEST(ProgramFx, MasterStartsAudibleAndKeepsWetOutputOrBypassAcrossRackEdits)
@@ -1030,8 +1080,11 @@ TEST_F(FxPanelPersistenceTest, UnavailableRackRepairsOneSlotAndPublishesSavedByp
 			slot.State = io::JamFile::VstEntry::EncodeState({static_cast<std::uint8_t>(settings.Slots.size()), 17u});
 		}
 		auto& bus = Bus(master);
-		const auto unavailable = bus.Restore(settings, 48000, 256, 2);
-		EXPECT_EQ(unavailable, bus.ParkedReason);
+		EXPECT_FALSE(bus.Restore(settings, 48000, 0, 2).empty());
+		ASSERT_TRUE(Audio.Fx.RetryPairOnUiThread(48000, 256, 2));
+		const auto unavailable = bus.ParkedReason;
+		// A missing module must not trigger another format retry.
+		EXPECT_FALSE(Audio.Fx.RetryPairOnUiThread(48000, 512, 2));
 		EXPECT_NE(std::string::npos, unavailable.find("Slot 1 (missing-first.vst3)"));
 		EXPECT_NE(std::string::npos, unavailable.find("missing or could not be opened"));
 		ASSERT_FALSE(bus.Current());
@@ -1357,6 +1410,7 @@ TEST(AsioStreamRecovery, PreparedLoadStartsOnceAndKeepsFailedStartGated)
 		control.AcquireSessionActivationWriter();
 		control.StartPreparedSessionAudio({sceneMutex, stations}, effects);
 		control.ReleaseWriter();
+		EXPECT_EQ(fail, host.AwaitingFirstStream());
 		EXPECT_EQ(1u, calls.Starts);
 		EXPECT_EQ(fail, host.CallbackAdmissionIsQuiescent());
 		EXPECT_EQ(!fail, host.GetDevice()->IsRunning());

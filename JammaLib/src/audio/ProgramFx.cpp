@@ -1,5 +1,6 @@
 #include "ProgramFx.h"
 #include "PlaybackDelay.h"
+#include <stdexcept>
 #include "../midi/MidiLoop.h"
 #include "../engine/LoopTake.h"
 #include "../vst/RackState.h"
@@ -123,6 +124,8 @@ void ProgramFx::ClearAfterDrain()
 	Automation.Reset();
 	Configuration = {};
 	ParkedReason.clear();
+	_rejectedFormat.reset();
+	_deviceRejected = false;
 	MonitorSend.SeedAfterDrain(0.f);
 	Trim.SeedAfterDrain(0.25118864f);
 	InputPeak = ReturnPeak = 0.f;
@@ -264,6 +267,8 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 void ProgramFx::_Install(std::shared_ptr<Rack> next, bool drained, bool pairing)
 {
 	ParkedReason.clear();
+	_rejectedFormat.reset();
+	_deviceRejected = false;
 	const auto latency = next->Latency;
 	if (auto prior = _rack.exchange(std::move(next)))
 		for (std::size_t i = 0; i < prior->Chain->NumPlugins(); ++i)
@@ -331,11 +336,19 @@ void ProgramFx::FinishLoadAfterDrain(bool accepted)
 	if (ParkedReason.empty()) return;
 	if (auto prior = _rack.exchange(nullptr))
 	{
+		_deviceRejected = true;
 		_active.reset();
 		_latency = 0;
 		vst::RackState::RetireChain(prior->Chain);
 		_rack.collect();
 	}
+}
+
+void ProgramFx::PreparedStartFailed() noexcept
+{
+	// The prepared driver never became usable. Retry its rejected slots
+	// on the next device, including the same rate with a different width.
+	if (_deviceRejected) _rejectedFormat.emplace(0u, 0u);
 }
 
 ProgramFx::FormatFailure ProgramFx::_PreparePair(unsigned rate, unsigned block, unsigned channels,
@@ -609,28 +622,62 @@ bool ProgramFx::Capture(io::JamFile::Performance& out) const
 	return true;
 }
 
-std::string ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay)
+std::string ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels,
+	unsigned otherDelay, PluginFactory create)
 {
 	Configuration = std::move(settings);
-	ParkedReason = _Restore(rate, block, channels, otherDelay);
-	return ParkedReason;
-}
-
-std::string ProgramFx::_Restore(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay)
-{
+	_deviceRejected = false;
 	_SetRackSettings(Configuration, Configuration.Enabled);
 	Trim.SeedAfterDrain(Configuration.Trim);
 	MonitorSend.SeedAfterDrain(Configuration.MonitorSend);
+	_rejectedFormat.reset();
+	ParkedReason = _Restore(rate, block, channels, otherDelay, create);
+	return ParkedReason;
+}
+
+bool ProgramFx::RetryPairOnUiThread(unsigned rate, unsigned block, unsigned channels, PluginFactory create)
+{
+	if (!_partner) return false;
+	// One retry on the accepted format. Never repeat missing-module or
+	// state failures. Defer the joint budget until both graphs are ready.
+	const auto retry = [&](ProgramFx& bus) {
+		if (!bus._rejectedFormat || *bus._rejectedFormat == std::pair{rate, block} || bus.Current()) return false;
+		bus._rejectedFormat.reset();
+		bus._deviceRejected = false;
+		bus.ParkedReason = bus._Restore(rate, block, 0u, 0u, create);
+		return true;
+	};
+	const bool master = retry(*_partner);
+	const bool fx = retry(*this);
+	if (!master && !fx) return false;
+	if ((master && _partner->Current()) || (fx && Current()))
+	{
+		const auto error = ReconfigurePairAfterDrain(rate, block, channels, true);
+		if (!error.empty()) throw std::runtime_error(error);
+		FinishLoadAfterDrain(true);
+		_partner->FinishLoadAfterDrain(true);
+	}
+	return true;
+}
+
+std::string ProgramFx::_Restore(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay, PluginFactory create)
+{
 	if (Configuration.Slots.empty()) return {};
-	if (!rate || !block || block > constants::MaxBlockSize) return "No usable audio stream format is configured.";
+	if (!rate || !block || block > constants::MaxBlockSize)
+	{
+		_rejectedFormat.emplace(rate, block);
+		return "No usable audio stream format is configured.";
+	}
 	const auto slotIssue = [&](std::size_t index, const std::string& reason) {
 		return "Slot " + std::to_string(index + 1) + " (" + Configuration.Slots[index].Path + "): " + reason;
 	};
 	vst::RackGroupLoad load;
+	load.CreatePlugin = create;
 	load.Configuration.Entries = Configuration.Slots;
 	load.TargetFormat = {static_cast<float>(rate), block, 2};
 	if (!load.PrepareOnUiThread())
 	{
+		if (load.FormatRejected) _rejectedFormat.emplace(rate, block);
 		if (load.FailureReason.empty()) return "The saved rack could not be prepared.";
 		return load.FailedSlot ? slotIssue(*load.FailedSlot, load.FailureReason) : load.FailureReason;
 	}

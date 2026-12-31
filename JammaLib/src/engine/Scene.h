@@ -341,6 +341,7 @@ namespace engine
 		void _ForceGlobalMidiQuantStateMixedOnLocalEdit();
 		void _JobLoop(std::function<void()> onStart) noexcept;
 		void _StartJob(std::function<void()> onStart);
+		void _ReportProgramRacks();
 		void _InitAudioWithLifecycle(bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection,
 			audio::AudioHost::InitialPlayback playback, bool loadedSession = false);
 		void _FailJobThread(const char* stage, const char* detail, const actions::JobAction* job = nullptr) noexcept;

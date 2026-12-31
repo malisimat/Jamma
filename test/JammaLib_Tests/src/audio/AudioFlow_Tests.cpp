@@ -1728,6 +1728,12 @@ namespace audio
 			host.SetStations(std::move(stations));
 		}
 
+		static void TryStream(AudioHost& host, const AudioStreamParams& params, bool accepted)
+		{
+			host.PrepareStream(params);
+			host.FinishFirstOpen(accepted);
+		}
+
 		static void PrepareDuplexCapture(AudioHost& host,
 			std::shared_ptr<const std::vector<std::shared_ptr<Station>>> stations,
 			const AudioStreamParams& params)
@@ -4533,6 +4539,38 @@ TEST(AudioCallbackRealtime, DrainedProgramReopenUsesTheFinalPairAtUnchangedGeome
 	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2).empty());
 	EXPECT_EQ(64u, wet->Block);
 	EXPECT_EQ(64u, insert->Block);
+}
+
+TEST(AudioCallbackRealtime, FirstAcceptedDeviceCanParkSavedRacksAfterFailedAttemptsButNotLiveEdits)
+{
+	audio::AudioHost host(io::UserConfig{});
+	auto chain = std::make_shared<vst::VstChain>();
+	auto effect = std::make_shared<ProgramLatencyProbe>(0);
+	chain->AddSlot(effect);
+	ASSERT_TRUE(host.Master.Publish(chain, 48000, 64, {2, true}));
+	io::JamFile::VstEntry slot;
+	slot.Id = utils::GetGuid();
+	host.Master.SetSlots({slot});
+	effect->RejectFormat = true;
+	const audio::AudioStreamParams stream{"Test", 48000, 2, 128, 0, 0, 2, 2};
+	using Access = audio::AudioHostRealtimeTestAccess;
+	Access::TryStream(host, stream, false);
+	ASSERT_TRUE(host.Master.Current());
+	EXPECT_TRUE(host.Master.ParkedReason.empty());
+	Access::TryStream(host, stream, true);
+	EXPECT_FALSE(host.Master.Current());
+	EXPECT_FALSE(host.Master.ParkedReason.empty());
+
+	auto live = std::make_shared<vst::VstChain>();
+	auto replacement = std::make_shared<ProgramLatencyProbe>(0);
+	live->AddSlot(replacement);
+	ASSERT_TRUE(host.Master.Publish(live, 48000, 128, {2, true}));
+	replacement->RejectFormat = true;
+	auto change = stream;
+	change.BufSize = 256;
+	EXPECT_THROW(Access::TryStream(host, change, true), std::runtime_error);
+	EXPECT_TRUE(host.Master.Current());
+	EXPECT_TRUE(host.Master.ParkedReason.empty());
 }
 
 TEST(AudioCallbackRealtime, InitialDeviceMismatchParksOnlyRejectedSavedRacks)

@@ -47,6 +47,7 @@ namespace vst
 		PluginFactory CreatePlugin;
 		std::optional<std::size_t> FailedSlot;
 		std::string FailureReason;
+		bool FormatRejected = false;
 		Format TargetFormat{}; // Structural owner snapshots before UI preparation.
 		std::shared_ptr<VstChain> PreparedChain; // Published back through the job queue.
 		io::JamFile::VstRackGroup Configuration;

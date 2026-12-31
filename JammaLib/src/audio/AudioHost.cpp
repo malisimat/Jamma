@@ -417,20 +417,14 @@ namespace audio
 		_audioCallbackHeartbeat.store(0u, std::memory_order_release);
 		if (playback == InitialPlayback::Offline) return false;
 		const bool startImmediately = playback == InitialPlayback::Playing;
-		const bool loading = !_preparedStreamParams;
-		const auto prepareForStart = [this, loading](const AudioStreamParams& params) { PrepareStream(params, loading); };
+		const auto prepareForStart = [this](const AudioStreamParams& params) { PrepareStream(params); };
 		if (inventory) _asioInventory = *inventory;
 		else _asioInventory = AudioDevice::DiscoverAsio();
 		auto dev = audio::AudioDevice::Open(AudioHost::BackendAudioCallback,
 			[](RtAudioError::Type type, const std::string& err) { std::cout << "[" << type << " RtAudio Error] " << err << std::endl; },
 			_userConfig.Audio, _callbackContext.get(), generatedRig, &_asioInventory, &_asioOpenReport, prepareForStart,
 			exactSelection, 0u, "open", startImmediately);
-		if (loading)
-		{
-			const bool accepted = dev && !_asioOpenReport.TeardownUncertain;
-			Fx.FinishLoadAfterDrain(accepted);
-			Master.FinishLoadAfterDrain(accepted);
-		}
+		FinishFirstOpen(dev && !_asioOpenReport.TeardownUncertain);
 		_backendLifetimeUncertain = _asioOpenReport.TeardownUncertain;
 		if (_backendLifetimeUncertain) _callbackRecoveryBlocked.store(true, std::memory_order_release);
 		if (!dev)
@@ -478,10 +472,29 @@ namespace audio
 		if (const auto clock = _timingClock.load()) clock->BeginRecordingSeedEpoch();
 	}
 
-	void AudioHost::PrepareStream(const AudioStreamParams& params, bool loading)
+	void AudioHost::PreparedSessionStartFailed()
+	{
+		// A playing replacement is opened paused, then started immediately
+		// while the load writer still excludes all live edits.
+		std::scoped_lock lock(_audioMutex);
+		if (!CallbackAdmissionIsQuiescent() || (_publishedStreamParams.load() && !IsCallbackRecoveryBlocked())) return;
+		_acceptedStream = false;
+		Fx.PreparedStartFailed();
+		Master.PreparedStartFailed();
+	}
+
+	void AudioHost::FinishFirstOpen(bool accepted)
+	{
+		if (_acceptedStream) return;
+		Fx.FinishLoadAfterDrain(accepted);
+		Master.FinishLoadAfterDrain(accepted);
+		_acceptedStream = accepted;
+	}
+
+	void AudioHost::PrepareStream(const AudioStreamParams& params)
 	{
 		// AudioDevice has checked the negotiated geometry and the effective pair.
-		const auto error = Fx.ReconfigurePairAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels, loading);
+		const auto error = Fx.ReconfigurePairAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels, !_acceptedStream);
 		if (!error.empty()) throw std::runtime_error(error + " Retry with a compatible audio format in Settings.");
 		PrepareCaptureCompensation(params);
 		_preparedStreamParams = params;
@@ -927,6 +940,7 @@ namespace audio
 			failed.Error = discovered.EnumerationError;
 			_asioOpenReport.Attempts.push_back(std::move(failed));
 		}
+		FinishFirstOpen(candidate && !_asioOpenReport.TeardownUncertain);
 		if (candidate) _audioDevice = std::move(*candidate);
 		if (!_audioDevice || _asioOpenReport.TeardownUncertain)
 		{
