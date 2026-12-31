@@ -53,6 +53,7 @@ namespace io
 		bool RigTriggerInputReadyForShutdown() const noexcept;
 		float ConsumeMidiInputPeak(const std::string& deviceName) noexcept;
 		bool InitGlobalKeyCapture();
+		bool HasGlobalKeyCapture() const noexcept { return _ownsGlobalKeyHook; }
 		void CloseGlobalKeyCapture();
 		bool PumpGlobalKeyCapture(actions::KeyAction& action) noexcept;
 
@@ -78,12 +79,9 @@ namespace io
 		static LRESULT CALLBACK _LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) noexcept;
 		static HHOOK _globalKeyHook;
 		bool _ownsGlobalKeyHook = false;
-		static std::atomic<bool> _globalInsertDown;
-		static std::atomic<bool> _globalInsertLastDispatchedDown;
-		static std::atomic<bool> _globalPageUpDown;
-		static std::atomic<bool> _globalPageUpLastDispatchedDown;
-		static std::atomic<bool> _globalPageDownDown;
-		static std::atomic<bool> _globalPageDownLastDispatchedDown;
+		static constexpr unsigned GlobalKeys[] = { VK_INSERT, VK_PRIOR, VK_NEXT, VK_F11, VK_F12 };
+		inline static std::atomic<bool> _globalDown[std::size(GlobalKeys)]{};
+		bool _lastDispatchedDown[std::size(GlobalKeys)]{};
 
 		io::UserConfig _userConfig;
 		io::LoggingConfig _loggingConfig;

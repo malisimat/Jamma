@@ -155,6 +155,7 @@ namespace engine
 		virtual bool UnMute() override;
 		// UI admission only: audition replacement source without changing raw flags.
 		bool AllowReplacementPlayback() noexcept;
+		bool AuditionExcludedAudio = false; // Audio thread only.
 		bool IsMuted() const override;
 		bool IsUserOrSourceMuted() const noexcept;
 		void SetStationMuteControl(const std::shared_ptr<const std::atomic<bool>>& control) noexcept { _stationMuteControl = control; }

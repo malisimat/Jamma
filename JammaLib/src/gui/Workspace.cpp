@@ -1269,6 +1269,24 @@ void Workspace::_SelectAllLocalLocked(StationAccess access)
 	HierarchySelection::SelectAllLocal(HierarchySelection::BorrowLocked(access.Stations), _selector->CurrentSelectDepth());
 }
 
+std::shared_ptr<GuiElement> Workspace::PeekTargetLocked(StationAccess access)
+{
+	// The selector accounts for overlays. Re-truncate the original pick when depth
+	// changes, and never let a recycled child index substitute a different object.
+	if (PopupOpen() || _editor->IsEngaged() || _pickCovered || _hoverPath3d.size() <= SelectionDepth()) return {};
+	auto picked = _hoverElement3d.lock();
+	if (!picked || picked != _ChildFromPathLocked(_hoverPath3d, access)) return {};
+	return _ChildFromPathLocked(SceneSelector::PathAtDepth(_hoverPath3d, SelectionDepth() + 1u), access);
+}
+
+void Workspace::ClearPointerPick()
+{
+	_hoverPath3d.clear();
+	_hoverElement3d.reset();
+	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);
+	InvalidateHover2d();
+}
+
 void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifiers modifiers, std::optional<utils::Position2d> pointerPosition, StationAccess access, const InputPresentation& presentation)
 {
 	if (_ctrlHeld || _editor->IsEngaged() || _selector->OwnsBackgroundClick())
@@ -1325,12 +1343,12 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 
 	elementPath = SceneSelector::PathAtDepth(elementPath, _selector->CurrentSelectDepth() + 1);
 	// Panels and rack controls own the pointer even when the 3D picker sees a model behind them.
-	if (std::any_of(guiPath.begin(), guiPath.end(), [this](const auto& element) {
+	_pickCovered = std::any_of(guiPath.begin(), guiPath.end(), [this](const auto& element) {
 		const auto shared = element.lock();
 		return nullptr != std::dynamic_pointer_cast<GuiRack>(shared) ||
 			shared == _mainPanel || shared == _selectionPanel || shared == _racks->StationViews();
-	}))
-		elementPath.clear();
+	});
+	if (_pickCovered) elementPath.clear();
 
 	if (elementPath != _lastLoggedHoverPath)
 	{
@@ -1409,6 +1427,7 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 			shared == _mainPanel || shared == _selectionPanel;
 	});
 
+	if (guiOwnsHover) _pickCovered = true;
 	if (!nextPath.empty() && !guiOwnsHover)
 	{
 		const auto& nextShared = _pointer.HoverElements();

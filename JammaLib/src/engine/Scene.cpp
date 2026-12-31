@@ -1213,6 +1213,8 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
 			for (const auto& runtime : rig->Triggers) if (runtime.Instance) runtime.Instance->Reset();
 		_manualRouting.ResetAfterReadersStopped();
 		_contextualKeyboard.ClearAfterReadersStopped();
+		_soloHeld = _peekHeld = false;
+		_RefreshAuditionLocked();
 		_performanceGroups.ResetKeys();
 		_performanceGroups.CancelPending();
 		_audioEngine->PublishGroupMuteApplication(nullptr);
@@ -1286,6 +1288,9 @@ bool Scene::InitGlobalKeyCapture()
 void Scene::CloseGlobalKeyCapture()
 {
 	_inputSubsystem->CloseGlobalKeyCapture();
+	std::scoped_lock lock(_sceneMutex);
+	_soloHeld = _peekHeld = false;
+	_RefreshAuditionLocked();
 }
 
 bool Scene::PumpGlobalKeyCapture(actions::KeyAction& action) noexcept
@@ -1460,6 +1465,7 @@ void Scene::CommitChanges(bool prepareRackGroups)
 			}
 		}
 
+		if (_soloHeld || _peekHeld) _RefreshAuditionLocked();
 		_workspace->SynchronizeTempoPrompt(_networkService->PendingRemoteTempoPrompt());
 
         if (const auto rate = _audioEngine->ObservePlaybackRate())
@@ -1840,7 +1846,11 @@ void Scene::_ExecuteGroupCommandLocked(bool selection, GroupCommand command, std
 	_performanceGroups.Execute(selection, command, slot, _stations, _GroupSelectionDepthLocked(),
 		[this](auto application) { _PublishGroupMuteApplication(std::move(application)); });
 	_workspace->Editor().SelectionCommittedLocked({});
-	if (selection && command == GroupCommand::RecallOrStore) _RestoreGroupSelectionDepthLocked();
+	if (selection && command == GroupCommand::RecallOrStore)
+	{
+		_RestoreGroupSelectionDepthLocked();
+		_RefreshAuditionLocked();
+	}
 	if (_workspace->SelectionPanel()) _workspace->SelectionPanel()->RefreshPerformanceGroups(_performanceGroups.Groups());
 	_workspace->InvalidateHover2d();
 }
@@ -1951,6 +1961,11 @@ void Scene::OnInputFocusLost()
 	_workspace->CommitFocus();
 	std::scoped_lock lock(_sceneMutex);
 
+	if (!_inputSubsystem->HasGlobalKeyCapture())
+	{
+		_soloHeld = _peekHeld = false;
+		_RefreshAuditionLocked();
+	}
 	for (const auto key : {VK_INSERT, VK_PRIOR, VK_NEXT})
 	{
 		actions::KeyAction release; release.KeyChar = key; release.KeyActionType = KeyAction::KEY_UP;
@@ -2305,6 +2320,7 @@ void Scene::_CompleteWorkspaceInput()
 		if (commands.StationControl->Take) _RequestTakeDitch(std::move(*commands.StationControl));
 		else _RequestStationControl(std::move(*commands.StationControl));
 	}
+	if (_soloHeld || _peekHeld) { std::scoped_lock lock(_sceneMutex); _RefreshAuditionLocked(); }
 }
 
 ActionResult Scene::OnAction(TouchAction action)
@@ -2321,14 +2337,40 @@ ActionResult Scene::OnAction(TouchMoveAction action)
 	return result;
 }
 
+void Scene::_RefreshAuditionLocked()
+{
+	if (!_soloHeld && !_peekHeld)
+	{
+		if (!_audition) return;
+		_audition.reset();
+	}
+	else
+	{
+		auto hover = _peekHeld ? _workspace->PeekTargetLocked({ _sceneMutex, _stations }) : nullptr;
+		auto mix = PerformanceGroupService::PrepareAudition(_stations, _GroupSelectionDepthLocked(), _peekHeld, hover.get());
+		if (_audition && _audition->Targets == mix.Targets && _audition->Excluded == mix.Excluded) return;
+		_audition = std::make_shared<const AuditionMix>(std::move(mix));
+	}
+	_audioEngine->PublishAudition(_audition);
+}
+
+void Scene::OnPointerLeave()
+{
+	std::scoped_lock lock(_sceneMutex);
+	_workspace->ClearPointerPick();
+	if (_peekHeld) _RefreshAuditionLocked();
+}
+
 void Scene::SetHover3d(std::vector<unsigned char> path, Action::Modifiers modifiers, std::optional<utils::Position2d> pointerPosition)
 {
 	_workspace->SetHover3d(std::move(path), modifiers, pointerPosition, { _sceneMutex, _stations }, _WorkspaceInputPresentation());
+	if (_peekHeld) { std::scoped_lock lock(_sceneMutex); _RefreshAuditionLocked(); }
 }
 
 void Scene::ApplyDeferredHoverUpdates()
 {
 	_workspace->ApplyDeferredHoverUpdates({ _sceneMutex, _stations }, _WorkspaceInputPresentation());
+	if (_peekHeld) { std::scoped_lock lock(_sceneMutex); _RefreshAuditionLocked(); }
 }
 
 ActionResult Scene::OnAction(KeyAction action)
@@ -2355,6 +2397,15 @@ ActionResult Scene::OnAction(KeyAction action)
 		ManualTriggerRouting::NormalDispatch{[](auto*) {}} : ManualTriggerRouting::NormalDispatch{};
 	const bool manualRelease = inputRig &&
 		_manualRouting.Route(inputRig->Revision, TRIGGER_INPUT_UI, keyEdge, false, admissionOpen, contextualRelease);
+	// An admitted hold owns its release even after a modal or rig change.
+	if (action.KeyActionType == KeyAction::KEY_UP &&
+		((action.KeyChar == VK_F11 && _soloHeld) || (action.KeyChar == VK_F12 && _peekHeld)))
+	{
+		std::scoped_lock lock(_sceneMutex);
+		(action.KeyChar == VK_F11 ? _soloHeld : _peekHeld) = false;
+		_RefreshAuditionLocked();
+		return {true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
+	}
 	if (manualRelease && !contextual) return {true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
 	if (_workspace->OwnsBackgroundClick() && action.KeyActionType == KeyAction::KEY_DOWN && action.KeyChar == 27u)
 	{
@@ -2402,6 +2453,15 @@ std::optional<ActionResult> Scene::_HandleKeyboardCommand(gui::Workspace::Keyboa
 	{
 		_workspace->Settings().RefreshChannelPresentation(_inputSubsystem->ForcedChannelOverride());
 		return overrideRes;
+	}
+
+	if (groupsEnabled && !contextual && !suppressedKey && action.KeyActionType == KeyAction::KEY_DOWN &&
+		(action.KeyChar == VK_F11 || action.KeyChar == VK_F12) && !IsCameraTriggerKey(action.KeyChar))
+	{
+		std::scoped_lock lock(_sceneMutex);
+		(action.KeyChar == VK_F11 ? _soloHeld : _peekHeld) = true;
+		_RefreshAuditionLocked();
+		return ActionResult{true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
 	}
 
 	if (groupsEnabled)

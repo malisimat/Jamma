@@ -239,6 +239,7 @@ namespace engine
 		void ReleaseTriggerSourceMuteAudio() noexcept override
 			{ _captureSourceMuteControl->Release(); }
 		bool IsUserOrSourceMuted() const noexcept { return Tweakable::IsMuted() || _captureSourceMuteControl->IsMuted(); }
+		bool AuditionExcludedAudio = false; // Audio thread only.
 		bool IsMuted() const override { return IsUserOrSourceMuted() || IsStationMuted(); }
 		bool IsStationMuted() const noexcept { return _stationMuteControl && _stationMuteControl->load(std::memory_order_acquire); }
 		bool IsSourceMuted() const noexcept { return _captureSourceMuteControl->IsMuted(); }

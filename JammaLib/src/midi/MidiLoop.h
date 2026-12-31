@@ -320,6 +320,7 @@ namespace midi
 		const std::string& Id() const noexcept { return _groupId; }
 		void SetGroupId(std::string id) { _groupId = std::move(id); }
 
+		bool AuditionExcludedAudio = false; // Audio thread only.
 		// State transitions
 		void StartRecord() noexcept;
 		// Append an event during recording. `ev.sampleOffset` is the offset (in samples)

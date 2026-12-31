@@ -229,6 +229,7 @@ namespace audio
 		virtual bool Mute() override;
 		virtual bool UnMute() override;
 		bool IsMuted() const override;
+		static constexpr double Silence = 0.0;
 		// Bound off callback before recorded-take mixer publication; live mixers omit it.
 		void SetStationMuteControl(const std::shared_ptr<const std::atomic<bool>>& control) noexcept;
 		void InitialiseMuteBeforePlayback() noexcept;

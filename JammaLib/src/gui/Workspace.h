@@ -186,6 +186,8 @@ namespace gui
 		InputCommands TakeInputCommands() { return std::exchange(_inputCommands, {}); }
 		actions::ActionResult OnTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
 		actions::ActionResult OnMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
+		std::shared_ptr<base::GuiElement> PeekTargetLocked(StationAccess access);
+		void ClearPointerPick();
 		void SetHover3d(std::vector<unsigned char> path, base::Action::Modifiers modifiers, std::optional<utils::Position2d> pointerPosition, StationAccess access, const InputPresentation& presentation);
 		void ApplyDeferredHoverUpdates(StationAccess access, const InputPresentation& presentation);
 
@@ -267,6 +269,7 @@ namespace gui
 		bool _cameraPointerPreservesIdle = false;
 		std::weak_ptr<base::GuiElement> _hoverElement3d;
 		std::vector<unsigned char> _hoverPath3d;
+		bool _pickCovered = false;
 		std::vector<unsigned char> _lastLoggedHoverPath;
 		struct OverdubSourceDrag
 		{

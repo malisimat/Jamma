@@ -522,6 +522,15 @@ void Window::Render()
 	// non-audio lock is held. Drain only after that call and its lock unwind.
 	ProcessDeferredInputLoss();
 
+	// A popup or another window can cover a stationary pointer without a move.
+	POINT cursor{};
+	if (_scene->PeekHeld() && _wnd && _cachedCursorPosition &&
+		(!GetCursorPos(&cursor) || WindowFromPoint(cursor) != _wnd))
+	{
+		_cachedCursorPosition.reset();
+		_forcePick = true;
+		_scene->OnPointerLeave();
+	}
 	const bool needsPick = (_hover3dDirty || _forcePick) && _cachedCursorPosition.has_value();
 	if (needsPick)
 	{
@@ -1216,7 +1225,7 @@ bool Window::_DeferNativeSceneMessage(HWND hwnd, UINT message, WPARAM wParam, LP
 	case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
 	case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_MBUTTONDBLCLK:
 	case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
-	case WM_MOUSEMOVE: case WM_MOUSEWHEEL:
+	case WM_MOUSEMOVE: case WM_MOUSEWHEEL: case WM_MOUSELEAVE:
 	case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP:
 		if (_deferredNativeOverflow) return true;
 		if (message == WM_MOUSEMOVE && _deferredNativeMessageCount != 0u)
@@ -1444,7 +1453,10 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 	}
 	case WM_MOUSELEAVE:
 	{
-		std::cout << "Left Client Area...\n";
+		window->SetTrackingMouse(false);
+		window->_cachedCursorPosition.reset();
+		window->_forcePick = true;
+		window->_scene->OnPointerLeave();
 		return 0;
 	}
 	case WM_INPUT:

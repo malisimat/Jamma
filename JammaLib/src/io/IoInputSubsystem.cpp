@@ -8,12 +8,6 @@ using namespace engine;
 namespace io
 {
 	HHOOK IoInputSubsystem::_globalKeyHook = nullptr;
-	std::atomic<bool> IoInputSubsystem::_globalInsertDown{ false };
-	std::atomic<bool> IoInputSubsystem::_globalInsertLastDispatchedDown{ false };
-	std::atomic<bool> IoInputSubsystem::_globalPageUpDown{ false };
-	std::atomic<bool> IoInputSubsystem::_globalPageUpLastDispatchedDown{ false };
-	std::atomic<bool> IoInputSubsystem::_globalPageDownDown{ false };
-	std::atomic<bool> IoInputSubsystem::_globalPageDownLastDispatchedDown{ false };
 
 	IoInputSubsystem::IoInputSubsystem(io::UserConfig userConfig, io::LoggingConfig loggingConfig) :
 		_userConfig(userConfig),
@@ -126,17 +120,11 @@ namespace io
 		if (_globalKeyHook)
 			return _ownsGlobalKeyHook;
 
-		const auto insertDown = (GetAsyncKeyState(VK_INSERT) & 0x8000) != 0;
-		_globalInsertDown.store(insertDown, std::memory_order_release);
-		_globalInsertLastDispatchedDown.store(insertDown, std::memory_order_release);
-
-		const auto pageUpDown = (GetAsyncKeyState(VK_PRIOR) & 0x8000) != 0;
-		_globalPageUpDown.store(pageUpDown, std::memory_order_release);
-		_globalPageUpLastDispatchedDown.store(pageUpDown, std::memory_order_release);
-
-		const auto pageDownDown = (GetAsyncKeyState(VK_NEXT) & 0x8000) != 0;
-		_globalPageDownDown.store(pageDownDown, std::memory_order_release);
-		_globalPageDownLastDispatchedDown.store(pageDownDown, std::memory_order_release);
+		for (std::size_t i = 0; i < std::size(GlobalKeys); ++i)
+		{
+			_lastDispatchedDown[i] = (GetAsyncKeyState(GlobalKeys[i]) & 0x8000) != 0;
+			_globalDown[i].store(_lastDispatchedDown[i], std::memory_order_release);
+		}
 
 		_globalKeyHook = SetWindowsHookEx(WH_KEYBOARD_LL, _LowLevelKeyboardProc,
 			GetModuleHandle(nullptr), 0);
@@ -169,30 +157,17 @@ namespace io
 	bool IoInputSubsystem::PumpGlobalKeyCapture(actions::KeyAction& action) noexcept
 	{
 		if (!_ownsGlobalKeyHook) return false;
-		const auto pumpOne = [&action](unsigned int vk,
-			std::atomic<bool>& down,
-			std::atomic<bool>& lastDispatched) noexcept
+		for (std::size_t i = 0; i < std::size(GlobalKeys); ++i)
 		{
-			const auto curDown = down.load(std::memory_order_acquire);
-			const auto lastDown = lastDispatched.load(std::memory_order_acquire);
-			if (curDown == lastDown)
-				return false;
-
-			lastDispatched.store(curDown, std::memory_order_release);
-			action.KeyChar = vk;
-			action.KeyActionType = curDown ? actions::KeyAction::KEY_DOWN : actions::KeyAction::KEY_UP;
+			const bool down = _globalDown[i].load(std::memory_order_acquire);
+			if (down == _lastDispatchedDown[i]) continue;
+			_lastDispatchedDown[i] = down;
+			action.KeyChar = GlobalKeys[i];
+			action.KeyActionType = down ? actions::KeyAction::KEY_DOWN : actions::KeyAction::KEY_UP;
 			action.IsSystem = false;
 			action.Modifiers = base::Action::MODIFIER_NONE;
 			return true;
-		};
-
-		if (pumpOne(VK_INSERT, _globalInsertDown, _globalInsertLastDispatchedDown))
-			return true;
-		if (pumpOne(VK_PRIOR, _globalPageUpDown, _globalPageUpLastDispatchedDown))
-			return true;
-		if (pumpOne(VK_NEXT, _globalPageDownDown, _globalPageDownLastDispatchedDown))
-			return true;
-
+		}
 		return false;
 	}
 
@@ -203,28 +178,11 @@ namespace io
 			const auto* kb = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
 			if (kb)
 			{
-				std::atomic<bool>* keyDown = nullptr;
-				switch (kb->vkCode)
+				for (std::size_t i = 0; i < std::size(GlobalKeys); ++i)
 				{
-				case VK_INSERT:
-					keyDown = &_globalInsertDown;
+					if (GlobalKeys[i] != kb->vkCode) continue;
+					_globalDown[i].store(wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN, std::memory_order_release);
 					break;
-				case VK_PRIOR:
-					keyDown = &_globalPageUpDown;
-					break;
-				case VK_NEXT:
-					keyDown = &_globalPageDownDown;
-					break;
-				default:
-					break;
-				}
-
-				if (keyDown)
-				{
-					if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)
-						keyDown->store(true, std::memory_order_release);
-					else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP)
-						keyDown->store(false, std::memory_order_release);
 				}
 			}
 		}

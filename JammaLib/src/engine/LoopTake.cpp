@@ -1313,7 +1313,8 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		}
 
 		const auto outputs = std::span<const unsigned>{(*mix.Outputs)[i]};
-		state->OutputMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs);
+		state->OutputMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, nullptr,
+			AuditionExcludedAudio ? &audio::AudioMixer::Silence : nullptr);
 	}
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);
@@ -2762,7 +2763,7 @@ unsigned int LoopTake::ReadPreparedMidiBlock(std::span<const std::shared_ptr<mid
 			streamStart,
 			globalSample,
 			masterVelocityScale);
-		if (flushOnly)
+		if (flushOnly || midiLoop->AuditionExcludedAudio)
 			midiLoop->FlushPlaybackHeldNotes(streamStart, indexedSink);
 		else if (_hasPlaybackRateBlock)
 		{

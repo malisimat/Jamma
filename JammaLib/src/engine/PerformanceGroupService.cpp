@@ -205,25 +205,65 @@ bool PerformanceGroupService::DesiredMuted(const Stations& stations, const Group
     return false;
 }
 
+template<class Visit, class Finish>
+void PerformanceGroupService::_VisitSelection(const Stations& stations, bool includeRemote, Visit visit, Finish finish)
+{
+    for (const auto& station : stations)
+    {
+        if (!includeRemote && station->IsRemote()) continue;
+        const auto& stationId = station->Id();
+        const bool wholeStation = visit(GroupTargetId{GroupTargetKind::Station, stationId, {}, {}}, station.get());
+        bool stationOpen = wholeStation;
+        for (const auto& take : station->GetLoopTakes())
+        {
+            const auto takeId = take->Id();
+            const bool wholeTake = wholeStation || visit(GroupTargetId{GroupTargetKind::Take, stationId, takeId, {}}, take.get());
+            bool takeOpen = wholeTake;
+            for (const auto& loop : take->GetLoops())
+            {
+                const bool open = wholeTake || visit(GroupTargetId{GroupTargetKind::AudioLoop, stationId, takeId, loop->Id()}, loop.get());
+                finish(loop, open);
+                takeOpen |= open;
+            }
+            for (const auto& loop : take->GetMidiLoops())
+            {
+                const auto model = loop->Model();
+                const bool open = wholeTake || (model && visit(GroupTargetId{GroupTargetKind::MidiLoop, stationId, takeId, loop->Id()}, model.get()));
+                finish(loop, open);
+                takeOpen |= open;
+            }
+            finish(take, takeOpen);
+            stationOpen |= takeOpen;
+        }
+        finish(station, stationOpen);
+    }
+}
+
 SelectionGroupSnapshot PerformanceGroupService::CaptureSelectionConfiguration(const Stations& stations, GroupTargetKind depth)
 {
     SelectionGroupSnapshot snapshot;
     snapshot.Depth = depth;
-    for (const auto& station : stations)
-    {
-        if (station->IsRemote()) continue;
-        snapshot.Targets.push_back({ { GroupTargetKind::Station, station->Id(), {}, {} }, station->IsSelected() });
-        for (const auto& take : station->GetLoopTakes())
-        {
-            snapshot.Targets.push_back({ { GroupTargetKind::Take, station->Id(), take->Id(), {} }, take->IsSelected() });
-            for (const auto& loop : take->GetLoops())
-                snapshot.Targets.push_back({ { GroupTargetKind::AudioLoop, station->Id(), take->Id(), loop->Id() }, loop->IsSelected() });
-            for (const auto& loop : take->GetMidiLoops())
-                if (auto model = loop->Model())
-                    snapshot.Targets.push_back({ { GroupTargetKind::MidiLoop, station->Id(), take->Id(), loop->Id() }, model->IsSelected() });
-        }
-    }
+    _VisitSelection(stations, false, [&](GroupTargetId id, const auto* model) {
+        snapshot.Targets.push_back({std::move(id), model->IsSelected()});
+        return false; // Capture child flags even when the parent is selected.
+    }, [](const auto&, bool) {});
     return snapshot;
+}
+
+AuditionMix PerformanceGroupService::PrepareAudition(const Stations& stations, GroupTargetKind depth,
+    bool peek, const base::GuiElement* hovered)
+{
+    AuditionMix mix;
+    // Normal picking includes remote material. Only stored groups are local-only.
+    _VisitSelection(stations, true, [&](GroupTargetId id, const auto* model) {
+        const auto level = id.Kind == GroupTargetKind::MidiLoop ? GroupTargetKind::AudioLoop : id.Kind;
+        if (level != depth || !(peek ? model == hovered : model->IsSelected())) return false;
+        mix.Targets.push_back(std::move(id));
+        return true;
+    }, [&](const auto& owner, bool open) {
+        if (!open) mix.Excluded.emplace_back(owner, &owner->AuditionExcludedAudio);
+    });
+    return mix;
 }
 
 void PerformanceGroupService::RestoreSelection(const SelectionGroupSnapshot& snapshot, const Stations& stations)

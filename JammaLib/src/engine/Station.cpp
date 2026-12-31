@@ -471,7 +471,8 @@ void Station::WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 		const auto* bus = routes ? &routes->Buses[i] : nullptr;
 		const auto outputs = bus ? std::span<const unsigned int>{bus->Playback} : std::span<const unsigned int>{};
 		const bool monitorBus = monitor && bus && monitor->SelectBus(i, routes->Revision, bus->Monitor, masterLevel, monitorMuted);
-		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, monitorBus ? monitor : nullptr, mix.Target(i));
+		state->AudioMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, monitorBus ? monitor : nullptr,
+			AuditionExcludedAudio ? &AudioMixer::Silence : mix.Target(i));
 	}
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);

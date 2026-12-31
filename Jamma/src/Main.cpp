@@ -1229,7 +1229,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		consoleWindow.UpdateStatus(scene.value()->NinjamConnected());
 
 		actions::KeyAction globalKeyAction;
-		for (unsigned tracked = 0; tracked < 3 && scene.value()->PumpGlobalKeyCapture(globalKeyAction); ++tracked)
+		for (unsigned tracked = 0; tracked < console::GlobalKeyGate::KeyCount && scene.value()->PumpGlobalKeyCapture(globalKeyAction); ++tracked)
 			if (globalConsoleKeys.Forward(globalKeyAction.KeyChar,
 				globalKeyAction.KeyActionType == actions::KeyAction::KEY_DOWN, consoleWindow.Foreground()))
 				window.OnAction(globalKeyAction);
