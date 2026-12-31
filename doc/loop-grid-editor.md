@@ -10,6 +10,7 @@ The loop grid editor opens one completed audio or MIDI loop as a flattened, time
 
 ## MIDI editing
 
+- To [record a blank take](performance-console.md#record-midi-without-a-keyboard), connect a trigger's output to a Station and leave its inputs unwired. Record the duration, select the take and press **E**. All 16 channels are available without a MIDI device.
 - At take or station depth, opening the MIDI editor defaults to the first wired channel containing events, or the first wired channel when all are empty. At loop depth, it keeps the selected stream; hover to disambiguate multiple selected streams.
 - **CHANNEL** is the numeric beside the grid, anchored to its projected boundary as the view rotates. It selects the recorded input layer by its channel number (1–16). Type digits and press **Enter**, or hold **Alt** and drag the number vertically. Ordinary dragging selects the text. Unavailable channels leave the current layer selected and show a message. New notes use the selected layer's input channel. Switching channels cancels an unfinished gesture; each loop retains its undo/redo history.
 - **Left-drag** adds notes when starting on an empty cell, or removes note coverage when starting on an occupied cell. With quantisation off, click empty space to create a note or drag to set its duration; click an existing note to delete it, drag its body to move it, or drag an edge to trim it.
@@ -19,6 +20,29 @@ The loop grid editor opens one completed audio or MIDI loop as a flattened, time
 - **Ctrl+Z** undoes the last MIDI edit; **Ctrl+Shift+Z** redoes it.
 
 Edits commit once on release. Escape, lost pointer capture, or a changed edit target cancels an in-progress gesture. MIDI events that cannot be mapped unambiguously to source notes are left unchanged.
+
+### ARP on the selected stream
+
+**ARP** appears when the stream has a note, including one drawn in the editor.
+Click **ARP** to open the [phrase grid](performance-console.md#teach-a-midi-part-an-arpeggio)
+with or without a MIDI keyboard. Click a cell to add a note or click the same
+cell again to remove it. Changes apply immediately outside Learn. **×**
+closes the grid. **Ctrl+Z** undoes a phrase edit.
+
+Right-drag a strike vertically to audition and set velocity. Right-click or Shift-click it to cycle its
+length. Alt-click a column to delete it. Drag the length beside **×** down to shorten or clear the phrase.
+The red circle toggles Learn on the Station's connected keyboards.
+**ARP** finishes a lesson and **Esc** cancels it. The power icon bypasses
+the recorded phrase. Right-click a blank pitch cell to add a strike.
+To replace a step, right-click its bottom rest lane, click notes in the single column or play one shape, then press
+**ARP**. The four bars cycle gate through 25%, 50%, 75% and 100%.
+Drag **DIV** below the grid to change the take's subdivision and the speed
+of its arpeggios. A loop-level DIV override affects source snapping only.
+
+The editor and JAM sidecar retain the original notes and velocities. The JAM
+manifest stores the phrase, gate and power state. Project export and freeze
+use the audible version. An overdub inherits the phrase on the corresponding
+replacement stream.
 
 ## Audio spectral editing
 

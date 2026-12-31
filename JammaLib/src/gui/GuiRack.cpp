@@ -203,17 +203,27 @@ GuiRack::GuiRack(GuiRackParams params) :
 }
 
 
+bool GuiRack::SetArpRowVisible(bool visible)
+{
+	const auto space = visible ? GuiButtonParams::DefaultHeight + ArpGap : 0u;
+	if (_arpSpace == space) return false;
+	_arpSpace = space;
+	SetSize(_requestedSize);
+	return true;
+}
+
 unsigned int GuiRack::ConstrainHeight(unsigned int height) const noexcept
 {
 	const auto vstSpace = _rackParams.EnableVstControl ? GuiButtonParams::DefaultHeight + _SliderGap.Height : 0u;
 	const auto stereoSpace = _stereoLinks.empty() ? 0u : GuiStyle::StereoLinkSize.Height + 2u + GuiSlider::BalanceHeight;
-	return std::max(height, _MinimumScaleLayoutHeight + std::max(vstSpace, stereoSpace));
+	return std::max(height, _MinimumScaleLayoutHeight + std::max(vstSpace + _arpSpace, stereoSpace));
 }
 
 void GuiRack::SetSize(utils::Size2d size)
 {
 	// The silence, unity and maximum anchors need distinct pixel rows even on
 	// compact layouts. This leaves at least three pixels of handle travel.
+	_requestedSize = size;
 	size.Height = ConstrainHeight(size.Height);
 	// Leave room for the small Loop target hint as well as the VST glyphs.
 	const auto minFaderWidth = _rackParams.EnableVstControl ? 64u : 40u;
@@ -264,7 +274,8 @@ void GuiRack::SetSize(utils::Size2d size)
 		// Share one clearance around the fader, so resizing keeps both expanders mirrored.
 		const int rightGap = channelToggleParams.Position.X -
 			(masterSliderParams.Position.X + static_cast<int>(masterSliderParams.Size.Width));
-		_vstRack->Layout(masterSliderParams.Size.Width, masterSliderParams.Position.Y,
+		// Keep the VST header below the recorded ARP row.
+		_vstRack->Layout(masterSliderParams.Size.Width, masterSliderParams.Position.Y - static_cast<int>(_arpSpace),
 			{-rightGap - static_cast<int>(channelToggleParams.Size.Width), channelToggleParams.Position.Y},
 			channelToggleParams.Size);
 	}
@@ -640,7 +651,7 @@ gui::GuiSliderParams GuiRack::_GetSliderParams(unsigned int index, utils::Size2d
 		sliderParams.Position = { (int)_SliderGap.Width, (int)_SliderGap.Height };
 		if (_rackParams.EnableVstControl)
 		{
-			const auto reserved = GuiButtonParams::DefaultHeight + _SliderGap.Height;
+			const auto reserved = GuiButtonParams::DefaultHeight + _SliderGap.Height + _arpSpace;
 			sliderSize.Height -= reserved;
 			sliderParams.Size.Height = sliderSize.Height;
 			sliderParams.MinSize.Height = std::max(47u, sliderSize.Height);
@@ -784,7 +795,7 @@ void GuiRack::SetNumInputChannels(unsigned int channels)
 		_stereoToggles.back()->DetachGuiOwnershipForRetirement();
 		_stereoToggles.pop_back();
 	}
-	SetSize(_rackParams.Size);
+	SetSize(_requestedSize);
 }
 
 void GuiRack::SetNumOutputChannels(unsigned int channels)
@@ -812,7 +823,7 @@ void GuiRack::SetStereoLinks(const audio::StereoLinks& links, const std::vector<
 		}
 	}
 	_stereoLinks = links;
-	if (topologyChanged) SetSize(_rackParams.Size);
+	if (topologyChanged) SetSize(_requestedSize);
 	_router->SetStereoLinks(links);
 	RefreshStereoAvailability();
 	for (auto i = 0u; i < _channelSliders.size(); ++i)

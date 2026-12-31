@@ -49,6 +49,7 @@ Rig files support multiple configured MIDI input devices. MIDI activation and di
 - **`controls.activate[].device` / `controls.ditch[].device`**: Select the registry ID of the input device for each binding.
 - **MIDI Channel Selection**: Recording channels follow each station's active MIDI channel toggles (`allowedmidichannels` in jam state).
 - **`capture.midi`**: Selects the MIDI registry IDs recorded into MIDI loops. An empty list captures no live MIDI; the field must be present.
+- With **both capture lists empty**, a local trigger records the duration of a [blank MIDI take](performance-console.md#record-midi-without-a-keyboard) for the note editor. It has one stream per channel, needs no MIDI registry entry and ignores live notes. An audio-only trigger still creates only audio loops.
 - **Device Separation**: The same MIDI channel from different devices is recorded into distinct MIDI loop streams when both devices are listed.
 - **`channel`**: Values in MIDI binding edges or button shorthand are one-based. Set `channel` to `null` to match any channel; the field must be present.
 - **Button `kind`**: Supports `note`, `noteoff`, and `cc` shorthand; saved bindings use explicit `press` / `release` edges with `note` or `cc` kinds and state `1` / `0`.
@@ -58,6 +59,16 @@ Rig files support multiple configured MIDI input devices. MIDI activation and di
   - Velocity is ignored for trigger purposes.
 - **Matching**: Hardware names are matched exactly against MIDI input names; `default` selects the first unclaimed input. Startup logs report unavailable devices while retaining their configured selections.
 - **Overlap**: Controls and capture may use the same registry ID. Shared bindings may reach multiple triggers; within one trigger, the earliest defined binding wins and a later conflicting binding is discarded with a warning.
+
+## ARP footswitch
+
+For an optional momentary [Quick ARP](performance-console.md#teach-a-midi-part-an-arpeggio)
+switch, add both `"arpDevice": "keys-a"` and `"arpCC": 81` to the existing
+`settings.midi` object. Use the input's registry ID and a free controller
+number from 0 to 127, excluding sustain (64). A trigger using either edge
+of that controller on the device conflicts with this binding. The switch
+works across channels. Values 64–127 press it once and 0–63 re-arm it.
+Both edges are reserved. Omit both fields to remove the binding.
 
 ## Trigger predelay
 

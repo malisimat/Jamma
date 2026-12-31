@@ -7,6 +7,22 @@
 
 using namespace midi;
 
+void CaptureHistory::PedalState::Apply(const RecentPhysicalMidi& item)
+{
+	const auto& event = item.Event;
+	const auto channel = event.Channel();
+	if (event.IsSustain())
+	{
+		Down[channel] = event.data2 >= 64;
+		if (!Down[channel])
+			for (unsigned pitch = 0; pitch < 128; ++pitch)
+				Tails.Clear(channel, static_cast<std::uint8_t>(pitch));
+	}
+	else if (event.IsNoteOn()) Tails.Clear(channel, event.data1);
+	else if (event.IsNoteOff() && Down[channel] && item.PriorDeviceVelocity)
+		Tails.Set(channel, event.data1, item.PriorDeviceVelocity);
+}
+
 void CaptureHistory::Observe(const MidiEvent& event, const std::string& deviceName,
 	float sampleRate, bool channelAllowed)
 {
@@ -60,6 +76,7 @@ void CaptureHistory::Observe(const MidiEvent& event, const std::string& deviceNa
 		// Scan all entries: endpoints are drained separately, not in time order.
 		const auto retained = static_cast<std::int64_t>(sampleRate * 1.2f);
 		auto drop = [&](const RecentPhysicalMidi& item) {
+			_pedalBeforeHistory[item.Device].Apply(item);
 			if (!_midiHistoryDroppedThroughSample || midi::MidiSampleDelta(item.Event.sampleOffset,
 				*_midiHistoryDroppedThroughSample) > 0)
 				_midiHistoryDroppedThroughSample = item.Event.sampleOffset;
@@ -79,6 +96,7 @@ void CaptureHistory::Observe(const MidiEvent& event, const std::string& deviceNa
 	// delivery; published callback topology is deliberately not the capture list.
 	for (auto& target : _midiCaptureTargets)
 	{
+		if (!target.ReceiveLiveMidi) continue;
 		auto take = target.Take.lock();
 		if (!take || take->IsCaptureCancelled()) continue;
 		if (!take->IsIndependentRecording() && take->MidiTriggerCapturePending())
@@ -111,7 +129,8 @@ void CaptureHistory::CompletePump(std::uint32_t deviceSample, bool overflow)
 	std::erase_if(_midiCaptureTargets, [&](auto& target) {
 		auto take = target.Take.lock();
 		if (!take || take->IsCaptureCancelled()) return true;
-		if (overflow)
+		// Editor-only takes still need the timing pump but own no input queues.
+		if (overflow && target.ReceiveLiveMidi)
 		{
 			take->CancelCapture(true);
 			return true;
@@ -145,7 +164,7 @@ std::optional<std::uint8_t> CaptureHistory::Replay::PedalFor(const std::string& 
 	return result ? result : ifUnseen;
 }
 
-std::optional<CaptureHistory::Replay> CaptureHistory::PrepareReplay(std::uint32_t earliest) const
+std::optional<CaptureHistory::Replay> CaptureHistory::PrepareReplay(std::uint32_t earliest, const LiveArpSettings* arp) const
 {
 	Replay result;
 	{
@@ -159,6 +178,24 @@ std::optional<CaptureHistory::Replay> CaptureHistory::PrepareReplay(std::uint32_
 		}
 		result.Held = _liveHeldMidi;
 		result.Sustain = _liveSustainMidi;
+		if (arp) for (const auto& device : arp->Devices)
+		{
+			PedalState pedal;
+			if (auto it = _pedalBeforeHistory.find(device); it != _pedalBeforeHistory.end()) pedal = it->second;
+			for (const auto& item : _recentPhysicalMidi)
+				if (item.Device == device && MidiSampleDelta(item.Event.sampleOffset, earliest) < 0)
+					pedal.Apply(item);
+			for (std::uint8_t ch = 0; ch < 16; ++ch)
+			{
+				if (!pedal.Down[ch] || !arp->Matches(device, ch)) continue;
+				for (std::uint8_t pitch = 0; pitch < 128; ++pitch)
+					if (const auto velocity = pedal.Tails.Velocity[MidiNote::NoteSlot(ch, pitch)])
+					{
+						result.Events.push_back({MidiEvent::MakeNoteOn(earliest, ch, pitch, velocity), device, 0, 0, 0, {}, true});
+						result.Events.push_back({MidiEvent::MakeNoteOff(earliest + 1, ch, pitch), device, 0, 0, 0, {}, true});
+					}
+			}
+		}
 		for (auto it = _recentPhysicalMidi.rbegin(); it != _recentPhysicalMidi.rend(); ++it)
 		{
 			if (midi::MidiSampleDelta(it->Event.sampleOffset, earliest) < 0) continue;
@@ -225,6 +262,7 @@ void CaptureHistory::ClearSources(MidiDelivery& delivery, const std::unique_lock
 	for (const auto& pedal : _liveSustainMidi) _pendingLostSustain |= pedal.second.Down;
 	_liveSustainMidi.clear();
 	_recentPhysicalMidi.clear();
+	_pedalBeforeHistory.clear();
 	_midiHistoryDroppedThroughSample.reset();
 	_anonymousLiveHeldMidi = {};
 	_FlushPendingReleasesLocked(delivery);
@@ -253,6 +291,8 @@ void CaptureHistory::LoseDevice(const std::string& deviceName) noexcept
 			for (const auto& healthy : _liveSustainMidi) releasedPedal &= ~healthy.second.Down;
 			_pendingLostSustain |= releasedPedal;
 		}
+		_pedalBeforeHistory.erase(deviceName);
+		std::erase_if(_recentPhysicalMidi, [&](const auto& item) { return item.Device == deviceName; });
 		auto remaining = _anonymousLiveHeldMidi;
 		for (const auto& entry : _liveHeldMidi)
 			if (!entry.first.empty())
@@ -313,6 +353,7 @@ void CaptureHistory::Reset()
 	for (const auto& pedal : _liveSustainMidi) _pendingLostSustain |= pedal.second.Down;
 	_liveSustainMidi.clear();
 	_recentPhysicalMidi.clear();
+	_pedalBeforeHistory.clear();
 	_midiHistoryDroppedThroughSample.reset();
 	_anonymousLiveHeldMidi = {};
 	_pendingLostLiveMidiNoteOffs.reset();
@@ -322,5 +363,6 @@ void CaptureHistory::ClearRecent()
 {
 	std::scoped_lock lock(_liveHeldMidiMutex);
 	_recentPhysicalMidi.clear();
+	_pedalBeforeHistory.clear();
 	_midiHistoryDroppedThroughSample.reset();
 }

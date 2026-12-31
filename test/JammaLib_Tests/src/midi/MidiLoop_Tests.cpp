@@ -14,6 +14,7 @@
 #include "graphics/MidiModel.h"
 #include "midi/MidiEvent.h"
 #include "midi/MidiLoop.h"
+#include "midi/MidiArp.h"
 #include "midi/MidiQuantisation.h"
 #include "utils/Timer.h"
 
@@ -785,4 +786,955 @@ TEST(LoopTakeMidiVisualization, MultipleChannelsShareOneSelectionRing)
 	second->UpdateModel(notes, 960u);
 	EXPECT_EQ(2u, first->TotalInstanceCount());
 	EXPECT_EQ(1u, second->TotalInstanceCount());
+}
+
+TEST(MidiLoop, ArpGridTogglesRanksWithoutMovingRestsOrHeldShapes) {
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 53));
+	EXPECT_FALSE(lesson.ToggleCell(1, 1));
+	lesson.Accept(MidiEvent::MakeNoteOff(0, 0, 60));
+	ASSERT_TRUE(lesson.ToggleCell(0, 11));
+	EXPECT_EQ(1025, lesson.Draft.Steps[0].Mask);
+	EXPECT_EQ(53, lesson.Draft.Steps[0].Velocity[0]);
+	EXPECT_TRUE(lesson.ToggleCell(0, 11));
+	EXPECT_EQ(0, lesson.Draft.Steps[0].Velocity[10]);
+	EXPECT_TRUE(lesson.ToggleCell(31, 2));
+	EXPECT_FALSE(lesson.ToggleCell(32, 1));
+	EXPECT_FALSE(lesson.ToggleCell(0, 12));
+	ASSERT_TRUE(lesson.Finish().Valid());
+	EXPECT_EQ(32u, lesson.Draft.Count);
+	EXPECT_EQ(0, lesson.Draft.Steps[30].Mask);
+	EXPECT_EQ(80, lesson.Draft.Steps[31].Velocity[1]);
+	EXPECT_TRUE(lesson.ToggleCell(31, 0));
+	EXPECT_EQ(32u, lesson.Draft.Count);
+	EXPECT_EQ(0, lesson.Draft.Steps[31].Mask);
+	EXPECT_TRUE(lesson.Finish().Valid());
+}
+
+TEST(MidiLoop, ArpLessonGroupsPhysicalKeysAndRemembersStrongestFinger) {
+	midi::ArpLesson lesson;
+	for (unsigned i = 0; i < 11; ++i) {
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 1, 60 + i, 1));
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 2, 72 + i, 127));
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 2, 72 + i, 20));
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 2, 72 + i, 0));
+		EXPECT_EQ(1u, lesson.Fingers[i]);
+	}
+	ASSERT_EQ(1u, lesson.Finish().Count);
+	for (auto v : lesson.Pending.Velocity) EXPECT_EQ(127, v);
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 71, 100));
+	EXPECT_TRUE(lesson.Invalid());
+	lesson.Undo();
+	for (unsigned i = 0; i < 11; ++i) lesson.Accept(MidiEvent::MakeNoteOff(0, 1, 60 + i));
+	lesson.Accept(MidiEvent::MakeNoteOff(0, 0, 71));
+	EXPECT_EQ(0u, lesson.Draft.Count);
+	for (unsigned i = 0; i < 33; ++i) {
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 71, 55));
+		lesson.Accept(MidiEvent::MakeNoteOff(0, 0, 71));
+	}
+	EXPECT_EQ(32u, lesson.Draft.Count);
+	EXPECT_FALSE(lesson.Finish().Valid());
+	lesson.Undo();
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 3, 60, 1));
+	EXPECT_EQ(1, lesson.Finish().Steps[31].Velocity[0]);
+	EXPECT_TRUE(lesson.Finish().Valid());
+}
+
+TEST(LiveArp, StarterGrowsWithHeldChordAndRepeatsSmallerChordsInOctaves)
+{
+	midi::LiveArp player;
+	player.Set(midi::LiveArpSettings::Rising("Keys"));
+	const auto revision = player.InputRevision("Keys", 0);
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 1, sink);
+	auto strike = [&](unsigned char pitch, unsigned char velocity) {
+		ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, pitch, velocity), revision, sink));
+	};
+	auto pattern = [&] { return player.Settings()->ResolvedPattern(); };
+	EXPECT_EQ(60, pattern().Steps[0].Velocity[0]);
+	strike(72, 113);
+	strike(72, 41);
+	EXPECT_EQ(1u, pattern().Count);
+	EXPECT_EQ(113, pattern().Steps[0].Velocity[0]);
+	strike(60, 34);
+	EXPECT_EQ(2u, pattern().Count);
+	strike(64, 82);
+	strike(67, 95);
+	EXPECT_EQ(4u, pattern().Count);
+	EXPECT_EQ(34, pattern().Steps[0].Velocity[0]);
+	EXPECT_EQ(82, pattern().Steps[1].Velocity[1]);
+	for (int pitch : {67, 72})
+		ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOff(0, 0, pitch), revision, sink));
+	player.Advance(225, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOff(225, 0, 60), revision, sink));
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(230, 0, 60, 100), revision, sink));
+	player.End(400, sink);
+	ASSERT_EQ(8u, sink.events.size());
+	EXPECT_EQ(225u, sink.events[5].event.sampleOffset);
+	const auto captured = player.Capture(*player.Settings(), 0, 400);
+	ASSERT_EQ(4u, captured.Count);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 400;
+	std::vector<midi::ArpCompiler::Voice> voices;
+	ASSERT_TRUE(midi::ArpCompiler::Compile(captured, grid, 400, 0, {
+		{MidiEvent::MakeNoteOn(0, 0, 60, 90), 1}, {MidiEvent::MakeNoteOn(0, 0, 64, 90), 2},
+		{MidiEvent::MakeNoteOff(225, 0, 60), 1}, {MidiEvent::MakeNoteOn(230, 0, 60, 90), 3}
+	}, voices));
+	ASSERT_EQ(4u, voices.size());
+	EXPECT_EQ(25u, voices[2].Duration);
+	const int pitches[]{60, 64, 72, 76};
+	const int velocities[]{34, 82, 95, 113};
+	for (unsigned i = 0; i < 4; ++i)
+	{
+		EXPECT_EQ(pitches[i], sink.events[i*2].event.data1);
+		EXPECT_EQ(velocities[i], sink.events[i*2].event.data2);
+		EXPECT_EQ(pitches[i], voices[i].Attack.data1);
+		EXPECT_EQ(velocities[i], voices[i].Attack.data2);
+	}
+}
+
+TEST(LiveArp, FirstFullReleaseLocksLengthAndVelocitiesBeforeALouderChord)
+{
+	midi::LiveArp player;
+	player.Set(midi::LiveArpSettings::Rising("Keys"));
+	const auto revision = player.InputRevision("Keys", 0);
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 1, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 38), revision, sink));
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 64, 52), revision, sink));
+	player.End(200, sink);
+	const auto first = player.Settings()->ResolvedPattern();
+	ASSERT_EQ(2u, first.Count);
+
+	player.Begin({.5, 400}, 200, 1, sink);
+	for (int pitch : {60, 64})
+		ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOff(200, 0, pitch), revision, sink));
+	for (int pitch : {60, 64, 67, 72})
+		ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(200, 0, pitch, 127), revision, sink));
+	sink.events.clear();
+	player.End(600, sink);
+	EXPECT_EQ(first, player.Settings()->ResolvedPattern());
+	ASSERT_EQ(8u, sink.events.size());
+	for (unsigned i = 0; i < 4; ++i)
+	{
+		EXPECT_EQ(i % 2 ? 64 : 60, sink.events[2*i].event.data1);
+		EXPECT_EQ(i % 2 ? 52 : 38, sink.events[2*i].event.data2);
+	}
+}
+
+TEST(LiveArp, SustainDoesNotExtendFirstPhysicalChord)
+{
+	midi::LiveArp player;
+	player.Set(midi::LiveArpSettings::Rising("Keys"));
+	const auto revision = player.InputRevision("Keys", 0);
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 1, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 42), revision, sink));
+	ASSERT_TRUE(player.Accept({1, 0xb0, 64, 127}, revision, sink));
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOff(2, 0, 60), revision, sink));
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(3, 0, 64, 120), revision, sink));
+	player.End(100, sink);
+	const auto pattern = player.Settings()->ResolvedPattern();
+	EXPECT_EQ(1u, pattern.Count);
+	EXPECT_EQ(42, pattern.Steps[0].Velocity[0]);
+}
+
+TEST(LiveArp, StarterStopsAtGridWidthAndKeepsRanksAboveTheDisplayRows)
+{
+	midi::LiveArp player;
+	player.Set(midi::LiveArpSettings::Rising("Keys"));
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 1, sink);
+	for (unsigned char pitch = 40; pitch < 75; ++pitch)
+		ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, pitch, pitch), player.InputRevision("Keys", 0), sink));
+	player.End(3200, sink);
+	const auto pattern = player.Settings()->ResolvedPattern();
+	ASSERT_TRUE(pattern.Valid());
+	ASSERT_EQ(32u, pattern.Count);
+	ASSERT_EQ(64u, sink.events.size());
+	for (unsigned i = 0; i < pattern.Count; ++i)
+	{
+		EXPECT_EQ(40 + i, sink.events[i*2].event.data1);
+		EXPECT_EQ(40 + i, sink.events[i*2].event.data2);
+	}
+}
+
+TEST(LiveArp, ManualEditStopsStarterVelocityLearning)
+{
+	midi::LiveArp player;
+	player.Set(midi::LiveArpSettings::Rising("Keys"));
+	const auto revision = player.InputRevision("Keys", 0);
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 0xffff, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 49), revision, sink));
+	player.End(50, sink);
+	auto settings = *player.Settings();
+	settings.Pattern = settings.ResolvedPattern();
+	settings.Pattern.Steps[0].Velocity[0] = 90;
+	player.Set(settings);
+	player.Begin({.125, 400}, 50, 0xffff, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(50, 0, 67, 120), revision, sink));
+	player.End(200, sink);
+	EXPECT_EQ(settings.Pattern, player.Settings()->ResolvedPattern());
+	ASSERT_GE(sink.events.size(), 3u);
+	EXPECT_EQ(90, sink.events[2].event.data2);
+}
+
+TEST(LiveArp, RetriggersOnTheGridAfterPedalUpAndMatchesRecordedPlayback)
+{
+	midi::LiveArp player;
+	player.Set(midi::LiveArpSettings::Rising("Keys"));
+	const auto revision = player.InputRevision("Keys", 2);
+	ASSERT_NE(0u, revision);
+	EXPECT_EQ(0u, player.InputRevision("Other", 2));
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 0xffff, sink);
+	std::vector<midi::ArpCompiler::Input> input{
+		{MidiEvent::MakeNoteOn(30, 2, 60, 127), 1}, {MidiEvent::MakeNoteOn(37, 2, 64, 48), 2},
+		{{55, 0xb2, 64, 127}, 0}, {MidiEvent::MakeNoteOff(160, 2, 60), 1},
+		{MidiEvent::MakeNoteOff(180, 2, 64), 2}, {{221, 0xb2, 64, 0}, 0},
+		{MidiEvent::MakeNoteOn(230, 2, 72, 80), 3}, {MidiEvent::MakeNoteOff(360, 2, 72), 3}
+	};
+	for (auto [event, owner] : input)
+	{
+		player.Advance(event.sampleOffset, sink);
+		ASSERT_TRUE(player.Accept(event, revision, sink));
+	}
+	player.Advance(400, sink);
+	ASSERT_EQ(6u, sink.events.size());
+	EXPECT_EQ(100u, sink.events[0].event.sampleOffset);
+	EXPECT_EQ(60, sink.events[0].event.data1);
+	EXPECT_EQ(175u, sink.events[1].event.sampleOffset);
+	EXPECT_EQ(64, sink.events[2].event.data1);
+	EXPECT_EQ(221u, sink.events[3].event.sampleOffset);
+	EXPECT_EQ(300u, sink.events[4].event.sampleOffset);
+	EXPECT_EQ(72, sink.events[4].event.data1);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 400;
+	std::vector<midi::ArpCompiler::Voice> voices;
+	ASSERT_TRUE(midi::ArpCompiler::Compile(player.Settings()->ResolvedPattern(), grid, 400, 0, input, voices));
+	ASSERT_EQ(3u, voices.size());
+	for (unsigned i = 0; i < 3; ++i)
+	{
+		EXPECT_EQ(voices[i].Attack.sampleOffset, sink.events[i*2].event.sampleOffset);
+		EXPECT_EQ(voices[i].Attack.data1, sink.events[i*2].event.data1);
+		EXPECT_EQ(i == 1 ? 48 : 127, sink.events[i*2].event.data2);
+		EXPECT_EQ(voices[i].Attack.data2, sink.events[i*2].event.data2);
+		EXPECT_EQ(voices[i].Attack.sampleOffset + voices[i].Duration, sink.events[i*2+1].event.sampleOffset);
+	}
+}
+
+TEST(LiveArp, CapturePreservesPhraseWhileTransportSetsGridAndDisarmReleasesAcrossBlocks)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Channel = 1;
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 1, sink);
+	EXPECT_EQ(0u, player.InputRevision("Keys", 1));
+	for (const auto pitch : {60, 64, 67})
+		ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, pitch, 100), player.InputRevision("Keys", 0), sink));
+	player.End(45, sink);
+	auto copy = player.Capture(*player.Settings(), 0, 45);
+	EXPECT_EQ(1u, copy.StartStep);
+	EXPECT_EQ(0u, copy.FirstCellDelay);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 400;
+	std::vector<midi::ArpCompiler::Voice> voices;
+	ASSERT_TRUE(midi::ArpCompiler::Compile(copy, grid, 140, 0, {
+		{MidiEvent::MakeNoteOn(0, 0, 60, 90), 1}, {MidiEvent::MakeNoteOn(0, 0, 64, 90), 2}
+	}, voices, 45));
+	ASSERT_EQ(1u, voices.size());
+	EXPECT_EQ(64, voices.front().Attack.data1);
+	EXPECT_EQ(55u, voices.front().Attack.sampleOffset);
+	player.Begin({45.0/400, 400}, 45, 1, sink);
+	player.Advance(110, sink);
+	ASSERT_EQ(3u, sink.events.size());
+	EXPECT_EQ(64, sink.events[2].event.data1);
+	player.Clear();
+	player.Begin({110.0/400, 400}, 110, 1, sink);
+	player.Advance(500, sink);
+	ASSERT_EQ(4u, sink.events.size());
+	EXPECT_TRUE(sink.events[3].event.IsNoteOff());
+	EXPECT_EQ(110u, sink.events[3].event.sampleOffset);
+}
+
+TEST(MidiLoop, ArpIndividualGateClickCreatesThenCyclesAndResets)
+{
+	midi::ArpLesson lesson;
+	ASSERT_TRUE(lesson.ToggleCell(0, 2, true));
+	auto& step = lesson.Draft.Steps[0];
+	EXPECT_EQ(2u, step.Mask);
+	EXPECT_EQ(75u, step.GateAt(1, lesson.Draft.Gate));
+	EXPECT_FALSE(step.HasOverrides());
+	for (unsigned gate : {100, 25, 50, 75, 100})
+	{
+		ASSERT_TRUE(lesson.ToggleCell(0, 2, true));
+		EXPECT_TRUE(lesson.Draft.Valid());
+		EXPECT_EQ(gate, step.Gate[1]);
+		EXPECT_EQ(80, step.Velocity[1]);
+	}
+	lesson.Draft.CycleGate();
+	EXPECT_FALSE(lesson.Draft.HasOverrides());
+	EXPECT_EQ(100u, step.GateAt(1, lesson.Draft.Gate));
+	ASSERT_TRUE(lesson.ToggleCell(0, 2, true));
+	ASSERT_TRUE(lesson.ToggleCell(0, 2));
+	EXPECT_FALSE(step.HasOverrides());
+	EXPECT_EQ(0u, step.Mask);
+}
+
+TEST(LiveArp, FoldedRanksChooseOneLongestGateInBothOrders)
+{
+	for (bool reverse : {false, true})
+	{
+		midi::LiveArp player;
+		auto settings = midi::LiveArpSettings::Rising("Keys");
+		auto& step = settings.Pattern.Steps[0];
+		step = {3, {80, 110}, {25, 100}};
+		if (reverse) std::swap(step.Gate[0], step.Gate[1]);
+		player.Set(settings);
+		test::MidiLoopCapturingOutputSink sink;
+		player.Begin({0, 400}, 0, 1, sink);
+		const auto note = MidiEvent::MakeNoteOn(0, 0, 120, 90);
+		ASSERT_TRUE(player.Accept(note, player.InputRevision("Keys", 0), sink));
+		player.End(101, sink);
+		ASSERT_EQ(3u, sink.events.size());
+		EXPECT_EQ(100u, sink.events[1].event.sampleOffset);
+		MidiQuantisationSettings grid;
+		grid.GrainSamps = 400;
+		std::vector<midi::ArpCompiler::Voice> voices;
+		ASSERT_TRUE(midi::ArpCompiler::Compile(settings.Pattern, grid, 100, 0, {{note, 1}}, voices));
+		ASSERT_EQ(1u, voices.size());
+		EXPECT_EQ(100u, voices.front().Duration);
+		EXPECT_EQ(voices.front().Attack.data2, sink.events.front().event.data2);
+	}
+}
+
+TEST(MidiLoop, ControllerAtRecoveryCursorPrecedesReconstructedAttackOnce)
+{
+	auto loop = std::make_unique<MidiLoop>(48000.f, 0);
+	const std::array notes{MidiEvent::MakeNoteOn(0, 0, 60, 80),
+		MidiEvent{100, 0xe0, 0, 72}, MidiEvent::MakeNoteOff(7000, 0, 60)};
+	loop->ReplaceRecordedEvents(notes.data(), notes.size(), 8000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 4000;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	ASSERT_TRUE(loop->SetArp(midi::ArpPattern::Rising(1)));
+	MidiLoopCapturingSink sink;
+	loop->ReadBlock(100, 10, sink);
+	ASSERT_EQ(2u, sink.events.size());
+	EXPECT_EQ(0xe0, sink.events[0].status);
+	EXPECT_TRUE(sink.events[1].IsNoteOn());
+}
+
+TEST(MidiLoop, DryVelocityEditPreservesGeneratedPulse)
+{
+	auto loop = std::make_unique<MidiLoop>(48000.f, 0);
+	const std::array notes{MidiEvent::MakeNoteOn(0, 0, 60, 80), MidiEvent::MakeNoteOff(7000, 0, 60)};
+	loop->ReplaceRecordedEvents(notes.data(), notes.size(), 8000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 4000;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	ASSERT_TRUE(loop->SetArp(midi::ArpPattern::Rising(1)));
+	MidiLoopCapturingSink sink;
+	loop->ReadBlock(0, 100, sink);
+	ASSERT_EQ(1u, sink.events.size());
+	MidiLoop::EditState edit;
+	ASSERT_TRUE(loop->SnapshotForEdit(edit));
+	edit.Events[0].data2 = 99;
+	ASSERT_TRUE(loop->PublishEdit(edit));
+	loop->ReadBlock(100, 700, sink);
+	ASSERT_EQ(2u, sink.events.size());
+	EXPECT_TRUE(sink.events.back().IsNoteOff());
+	EXPECT_EQ(750u, sink.events.back().sampleOffset);
+}
+
+TEST(LiveArp, StackedStrikesReleaseSeparatelyAndMatchCompiledPlayback)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Pattern.Count = 1;
+	settings.Pattern.Steps[0] = {15, {80, 90, 100, 110}, {25, 50, 0, 100}};
+	ASSERT_TRUE(settings.Pattern.Valid());
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 1, sink);
+	std::vector<midi::ArpCompiler::Input> source;
+	for (std::uint8_t pitch : {60, 62, 64, 67})
+	{
+		const auto on = MidiEvent::MakeNoteOn(0, 0, pitch, 90);
+		source.push_back({on, pitch});
+		ASSERT_TRUE(player.Accept(on, player.InputRevision("Keys", 0), sink));
+	}
+	player.End(60, sink);
+	player.Begin({.15, 400}, 60, 1, sink);
+	player.End(101, sink);
+	ASSERT_GE(sink.events.size(), 8u);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 400;
+	std::vector<midi::ArpCompiler::Voice> voices;
+	ASSERT_TRUE(midi::ArpCompiler::Compile(settings.Pattern, grid, 100, 0, source, voices));
+	ASSERT_EQ(4u, voices.size());
+	for (unsigned i = 0; i < 4; ++i)
+	{
+		const auto& off = sink.events[4+i].event;
+		ASSERT_TRUE(off.IsNoteOff());
+		EXPECT_EQ(voices[i].Attack.data1, off.data1);
+		EXPECT_EQ((i+1)*25, off.sampleOffset);
+		EXPECT_EQ(voices[i].Duration, off.sampleOffset);
+	}
+}
+
+TEST(LiveArp, GateEditsKeepHeldChordsAndSeparateKeyboardReleases)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Devices.push_back("Pads");
+	settings.ReplacePattern(midi::ArpPattern::Rising(3));
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink;
+	unsigned pads = 0;
+	const auto revision = player.InputRevision("Pads", 0, &pads);
+	ASSERT_EQ(1u, pads);
+	player.Begin({0, 400}, 0, 1, sink);
+	for (int pitch : {60, 64, 67})
+		ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, pitch, 90), revision, sink));
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 90), revision, sink, pads));
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 64, 90), revision, sink, pads));
+	player.End(10, sink);
+	settings.Pattern.Gate = 25;
+	player.Set(settings);
+	ASSERT_EQ(revision, player.InputRevision("Keys", 0));
+	player.Begin({.025, 400}, 10, 1, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOff(10, 0, 60), revision, sink));
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(10, 0, 60, 90), revision, sink));
+	player.End(110, sink);
+	ASSERT_EQ(5u, sink.events.size());
+	EXPECT_TRUE(sink.events[0].event.IsNoteOn());
+	EXPECT_TRUE(sink.events[1].event.IsNoteOn());
+	EXPECT_TRUE(sink.events[2].event.IsNoteOff());
+	EXPECT_EQ(25u, sink.events[2].event.sampleOffset);
+	EXPECT_EQ(64, sink.events[3].event.data1);
+	EXPECT_EQ(64, sink.events[4].event.data1);
+	settings.Pattern.Gate = 100;
+	player.Set(settings);
+	player.Begin({.275, 400}, 110, 1, sink);
+	player.End(205, sink);
+	ASSERT_EQ(8u, sink.events.size());
+	EXPECT_TRUE(sink.events[5].event.IsNoteOff());
+	EXPECT_EQ(200u, sink.events[5].event.sampleOffset);
+	EXPECT_EQ(67, sink.events[6].event.data1);
+	EXPECT_EQ(72, sink.events[7].event.data1);
+}
+
+TEST(LiveArp, FirstPlayableCellRepeatsHeldRankAfterRestOrBypass)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Pattern.Enabled = false;
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink, direct;
+	const auto revision = player.InputRevision("Keys", 0);
+	ASSERT_NE(0u, revision);
+	player.Begin({0, 400}, 0, 1, sink, &direct);
+	for (int pitch : {60, 64, 67})
+		EXPECT_FALSE(player.Accept(MidiEvent::MakeNoteOn(0, 0, pitch, 90), revision, sink));
+	player.End(50, sink);
+	settings.Pattern.Enabled = true;
+	player.Set(settings);
+	player.Begin({.125, 400}, 50, 1, sink, &direct);
+	player.End(120, sink);
+	ASSERT_EQ(3u, direct.events.size());
+	for (const auto& e : direct.events) EXPECT_TRUE(e.event.IsNoteOff());
+	ASSERT_EQ(1u, sink.events.size());
+	EXPECT_EQ(60, sink.events.front().event.data1);
+	EXPECT_EQ(100u, sink.events.front().event.sampleOffset);
+
+	// The editor publishes an all-rest grid as an empty live pattern.
+	settings.Pattern = {};
+	player.Set(settings);
+	player.Begin({.3, 400}, 120, 1, sink, &direct);
+	player.End(250, sink);
+	ASSERT_EQ(2u, sink.events.size());
+	EXPECT_TRUE(sink.events.back().event.IsNoteOff());
+	settings.Pattern.Count = 1;
+	settings.Pattern.Steps[0] = midi::ArpPattern::Rising(2).Steps[1];
+	player.Set(settings);
+	player.Begin({.625, 400}, 250, 1, sink, &direct);
+	player.End(410, sink);
+	ASSERT_EQ(5u, sink.events.size());
+	EXPECT_EQ(3u, direct.events.size());
+	EXPECT_EQ(64, sink.events[2].event.data1);
+	EXPECT_EQ(300u, sink.events[2].event.sampleOffset);
+	EXPECT_TRUE(sink.events[3].event.IsNoteOff());
+	EXPECT_EQ(64, sink.events[4].event.data1);
+	EXPECT_EQ(400u, sink.events[4].event.sampleOffset);
+}
+
+TEST(LiveArp, IndependentKeyboardsCaptureTheirOwnPhaseDuringGateEdit)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Devices.push_back("Pads");
+	settings.ReplacePattern(midi::ArpPattern::Rising(3));
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink;
+	unsigned pads = 0;
+	const auto revision = player.InputRevision("Pads", 0, &pads);
+	player.Begin({0, 400}, 0, 1, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 90), revision, sink));
+	player.Advance(40, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(40, 0, 67, 90), revision, sink, pads));
+	player.End(120, sink);
+	ASSERT_EQ(4u, sink.events.size());
+	EXPECT_EQ(72, sink.events[2].event.data1);
+	EXPECT_EQ(67, sink.events[3].event.data1);
+	settings.Pattern.Gate = 50;
+	player.Set(settings);
+	const auto armed = player.Settings();
+	EXPECT_EQ(2u, player.Capture(*armed, 0, 120, "Keys").StartStep);
+	EXPECT_EQ(1u, player.Capture(*armed, 0, 120, "Pads").StartStep);
+	settings.Pattern = {};
+	player.Set(settings);
+	EXPECT_EQ(revision, player.InputRevision("Keys", 0));
+	player.Begin({.3, 400}, 120, 1, sink);
+	player.End(400, sink);
+	ASSERT_EQ(6u, sink.events.size());
+	EXPECT_TRUE(sink.events.back().event.IsNoteOff());
+}
+
+TEST(LiveArp, ReaderExhaustionRetainsBlockLeaseAndFailsClosedOnIngress)
+{
+	midi::LiveArp player;
+	player.Set(midi::LiveArpSettings::Rising("Keys"));
+	test::MidiLoopCapturingOutputSink sink;
+	const auto stamp = player.InputRevision("Keys", 0);
+	player.Begin({0, 400}, 0, 1, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 100), stamp, sink));
+	player.End(40, sink);
+	ASSERT_EQ(1u, sink.events.size());
+	std::vector<decltype(player.BorrowSettings())> leases;
+	for (unsigned i = 0; i < 16; ++i)
+	{
+		auto lease = player.BorrowSettings();
+		if (!lease.ReadSucceeded()) break;
+		leases.push_back(std::move(lease));
+	}
+	ASSERT_FALSE(player.BorrowSettings().ReadSucceeded());
+	player.Begin({.1, 400}, 40, 1, sink);
+	player.End(120, sink);
+	ASSERT_EQ(3u, sink.events.size());
+	EXPECT_EQ(75u, sink.events[1].event.sampleOffset);
+	EXPECT_EQ(100u, sink.events.back().event.sampleOffset);
+	EXPECT_NE(0u, player.InputRevision("Keys", 0));
+	leases.clear();
+	EXPECT_NE(stamp, player.InputRevision("Keys", 0));
+	player.Begin({.3, 400}, 120, 1, sink);
+	player.End(300, sink);
+	ASSERT_EQ(4u, sink.events.size());
+	EXPECT_TRUE(sink.events.back().event.IsNoteOff());
+	player.Clear();
+	EXPECT_EQ(0u, player.InputRevision("Keys", 0));
+}
+
+TEST(LiveArp, DenseLiveFanoutBoundsAttacksWithoutStrandingReleases)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Devices.push_back("Pads");
+	auto pattern = midi::ArpPattern::Rising(1);
+	pattern.Steps[0].Mask = 2047;
+	pattern.Steps[0].Velocity.fill(80);
+	settings.ReplacePattern(pattern);
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 65535, sink);
+	for (const auto& name : settings.Devices)
+		for (std::uint8_t ch = 0; ch < 16; ++ch)
+		{
+			unsigned id = 0;
+			const auto stamp = player.InputRevision(name, ch, &id);
+			ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, ch, 24, 90), stamp, sink, id));
+		}
+	player.End(400, sink);
+	EXPECT_TRUE(player.ConsumeOverload());
+	EXPECT_EQ(192, std::count_if(sink.events.begin(), sink.events.end(), [](const auto& e) { return e.event.IsNoteOn(); }));
+	EXPECT_TRUE(sink.events.back().event.IsNoteOff());
+	sink.events.clear();
+	player.Silence();
+	player.Begin({1, 400}, 400, 65535, sink);
+	player.End(500, sink);
+	EXPECT_TRUE(sink.events.empty());
+}
+
+TEST(LiveArp, RateRampCrossingsAndGatesAreIndependentOfBlockSize)
+{
+	for (double target : { 1., 2. })
+	{
+		std::vector<unsigned> reference;
+		for (unsigned frames : { 4096u, 256u })
+		{
+			audio::PlaybackRate rate;
+			ASSERT_TRUE(rate.Configure(48000));
+			ASSERT_TRUE(rate.Jump(3. - target));
+			ASSERT_TRUE(rate.SetTarget(target, 1));
+			midi::LiveArp player;
+			auto settings = midi::LiveArpSettings::Rising("Keys");
+			settings.Pattern.Gate = 50;
+			player.Set(settings);
+			test::MidiLoopCapturingOutputSink sink;
+			double source = 1000.;
+			for (unsigned start = 0; start < 8192; start += frames)
+			{
+				const auto block = rate.DescribeBlock(frames);
+				player.Begin({ source / 24000., 24000. / block.RateAt(0), &block }, start, 1, sink);
+				if (!start) ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 100),
+					player.InputRevision("Keys", 0), sink));
+				player.End(start + frames, sink);
+				source += block.Advance(frames);
+				ASSERT_TRUE(rate.Commit(block));
+			}
+			std::vector<unsigned> edges;
+			for (const auto& entry : sink.events) edges.push_back(entry.event.sampleOffset);
+			ASSERT_GE(edges.size(), 2u);
+			if (target == 2.) EXPECT_NEAR(2739., edges.front(), 1.);
+			else EXPECT_GT(edges.front(), 4096u);
+			if (reference.empty()) reference = edges;
+			else EXPECT_EQ(reference, edges);
+		}
+	}
+}
+
+TEST(LiveArp, DelayedStartUsesEarlierChordDespiteRetriggerAndTempoChange)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.ReplacePattern(midi::ArpPattern::Rising(3));
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink;
+	const auto revision = player.InputRevision("Keys", 0);
+	player.Begin({0, 400}, 0, 1, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 100), revision, sink));
+	player.Advance(120, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOff(120, 0, 60), revision, sink));
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(160, 0, 65, 100), revision, sink));
+	player.End(200, sink);
+	player.Begin({.5, 200}, 200, 1, sink);
+	player.End(270, sink);
+	EXPECT_EQ(1u, player.Capture(*player.Settings(), 0, 100).StartStep);
+	EXPECT_EQ(0u, player.Capture(*player.Settings(), 0, 200).StartStep);
+	EXPECT_EQ(1u, player.Capture(*player.Settings(), 0, 250).StartStep);
+}
+
+TEST(LiveArp, FractionalGridCaptureRejectsStaleSettingsAndQueuedAttacks)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.ReplacePattern(midi::ArpPattern::Rising(3));
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink;
+	const auto revision = player.InputRevision("Keys", 0);
+	player.Begin({0, 42}, 0, 1, sink);
+	const auto note = MidiEvent::MakeNoteOn(0, 0, 60, 100);
+	ASSERT_TRUE(player.Accept(note, revision, sink));
+	player.End(15, sink);
+	const auto copy = player.Capture(*player.Settings(), 0, 11);
+	EXPECT_EQ(1u, copy.StartStep);
+	EXPECT_EQ(0u, copy.FirstCellDelay);
+	settings.Fraction = MidiQuantisationFraction::Third;
+	player.Set(settings);
+	EXPECT_EQ(0u, player.Capture(*player.Settings(), 0, 11).StartStep);
+	const auto queued = player.InputRevision("Keys", 0);
+	player.Silence();
+	player.Begin({0, 42}, 42, 1, sink);
+	sink.events.clear();
+	EXPECT_TRUE(player.Accept(note, queued, sink));
+	player.End(100, sink);
+	EXPECT_TRUE(sink.events.empty());
+}
+
+TEST(MidiLoop, ArpRoundsMasterThirdsBeforeTranslatingIntoALaterTake)
+{
+	auto loop = std::make_unique<MidiLoop>(44100.f, 0);
+	const MidiEvent notes[]{MidiEvent::MakeNoteOn(0, 0, 60, 90), MidiEvent::MakeNoteOff(9999, 0, 60)};
+	loop->ReplaceRecordedEvents(notes, 2, 10000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 10000;
+	grid.Fraction = MidiQuantisationFraction::Third;
+	grid.PhaseOffsetSamps = -5;
+	ASSERT_TRUE(loop->SetQuantisation(grid, 100010));
+	auto phrase = midi::LiveArpSettings::Rising("Keys").Pattern;
+	phrase.Count = 1;
+	ASSERT_TRUE(loop->SetArp(phrase));
+	std::vector<unsigned> ticks;
+	for (const auto& event : loop->ProjectPlaybackEvents())
+		if (event.IsNoteOn()) ticks.push_back(event.sampleOffset);
+	// Master ticks 103333, 106667, 110000 minus the take start and five samples of SHFT.
+	EXPECT_EQ((std::vector<unsigned>{3318, 6652, 9985}), ticks);
+}
+
+TEST(MidiLoop, ArpChordChangeBeforeFirstCellResetsAnInheritedStep)
+{
+	auto phrase = midi::ArpPattern::Rising(3);
+	phrase.StartStep = 2;
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 400;
+	std::vector<midi::ArpCompiler::Voice> voices;
+	ASSERT_TRUE(midi::ArpCompiler::Compile(phrase, grid, 100, 0, {
+		{MidiEvent::MakeNoteOn(0, 0, 60, 90), 1}, {MidiEvent::MakeNoteOff(15, 0, 60), 1},
+		{MidiEvent::MakeNoteOn(30, 0, 65, 90), 2}, {MidiEvent::MakeNoteOff(90, 0, 65), 2}
+	}, voices, 50));
+	ASSERT_EQ(1u, voices.size());
+	EXPECT_EQ(65, voices.front().Attack.data1);
+	EXPECT_EQ(50u, voices.front().Attack.sampleOffset);
+}
+
+TEST(MidiLoop, ArpRetriggerCannotSnapALateKeyBackToThePreviousCell)
+{
+	auto loop = std::make_unique<MidiLoop>(44100.f, 0);
+	const MidiEvent notes[]{MidiEvent::MakeNoteOn(12, 0, 60, 90), MidiEvent::MakeNoteOff(193, 0, 60)};
+	loop->ReplaceRecordedEvents(notes, 2, 400);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 400;
+	grid.Enabled = true;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	ASSERT_TRUE(loop->SetArp(midi::ArpPattern::Rising(3)));
+	const auto played = loop->ProjectPlaybackEvents();
+	ASSERT_EQ(2u, played.size());
+	EXPECT_EQ(100u, played.front().sampleOffset);
+	ASSERT_TRUE(loop->SetArp(std::nullopt));
+	const auto dry = loop->ProjectPlaybackEvents();
+	ASSERT_FALSE(dry.empty());
+	EXPECT_EQ(0u, dry.front().sampleOffset);
+}
+
+TEST(MidiLoop, ArpSamplesDistinctVoicingAndClipsAtPedalUp) {
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 40));
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 62, 110));
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 100;
+	grid.Fraction = MidiQuantisationFraction::Half;
+	using Compiler = midi::ArpCompiler;
+	std::vector<Compiler::Voice> voices;
+	ASSERT_TRUE(Compiler::Compile(lesson.Finish(), grid, 150, 0, {
+		{MidiEvent::MakeNoteOn(0, 2, 72, 70), 1}, {MidiEvent::MakeNoteOn(0, 2, 64, 70), 2},
+		{{10, 0xb2, 64, 127}, 0}, {MidiEvent::MakeNoteOff(20, 2, 64), 2},
+		{MidiEvent::MakeNoteOn(50, 2, 67, 50), 3}, {{75, 0xb2, 64, 0}, 0},
+		{MidiEvent::MakeNoteOff(90, 2, 67), 3}, {MidiEvent::MakeNoteOff(120, 2, 72), 1}
+	}, voices));
+	ASSERT_EQ(6u, voices.size());
+	EXPECT_EQ(64, voices[0].Attack.data1);
+	EXPECT_EQ(38u, voices[0].Duration);
+	EXPECT_EQ(76, voices[1].Attack.data1);
+	EXPECT_EQ(25u, voices[2].Duration);
+	EXPECT_EQ(40, voices[2].Attack.data2);
+	EXPECT_EQ(50u, voices[3].Attack.sampleOffset);
+	EXPECT_EQ(72, voices[3].Attack.data1);
+	EXPECT_EQ(110, voices[3].Attack.data2);
+	EXPECT_EQ(100u, voices[4].Attack.sampleOffset);
+	EXPECT_EQ(20u, voices[4].Duration);
+	EXPECT_EQ(96, voices[5].Attack.data1);
+	EXPECT_EQ(20u, voices[5].Duration);
+}
+
+TEST(MidiLoop, ArpRepeatsAcrossChordsAndRetriggersAtWrapWithoutEditingDryNotes) {
+	auto loop = std::make_unique<MidiLoop>(44100.f, 0);
+	std::vector<MidiEvent> raw;
+	for (unsigned bar = 0; bar < 2; ++bar)
+		for (auto pitch : {60, 64, 67}) {
+			raw.push_back(MidiEvent::MakeNoteOn(bar * 8000, 1, pitch + bar, 87));
+			raw.push_back(MidiEvent::MakeNoteOff((bar + 1) * 8000, 1, pitch + bar));
+		}
+	loop->ReplaceRecordedEvents(raw.data(), raw.size(), 16000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 2000;
+	grid.Fraction = MidiQuantisationFraction::Half;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	midi::ArpLesson lesson;
+	for (auto key : {60, 62, 61, 71, 60}) {
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 0, key, key == 62 ? 110 : 40));
+		lesson.Accept(MidiEvent::MakeNoteOff(0, 0, key));
+	}
+	auto pattern = lesson.Finish();
+	pattern.Gate = 100;
+	ASSERT_TRUE(loop->SetArp(pattern));
+	const auto projected = loop->ProjectPlaybackEvents();
+	MidiLoopCapturingSink sink;
+	loop->ReadBlock(0, 32001, sink);
+	ASSERT_EQ(26u, projected.size());
+	ASSERT_EQ(53u, sink.events.size());
+	for (unsigned lap = 0; lap < 2; ++lap)
+		for (unsigned i = 0; i < projected.size(); ++i) {
+			const auto& e = sink.events[lap * projected.size() + i];
+			EXPECT_EQ(lap * 16000 + projected[i].sampleOffset, e.sampleOffset);
+			EXPECT_EQ(projected[i].status, e.status);
+			if (!e.IsNoteOn()) continue;
+			const auto k = (e.sampleOffset % 16000) / 1000;
+			EXPECT_NE(3u, k % 5);
+			EXPECT_EQ(((k >= 8) + std::array{60, 67, 64, 0, 60}.at(k % 5)), e.data1);
+			EXPECT_EQ(k % 5 == 1 ? 110 : 40, e.data2);
+		}
+	sink.Clear();
+	loop->RequestRelocationChase();
+	loop->ReadBlock(1100, 1, sink);
+	ASSERT_FALSE(sink.events.empty());
+	EXPECT_EQ(110, sink.events.back().data2);
+	pattern.Enabled = false;
+	ASSERT_TRUE(loop->SetArp(pattern));
+	sink.Clear();
+	loop->ReadBlock(1101, 1, sink);
+	ASSERT_EQ(4u, sink.events.size());
+	EXPECT_TRUE(sink.events.front().IsNoteOff());
+	EXPECT_EQ(87, sink.events.back().data2);
+	EXPECT_EQ(raw.size(), loop->EventCount());
+	pattern.Gate = 50;
+	ASSERT_TRUE(loop->SetArp(pattern));
+	auto edit = std::make_unique<MidiLoop::EditState>();
+	ASSERT_TRUE(loop->SnapshotForEdit(*edit));
+	edit->Events[0].data2 = 100;
+	ASSERT_TRUE(loop->PublishEdit(*edit));
+	sink.Clear();
+	loop->ReadBlock(1102, 1, sink);
+	EXPECT_TRUE(sink.events.empty());
+}
+
+TEST(MidiLoop, ArpDeliveryPinsGridAndRejectsDenseOrExhaustedPublication) {
+	auto loop = std::make_unique<MidiLoop>(44100.f, 0);
+	const std::array raw{MidiEvent::MakeNoteOn(0, 0, 60, 80), MidiEvent::MakeNoteOff(7999, 0, 60)};
+	loop->ReplaceRecordedEvents(raw.data(), raw.size(), 8000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 2000;
+	grid.Fraction = MidiQuantisationFraction::Half;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	MidiLoop::QuantisationOverride overrides;
+	overrides.Fraction = MidiQuantisationFraction::Whole;
+	ASSERT_TRUE(loop->SetLoopQuantisationOverride(overrides));
+	grid.Fraction = MidiQuantisationFraction::Quarter;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 99));
+	ASSERT_TRUE(loop->SetArp(lesson.Finish()));
+	const auto prior = loop->Revision();
+	grid.GrainSamps = 16;
+	EXPECT_FALSE(loop->SetQuantisation(grid));
+	EXPECT_TRUE(loop->ArpTooDense());
+	EXPECT_EQ(prior, loop->Revision());
+	auto bypass = lesson.Finish();
+	bypass.Enabled = false;
+	ASSERT_TRUE(loop->SetArp(bypass));
+	EXPECT_FALSE(loop->SetArp(lesson.Finish()));
+	EXPECT_TRUE(loop->ArpTooDense());
+	grid.GrainSamps = 2000;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	ASSERT_TRUE(loop->SetArp(lesson.Finish()));
+	grid.GrainSamps = 16;
+	EXPECT_FALSE(loop->SetQuantisation(grid));
+
+	loop->BeginDeliveryBlock();
+	grid.GrainSamps = 4000;
+	EXPECT_TRUE(loop->SetQuantisation(grid));
+	grid.Fraction = MidiQuantisationFraction::Third;
+	EXPECT_TRUE(loop->SetQuantisation(grid));
+	EXPECT_FALSE(loop->SetArp({}));
+	MidiLoopCapturingSink sink;
+	loop->ReadBlock(0, 501, sink);
+	loop->EndDeliveryBlock();
+	ASSERT_EQ(3u, sink.events.size());
+	EXPECT_EQ(500u, sink.events.back().sampleOffset);
+	ASSERT_TRUE(loop->SetArp({}));
+	sink.Clear();
+	loop->ReadBlock(501, 1, sink);
+	ASSERT_EQ(2u, sink.events.size());
+	EXPECT_TRUE(sink.events.front().IsNoteOff());
+	EXPECT_EQ(80, sink.events.back().data2);
+
+	loop->StartRecord();
+	grid.GrainSamps = 16;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	loop->InheritArp(lesson.Finish());
+	loop->ReplaceRecordedEvents(raw.data(), raw.size(), 8000);
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	EXPECT_TRUE(loop->ArpTooDense());
+	EXPECT_EQ(80, loop->ProjectPlaybackEvents().front().data2);
+}
+
+TEST(MidiLoop, DenseRetriggerCompletionFallsBackToSnappedDryNotesAndPreservesRaw)
+{
+	auto loop = std::make_unique<MidiLoop>(48000.f, 0);
+	loop->StartRecord();
+	MidiQuantisationSettings grid;
+	grid.Enabled = true;
+	grid.GrainSamps = 4000;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	loop->InheritArp(midi::ArpPattern::Rising(1));
+	const std::array notes{MidiEvent::MakeNoteOn(200, 0, 60, 80), MidiEvent::MakeNoteOff(4999200, 0, 60)};
+	loop->ReplaceRecordedEvents(notes.data(), notes.size(), 5000000);
+	ASSERT_TRUE(loop->ArpTooDense());
+	const auto playback = loop->ProjectPlaybackEvents();
+	ASSERT_FALSE(playback.empty());
+	EXPECT_EQ(0u, playback.front().sampleOffset);
+	MidiEvent raw{};
+	ASSERT_TRUE(loop->TryGetEvent(0, raw));
+	EXPECT_EQ(200u, raw.sampleOffset);
+}
+
+TEST(MidiLoop, ArpShiftedReleaseAtZeroDoesNotResurrectThePreviousLap) {
+	auto loop = std::make_unique<MidiLoop>(44100.f, 0);
+	const std::array raw{MidiEvent::MakeNoteOn(6000, 0, 60, 80), MidiEvent::MakeNoteOff(7000, 0, 60)};
+	loop->ReplaceRecordedEvents(raw.data(), raw.size(), 8000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 2000;
+	grid.Fraction = MidiQuantisationFraction::Half;
+	grid.PhaseOffsetSamps = 1000;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 99));
+	ASSERT_TRUE(loop->SetArp(lesson.Finish()));
+	const auto projected = loop->ProjectPlaybackEvents();
+	ASSERT_EQ(2u, projected.size());
+	EXPECT_EQ(7000u, projected.front().sampleOffset);
+	EXPECT_EQ(7750u, projected.back().sampleOffset);
+
+	grid.PhaseOffsetSamps = 0;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	const std::array tail{MidiEvent{0, 0xb0, 64, 127}, MidiEvent{2000, 0xb0, 64, 0},
+		MidiEvent::MakeNoteOn(6000, 0, 60, 80)};
+	loop->ReplaceRecordedEvents(tail.data(), tail.size(), 8000);
+	const auto clipped = loop->ProjectPlaybackEvents();
+	ASSERT_EQ(4u, clipped.size());
+	EXPECT_EQ(6000u, clipped.front().sampleOffset);
+}
+
+TEST(MidiLoop, ArpBypassChasesPedalTailsEvenAfterSkippedDryPublication) {
+	auto loop = std::make_unique<MidiLoop>(44100.f, 0);
+	const std::array raw{MidiEvent::MakeNoteOn(0, 0, 60, 80), MidiEvent{100, 0xb0, 64, 127},
+		MidiEvent::MakeNoteOff(200, 0, 60), MidiEvent{500, 0xb0, 64, 0}};
+	loop->ReplaceRecordedEvents(raw.data(), raw.size(), 8000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 2000;
+	grid.Fraction = MidiQuantisationFraction::Half;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 99));
+	ASSERT_TRUE(loop->SetArp(lesson.Finish()));
+	MidiLoopCapturingSink sink;
+	loop->ReadBlock(0, 300, sink);
+	ASSERT_TRUE(loop->SetArp({}));
+	auto edit = std::make_unique<MidiLoop::EditState>();
+	ASSERT_TRUE(loop->SnapshotForEdit(*edit));
+	edit->Events[0].data2 = 70;
+	ASSERT_TRUE(loop->PublishEdit(*edit));
+	sink.Clear();
+	loop->ReadBlock(300, 201, sink);
+	ASSERT_EQ(5u, sink.events.size());
+	EXPECT_TRUE(sink.events[0].IsNoteOff());
+	EXPECT_EQ(64, sink.events[1].data1);
+	EXPECT_EQ(127, sink.events[1].data2);
+	EXPECT_EQ(70, sink.events[2].data2);
+	EXPECT_TRUE(sink.events[3].IsNoteOff());
+	EXPECT_EQ(300u, sink.events[3].sampleOffset);
+	EXPECT_EQ(500u, sink.events[4].sampleOffset);
+	EXPECT_EQ(0, sink.events[4].data2);
 }

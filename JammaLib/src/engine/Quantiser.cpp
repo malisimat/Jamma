@@ -374,7 +374,7 @@ bool Quantiser::HandleTapTempo(std::uint64_t estimatedSampleAt,
     {
         std::scoped_lock tapTempoLock(_tapTempoMutex);
         std::optional<double> sourceGap;
-        if (rateHistory && (!remote || (editRemoteMaster && eligible == 1u)))
+        if (rateHistory && (eligible || interval) && (!remote || (editRemoteMaster && eligible == 1u)))
         {
             const auto last = _tapTempo.LastTapSample();
             if (last && estimatedSampleAt > *last)
@@ -391,6 +391,19 @@ bool Quantiser::HandleTapTempo(std::uint64_t estimatedSampleAt,
         if (smoothedGap > 0.0) requestedDivisions = interval / smoothedGap;
     }
     if (!timing) return false;
+    if (!eligible && !interval && !remote && smoothedGap >= 1)
+    {
+        bool preview = false;
+        for (const auto& station : stations)
+            if (station && !station->IsRemote())
+                if (auto arp = station->LiveArpeggiator().Settings(); arp && arp->Playing())
+                {
+                    station->LiveArpeggiator().Tap(static_cast<std::uint32_t>(estimatedSampleAt),
+                        static_cast<unsigned>(std::round(smoothedGap)));
+                    preview = true;
+                }
+        if (preview) return true;
+    }
     if (eligible != 1u || (remote && !editRemoteMaster))
     {
         const auto grain = _clock ? _clock->QuantiseSamps() : 0u;
@@ -1278,7 +1291,7 @@ void engine::Quantiser::SetDefaultMidiQuantisationFraction(midi::MidiQuantisatio
 		{
 			auto settings = take->MidiQuantisation();
 			settings.Fraction = fraction;
-			take->SetMidiQuantisation(settings);
+			take->TryEditMidiGrid(settings);
 		}
 	}
 }

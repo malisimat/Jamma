@@ -21,6 +21,7 @@
 #include "../midi/MidiClockAnchor.h"
 #include "../midi/MidiEvent.h"
 #include "../midi/MidiQueue.h"
+#include "ArpInput.h"
 #include "../midi/MidiTimestampMapper.h"
 #include "../io/TriggerBindingLearn.h"
 #include <map>
@@ -78,6 +79,7 @@ namespace midi
 			std::uint64_t RigRevision = 0u;
 			std::uint32_t RoutingGeneration = 0u;
 			std::uint32_t Sequence = 0u;
+			std::uint64_t Drops = 0;
 		};
 
 		struct LiveMidiRecipient
@@ -91,6 +93,10 @@ namespace midi
 			std::vector<std::vector<LiveMidiRecipient>> RecipientsByDeviceSlot;
 		};
 
+		using ArpPorts = std::vector<std::pair<std::string, std::shared_ptr<ArpInput>>>;
+		ArpPorts TeachingInputs() const;
+		bool ArpGateOpen(std::uint64_t revision) const { return _rigTriggerInputGate.TryAcceptJob(revision); }
+		bool ArpBlocked() const { return VstCcLearnActive() || IsAutomationRecordHeld() || _TriggerLearnArmed(); }
 		MidiRouter() = default;
 		~MidiRouter() { CloseMidi(); CloseSerial(); }
 
@@ -201,6 +207,7 @@ namespace midi
 			// own lifecycle; job/live/UI readers share the published endpoint lifetime.
 			std::string ConfiguredName;
 			unsigned int SampleRate = 0u;
+			std::shared_ptr<ArpInput> Arp = std::make_shared<ArpInput>();
 			std::unique_ptr<midi::MidiDevice> Device;
 			struct RigMidiIngressEvent
 			{
@@ -212,6 +219,7 @@ namespace midi
 				MidiTimestampSource TimestampSource = MidiTimestampSource::InitialArrival;
 				std::uint32_t RoutingGeneration = 0u;
 				std::uint8_t EffectiveStationChannel = 0u;
+				bool ReleaseOnly = false;
 			};
 			midi::MidiQueue<1024, RigMidiIngressEvent> Ingress;
 			midi::MidiQueue<1024, LiveMidiIngressEvent> LiveIngress;
@@ -223,6 +231,7 @@ namespace midi
 			std::uint64_t LastMappedSample = 0u;
 			std::uint32_t NextLiveSequence = 0u;
 			std::uint64_t LastDroppedCount = 0u;
+			std::uint64_t LastLiveDrops = 0u; // Dispatcher only.
 			std::atomic<float> PendingActivityPeak{ 0.0f };
 		};
 
@@ -271,7 +280,7 @@ namespace midi
 			std::int64_t eventSteadyMicros,
 			const io::UserConfig& userConfig,
 			const audio::AudioStreamParams& audioParams,
-			const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost);
+			const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost, bool releaseOnly);
 		std::pair<std::shared_ptr<engine::Station>, std::shared_ptr<midi::MidiLoop>> _ResolveAutomationTarget(
 			const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const std::vector<unsigned char>& hoverPath,

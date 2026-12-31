@@ -232,6 +232,71 @@ static std::shared_ptr<TimingTestLoopTake> MakeTimingTestLoopTake(const std::str
 	return std::make_shared<TimingTestLoopTake>(params, mixerParams);
 }
 
+TEST(LoopTakeArp, RejectsDenseSiblingBeforeSavingAndAllowsRetryAfterBypass)
+{
+	auto take = MakeTimingTestLoopTake();
+	LoopTake::MidiExportState state;
+	state.LoopLengthSamps = 384000;
+	state.Quantisation.GrainSamps = 24000;
+	state.Quantisation.Fraction = midi::MidiQuantisationFraction::Quarter;
+	for (unsigned count : {1u, 11u})
+	{
+		auto& stream = state.Streams.emplace_back();
+		stream.Arp = midi::ArpPattern::Rising(1);
+		auto& step = stream.Arp->Steps[0];
+		step.Mask = static_cast<std::uint16_t>((1u << count) - 1);
+		std::fill_n(step.Velocity.begin(), count, 90);
+		stream.Loop.LoopLengthSamps = state.LoopLengthSamps;
+		for (unsigned i = 0; i < count; ++i)
+			stream.Loop.Events[stream.Loop.EventCount++] = midi::MidiEvent::MakeNoteOn(0, 0, 36 + i, 80);
+		for (unsigned i = 0; i < count; ++i)
+			stream.Loop.Events[stream.Loop.EventCount++] = midi::MidiEvent::MakeNoteOff(383999, 0, 36 + i);
+	}
+	ASSERT_TRUE(take->RestoreMidiFromExport(state));
+	const auto loops = take->GetMidiLoops();
+	ASSERT_EQ(2u, loops.size());
+	const auto before = loops[0]->ProjectPlaybackEvents().size();
+	ASSERT_GT(before, 2u);
+	auto fine = state.Quantisation;
+	fine.Fraction = midi::MidiQuantisationFraction::ThirtySecond;
+	std::string reason;
+	EXPECT_FALSE(take->TryEditMidiGrid(fine, nullptr, &reason));
+	EXPECT_NE(std::string::npos, reason.find("stream 2"));
+	EXPECT_EQ(before, loops[0]->ProjectPlaybackEvents().size());
+	std::string failure;
+	EXPECT_FALSE(take->PrepareLocalMasterQuantisation(3000, 0, 0, 0, &failure));
+	EXPECT_NE(std::string::npos, failure.find("ARP too dense"));
+	take->CancelLocalMasterQuantisationOnOwner();
+	EXPECT_EQ(before, loops[0]->ProjectPlaybackEvents().size());
+	LoopTake::MidiExportState saved;
+	ASSERT_TRUE(take->SnapshotMidiForExport(saved));
+	EXPECT_EQ(state.Quantisation.Fraction, saved.Quantisation.Fraction);
+	auto restored = MakeTimingTestLoopTake("reopened");
+	ASSERT_TRUE(restored->RestoreMidiFromExport(saved));
+	const auto reopened = restored->GetMidiLoops();
+	ASSERT_EQ(2u, reopened.size());
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		EXPECT_EQ(state.Streams[i].Loop.EventCount, saved.Streams[i].Loop.EventCount);
+		EXPECT_EQ(loops[i]->ProjectPlaybackEvents().size(), reopened[i]->ProjectPlaybackEvents().size());
+		EXPECT_EQ(state.Streams[i].Arp, reopened[i]->Arp());
+	}
+	auto bypass = *reopened[1]->Arp();
+	bypass.Enabled = false;
+	ASSERT_TRUE(reopened[1]->SetArp(bypass));
+	const auto oldFirst = reopened[0]->Revision(), oldSecond = reopened[1]->Revision();
+	restored->PinMidiDelivery(reopened);
+	const bool published = restored->TryEditMidiGrid(fine);
+	EXPECT_EQ(oldFirst, reopened[0]->DeliveryState()->Revision);
+	EXPECT_EQ(oldSecond, reopened[1]->DeliveryState()->Revision);
+	for (const auto& loop : reopened) loop->EndDeliveryBlock();
+	ASSERT_TRUE(published);
+	EXPECT_GT(reopened[0]->DeliveryState()->Revision, oldFirst);
+	EXPECT_GT(reopened[1]->DeliveryState()->Revision, oldSecond);
+	EXPECT_GT(reopened[0]->ProjectPlaybackEvents().size(), before);
+	EXPECT_EQ(22u, reopened[1]->ProjectPlaybackEvents().size());
+}
+
 TEST(LoopTakePlaybackRate, SharedIntegralKeepsFractionAcrossPartitionsAndRecordingBaselines)
 {
 	auto first = MakeTimingTestLoopTake("rate-one");
@@ -1128,6 +1193,7 @@ TEST(TriggerPredelayStation, TooShortSignedCaptureRejectedBeforePlayback)
 }
 
 #include "midi/MidiRouter.h"
+#include "../midi/MidiTestSinks.h"
 #include "engine/RigSnapshot.h"
 #include "StationMidiInstrumentTestSupport.h"
 
@@ -1182,6 +1248,13 @@ namespace midi
             return rig;
         }
         static void DispatchLive(MidiRouter& router) { router._DispatchAvailableLiveMidi(); }
+        static void DropLiveRelease(MidiRouter& router)
+        {
+            auto& queue = router._midiInputs.load()->front()->LiveIngress;
+            while (queue.CanPush()) ASSERT_TRUE(queue.Push({MidiEvent::MakeNoteOn(0, 0, 60, 90), 1}));
+            ASSERT_FALSE(queue.Push({MidiEvent::MakeNoteOff(1, 0, 60), 1}));
+            router._DispatchAvailableLiveMidi();
+        }
         static std::int64_t ArmBoundary(const MidiRouter& router) { return router._triggerLearnStartMicros; }
         static void Serial(MidiRouter& router, const std::string& device, bool down)
         { ASSERT_TRUE(router._serialIngress.Push({{&device, 7u, down},1u,++router._serialEnqueueSequence})); }
@@ -1226,6 +1299,41 @@ TEST(MidiRouterRigReorder, DeliversQueuedLiveReleasesAcrossConsecutiveReorders)
     Access::DispatchLive(router);
     RenderStationBlock(station, 256u);
     EXPECT_TRUE(plugin->Events.empty());
+}
+
+TEST(TriggerPredelayStation, LiveIngressOverflowRetiresOnlyTheLostKeyboard)
+{
+    auto station = TriggerPredelayStationTest::MakeStation();
+    midi::MidiRouter router;
+    midi::MidiRouterCaptureTestAccess::Setup(router, station);
+    auto& arp = station->LiveArpeggiator();
+    auto settings = midi::LiveArpSettings::Rising("Keys A");
+    settings.Devices.push_back("Keys B");
+    arp.Set(settings);
+    test::MidiLoopCapturingOutputSink sink;
+    unsigned a, b;
+    const auto first = arp.InputRevision("Keys A", 0, &a);
+    const auto other = arp.InputRevision("Keys B", 0, &b);
+    arp.Begin({0, 400}, 0, 1, sink);
+    ASSERT_TRUE(arp.Accept(midi::MidiEvent::MakeNoteOn(0, 0, 60, 90), first, sink, a));
+    ASSERT_TRUE(arp.Accept(midi::MidiEvent::MakeNoteOn(0, 0, 67, 90), other, sink, b));
+    arp.End(40, sink);
+    midi::MidiRouterCaptureTestAccess::DropLiveRelease(router);
+    EXPECT_NE(first, arp.InputRevision("Keys A", 0));
+    EXPECT_EQ(other, arp.InputRevision("Keys B", 0));
+    sink.events.clear();
+    arp.Begin({.1, 400}, 40, 1, sink);
+    arp.End(50, sink);
+    ASSERT_EQ(1u, sink.events.size());
+    EXPECT_TRUE(sink.events[0].event.IsNoteOff());
+    EXPECT_EQ(60, sink.events[0].event.data1);
+    settings.Devices = {"Keys B"};
+    arp.Set(settings);
+    arp.Begin({.125, 400}, 50, 1, sink);
+    arp.End(110, sink);
+    ASSERT_EQ(3u, sink.events.size());
+    EXPECT_TRUE(sink.events.back().event.IsNoteOn());
+    EXPECT_EQ(67, sink.events.back().event.data1);
 }
 
 TEST(TriggerPredelayStation, PunchKeepsMidiArrivingBetweenAudioCallbacks)

@@ -978,16 +978,51 @@ TEST(JamFile, MidiStreamOverridesRoundTripAndAbsentFieldsInherit)
 	first.MidiQuantEnabled = false;
 	first.MidiQuantFraction = 6;
 	first.PhaseOffsetSamps = -17;
+	first.Arp.emplace();
+	first.Arp->Enabled = false;
+	first.Arp->Count = 2;
+	first.Arp->Retrigger = true;
+	first.Arp->StartStep = 1;
+	first.Arp->FirstCellDelay = 370000;
+	first.Arp->Steps[0] = {5, {1, 0, 127}, {25, 0, 100}, 11};
 	take.MidiStreams.push_back(first);
 	take.MidiStreams.push_back({ "second.jmid", 1u, "device", 480u, 0u });
 	station.LoopTakes.push_back(take);
 	jam.Stations.push_back(station);
 	std::stringstream output;
 	ASSERT_TRUE(JamFile::ToStream(jam, output));
+	const auto saved = output.str();
 	auto restored = JamFile::FromStream(std::move(output));
 	ASSERT_TRUE(restored.has_value());
 	ASSERT_EQ(2u, restored->Stations[0].LoopTakes[0].MidiStreams.size());
 	const auto& streams = restored->Stations[0].LoopTakes[0].MidiStreams;
+	EXPECT_EQ(first.Arp, streams[0].Arp);
+	EXPECT_FALSE(streams[1].Arp);
+	for (const std::string key : {"mask", "version", "gate", "gates", "rankOffset"})
+	{
+		auto invalid = saved;
+		const auto at = invalid.find("\"" + key + "\"", invalid.find("\"arp\""));
+		ASSERT_NE(at, std::string::npos);
+		invalid.insert(invalid.find_first_of("0123456789", at), "9");
+		const auto loaded = JamFile::FromStream(std::stringstream(invalid));
+		ASSERT_TRUE(loaded);
+		EXPECT_FALSE(loaded->Stations.at(0).LoopTakes.at(0).MidiStreams.at(0).Arp);
+	}
+	for (const std::string key : {"rankOffset", "retrigger", "startStep", "firstCellDelay"})
+	{
+		auto invalid = saved;
+		const auto at = invalid.find("\"" + key + "\"", invalid.find("\"arp\""));
+		ASSERT_NE(at, std::string::npos);
+		const auto start = invalid.find(':', at) + 1;
+		invalid.replace(start, invalid.find_first_of(",}", start) - start, "\"invalid\"");
+		const auto loaded = JamFile::FromStream(std::stringstream(invalid));
+		ASSERT_TRUE(loaded);
+		const auto& restoredStreams = loaded->Stations.at(0).LoopTakes.at(0).MidiStreams;
+		ASSERT_EQ(2u, restoredStreams.size());
+		EXPECT_FALSE(restoredStreams.front().Arp);
+		EXPECT_EQ("first.jmid", restoredStreams.front().SidecarPath);
+		EXPECT_EQ("second.jmid", restoredStreams.back().SidecarPath);
+	}
 	EXPECT_EQ(first.MidiQuantEnabled, streams[0].MidiQuantEnabled);
 	EXPECT_EQ(first.MidiQuantFraction, streams[0].MidiQuantFraction);
 	EXPECT_EQ(first.PhaseOffsetSamps, streams[0].PhaseOffsetSamps);

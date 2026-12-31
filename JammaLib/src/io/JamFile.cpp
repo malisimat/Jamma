@@ -240,6 +240,7 @@ public:
 	static bool TriggerHistories(const Json::JsonPart& json, JamFile& jam);
 	static bool Transport(const Json::JsonPart& json, JamFile& jam);
 	static void LegacyFields(const Json::JsonPart& json, JamFile& jam);
+	static std::optional<midi::ArpPattern> ReadArp(const Json::JsonValue& field);
 	static bool MidiStreams(const Json::JsonPart& json, std::vector<MidiStream>& streams);
 
 private:
@@ -934,6 +935,38 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 				+ "," + kvUlong("channel", stream.Channel) + ","
 				+ kvStr("device", stream.Device) + "," + kvUlong("logicalLength", stream.LogicalLength) + ","
 				+ kvStr("automationGlobalSampleOrigin", std::to_string(stream.AutomationGlobalSampleOrigin));
+			if (stream.Arp)
+			{
+				const auto& arp = *stream.Arp;
+				out += "," + quoted("arp") + ":{" + kvInt("version", 1) + "," + kvBool("enabled", arp.Enabled)
+					+ "," + kvBool("retrigger", arp.Retrigger) + "," + kvInt("startStep", arp.StartStep)
+					+ "," + kvInt("firstCellDelay", arp.FirstCellDelay)
+					+ "," + kvInt("gate", arp.Gate) + "," + quoted("steps") + ":[";
+				for (unsigned column = 0; column < arp.Count; ++column)
+				{
+					const auto& step = arp.Steps[column];
+					if (column) out += ",";
+					out += "{" + kvInt("mask", step.Mask);
+					if (step.RankOffset) out += "," + kvInt("rankOffset", step.RankOffset);
+					out += "," + quoted("velocities") + ":[";
+					for (unsigned rank = 0; rank < step.Velocity.size(); ++rank)
+					{
+						if (rank) out += ",";
+						out += std::to_string(step.Velocity[rank]);
+					}
+					if (step.HasOverrides())
+					{
+						out += "]," + quoted("gates") + ":[";
+						for (unsigned rank = 0; rank < step.Gate.size(); ++rank)
+						{
+							if (rank) out += ",";
+							out += std::to_string(step.Gate[rank]);
+						}
+					}
+					out += "]}";
+				}
+				out += "]}";
+			}
 			if (stream.MidiQuantEnabled) out += "," + kvBool("midiQuantEnabled", *stream.MidiQuantEnabled);
 			if (stream.MidiQuantFraction) out += "," + kvInt("midiQuantFraction", *stream.MidiQuantFraction);
 			if (stream.PhaseOffsetSamps) out += "," + kvInt("phaseOffsetSamps", *stream.PhaseOffsetSamps);
@@ -1007,6 +1040,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 				if (stream.LogicalLength == 0u || stream.Channel > 15u
 					|| (!stream.SidecarPath.empty() && !IsSafeSidecarPath(stream.SidecarPath)))
 					return fail("Invalid MIDI stream length, channel, or sidecar path");
+				if (stream.Arp && !stream.Arp->Valid()) return fail("Invalid MIDI arpeggio");
 				if (stream.Rack && !stream.Rack->Valid()) return fail("Invalid MIDI stream rack");
 			}
 		}
@@ -1353,6 +1387,57 @@ std::optional<JamFile::Loop> JamFile::Loop::FromJson(const Json::JsonPart& json)
 	return loop;
 }
 
+std::optional<midi::ArpPattern> JamFile::Reader::ReadArp(const Json::JsonValue& field)
+{
+	const auto* object = std::get_if<Json::JsonPart>(&field);
+	if (!object || Json::GetUnsigned(*object, "version") != 1u) return {};
+	const auto enabled = Json::Get<bool>(*object, "enabled");
+	const auto gate = Json::GetUnsigned(*object, "gate");
+	const auto* steps = Json::Array<Json::JsonPart>(Json::Field(*object, "steps"));
+	midi::ArpPattern pattern;
+	if (!enabled || !gate || !steps || steps->size() > pattern.Steps.size()) return {};
+	pattern.Enabled = *enabled;
+	pattern.Gate = *gate;
+	const auto retrigger = Json::Get<bool>(*object, "retrigger");
+	const auto start = Json::GetUnsigned(*object, "startStep");
+	const auto delay = Json::GetUnsigned(*object, "firstCellDelay");
+	if ((!retrigger && Json::Field(*object, "retrigger")) || (!start && Json::Field(*object, "startStep"))
+		|| (!delay && Json::Field(*object, "firstCellDelay"))) return {};
+	pattern.Retrigger = retrigger && *retrigger;
+	pattern.StartStep = start.value_or(0);
+	pattern.FirstCellDelay = delay.value_or(0);
+	for (const auto& column : *steps)
+	{
+		const auto mask = Json::GetUnsigned(column, "mask");
+		const auto* velocities = Json::Array<unsigned long>(Json::Field(column, "velocities"));
+		auto& step = pattern.Steps[pattern.Count++];
+		if (!mask || *mask >= 2048 || !velocities || velocities->size() != step.Velocity.size()) return {};
+		step.Mask = static_cast<std::uint16_t>(*mask);
+		const auto rank = Json::GetUnsigned(column, "rankOffset");
+		if (!rank && Json::Field(column, "rankOffset")) return {};
+		const auto offset = rank.value_or(0);
+		if (offset > 22) return {};
+		step.RankOffset = static_cast<std::uint8_t>(offset);
+		for (unsigned i = 0; i < velocities->size(); ++i)
+		{
+			if ((*velocities)[i] > 127) return {};
+			step.Velocity[i] = static_cast<std::uint8_t>((*velocities)[i]);
+		}
+		if (const auto* gatesField = Json::Field(column, "gates"))
+		{
+			const auto* gates = Json::Array<unsigned long>(gatesField);
+			if (!gates || gates->size() != step.Gate.size()) return {};
+			for (unsigned i = 0; i < gates->size(); ++i)
+			{
+				if ((*gates)[i] > 100) return {};
+				step.Gate[i] = static_cast<std::uint8_t>((*gates)[i]);
+			}
+		}
+	}
+	if (!pattern.Valid()) return {};
+	return pattern;
+}
+
 bool JamFile::Reader::MidiStreams(const Json::JsonPart& json, std::vector<MidiStream>& streams)
 {
 	const auto field = Json::Field(json, "midiStreams");
@@ -1387,6 +1472,11 @@ bool JamFile::Reader::MidiStreams(const Json::JsonPart& json, std::vector<MidiSt
 		stream.Channel = *channel;
 		stream.LogicalLength = *length;
 		stream.AutomationGlobalSampleOrigin = *position;
+		if (const auto* field = Json::Field(object, "arp"))
+		{
+			stream.Arp = ReadArp(*field);
+			if (!stream.Arp) std::cerr << "JamFile: invalid or unsupported ARP on " << stream.Id << ", playing dry\n";
+		}
 		if (const auto enabled = Json::Get<bool>(object, "midiQuantEnabled")) stream.MidiQuantEnabled = *enabled;
 		if (const auto fraction = Json::GetUnsigned(object, "midiQuantFraction"); fraction && *fraction < midi::MidiQuantisationFractionCount)
 			stream.MidiQuantFraction = static_cast<int>(*fraction);

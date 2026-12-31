@@ -373,6 +373,54 @@ TEST(StationMidiInstrument, AuditionRetiresOnlyTheExcludedRouteAndChasesStillHel
 	check(7, 1096, 60, false);
 }
 
+TEST(StationMidiInstrument, AuditionReturnsToSustainedArpWithOneControllerAndNoSiblingRetrigger)
+{
+	auto station = MakeStation("arp-audition");
+	auto plugin = AddPlugin(station, L"arp-audition.dll");
+	auto take = MakeMidiTake("phrase");
+	take->Record({}, station->Name(), {0u}, {"one", "two"});
+	take->Play(0u, 4096u, 0u);
+	auto grid = take->MidiQuantisation();
+	grid.GrainSamps = 1024;
+	grid.Fraction = midi::MidiQuantisationFraction::Whole;
+	grid.Enabled = false;
+	take->SetMidiQuantisation(grid);
+	auto lead = take->GetMidiLoops().at(0);
+	const std::array source{MidiEvent::MakeNoteOn(0, 0, 60, 90), MidiEvent{12, 0xb0, 64, 88},
+		MidiEvent::MakeNoteOff(32, 0, 60), MidiEvent{256, 0xb0, 74, 59}, MidiEvent{600, 0xb0, 64, 17}};
+	lead->ReplaceRecordedEvents(source.data(), source.size(), 4096);
+	ASSERT_TRUE(lead->SetArp(midi::ArpPattern::Rising(1)));
+	const std::array sibling{MidiEvent::MakeNoteOn(0, 0, 67, 75), MidiEvent::MakeNoteOff(700, 0, 67)};
+	take->GetMidiLoops().at(1)->ReplaceRecordedEvents(sibling.data(), sibling.size(), 4096);
+	station->AddTake(take);
+	station->CommitChanges();
+	ASSERT_TRUE(station->ConfigureRecordedMidiCompensation(64u));
+	RenderStationBlock(station, 0);
+	auto& events = plugin->ProcessedEvents;
+	ASSERT_EQ(2, std::ranges::count_if(events, [](const auto& event) { return event.IsNoteOn(); }));
+	std::erase_if(events, [](const auto& event) { return event.IsControlChange(); });
+	lead->AuditionExcludedAudio = true;
+	RenderStationBlock(station, 128);
+	ASSERT_EQ(3u, events.size());
+	EXPECT_TRUE(events[2].IsNoteOff());
+	EXPECT_EQ(60, events[2].data1);
+	lead->AuditionExcludedAudio = false;
+	for (auto at : {256u, 384u, 512u, 640u, 768u}) RenderStationBlock(station, at);
+	ASSERT_EQ(7u, events.size());
+	EXPECT_EQ(320u, events[3].sampleOffset);
+	EXPECT_EQ(74, events[3].data1);
+	EXPECT_EQ(59, events[3].data2);
+	EXPECT_TRUE(events[4].IsNoteOn());
+	EXPECT_EQ(60, events[4].data1);
+	EXPECT_EQ(320u, events[4].sampleOffset);
+	EXPECT_TRUE(events[5].IsNoteOff());
+	EXPECT_EQ(60, events[5].data1);
+	EXPECT_EQ(664u, events[5].sampleOffset);
+	EXPECT_TRUE(events[6].IsNoteOff());
+	EXPECT_EQ(67, events[6].data1);
+	EXPECT_EQ(764u, events[6].sampleOffset);
+}
+
 TEST(StationMidiInstrument, AuditionReturnChasesExactPedalBeforeHeldAttackAndRespectsBoundaryLift)
 {
 	for (const auto lift : {256u, 300u})
@@ -963,6 +1011,137 @@ public:
 		}
 	}
 
+	static void CheckControllerRetry(unsigned delay)
+	{
+		PreparedState state;
+		auto healthy = std::make_shared<StationMidiInstrumentFakePlugin>();
+		auto refused = std::make_shared<StationMidiInstrumentFakePlugin>();
+		auto loop = std::make_shared<midi::MidiLoop>();
+		auto take = MakeMidiTake("controller-retry");
+		state.MidiPlaybackRoutes.resize(1);
+		for (const auto& plugin : {healthy, refused})
+		{
+			plugin->Load(L"", 48000.f, 256u, 2u);
+			auto binding = std::make_shared<MidiPlaybackBinding>();
+			binding->Take = take;
+			binding->Loop = loop;
+			binding->Destination = std::make_shared<MidiDestination>();
+			binding->Destination->Plugin = plugin;
+			binding->Destination->ActiveCompensationDelaySamps = delay;
+			state.MidiDestinations.push_back(binding->Destination);
+			state.MidiPlaybackRoutes[0].push_back(binding);
+		}
+		CompleteFixtureTopology(state);
+		refused->MaxAcceptedPerBlock = 0;
+		for (unsigned start : {0u, 256u})
+		{
+			MidiPlaybackSink output(state);
+			if (start)
+			{
+				ASSERT_TRUE(refused->Events.empty());
+				refused->MaxAcceptedPerBlock = 16;
+				ASSERT_TRUE(output.BeginRouteChase(0));
+			}
+			midi::MidiVoiceEvent restore;
+			restore.RestoringController = true;
+			EXPECT_TRUE(output.TryOnVoiceEvent(0, {start, 0xe0, 0, 72}, restore));
+			EXPECT_TRUE(output.TryOnEvent(0, MidiEvent::MakeNoteOn(start, 0, 60, 90)));
+			output.FinishRouteChase();
+			_DrainScheduledMidi(state, start, 256);
+		}
+		for (const auto& plugin : {healthy, refused})
+		{
+			ASSERT_EQ(2u, plugin->Events.size());
+			EXPECT_EQ(0xe0, plugin->Events.front().status);
+			EXPECT_TRUE(plugin->Events.back().IsNoteOn());
+		}
+	}
+
+	static void CheckSharedInstrumentBudget(unsigned delay)
+	{
+		PreparedState state;
+		auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+		plugin->Load(L"", 48000.f, 4096u, 2u);
+		auto dest = std::make_shared<MidiDestination>();
+		dest->Plugin = plugin;
+		dest->ActiveCompensationDelaySamps = delay;
+		state.MidiDestinations.push_back(dest);
+		for (unsigned i = 0; i < 2; ++i)
+		{
+			auto binding = std::make_shared<MidiPlaybackBinding>();
+			binding->Take = MakeMidiTake(std::to_string(i));
+			binding->Loop = std::make_shared<midi::MidiLoop>();
+			binding->Destination = dest;
+			state.MidiPlaybackRoutes.push_back({binding});
+		}
+		CompleteFixtureTopology(state);
+		MidiPlaybackSink output(state);
+		for (unsigned tick = 0; tick < 11; ++tick)
+			for (unsigned i = 0; i < 2; ++i)
+				for (unsigned rank = 0; rank < 11; ++rank)
+				{
+					const auto pitch = static_cast<std::uint8_t>(36 + i * 11 + rank);
+					output.TryOnEvent(i, tick % 2 ? MidiEvent::MakeNoteOff(tick * 300, 0, pitch)
+						: MidiEvent::MakeNoteOn(tick * 300, 0, pitch, 90));
+				}
+		_DrainScheduledMidi(state, 0, 4096);
+		EXPECT_TRUE(dest->Overloaded.load());
+		EXPECT_EQ(104, std::count_if(plugin->Events.begin(), plugin->Events.end(),
+			[](const auto& e) { return e.IsNoteOn(); }));
+		EXPECT_LE(plugin->Events.size(), 256u);
+		EXPECT_FALSE(dest->PluginHeld.any());
+	}
+
+	static void CheckArpBypassWithDelayedPedalTail()
+	{
+		PreparedState state;
+		auto loop = std::make_shared<midi::MidiLoop>();
+		const std::array source{MidiEvent::MakeNoteOn(0, 0, 60, 80), MidiEvent{100, 0xb0, 64, 127},
+			MidiEvent::MakeNoteOff(200, 0, 60), MidiEvent{275, 0xe0, 13, 70},
+			MidiEvent{276, 0xb0, 1, 45}, MidiEvent{500, 0xb0, 64, 0}};
+		loop->ReplaceRecordedEvents(source.data(), source.size(), 8000);
+		midi::MidiQuantisationSettings grid;
+		grid.GrainSamps = 2000;
+		grid.Fraction = midi::MidiQuantisationFraction::Half;
+		ASSERT_TRUE(loop->SetQuantisation(grid));
+		midi::ArpLesson lesson;
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 99));
+		ASSERT_TRUE(loop->SetArp(lesson.Finish()));
+		auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+		plugin->Load(L"", 44100.f, 512u, 2u);
+		auto destination = std::make_shared<MidiDestination>();
+		destination->Plugin = plugin;
+		destination->ActiveCompensationDelaySamps = 50u;
+		auto binding = std::make_shared<MidiPlaybackBinding>();
+		binding->Take = MakeMidiTake("arp-tail");
+		binding->Loop = loop;
+		binding->Destination = destination;
+		state.MidiPlaybackRoutes.push_back({binding});
+		state.MidiDestinations.push_back(destination);
+		CompleteFixtureTopology(state);
+		MidiPlaybackSink output(state);
+		midi::MidiIndexedOutputSink sink(output, 0u, 0u, 0u);
+		_InvalidateScheduledMidiAtBlockStart(state, 0);
+		loop->ReadBlock(0, 300, sink);
+		_DrainScheduledMidi(state, 0, 300);
+		ASSERT_TRUE(binding->AudibleHeld.test(60));
+		ASSERT_TRUE(loop->SetArp({}));
+		_InvalidateScheduledMidiAtBlockStart(state, 300);
+		loop->ReadBlock(300, 201, sink);
+		_DrainScheduledMidi(state, 300, 251);
+		EXPECT_EQ(1, std::count_if(plugin->Events.begin(), plugin->Events.end(), [](const auto& e) {
+			return e.sampleOffset == 350 && e.status == 0xe0 && e.data1 == 13 && e.data2 == 70;
+		}));
+		EXPECT_EQ(1, std::count_if(plugin->Events.begin(), plugin->Events.end(), [](const auto& e) {
+			return e.sampleOffset == 350 && e.status == 0xb0 && e.data1 == 1 && e.data2 == 45;
+		}));
+		EXPECT_FALSE(binding->AudibleHeld.any());
+		EXPECT_FALSE(binding->AudibleSustain.any());
+		EXPECT_FALSE(binding->Held.any());
+		EXPECT_EQ(0u, destination->ScheduledCount);
+		EXPECT_EQ(2, std::count_if(plugin->Events.begin(), plugin->Events.end(), [](const auto& e) { return e.IsNoteOn(); }));
+	}
+
 	static void CheckCircularQueuedReleaseExtension()
 	{
 		PreparedState state; auto take = MakeMidiTake("edit-circular-queue"); auto loop = std::make_shared<midi::MidiLoop>();
@@ -1433,6 +1612,7 @@ TEST(StationMidiInstrument, OrdinaryEditReconcilesDelayedArticulationsInMappedDe
 	PlaybackReviewDelivery::CheckOrdinaryEditDelayedQueue();
 	PlaybackReviewDelivery::CheckOrdinaryEditPartialFanoutRetry();
 	PlaybackReviewDelivery::CheckCircularQueuedReleaseExtension();
+	PlaybackReviewDelivery::CheckArpBypassWithDelayedPedalTail();
 }
 
 TEST(StationMidiInstrument, RecordedHalfPedalRespectsLiveAndRecordedOwnersAndRetriesExactRelease)
@@ -2328,4 +2508,16 @@ TEST(StationMidiInstrument, CompensationPreservesPedalBeforeKeyReleaseAndRepeate
 		EXPECT_EQ(events[i].data1, plugin->ProcessedEvents[i].data1);
 		if (events[i].IsControlChange()) EXPECT_EQ(events[i].data2, plugin->ProcessedEvents[i].data2);
 	}
+}
+
+TEST(StationMidiInstrument, OnlyRouteRejectingControllerRetriesBeforeItsAttack)
+{
+	PlaybackReviewDelivery::CheckControllerRetry(0);
+	PlaybackReviewDelivery::CheckControllerRetry(50);
+}
+
+TEST(StationMidiInstrument, SharedMidiBudgetReservesReleasesForTwoStreamsIncludingDelayedEvents)
+{
+	PlaybackReviewDelivery::CheckSharedInstrumentBudget(0);
+	PlaybackReviewDelivery::CheckSharedInstrumentBudget(50);
 }

@@ -90,6 +90,8 @@ namespace io
 			std::vector<MidiSettings> Devices;
 			bool ChannelOverrideTriggers = false;
 			bool ChannelOverrideLive = true;
+			std::string ArpDevice;
+			unsigned ArpCC = 128;
 
 			static std::optional<MidiConfig> FromJson(const Json::JsonPart& json);
 			bool operator==(const MidiConfig&) const = default;

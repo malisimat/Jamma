@@ -1,10 +1,24 @@
 #pragma once
 
+#include "../midi/MidiEvent.h"
 #include <array>
 #include <cstddef>
 
 namespace vst
 {
+	// Shared by both adapters and the destination that feeds them. Panic
+	// remains outside this quota. A pedal-up needs the same reserve as a key-up.
+	struct MidiBlockCapacity
+	{
+		static constexpr unsigned Total = 256, ReleaseReserve = 64;
+		static constexpr unsigned Ordinary = Total - ReleaseReserve;
+		static bool Accepts(std::size_t used, const midi::MidiEvent& event) noexcept
+		{
+			return used < Ordinary || (used < Total && (event.IsNoteOff()
+				|| (event.MessageType() == 0xb0 && event.data1 == 64 && event.data2 < 64)));
+		}
+	};
+
 	// Callback-owned fixed storage: panic always has 16 dedicated slots,
 	// even when ordinary MIDI filled its quota. No existing event is erased.
 	template<class Event, std::size_t NormalCapacity>

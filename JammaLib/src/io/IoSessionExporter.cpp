@@ -957,6 +957,7 @@ namespace io
 							stream.Loop.LoopLengthSamps, stream.Loop.AutomationGlobalSampleOrigin });
 						auto& manifestStream = jamTake.MidiStreams.back();
 						manifestStream.Id = stream.Id;
+						manifestStream.Arp = stream.Arp;
 						manifestStream.Rack = stream.Rack;
 						if (manifestStream.Rack)
 							for (const auto& rack : take->MidiStreamRacks())

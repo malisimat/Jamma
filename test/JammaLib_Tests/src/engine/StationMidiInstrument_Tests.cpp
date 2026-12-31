@@ -14,8 +14,10 @@
 #include "engine/Trigger.h"
 #include "io/IoSessionExporter.h"
 #include "midi/CaptureHistory.h"
+#include "midi/LoopGridEditor.h"
 #include "midi/MidiLoop.h"
 #include "utils/StringUtils.h"
+#include "utils/Timer.h"
 
 using actions::TriggerAction;
 using namespace test::station_midi;
@@ -37,6 +39,154 @@ TEST(StationMidiInstrument, LiveMidiIsDeliveredToStationVstPlugin)
 	EXPECT_TRUE(plugin->RealtimeFlags[0]);
 	EXPECT_EQ(64u, plugin->BlockStart);
 	EXPECT_EQ(128u, plugin->BlockSamples);
+}
+
+TEST(StationMidiInstrument, LiveArpArmingRetainsDirectReleasesAndFiltersByKeyboard)
+{
+	auto station = MakeStation("arp");
+	auto plugin = AddPlugin(station, L"fake-live.dll");
+	AllowAllMidiChannels(station);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(0, 0, 60, 70), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi({1, 0xb0, 64, 127}, "Keys"));
+	RenderStationBlock(station, 0);
+	const auto before = plugin->Events.size();
+	ASSERT_EQ(2u, before);
+	station->LiveArpeggiator().Set(midi::LiveArpSettings::Rising("Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOff(129, 0, 60), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi({130, 0xb0, 64, 0}, "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(131, 0, 62, 71), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(132, 0, 67, 72), "Other"));
+	RenderStationBlock(station, 128);
+	ASSERT_EQ(before + 3, plugin->Events.size());
+	EXPECT_TRUE(plugin->Events[before].IsNoteOff());
+	EXPECT_EQ(64, plugin->Events[before+1].data1);
+	EXPECT_EQ(0, plugin->Events[before+1].data2);
+	EXPECT_EQ(67, plugin->Events.back().data1);
+}
+
+TEST(StationMidiInstrument, LiveArpSendsStarterVelocitiesInPitchOrderToPlugin)
+{
+	auto station = MakeStation("arp");
+	auto plugin = AddPlugin(station, L"fake-live.dll");
+	AllowAllMidiChannels(station);
+	auto& arp = station->LiveArpeggiator();
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Pattern.Enabled = false;
+	arp.Set(settings);
+	settings = *arp.Settings();
+	settings.Pattern.Enabled = true;
+	arp.Set(settings);
+	arp.Tap(10, 400);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(1, 0, 67, 95), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(2, 0, 60, 43), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(3, 0, 64, 71), "Keys"));
+	RenderStationBlock(station, 0);
+	RenderStationBlock(station, 128);
+	ASSERT_EQ(5u, plugin->Events.size());
+	EXPECT_EQ(43, plugin->Events[0].data2);
+	EXPECT_EQ(71, plugin->Events[2].data2);
+	EXPECT_EQ(95, plugin->Events[4].data2);
+}
+
+TEST(StationMidiInstrument, FirstLoopAndLiveArpShareShiftedMasterTicksAfterOffGridPreview)
+{
+	for (bool retrigger : {false, true})
+	{
+		auto station = MakeStation("arp");
+		auto plugin = AddPlugin(station, L"fake-live.dll");
+		auto clock = std::make_shared<utils::Timer>();
+		station->SetClock(clock);
+		auto& arp = station->LiveArpeggiator();
+		auto settings = midi::LiveArpSettings::Rising("Keys");
+		settings.Pattern.Count = 1;
+		settings.Pattern.Retrigger = retrigger;
+		arp.Set(settings);
+		arp.Tap(45, 400);
+		RenderStationBlock(station, 0);
+		auto captured = arp.Capture(*arp.Settings(), 0, 128);
+		EXPECT_EQ(0u, captured.FirstCellDelay);
+
+		// The first take defines beat zero at device frame 128, between preview ticks.
+		clock->SetQuantisation(400, utils::Timer::QUANTISE_MULTIPLE);
+		clock->SetSeedSourceLength(400);
+		station->SetGlobalPhaseOffsetSamps(19);
+		ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(128, 0, 60, 90), "Keys"));
+		RenderStationBlock(station, 128);
+		std::vector<unsigned> live, recorded;
+		for (const auto& event : plugin->Events)
+			if (event.IsNoteOn()) live.push_back(event.sampleOffset - 128);
+		EXPECT_EQ((std::vector<unsigned>{19, 119}), live);
+
+		auto loop = std::make_unique<midi::MidiLoop>(44100.f, 0);
+		const MidiEvent notes[]{MidiEvent::MakeNoteOn(0, 0, 60, 90), MidiEvent::MakeNoteOff(350, 0, 60)};
+		loop->ReplaceRecordedEvents(notes, 2, 400);
+		midi::MidiQuantisationSettings grid;
+		grid.GrainSamps = 400;
+		grid.Fraction = settings.Fraction;
+		grid.PhaseOffsetSamps = 19;
+		ASSERT_TRUE(loop->SetQuantisation(grid));
+		captured.FirstCellDelay = 170000; // Legacy preview delay must not shift playback.
+		ASSERT_TRUE(loop->SetArp(captured));
+		for (const auto& event : loop->ProjectPlaybackEvents())
+			if (event.IsNoteOn() && event.sampleOffset < 128) recorded.push_back(event.sampleOffset);
+		EXPECT_EQ(live, recorded);
+	}
+}
+
+TEST(StationMidiInstrument, LiveArpTakesOverDirectChordAndSustain)
+{
+	auto station = MakeStation("arp");
+	auto plugin = AddPlugin(station, L"fake-live.dll");
+	auto& arp = station->LiveArpeggiator();
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Pattern.Enabled = false;
+	arp.Set(settings);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(0, 0, 60, 70), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi({1, 0xb0, 64, 127}, "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(2, 0, 64, 70), "Keys"));
+	RenderStationBlock(station, 0);
+	ASSERT_EQ(3u, plugin->Events.size());
+	settings.Pattern.Enabled = true;
+	arp.Set(settings);
+	arp.Tap(128, 400);
+	RenderStationBlock(station, 128);
+	ASSERT_EQ(9u, plugin->Events.size());
+	EXPECT_TRUE(plugin->Events[3].IsNoteOff());
+	EXPECT_TRUE(plugin->Events[4].IsNoteOff());
+	EXPECT_EQ(64, plugin->Events[5].data1);
+	EXPECT_EQ(0, plugin->Events[5].data2);
+	EXPECT_TRUE(plugin->Events[6].IsNoteOn());
+	EXPECT_EQ(60, plugin->Events[6].data1);
+	EXPECT_TRUE(plugin->Events[7].IsNoteOff());
+	EXPECT_TRUE(plugin->Events[8].IsNoteOn());
+	EXPECT_EQ(64, plugin->Events[8].data1);
+}
+
+TEST(CaptureHistory, LiveArpReplaysPedalHeldKeysWithoutChangingOrdinaryCapture)
+{
+	midi::CaptureHistory history;
+	const auto arp = midi::LiveArpSettings::Rising("Keys");
+	history.Observe(MidiEvent::MakeNoteOn(1, 0, 60, 90), "Keys", 44100, true);
+	history.Observe({5, 0xb0, 64, 91}, "Keys", 44100, true);
+	history.Observe({12, 0xb0, 1, 10}, "Keys", 44100, true);
+	history.Observe(MidiEvent::MakeNoteOff(10, 0, 60), "Keys", 44100, true);
+	history.Observe({400, 0xb0, 64, 0}, "Keys", 44100, true);
+	const auto dry = history.PrepareReplay(200);
+	ASSERT_TRUE(dry);
+	ASSERT_EQ(1u, dry->Events.size());
+	EXPECT_EQ(400u, dry->Events[0].Event.sampleOffset);
+	EXPECT_EQ(91u, dry->PedalFor("Keys", 0));
+	const auto replay = history.PrepareReplay(200, &arp);
+	ASSERT_TRUE(replay);
+	// The exact pedal is seeded once by StartCapture, independently of ARP.
+	EXPECT_EQ(91u, replay->PedalFor("Keys", 0));
+	ASSERT_EQ(3u, replay->Events.size());
+	EXPECT_TRUE(replay->Events[0].Seed && replay->Events[1].Seed);
+	EXPECT_TRUE(replay->Events[0].Event.IsNoteOn());
+	EXPECT_EQ(90, replay->Events[0].Event.data2);
+	EXPECT_TRUE(replay->Events[1].Event.IsNoteOff());
+	EXPECT_FALSE(replay->Events[2].Seed);
+	EXPECT_EQ(400, replay->Events[2].Event.sampleOffset);
 }
 
 TEST(CaptureHistory, LatestNoteOnUsesCaptureDevicesAndPhysicalEventTime)
@@ -826,6 +976,15 @@ TEST(StationMidiInstrument, OverdubStartPassesSourceMidiToTargetTake)
 	EXPECT_TRUE(sourceTake->RecordMidiEvent(MidiEvent::MakeNoteOn(10u, 3u, 60u, 100u), "Keys", 100u));
 	EXPECT_TRUE(sourceTake->RecordMidiEvent(MidiEvent::MakeNoteOff(90u, 3u, 60u), "Keys", 100u));
 	sourceTake->Play(0u, 100u, 0u);
+	midi::ArpLesson lesson;
+	lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 47));
+	ASSERT_TRUE(sourceTake->GetMidiLoops().front()->SetArp(lesson.Finish()));
+	auto paired = MakeMidiTake("paired");
+	paired->Overdub({}, station->Name(), {3u}, {"Other", "Keys"}, sourceTake);
+	paired->Play(0u, 100u, 0u);
+	ASSERT_EQ(2u, paired->GetMidiLoops().size());
+	EXPECT_FALSE(paired->GetMidiLoops()[0]->Arp());
+	EXPECT_EQ(lesson.Finish(), paired->GetMidiLoops()[1]->Arp());
 	sourceTake->BeginCaptureAudioBoundary(0u, 0u, 0u);
 	sourceTake->CommitChanges();
 	station->CommitChanges();
@@ -874,10 +1033,13 @@ TEST(StationMidiInstrument, OverdubStartPassesSourceMidiToTargetTake)
 	targetTake->Play(0u, 100u, 0u);
 	station->CompleteMidiIngressPump(100u + 4410u);
 
+	EXPECT_EQ(lesson.Finish(), targetTake->GetMidiLoops()[3]->Arp());
+	EXPECT_FALSE(targetTake->GetMidiLoops()[2]->Arp());
 	ASSERT_EQ(4u, targetTake->GetMidiLoops()[3]->EventCount());
 	MidiEvent event{};
 	ASSERT_TRUE(targetTake->GetMidiLoops()[3]->TryGetEvent(0u, event));
 	EXPECT_EQ(10u, event.sampleOffset);
+	EXPECT_EQ(100u, event.data2);
 	ASSERT_TRUE(targetTake->GetMidiLoops()[3]->TryGetEvent(1u, event));
 	EXPECT_EQ(20u, event.sampleOffset);
 	ASSERT_TRUE(targetTake->GetMidiLoops()[3]->TryGetEvent(2u, event));
@@ -969,6 +1131,64 @@ TEST(StationMidiInstrument, PunchRestoresRecordedOwnershipAndReleasesTheOriginal
 	EXPECT_TRUE(plugin->Events.front().IsNoteOff());
 	EXPECT_EQ(60u, plugin->Events.front().data1);
 	EXPECT_EQ(90u, plugin->Events.front().sampleOffset);
+}
+
+TEST(StationMidiInstrument, UnwiredTriggerRecordsBlankMidiForTheEditorAndInstrument)
+{
+	const auto station = MakeStation("blank-midi");
+	const auto plugin = AddPlugin(station, L"fake-instrument.dll");
+	ASSERT_TRUE(station->SetMidiChannelRoute(3u, {{plugin->StateId()}}, station->RackRevision()));
+	station->ObservePhysicalMidiForRecording(MidiEvent::MakeNoteOn(0, 3, 55, 80), "unwired");
+	TriggerAction start;
+	start.MidiSample = 0u;
+	const auto result = station->OnAction(start);
+	ASSERT_TRUE(result.IsEaten);
+	station->CommitChanges();
+	ASSERT_EQ(1u, station->GetLoopTakes().size());
+	const auto take = station->GetLoopTakes().front();
+	ASSERT_TRUE(take->GetLoops().empty());
+	ASSERT_EQ(16u, take->GetMidiLoops().size());
+	station->ObservePhysicalMidiForRecording(MidiEvent::MakeNoteOn(16, 3, 57, 80), "unwired");
+	TriggerAction stop;
+	stop.ActionType = TriggerAction::TRIGGER_REC_END;
+	stop.TargetId = result.TargetId;
+	stop.MidiSample = stop.SampleCount = 128u;
+	ASSERT_TRUE(station->OnAction(stop).IsEaten);
+	station->CompleteMidiIngressPump(128u + 4410u, true); // Unrelated input overflow.
+	ASSERT_TRUE(take->HasSettledPlayback());
+	for (const auto& loop : take->GetMidiLoops())
+	{
+		EXPECT_EQ(128u, loop->CompletedLengthForEditor());
+		EXPECT_EQ(0u, loop->EventCount());
+	}
+	std::vector<std::shared_ptr<engine::Station>> stations{station};
+	std::mutex mutex;
+	actions::ActionUndoHistory history;
+	graphics::Camera camera{graphics::CameraParams(base::MoveableParams(), 0u)};
+	midi::LoopGridEditor editor({camera, history, mutex, stations, {}, [](float) { return glm::mat4(1.f); },
+		{}, {}, {}, {}, [] { return base::DEPTH_LOOPTAKE; }}, {800u, 600u});
+	take->Select();
+	actions::KeyAction key;
+	key.KeyChar = 'E';
+	key.KeyActionType = actions::KeyAction::KEY_UP;
+	ASSERT_TRUE(editor.TryOpenFromKey(key));
+	ASSERT_EQ(take->GetMidiLoops().front(), editor.TargetMidiLoop());
+	ASSERT_TRUE(editor.SelectMidiChannel(4u));
+	const auto loop = editor.TargetMidiLoop();
+	ASSERT_EQ(take->GetMidiLoops()[3], loop);
+	midi::MidiLoop::EditState edit;
+	ASSERT_TRUE(loop->SnapshotForEdit(edit));
+	edit.Events[0] = MidiEvent::MakeNoteOn(24, 3, 60, 100);
+	edit.Events[1] = MidiEvent::MakeNoteOff(80, 3, 60);
+	edit.EventCount = 2;
+	ASSERT_TRUE(loop->PublishEdit(edit));
+	editor.Close();
+	RenderStationBlock(station, 128u);
+	ASSERT_EQ(2u, plugin->Events.size());
+	EXPECT_TRUE(plugin->Events.front().IsNoteOn());
+	EXPECT_EQ(60u, plugin->Events.front().data1);
+	EXPECT_EQ(3u, plugin->Events.front().Channel());
+	EXPECT_TRUE(plugin->Events.back().IsNoteOff());
 }
 
 TEST(StationMidiInstrument, AudioOnlyTriggerDoesNotCreateMidiStreams)
@@ -1347,6 +1567,63 @@ TEST(StationMidiInstrument, ControllerHistoryAndIngressShareStreamWindowAndPrese
 	midi::MidiLoop::ExportState saved;
 	ASSERT_TRUE(loop->SnapshotForExport(saved));
 	for (const auto& lane : saved.AutomationLanes) EXPECT_EQ(0u, lane.PointCount);
+}
+
+TEST(StationMidiInstrument, ArpPreservesInitialPedalAndAttackIdentityAfterPartialRemoval)
+{
+	auto station = MakeStation("arp-record");
+	TriggerAction start;
+	start.ActionType = TriggerAction::TRIGGER_REC_START;
+	start.MidiSample = 100u;
+	start.MidiInputDevices = {"Keys"};
+	ASSERT_TRUE(station->OnAction(start).IsEaten);
+	station->CommitChanges();
+	auto take = station->GetLoopTakes().back();
+	station->ObservePhysicalMidiForRecording({100u, 0xb0u, 64u, 81u}, "Keys");
+	station->ObservePhysicalMidiForRecording(MidiEvent::MakeNoteOn(100, 1, 60, 90), "Keys");
+	station->ObservePhysicalMidiForRecording({120u, 0xb1u, 64u, 95u}, "Keys");
+	station->ObservePhysicalMidiForRecording(MidiEvent::MakeNoteOff(150, 1, 60), "Keys");
+	take->Play(0, 1024, 0);
+	station->CompleteMidiIngressPump(7000);
+	station->CommitChanges();
+	auto streams = take->GetMidiLoopSnapshot();
+	ASSERT_EQ(16u, streams.size());
+	MidiEvent event{};
+	ASSERT_TRUE(streams[0]->TryGetEvent(0, event));
+	EXPECT_EQ(81, event.data2);
+	EXPECT_EQ(1u, streams[0]->EventCount());
+	EXPECT_EQ(0u, streams[2]->EventCount());
+	auto grid = take->MidiQuantisation();
+	grid.GrainSamps = 1024;
+	grid.Fraction = midi::MidiQuantisationFraction::Quarter;
+	take->SetMidiQuantisation(grid);
+	auto phrase = midi::ArpPattern::Rising(1);
+	ASSERT_TRUE(streams[1]->SetArp(phrase));
+	const auto generated = streams[1]->ProjectPlaybackEvents();
+	EXPECT_TRUE(std::ranges::none_of(generated, [](const auto& e) { return e.IsSustain(); }));
+	EXPECT_EQ(4, std::ranges::count_if(generated, [](const auto& e) { return e.IsNoteOn(); }));
+	phrase.Enabled = false;
+	ASSERT_TRUE(streams[1]->SetArp(phrase));
+	test::MidiLoopCapturingSink playback;
+	streams[1]->ReadBlock(0, 1025, playback);
+	std::vector<unsigned> values;
+	for (const auto& e : playback.events) if (e.IsSustain()) values.push_back(e.data2);
+	EXPECT_EQ((std::vector<unsigned>{0, 95, 0}), values);
+
+	auto edit = take->PrepareChildRemoval({}, {streams[0]});
+	ASSERT_TRUE(edit);
+	engine::Station::Removal batch;
+	batch.Partial.emplace(take, &*edit);
+	ASSERT_TRUE(station->PrepareRemoval(batch));
+	station->AdoptRemovalAtAudioBoundary(batch);
+	station->CommitRemoval(batch);
+	station->FinishRemoval(batch);
+	const auto rows = take->ArpStreams();
+	ASSERT_EQ(15u, rows.size());
+	EXPECT_EQ(streams[1], rows[0].Loop);
+	EXPECT_EQ(100u, rows[0].Attack);
+	EXPECT_FALSE(rows[1].Attack);
+	EXPECT_EQ(phrase, rows[0].Loop->Arp());
 }
 
 TEST(CaptureHistory, WildcardFiltersChannelAndDenseTrafficFailsClosed)

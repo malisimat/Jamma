@@ -296,7 +296,7 @@ namespace engine
 		void CancelLocalMasterQuantisationOnOwner() noexcept;
 		bool PrepareLocalMasterQuantisation(unsigned int grainSamps,
 			std::uint64_t rebasedTransportStartSamps,
-			unsigned int masterTapLengthSamps = 0u, unsigned int masterTapDivisions = 0u) noexcept;
+			unsigned int masterTapLengthSamps = 0u, unsigned int masterTapDivisions = 0u, std::string* failure = nullptr);
 		bool TryClaimPreparedMidiQuantisationAtAudioBoundary() noexcept;
 		void ReleasePreparedMidiQuantisationClaimAtAudioBoundary() noexcept;
 		void ActivatePreparedMidiQuantisationAtAudioBoundary() noexcept;
@@ -400,7 +400,8 @@ namespace engine
 		void Play(unsigned long index,
 			unsigned long loopLength,
 			unsigned int endRecordSamps,
-			int midiQuantisationErrorSamps = 0, bool deferFirstMasterActivation = false, unsigned int outputAdvanceSamps = 0);
+			int midiQuantisationErrorSamps = 0, bool deferFirstMasterActivation = false, unsigned int outputAdvanceSamps = 0,
+			std::optional<std::uint32_t> closeSample = {});
 		bool FirstMasterActivationPending() const noexcept
 			{ return _firstMasterActivationPending.load(std::memory_order_acquire); }
 		bool ActivateFirstMasterMidiAtAudioBoundary(std::int64_t triggerPositionSamps, std::uint32_t recordOrigin) noexcept;
@@ -514,9 +515,10 @@ namespace engine
 		bool RecordMidiEvent(const midi::MidiEvent& ev, std::uint32_t globalSampleNow) noexcept;
 		bool RecordMidiEvent(const midi::MidiEvent& ev,
 			const std::string& device,
-			std::uint32_t globalSampleNow) noexcept;
+			std::uint32_t globalSampleNow, bool seed = false) noexcept;
 		std::vector<midi::MidiEvent> BuildMidiPunchOutLiveReleases(std::uint32_t deviceSample) const;
 		float RecordedMidiVelocityScale() const noexcept { return _masterMixer->UnmutedVelocityScale(); }
+		void PinMidiDelivery(std::span<const std::shared_ptr<midi::MidiLoop>> sources) const noexcept;
 		unsigned int ReadPreparedMidiBlock(std::span<const std::shared_ptr<midi::MidiLoop>> sources,
 			std::uint32_t globalSample, std::uint32_t numSamples,
 			midi::IMidiOutputSink& sink, unsigned int firstOutputIndex, bool rawVelocity = true, const AudioState* preparedAudio = nullptr) noexcept;
@@ -529,6 +531,18 @@ namespace engine
 		std::vector<std::shared_ptr<midi::MidiLoop>> GetMidiLoopSnapshot() const;
 		// Job-side completed-loop edit boundary. Capture, finalisation and quantisation
 		// share _midiCaptureMutex; the audio callback reads only the loop snapshot.
+		struct ArpStream
+		{
+			std::shared_ptr<midi::MidiLoop> Loop;
+			std::string Device;
+			unsigned Channel;
+			std::uint64_t Close;
+			std::optional<std::uint32_t> Attack;
+			bool Closing;
+		};
+		std::vector<ArpStream> ArpStreams() const;
+		bool ArpFrozen(const midi::MidiLoop& stream) const;
+		bool PublishArp(const std::shared_ptr<midi::MidiLoop>& loop, const std::optional<midi::ArpPattern>& pattern);
 		bool PublishMidiEdit(const std::shared_ptr<midi::MidiLoop>& loop,
 			const midi::MidiLoop::EditState& edit,
 			std::uint64_t* acceptedRevision = nullptr, midi::MidiLoop::EditState* accepted = nullptr);
@@ -541,6 +555,7 @@ namespace engine
 			std::string Device;
 			midi::MidiLoop::ExportState Loop;
 			std::optional<io::JamFile::MidiStreamRack> Rack;
+			std::optional<midi::ArpPattern> Arp;
 		};
 		struct MidiStreamRack
 		{
@@ -585,6 +600,8 @@ namespace engine
 		// every owned midi::MidiLoop. Underlying recorded events are never modified;
 		// disabling restores original timing exactly.
 		void SetMidiQuantisation(const midi::MidiQuantisationSettings& settings) noexcept;
+		bool TryEditMidiGrid(const midi::MidiQuantisationSettings& settings,
+			const midi::MidiLoop* target = nullptr, std::string* refusal = nullptr);
 		void SetMidiQuantisationFromUserEdit(const midi::MidiQuantisationSettings& settings) noexcept;
 		midi::MidiQuantisationSettings MidiQuantisation() const noexcept;
 		midi::MidiQuantisationSettings ResolvedMidiQuantisation() const noexcept;
@@ -710,7 +727,7 @@ namespace engine
 		gui::GuiRackParams _GetRackParams(utils::Size2d size);
 		bool _RecordMidiEventUnlocked(const midi::MidiEvent& ev,
 			const std::string& device,
-			std::uint32_t globalSampleNow) noexcept;
+			std::uint32_t globalSampleNow, bool seed = false) noexcept;
 		std::optional<bool> _ForcedMidiQuantisationEnabled() const noexcept;
 		void _RequestMidiQuantisationUpdate() noexcept;
 		void _UpdateLoops();
@@ -924,7 +941,9 @@ namespace engine
         // Capture mutex/job owner owns provisional events and close intent. Callback
         // observes only the pending scalar; cancellation uses existing take lifetime.
         std::atomic<bool> _midiTriggerCapturePending{ false };
-        bool _midiCaptureCloseRequested = false;
+        std::uint64_t _arpClose = 0;
+		std::vector<std::vector<std::uint32_t>> _arpAttacks;
+		bool _midiCaptureCloseRequested = false;
         unsigned long _midiCaptureFinalLength = 0ul;
         unsigned long _midiCaptureFinalIndex = 0ul;
         LoopTakeState _midiCaptureFinalState = STATE_RECORDING;
@@ -937,6 +956,7 @@ namespace engine
 		std::atomic<std::uint8_t> _promotionTopologyGate{ 0u }; // 1 callback, 2 owner.
 		base::PublishedAudioSnapshot<const AudioState>::Lease _promotionAudioLoopLease; // Callback only.
 		base::PublishedAudioSnapshot<const MidiLoopSnapshot>::Lease _promotionMidiLoopLease; // Callback only.
+		std::atomic<unsigned> _gridHandoff{0};
 		std::atomic<std::uint64_t> _midiQuantisationPacked;
 		std::atomic<std::uint8_t> _globalMidiQuantStatePacked{
 			static_cast<std::uint8_t>(io::JamFile::GlobalMidiQuantState::Off)

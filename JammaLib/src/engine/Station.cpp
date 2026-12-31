@@ -237,6 +237,23 @@ float Station::CameraTakeVisualScale() const noexcept
 	return _masterMixer ? static_cast<float>(_masterMixer->UnmutedLevel()) : 1.0f;
 }
 
+bool Station::FrozenMidiInput(const midi::MidiLoop& stream) const
+{
+	if (const auto state = _AudioStateSnapshot())
+		for (const auto& inputs : state->Prints)
+			if (inputs.Rack->Freeze().Frozen() && std::ranges::count(inputs.Streams, &stream)) return true;
+	return false;
+}
+
+bool Station::ConsumeMidiOverload() const
+{
+	bool overload = _midiDelivery.Arp.ConsumeOverload();
+	if (const auto state = _AudioStateSnapshot())
+		for (const auto& destination : state->Midi.MidiDestinations)
+			if (destination) overload |= destination->Overloaded.exchange(false, std::memory_order_relaxed);
+	return overload;
+}
+
 bool Station::HasFrozenRack() const
 {
 	const auto rack = FreezeOperation::StationChain(*this);
@@ -722,8 +739,18 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 			rack.Chain->UpdateHostTime(hostTime);
 			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead, _midiBlockDiscontinuity);
 		}
+	auto arpClock = hostTime.hasPpqPos && hostTime.tempo > 0
+		? midi::LiveArp::Clock{hostTime.ppqPos, hostTime.sampleRate * 60.0 / hostTime.tempo}
+		: _midiDelivery.Arp.Preview(blockStartSample, static_cast<unsigned>(_sampleRate));
+	// SHFT delays the station's grid in master samples. Keep plugin PPQ unchanged.
+	const auto masterLength = _clock ? _clock->SeedSourceLength() : 0ul;
+	if (hostTime.hasPpqPos && masterLength)
+		arpClock.Beats -= static_cast<double>(_liveArpPhaseOffsetSamps.load(std::memory_order_relaxed))
+			* _clock->MasterBeatsPerInterval() / masterLength;
+	if (hostTime.hasPpqPos && masterLength && _liveRateBlock.Frames == sampsToRead && !_liveRateBlock.IsConstant())
+		arpClock.Rate = &_liveRateBlock;
 	_midiDelivery.ProcessBlock(state.Midi, state.InstrumentPtrs,
-		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity, AuditionExcludedAudio);
+		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity, AuditionExcludedAudio, arpClock);
 	// Dispatch wins even on the block that would have adopted a checked lap.
 	std::bitset<midi::MidiDelivery::MaxRacks + 1> live;
 	bool stationLive = false;
@@ -943,6 +970,7 @@ bool Station::CanBeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, s
 void Station::BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std::uint64_t deviceStart,
 	const audio::PlaybackRateHistory* history, bool followingRemote, double legacyRemoteRate) noexcept
 {
+	_liveRateBlock = followingRemote ? audio::PlaybackRateBlock{} : block;
 	_captureMusicalHistory.store(history, std::memory_order_release);
 	auto state = _BorrowAudioState();
 	if (!state) return;
@@ -1233,6 +1261,7 @@ void Station::_SetTakePresentation(LoopTake& take, LoopTake::PresentationMode mo
 
 void Station::Reset()
 {
+	_midiDelivery.Arp.Clear();
 	if (const auto rack = _rackState.ActiveChain()) rack->Freeze().Discard();
 	_CancelMasterRecordingSeedOnOwner();
 	SetRetainedMuted(false);
@@ -1627,6 +1656,7 @@ void Station::_ApplyMidiQuantisationPhaseOffset() noexcept
 		combined = static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::min());
 
 	const auto inherited = static_cast<std::int32_t>(combined);
+	_liveArpPhaseOffsetSamps.store(inherited, std::memory_order_relaxed);
 	for (auto& take : _loopTakes)
 	{
 		if (take)
@@ -2011,12 +2041,12 @@ void Station::SetAllowedMidiChannels(const std::vector<int>& channels)
 		_guiRack->SetAllowedMidiChannels(_allowedMidiChannels, true);
 }
 
-bool Station::TryEnqueueImmediateLiveMidi(const MidiEvent& event) noexcept
+bool Station::TryEnqueueImmediateLiveMidi(const MidiEvent& event, std::string_view device) noexcept
 {
 	if (MembershipRemoving()) return false;
 	const auto state = _BorrowAudioState();
 	return _midiDelivery.TryEnqueueImmediateLiveMidi(event, state ? &state->Midi : nullptr,
-		state ? 0u : _liveMidiAdmissionGeneration.load(std::memory_order_acquire));
+		state ? 0u : _liveMidiAdmissionGeneration.load(std::memory_order_acquire), device);
 }
 
 void Station::ResetLiveMidiWhileQuiescent() noexcept
@@ -2043,12 +2073,14 @@ void Station::CompleteMidiIngressPump(std::uint32_t deviceSample, bool overflow)
 
 void Station::FlushLiveHeldMidiNotes() noexcept
 {
+	_midiDelivery.Arp.Silence();
 	_captureHistory.ClearSources(_midiDelivery);
 }
 
 void Station::FlushLiveHeldMidiNotesForDevice(const std::string& deviceName) noexcept
 {
 	if (deviceName.empty()) return;
+	_midiDelivery.Arp.LoseDevice(deviceName);
 	_captureHistory.LoseDevice(deviceName);
 	FlushPendingLostLiveMidiNotes();
 }
@@ -2781,8 +2813,6 @@ bool Station::_CanRearmReturnedRack(const vst::VstChain& chain, std::uint64_t ge
 void Station::_AdmitCapturedRack(const TriggerAction& action, const std::shared_ptr<LoopTake>& take,
 	std::optional<std::uint32_t> triggerSample)
 {
-	if (action.MidiInputDevices.empty()) return;
-
 	std::optional<LiveRackSelection> route;
 	std::optional<std::string> device;
 	unsigned int channel = 0u;

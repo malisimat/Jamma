@@ -14,6 +14,7 @@
 #include "../graphics/MidiModel.h"
 #include "../../include/Constants.h"
 #include "MidiEvent.h"
+#include "MidiArp.h"
 #include "MidiQuantisation.h"
 #include "../base/PublishedAudioSnapshot.h"
 #include "../audio/PlaybackRate.h"
@@ -36,6 +37,9 @@ namespace midi
         double SourceFrameResidual = 0.0;
 		bool PreserveControllerOrder = false;
 		bool PairedPedalRelease = false; // Release only routes which accepted the preceding down.
+		bool OrderedRelease = false; // Keep after its attack if both map to one device frame.
+		bool RestoringController = false;
+		bool RestoredAtCursor = false; // Skip only routes that already chased this assignment.
 	};
 
 	// Sink for MIDI playback. Implementations should not allocate or block.
@@ -267,6 +271,7 @@ namespace midi
 			std::bitset<TotalNoteSlots> MergedContinuing;
 			std::array<std::optional<std::uint8_t>, 16> Sustain{};
 			bool HasPedal = false;
+			std::array<std::bitset<128>, 16> Sustained;
 			std::array<std::uint8_t, TotalNoteSlots> Velocity{};
 			std::array<std::uint8_t, TotalNoteSlots> Flags{};
 			std::array<std::uint16_t, TotalNoteSlots> ContinuationRoot{};
@@ -289,6 +294,14 @@ namespace midi
 		};
 		struct PlaybackSnapshot
 		{
+			// Dry source and editor indices remain on the outer image. Only the
+			// effective reader follows this child, under the same slot lease.
+			std::unique_ptr<PlaybackSnapshot> Generated;
+			std::optional<ArpPattern> Pattern;
+			MidiQuantisationSettings TakeGrid{};
+			bool IsArpView = false;
+			bool Musical = false;
+			std::uint32_t SafeSpan = 0;
 			std::array<MidiEvent, DefaultCapacity> Raw{};
 			VoiceTokens Tokens{};
 			std::array<std::uint16_t, DefaultCapacity> RawOwners{};
@@ -320,7 +333,7 @@ namespace midi
 
 	public:
 		explicit MidiLoop(float sampleRate = static_cast<float>(constants::DefaultSampleRate),
-			unsigned int midiSeamMergeWindowMs = constants::DefaultMidiSeamMergeWindowMs) noexcept;
+			unsigned int midiSeamMergeWindowMs = constants::DefaultMidiSeamMergeWindowMs);
 		// Job owner assigns once before stream publication; audio never accesses it.
 		const std::string& Id() const noexcept { return _groupId; }
 		void SetGroupId(std::string id) { _groupId = std::move(id); }
@@ -329,6 +342,10 @@ namespace midi
 		float AuditionGainAudio = 1.0f; // Shared by all channels of this stream across render publications.
 		// State transitions
 		void StartRecord() noexcept;
+		// Completion owner only, after the final preview reset. Publish the raw
+		// replacement and its inherited transform together on first playback.
+		void InheritArp(const std::optional<ArpPattern>& value) noexcept
+			{ if (State() == MidiLoopState::Recording) _arp = value; }
 		// Append an event during recording. `ev.sampleOffset` is the offset (in samples)
 		// since StartRecord(). Returns false if capacity was exceeded (event dropped).
 		bool RecordEvent(const MidiEvent& ev) noexcept;
@@ -410,6 +427,12 @@ namespace midi
 		std::uint64_t DroppedEventCount() const noexcept { return _dropped; }
 		std::uint64_t Revision() const noexcept;
 		struct PlaybackPublication { std::uint64_t Revision, RecoveryEpoch; };
+		// Single audio reader. Keep queued-event invalidation and emission on one image.
+		std::uint32_t DeliveryLength() const noexcept;
+		enum class GridRead { Active, Committing, ReleaseOnly };
+		void BeginDeliveryBlock(GridRead grid = GridRead::Active) noexcept;
+		void EndDeliveryBlock() noexcept;
+		std::optional<PlaybackPublication> DeliveryState() const noexcept;
 		std::optional<PlaybackPublication> PublishedStateAtAudioBoundary() const noexcept;
 		// A bounded token lookup into the current leased image. No snapshot pointer escapes.
 		bool ReconcileQueuedVoice(MidiVoiceEvent& voice, MidiEvent& event, std::int32_t& endpointDelta) const noexcept;
@@ -427,6 +450,16 @@ namespace midi
 		// publication leaves the completed source and playback unchanged.
 		bool PublishEdit(const EditState& state, EditState* accepted = nullptr, std::uint64_t* acceptedRevision = nullptr) noexcept;
 		// Job-side diagnostics: read the event currently published for playback.
+		bool SetArp(const std::optional<ArpPattern>& pattern);
+		std::optional<ArpPattern> Arp() const noexcept;
+		std::uint64_t ArpRevision() const noexcept { return _arpRevision.load(); }
+		bool ArpTooDense() const noexcept;
+		bool PreparationFailed() const noexcept { return _allocationFailed || LastPreparationTooDense(); }
+		bool AllocationFailed() const noexcept { return _allocationFailed; }
+		bool LastPreparationTooDense() const noexcept { return _arpTooDense.load(); }
+		bool ArpRateOverflow() const noexcept { return _arpRateOverflow.load(); }
+		bool ArpWaitingForGrid() const noexcept;
+		bool HasMusicalAttack() const noexcept;
 		bool TryGetPlaybackEvent(std::size_t index, MidiEvent& ev) const noexcept;
 		// Off callback, after capture readers stop. Includes the seam chase
 		// and explicit releases for an editable, bounded source.
@@ -523,7 +556,7 @@ namespace midi
 			std::uint32_t hi,
 			std::uint32_t globalBase,
 			const PlaybackSnapshot& snapshot,
-			IMidiSink& sink) noexcept;
+			IMidiSink& sink, bool restoredCursor, bool restoredRoute) noexcept;
 		enum class HeldFlushPolicy { All, Seam };
 		void RetryPendingReleases(std::uint32_t atGlobalSample, IMidiSink& sink) noexcept;
 		void FlushHeldNotes(std::uint32_t atGlobalSample, IMidiSink& sink,
@@ -535,6 +568,8 @@ namespace midi
 			std::uint8_t startKind, std::uint16_t soundingRoot, std::uint16_t attackRoot) noexcept;
 		static void AdvanceChaseState(ChaseState& state, const MidiEvent& event,
 			std::uint8_t startKind, std::uint16_t root, std::uint16_t owner) noexcept;
+		static std::size_t ControllerSlot(const MidiEvent& event) noexcept;
+		static bool ChaseControllers(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept;
 		static void BuildChaseHead(PlaybackSnapshot& snapshot, bool quantised) noexcept;
 		bool ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink, bool routeChase = false, bool pedalOnly = false) noexcept;
 		class OwnerPublicationGuard
@@ -555,7 +590,8 @@ namespace midi
 			const MidiQuantisationSettings& quantisation,
 			std::uint64_t transportStart, bool sourceChanged = true,
 			bool inheritActiveGrid = false, bool ownerGateHeld = false,
-			PublicationKind kind = PublicationKind::Recovery, const VoiceTokens* tokens = nullptr) noexcept;
+			PublicationKind kind = PublicationKind::Recovery, const VoiceTokens* tokens = nullptr,
+			const MidiQuantisationSettings* takeGrid = nullptr) noexcept;
 		// Owner-side completion only. An active callback reader releases its pool
 		// slot independently; never call this from an audio callback.
 		void PublishCompletionWithRetry(const MidiEvent* raw, std::size_t count,
@@ -564,6 +600,16 @@ namespace midi
 		static void ClassifyUnmatchedStarts(PlaybackSnapshot& snapshot) noexcept;
 		static bool MergePlaybackSeamNotes(PlaybackSnapshot& snapshot);
 		void ReconcileHeldVoices(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept;
+		const PlaybackSnapshot* _deliveryImage = nullptr;
+		unsigned _deliveryDepth = 0;
+		std::atomic<bool> _allocationFailed{false};
+		std::atomic<bool> _arpTooDense{false}, _arpRateOverflow{false};
+		std::atomic<std::uint64_t> _arpRevision{0};
+		std::optional<ArpPattern> _arp;
+		const PlaybackSnapshot* AcquireDeliveryImage() const noexcept;
+		static bool FitsDeliveryBudget(const PlaybackSnapshot& view, std::uint32_t window);
+		bool BuildArpView(PlaybackSnapshot& dry, const PlaybackSnapshot* previous);
+		const PlaybackSnapshot* AcquireEffectiveSnapshot() const noexcept;
 		const PlaybackSnapshot* AcquirePlaybackSnapshot() const noexcept;
 		void ReleasePlaybackSnapshot() const noexcept;
 
@@ -592,6 +638,8 @@ namespace midi
 		std::optional<bool> _preparedOwnerForcedQuantisationEnabled;
 		std::uint64_t _preparedOwnerTransportStartSamps = 0u;
 		mutable std::atomic<std::uint32_t> _playbackReaders{ 0u };
+		bool _callbackArp = false, _chaseArpTransition = false;
+		std::bitset<TotalNoteSlots> _chasedTails;
 		std::uint64_t _callbackRevision = 0u;
 		std::uint64_t _callbackRecoveryEpoch = 0u;
 		std::uint64_t _nextRecoveryEpoch = 0u, _nextVoiceToken = 0u; // Serialized publication owner.
@@ -635,6 +683,13 @@ namespace midi
 		MidiQuantisationSettings _quantisation;
 		bool _takePhaseTrajectory = false;
 		MidiQuantisationSettings _inheritedQuantisation;
+		struct RejectedGrid
+		{
+			MidiQuantisationSettings Inherited;
+			std::uint64_t Start;
+			std::optional<bool> Forced;
+		};
+		std::optional<RejectedGrid> _rejectedGrid;
 		QuantisationOverride _loopQuantisationOverride;
 		std::optional<bool> _forcedQuantisationEnabled;
 		std::uint64_t _quantisationTransportStartSamps = 0u;

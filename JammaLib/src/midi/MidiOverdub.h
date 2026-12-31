@@ -54,9 +54,13 @@ namespace midi
 		}
 		bool Active() const noexcept { return !_loops.empty(); }
 		bool HasLoop(std::size_t index) const noexcept { return index < _loops.size(); }
-		void SetSource(std::size_t index, const MidiLoop& source, std::uint32_t length, std::uint32_t start) noexcept;
+		void SetSource(std::size_t index, const MidiLoop& source, std::uint32_t length, std::uint32_t start, bool inheritArp = false) noexcept;
+		std::optional<ArpPattern> SourceArp(std::size_t index) const noexcept
+			{ return HasLoop(index) ? _loops[index].Pattern : std::nullopt; }
 		void TrackLiveNote(std::size_t index, const MidiEvent& event) noexcept;
-		bool AppendLiveEvent(std::size_t index, MidiEvent event, bool discardBeforePunch) noexcept;
+		bool AppendLiveEvent(std::size_t index, MidiEvent event, bool discardBeforePunch,
+			std::optional<std::uint32_t> physicalAttack = {}) noexcept;
+		std::optional<std::uint32_t> LastAttack(std::size_t index) const noexcept;
 		void OpenPunch(std::uint32_t punchSample) noexcept;
 		void ClosePunch(std::uint32_t punchSample) noexcept;
 		std::vector<MidiEvent> BuildPunchOutLiveReleases(std::uint32_t deviceSample) const;
@@ -88,6 +92,7 @@ namespace midi
 		{
 			std::array<MidiEvent, MidiLoop::DefaultCapacity> SourceEvents{};
 			std::size_t SourceEventCount = 0u;
+			std::optional<ArpPattern> Pattern;
 			std::uint32_t SourceLoopLengthSamps = 0u;
 			std::uint32_t SourceStartSample = 0u;
 			std::array<MidiPunchWindow, _MaxPunchWindows> PunchWindows{};
@@ -97,6 +102,9 @@ namespace midi
 			std::size_t ActivePunchLiveEventStart = 0u;
 			std::array<MidiEvent, MidiLoop::DefaultCapacity> LiveEvents{};
 			std::size_t LiveEventCount = 0u;
+			// Job-side physical attacks only, indexed before the final merge sort.
+			struct Attack { std::uint32_t Index, Sample; };
+			std::vector<Attack> Attacks;
 			MidiNoteSnapshot LiveHeld{};
 			std::optional<MidiEvent> InitialPedal;
 		};

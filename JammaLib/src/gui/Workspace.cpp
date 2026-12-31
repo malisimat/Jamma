@@ -99,9 +99,28 @@ void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset
 	_selectionPanel->SetPerformanceGroupHandler(std::move(groupCommand));
 }
 
+bool Workspace::PanelAt(Position2d position) const
+{
+	return (_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(position))) ||
+		(_selectionPanel && _selectionPanel->RouteHitTest(_selectionPanel->GlobalToLocal(position))) ||
+		(_hudPanel && _hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(position)));
+}
+
+bool Workspace::TouchArp(const actions::TouchAction& action)
+{
+	// A panel owns new presses over a shortcut. Preserve an existing drag or release.
+	if (action.State == TouchAction::TOUCH_DOWN && (_linkedGain || _vstCtrlHover ||
+		!_MoveGripPointerAvailable() || _HitMoveGrip(action.Position).Grip || _CtrlHandleAt(action.Position)
+		|| (_arp.ShortcutAt(action.Position) && PanelAt(action.Position))))
+		return false;
+	return _arp.Touch(action, _beginRelativePointer);
+}
+
 std::string Workspace::_RoutingFeedback() const
 {
 	if (_popupManager.IsOpen()) return {};
+	if (!_arp.ShortcutAt(_cursorPos) || !PanelAt(_cursorPos))
+		if (auto hint = _arp.Feedback(_cursorPos); !hint.empty()) return hint;
 	const auto capture = _pointer.Captured();
 	const auto& path = _pointer.HoverPath2d();
 	auto target = capture ? capture : path.empty() ? nullptr : path.back().lock();
@@ -152,11 +171,23 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 			_hudPanel->SetMidiInputPeak(channel, presentation.MidiPeaks[channel], samples);
 	}
 
+	_arp.TransferUndo(_undoHistory);
+	int top = static_cast<int>(_size.Height);
+	for (const auto& bounds : {_selectionPanel->TopPanelLayout().PresentedBounds,
+		_hudPanel ? _hudPanel->OccupiedTopStripBounds() : Rect2d{}})
+		if (!bounds.IsEmpty()) top = std::min(top, bounds.Bottom);
+	if (!_popupManager.IsOpen())
+		_arp.LayoutPresentation(_size, _editor->TargetMidiLoop(), top, _selector->CurrentSelectDepth(),
+			_viewProj, EditControlsSuppressed() || (!loopEditorEngaged && _interaction.PanelAlpha() >= 1.f));
+	const auto drawShortcuts = [&] {
+		if (!_popupManager.IsOpen()) _arp.DrawShortcuts(ctx, _cursorPos);
+	};
 	if (!loopEditorEngaged)
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		for (auto& station : stations)
 			station->Draw(ctx);
+		drawShortcuts();
 	}
 
 	if (!loopEditorEngaged)
@@ -179,11 +210,14 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	_compositor.DrawStatus(ctx, _size, presentation.Tempo);
 	_editor->DrawFeedback(ctx, _RoutingFeedback());
 	if (!_popupManager.HasDialog()) _editor->Draw(ctx);
+	if (loopEditorEngaged) drawShortcuts();
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		_mainPanel->Draw(ctx);
 		_selectionPanel->Draw(ctx);
 	}
+	if (!_popupManager.IsOpen())
+		_arp.DrawOverlay(ctx, _size, _cursorPos);
 	_popupManager.Draw(ctx);
 
 	_compositor.EndOverlay(glCtx);
@@ -456,6 +490,7 @@ void Workspace::InitResourcesLocked(ResourceLib& resourceLib, bool forceInit,
 {
 
 	_compositor.InitResources(resourceLib, forceInit);
+	_arp.Init(resourceLib, forceInit);
 	_editor->InitResources(resourceLib, forceInit);
 	_selector->InitResources(resourceLib, forceInit);
 	for (auto& child : _guiChildren)
@@ -475,6 +510,7 @@ void Workspace::ReleaseResources()
 {
 	_runtimeRendererReady = false;
 	_runtimeDialogs.ReleaseResources();
+	_arp.Release();
 	_compositor.ReleaseResources();
 	_editor->ReleaseResources();
 	_selector->ReleaseResources();
@@ -603,6 +639,10 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	const bool mainChanged = _mainPanel && _mainPanel->AdvanceAnimation(elapsed);
 	const bool selectionChanged = _selectionPanel && _selectionPanel->AdvanceAnimation(elapsed);
 	if (mainChanged || selectionChanged) _pointer.InvalidateHover();
+	// A slider's press anchors are in rack-local coordinates. Keep them
+	// stable until release, including VST drags and inline renames.
+	if (!_move.Busy() && !_linkedGain && !_pointer.Captured() && !_focusManager.IsEditingText() && !_interaction.OwnsPointer()
+		&& _arp.ApplyRackRows(stations)) _pointer.InvalidateHover();
 	if (_move.Captured() && (presentation.Quitting || presentation.RigSaveInProgress || presentation.StationChangePending ||
 		PopupOpen() || IsEditingText() || _editor->IsEngaged() || !_move.Current(_selector->CurrentSelectDepth(), stations, *_hudPanel)))
 	{
@@ -628,6 +668,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	for (const auto& station : stations)
 		if (auto label = station->GetGuiRack()->StationLabel())
 		{
+			_arp.LayoutStationLabel(station);
 			if (_popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting) label->Cancel();
 			label->Update(station->Name(), presentation.RigRevision, presentation.CtrlHeld,
 				!station->IsRemote() && !_popupManager.IsOpen() && !_editor->IsEngaged() && !presentation.StationChangePending && !presentation.RigSaveInProgress,
@@ -1004,6 +1045,10 @@ actions::ActionResult Workspace::OnMove(actions::TouchMoveAction action, Station
 		else _move.Move(action, *_hudPanel);
 		_pointer.InvalidateHover();
 		return {true};
+	}
+	{
+		std::scoped_lock lock(access.Mutex);
+		if (_arp.Move(action)) { _cursorPos = action.Position; return {true}; }
 	}
 	if (_muteMarquee.HandlesInput())
 	{
@@ -1504,7 +1549,7 @@ std::shared_ptr<GuiElement> Workspace::PeekTargetLocked(StationAccess access)
 {
 	// The selector accounts for overlays. Re-truncate the original pick when depth
 	// changes, and never let a recycled child index substitute a different object.
-	if (_move.Captured() || _vstCtrlHover || PopupOpen() || _editor->IsEngaged() || _pickCovered || _hoverPath3d.size() <= SelectionDepth()) return {};
+	if (_move.Captured() || _vstCtrlHover || _arp.Covers(_cursorPos) || PopupOpen() || _editor->IsEngaged() || _pickCovered || _hoverPath3d.size() <= SelectionDepth()) return {};
 	auto picked = _hoverElement3d.lock();
 	if (!picked || picked != _ChildFromPathLocked(_hoverPath3d, access)) return {};
 	return _ChildFromPathLocked(SceneSelector::PathAtDepth(_hoverPath3d, SelectionDepth() + 1u), access);
@@ -1885,9 +1930,7 @@ Workspace::MasterCandidate Workspace::_MasterCandidateLocked(const std::vector<s
         }
         return {};
     };
-    const bool gui=(_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(_cursorPos))) ||
-        (_selectionPanel && _selectionPanel->RouteHitTest(_selectionPanel->GlobalToLocal(_cursorPos))) ||
-        (_hudPanel && _hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(_cursorPos)));
+    const bool gui = PanelAt(_cursorPos);
     if(!gui) if(auto hovered=candidate(_hoverElement3d.lock());hovered.Target) return hovered;
     const auto history=_editor->CommittedSelectionHistoryLocked();
     for(auto entry=history.rbegin();entry!=history.rend();++entry)
@@ -2163,6 +2206,8 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 		}
 	}
 
+	// Either keyboard consumer can undo before the next presentation pass.
+	{ std::scoped_lock lock(access.Mutex); _arp.TransferUndo(_undoHistory); }
 	if (auto editorRes = (*_editor).OnAction(action))
 		return *editorRes;
 
@@ -2203,6 +2248,11 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 				{
 					stale = entry;
 					_quantisationFeedback = "Skipped MIDI undo. Stream removed.";
+				}
+				else if (ArpControls::IsStaleUndo(entry))
+				{
+					stale = entry;
+					_quantisationFeedback = "Skipped ARP undo. Stream removed.";
 				}
 				else if (GuiSlider::IsStaleUndo(entry))
 				{
@@ -2538,7 +2588,11 @@ void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shar
 		_camera.ForgetStation(removed);
 		_popupManager.CloseOwnedBy(removed);
 	}
-	if (!outgoing.empty()) _undoHistory.Clear();
+	if (!outgoing.empty())
+	{
+		_arp.Reset(true);
+		_undoHistory.Clear();
+	}
 	LayoutStationsLocked(stations, false, added);
 	InvalidateHierarchyPicksLocked(stations);
 	if (added) _camera.RevealPosition(added->ModelPosition(), _size, StationCentre(stations), 80);

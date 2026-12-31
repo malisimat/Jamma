@@ -287,6 +287,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 		restored.Device = streamStruct.Device;
 		restored.Id = streamStruct.Id;
 		restored.Rack = streamStruct.Rack;
+		restored.Arp = streamStruct.Arp;
 		restored.Loop.LoopLengthSamps = sidecar->LogicalLength;
         restored.Loop.LoopQuantisation.Enabled = streamStruct.MidiQuantEnabled;
         if (streamStruct.MidiQuantFraction)
@@ -2164,7 +2165,7 @@ void LoopTake::CancelLocalMasterQuantisationOnOwner() noexcept
 
 bool LoopTake::PrepareLocalMasterQuantisation(unsigned int grainSamps,
 	std::uint64_t rebasedTransportStartSamps,
-	unsigned int masterTapLengthSamps, unsigned int masterTapDivisions) noexcept
+	unsigned int masterTapLengthSamps, unsigned int masterTapDivisions, std::string* failure)
 {
 	std::scoped_lock lock(_midiCaptureMutex);
 	// Serialize the complete prepared value with callback claims, including
@@ -2209,7 +2210,13 @@ bool LoopTake::PrepareLocalMasterQuantisation(unsigned int grainSamps,
 	_localMasterQuantisationPrepared.store(true, std::memory_order_release);
 	for (const auto& loop : _midiLoops)
 		if (loop && !loop->PrepareQuantisation(resolved, rebasedTransportStartSamps,
-			_ForcedMidiQuantisationEnabled())) return false;
+			_ForcedMidiQuantisationEnabled()))
+		{
+			if (failure && loop->PreparationFailed())
+				*failure = std::string(loop->AllocationFailed() ? "MIDI preparation out of memory" : "ARP too dense")
+					+ " on take " + std::to_string(_index + 1);
+			return false;
+		}
 	return true;
 }
 
@@ -2510,6 +2517,8 @@ void LoopTake::_ResetCaptureForRecording(std::optional<std::uint32_t> startSampl
 
 	_midiRecordStartSample = startSample;
 	_midiCaptureCloseRequested = false;
+	_arpClose = 0;
+	_arpAttacks.clear();
 	_midiTriggerCapturePending.store(_triggerCaptureConfigured && hasMidi, std::memory_order_release);
 	_captureCancelled.store(false, std::memory_order_release);
 
@@ -2562,6 +2571,7 @@ void LoopTake::_CreateMidiCaptureLoops(const std::vector<unsigned int>& midiChan
 			midiLoop->StartRecord();
 			midiLoop->SetQuantisation(ResolvedMidiQuantisation(), MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled());
 			_midiLoops.push_back(midiLoop);
+			_arpAttacks.emplace_back().reserve(midi::MidiLoop::DefaultCapacity);
 			_midiLoopChannels.push_back(midiChan);
 			_midiLoopDevices.push_back(midiDevice);
 			midiModel->SetParent(GuiElement::shared_from_this());
@@ -2617,7 +2627,7 @@ void LoopTake::Record(std::vector<unsigned int> channels,
 		{
 			const auto slot = midi::MidiNote::NoteSlot(midiChan, note);
 			if (snap.Held.test(slot) && snap.Velocity[slot] > 0u
-				&& _RecordMidiEventUnlocked(midi::MidiEvent::MakeNoteOn(_triggerCaptureConfigured && _midiRecordStartSample ? *_midiRecordStartSample - _triggerCaptureTiming.SeamSamps : 0u, midiChan, note, snap.Velocity[slot]), dev, 0u))
+				&& _RecordMidiEventUnlocked(midi::MidiEvent::MakeNoteOn(_triggerCaptureConfigured && _midiRecordStartSample ? *_midiRecordStartSample - _triggerCaptureTiming.SeamSamps : 0u, midiChan, note, snap.Velocity[slot]), dev, 0u, true))
 				_midiRecordSeeds[i].Notes.set(note);
 		}
 	}
@@ -2652,15 +2662,15 @@ bool LoopTake::RecordMidiEvent(const midi::MidiEvent& ev, std::uint32_t globalSa
 
 bool LoopTake::RecordMidiEvent(const midi::MidiEvent& ev,
 	const std::string& device,
-	std::uint32_t globalSampleNow) noexcept
+	std::uint32_t globalSampleNow, bool seed) noexcept
 {
 	std::scoped_lock midiLock(_midiCaptureMutex);
-	return _RecordMidiEventUnlocked(ev, device, globalSampleNow);
+	return _RecordMidiEventUnlocked(ev, device, globalSampleNow, seed);
 }
 
 bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
 	const std::string& device,
-	std::uint32_t globalSampleNow) noexcept
+	std::uint32_t globalSampleNow, bool seed) noexcept
 {
 	if (_midiLoops.empty()) return false;
 	// Discard unrelated and pre-window messages before querying rate history.
@@ -2711,7 +2721,8 @@ bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
 			_midiOverdubSession.TrackLiveNote(i, ev);
 			if (punchActive || ev.IsControlChange())
 			{
-				const bool appended = _midiOverdubSession.AppendLiveEvent(i, stamped, _triggerCaptureConfigured);
+				const bool appended = _midiOverdubSession.AppendLiveEvent(i, stamped, _triggerCaptureConfigured,
+					seed ? std::nullopt : std::optional{ev.sampleOffset});
 				recorded |= punchActive && appended;
 				if (_midiOverdubSession.Overflowed()) CancelCapture(true);
 			}
@@ -2729,6 +2740,8 @@ bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
         }
 
 		if (ev.IsControlChange()) { recorded = true; continue; }
+		if (!seed && ev.IsNoteOn() && i < _arpAttacks.size())
+			_arpAttacks[i].push_back(ev.sampleOffset);
 		// Drive visual updates directly from MIDI ingress so note rendering does
 		// not depend on audio-loop update cadence.
 		const auto displayLength = (stamped.sampleOffset < std::numeric_limits<std::uint32_t>::max())
@@ -2751,7 +2764,30 @@ unsigned int LoopTake::ReadMidiBlock(std::uint32_t globalSample,
 {
 	auto sources = _BorrowMidiLoopSnapshot();
 	if (!sources) return 0u;
-	return ReadPreparedMidiBlock(*sources, globalSample, numSamples, sink, firstOutputIndex, false);
+	PinMidiDelivery(*sources);
+	const auto count = ReadPreparedMidiBlock(*sources, globalSample, numSamples, sink, firstOutputIndex, false);
+	for (const auto& source : *sources)
+		if (source) source->EndDeliveryBlock();
+	return count;
+}
+
+void LoopTake::PinMidiDelivery(std::span<const std::shared_ptr<midi::MidiLoop>> sources) const noexcept
+{
+	using Grid = midi::MidiLoop::GridRead;
+	// An odd version commits every prepared sibling, even if the owner is
+	// preempted halfway through moving the pointers. Never wait for it.
+	for (unsigned attempt = 0; attempt < 3; ++attempt)
+	{
+		const auto version = _gridHandoff.load();
+		for (const auto& source : sources)
+			if (source) source->BeginDeliveryBlock(version & 1 ? Grid::Committing : Grid::Active);
+		if (version == _gridHandoff.load()) return;
+		for (const auto& source : sources)
+			if (source) source->EndDeliveryBlock();
+	}
+	// Repeated concurrent edits may defer attacks but never releases.
+	for (const auto& source : sources)
+		if (source) source->BeginDeliveryBlock(Grid::ReleaseOnly);
 }
 
 unsigned int LoopTake::ReadPreparedMidiBlock(std::span<const std::shared_ptr<midi::MidiLoop>> sources,
@@ -2780,9 +2816,10 @@ unsigned int LoopTake::ReadPreparedMidiBlock(std::span<const std::shared_ptr<mid
 		if (deferPlayback && !flushStream) continue;
 
 		const auto masterVelocityScale = rawVelocity ? 1.0f : RecordedMidiVelocityScale();
-		const auto streamStart = midiLoop->LoopLengthSamps()
+		const auto length = midiLoop->DeliveryLength();
+		const auto streamStart = length
 			? static_cast<std::uint32_t>(ninjam::PositiveModulo(_hasPlaybackRateBlock ? _midiSourceWhole
-				: static_cast<std::int64_t>(midiBlockStart) - ResolvedMidiQuantisation().PhaseOffsetSamps, midiLoop->LoopLengthSamps())) : midiBlockStart;
+				: static_cast<std::int64_t>(midiBlockStart) - ResolvedMidiQuantisation().PhaseOffsetSamps, length)) : midiBlockStart;
 		midi::MidiIndexedOutputSink indexedSink(sink,
 			firstOutputIndex + i,
 			streamStart,
@@ -2836,7 +2873,8 @@ std::uint32_t LoopTake::ResolveMidiRecordSampleFromTrigger(
 void LoopTake::Play(unsigned long index,
 	unsigned long loopLength,
 	unsigned int endRecordSamps,
-	int midiQuantisationErrorSamps, bool deferFirstMasterActivation, unsigned int outputAdvanceSamps)
+	int midiQuantisationErrorSamps, bool deferFirstMasterActivation, unsigned int outputAdvanceSamps,
+	std::optional<std::uint32_t> closeSample)
 {
 	std::scoped_lock midiLock(_midiCaptureMutex);
 
@@ -2921,13 +2959,19 @@ void LoopTake::Play(unsigned long index,
 
     if (_triggerCaptureConfigured && !_midiLoops.empty())
     {
-        _midiCaptureCloseRequested = true;
+        // Device time preserves close order across independently delayed finalisers.
+		const auto anchor = _captureRateDeviceAnchor.load();
+		const auto edge = closeSample.value_or(CaptureBoundarySample());
+		_arpClose = 1 + (anchor ? anchor + midi::MidiSampleDelta(edge, static_cast<std::uint32_t>(anchor)) : edge);
+		_midiCaptureCloseRequested = true;
         _midiCaptureFinalLength = loopLength;
         _midiCaptureFinalIndex = index;
         _midiCaptureFinalState = state;
     }
-	else
+    else
 	{
+		_arpClose = 1ull + _midiRecordStartSample.value_or(0) + loopLength;
+		_midiCaptureFinalLength = loopLength;
 		_FinalizeMidiCapture(loopLength, index, state);
 		if (IsCaptureCancelled()) return;
 	}
@@ -3097,6 +3141,17 @@ std::int64_t LoopTake::_MidiCaptureRotation() const noexcept
 void LoopTake::_FinalizeMidiCapture(unsigned long loopLength, unsigned long index, LoopTakeState& state)
 {
 	const auto midiLoopLength = static_cast<std::uint32_t>(loopLength);
+	// Resolve while rate history is still pinned. Retain one accepted attack
+	// per stream, independent of later editor and playback changes.
+	for (auto& attacks : _arpAttacks)
+	{
+		std::optional<std::uint32_t> last;
+		for (auto sample : attacks)
+			if ((!_midiRecordStartSample || _MidiPhysicalCaptureOffset(sample) < loopLength)
+				&& (!last || midi::MidiSampleDelta(sample, *last) > 0)) last = sample;
+		attacks.clear();
+		if (last) attacks.push_back(*last);
+	}
 	if (_midiOverdubSession.Active())
 	{
 		if (_isMidiPunchInActive.load(std::memory_order_relaxed))
@@ -3115,6 +3170,9 @@ void LoopTake::_FinalizeMidiCapture(unsigned long loopLength, unsigned long inde
 
 		_midiOverdubSession.Reset();
 	}
+
+	// Release the temporary per-attack capture budget on the job owner.
+	for (auto& attacks : _arpAttacks) attacks.shrink_to_fit();
 
 	// Resolve one origin for every recording lane, including if a delayed
 	// capture boundary publishes its raw transport origin during finalisation.
@@ -4112,6 +4170,7 @@ bool LoopTake::SnapshotMidiForExport(MidiExportState& state, const vst::SavedSta
 		stream.Channel = _midiLoopChannels[i];
 		stream.Device = _midiLoopDevices[i];
 		stream.Id = _midiLoops[i]->Id();
+		stream.Arp = _midiLoops[i]->Arp();
 		if (!_midiLoops[i]->SnapshotForExport(stream.Loop, anchorCorrection))
 			return false;
 		const auto rack = std::find_if(_midiStreamRacks.begin(), _midiStreamRacks.end(),
@@ -4159,7 +4218,7 @@ bool LoopTake::RestoreMidiFromExport(const MidiExportState& state)
 		auto loop = std::make_shared<midi::MidiLoop>(_sampleRate, _midiSeamMergeWindowMs);
 		loop->UseTakePhaseTrajectory();
 		loop->SetGroupId(stream.Id.empty() ? utils::GetGuid() : stream.Id);
-		if (!loop->RestoreFromExport(stream.Loop))
+		if (!loop->RestoreFromExport(stream.Loop) || (stream.Arp && !loop->SetArp(stream.Arp)))
 			return false;
 
 		graphics::MidiModelParams modelParams;
@@ -4178,6 +4237,8 @@ bool LoopTake::RestoreMidiFromExport(const MidiExportState& state)
 	}
 
 	_RemoveMidiModelChildren();
+	_arpClose = 0;
+	_arpAttacks.clear();
 	_midiLoops = std::move(restoredLoops);
 	for (const auto& rack : _midiStreamRacks) vst::RackState::RetireChain(rack.Chain);
 	_midiStreamRacks = std::move(restoredRacks);
@@ -4225,7 +4286,8 @@ bool LoopTake::_ApplyMidiQuantisation(const MidiLoopSnapshot& loops)
 	for (const auto& loop : loops)
 	{
 		if (!loop) continue;
-		applied &= loop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled());
+		if (!loop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled())
+			&& !loop->PreparationFailed()) applied = false;
 		loop->QueueModelUpdateFromEvents(displayLength, true);
 	}
 	return applied;
@@ -4250,7 +4312,7 @@ void LoopTake::_PublishMidiLoopSnapshot()
 	for (const auto& loop : *state)
 		if (loop)
 			while (!loop->SetQuantisation(settings, transportStart,
-				_ForcedMidiQuantisationEnabled()))
+				_ForcedMidiQuantisationEnabled()) && !loop->PreparationFailed())
 				std::this_thread::yield();
 	_midiLoopSnapshot.store(std::move(state), std::memory_order_release);
 	_promotionTopologyGate.store(0u, std::memory_order_seq_cst);
@@ -4388,9 +4450,53 @@ void LoopTake::SetMidiQuantisation(const midi::MidiQuantisationSettings& setting
 		_RequestMidiQuantisationUpdate();
 }
 
+bool LoopTake::TryEditMidiGrid(const midi::MidiQuantisationSettings& settings,
+	const midi::MidiLoop* target, std::string* refusal)
+{
+	std::scoped_lock lock(_midiCaptureMutex);
+	if (_localMasterQuantisationPrepared.load() || (target && (!HasSettledPlayback()
+		|| !std::ranges::any_of(_midiLoops, [target](const auto& loop) { return loop.get() == target; }))))
+		return false;
+
+	// Grid work driven by the clock still uses SetMidiQuantisation. Only an
+	// interactive edit may be vetoed by an individual stream.
+	if (!std::ranges::any_of(_midiLoops, [](const auto& loop) { return loop && loop->Arp(); }))
+	{
+		SetMidiQuantisation(settings);
+		return true;
+	}
+	const auto resolved = _ResolvedMidiQuantisation(settings);
+	const auto start = MidiQuantisationTransportStartSamps();
+	const auto forced = _ForcedMidiQuantisationEnabled();
+	for (std::size_t i = 0; i < _midiLoops.size(); ++i)
+	{
+		const auto& loop = _midiLoops[i];
+		if (!loop) continue;
+		if (!ArpFrozen(*loop) && loop->PrepareQuantisation(resolved, start, forced)) continue;
+		for (const auto& sibling : _midiLoops)
+			if (sibling) sibling->CancelPreparedQuantisationOnOwner();
+		if (refusal) *refusal = "Take DIV unchanged (stream " + std::to_string(i + 1) + "): " +
+			(loop->AllocationFailed() ? "out of memory" : loop->LastPreparationTooDense()
+				? "try a coarser DIV" : "busy or frozen");
+		return false;
+	}
+	// No fallible work after admission. The capture mutex also serializes
+	// save, source replacement, and preparation of a new master.
+	_gridHandoff.fetch_add(1);
+	for (const auto& loop : _midiLoops)
+		if (loop)
+		{
+			loop->ActivatePreparedQuantisationAtAudioBoundary();
+			loop->CompletePreparedQuantisationOnOwner();
+		}
+	_gridHandoff.fetch_add(1);
+	SetMidiQuantisation(settings);
+	return true;
+}
+
 void LoopTake::SetMidiQuantisationFromUserEdit(const midi::MidiQuantisationSettings& settings) noexcept
 {
-	SetMidiQuantisation(settings);
+	if (!TryEditMidiGrid(settings)) return;
 
 	if (_receiver)
 	{
@@ -4591,6 +4697,7 @@ void LoopTake::_InitMidiOverdubSession(std::shared_ptr<LoopTake> sourceTake)
 	const auto& sourceLoops = sourceTake->GetMidiLoops();
 	const auto& sourceChannels = sourceTake->MidiLoopChannels();
 	const auto& sourceDevices = sourceTake->MidiLoopDevices();
+	std::vector<bool> inherited(sourceLoops.size());
 
 	for (std::size_t targetIndex = 0u; targetIndex < _midiLoops.size(); ++targetIndex)
 	{
@@ -4628,7 +4735,21 @@ void LoopTake::_InitMidiOverdubSession(std::shared_ptr<LoopTake> sourceTake)
 			? sourceTake->_MidiPhaseAtDeviceSample(*_midiRecordStartSample - _triggerCaptureTiming.SeamSamps, length)
 			: std::optional<unsigned long>{ length ? playIndex % length : 0u };
 		if (!start) { CancelCapture(true); return; }
-		_midiOverdubSession.SetSource(targetIndex, *sourceLoop, length, static_cast<std::uint32_t>(*start));
+		// Legacy channel fallback can copy raw notes to multiple devices.
+		// Only an exact pairing or a unique fallback may inherit the phrase.
+		const bool exact = *sourceIndex < sourceDevices.size() && sourceDevices[*sourceIndex] == targetDevice;
+		const bool unique = std::ranges::count(_midiLoopChannels, targetChannel) == 1
+			&& std::ranges::count(sourceChannels, targetChannel) == 1;
+		const bool inherit = !inherited[*sourceIndex] && (exact || unique);
+		if (inherit) inherited[*sourceIndex] = true;
+		_midiOverdubSession.SetSource(targetIndex, *sourceLoop, length, static_cast<std::uint32_t>(*start), inherit);
+		if (_midiOverdubSession.SourceArp(targetIndex))
+		{
+			// Carry the musical subdivision only. The replacement owns its anchors.
+			auto grid = MidiQuantisation();
+			grid.Fraction = sourceTake->MidiQuantisation().Fraction;
+			SetMidiQuantisation(grid);
+		}
 	}
 }
 
@@ -4683,15 +4804,22 @@ void LoopTake::_FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t tar
 
 	const auto events = _MergeMidiOverdub(loopIndex, targetLoopLength, false);
 	if (_midiOverdubSession.Overflowed()) { CancelCapture(true); return; }
+	if (loopIndex < _arpAttacks.size())
+		if (const auto hit = _midiOverdubSession.LastAttack(loopIndex))
+			_arpAttacks[loopIndex].push_back(*hit);
 	if (_triggerCaptureConfigured)
     {
         midiLoop->StartRecord();
         for (const auto& event : events) midiLoop->AppendEventForBuild(event);
         midiLoop->NormalizeTriggerCapture(targetLoopLength, _MidiCaptureRotation());
+        midiLoop->InheritArp(_midiOverdubSession.SourceArp(loopIndex));
         midiLoop->EndRecord(targetLoopLength, _midiRecordStartSample.value_or(0u));
     }
     else
-        midiLoop->ReplaceRecordedEvents(events.data(), events.size(), targetLoopLength);
+	{
+		midiLoop->InheritArp(_midiOverdubSession.SourceArp(loopIndex));
+		midiLoop->ReplaceRecordedEvents(events.data(), events.size(), targetLoopLength);
+	}
 	midiLoop->QueueModelUpdateFromEvents(targetLoopLength, true);
 }
 
@@ -5242,4 +5370,40 @@ void LoopTake::StageCaptureLinks(const std::vector<unsigned>& slots)
 			std::cout << "[Audio] No compatible stereo buses for Loop pair " << left + 1 << "/" << left + 2 << '\n';
 	}
 	if (RestoreAudioRoutes(rows) && RestoreStereoLinks(links)) _capturePairs = slots;
+}
+
+std::vector<LoopTake::ArpStream> LoopTake::ArpStreams() const
+{
+	std::scoped_lock lock(_midiCaptureMutex);
+	std::vector<ArpStream> result;
+	if (IsCaptureCancelled()) return result;
+	for (std::size_t i = 0; i < _midiLoops.size(); ++i)
+	{
+		const auto& stream = _midiLoops[i];
+		if (!stream || i >= _midiLoopChannels.size() || i >= _midiLoopDevices.size()) continue;
+		auto last = _midiOverdubSession.LastAttack(i);
+		if (i < _arpAttacks.size() && !_arpAttacks[i].empty()) last = _arpAttacks[i].back();
+		result.push_back({stream, _midiLoopDevices[i], _midiLoopChannels[i], _arpClose,
+			last, _arpClose && !HasSettledPlayback()});
+	}
+	return result;
+}
+
+bool LoopTake::ArpFrozen(const midi::MidiLoop& stream) const
+{
+	if (auto station = _routingStation.lock(); station && (station->HasFrozenRack() || station->FrozenMidiInput(stream)))
+		return true;
+	if (const auto chain = PreparedVstChain(); chain && chain->Freeze().Frozen()) return true;
+	for (const auto& rack : _midiStreamRacks)
+		if (rack.Stream.get() == &stream && rack.Chain && rack.Chain->Freeze().Frozen()) return true;
+	return false;
+}
+
+bool LoopTake::PublishArp(const std::shared_ptr<midi::MidiLoop>& loop, const std::optional<midi::ArpPattern>& pattern)
+{
+	std::scoped_lock lock(_midiCaptureMutex);
+	if (!HasSettledPlayback() || !loop || ArpFrozen(*loop) || !std::ranges::count(_midiLoops, loop) || !loop->SetArp(pattern))
+		return false;
+	_changesMade = true;
+	return true;
 }

@@ -55,6 +55,9 @@ SELECTION, MUTE AND PERFORMANCE GROUPS
   Empty background: left-click clears selection; Alt+left-click selects all local
     items at current depth; middle-click unmutes all; Alt+middle-click mutes all.
     These background commands commit on release without moving; Esc cancels.
+  F10 starts or finishes ARP Quick Learn in the performance window.
+  Hold F11 to Solo the selection or F12 to Peek under the pointer at the current depth.
+    Peek takes priority over Solo. Existing Rig bindings take priority over these keys.
   Mute groups F1-F9 (main window): recall a stored group or capture an empty slot.
     Shift+F1-F9 stores/overwrites; Alt+F1-F9 clears. Only visible slots and the next
     add position can be created: in an empty row F1 stores, F2-F9 do nothing.

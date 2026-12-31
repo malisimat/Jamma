@@ -205,6 +205,11 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 	}
 	if (_midiLoops != edit.Streams)
 	{
+		// Quick Learn follows the recorded stream through compaction, including
+		// when an empty sibling inherits the removed stream's display index.
+		for (auto i = _arpAttacks.size(); i > 0; --i)
+			if (std::ranges::find(edit.RemovedMidi, _midiLoops[i - 1]) != edit.RemovedMidi.end())
+				_arpAttacks.erase(_arpAttacks.begin() + (i - 1));
 		_midiLoops = std::move(edit.Streams);
 		_midiLoopChannels = std::move(edit.Channels);
 		_midiLoopDevices = std::move(edit.Devices);

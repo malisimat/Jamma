@@ -1034,8 +1034,13 @@ void GuiHud::PrepareOverdubSourcesLocked(const std::shared_ptr<engine::Trigger>&
 				const auto found = std::find(takes.begin(), takes.end(), source);
 				if (found != takes.end()) label = "Next take " + std::to_string(std::distance(takes.begin(), found) + 1);
 			}
+		const auto* route = i < _displayedRig.Triggers.size() ? &_displayedRig.Triggers[i] : nullptr;
+		const bool blankMidi = route && route->StationTarget && route->CaptureInputs.Audio.empty()
+			&& route->CaptureInputs.Midi.empty();
+		if (blankMidi && label.empty()) label = "Blank MIDI";
 		_triggerCards[i]->SetOverdubSource(label, invalid, explicitChoice, trigger == dragging);
-		_overdubSourceHints[i] = (explicitChoice ? trigger->NextOverdubSourceStatus() + ". " : "")
+		_overdubSourceHints[i] = (explicitChoice ? trigger->NextOverdubSourceStatus() + ". " :
+			blankMidi ? std::string("Record a blank MIDI take, then select it and press E to draw notes. ") : "")
 			+ "Shift-drag output to choose next overdub source. Shift-right-click output clears to latest.";
 	}
 }

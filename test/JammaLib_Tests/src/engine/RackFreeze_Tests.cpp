@@ -109,6 +109,46 @@ namespace test::freeze
 		};
 	};
 
+	TEST_F(RackFreeze, StreamPrintUsesProjectedArpAttacks)
+	{
+		using Operation = engine::FreezeOperation;
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
+		const auto stream = replay.Takes[0]->GetMidiLoops().front();
+		const std::array notes{MidiEvent::MakeNoteOn(0, 0, 60, 100), MidiEvent::MakeNoteOff(240, 0, 60)};
+		stream->ReplaceRecordedEvents(notes.data(), notes.size(), Period);
+		midi::MidiQuantisationSettings grid;
+		grid.GrainSamps = Period;
+		ASSERT_TRUE(stream->SetQuantisation(grid));
+		midi::ArpLesson lesson;
+		lesson.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 77));
+		ASSERT_TRUE(stream->SetArp(lesson.Finish()));
+		const auto projected = stream->ProjectPlaybackEvents();
+		ASSERT_EQ(8u, projected.size());
+		const std::array<std::shared_ptr<engine::Station>, 1> stations{replay.Bus};
+		Operation op;
+		Operation::Scope scope{replay.Bus.get(), replay.Takes[0].get(), nullptr, stream.get()};
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
+		auto revised = lesson.Finish();
+		revised.Gate = 50;
+		ASSERT_TRUE(stream->SetArp(revised));
+		op.Tick(stations);
+		EXPECT_FALSE(op.Busy());
+		ASSERT_TRUE(op.Start(stations, scope, Operation::Action::Freeze));
+		for (unsigned i = 0; i < 20 && op.Busy(); ++i)
+		{
+			op.Tick(stations);
+			replay.Lap(false);
+		}
+		ASSERT_FALSE(op.Busy()) << op.Status();
+		ASSERT_EQ(1u, Operation::Inspect(scope).Frozen);
+		EXPECT_FALSE(replay.Takes[0]->PublishArp(stream, lesson.Finish()));
+		replay.Instruments[0]->RenderMidiImpulses = false;
+		const auto print = replay.Lap(false);
+		for (auto event : projected)
+			if (event.IsNoteOn()) EXPECT_FLOAT_EQ(0.1f, print.at(event.sampleOffset));
+	}
+
 	TEST_F(RackFreeze, ReopenedMidiTakesCanPrintOneStationInstrument)
 	{
 		for (const double speed : {1.0, 1.177, 0.75}) ASSERT_NO_FATAL_FAILURE(PrintReopened(speed));

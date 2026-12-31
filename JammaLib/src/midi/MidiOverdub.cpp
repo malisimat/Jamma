@@ -4,6 +4,7 @@
 #include <array>
 
 #include "MidiNote.h"
+#include "MidiBlockTiming.h"
 
 using namespace midi;
 
@@ -370,12 +371,14 @@ void MidiOverdubSession::Begin(std::size_t loopCount)
 {
 	Reset();
 	_loops.resize(loopCount);
+	for (auto& loop : _loops) loop.Attacks.reserve(loop.LiveEvents.size());
 }
 
-void MidiOverdubSession::SetSource(std::size_t index, const MidiLoop& source, std::uint32_t length, std::uint32_t start) noexcept
+void MidiOverdubSession::SetSource(std::size_t index, const MidiLoop& source, std::uint32_t length, std::uint32_t start, bool inheritArp) noexcept
 {
 	if (!HasLoop(index)) return;
 	auto& state = _loops[index];
+	state.Pattern = inheritArp ? source.Arp() : std::nullopt;
 	state.SourceEventCount = 0u;
 	state.SourceLoopLengthSamps = length;
 	state.SourceStartSample = start;
@@ -394,7 +397,17 @@ void MidiOverdubSession::TrackLiveNote(std::size_t index, const MidiEvent& event
 	else if (event.IsNoteOff()) held.Clear(event.Channel(), event.data1);
 }
 
-bool MidiOverdubSession::AppendLiveEvent(std::size_t index, MidiEvent event, bool discardBeforePunch) noexcept
+std::optional<std::uint32_t> MidiOverdubSession::LastAttack(std::size_t index) const noexcept
+{
+	std::optional<std::uint32_t> result;
+	if (HasLoop(index))
+		for (const auto& hit : _loops[index].Attacks)
+			if (!result || MidiSampleDelta(hit.Sample, *result) > 0) result = hit.Sample;
+	return result;
+}
+
+bool MidiOverdubSession::AppendLiveEvent(std::size_t index, MidiEvent event, bool discardBeforePunch,
+	std::optional<std::uint32_t> physicalAttack) noexcept
 {
 	if (!HasLoop(index)) return false;
 	auto& state = _loops[index];
@@ -405,9 +418,13 @@ bool MidiOverdubSession::AppendLiveEvent(std::size_t index, MidiEvent event, boo
 		if (discardBeforePunch) return false;
 		event.sampleOffset = state.ActivePunchStart;
 	}
-	if (AppendEvent(event, state.LiveEvents.data(), state.LiveEvents.size(), state.LiveEventCount)) return true;
-	_overflow = true;
-	return false;
+	if (!AppendEvent(event, state.LiveEvents.data(), state.LiveEvents.size(), state.LiveEventCount))
+	{
+		_overflow = true;
+		return false;
+	}
+	if (physicalAttack && event.IsNoteOn()) state.Attacks.push_back({static_cast<std::uint32_t>(state.LiveEventCount - 1), *physicalAttack});
+	return true;
 }
 
 MidiNoteSnapshot MidiOverdubSession::_SnapshotSource(const LoopState& loopState,
@@ -500,6 +517,8 @@ void MidiOverdubSession::ClosePunch(std::uint32_t punchSample) noexcept
 				for (auto i = kept; i < state.LiveEventCount; ++i)
 					if (state.LiveEvents[i].IsControlChange()) state.LiveEvents[kept++] = state.LiveEvents[i];
 				state.LiveEventCount = kept;
+				while (!state.Attacks.empty() && state.Attacks.back().Index >= state.ActivePunchLiveEventStart)
+					state.Attacks.pop_back();
 				state.ActivePunchStart = _NoPunch;
 				continue;
 			}
@@ -643,7 +662,7 @@ std::span<const MidiEvent> MidiOverdubSession::Merge(std::size_t index, std::uin
 	bool includeOpenPunchWindow, MergeDiagnostics* diagnostics) noexcept
 {
 	if (!HasLoop(index) || targetLoopLength == 0u) return {};
-	const auto& state = _loops[index];
+	auto& state = _loops[index];
 	std::array<MidiPunchWindow, _MaxPunchWindows> localWindows{};
 	auto localWindowCount = state.PunchWindowCount;
 	std::copy_n(state.PunchWindows.begin(), localWindowCount, localWindows.begin());
@@ -752,7 +771,8 @@ std::span<const MidiEvent> MidiOverdubSession::Merge(std::size_t index, std::uin
 	mergedCount = _PruneSharedTransitions(state, std::span(localWindows).first(localWindowCount),
 		targetLoopLength, _mergeScratch.data(), mergedCount);
 
-	for (std::size_t liveIndex = 0u; liveIndex < state.LiveEventCount; ++liveIndex)
+	std::size_t liveIndex = 0;
+	for (; liveIndex < state.LiveEventCount; ++liveIndex)
 	{
 		if (mergedCount >= _mergeScratch.size())
 			break;
@@ -777,6 +797,10 @@ std::span<const MidiEvent> MidiOverdubSession::Merge(std::size_t index, std::uin
 		if (!includeOpenPunchWindow) _overflow = true;
 		mergedCount = MidiLoop::DefaultCapacity;
 	}
+	if (!includeOpenPunchWindow)
+		std::erase_if(state.Attacks, [&](const auto& hit) {
+			return hit.Index >= liveIndex || state.LiveEvents[hit.Index].sampleOffset >= targetLoopLength;
+		});
 	MidiNote::SortMidiEvents(_mergeScratch.data(), mergedCount);
 
 	if (diagnostics)

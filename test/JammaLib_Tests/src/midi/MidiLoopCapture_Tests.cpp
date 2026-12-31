@@ -485,10 +485,12 @@ TEST(LoopTakeMidiOverdub, ZeroLengthPunchDoesNotEmitHeldGhostNote)
 	take->EndMultiWrite(100u, true, Audible::AUDIOSOURCE_ADC);
 	EXPECT_FALSE(take->RecordMidiEvent(MidiEvent::MakeNoteOn(100u, 3u, 60u, 100u), "Keys", 100u));
 	take->PunchIn();
+	ASSERT_TRUE(take->RecordMidiEvent(MidiEvent::MakeNoteOn(100u, 3u, 64u, 90u), "Keys", 100u));
 	take->PunchOut();
 	take->Play(0u, 200u, 0u);
 
 	ASSERT_EQ(0u, take->GetMidiLoops()[0]->EventCount());
+	EXPECT_FALSE(take->ArpStreams().at(0).Attack);
 }
 
 TEST(LoopTakeMidiOverdub, PlayFinalizesCopiedSourceAndLivePunchEvents)
@@ -521,6 +523,7 @@ TEST(LoopTakeMidiOverdub, PlayFinalizesCopiedSourceAndLivePunchEvents)
 	}
 
 	ASSERT_EQ(6u, events.size());
+	EXPECT_EQ(25u, target->ArpStreams().at(0).Attack);
 	EXPECT_EQ(10u, events[0].sampleOffset);
 	EXPECT_TRUE(events[0].IsNoteOn());
 	EXPECT_EQ(20u, events[1].sampleOffset);

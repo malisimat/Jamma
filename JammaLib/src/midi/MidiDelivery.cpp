@@ -1,4 +1,5 @@
 #include "MidiDelivery.h"
+#include "../vst/ReservedMidiEvents.h"
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -372,8 +373,8 @@ bool MidiDelivery::_ScheduledBefore(const MidiDestination::ScheduledMidi& left,
 	if (delta != 0) return delta < 0;
 	// Keep legacy release priority for note-only streams. Mixed streams
 	// already order retriggers around controllers at their source.
-	const bool leftFirst = left.Event.IsNoteOff() && !left.Voice.PreserveControllerOrder;
-	const bool rightFirst = right.Event.IsNoteOff() && !right.Voice.PreserveControllerOrder;
+	const bool leftFirst = left.Event.IsNoteOff() && !left.Voice.PreserveControllerOrder && !left.Voice.OrderedRelease;
+	const bool rightFirst = right.Event.IsNoteOff() && !right.Voice.PreserveControllerOrder && !right.Voice.OrderedRelease;
 	if (leftFirst != rightFirst) return leftFirst;
 	return left.Sequence < right.Sequence;
 }
@@ -394,7 +395,11 @@ bool MidiDelivery::_TryDeliverMidi(MidiDestination& destination, const MidiEvent
 	const bool release = event.IsNoteOff() || (event.MessageType() == 0xb0u && event.data1 == 64u && event.data2 < 64u);
 	if (count >= MidiDestination::ScheduledCapacity
 		|| (!release && count >= MidiDestination::ScheduledCapacity
-			- MidiDestination::ScheduledReleaseReserve)) return false;
+			- MidiDestination::ScheduledReleaseReserve))
+	{
+		destination.Overloaded.store(true, std::memory_order_relaxed);
+		return false;
+	}
 	MidiDestination::ScheduledMidi entry;
 	entry.Event = event;
 	entry.Voice = voice;
@@ -449,10 +454,38 @@ void MidiDelivery::_DrainScheduledMidi(const PreparedState& state,
 			if (midi::ClassifyMidiSampleInBlock(entry.Event.sampleOffset,
 				blockStartSample, numSamps) == midi::MidiBlockSamplePosition::Late)
 				entry.Event.sampleOffset = blockStartSample;
+			if (entry.Owner && entry.Event.IsNoteOn() && entry.Sequence <= entry.Owner->SuppressAttacksThrough)
+			{
+				entry.Owner->QueuedEvents.fetch_sub(1u, std::memory_order_release);
+				continue;
+			}
 			const bool delivered = entry.Owner
 				? _TryDeliverRecordedMidiNow(*destination, entry.Event, *entry.Owner, entry.IsRealtime)
 				: _TryDeliverMidiNow(*destination, entry.Event, entry.IsRealtime);
-			if (!delivered && entry.Event.IsNoteOn() && entry.Owner)
+			if (!delivered && entry.Owner && entry.Voice.RestoringController)
+			{
+				auto& owner = *entry.Owner;
+				owner.RetryRouteChase = true;
+				// Leave all queued releases in place. Relinquish logical claims
+				// for unheard attacks so only this route can retry next block.
+				if (owner.SuppressAttacksThrough < entry.Sequence)
+				{
+					owner.SuppressAttacksThrough = destination->ScheduleSequence;
+					for (std::size_t i = 0; i < destination->ScheduledCount; ++i)
+					{
+						const auto& queued = destination->Scheduled[i];
+						if (queued.Owner != &owner || !queued.Event.IsNoteOn()) continue;
+						const auto slot = MidiNote::NoteSlot(queued.Event.Channel(), queued.Event.data1);
+						if (!owner.Held.test(slot) || owner.AudibleHeld.test(slot)) continue;
+						owner.Held.reset(slot);
+						--destination->PlaybackOwners[slot];
+					}
+					owner.HasHeld.store(owner.Held.any(), std::memory_order_release);
+				}
+			}
+			// A full block must not cancel the owner's other queued releases.
+			if (!delivered && entry.Event.IsNoteOn() && entry.Owner
+				&& destination->BlockEvents < vst::MidiBlockCapacity::Ordinary)
 			{
 				if (entry.Owner->Loop) entry.Owner->Loop->RequestHeldFlush();
 				_RecoverCancelledScheduledMidi(*destination,
@@ -587,7 +620,7 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 				}
 				binding->HasHeld.store(binding->Held.any(), std::memory_order_release);
 			}
-			const auto sourceState = binding->Loop->PublishedStateAtAudioBoundary();
+			const auto sourceState = binding->Loop->DeliveryState();
 			const auto revision = sourceState ? std::optional<std::uint64_t>{sourceState->Revision} : std::nullopt;
 			const auto recovery = sourceState ? std::optional<std::uint64_t>{sourceState->RecoveryEpoch} : std::nullopt;
 			const auto relocation = binding->Loop->RelocationGenerationAtAudioBoundary();
@@ -621,6 +654,8 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 		{
 			destination->PendingReleases |= destination->LiveHeld;
 			destination->LiveHeld.reset();
+			destination->DirectHeld.reset();
+			destination->ArpHeld.reset();
 			destination->PendingSustainRelease |= destination->LiveSustain;
 			destination->LiveSustain.reset();
 		}
@@ -822,6 +857,18 @@ bool MidiDelivery::_TryDeliverRecordedMidiNow(MidiDestination& destination, cons
 	return true;
 }
 
+bool MidiDelivery::MidiDestination::Send(const MidiEvent& event, bool realtime) noexcept
+{
+	if (!vst::MidiBlockCapacity::Accepts(BlockEvents, event))
+	{
+		Overloaded.store(true, std::memory_order_relaxed);
+		return false;
+	}
+	if (!Plugin->TrySendDirectMidiEvent(event, realtime)) return false;
+	++BlockEvents;
+	return true;
+}
+
 bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEvent& event,
 	bool isRealtime) noexcept
 {
@@ -833,7 +880,7 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 	// order. Reject its attack if the old release still cannot be accepted.
 	if (sustain && event.data2 >= 64u && destination.PendingSustainRelease.test(event.Channel()))
 	{
-		if (!destination.Plugin->TrySendDirectMidiEvent({event.sampleOffset, event.status, 64u, destination.PendingPedalValue[event.Channel()]}, true)) return false;
+		if (!destination.Send({event.sampleOffset, event.status, 64u, destination.PendingPedalValue[event.Channel()]}, true)) return false;
 		destination.PendingSustainRelease.reset(event.Channel());
 		destination.PluginSustain.reset(event.Channel());
 	}
@@ -841,13 +888,13 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 	{
 		const auto release = MidiEvent::MakeNoteOff(event.sampleOffset, event.Channel(), event.data1,
 			destination.PendingReleaseVelocity[slot]);
-		if (!destination.Plugin->TrySendDirectMidiEvent(release, true)) return false;
+		if (!destination.Send(release, true)) return false;
 		destination.PendingReleaseVelocity[slot] = 0u;
 		destination.PendingReleases.reset(slot);
 		destination.PluginHeld.reset(slot);
 		destination.BlockTouched.set(slot);
 	}
-	if (!destination.Plugin->TrySendDirectMidiEvent(event, isRealtime))
+	if (!destination.Send(event, isRealtime))
 	{
 		if (sustain && event.data2 < 64u)
 		{
@@ -902,7 +949,7 @@ void MidiDelivery::_DrainPendingMidiReleases(const PreparedState& state, std::ui
 				const auto release = MidiEvent::MakeNoteOff(sample,
 					static_cast<std::uint8_t>(slot / 128u), static_cast<std::uint8_t>(slot % 128u),
 					destination->PendingReleaseVelocity[slot]);
-				if (!destination->Plugin->TrySendDirectMidiEvent(release, true)) break;
+				if (!destination->Send(release, true)) break;
 				destination->PendingReleaseVelocity[slot] = 0u;
 				destination->PendingReleases.reset(slot);
 				destination->PluginHeld.reset(slot);
@@ -937,7 +984,7 @@ void MidiDelivery::_RecoverSkippedMidiBlocks(const PreparedState& state) noexcep
 }
 
 void MidiDelivery::_DispatchLiveMidi(const PreparedState& state, const MidiEvent& event,
-	bool sourceLossNoteOff, std::uint32_t liveNoteOnRevision) noexcept
+	bool sourceLossNoteOff, std::uint32_t liveNoteOnRevision, bool arp) noexcept
 {
 	if (event.MessageType() == 0xb0u && event.data1 == 64u)
 	{
@@ -973,6 +1020,8 @@ void MidiDelivery::_DispatchLiveMidi(const PreparedState& state, const MidiEvent
 		{
 			const bool wasHeld = destination->LiveHeld.test(slot);
 			if (sourceLossNoteOff && hasNewLiveOwner(*destination)) continue;
+			(arp ? destination->ArpHeld : destination->DirectHeld).reset(slot);
+			if (destination->ArpHeld.test(slot) || destination->DirectHeld.test(slot)) continue;
 			destination->LiveHeld.reset(slot);
 			if (wasHeld && destination->RecordedAudibleOwners[slot] == 0u &&
 				std::find(state.LiveChannelDestinations[event.Channel()].begin(), state.LiveChannelDestinations[event.Channel()].end(), destination) == state.LiveChannelDestinations[event.Channel()].end())
@@ -981,7 +1030,7 @@ void MidiDelivery::_DispatchLiveMidi(const PreparedState& state, const MidiEvent
 	}
 	for (const auto& destination : state.LiveChannelDestinations[event.Channel()])
 	{
-		if (event.IsNoteOff() && (destination->RecordedAudibleOwners[slot] != 0u
+		if (event.IsNoteOff() && (destination->LiveHeld.test(slot) || destination->RecordedAudibleOwners[slot] != 0u
 			|| (sourceLossNoteOff && hasNewLiveOwner(*destination))
 			|| (destination->BlockTouched.test(slot) && !destination->PluginHeld.test(slot)))) continue;
 		if (_TryDeliverMidi(*destination, event, true))
@@ -990,7 +1039,8 @@ void MidiDelivery::_DispatchLiveMidi(const PreparedState& state, const MidiEvent
 			if (!event.IsNoteOn()) continue;
 			destination->PendingLiveReset.reset(slot);
 			destination->LiveHeld.set(slot);
-			destination->LiveNoteOnRevision[slot] = liveNoteOnRevision;
+			(arp ? destination->ArpHeld : destination->DirectHeld).set(slot);
+			if (!arp) destination->LiveNoteOnRevision[slot] = liveNoteOnRevision;
 		}
 	}
 }
@@ -1065,6 +1115,7 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 			!(event.IsNoteOff() && binding->Held.test(slot)) &&
 			!(sustainRelease && binding->AudibleSustain.test(channel))) continue;
 		const bool sustainAttack = event.MessageType() == 0xb0u && event.data1 == 64u && !sustainRelease;
+		if (binding->RetryRouteChase && event.IsNoteOn()) continue;
 		if (_chasingRoute && ((event.IsNoteOn() && binding->Held.test(slot)) ||
 			(sustainAttack && binding->AcceptedSustain.test(channel)))) continue;
 		eligible = true;
@@ -1079,6 +1130,7 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 		// A returning route also needs the physical value at its cursor.
 		// Chase deliberately leaves an exact-boundary lift to normal playback.
 		const bool returning = _chasedThisBlock.test(outputIndex) && binding->ChaseRoute;
+		if (returning && voice.RestoredAtCursor) continue;
 		if (voice.PairedPedalRelease && !returning && !binding->AcceptedSustain.test(channel) &&
 			!(suppressSource && binding->AudibleSustain.test(channel))) continue;
 		if (event.IsNoteOff() && !binding->Held.test(slot))
@@ -1093,7 +1145,13 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 		}
 		const bool delivered = MidiDelivery::_TryDeliverMidi(destination, deliveredEvent,
 			suppressSource || immediateRelease, binding.get(), voice);
-		if (_chasingRoute && !suppressSource && !delivered) binding->RetryRouteChase = true;
+		if ((_chasingRoute || voice.RestoringController) && !suppressSource && !delivered)
+		{
+			binding->RetryRouteChase = true;
+			_chasedThisBlock.set(outputIndex);
+		}
+		// A rejected route owns its own retry. Do not flush healthy siblings.
+		if (voice.RestoringController && !delivered) accepted = true;
 		if (delivered && sustainRelease) binding->AcceptedSustain.reset(channel);
 		if (delivered && sustainAttack) binding->AcceptedSustain.set(channel);
 		if (release) accepted &= delivered;
@@ -1186,11 +1244,14 @@ void MidiDelivery::BeginRetiredBlock(const PreparedState& state,
 		{
 			vst::IVstPlugin::PluginCallGuard call(*destination->Plugin, true);
 			if (call) destination->Plugin->BeginMidiBlock(blockStartSample, sampsToRead);
+			destination->BlockEvents = 0;
 			destination->BlockHeldAtStart = destination->PluginHeld;
 			destination->BlockSustainAtStart = destination->PluginSustain;
 			destination->PendingReleases |= destination->PluginHeld;
 			destination->PendingSustainRelease |= destination->PluginSustain;
 			destination->LiveHeld.reset();
+			destination->DirectHeld.reset();
+			destination->ArpHeld.reset();
 			destination->LiveSustain.reset();
 		}
 }
@@ -1198,7 +1259,7 @@ void MidiDelivery::BeginRetiredBlock(const PreparedState& state,
 void MidiDelivery::ProcessBlock(const PreparedState& state,
 	std::span<float* const> instrumentPtrs, const std::atomic<bool>& membershipRemoving,
 	unsigned int sampsToRead,
-	std::uint32_t blockStartSample, bool discontinuity, bool stationExcluded) noexcept
+	std::uint32_t blockStartSample, bool discontinuity, bool stationExcluded, LiveArp::Clock clock) noexcept
 {
 	if (discontinuity)
 	{
@@ -1209,6 +1270,8 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 			destination->PendingReleases |= destination->PluginHeld | destination->LiveHeld;
 			destination->PendingSustainRelease |= destination->PluginSustain | destination->LiveSustain;
 			destination->LiveHeld.reset();
+			destination->DirectHeld.reset();
+			destination->ArpHeld.reset();
 			destination->LiveSustain.reset();
 		}
 		for (const auto& routes : state.MidiPlaybackRoutes)
@@ -1221,6 +1284,7 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 	for (auto index = 0u; index < state.MidiDestinations.size(); ++index)
 	{
 		const auto& destination = state.MidiDestinations[index];
+		destination->BlockEvents = 0;
 		// A preceding callback can finish retiring a processor after its
 		// revival has already been prepared. Re-arm retirement on adoption.
 		if (destination->RetirementReleased.load(std::memory_order_relaxed))
@@ -1246,6 +1310,8 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 				const auto slot = midi::MidiNote::NoteSlot(static_cast<std::uint8_t>(channel), static_cast<std::uint8_t>(note));
 				if (!destination->LiveHeld.test(slot)) continue;
 				destination->LiveHeld.reset(slot);
+				destination->DirectHeld.reset(slot);
+				destination->ArpHeld.reset(slot);
 				if (!destination->RecordedAudibleOwners[slot]) destination->PendingReleases.set(slot);
 			}
 		}
@@ -1281,6 +1347,11 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 		destination->BlockSustainAtStart = destination->PluginSustain;
 		destination->BlockTouched.reset();
 	}
+	// SourceGroups are admission-bounded. No early exits until EndDeliveryBlock.
+	for (const auto& group : state.SourceGroups)
+		if (group.Take) group.Take->PinMidiDelivery(group.Sources);
+		else for (const auto& source : group.Sources)
+			if (source) source->BeginDeliveryBlock();
 	_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, discontinuity, stationExcluded);
 	constexpr auto MaxLiveMidiEventsPerBlock = 64u;
 	// Reserve work for ingress even when many removed bindings need releases.
@@ -1332,6 +1403,9 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 					static_cast<std::uint8_t>(slot / 128u), static_cast<std::uint8_t>(slot % 128u)), true);
 		}
 	}
+	LiveArpSink arpSink(state), directSink(state, false);
+	if (membershipRemoving.load(std::memory_order_acquire)) Arp.Silence();
+	Arp.Begin(clock, blockStartSample, state.EnabledChannels, arpSink, &directSink);
 	auto releaseSlotBudget = MaxReleaseSlots / 2u + boundarySlotBudget;
 	for (auto dispatched = MaxBoundaryReleaseWork - boundaryReleaseBudget; dispatched < MaxLiveMidiEventsPerBlock; ++dispatched)
 	{
@@ -1399,10 +1473,13 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 				revision = _liveSustainRevisions[liveMidi.Channel()].fetch_add(1u, std::memory_order_release) + 1u;
 			if (liveMidi.IsNoteOn())
 				revision = _liveNoteOnRevisions[midi::MidiNote::NoteSlot(liveMidi.Channel(), liveMidi.data1)].fetch_add(1u, std::memory_order_release) + 1u;
+			Arp.Advance(liveMidi.sampleOffset, arpSink);
+			if (!chooseSynthetic && Arp.Accept(liveMidi, immediateEntry.ArpRevision, arpSink, immediateEntry.ArpSource)) continue;
 			_DispatchLiveMidi(state, liveMidi, chooseSynthetic && syntheticEntry.SourceLossNoteOff, revision);
 		}
 	}
 
+	Arp.End(blockStartSample + sampsToRead, arpSink);
 	if (_hasDiscontinuityCutoff)
 	{
 		ImmediateMidi immediateEntry{};
@@ -1471,6 +1548,9 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 				sampsToRead, midiSink, midiOutputIndex, true, group.Audio.get());
 
 	_DrainScheduledMidi(state, blockStartSample, sampsToRead);
+	for (const auto& group : state.SourceGroups)
+		for (const auto& source : group.Sources)
+			if (source) source->EndDeliveryBlock();
 }
 
 bool MidiDelivery::_TryEnqueueOrderedLiveMidi(midi::MidiQueue<1024, ImmediateMidi>& queue,
@@ -1495,6 +1575,7 @@ bool MidiDelivery::_TryEnqueueOrderedLiveMidi(midi::MidiQueue<1024, ImmediateMid
 
 void MidiDelivery::ResetLiveMidiWhileQuiescent() noexcept
 {
+	Arp.Silence();
 	_immediateLiveMidiIngress.Clear();
 	_hasLastImmediateLiveMidiSample = false;
 	_lastImmediateLiveMidiSample = 0u;
@@ -1518,6 +1599,8 @@ void MidiDelivery::ResetLiveMidiWhileQuiescent() noexcept
 		{
 			destination->PendingLiveReset |= destination->LiveHeld;
 			destination->LiveHeld.reset();
+			destination->DirectHeld.reset();
+			destination->ArpHeld.reset();
 			for (auto channel = 0u; channel < 16u; ++channel)
 				if (destination->LiveSustain.test(channel) && !destination->RecordedSustainOwners[channel])
 					destination->PendingSustainRelease.set(channel);
@@ -1539,6 +1622,7 @@ bool MidiDelivery::_TryEnqueueSyntheticMidi(SyntheticMidi entry) noexcept
 
 void MidiDelivery::Collect()
 {
+	Arp.Collect();
 	std::erase_if(_midiPlaybackBindings, [](const auto& binding) {
 		return binding.use_count() == 1 && !binding->HasHeld.load(std::memory_order_acquire)
 			&& binding->QueuedEvents.load(std::memory_order_acquire) == 0u;
@@ -1562,6 +1646,7 @@ void MidiDelivery::FinalReleaseWhileQuiescent(const PreparedState& state) noexce
         vst::IVstPlugin::PluginCallGuard call(*destination->Plugin,true);
         if(!call) return;
         destination->Plugin->BeginMidiBlock(0u,1u);
+        destination->BlockEvents = 0;
         destination->PendingSustainRelease |= destination->PluginSustain;
         destination->PendingReleases |= destination->PluginHeld;
         for(auto channel=0u;channel<16u;++channel) if(destination->PendingSustainRelease.test(channel))
@@ -1588,15 +1673,19 @@ void MidiDelivery::ClearAfterReadersStopped()
 }
 
 bool MidiDelivery::TryEnqueueImmediateLiveMidi(const MidiEvent& event, const PreparedState* state,
-	std::uint64_t fallbackGeneration) noexcept
+	std::uint64_t fallbackGeneration, std::string_view device) noexcept
 {
 	const bool release = event.IsNoteOff() || (event.MessageType() == 0xb0u && event.data1 == 64u && event.data2 < 64u);
 	if (state && !release && state->LiveChannelDestinations[event.Channel()].empty()) return false;
 	// A callback may still hold an older graph when the producer sees a newly
 	// enabled route. Leave that input queued until a matching/newer graph runs.
 	// Releases and bounded snapshot-read failures remain conservatively admitted.
-	return _TryEnqueueOrderedLiveMidi(_immediateLiveMidiIngress,
-		_hasLastImmediateLiveMidiSample, _lastImmediateLiveMidiSample, {event, release ? 0u : (state ? state->Generation : fallbackGeneration)});
+	unsigned source = 0;
+	const auto revision = Arp.InputRevision(device, event.Channel(), &source);
+	const bool queued = _TryEnqueueOrderedLiveMidi(_immediateLiveMidiIngress,
+		_hasLastImmediateLiveMidiSample, _lastImmediateLiveMidiSample, {event, release ? 0u : (state ? state->Generation : fallbackGeneration), revision, source});
+	if (!queued && release && revision) Arp.LoseDevice(device);
+	return queued;
 }
 
 bool MidiDelivery::LatencyPathsChanged(const PreparedState& state) noexcept

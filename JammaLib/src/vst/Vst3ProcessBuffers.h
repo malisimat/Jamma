@@ -50,7 +50,7 @@ namespace vst::vst3
 	class FixedEventList final : public IEventList
 	{
 	public:
-		static constexpr int32 MaxEvents = 256;
+		static constexpr int32 MaxEvents = MidiBlockCapacity::Total;
 
 		FixedEventList() :
 			_blockStartSample(0u),
@@ -101,9 +101,7 @@ namespace vst::vst3
 			const auto placement = ComputeBlockPlacement(midiEvent, _blockStartSample, _blockNumSamples, isRealtime);
 			if (!placement.Accepted) return false;
 			// Reserve release slots without displacing an accepted attack.
-			constexpr int32 ReservedReleases = 64;
-			if (!panic && (_events.NormalCount() >= MaxEvents || (!midiEvent.IsNoteOff() && _events.NormalCount() >= MaxEvents - ReservedReleases)))
-				return false;
+			if (!panic && !MidiBlockCapacity::Accepts(_events.NormalCount(), midiEvent)) return false;
 
 			Event event{};
 			event.busIndex = 0;

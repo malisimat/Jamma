@@ -30,6 +30,7 @@
 #include "../io/InitFile.h"
 #include "../midi/MidiDelivery.h"
 #include "../midi/CaptureHistory.h"
+#include "../midi/ArpInput.h"
 #include "../midi/AutomationPlayback.h"
 #include "../midi/MidiChannelRoute.h"
 #include "../vst/VstChain.h"
@@ -116,6 +117,9 @@ namespace engine
 		bool AllTakesMuted() const;
 		bool HasFrozenRack() const;
 		bool AuditionExcludedAudio = false; // Audio thread only.
+		void SetArpReservation(const std::shared_ptr<midi::ArpReservation>& reservation) { _arpReservation = reservation; }
+		bool FrozenMidiInput(const midi::MidiLoop& stream) const;
+		bool ConsumeMidiOverload() const;
 		bool IsMuted() const override { return RetainedMuted(); }
 		bool RetainedMuted() const noexcept { return _retainedMute->load(std::memory_order_acquire); }
 		void SetRetainedMuted(bool muted) noexcept { _retainedMute->store(muted, std::memory_order_release); }
@@ -310,7 +314,8 @@ namespace engine
 		const std::vector<int>& AllowedMidiChannels() const noexcept { return _allowedMidiChannels; }
 		// Called only by the live MIDI dispatcher after route and channel eligibility
 		// have been resolved.
-		bool TryEnqueueImmediateLiveMidi(const midi::MidiEvent& event) noexcept;
+		midi::LiveArp& LiveArpeggiator() noexcept { return _midiDelivery.Arp; }
+		bool TryEnqueueImmediateLiveMidi(const midi::MidiEvent& event, std::string_view device = {}) noexcept;
 		// UI lifecycle owner only, with audio callback, job and live dispatcher
 		// stopped. Discards stale monitoring input; preserves recorded/playback MIDI.
 		void ResetLiveMidiWhileQuiescent() noexcept;
@@ -677,6 +682,7 @@ namespace engine
 		midi::MidiDelivery _midiDelivery;
 		std::string _midiRoutingDiagnostic; // Structural owner; rendered topology remains coherent on admission failure.
 		bool _midiBlockDiscontinuity = false; // Callback-only bounded-borrow recovery.
+		std::weak_ptr<midi::ArpReservation> _arpReservation;
 		midi::CaptureHistory _captureHistory;
 		// Coherent correspondence: callback writes, structural owner reads via
 		// the existing Timer observation plus this device boundary publication.
@@ -717,6 +723,8 @@ namespace engine
 		midi::MidiQuantisationFraction _defaultMidiQuantisationFraction = midi::MidiQuantisationFraction::Quarter;
 		std::int32_t _globalPhaseOffsetSamps = 0;
 		std::int32_t _stationPhaseOffsetSamps = 0;
+		audio::PlaybackRateBlock _liveRateBlock{}; // Callback only, local master trajectory.
+		std::atomic<std::int32_t> _liveArpPhaseOffsetSamps{ 0 };
 
 	private:
 		class TriggerOperation;

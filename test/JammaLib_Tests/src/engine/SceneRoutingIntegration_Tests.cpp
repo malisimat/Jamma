@@ -2956,6 +2956,48 @@ TEST_F(SceneRoutingIntegrationTest, GroupFunctionKeyAndFocusLossDoNotReachConfig
     EXPECT_TRUE(scene->SnapshotStations()[0]->GetLoopTakeSnapshot().empty());
 }
 
+TEST_F(SceneRoutingIntegrationTest, QuickLearnSystemKeyDoesNotLatchAuditionOrStealRigKeys)
+{
+    using Access = engine::SourceLossIntegrationTestAccess;
+    auto scene = FreshScene({Station("Keys")}, {});
+    ASSERT_TRUE(scene);
+    Access::AudioBoundary(*scene);
+    auto station = scene->SnapshotStations().front();
+    station->DeSelect();
+    resources::ResourceLib resources;
+    graphics::Window window(*scene, resources);
+    const auto host = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    ASSERT_NE(nullptr, host);
+    SetWindowLongPtrW(host, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&window));
+    EXPECT_EQ(0, graphics::Window::WindowProcedure(host, WM_SYSKEYDOWN, VK_F10, 0));
+    EXPECT_EQ(0, graphics::Window::WindowProcedure(host, WM_SYSKEYDOWN, VK_F10, 1u << 30u));
+    EXPECT_EQ(0, graphics::Window::WindowProcedure(host, WM_SYSKEYUP, VK_F10, 0));
+    Access::AudioBoundary(*scene);
+    EXPECT_FALSE(station->AuditionExcludedAudio);
+    EXPECT_FALSE(scene->PeekHeld());
+    DestroyWindow(host);
+
+    for (const auto code : {VK_F10, VK_F11, VK_F12})
+    {
+        auto config = Trigger("Record", "Keys");
+        config.ControlBindings.Activate.push_back(io::TriggerBindingLearn::Keyboard(code));
+        auto bound = FreshScene({Station("Keys")}, {config});
+        ASSERT_TRUE(bound);
+        Access::AudioBoundary(*bound);
+        ASSERT_TRUE(bound->IsCameraTriggerKey(code));
+        actions::KeyAction key;
+        key.KeyChar = code;
+        key.KeyActionType = actions::KeyAction::KEY_DOWN;
+        bound->OnAction(key);
+        Access::AudioBoundary(*bound);
+        EXPECT_FALSE(bound->PeekHeld());
+        EXPECT_FALSE(bound->SnapshotStations().front()->AuditionExcludedAudio);
+        key.KeyActionType = actions::KeyAction::KEY_UP;
+        bound->OnAction(key);
+    }
+}
+
 TEST_F(SceneRoutingIntegrationTest, PeekOverridesLiveSoloUntilReleaseWithoutChangingMutes)
 {
     using Access = engine::SourceLossIntegrationTestAccess;

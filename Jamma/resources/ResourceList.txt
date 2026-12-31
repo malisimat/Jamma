@@ -191,3 +191,7 @@
 1 stereo_link_disabled
 
 1 stereo_balance_knob
+
+1 arp_idle ninepatch 10 10
+1 arp_idle_over ninepatch 10 10
+1 arp_ring

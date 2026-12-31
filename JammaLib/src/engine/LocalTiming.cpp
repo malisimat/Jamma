@@ -43,6 +43,7 @@ LocalTiming::Result LocalTiming::Advance(Quantiser& quantisation, audio::AudioHo
 					- receipt->OldAbsoluteSamplePos % length) % length;
 		}
 		bool prepared = true;
+		std::string failure;
 		for (const auto& station : callerLockedStations)
 		{
 			if (!station || station->IsRemote()) continue;
@@ -54,7 +55,22 @@ LocalTiming::Result LocalTiming::Advance(Quantiser& quantisation, audio::AudioHo
 							_preparingDelta) % length,
 						quantisation.PendingMasterTapEdit() && take.get() == quantisation.PendingLocalMasterTake()
 							? receipt->NewMasterLengthSamps : 0u,
-						quantisation.ActiveGridDivisions());
+						quantisation.ActiveGridDivisions(), &failure);
+			if (!failure.empty())
+			{
+				failure += " at " + station->Name();
+				break;
+			}
+		}
+		if (!failure.empty())
+		{
+			if (!audio.CancelLocalMasterTiming(receipt->Version)) return {};
+			for (const auto& station : callerLockedStations)
+				if (station && !station->IsRemote()) for (const auto& take : station->GetLoopTakes())
+					if (take) take->CancelLocalMasterQuantisationOnOwner();
+			quantisation.CancelLocalMasterTiming(receipt->Version);
+			quantisation.SetMasterFailure(failure + ". Previous timing restored");
+			return {Outcome::Cancelled, receipt->Version};
 		}
 		if (prepared)
 		{

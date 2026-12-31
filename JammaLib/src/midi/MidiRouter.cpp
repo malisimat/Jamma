@@ -624,6 +624,13 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 					previous->Device->Close();
 		auto endpoint = std::make_shared<MidiInputEndpoint>();
 		endpoint->ConfiguredName = attempt.RegistryId;
+		// A hot reconnect can start delivering inside OpenPort.
+		if (_retainedRigInputSnapshot)
+		{
+			const auto& binding = _retainedRigInputSnapshot->Rig.User.Midi;
+			endpoint->Arp->Bind(_retainedRigInputSnapshot->Revision,
+				attempt.RegistryId == binding.ArpDevice ? binding.ArpCC : 128u);
+		}
 		endpoint->SampleRate = sampleRate;
 		endpoint->Device = std::make_unique<midi::MidiDevice>();
 		endpoint->LastClockAnchor = initialAnchor;
@@ -659,13 +666,15 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 				ingress.data2 = data2;
 				ingress.flags = 0u;
 				const auto rigRevision = notification->RigRevision.load(std::memory_order_acquire);
+				const bool releaseOnly = endpoint->Arp->Divert(ingress, rigRevision);
 				const auto liveEvent = DeriveStationEvent(ingress,
 					_LiveMidiConfigAffectsLive(inputConfig) ? _LiveMidiConfigForcedChannel(inputConfig) : 0u);
 				endpoint->Ingress.Push({ ingress, rigRevision, timestamp.EventMicros,
 					callbackArrivalMicros, deltaSeconds, timestamp.Source,
-					ingressGeneration, liveEvent.Channel() });
+					ingressGeneration, liveEvent.Channel(), releaseOnly });
+				if (releaseOnly) return;
 				endpoint->LiveIngress.Push({ liveEvent, rigRevision,
-					_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++ });
+					_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++, endpoint->LiveIngress.DroppedCount() });
 				SetEvent(notification->WorkEvent);
 			},
 			openError);
@@ -807,7 +816,11 @@ void MidiRouter::SuspendMidiDispatch()
 	const auto inputs = _midiInputs.load(std::memory_order_acquire);
 	if (inputs)
 		for (const auto& input : *inputs)
-			if (input && input->Device) input->Device->SuspendCallbacks();
+			if (input && input->Device)
+			{
+				input->Device->SuspendCallbacks();
+				input->Arp->ResetAfterSuspend();
+			}
 	_ReleaseHeldLiveMidi();
 	_PublishEmptyRigInputDispatch();
 }
@@ -970,6 +983,11 @@ void MidiRouter::_PublishRigInputDispatch(std::shared_ptr<const engine::RigSnaps
 		}
 	}
 
+	const auto& binding = published->Snapshot->Rig.User.Midi;
+	if (midiInputs)
+		for (const auto& input : *midiInputs)
+			if (input) input->Arp->Bind(published->Revision,
+				input->ConfiguredName == binding.ArpDevice ? binding.ArpCC : 128u);
 	_rigInputDispatch.store(published, std::memory_order_release);
 	if (_liveMidiDispatchNotification)
 		_liveMidiDispatchNotification->RigRevision.store(published->Revision, std::memory_order_release);
@@ -1334,12 +1352,12 @@ void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& s
 			{
 				const auto triggerEvent = DeriveStationEvent(ingress,
 					_channelOverrideTriggers.load(std::memory_order_acquire) ? ForcedChannelOverride() : 0u);
-				if (_TriggerLearnArmed() && queued.CallbackArrivalMicros > _triggerLearnStartMicros)
+				if (!queued.ReleaseOnly && _TriggerLearnArmed() && queued.CallbackArrivalMicros > _triggerLearnStartMicros)
 					if (auto binding = io::TriggerBindingLearn::Midi(input->ConfiguredName, triggerEvent))
 						_ObserveTriggerLearn(std::move(*binding), ingress.Channel());
 
 				_DispatchMidiTriggerEvent(*input, triggerEvent, ingress.Channel(), queued.EffectiveStationChannel,
-					queued.EventSteadyMicros, userConfig, audioParams, dispatchState, lost);
+					queued.EventSteadyMicros, userConfig, audioParams, dispatchState, lost, queued.ReleaseOnly);
 			}
 			else if (_manualRouting)
 			{
@@ -1349,6 +1367,7 @@ void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& s
 						{engine::TRIGGER_MIDI, value, state, value, input->ConfiguredName,
 							queued.EventSteadyMicros, ingress.sampleOffset, queued.EffectiveStationChannel});
 			}
+			if (queued.ReleaseOnly) continue;
 			const auto msgType = ingress.MessageType();
 			if (_loggingVerbose && (msgType == midi::MidiEvent::NoteOn || msgType == midi::MidiEvent::NoteOff))
 			{
@@ -1563,7 +1582,7 @@ void MidiRouter::_DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
 	std::int64_t eventSteadyMicros,
 	const io::UserConfig& userConfig,
 	const audio::AudioStreamParams& audioParams,
-	const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost)
+	const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost, bool releaseOnly)
 {
 	if (!routes) return;
 	base::Action triggerAction;
@@ -1594,11 +1613,11 @@ void MidiRouter::_DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
 			_manualRouting->Route(routes->Revision, engine::TRIGGER_INPUT_JOB,
 				{engine::TRIGGER_MIDI, value, state, engine::Trigger::MidiValueOnChannel(value, physicalChannel),
 					endpoint.ConfiguredName, eventSteadyMicros, event.sampleOffset, effectiveStationChannel},
-				true, gateOpen && !lost,
+				!releaseOnly, gateOpen && !lost,
 				[&](auto* recipients) { dispatchNormal(recipients, false); },
 				[&](auto* recipients) { dispatchNormal(recipients, true); });
 	}
-	else if (gateOpen) dispatchNormal(nullptr, false);
+	else if (gateOpen && !releaseOnly) dispatchNormal(nullptr, false);
 }
 
 std::uint64_t MidiRouter::_PackLiveMidiInputConfig(std::uint32_t generation,
@@ -1691,7 +1710,17 @@ void MidiRouter::_DispatchAvailableLiveMidi() noexcept
 		for (const auto& input : *midiInputs)
 		{
 			LiveMidiIngressEvent candidate{};
-			if (!input || !input->LiveIngress.Peek(candidate))
+			if (!input) continue;
+			const auto drops = input->LiveIngress.DroppedCount();
+			if (drops != input->LastLiveDrops)
+			{
+				input->LastLiveDrops = drops;
+				const auto routes = _rigInputDispatch.load(std::memory_order_acquire);
+				if (routes && input->DeviceSlot < routes->LiveMidi.RecipientsByDeviceSlot.size())
+					for (const auto& recipient : routes->LiveMidi.RecipientsByDeviceSlot[input->DeviceSlot])
+						if (recipient.Station) recipient.Station->LiveArpeggiator().LoseDevice(input->ConfiguredName);
+			}
+			if (!input->LiveIngress.Peek(candidate))
 				continue;
 
 			if (!selectedInput
@@ -1711,6 +1740,10 @@ void MidiRouter::_DispatchAvailableLiveMidi() noexcept
 		LiveMidiIngressEvent dispatchedEvent{};
 		if (!selectedInput->LiveIngress.Pop(dispatchedEvent))
 			continue;
+		// Quarantine attacks from before the loss. Dry releases must still drain.
+		if (dispatchedEvent.Drops != selectedInput->LastLiveDrops &&
+			(dispatchedEvent.Event.IsNoteOn() || (dispatchedEvent.Event.MessageType() == 0xb0 &&
+				dispatchedEvent.Event.data1 == 64 && dispatchedEvent.Event.data2 >= 64))) continue;
 
 		const auto routes = _rigInputDispatch.load(std::memory_order_acquire);
 		if (!routes || !routes->AcceptsPhysicalMidi(dispatchedEvent.RigRevision)
@@ -1740,7 +1773,7 @@ void MidiRouter::_DispatchAvailableLiveMidi() noexcept
 				continue;
 
 			hasRecipient = true;
-			const auto queued = recipient.Station->TryEnqueueImmediateLiveMidi(dispatchedEvent.Event);
+			const auto queued = recipient.Station->TryEnqueueImmediateLiveMidi(dispatchedEvent.Event, selectedInput->ConfiguredName);
 			if (_loggingVerbose)
 			{
 				std::cout << "[MIDI Live] device=\"" << selectedInput->ConfiguredName
@@ -1762,4 +1795,13 @@ void MidiRouter::_DispatchAvailableLiveMidi() noexcept
 
 	if (_liveMidiDispatchNotification && _liveMidiDispatchNotification->WorkEvent)
 		SetEvent(_liveMidiDispatchNotification->WorkEvent);
+}
+
+midi::MidiRouter::ArpPorts midi::MidiRouter::TeachingInputs() const
+{
+	ArpPorts ports;
+	if (const auto endpoints = _midiInputs.load())
+		for (const auto& endpoint : *endpoints)
+			if (endpoint) ports.emplace_back(endpoint->ConfiguredName, endpoint->Arp);
+	return ports;
 }

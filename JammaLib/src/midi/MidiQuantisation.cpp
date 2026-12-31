@@ -72,7 +72,7 @@ void MidiQuantisation::QuantiseEvents(const MidiEvent* src,
 	std::uint32_t loopLength,
 	std::uint32_t stepSamps,
 	MidiEvent* dst,
-	std::int32_t phaseOffsetSamps) noexcept
+	std::int32_t phaseOffsetSamps)
 {
 	if (nullptr == src || nullptr == dst || 0u == eventCount)
 		return;
@@ -96,7 +96,7 @@ std::vector<MidiQuantisation::NoteSpan> MidiQuantisation::ProjectNotes(const Mid
 	std::size_t count, std::uint32_t length, const MidiQuantisationSettings& settings, std::uint64_t transport)
 {
 	std::vector<NoteSpan> spans;
-	if (!source || !length) return spans;
+	if (!source || !length || !count) return spans;
 	std::vector<std::vector<std::size_t>> pending(MidiEvent::PairingSlotCount),
 		crossing(MidiEvent::PairingSlotCount), releases(MidiEvent::PairingSlotCount);
 	std::array<std::size_t, MidiEvent::PairingSlotCount> read{};
@@ -171,7 +171,7 @@ std::vector<MidiQuantisation::NoteSpan> MidiQuantisation::ProjectNotes(const Mid
 
 void MidiQuantisation::BuildPlaybackEvents(const MidiEvent* src, std::size_t eventCount,
 	std::uint32_t loopLength, const MidiQuantisationSettings& settings,
-	std::uint64_t transportStartSamps, MidiEvent* dst, bool sort) noexcept
+	std::uint64_t transportStartSamps, MidiEvent* dst, bool sort)
 {
 	if (!src || !dst || !eventCount) return;
 	std::memcpy(dst, src, eventCount * sizeof(MidiEvent));
@@ -205,7 +205,7 @@ void MidiQuantisation::BuildQuantisedPlaybackEvents(const MidiEvent* src,
 	std::uint32_t loopLength,
 	std::uint32_t stepSamps,
 	MidiEvent* dst,
-	std::int32_t phaseOffsetSamps) noexcept
+	std::int32_t phaseOffsetSamps)
 {
 	QuantiseEvents(src, eventCount, loopLength, stepSamps, dst, phaseOffsetSamps);
 	MidiNote::SortMidiEvents(dst, eventCount);
@@ -244,7 +244,7 @@ std::int64_t MidiQuantisation::BoundarySampleAt(std::int64_t index,
 void MidiQuantisation::BuildQuantisedPlaybackEvents(const MidiEvent* src,
 	std::size_t eventCount, std::uint32_t loopLength,
 	const MidiQuantisationSettings& settings, std::uint64_t transportStartSamps,
-	MidiEvent* dst, bool sort) noexcept
+	MidiEvent* dst, bool sort)
 {
 	BuildPlaybackEvents(src, eventCount, loopLength, settings, transportStartSamps, dst, sort);
 }

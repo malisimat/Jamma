@@ -48,6 +48,27 @@ static GuiRackParams MakeRackParams(unsigned int width = 200, unsigned int heigh
 	return params;
 }
 
+TEST(GuiRack, RecordedArpFitsBetweenCompactFaderAndVstRack)
+{
+	auto params = MakeRackParams(200, 20);
+	params.EnableVstControl = params.EnableVstRack = true;
+	GuiRack rack(params);
+	const auto minimum = rack.ConstrainHeight(1);
+	const auto vst = rack.VstRack();
+	const auto slider = rack.GetMasterSlider();
+	const auto original = slider->Position().Y;
+	rack.SetArpRowVisible(true);
+	rack.SetSize({200, 1});
+	EXPECT_EQ(minimum + gui::GuiButtonParams::DefaultHeight + GuiRack::ArpGap, rack.GetSize().Height);
+	EXPECT_GE(slider->GetSize().Height, 47u);
+	EXPECT_EQ(original, slider->Position().Y - GuiRack::ArpGap - int(gui::GuiButtonParams::DefaultHeight));
+	EXPECT_EQ(original, vst->Position().Y + int(vst->GetSize().Height));
+	rack.SetArpRowVisible(false);
+	EXPECT_EQ(original, slider->Position().Y);
+	EXPECT_EQ(minimum, rack.ConstrainHeight(1));
+	EXPECT_EQ(minimum, rack.GetSize().Height);
+}
+
 TEST(GuiRack, CompactConstructionAndResizeKeepScaleAnchorsDistinct)
 {
 	GuiRack rack(MakeRackParams(200, 20));

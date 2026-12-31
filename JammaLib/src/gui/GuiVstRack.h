@@ -104,6 +104,7 @@ namespace gui
 		std::shared_ptr<GuiButton> SlotButton(std::size_t index) const;
 		std::shared_ptr<GuiButton> SlotControl(std::size_t index, Command::Kind operation) const;
 		unsigned int BottomExtension() const noexcept;
+		unsigned int BottomInset() const noexcept { return _bottomInset; }
 		void SetBottomInset(unsigned int height);
 		void SetAvailableExtension(unsigned int height);
 		bool HasSlotMove() const noexcept { return _slotMove.has_value(); }

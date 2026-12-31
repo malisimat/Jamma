@@ -500,7 +500,7 @@ ActionResult QuantiserController::_UpdateFractionDrag(TouchMoveAction action)
 		auto settings = take->MidiQuantisation();
 		settings.Enabled = true;
 		settings.Fraction = fraction;
-		take->SetMidiQuantisation(settings);
+		take->TryEditMidiGrid(settings);
 	}
 
 	for (const auto& loop : _fractionMidiTargets)

@@ -2311,7 +2311,7 @@ TEST(TriggerLearnController, AtomicDraftPreservesImportedRowsRestoresAttemptsAnd
         EXPECT_TRUE(draft.Bindings().empty());
         Draft cancelled(imported); EXPECT_EQ(imported, cancelled.Bindings()); // Outer Cancel discards the entire draft owner.
     }
-    for (const auto key : {8u,9u,13u,16u,17u,18u,27u,32u,33u,34u,45u,69u,112u,120u,122u,123u,192u,219u})
+    for (const auto key : {8u,9u,13u,16u,17u,18u,27u,32u,33u,34u,45u,69u,112u,120u,121u,122u,123u,192u,219u})
         EXPECT_FALSE(io::TriggerBindingLearn::KeyboardAllowed(key));
     EXPECT_TRUE(io::TriggerBindingLearn::KeyboardAllowed(65u));
     auto rig = io::RigFile::FromStream(std::stringstream(io::RigFile::DefaultJson)).value();

@@ -167,7 +167,7 @@ namespace midi
 			std::uint32_t loopLength,
 			std::uint32_t stepSamps,
 			MidiEvent* dst,
-			std::int32_t phaseOffsetSamps = 0) noexcept;
+			std::int32_t phaseOffsetSamps = 0);
 
 		// Build the canonical quantised event view used by playback and rendering.
 		// This is intended for non-realtime publication paths; callers still own
@@ -175,14 +175,14 @@ namespace midi
 		// Equivalent to shifting events and grid together before snapping.
 		static void BuildPlaybackEvents(const MidiEvent* src, std::size_t eventCount,
 			std::uint32_t loopLength, const MidiQuantisationSettings& settings,
-			std::uint64_t transportStartSamps, MidiEvent* dst, bool sort = true) noexcept;
+			std::uint64_t transportStartSamps, MidiEvent* dst, bool sort = true);
 
 		static void BuildQuantisedPlaybackEvents(const MidiEvent* src,
 			std::size_t eventCount,
 			std::uint32_t loopLength,
 			std::uint32_t stepSamps,
 			MidiEvent* dst,
-			std::int32_t phaseOffsetSamps = 0) noexcept;
+			std::int32_t phaseOffsetSamps = 0);
 
 		static void BuildQuantisedPlaybackEvents(const MidiEvent* src,
 			std::size_t eventCount,
@@ -190,7 +190,7 @@ namespace midi
 			const MidiQuantisationSettings& settings,
 			std::uint64_t transportStartSamps,
 			// False retains source event indices for UI target attribution.
-			MidiEvent* dst, bool sort = true) noexcept;
+			MidiEvent* dst, bool sort = true);
 	};
 
 	// Per-LoopTake / per-MidiLoop quantisation settings. Non-destructive: applied

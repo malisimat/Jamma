@@ -92,6 +92,9 @@ outside the console; the loop editor consumes contextual key input.
 | **Sync to server (Timing settings)** | Cancel local tempo intent and follow a fresh observation of current server timing |
 | **Ctrl+Shift+E** | Open the first VST editor on that hovered target |
 | Hold **`** or **numpad 0** | Reveal routing cables |
+| **F10** | Start or finish [ARP Learn](#teach-a-midi-part-an-arpeggio) unless a Rig trigger owns F10 |
+| Hold **F11** | Solo the selection at the current depth |
+| Hold **F12** | Peek at the item under the pointer at the current depth |
 | **F1–F9** | Recall a mute group, or capture an empty slot |
 | **Shift+F1–F9** | Store/overwrite a mute group |
 | **Alt+F1–F9** | Clear a mute group |
@@ -109,6 +112,134 @@ empty row, F1 captures the first group; F2–F9 do nothing. Digits continue thro
 normal routing to configured triggers. On either group row, click recalls or
 stores, Shift-click overwrites and Alt-click clears. The **+** button captures
 into the first empty slot. Selection groups use mouse controls.
+
+Solo and Peek respect existing mutes. An empty target is silent. Peek takes
+priority while both are held. Release F12 to hear the latest Solo selection,
+then release F11 to return to the current mix, including any mute changes.
+Existing Rig bindings take priority over all three keys. With global keyboard
+capture, Solo and Peek can continue across a focus change. Quick Learn uses
+the performance window.
+
+### Teach a MIDI part an arpeggio
+
+After a MIDI recording with notes, one **ARP** button follows its take across
+camera views. Look below the master fader and above the VST header on
+the take or Station rack. Near the bottom edge, look beside the rack
+or above the fader. While Ctrl hides the shortcut, use the grid's **×** to close it.
+If you pan past the take, the button stays at the edge of the view. Hover
+to check the target in the status area.
+
+Select an older take at Take depth or a specific MIDI loop at Loop depth to
+move the button there. Clear selection to return to the latest recording.
+After loading a session with MIDI notes, click **ARP** to choose a stream
+if there is no selection or recent recording.
+
+Click **ARP** to open the grid. If several streams share a take, hover the
+small grid icons to identify the stream, then click one. A new stream with a
+connected keyboard starts Learn and offers a rising three-step phrase.
+An existing phrase opens with Learn off so you can keep playing. Release
+the keys and sustain pedal, then click the red circle to start or finish Learn.
+All connected keyboards wired to this Station participate. During Learn
+their teaching notes also stop reaching other Stations that share those inputs.
+Right-click the bottom rest lane of a saved step to replace it. Right-clicking
+an empty pitch cell adds a strike.
+
+Click **ARP** again to finish and close the grid. Outside Learn, edits apply
+immediately and **×** closes the grid. In Learn, **×** or **Esc** cancels the
+unfinished lesson. Hover an icon for its function in the status bar.
+**F10** and the [Rig footswitch](midi-trigger-mapping.md#arp-footswitch)
+start Learn on the latest recording regardless of selection.
+
+The number beside **×** is the phrase length. Drag up to add rests or down
+to shorten the phrase. Zero clears it. The grid always has one spare column
+until the 32-step limit. A three-step phrase shows four columns and an
+empty phrase shows just one. The spare column adds no time.
+
+**Right-click** or **Shift-click** a strike to cycle through short, medium and long gates
+(25%, 50% and 100% of a step). Shift-click an empty note cell to add a
+strike at the current gate. Short strikes are circles. Longer strikes
+widen into rounded bars that fill the cell at 100%.
+The four gate bars dim while overrides exist. Click them to advance the
+gate and apply it to all strikes, clearing every override.
+
+**Alt-click** a column to remove it and slide later steps left.
+**Right-drag** a strike up or down to adjust its velocity. A taller strike
+means a stronger attack. Outside Learn you hear changes as you drag.
+Releasing sets the velocity for new strikes.
+
+The grid shows the saved phrase. Click a cell to add a note at the current velocity (initially 80),
+or click a strike to remove it. Stack strikes in one column to play them together.
+The first row above the bottom plays the lowest pitch. Each higher row
+selects the next pitch. Click the bottom row to make the whole step a rest.
+Emptied columns keep their time. **Backspace** trims the last step.
+Removing every note restores dry playback.
+
+You can edit with just the mouse. In Learn, playing a key first starts a fresh phrase.
+After a grid edit, keyboard shapes append to the draft. Finish with **ARP**
+before saving the session to keep the pattern on this stream.
+
+Play C, D, C♯ and B, lifting each key before the next. These four steps play
+the lowest, third and second pitches of each recorded chord, then a rest.
+The eleven keys C through B♭ select positions in ascending chromatic order,
+in any octave. Overlap fingers to build one step. Each position keeps its
+strongest attack in that shape. Mixing B with other notes discards the shape.
+Take as long as you like. **Backspace** removes a pending shape or the last
+step. **Esc** cancels. A phrase holds up to 32 steps.
+
+Press **ARP** again to include any held shape and return the keyboard to live
+play. The pattern follows the loop phase and affects all layers fed by that
+stream. Use the grid's power icon to hear the original performance.
+**Ctrl+Z** in the performance window undoes a phrase edit. Unfreeze a printed
+destination before changing its pattern.
+
+Drag **DIV** below the grid up or down from whole to 1/32. Each accepted
+change takes effect immediately and survives Esc. If a stream is too dense,
+the take keeps its previous DIV. Each cell advances one step,
+even with snapping off. This changes every ARP on the take and may also
+resnap inherited source notes. See [MIDI editing](loop-grid-editor.md#midi-editing)
+for gate and single-step changes.
+
+### Play and record with Live ARP
+
+Wire a MIDI keyboard to a Station and load an instrument. At Station depth,
+click **Live** between the master fader and the Station name.
+If space is tight, look below the rack. The button lights up and the grid
+opens. Hold three keys to hear the default rising phrase at 75% gate.
+Higher ranks repeat the chord in higher octaves. Click **Live** again to switch it off.
+
+Live grid edits apply as you click. The keyboard keeps playing until you
+click the red Learn circle. Click it again to apply the lesson and resume
+playing. **×** closes the grid and leaves Live running. Right-click a lit
+**Live** to reopen its grid without interrupting playback.
+
+All MIDI keyboards wired to this Station can play and teach the phrase.
+Live runs it independently for each keyboard and channel, matching the
+recorded streams. The sixteen-dot icon cycles from all channels through
+individual channels. Other channels play dry. The Station's usual routing
+chooses the instrument. The four bars adjust gate while you hold a chord.
+
+Right-click a recorded **ARP** button to copy its saved phrase, gate and
+take DIV to Live on that Station with retrigger enabled. You can mute,
+edit or delete the loop without changing Live.
+
+- **Retrig** plays step one at the next grid boundary after the first key
+  goes down. Overlap keys to keep the phrase running. Sustain keeps released
+  notes in the chord until pedal up. Release everything to restart.
+  Retrig samples the unsnapped chord so late notes wait for the next cell.
+  Bypassing the phrase restores normal note snapping.
+- **Cont.** keeps counting through gaps. Existing recorded phrases use this
+  mode by default. The arrow with a start line switches modes in the grid.
+
+Before the first master, Live ARP runs at 120 BPM. Tap **Space** to set the
+preview tempo. When you finish the first take, Jamma fits the nearest whole
+beat count to its length. Once a musical clock is available the arp follows it.
+
+A new recording keeps your original MIDI notes and sustain on the matching
+input. It copies the live phrase and its starting position when recording
+begins. DIV belongs to the new take and is shared by its streams. Subsequent
+edits are independent. Live ARP stays on for the next part. Overdubs retain
+their source phrase. Saved takes keep their patterns. Live arming lasts for
+the current session.
 
 ### Selection and mouse/touch gestures
 
@@ -201,6 +332,22 @@ busy, the whole request can be declined. Review the targets and retry.
 
 Trigger **+** adds a trigger and **x** asks to delete it. Click input cards to
 inspect full identities; Esc closes popups.
+
+### Record MIDI without a keyboard
+
+1. Load a VST instrument on a local Station and check which MIDI channel feeds it.
+2. Click **Trigger +** and drag the trigger's output to that Station. Leave both
+   audio and MIDI inputs unwired. The card shows **Blank MIDI**.
+3. Click the trigger's **Activate** pedal to start and click again after the
+   desired number of bars. The take records the duration with 16 empty channels.
+4. Select the take, press **E**, set **CHANNEL** to the instrument's channel,
+   then left-drag on the [MIDI grid](loop-grid-editor.md#midi-editing) to draw notes.
+   Press **Esc** to return to the Station.
+
+An audio input makes the trigger record audio. A wired MIDI source keeps its
+own channels even when disconnected, so you can draw notes there too.
+
+### Route cables
 
 Hover sockets/cables or hold **`** to reveal routing. Left-drag a socket or cable
 end to a compatible socket to wire/move it. Drop an existing end on empty space

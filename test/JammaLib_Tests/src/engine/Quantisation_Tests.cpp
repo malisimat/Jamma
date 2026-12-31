@@ -889,6 +889,23 @@ TEST(Quantisation, MidiGridsFollowTakePickerHeightsAndUseTakeHeight)
     EXPECT_FLOAT_EQ(72.0f, visuals[1].HalfHeight);
 }
 
+TEST(Quantisation, PreMasterTapUsesDeviceTimeEvenWithPlaybackHistory)
+{
+    for (double rate : { .5, 1., 1.5 })
+    {
+        auto station = std::make_shared<QuantisationContractStation>();
+        station->LiveArpeggiator().Set(midi::LiveArpSettings::Rising("Keys"));
+        engine::Quantiser quantiser;
+        quantiser.SetClock(std::make_shared<utils::Timer>());
+        audio::PlaybackRateHistory history(16);
+        for (unsigned start = 0; start < 24000; start += 4000)
+            ASSERT_TRUE(history.Append(start, { rate, rate, 1., 4000u }));
+        quantiser.HandleTapTempo(0u, 48000u, { station }, io::UserConfig{}, false, &history);
+        ASSERT_TRUE(quantiser.HandleTapTempo(24000u, 48000u, { station }, io::UserConfig{}, false, &history));
+        EXPECT_DOUBLE_EQ(24000., station->LiveArpeggiator().Preview(24000, 48000).SamplesPerBeat);
+    }
+}
+
 TEST(Quantisation, SoleMidiTapPublishesGridWithoutRewritingSourceLength)
 {
     auto take = MakeQuantisationContractTake("midi-master", 96001ul);

@@ -906,6 +906,7 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	midiState.QuantisationTransportStartSamps = 777u;
 	auto& empty = midiState.Streams.emplace_back();
 	empty.Id = "unused-input";
+	empty.Arp = midi::ArpPattern::Rising(1);
 	empty.Channel = 2u;
 	empty.Device = "keyboard";
 	empty.Loop.LoopLengthSamps = 97u;
@@ -918,6 +919,11 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	midiStream.Loop.Events[0] = MidiEvent::MakeNoteOn(40u, 0u, 60u, 91u);
 	midiStream.Loop.Events[1] = MidiEvent::MakeNoteOn(40u, 0u, 64u, 92u);
 	midiStream.Loop.Events[2] = MidiEvent::MakeNoteOff(50u, 0u, 60u);
+	midi::ArpPattern phrase;
+	phrase.Count = 2;
+	phrase.Gate = 50;
+	phrase.Steps[0] = {3, {40, 110}};
+	midiStream.Arp = phrase;
 	midiState.Streams.push_back(std::move(midiStream));
 	ASSERT_TRUE(firstTake->RestoreMidiFromExport(midiState));
 	firstTake->AddLoop(IoSessionExporterTest::MakeAudioLoop(43u, 0u, 13u));
@@ -1004,6 +1010,8 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	ASSERT_TRUE(silent);
 	EXPECT_EQ(321u, silent->AutomationGlobalSampleOrigin);
 	EXPECT_TRUE(silent->Events.empty());
+	EXPECT_EQ(midi::ArpPattern::Rising(1), savedTake.MidiStreams[0].Arp);
+	EXPECT_EQ(phrase, savedTake.MidiStreams[1].Arp);
 
 	std::ifstream midiFile(dir / savedTake.MidiStreams[1].SidecarPath, std::ios::binary);
 	ASSERT_TRUE(midiFile);
@@ -1033,6 +1041,8 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	EXPECT_EQ(13ul, restoredTake.value()->GetLoops()[0]->BodyPlayIndex());
 	ASSERT_EQ(2u, restoredTake.value()->GetMidiLoops().size());
 	EXPECT_EQ("unused-input", restoredTake.value()->GetMidiLoops()[0]->Id());
+	EXPECT_EQ(midi::ArpPattern::Rising(1), restoredTake.value()->GetMidiLoops()[0]->Arp());
+	EXPECT_EQ(phrase, restoredTake.value()->GetMidiLoops()[1]->Arp());
 	MidiEvent restoredEvent{};
 	ASSERT_TRUE(restoredTake.value()->GetMidiLoops()[1]->TryGetEvent(0u, restoredEvent));
 	EXPECT_EQ(40u, restoredEvent.sampleOffset);
