@@ -45,6 +45,13 @@ struct LiveArpSettings::Keyboard
 			DirectPedal = false;
 		}
 	};
+	struct Tick
+	{
+		std::atomic<std::uint32_t> Frame{};
+		std::array<std::atomic<std::uint8_t>, 16> Steps{};
+	};
+	std::array<Tick, 512> History{};
+	std::atomic<std::uint64_t> Written{};
 	std::array<Voice, 16> Channels{};
 	std::array<std::atomic<std::uint32_t>, 16> Attack{};
 	std::array<std::atomic<std::uint64_t>, 16> Phase{};
@@ -166,7 +173,27 @@ ArpPattern LiveArp::Capture(const LiveArpSettings& settings, unsigned channel, s
 	const auto revision = (settings.TimingRevision << 32) | _epoch.load();
 	const auto phase = keyboard.Phase[channel].load();
 	const auto period = _cellSamples.load();
-	if (_phaseRevision.load() != revision || _sequence.load() != sequence || period <= 0) return result;
+	if (_phaseRevision.load() != revision || period <= 0) return result;
+	// A delayed START may refer to a different chord or tempo. Use the
+	// first actual tick on or after the edge, including a rounded boundary.
+	const auto written = keyboard.Written.load();
+	std::optional<unsigned> historical;
+	for (auto i = written; i && written - i < keyboard.History.size(); --i)
+	{
+		const auto& tick = keyboard.History[(i - 1) % keyboard.History.size()];
+		const auto distance = MidiSampleDelta(tick.Frame.load(), start);
+		if (distance < 0) break;
+		historical = tick.Steps[channel].load();
+		if (!distance) break;
+		if (written - i + 1 == keyboard.History.size()) return result;
+	}
+	if (_sequence.load() != sequence) return result;
+	if (historical)
+	{
+		result.StartStep = *historical % result.Count;
+		result.FirstCellDelay = 0;
+		return result;
+	}
 	const auto delta = MidiSampleDelta(start, static_cast<std::uint32_t>(phase));
 	// Round the boundary, not the period. A 5512.5-frame grid alternates
 	// short and long cells, and a recording can start exactly on either.
@@ -305,6 +332,13 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 		}
 	if (settings->_starter) settings->_starter->FinishIfReleased(*settings->_keyboards);
 	if (!running) return;
+	if (_phaseRevision.load() != ((settings->TimingRevision << 32) | epoch))
+	{
+		_sequence.fetch_add(1);
+		_phaseRevision.store(0);
+		for (auto& keyboard : *settings->_keyboards) keyboard.Written.store(0);
+		_sequence.fetch_add(1);
+	}
 	const auto divisor = MidiQuantisation::Divisor(settings->Fraction);
 	_start = start;
 	_period = std::max(1.0, clock.SamplesPerBeat / divisor);
@@ -389,6 +423,17 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 		const auto next = _start + static_cast<std::uint32_t>(std::floor(DeviceFrame(_next) + .5));
 		_cellStart = at;
 		_cellLength = next - at;
+		_sequence.fetch_add(1);
+		for (auto& keyboard : *_block->_keyboards)
+		{
+			const auto written = keyboard.Written.load(std::memory_order_relaxed);
+			auto& tick = keyboard.History[written % keyboard.History.size()];
+			tick.Frame.store(at, std::memory_order_relaxed);
+			for (unsigned ch = 0; ch < 16; ++ch)
+				tick.Steps[ch].store(static_cast<std::uint8_t>(keyboard.Channels[ch].Step), std::memory_order_relaxed);
+			keyboard.Written.store(written + 1, std::memory_order_relaxed);
+		}
+		_sequence.fetch_add(1);
 		for (unsigned ch = 0; ch < 16; ++ch) Release(ch, at, sink, true);
 		for (auto& keyboard : *_block->_keyboards)
 			for (unsigned ch = 0; ch < 16; ++ch)

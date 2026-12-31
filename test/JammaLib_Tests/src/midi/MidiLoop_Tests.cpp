@@ -1342,6 +1342,27 @@ TEST(LiveArp, RateRampCrossingsAndGatesAreIndependentOfBlockSize)
 	}
 }
 
+TEST(LiveArp, DelayedStartUsesEarlierChordDespiteRetriggerAndTempoChange)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.ReplacePattern(midi::ArpPattern::Rising(3));
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink;
+	const auto revision = player.InputRevision("Keys", 0);
+	player.Begin({0, 400}, 0, 1, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 100), revision, sink));
+	player.Advance(120, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOff(120, 0, 60), revision, sink));
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(160, 0, 65, 100), revision, sink));
+	player.End(200, sink);
+	player.Begin({.5, 200}, 200, 1, sink);
+	player.End(270, sink);
+	EXPECT_EQ(1u, player.Capture(*player.Settings(), 0, 100).StartStep);
+	EXPECT_EQ(0u, player.Capture(*player.Settings(), 0, 200).StartStep);
+	EXPECT_EQ(1u, player.Capture(*player.Settings(), 0, 250).StartStep);
+}
+
 TEST(LiveArp, FractionalGridCaptureRejectsStaleSettingsAndQueuedAttacks)
 {
 	midi::LiveArp player;
