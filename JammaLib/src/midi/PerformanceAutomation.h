@@ -32,6 +32,11 @@ namespace midi
 		};
 		void Pin(std::uint64_t ticket, std::shared_ptr<engine::LoopTake> take, unsigned origin, unsigned length);
 		void Release(std::uint64_t ticket);
+		bool Pinned(std::uint64_t ticket) const
+		{
+			const auto timing = _timing[ticket % capacity].load();
+			return timing && timing->Ticket == ticket;
+		}
 		void Applied(std::uint64_t ticket, unsigned start, unsigned frame) noexcept;
 		void Collect();
 		void Prune(const std::vector<std::shared_ptr<engine::Station>>& stations);

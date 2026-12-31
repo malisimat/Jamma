@@ -109,8 +109,10 @@ acknowledges opaque movement tickets through a single-producer receipt queue.
 The acknowledgement time is the gain edge frame or the final frame of the
 parameter block. The callback never edits curves or transfers owning handles.
 Each movement pins its own timing by exact ticket in 2,048 slots. A stale
-or overwritten receipt cannot borrow a different Take. The port queues
-drop the newest event on overflow. Per plug-in, up to 64 distinct pending
+or overwritten receipt cannot borrow a different Take. On port overflow the FIFO drops the newest event and reports the loss.
+Reserved absolute controls additionally retain their last position per route
+revision for live pickup at the next pump, without an Insert ticket. Relative
+deltas and unregistered controls have no synthetic recovery. Per plug-in, up to 64 distinct pending
 native parameters coalesce to their last values. A full set rejects new
 destinations. Send edges keep separate timestamps. Overflow retains the
 latest live gain without recording a synthetic point.

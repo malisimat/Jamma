@@ -91,6 +91,12 @@ namespace midi
 			return true;
 		}
 
+		// Consumer only. The producer cannot reclaim a cell until Pop.
+		const value_type& At(std::size_t offset) const noexcept
+		{
+			return _buffer[(_head.load(std::memory_order_relaxed) + offset) & Mask];
+		}
+
 		bool Empty() const noexcept
 		{
 			return _head.load(std::memory_order_acquire) == _tail.load(std::memory_order_acquire);

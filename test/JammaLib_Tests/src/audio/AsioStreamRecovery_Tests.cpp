@@ -965,6 +965,28 @@ TEST_F(FxPanelPersistenceTest, RemovingLastSlotSavesWithOppositeRackBindingOrNoP
 	EXPECT_TRUE(Errors.empty());
 }
 
+TEST_F(FxPanelPersistenceTest, SaveRejectsOnlyOutstandingRecordedEdges)
+{
+	auto& gain = Stations.front()->FxSend;
+	auto& receipts = Audio.Fx.Automation.Receipts;
+	auto take = Stations.front()->AddTake();
+	Stations.front()->CommitChanges();
+	receipts.Pin(1, take, 0, 128);
+	gain.Schedule(0.25f, 512, true, 1);
+	using Exporter = io::IoSessionExporter;
+	Exporter::ExportResult capture;
+	auto destination = Exporter::PrepareDestination(Directory.wstring(), true, capture);
+	auto publication = Exporter::CaptureForPublication(Stations, {}, Grid, io::JamFile::GlobalMidiQuantState::Off,
+		0., {}, Audio.GetStreamParams(), &Audio, Mutex, std::move(destination), nullptr, capture);
+	EXPECT_FALSE(publication);
+	EXPECT_NE(std::string::npos, capture.Error.find("Resume processing"));
+	receipts.Release(1);
+	gain.Schedule(0.5f, 520, false);
+	const auto saved = Save();
+	ASSERT_TRUE(saved);
+	EXPECT_FLOAT_EQ(saved->Stations.at(0).FxSend, 0.5f);
+}
+
 TEST_F(FxPanelPersistenceTest, UnavailableRackRepairsOneSlotAndPublishesSavedBypass)
 {
 	for (const bool master : {false, true})

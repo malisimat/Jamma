@@ -689,6 +689,12 @@ namespace io
 				appendError("FX A or Master changed during capture. Resume processing and retry Save.");
 				return false;
 			}
+			const auto pendingInsert = [&](const audio::SendGain& gain) {
+				if (!host || !gain.PendingInsertAfterDrain(host->Fx.Automation.Receipts)) return false;
+				appendError("A recorded send or trim is pending. Resume processing with FX A and the source enabled, then retry Save.");
+				return true;
+			};
+			if (host && (pendingInsert(host->Fx.Trim) || pendingInsert(host->Fx.MonitorSend))) return false;
 			if (vstState) for (const auto& rack : vstState->Racks)
 				for (const auto& slot : rack.Slots) if (slot.Plugin && slot.Plugin->ControlsPending())
 				{
@@ -778,6 +784,7 @@ namespace io
 				engine::FreezeOperation::CheckBeforeSave(*station);
 				io::JamFile::Station jamStation;
 				jamStation.Id = station->Id();
+				if (pendingInsert(station->FxSend)) return false;
 				jamStation.FxSend = station->FxSend.Value();
 				jamStation.Name = station->Name();
 				jamStation.StationType = 0;
@@ -821,6 +828,9 @@ namespace io
 						continue;
 					io::JamFile::LoopTake jamTake;
 					jamTake.Id = take->Id();
+					if (pendingInsert(take->FxSend)) return false;
+					for (const auto& loop : take->GetLoops())
+						if (loop && pendingInsert(loop->FxSend)) return false;
 					jamTake.FxSend = take->FxSend.Value();
 					jamTake.Name = take->Id();
 					jamTake.Muted = take->Tweakable::IsMuted();

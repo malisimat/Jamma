@@ -11,7 +11,7 @@ void SendGain::Schedule(float gain, std::uint32_t sample, bool insert, std::uint
 	if (!std::isfinite(gain)) return;
 	const auto serial = (_latest.load(std::memory_order_relaxed) >> 32) + 1;
 	const auto word = (serial << 32) | std::bit_cast<std::uint32_t>(std::clamp(gain, 0.f, 1.f));
-	if (!_edges.Push({word, sample, insert ? ticket : 0, manual})) _overflowTime.store((serial << 32) | sample);
+	if (!_edges.Push({word, sample, insert ? ticket : 0, manual})) _overflowTime.store(manual ? (serial << 32) | sample : 0);
 	_latest.store(word, std::memory_order_release);
 }
 
@@ -23,11 +23,29 @@ void SendGain::Render(float* envelope, unsigned int frames, unsigned int ramp, s
 		while (at < end) envelope[at++] = Next(_applied, ramp);
 	};
 	Edge edge{};
-	bool first = true;
-	for (auto left = _edges.Size(); left && _consumed != latest && _edges.Peek(edge); --left)
+	// Manual events carry real clock samples, including zero at wrap.
+	// Non-manual Set() calls take effect immediately.
+	auto left = _edges.Size();
+	// Preserve spacing within a late throw, bounded by the first real
+	// deadline. Never rebase the block clock or move a current edge.
+	std::uint32_t lateOrigin = start;
+	unsigned lateLimit = frames ? frames - 1 : 0;
+	if (!_resumed && left && _edges.Peek(edge) && edge.Manual && static_cast<std::int32_t>(edge.Sample - start) < 0)
+	{
+		lateOrigin = edge.Sample;
+		for (std::size_t i = 1; i < left; ++i)
+		{
+			const auto& next = _edges.At(i);
+			const auto offset = next.Manual ? static_cast<std::int32_t>(next.Sample - start) : 0;
+			if (offset < 0) continue;
+			lateLimit = std::min(lateLimit, static_cast<unsigned>(offset));
+			break;
+		}
+	}
+	for (; left && _consumed != latest && _edges.Peek(edge); --left)
 	{
 		if (static_cast<std::int32_t>((edge.Word >> 32) - (latest >> 32)) > 0) break;
-		if (edge.Sample && static_cast<std::int32_t>(edge.Sample - start) >= static_cast<std::int32_t>(frames))
+		if (edge.Manual && static_cast<std::int32_t>(edge.Sample - start) >= static_cast<std::int32_t>(frames))
 		{
 			advance(frames);
 			return;
@@ -35,16 +53,19 @@ void SendGain::Render(float* envelope, unsigned int frames, unsigned int ramp, s
 		_edges.Pop(edge);
 		// A throw made while muted or hidden must not start a new tail
 		// or leave an Insert receipt on the first audible block.
-		if (_resumed && edge.Sample && static_cast<std::int32_t>(edge.Sample - start) < 0)
+		if (_resumed && edge.Manual && static_cast<std::int32_t>(edge.Sample - start) < 0)
 		{
 			_consumed = edge.Word;
 			_applied = std::bit_cast<float>(static_cast<std::uint32_t>(edge.Word));
 			continue;
 		}
-		if (edge.Sample && first && static_cast<std::int32_t>(edge.Sample - start) < 0) start = edge.Sample;
-		first = false;
-		const auto delta = edge.Sample ? static_cast<std::int32_t>(edge.Sample - start) : 0;
-		if (delta > 0) advance(std::min(frames - 1u, static_cast<unsigned int>(delta)));
+		const auto delta = edge.Manual ? static_cast<std::int32_t>(edge.Sample - start) : 0;
+		if (delta < 0)
+		{
+			const auto relative = static_cast<std::int32_t>(edge.Sample - lateOrigin);
+			if (relative > 0) advance(std::min(lateLimit, static_cast<unsigned>(relative)));
+		}
+		else advance(static_cast<unsigned>(delta));
 		midi::ControlBlock::Applied(edge.Ticket, static_cast<int>(at));
 		if (edge.Manual) _hold = ramp * 160;
 		_consumed = edge.Word;
@@ -52,7 +73,7 @@ void SendGain::Render(float* envelope, unsigned int frames, unsigned int ramp, s
 	}
 	const auto overflow = _overflowTime.load();
 	if (_consumed != latest && (overflow >> 32) == (latest >> 32) &&
-		static_cast<std::uint32_t>(overflow) && static_cast<std::int32_t>(overflow - start) >= static_cast<std::int32_t>(frames))
+		overflow && static_cast<std::int32_t>(overflow - start) >= static_cast<std::int32_t>(frames))
 	{
 		advance(frames);
 		return;

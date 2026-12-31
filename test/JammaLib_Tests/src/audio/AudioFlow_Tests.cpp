@@ -2639,6 +2639,104 @@ TEST(PerformanceKnobs, RestoredMasterParameterFollowsMomentaryCcAfterPickup)
 	EXPECT_NEAR(*plugin->Observed(id), 2.f / 127, 1.e-6f);
 }
 
+TEST(PerformanceKnobs, LateThrowsRespectCurrentDeadlinesAcrossWrapAndReplacement)
+{
+	audio::SendGain send;
+	std::array<float, 64> block{};
+	for (std::uint32_t start : {1000u, 8u, 0xfffffff0u})
+	{
+		send.ClearAfterDrain();
+		send.Schedule(1, start - 100, false);
+		send.Schedule(0, start - 30, false);
+		send.Schedule(0.5f, start + 12, false);
+		send.Schedule(0, start + 64, false);
+		send.Render(block.data(), 64, 1, start);
+		EXPECT_EQ(block[0], 1.f);
+		EXPECT_EQ(block[11], 1.f);
+		EXPECT_EQ(block[12], 0.5f);
+		EXPECT_EQ(block.back(), 0.5f);
+		EXPECT_TRUE(send.Pending());
+		send.Render(block.data(), 64, 1, start + 64);
+		EXPECT_EQ(block.front(), 0.f);
+	}
+	send.ClearAfterDrain();
+	send.Schedule(1.f, 0u, false);
+	send.Render(block.data(), 64, 1, 0xfffffff0u);
+	EXPECT_EQ(block[15], 0.f);
+	EXPECT_EQ(block[16], 1.f);
+	midi::PerformanceReceipts queue;
+	const auto take = MakeTake();
+	for (unsigned id = 1; id <= 3; ++id) queue.Pin(id, take, 100, 256);
+	send.Schedule(0.f, 90, true, 1);
+	send.Schedule(1.f, 110, true, 2);
+	send.Schedule(0.f, 160, true, 3);
+	{
+		midi::ControlBlock receiptBlock(queue, 100, 64);
+		send.Render(block.data(), 64, 1, 100);
+	}
+	for (const auto frame : {0, 10, 60})
+	{
+		midi::PerformanceReceipt receipt{};
+		ASSERT_TRUE(queue.Pop(receipt));
+		EXPECT_EQ(receipt.Frame, frame);
+	}
+	send.SeedAfterDrain(0.25f);
+	for (unsigned i = 0; i < 80; ++i) send.Schedule(1, 480000 + i, true, i + 1);
+	send.RestartAfterDrain(send.Value());
+	EXPECT_EQ(send.SavedValue, 0.25f);
+	EXPECT_FALSE(send.Pending());
+	send.Schedule(0, 3, false);
+	send.Render(block.data(), 64, 1, 0);
+	EXPECT_EQ(block[2], 1.f);
+	EXPECT_EQ(block[3], 0.f);
+	EXPECT_FALSE(send.Pending());
+}
+
+TEST(PerformanceKnobs, FullPortRecoversAbsoluteClosureInOrderWithoutAnInsertTicket)
+{
+	midi::KnobPort port;
+	midi::KnobProfile profile{{"device", 2, 20}, {"device", 2, 21, midi::KnobInput::Mode::Offset64}};
+	port.Configure(profile, "device");
+	std::atomic<std::uint64_t> sequence{0};
+	for (unsigned i = 0; i < 255; ++i)
+		ASSERT_TRUE(port.Route({1, 0xb2, 20, 127}, sequence, true));
+	ASSERT_TRUE(port.Route({2, 0xb2, 20, 3}, sequence, true));
+	ASSERT_TRUE(port.Route({3, 0xb2, 20, 0}, sequence, true));
+	ASSERT_TRUE(port.Route({4, 0xb2, 21, 65}, sequence, true));
+	EXPECT_EQ(port.Events.DroppedCount(), 3u);
+	port.BeginPump(100);
+	midi::KnobPort::Tick tick;
+	for (unsigned i = 0; i < 255; ++i)
+	{
+		ASSERT_TRUE(port.Peek(tick));
+		EXPECT_EQ(tick.Sequence, i + 1);
+		port.Consume(tick);
+	}
+	ASSERT_TRUE(port.Route({101, 0xb2, 20, 90}, sequence, false));
+	port.BeginPump(101);
+	ASSERT_TRUE(port.Peek(tick));
+	EXPECT_EQ(tick.Sequence, 257u);
+	EXPECT_EQ(tick.Event.data2, 0);
+	EXPECT_EQ(tick.Event.sampleOffset, 100u);
+	EXPECT_FALSE(tick.Insert);
+	port.Consume(tick);
+	ASSERT_TRUE(port.Peek(tick));
+	EXPECT_EQ(tick.Sequence, 259u);
+	port.Consume(tick);
+	EXPECT_FALSE(port.Peek(tick));
+
+	for (unsigned i = 0; i < 256; ++i)
+		ASSERT_TRUE(port.Route({102, 0xb2, 20, 30}, sequence, false));
+	port.BeginPump(102);
+	port.Configure(profile, "device");
+	port.BeginPump(103);
+	while (port.Peek(tick))
+	{
+		EXPECT_NE(tick.Revision, port.Revision);
+		port.Consume(tick);
+	}
+}
+
 TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 {
 	midi::PerformanceKnobs controls;
@@ -3873,6 +3971,73 @@ TEST(PerformanceKnobs, WiringUsesNewestTouchAndRestoreOnlyChangesTheMap)
 	EXPECT_TRUE(fx.Configuration.Controls.empty());
 }
 
+TEST(PerformanceKnobs, ClearingCancelsOnlyMatchingPendingReceiptsAndReleasesSave)
+{
+	const auto station = MakeStation(2);
+	auto take = MakeTake();
+	take->Record({}, station->Name(), {0u}, {"keys"});
+	take->Play(0u, 1024u, 0u);
+	station->AddTake(take);
+	station->CommitChanges();
+	const auto loop = take->GetMidiLoops().at(0);
+	midi::PerformanceKnobs::Stations stations{station};
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	audio::ProgramFx fx;
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	midi::PerformanceKnobs controls;
+	controls.Bind(fx, &stations);
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	fx.Configuration.Controls["send"] = {midi::PerformanceKnobs::Job::Send};
+	fx.Configuration.Controls["trim"] = {midi::PerformanceKnobs::Job::Trim};
+	controls.RestoreProfile({{"faders", 0, 21, {}, false, 1, "send"}, {"faders", 0, 22, {}, false, 1, "trim"}});
+	controls.BeginSession();
+	auto& receipts = fx.Automation.Receipts;
+	const auto render = [&](unsigned start) {
+		std::array<float, 64> block{};
+		midi::ControlBlock live(receipts, start, 64);
+		station->FxSend.Render(block.data(), 64, 1, start);
+		fx.Trim.Render(block.data(), 64, 1, start);
+	};
+	controls.Insert(true);
+	controls.Move(0, 1, false, 100, true);
+	render(64);
+	controls.Insert(false);
+	ASSERT_EQ(loop->GetLane(0).Mapping.SavedTarget.Scope, "stationSend");
+	controls.Insert(true);
+	controls.Move(0, 0, false, 144, true);
+	controls.Move(1, 0.25f, false, 148, true);
+	controls.Insert(false);
+	EXPECT_TRUE(station->FxSend.PendingInsertAfterDrain(receipts));
+	EXPECT_TRUE(fx.Trim.PendingInsertAfterDrain(receipts));
+	ASSERT_TRUE(controls.ClearLane(*loop, 0));
+	EXPECT_FALSE(station->FxSend.PendingInsertAfterDrain(receipts));
+	EXPECT_TRUE(fx.Trim.PendingInsertAfterDrain(receipts));
+	render(128);
+	controls.Drain();
+	ASSERT_EQ(loop->GetLane(0).Mapping.SavedTarget.Scope, "trim");
+	EXPECT_FALSE(loop->GetLane(1).Mapping.IsActive());
+	EXPECT_FALSE(fx.Trim.PendingInsertAfterDrain(receipts));
+	controls.Insert(true);
+	controls.Move(1, 0.75f, false, 200, true);
+	render(192);
+	ASSERT_FALSE(receipts.Empty());
+	ASSERT_TRUE(controls.ClearLane(*loop, 0));
+	controls.Insert(false);
+	EXPECT_FALSE(loop->GetLane(0).Mapping.IsActive());
+	fx.Current()->Enabled = false;
+	controls.Insert(true);
+	controls.Move(1, 0.125f, false, 300, true);
+	controls.Insert(false);
+	EXPECT_FALSE(fx.Trim.PendingInsertAfterDrain(receipts));
+	fx.Current()->Enabled = true;
+	controls.Insert(true);
+	controls.Move(1, 0.75f, false, 310, true);
+	EXPECT_TRUE(fx.Trim.PendingInsertAfterDrain(receipts));
+	controls.RestartClockAfterDrain();
+	EXPECT_FALSE(fx.Trim.PendingInsertAfterDrain(receipts));
+}
+
 TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring)
 {
 	const auto station = MakeStation(2);
@@ -4596,6 +4761,15 @@ TEST(FxPanel, ExpandedSendsFollowTheStripWithoutRetargetingSelection)
 	stationSend->SetValue(.8);
 	update();
 	EXPECT_FLOAT_EQ(.8f, station->FxSend.Value());
+	// One presentation flush cannot resolve a pulse, even on a fast pointer.
+	for (unsigned i = 0; i < 80; ++i)
+	{
+		stationSend->SetValue(1.);
+		stationSend->SetValue(0.);
+	}
+	panel->FlushLocked();
+	EXPECT_FLOAT_EQ(0.f, station->FxSend.Value());
+	EXPECT_EQ(0u, station->FxSend.Drops());
 	panel->DetachGuiOwnershipForRetirement();
 }
 
@@ -4685,5 +4859,18 @@ TEST(AudioCallbackRealtime, DepthSendsIsolateSiblingsAndRecordAllSelectedLoopsTo
 	for (int i = 0; i < 160; ++i) ASSERT_EQ(0, render());
 	EXPECT_FLOAT_EQ(left->FxSend.Value(), 0.25f);
 	EXPECT_FLOAT_EQ(right->FxSend.Value(), 0.25f);
+	const auto timeline = take->GetMidiLoops().front();
+	const auto lane = host.Fx.Automation.For(left->FxSend)->Lane;
+	unsigned index = 0;
+	while (index < midi::MidiLoop::MaxAutomationLanes && &timeline->GetLane(index) != lane) ++index;
+	ASSERT_LT(index, midi::MidiLoop::MaxAutomationLanes);
+	controls.Insert(true);
+	controls.Move(0, 0.75f, false, static_cast<std::uint32_t>(host.GetAudioSampleCounter()), true);
+	ASSERT_TRUE(left->FxSend.PendingInsertAfterDrain(host.Fx.Automation.Receipts));
+	ASSERT_TRUE(controls.ClearLane(*timeline, index));
+	EXPECT_FALSE(right->FxSend.PendingInsertAfterDrain(host.Fx.Automation.Receipts));
+	ASSERT_EQ(0, render());
+	controls.Insert(false);
+	EXPECT_FALSE(timeline->GetLane(index).Mapping.IsActive());
 }
 #endif

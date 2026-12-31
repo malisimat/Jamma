@@ -250,7 +250,14 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 		_Notice("Audio device",report.Attempts.empty() ? "Audio device could not be started; retry in settings" : report.Attempts.back().Error);
 	}
 	if (_audio->GetAsioInventory().EnumerationError.empty()) _deviceInventory = _audio->GetAsioInventory();
-	if (started) started = _InitInputs(generatedRig);
+	if (started)
+	{
+		// A retained endpoint clamps timestamps to its previous high water
+		// mark. A full stream replacement must also retire that mapper.
+		if (_midiActive.load(std::memory_order_acquire)) CloseMidi();
+		midi::PublishMidiClockAnchor(_audio->GetMidiClockAnchor_Ref(), 0, 0);
+		started = _InitInputs(generatedRig);
+	}
 	{
 		std::scoped_lock lock(access.Mutex);
 		if (!started && !_audio->LastInitReplacedStream())
@@ -269,6 +276,21 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 		{
 			_submittedAudio.Value = _audio->GetUserConfig().Audio;
 			_presentation.AudioAccepted = _submittedAudio;
+		}
+		// A replacement has a new sample origin. Preserve live levels and
+		// saved reset points, but discard edges stamped on the old clock.
+		_input->Knobs().RestartClockAfterDrain();
+		const auto restart = [](audio::SendGain& gain) { gain.RestartAfterDrain(gain.Value()); };
+		restart(_audio->Fx.Trim);
+		restart(_audio->Fx.MonitorSend);
+		for (const auto& station : access.Stations) if (station)
+		{
+			restart(station->FxSend);
+			for (const auto& take : station->GetLoopTakes()) if (take)
+			{
+				restart(take->FxSend);
+				for (const auto& loop : take->GetLoops()) if (loop) restart(loop->FxSend);
+			}
 		}
 		++_audioStreamEpoch;
 		if (const auto accepted = _rig->Accepted())

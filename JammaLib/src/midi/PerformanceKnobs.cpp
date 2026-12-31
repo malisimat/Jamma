@@ -28,7 +28,13 @@ void KnobPort::Configure(const KnobProfile& profile, std::string_view device, co
 	routes->Revision = ++Revision;
 	for (const auto& input : profile)
 		if (device == input.Device && input.Channel < 16 && input.CC < 128)
-			routes->Reserved.set(input.Channel * 128 + input.CC);
+		{
+			const auto key = input.Channel * 128 + input.CC;
+			routes->Reserved.set(key);
+			routes->Absolute.set(key, input.Encoding == KnobInput::Mode::Absolute);
+		}
+	_recovered.clear();
+	_recovered.reserve(routes->Absolute.count());
 	Lookup.store(std::move(routes));
 }
 
@@ -51,8 +57,54 @@ bool KnobPort::Route(const MidiEvent& event, std::atomic<std::uint64_t>& sequenc
 			lookup->Capture->store(0);
 		return true;
 	}
-	Events.Push({event, sequence.fetch_add(1) + 1, insert, lookup->Revision});
+	const auto serial = sequence.fetch_add(1) + 1;
+	if (!Events.Push({event, serial, insert, lookup->Revision}) && lookup->Absolute[key])
+	{
+		lookup->Latest[key].store((serial << 7) | event.data2, std::memory_order_release);
+		lookup->Overflow.store(true, std::memory_order_release);
+	}
 	return true;
+}
+
+void KnobPort::BeginPump(std::uint32_t now)
+{
+	// Freeze this pass before reading mailboxes so a later FIFO arrival
+	// cannot overtake a recovered position. No invented Insert timestamp.
+	_remaining = Events.Size();
+	const auto routes = Lookup.load();
+	if (!routes || !routes->Overflow.exchange(false)) return;
+	for (unsigned key = 0; key < routes->Absolute.size(); ++key)
+	{
+		if (!routes->Absolute[key]) continue;
+		const auto packed = routes->Latest[key].exchange(0);
+		if (!packed) continue;
+		std::erase_if(_recovered, [key](const Tick& tick) {
+			return tick.Event.Channel() * 128u + tick.Event.data1 == key;
+		});
+		_recovered.push_back({{now, static_cast<std::uint8_t>(0xb0 | (key >> 7)),
+			static_cast<std::uint8_t>(key & 127), static_cast<std::uint8_t>(packed & 127)},
+			packed >> 7, false, routes->Revision, true});
+	}
+	std::ranges::sort(_recovered, std::greater<>{}, &Tick::Sequence);
+}
+
+bool KnobPort::Peek(Tick& next) const noexcept
+{
+	const bool queued = _remaining && Events.Peek(next);
+	if (_recovered.empty()) return queued;
+	if (!queued || _recovered.back().Sequence < next.Sequence) next = _recovered.back();
+	return true;
+}
+
+void KnobPort::Consume(const Tick& next) noexcept
+{
+	if (!_recovered.empty() && _recovered.back().Sequence == next.Sequence)
+		_recovered.pop_back();
+	else
+	{
+		Tick ignored;
+		if (Events.Pop(ignored)) --_remaining;
+	}
 }
 
 std::optional<PerformanceKnobs::Assignment> PerformanceKnobs::_Find(const Assignment* saved) const
@@ -495,7 +547,7 @@ void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std:
 		_positions[knob].Expected = mapped;
 		return;
 	}
-	const auto when = sample ? sample : _now;
+	const auto when = sample;
 	if (job.Kind == Job::Trim)
 		_fx->Trim.Schedule(value, when, insert, _Record(destination, job, value, insert));
 	else if (job.Kind == Job::Send && _sources.empty() && job.MonitorFallback)
@@ -541,7 +593,7 @@ void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std:
 void PerformanceKnobs::Receive(std::string_view id, const KnobPort::Tick& tick, const io::RigFile* rig)
 {
 	Poll();
-	if (tick.Sequence <= _fence) return;
+	if (tick.Sequence <= _fence || (tick.Recovered && Wiring())) return;
 	const auto& event = tick.Event;
 	const auto matches = [&](const KnobInput& input) { return input.Matches(id, event); };
 	const auto found = std::ranges::find_if(_profile, matches);
@@ -719,6 +771,15 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(co
 std::uint64_t PerformanceKnobs::_Record(std::shared_ptr<Destination>& destination, const Assignment& job, float value, bool insert, const engine::SendSource* direct)
 {
 	if (!insert || !_held) return 0;
+	if (job.Kind != Job::Parameter)
+	{
+		const auto rack = _fx ? _fx->Current() : nullptr;
+		if (!rack || !rack->Enabled || !rack->Chain->NumPlugins() || _fx->Fault)
+		{
+			Status = "Live only - FX A is unavailable or muted";
+			return 0;
+		}
+	}
 	if (_recordBlocked) { Status = "Live only - release Insert before recording another target"; return 0; }
 	// A second strip can move without changing the hierarchy selection. Never
 	// credit its edge to the first strip's pinned Insert destination.
@@ -774,6 +835,44 @@ void PerformanceKnobs::Drain()
 	}
 }
 
+bool PerformanceKnobs::_Matches(const Destination& destination, const AutomationLane& lane)
+{
+	const auto& mapping = lane.Mapping;
+	const auto& saved = mapping.SavedTarget;
+	if (!destination.Group.empty())
+		return saved.Scope == "loopSend" && std::ranges::any_of(destination.Group,
+			[&](const auto& source) { return saved.PluginId == source.Id; });
+	const auto& target = destination.Target;
+	const bool shared = target.Kind != Job::Parameter || target.Scope == "returnA" || target.Scope == "master";
+	if (shared && (saved.Scope != target.Scope || saved.PluginId != target.PluginId)) return false;
+	if (target.Kind != Job::Parameter) return true;
+	const auto plugin = target.Plugin.lock();
+	if (!shared && (!plugin || mapping.TargetPlugin != plugin.get())) return false;
+	return saved.Class.empty() ? mapping.TargetParameterIndex == destination.HostIndex :
+		saved.NativeId == target.Index && saved.Class == target.Class && saved.Name == target.Name;
+}
+
+bool PerformanceKnobs::ClearLane(MidiLoop& loop, std::size_t index)
+{
+	if (index >= MidiLoop::MaxAutomationLanes) return false;
+	const auto& lane = loop.GetLane(index);
+	// Preserve unrelated late acknowledgements, including those arriving
+	// after Insert release. A sibling-group movement commits as one edit.
+	std::vector<Movement*> pending;
+	if (lane.Mapping.IsActive()) for (auto& movement : _movements)
+		if (movement.To && movement.To->Loop.lock().get() == &loop && _Matches(*movement.To, lane))
+			pending.push_back(&movement);
+	loop.ClearAutomationLane(index);
+	if (lane.Mapping.IsActive()) return false;
+	for (auto* movement : pending)
+	{
+		if (_fx) _fx->Automation.Receipts.Release(movement->Ticket);
+		*movement = {};
+	}
+	_RefreshAutomation();
+	return true;
+}
+
 void PerformanceKnobs::_Commit(const Movement& movement, double frame)
 {
 	const auto& destination = *movement.To;
@@ -795,14 +894,6 @@ void PerformanceKnobs::_Commit(const Movement& movement, double frame)
 	}
 	const auto plugin = target.Plugin.lock();
 	const bool shared = target.Kind != Job::Parameter || target.Scope == "returnA" || target.Scope == "master";
-	const auto matches = [&](const AutomationMapping& mapping) {
-		const auto& saved = mapping.SavedTarget;
-		if (shared && (saved.Scope != target.Scope || saved.PluginId != target.PluginId)) return false;
-		if (target.Kind != Job::Parameter) return true;
-		if (!shared && (!plugin || mapping.TargetPlugin != plugin.get())) return false;
-		return saved.Class.empty() ? mapping.TargetParameterIndex == destination.HostIndex :
-			saved.NativeId == target.Index && saved.Class == target.Class && saved.Name == target.Name;
-	};
 	unsigned sharedCount = 0;
 	AutomationLane* available = nullptr;
 	AutomationLane* exact = nullptr;
@@ -821,7 +912,7 @@ void PerformanceKnobs::_Commit(const Movement& movement, double frame)
 					}
 					const auto& scope = lane.Mapping.SavedTarget.Scope;
 					if (scope == "stationSend" || scope == "takeSend" || scope == "loopSend" || scope == "returnA" || scope == "master" || scope == "trim") ++sharedCount;
-					if (!matches(lane.Mapping)) continue;
+					if (!_Matches(destination, lane)) continue;
 					if (timeline != loop || exact) { Status = "Live only - target already automated"; return; }
 					exact = &lane;
 				}

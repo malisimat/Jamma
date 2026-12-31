@@ -20,10 +20,15 @@ namespace midi
 			std::uint64_t Sequence = 0;
 			bool Insert = false;
 			std::uint64_t Revision = 0;
+			bool Recovered = false;
 		};
 		struct Routes
 		{
-			std::bitset<16 * 128> Reserved;
+			std::bitset<16 * 128> Reserved, Absolute;
+			// Mailboxes belong to the published revision. A retired producer can
+			// never overwrite a position for a new assignment.
+			mutable std::array<std::atomic<std::uint64_t>, 16 * 128> Latest{};
+			mutable std::atomic<bool> Overflow{false};
 			std::bitset<16 * 128> Eligible;
 			std::shared_ptr<std::atomic<unsigned>> Capture;
 			unsigned Port;
@@ -37,6 +42,12 @@ namespace midi
 			const io::RigFile* rig = nullptr, std::shared_ptr<std::atomic<unsigned>> capture = {}, unsigned port = 0,
 			const KnobInput* suppressed = nullptr);
 		bool Route(const MidiEvent& event, std::atomic<std::uint64_t>& sequence, bool insert) noexcept;
+		void BeginPump(std::uint32_t now);
+		bool Peek(Tick& next) const noexcept;
+		void Consume(const Tick& next) noexcept;
+	private:
+		std::size_t _remaining = 0;
+		std::vector<Tick> _recovered;
 	};
 
 	// UI and MIDI pump are serialized by Scene. Never called by audio.
@@ -76,6 +87,22 @@ namespace midi
 		bool TriggerLearning = false;
 		void Insert(bool held);
 		void Drain();
+		bool ClearLane(MidiLoop& loop, std::size_t index);
+		void RestartClockAfterDrain()
+		{
+			Drain();
+			for (auto& movement : _movements) if (movement.To)
+			{
+				if (_fx) _fx->Automation.Receipts.Release(movement.Ticket);
+				movement = {};
+			}
+			_destinations.assign(_jobs.size(), {});
+			_strip.reset();
+			++_generation;
+			_fence = Fence();
+			_now = 0;
+		}
+		std::uint32_t ClockSample() const noexcept { return _now; }
 		void ClockAt(std::uint32_t sample, unsigned rate) { _now = sample; if (rate) _rate = rate; }
 		unsigned Depth = 0;
 		void SelectSources(const std::vector<engine::SendSource>& sources, bool routed);
@@ -117,6 +144,7 @@ namespace midi
 		};
 		std::uint64_t _Record(std::shared_ptr<Destination>& destination, const Assignment& job, float value, bool insert, const engine::SendSource* direct = nullptr);
 		std::shared_ptr<Destination> _Destination(const Assignment& job, const engine::SendSource* direct);
+		static bool _Matches(const Destination& destination, const AutomationLane& lane);
 		void _Commit(const Movement& movement, double frame);
 		void _CommitGroup(const Movement& movement, double frame, MidiLoop& loop);
 		void _RefreshAutomation();

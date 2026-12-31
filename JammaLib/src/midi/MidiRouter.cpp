@@ -180,7 +180,7 @@ actions::ActionResult MidiRouter::HandleAutomationKey(const actions::KeyAction& 
 			return actions::ActionResult::NoAction();
 
 		const auto laneIdx = _selectedLaneIndex.load(std::memory_order_relaxed);
-		loop->ClearAutomationLane(laneIdx);
+		if (!Knobs.ClearLane(*loop, laneIdx)) return actions::ActionResult::NoAction();
 		station->RebuildAutomationDispatch();
 		std::cout << ">> Automation lane " << static_cast<int>(laneIdx) << " cleared <<" << std::endl;
 		return eaten;
@@ -1273,10 +1273,16 @@ void MidiRouter::_PumpKnobs()
 	const auto routing = _rigInputDispatch.load();
 	const auto* rig = routing && routing->Snapshot ? &routing->Snapshot->Rig : nullptr;
 	if (_capturingControl != Knobs.Wiring()) _PublishKnobLookup();
+	// One upper bound across ports: a tick arriving on a later device
+	// cannot overtake an overflow position on an already sampled port.
+	const auto ceiling = Knobs.Fence();
+	bool overflow = false;
 	for (const auto& input : *inputs) if (input)
 	{
 		input->Controls.Lookup.collect();
+		input->Controls.BeginPump(Knobs.ClockSample());
 		const auto dropped = input->Controls.Events.DroppedCount();
+		overflow |= dropped != input->LastKnobDrop;
 		Knobs.Drops += dropped - input->LastKnobDrop;
 		input->LastKnobDrop = dropped;
 	}
@@ -1288,24 +1294,31 @@ void MidiRouter::_PumpKnobs()
 		for (const auto& input : *inputs) if (input)
 		{
 			KnobPort::Tick tick;
-			if (input->Controls.Events.Peek(tick) && (!source || tick.Sequence < next.Sequence))
+			if (input->Controls.Peek(tick) && tick.Sequence <= ceiling && (!source || tick.Sequence < next.Sequence))
 			{
 				source = input.get();
 				next = tick;
 			}
 		}
 		if (!source) break;
-		source->Controls.Events.Pop(next);
+		source->Controls.Consume(next);
 		if (next.Revision != source->Controls.Revision) continue;
 		// A backend can be preempted between assigning a serial and publishing.
 		// Never replay an older movement over a newer one from another port.
-		if (next.Sequence <= _lastMovement) { ++Knobs.Drops; continue; }
-		_lastMovement = next.Sequence;
+		// A recovered absolute position is still the newest for this
+		// physical control. Its port has exactly one ordered producer.
+		if (next.Sequence <= _lastMovement && !next.Recovered) { ++Knobs.Drops; continue; }
+		_lastMovement = (std::max)(_lastMovement, next.Sequence);
 		if (_loggingVerbose)
 			std::cout << "[MIDI control] device=" << source->ConfiguredName
 				<< " channel=" << (next.Event.Channel() + 1) << " CC=" << unsigned(next.Event.data1)
 				<< " value=" << unsigned(next.Event.data2) << " wiring=" << Knobs.Wiring() << std::endl;
 		Knobs.Receive(source->ConfiguredName, next, rig);
+	}
+	if (overflow && !Knobs.Wiring())
+	{
+		Knobs.Status = "MIDI control overflow - some movements lost";
+		++Knobs.FeedbackRevision;
 	}
 	if (_capturingControl != Knobs.Wiring()) _PublishKnobLookup();
 }

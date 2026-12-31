@@ -90,6 +90,11 @@ public:
 		// Capture cancellation can arrive inside the Scene lock. Resolve membership
 		// on the next locked flush, never against the current selection.
 		PendingSend send{Gain, static_cast<float>(data->Value), vst::IVstPlugin::NextGesture()};
+		// Pointer events in one presentation flush share one sample. Keep
+		// only the final position per strip, ordered by its last gesture.
+		const auto gain = Gain.lock();
+		if (!gain) return {};
+		std::erase_if(panel->_pending, [&](const auto& prior) { return prior.Gain.lock() == gain; });
 		if (panel->_pending.size() < 256) panel->_pending.push_back(send);
 		else panel->_pending.back() = send;
 		return {true};

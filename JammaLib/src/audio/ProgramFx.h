@@ -40,6 +40,10 @@ namespace audio
 		void SeedAfterDrain(float value) noexcept
 		{
 			SavedValue = value;
+			RestartAfterDrain(value);
+		}
+		void RestartAfterDrain(float value) noexcept
+		{
 			ClearAfterDrain();
 			_applied = value;
 			_consumed = _latest = std::bit_cast<std::uint32_t>(value);
@@ -47,10 +51,18 @@ namespace audio
 		void ClearAfterDrain() noexcept
 		{
 			_edges.Clear();
-			_readback = _consumed = _latest = 0;
+			_readback = _consumed = _latest = _overflowTime = 0;
+			_resumed = false;
 			_hold = 0;
 			_applied = 0;
 			ResetRamp();
+		}
+		// Save writer only, after the audio reader and receipt queue drain.
+		bool PendingInsertAfterDrain(const midi::PerformanceReceipts& receipts) const
+		{
+			for (std::size_t i = 0, count = _edges.Size(); i < count; ++i)
+				if (const auto ticket = _edges.At(i).Ticket; ticket && receipts.Pinned(ticket)) return true;
+			return false;
 		}
 		auto Drops() const noexcept { return _edges.DroppedCount(); }
 		void Render(float* envelope, unsigned int frames, unsigned int ramp, std::uint32_t start) noexcept;
