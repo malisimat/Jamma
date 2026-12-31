@@ -21,6 +21,7 @@
 #include "vst/Vst2Plugin.h"
 #include "vst/IVstPlugin.h"
 #include "vst/VstChain.h"
+#include <cstring>
 #include <string_view>
 #include <thread>
 
@@ -357,6 +358,40 @@ TEST_F(Vst2PluginCompatibility, ProgramRackRequiresTwoDeclaredInputsAndRevalidat
 		EXPECT_FLOAT_EQ(left[0], 0.f);
 		EXPECT_FLOAT_EQ(right[0], 0.25f);
 		EXPECT_EQ(effect.ProcessCalls, width == 2 ? 1 : 0);
+	}
+}
+
+TEST_F(Vst2PluginCompatibility, LargeSequentialControlMapRetainsHighParameterReadbackAcrossReload)
+{
+	constexpr auto count = 2049;
+	constexpr auto last = count - 1u;
+	Effect effect;
+	effect.Api.numParams = count;
+	effect.Api.setParameter = [](AEffect*, VstInt32, float) {};
+	effect.Api.getParameter = [](AEffect* api, VstInt32) { return static_cast<Effect*>(api->user)->Audio; };
+	effect.Api.dispatcher = [](AEffect* api, VstInt32 opcode, VstInt32 index, VstIntPtr value, void* data, float opt)
+		-> VstIntPtr {
+		if (opcode == effCanBeAutomated) return 1;
+		if (opcode == effGetParamName) { std::memcpy(data, "Gain", 5); return 1; }
+		return Effect::Dispatch(api, opcode, index, value, data, opt);
+	};
+	vst::Vst2Plugin plugin;
+	for (const auto value : {0.25f, 0.75f})
+	{
+		effect.Audio = value;
+		ASSERT_TRUE(vst::Vst2PluginTestAccess::Open(plugin, effect.Api));
+		ASSERT_TRUE(vst::Vst2PluginTestAccess::LoadPrepared(plugin));
+		ASSERT_TRUE(plugin.Describe(last));
+		EXPECT_FALSE(plugin.Observed(last));
+		plugin.RefreshControlValues();
+		EXPECT_EQ(plugin.Observed(0), value);
+		EXPECT_EQ(plugin.Observed(last), value);
+		ASSERT_TRUE(plugin.QueueControl(last, 1.f));
+		plugin.ApplyControls();
+		EXPECT_EQ(plugin.Observed(last), 1.f);
+		EXPECT_EQ(plugin.Observed(0), value);
+		plugin.Unload();
+		EXPECT_FALSE(plugin.Observed(last));
 	}
 }
 

@@ -339,7 +339,7 @@ bool Vst2Plugin::Load(const std::wstring& path,
 	}
 
 	_controlNames.clear();
-	if (_effect->setParameter && _effect->numParams > 0 && _effect->numParams <= 65536)
+	if (_effect->getParameter && _effect->setParameter && _effect->numParams > 0 && _effect->numParams <= 65536)
 	{
 		_controlNames.resize(_effect->numParams);
 		for (int index = 0; index < _effect->numParams; ++index)
@@ -351,6 +351,7 @@ bool Vst2Plugin::Load(const std::wstring& path,
 			_controlNames[index] = label;
 		}
 	}
+	PrepareControlValues(_controlNames.size());
 
 	// 4. Start the effect (resume).
 	_effect->dispatcher(_effect, effMainsChanged, 0, 1, nullptr, 0.0f);
@@ -416,6 +417,8 @@ void Vst2Plugin::Unload()
 		_moduleHandle = nullptr;
 	}
 #endif
+	_controlNames.clear();
+	PrepareControlValues(std::size_t{0});
 
 	_isLoaded = false;
 	_audioProcessingSupported = true;

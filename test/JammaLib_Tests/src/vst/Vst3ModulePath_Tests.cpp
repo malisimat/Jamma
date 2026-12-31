@@ -123,6 +123,8 @@ protected:
 		std::array<Point, 16> Points{};
 		vst::Vst3Plugin* ReenterPoll = nullptr;
 		int NestedPolls = 0;
+		bool SparseParameters = false;
+		int ValueReads = 0;
 	};
 
 	template<class Base>
@@ -244,23 +246,24 @@ protected:
 			Probe.Controller.Observe(handler ? Probe.Controller.HandlersSet : Probe.Controller.HandlersCleared);
 			return Steinberg::kResultOk;
 		}
-		int32 PLUGIN_API getParameterCount() override { return 1; }
-		tresult PLUGIN_API getParameterInfo(int32, Steinberg::Vst::ParameterInfo& info) override
+		int32 PLUGIN_API getParameterCount() override { return Probe.SparseParameters ? 9 : 1; }
+		tresult PLUGIN_API getParameterInfo(int32 index, Steinberg::Vst::ParameterInfo& info) override
 		{
 			info = {};
-			info.id = EditorId;
+			info.id = Probe.SparseParameters ? static_cast<ParamID>(index) * 1024u : EditorId;
 			info.title[0] = 'P';
 			info.flags = Steinberg::Vst::ParameterInfo::kCanAutomate;
 			return Steinberg::kResultOk;
 		}
-		ParamValue PLUGIN_API getParamNormalized(ParamID) override
+		ParamValue PLUGIN_API getParamNormalized(ParamID id) override
 		{
+			++Probe.ValueReads;
 			if (Probe.ReenterPoll)
 			{
 				++Probe.NestedPolls;
 				Probe.ReenterPoll->PollPendingChanges();
 			}
-			return 0.25;
+			return Probe.SparseParameters ? id / 8192.0 : 0.25;
 		}
 	protected:
 		State& Probe;
@@ -521,6 +524,38 @@ TEST_F(Vst3SdkLifecycle, ControllerValueRefreshCanReenterPoll)
 	plugin.PollPendingChanges();
 	EXPECT_EQ(state.NestedPolls, 1);
 	EXPECT_EQ(plugin.Observed(EditorId), 0.25f);
+}
+
+TEST_F(Vst3SdkLifecycle, EverySparseNativeIdRetainsItsOwnValueAcrossMapRebuild)
+{
+	State state;
+	state.SparseParameters = true;
+	Factory factory(state, true);
+	vst::Vst3Plugin plugin;
+	if (!vst::Vst3PluginTestAccess::SupportsVst3(plugin)) GTEST_SKIP() << "VST3 hosting is disabled";
+	ASSERT_TRUE(vst::Vst3PluginTestAccess::PreInit(plugin, factory));
+	ASSERT_TRUE(plugin.Load(L"fixture.vst3", 48000, 512, 2));
+	for (unsigned rebuild = 0; rebuild < 2; ++rebuild)
+	{
+		plugin.OnRestartComponent(Steinberg::Vst::kParamTitlesChanged | Steinberg::Vst::kParamValuesChanged);
+		plugin.PollPendingChanges();
+		const auto reads = state.ValueReads;
+		for (unsigned id = 0; id <= 8192; id += 1024)
+		{
+			ASSERT_TRUE(plugin.Describe(id));
+			EXPECT_EQ(plugin.Observed(id), id / 8192.f) << id;
+			if (!plugin.Observed(id)) plugin.TryRefreshControlOnUiThread(id);
+		}
+		plugin.PollPendingChanges();
+		EXPECT_EQ(state.ValueReads, reads);
+		plugin.OnControllerEdit(8192, 0.25f);
+		EXPECT_EQ(plugin.Observed(8192), 0.25f);
+		EXPECT_EQ(plugin.Observed(0), 0.f);
+		plugin.OnRestartComponent(Steinberg::Vst::kParamTitlesChanged);
+		plugin.PollPendingChanges();
+		EXPECT_EQ(plugin.Observed(8192), 0.25f);
+		EXPECT_EQ(plugin.Observed(0), 0.f);
+	}
 }
 #endif
 

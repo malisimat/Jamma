@@ -22,6 +22,7 @@ namespace io { class FrozenSlot; }
 #include <atomic>
 #include <memory>
 #include <optional>
+#include "../base/PublishedAudioSnapshot.h"
 #include <windows.h>
 #include "../midi/MidiEvent.h"
 #include "../utils/CommonTypes.h"
@@ -68,8 +69,8 @@ namespace vst
 		// Identity is non-RT metadata, assigned before publication/import only.
 		const std::string& StateId() const noexcept { return _stateId; }
 		void SetStateId(const std::string& id) { if (!id.empty()) _stateId = id; }
-		std::uint64_t AutomationGeneration() const noexcept { return _stateGeneration.load(std::memory_order_acquire); }
-		std::uint64_t ControlGeneration() const noexcept { return _controlGeneration.load(); }
+		std::uint64_t AutomationGeneration() const noexcept { return _ControlState()._stateGeneration.load(std::memory_order_acquire); }
+		std::uint64_t ControlGeneration() const noexcept { return _ControlState()._controlGeneration.load(); }
 		void ControlMapChanged() const noexcept
 		{
 			++_controlGeneration;
@@ -79,8 +80,9 @@ namespace vst
 		}
 		bool IsStateOperationActive() const noexcept
 		{
-			return (_stateAccess.load(std::memory_order_acquire) & ExclusiveState) != 0
-				|| _blobSdkActive.load(std::memory_order_acquire);
+			const auto& plugin = _ControlState();
+			return (plugin._stateAccess.load(std::memory_order_acquire) & ExclusiveState) != 0
+				|| plugin._blobSdkActive.load(std::memory_order_acquire);
 		}
 
 		// Audio owner only. Keep the accepted destination reserved while its
@@ -101,24 +103,21 @@ namespace vst
 		// A stateless processor can return an empty blob. Save keeps the stored state.
 		bool TryReadStateOnUiThread(std::vector<std::uint8_t>& output, bool waitForEditorEdits = false) const
 		{
-			if (_blobSdkActive.load(std::memory_order_acquire)) return false;
-			std::uint32_t expected = 0;
-			if (!_stateAccess.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel)) return false;
-			ExclusiveRelease release{*this};
-			if (waitForEditorEdits && HasPendingEditorEdits()) return false;
-			auto blob = GetState();
-			if (waitForEditorEdits && blob.empty() && !AcceptsEmptyState()) return false;
+			const auto& plugin = _ControlState();
+			ExclusivePluginCallGuard guard(plugin);
+			if (!guard || (waitForEditorEdits && plugin.HasPendingEditorEdits())) return false;
+			auto blob = plugin.GetState();
+			if (waitForEditorEdits && blob.empty() && !plugin.AcceptsEmptyState()) return false;
 			output = std::move(blob);
 			return true;
 		}
 		bool TryRestoreLiveState(const std::vector<std::uint8_t>& blob)
 		{
-			if (_blobSdkActive.load(std::memory_order_acquire)) return false;
-			std::uint32_t expected = 0;
-			if (!_stateAccess.compare_exchange_strong(expected, ExclusiveState, std::memory_order_acq_rel)) return false;
-			ExclusiveRelease release{*this};
-			const bool restored = TrySetState(blob);
-			_stateGeneration.fetch_add(1, std::memory_order_release);
+			auto& plugin = _MutableControlEndpoint();
+			ExclusivePluginCallGuard guard(plugin);
+			if (!guard) return false;
+			const bool restored = plugin.TrySetState(blob);
+			plugin._stateGeneration.fetch_add(1, std::memory_order_release);
 			return restored;
 		}
 
@@ -127,35 +126,39 @@ namespace vst
 		class PluginCallGuard
 		{
 		public:
-			explicit PluginCallGuard(const IVstPlugin& plugin, bool midiRecovery = false) noexcept : _access(plugin._stateAccess), _plugin(plugin)
+			explicit PluginCallGuard(const IVstPlugin& plugin, bool midiRecovery = false) noexcept
+				: _plugin(plugin._ControlEndpoint())
 			{
-				const auto previous = _access.fetch_add(1u, std::memory_order_acq_rel);
+				// A reader entering during activation either guards the published
+				// processor or skips this call while the slot is still dormant.
+				if (!_plugin) return;
+				const auto previous = _plugin->_stateAccess.fetch_add(1u, std::memory_order_acq_rel);
 				_entered = !(previous & ExclusiveState)
-					&& !plugin._blobSdkActive.load(std::memory_order_acquire);
+					&& !_plugin->_blobSdkActive.load(std::memory_order_acquire);
 				if (!_entered)
 				{
-					if (midiRecovery) _plugin._pendingMidiPanic.store(true, std::memory_order_release);
-					_access.fetch_sub(1u, std::memory_order_release);
+					if (midiRecovery) _plugin->_pendingMidiPanic.store(true, std::memory_order_release);
+					_plugin->_stateAccess.fetch_sub(1u, std::memory_order_release);
 				}
 			}
-			~PluginCallGuard() { if (_entered) _access.fetch_sub(1u, std::memory_order_release); }
+			~PluginCallGuard() { if (_entered) _plugin->_stateAccess.fetch_sub(1u, std::memory_order_release); }
 			PluginCallGuard(const PluginCallGuard&) = delete;
 			PluginCallGuard& operator=(const PluginCallGuard&) = delete;
 			explicit operator bool() const noexcept { return _entered; }
 		private:
-			std::atomic<std::uint32_t>& _access;
-			const IVstPlugin& _plugin;
+			const IVstPlugin* _plugin;
 			bool _entered = false;
 		};
 		// Callback owner only, inside an acquired guard. Recover skipped note-offs
 		// before normal MIDI/process delivery. Concrete adapters reserve the panic
 		// events in their fixed buffers and bypass VST3 parameter CC mappings.
-		void RequestMidiPanic() noexcept { _pendingMidiPanic.store(true, std::memory_order_release); }
+		void RequestMidiPanic() noexcept { _ControlState()._pendingMidiPanic.store(true, std::memory_order_release); }
 		void FlushPendingMidiPanic() noexcept
 		{
 			// Retain recovery while bypassed; queued events are not processed then.
-			if (!IsLoaded() || IsBypassed()) return;
-			if (_pendingMidiPanic.exchange(false, std::memory_order_acq_rel)) SendMidiPanicImmediately();
+			auto& plugin = _MutableControlEndpoint();
+			if (!plugin.IsLoaded() || plugin.IsBypassed()) return;
+			if (plugin._pendingMidiPanic.exchange(false, std::memory_order_acq_rel)) plugin.SendMidiPanicImmediately();
 		}
 		// Metadata only. Never call the SDK from a topology check.
 		struct Control
@@ -169,10 +172,11 @@ namespace vst
 		virtual std::string ProgramClass() const { return {}; }
 		bool TryRefreshControlOnUiThread(std::uint32_t id)
 		{
-			ExclusivePluginCallGuard guard(*this);
+			auto& plugin = _MutableControlEndpoint();
+			ExclusivePluginCallGuard guard(plugin);
 			unsigned index = 0;
-			if (!guard || !IsLoaded() || !ResolveControl(id, index)) return false;
-			RefreshControlValue(id);
+			if (!guard || !plugin.IsLoaded() || !plugin.ResolveControl(id, index)) return false;
+			plugin.RefreshControlValue(id);
 			return true;
 		}
 		virtual void RefreshControlValue(std::uint32_t) {}
@@ -180,9 +184,18 @@ namespace vst
 		virtual std::optional<Control> Describe(std::uint32_t) const { return {}; }
 		std::optional<float> Observed(std::uint32_t id) const noexcept
 		{
+			const auto& plugin = _ControlState();
+			const auto values = plugin._controlValues.borrow();
+			if (!values.ReadSucceeded()) return {};
+			if (values)
+				if (const auto cell = values->Find(id))
+				{
+					const auto entry = cell->load(std::memory_order_relaxed);
+					return entry ? std::optional(std::bit_cast<float>(entry & 0x7fffffffu)) : std::nullopt;
+				}
 			for (auto probe = 0u; probe < 8; ++probe)
 			{
-				const auto entry = _parameterValues[(id + probe) % _parameterValues.size()].load();
+				const auto entry = plugin._parameterValues[(id + probe) % plugin._parameterValues.size()].load();
 				if (entry && (entry >> 32) == id)
 					return std::bit_cast<float>(static_cast<std::uint32_t>(entry) & 0x7fffffffu);
 			}
@@ -199,9 +212,10 @@ namespace vst
 		}
 		std::optional<Control> LastGesture() const
 		{
+			const auto& plugin = _ControlState();
 			const auto sequence = _gestureCounter.load();
-			if (!sequence || _touchSequence.load() != sequence || _touchGeneration.load() != AutomationGeneration()) return {};
-			const auto result = Describe(_touchId.load());
+			if (!sequence || plugin._touchSequence.load() != sequence || plugin._touchGeneration.load() != plugin.AutomationGeneration()) return {};
+			const auto result = plugin.Describe(plugin._touchId.load());
 			return _gestureCounter.load() == sequence ? result : std::nullopt;
 		}
 		// Scene is the sole producer. Reuse the native parameter's mailbox
@@ -210,38 +224,40 @@ namespace vst
 		bool QueueControl(std::uint32_t id, float value, std::uint64_t ticket = 0) noexcept
 		{
 			if (!std::isfinite(value)) return false;
-			const auto count = _controlCount.load();
+			auto& plugin = _MutableControlEndpoint();
+			const auto count = plugin._controlCount.load();
 			auto slot = count;
 			for (unsigned i = 0; i < count; ++i)
 			{
-				const auto& candidate = _pendingControls[i];
+				const auto& candidate = plugin._pendingControls[i];
 				if ((candidate.Value.load() >> 32) == id) { slot = i; break; }
 				if (slot == count && !candidate.Pending(candidate.Version.load())) slot = i;
 			}
 			if (slot == MaxPendingControls) return false;
-			auto& control = _pendingControls[slot];
+			auto& control = plugin._pendingControls[slot];
 			++control.Version;
 			control.Value.store((std::uint64_t{id} << 32) |
 				std::bit_cast<std::uint32_t>(std::clamp(value, 0.f, 1.f)) | 0x80000000u);
-			control.Generation.store(ControlGeneration());
+			control.Generation.store(plugin.ControlGeneration());
 			control.Ticket.store(ticket);
 			++control.Version;
-			if (slot == count) _controlCount.store(count + 1);
+			if (slot == count) plugin._controlCount.store(count + 1);
 			// A frozen effect may never run StageControls until its bake is
 			// invalidated. Publish the edit after the mailbox is readable.
-			MarkEdited();
+			plugin.MarkEdited();
 			return true;
 		}
 		void CancelControls() noexcept
 		{
-			for (auto& control : _pendingControls) control.Cancelled.store(control.Version.load());
+			for (auto& control : _MutableControlEndpoint()._pendingControls) control.Cancelled.store(control.Version.load());
 		}
 		std::optional<float> PendingControl(std::uint32_t id) const noexcept
 		{
-			for (const auto& control : _pendingControls)
+			const auto& plugin = _ControlState();
+			for (const auto& control : plugin._pendingControls)
 			{
 				const auto word = control.Value.load();
-				if (word && (word >> 32) == id && control.Generation.load() == ControlGeneration() &&
+				if (word && (word >> 32) == id && control.Generation.load() == plugin.ControlGeneration() &&
 					control.Pending(control.Version.load()))
 					return std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
 			}
@@ -249,7 +265,7 @@ namespace vst
 		}
 		bool ControlsPending() const noexcept
 		{
-			for (const auto& control : _pendingControls) if (control.Pending(control.Version.load())) return true;
+			for (const auto& control : _ControlState()._pendingControls) if (control.Pending(control.Version.load())) return true;
 			return false;
 		}
 		struct ControlBatch
@@ -267,12 +283,13 @@ namespace vst
 		virtual bool ConsumeProgramEditFailure() noexcept { return false; }
 		ControlBatch StageControls() noexcept
 		{
+			auto& plugin = _MutableControlEndpoint();
 			ControlBatch batch;
-			if (AttachingEditor()) return batch;
-			const auto count = _controlCount.load();
+			if (plugin.AttachingEditor()) return batch;
+			const auto count = plugin._controlCount.load();
 			for (unsigned i = 0; i < count; ++i)
 			{
-				auto& control = _pendingControls[i];
+				auto& control = plugin._pendingControls[i];
 				const auto version = control.Version.load();
 				if ((version & 1) || !control.Pending(version)) continue;
 				const auto word = control.Value.load();
@@ -281,10 +298,10 @@ namespace vst
 				if (control.Version.load() != version || control.Cancelled.load() == version) continue;
 				const auto native = static_cast<std::uint32_t>(word >> 32);
 				unsigned int index = 0;
-				if (generation == ControlGeneration() && ResolveControl(native, index))
+				if (generation == plugin.ControlGeneration() && plugin.ResolveControl(native, index))
 				{
 					const auto value = std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
-					if (!ApplyPerformanceControl(index, native, value)) continue;
+					if (!plugin.ApplyPerformanceControl(index, native, value)) continue;
 					batch.Entries[batch.Count++] = {i, version, ticket};
 				}
 				else control.Consumed.store(version);
@@ -295,11 +312,12 @@ namespace vst
 		// An interrupted call retries the most recent version next block.
 		void CommitControls(const ControlBatch& batch) noexcept
 		{
+			auto& plugin = _MutableControlEndpoint();
 			for (unsigned i = 0; i < batch.Count; ++i)
 			{
 				const auto& entry = batch.Entries[i];
 				if (entry.Ticket) midi::ControlBlock::Applied(entry.Ticket);
-				_pendingControls[entry.Slot].Consumed.store(entry.Version);
+				plugin._pendingControls[entry.Slot].Consumed.store(entry.Version);
 			}
 		}
 		void ApplyControls() noexcept { CommitControls(StageControls()); }
@@ -307,6 +325,26 @@ namespace vst
 		virtual bool HasPendingEditorEdits() const noexcept { return false; }
 	protected:
 		virtual bool AcceptsEmptyState() const noexcept { return true; }
+		// Prepare one observation cell per native parameter before publishing its
+		// descriptor. VST2 IDs are dense, while VST3 IDs need a sorted lookup.
+		void PrepareControlValues(std::size_t count) const
+		{
+			_controlValues.store(count ? std::make_shared<ControlValues>(count) : nullptr);
+		}
+		void PrepareControlValues(std::vector<std::uint32_t> ids) const
+		{
+			std::sort(ids.begin(), ids.end());
+			ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+			const auto count = ids.size();
+			auto next = count ? std::make_shared<ControlValues>(count, std::move(ids)) : nullptr;
+			// A title change need not include a value refresh. Preserve
+			// stable IDs even when the controller reorders its parameters.
+			if (const auto old = _controlValues.load(); old && next)
+				for (size_t i = 0; i < count; ++i)
+					if (const auto previous = old->Find(next->Ids[i]))
+						next->Values[i].store(previous->load(std::memory_order_relaxed), std::memory_order_relaxed);
+			_controlValues.store(std::move(next));
+		}
 		// Raw export/import callers still require audio quiescence. Track their
 		// SDK activity independently of live exclusive entry so pumped editor
 		// calls defer, and live wrappers can invoke the same raw implementation.
@@ -376,11 +414,18 @@ namespace vst
 			_stateAccess.fetch_and(~ExclusiveState, std::memory_order_release);
 			if (changed) _NotifyMapChange();
 		}
-		struct ExclusiveRelease
+		// A dormant Freeze slot owns its eventual processor for its entire
+		// published lifetime. Use the same SDK guard and mailboxes as that
+		// processor, while rack ownership and saved identities stay on the slot.
+		virtual const IVstPlugin* _ControlEndpoint() const noexcept { return this; }
+		const IVstPlugin& _ControlState() const noexcept
 		{
-			const IVstPlugin& Plugin;
-			~ExclusiveRelease() { Plugin._ReleaseExclusive(); }
-		};
+			const auto plugin = _ControlEndpoint();
+			return plugin ? *plugin : *this;
+		}
+		IVstPlugin& _MutableControlEndpoint() noexcept { return const_cast<IVstPlugin&>(_ControlState()); }
+		std::atomic<IVstPlugin*> _rackSlot{nullptr};
+		friend void PublishLastTouchedParameter(IVstPlugin*, unsigned int, float) noexcept;
 		// Readers: callback/editor guards. Writer: UI state operation; atomics
 		// serialize entry. Lifetime follows the owner snapshot, no RT reclamation.
 		mutable std::atomic<std::uint32_t> _stateAccess{0};
@@ -401,6 +446,21 @@ namespace vst
 		};
 		std::atomic<unsigned> _controlCount{0};
 		std::array<PendingMovement, MaxPendingControls> _pendingControls{};
+		struct ControlValues
+		{
+			const std::vector<std::uint32_t> Ids;
+			std::vector<std::atomic<std::uint32_t>> Values;
+			explicit ControlValues(std::size_t count, std::vector<std::uint32_t> ids = {})
+				: Ids(std::move(ids)), Values(count) {}
+			std::atomic<std::uint32_t>* Find(std::uint32_t id) noexcept
+			{
+				if (Ids.empty()) return id < Values.size() ? &Values[id] : nullptr;
+				const auto found = std::lower_bound(Ids.begin(), Ids.end(), id);
+				return found != Ids.end() && *found == id ? &Values[found - Ids.begin()] : nullptr;
+			}
+		};
+		mutable base::PublishedAudioSnapshot<ControlValues> _controlValues;
+		// Unlisted SDK notifications still participate in Freeze edit detection.
 		std::array<std::atomic<std::uint64_t>, 1024> _parameterValues{};
 		std::string _stateId = utils::GetGuid();
 	public:
@@ -450,9 +510,16 @@ namespace vst
 		{
 			if (!std::isfinite(value)) return;
 			const auto normalized = std::clamp(value, 0.0f, 1.0f);
-			const auto entry = (std::uint64_t{id} << 32) | std::bit_cast<std::uint32_t>(normalized) | 0x80000000u;
-			// Native IDs are often sparse. Probe a bounded neighborhood so
-			// parameters with identical low bits do not evict each other.
+			const auto encoded = std::bit_cast<std::uint32_t>(normalized) | 0x80000000u;
+			const auto values = _controlValues.borrow();
+			if (!values.ReadSucceeded()) { if (deliberate) MarkEdited(); return; }
+			if (values)
+				if (const auto cell = values->Find(id))
+				{
+					if (cell->exchange(encoded, std::memory_order_relaxed) != encoded && deliberate) MarkEdited();
+					return;
+				}
+			const auto entry = (std::uint64_t{id} << 32) | encoded;
 			for (auto probe = 0u; probe < 8u; ++probe)
 			{
 				auto& cell = _parameterValues[(id + probe) % _parameterValues.size()];

@@ -25,16 +25,20 @@ namespace io
 
 		~FrozenSlot() override
 		{
-			if (_owner) vst::QueueForUiThreadDestroy(std::move(_owner));
+			if (_owner)
+			{
+				_owner->_rackSlot.store(nullptr, std::memory_order_release);
+				vst::QueueForUiThreadDestroy(std::move(_owner));
+			}
 		}
 
-		bool Activate(float rate)
+		bool Activate(float rate, const FreezeFile::PluginFactory& create)
 		{
 			if (_owner) return true;
 			const auto path = utils::DecodeUtf8(Saved.Path);
 			std::error_code ec;
 			if (!std::filesystem::exists(path, ec)) return false;
-			auto plugin = vst::MakePluginForPath(path);
+			auto plugin = create ? create(path) : vst::MakePluginForPath(path);
 			if (!plugin) return false;
 			plugin->SetStateId(StateId());
 			if (!plugin->PreInit(path) || !plugin->Load(path, rate, Block ? Block : constants::MaxBlockSize,
@@ -48,8 +52,11 @@ namespace io
 			}
 			plugin->SetAudioEnabled(AudioEnabled());
 			plugin->SetMidiEnabled(MidiEnabled());
+			plugin->RefreshControlValues();
+			plugin->_rackSlot.store(this, std::memory_order_release);
 			_owner = std::move(plugin);
 			_ready.store(_owner.get(), std::memory_order_release);
+			_NotifyMapChange();
 			return true;
 		}
 		bool PreInit(const std::wstring&) override { return false; }
@@ -71,6 +78,11 @@ namespace io
 		std::uint64_t EditRevision() const noexcept override
 			{ auto p = Real(); return IVstPlugin::EditRevision() + (p ? p->EditRevision() : 0u); }
 		float GetParameter(unsigned int i) const noexcept override { auto p = Real(); return p ? p->GetParameter(i) : 0.f; }
+		std::string ProgramClass() const override { auto p = Real(); return p ? p->ProgramClass() : std::string{}; }
+		std::optional<Control> Describe(std::uint32_t id) const override
+			{ auto p = Real(); return p ? p->Describe(id) : std::nullopt; }
+		bool ResolveControl(std::uint32_t id, unsigned int& index) const noexcept override
+			{ auto p = Real(); return p && p->ResolveControl(id, index); }
 		void UpdateHostTime(const vst::HostTimeState& t) noexcept override { if (auto p = Real()) p->UpdateHostTime(t); }
 		void BeginMidiBlock(std::uint32_t start, std::uint32_t count) noexcept override
 			{ if (auto p = Real()) p->BeginMidiBlock(start, count); }
@@ -98,6 +110,7 @@ namespace io
 		bool HasPendingEditorEdits() const noexcept override { auto p = Real(); return p && p->HasPendingEditorEdits(); }
 		IVstPlugin* Real() const noexcept { return _ready.load(std::memory_order_acquire); }
 	private:
+		const IVstPlugin* _ControlEndpoint() const noexcept override { return Real(); }
 		std::shared_ptr<IVstPlugin> _owner;
 		std::atomic<IVstPlugin*> _ready{};
 	};
@@ -111,13 +124,13 @@ const vst::IVstPlugin* FreezeFile::OriginalPlugin(const vst::IVstPlugin* slot) n
 	return slot;
 }
 
-bool FreezeFile::Activate(vst::VstChain& chain, float rate)
+bool FreezeFile::Activate(vst::VstChain& chain, float rate, const PluginFactory& create)
 {
 	const auto pass = chain.Freeze().Current();
 	if (!pass || !(rate > 0.0f)) return false;
 	bool available = true;
 	for (auto i = 0u; i < chain.NumPlugins(); ++i)
-		if (auto slot = std::dynamic_pointer_cast<FrozenSlot>(chain.GetPlugin(i)); slot && !slot->Activate(rate)) available = false;
+		if (auto slot = std::dynamic_pointer_cast<FrozenSlot>(chain.GetPlugin(i)); slot && !slot->Activate(rate, create)) available = false;
 	return available && (!pass->SampleRate || rate == pass->SampleRate);
 }
 

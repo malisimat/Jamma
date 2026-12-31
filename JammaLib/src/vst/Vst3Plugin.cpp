@@ -148,22 +148,24 @@ public:
 		return _connectionsDone;
 	}
 
-	bool BuildParameterMaps() noexcept
+	bool BuildParameterMaps(const Vst3Plugin& plugin) noexcept
 	{
 		ControllerRebuildGuard rebuild(controllerRebuildActive);
 		if (!rebuild) return false;
 		controlIndices.clear();
 		hostIndexToParamId.clear();
 		paramIdToHostIndex.clear();
-		if (!controller)
-			return true;
-
-		const auto count = controller->getParameterCount();
+		const auto count = controller ? controller->getParameterCount() : 0;
 		if (count <= 0)
+		{
+			plugin.PrepareControlValues(std::size_t{0});
 			return true;
+		}
 
 		controlNames.assign(static_cast<size_t>(count), std::string{});
 		hostIndexToParamId.resize(static_cast<size_t>(count), static_cast<ParamID>(0));
+		std::vector<std::uint32_t> observedIds;
+		observedIds.reserve(count);
 		for (int32 i = 0; i < count; ++i)
 		{
 			ParameterInfo info{};
@@ -180,8 +182,10 @@ public:
 			}
 			hostIndexToParamId[static_cast<size_t>(i)] = info.id;
 			paramIdToHostIndex[static_cast<std::uint32_t>(info.id)] = static_cast<unsigned int>(i);
+			observedIds.push_back(info.id);
 		}
 		std::sort(controlIndices.begin(), controlIndices.end());
+		plugin.PrepareControlValues(std::move(observedIds));
 		return true;
 	}
 
@@ -988,7 +992,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 			_impl->midiMapRebuildRequested.store(true, std::memory_order_release);
 			std::cout << "[Vst3Plugin] IMidiMapping available; mapping refresh requested" << std::endl;
 		}
-		if (!_impl->BuildParameterMaps())
+		if (!_impl->BuildParameterMaps(*this))
 			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
 		else ControlMapChanged();
 	}
@@ -1097,6 +1101,7 @@ void Vst3Plugin::ResetLoadedObjects()
 		_impl->controller->setComponentHandler(nullptr);
 
 	_impl->ClearParameterState();
+	PrepareControlValues(std::size_t{0});
 
 	_impl->processor = nullptr;
 
@@ -1840,7 +1845,7 @@ void Vst3Plugin::PollPendingControllerChanges() const noexcept
 		// Parameter list/titles changed (e.g. after a program change):
 		// rebuild the host-index <-> ParamID maps used by SetParameter/
 		// GetParameter/OnControllerEdit.
-		if (!_impl->BuildParameterMaps())
+		if (!_impl->BuildParameterMaps(*this))
 			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
 		else ControlMapChanged();
 	}
@@ -1966,7 +1971,9 @@ bool Vst3Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
 		}
 
 		// Restored programs may change parameter IDs or MIDI-CC assignments.
-		if (!_impl->BuildParameterMaps())
+		// Ask the UI owner to read the restored values after rebuilding.
+		_impl->paramValuesRefreshRequested.store(true, std::memory_order_release);
+		if (!_impl->BuildParameterMaps(*this))
 			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
 		else ControlMapChanged();
 		if (_impl->midiMapping)
