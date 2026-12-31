@@ -2360,13 +2360,15 @@ void Scene::ApplyDeferredHoverUpdates()
 ActionResult Scene::OnAction(KeyAction action)
 {
 	const bool freshLearnKey = _workspace->PrepareKeyboard(action, { _sceneMutex, _stations });
-	const bool contextual = _operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
+	bool contextual = _operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
 		_workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged();
+	bool arpConsumed = false;
 	{
 		std::scoped_lock lock(_sceneMutex);
 		_UpdateArpContextLocked();
 		if (action.KeyChar == VK_F11) _workspace->Arp().Refresh(_stations);
-		if (_workspace->Arp().Key(action, contextual)) return {true};
+		arpConsumed = _workspace->Arp().Key(action, contextual);
+		contextual |= arpConsumed;
 	}
 	const auto inputRig = _rigCoordinator.Accepted();
 	const bool admissionOpen = !_isSceneQuitting.load(std::memory_order_acquire) && inputRig &&
@@ -2387,7 +2389,7 @@ ActionResult Scene::OnAction(KeyAction action)
 		ManualTriggerRouting::NormalDispatch{[](auto*) {}} : ManualTriggerRouting::NormalDispatch{};
 	const bool manualRelease = inputRig &&
 		_manualRouting.Route(inputRig->Revision, TRIGGER_INPUT_UI, keyEdge, false, admissionOpen, contextualRelease);
-	if (manualRelease && !contextual) return {true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
+	if (arpConsumed || (manualRelease && !contextual)) return {true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {}};
 	if (_workspace->OwnsBackgroundClick() && action.KeyActionType == KeyAction::KEY_DOWN && action.KeyChar == 27u)
 	{
 		_workspace->CancelBackgroundClick({ _sceneMutex, _stations });

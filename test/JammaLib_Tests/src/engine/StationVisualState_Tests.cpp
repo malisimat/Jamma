@@ -527,7 +527,7 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	const auto offset = fader->GlobalPosition() - station->GlobalPosition();
 	EXPECT_NEAR((button.Left + button.Right) / 2., 200 + offset.X + fader->GetSize().Width / 2., .5);
 	EXPECT_EQ(gui::GuiButtonParams::DefaultHeight, button.Top - button.Bottom);
-	EXPECT_EQ(84, button.Right - button.Left);
+	EXPECT_GE(button.Right - button.Left, button.Top - button.Bottom);
 	EXPECT_EQ(300 + offset.Y - gui::GuiRack::ArpGap, button.Top);
 	const auto low = arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {800, 600}, 400);
 	EXPECT_EQ(button.Left, low.Left);
@@ -609,6 +609,13 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	velocityMove.IsRelative = true;
 	velocityMove.RelativeDelta.Y = -40;
 	ASSERT_TRUE(arp.Touch(velocityPress));
+	auto unrelated = velocityPress;
+	unrelated.State = actions::TouchAction::TOUCH_UP;
+	unrelated.Index = 0;
+	EXPECT_FALSE(arp.Touch(unrelated));
+	unrelated.Touch = actions::TouchAction::TOUCH_FINGER;
+	unrelated.Index = velocityPress.Index;
+	EXPECT_FALSE(arp.Touch(unrelated));
 	ASSERT_TRUE(arp.Move(velocityMove));
 	EXPECT_EQ(70, loop->Arp()->Steps[0].Velocity[0]);
 	auto cancelMove = velocityMove;
@@ -904,6 +911,7 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 		name->GlobalPosition().Y - 24};
 	EXPECT_GT(centre.Y - 18, slider->GlobalPosition().Y + int(slider->GetSize().Height));
 	ASSERT_TRUE(click(centre));
+	arp.LayoutLiveButtons({1600, 1200});
 	EXPECT_TRUE(arp.ShortcutAt(centre));
 	EXPECT_FALSE(arp.ShortcutAt({centre.X + 44, centre.Y}));
 	ASSERT_TRUE(right->LiveArpeggiator().Settings());

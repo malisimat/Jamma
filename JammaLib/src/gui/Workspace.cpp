@@ -107,7 +107,8 @@ bool Workspace::PanelAt(Position2d position) const
 bool Workspace::TouchArp(const actions::TouchAction& action)
 {
 	// A panel owns new presses over a shortcut. Preserve an existing drag or release.
-	if (action.State == TouchAction::TOUCH_DOWN && _arp.ShortcutAt(action.Position) && PanelAt(action.Position))
+	if (action.State == TouchAction::TOUCH_DOWN && (_pointer.Captured() || _interaction.OwnsPointer()
+		|| (_arp.ShortcutAt(action.Position) && PanelAt(action.Position))))
 		return false;
 	return _arp.Touch(action, _beginRelativePointer);
 }
@@ -168,14 +169,14 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 
 	_arp.TransferUndo(_undoHistory);
 	int top = static_cast<int>(_size.Height);
-	if (!loopEditorEngaged)
-		for (const auto& bounds : {_selectionPanel->TopPanelLayout().PresentedBounds,
-			_hudPanel ? _hudPanel->OccupiedTopStripBounds() : Rect2d{}})
-			if (!bounds.IsEmpty()) top = std::min(top, bounds.Bottom);
+	for (const auto& bounds : {_selectionPanel->TopPanelLayout().PresentedBounds,
+		_hudPanel ? _hudPanel->OccupiedTopStripBounds() : Rect2d{}})
+		if (!bounds.IsEmpty()) top = std::min(top, bounds.Bottom);
+	if (!_popupManager.IsOpen())
+		_arp.LayoutPresentation(_size, _editor->TargetMidiLoop(), top, _selector->CurrentSelectDepth(),
+			_viewProj, EditControlsSuppressed() || (!loopEditorEngaged && _interaction.PanelAlpha() >= 1.f));
 	const auto drawShortcuts = [&] {
-		if (!_popupManager.IsOpen())
-			_arp.DrawShortcuts(ctx, _size, _cursorPos, _editor->TargetMidiLoop(), top,
-				_selector->CurrentSelectDepth(), _viewProj, EditControlsSuppressed());
+		if (!_popupManager.IsOpen()) _arp.DrawShortcuts(ctx, _cursorPos);
 	};
 	if (!loopEditorEngaged)
 	{
@@ -213,7 +214,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 		_selectionPanel->Draw(ctx);
 	}
 	if (!_popupManager.IsOpen())
-		_arp.DrawOverlay(ctx, _size, _cursorPos, top, EditControlsSuppressed());
+		_arp.DrawOverlay(ctx, _size, _cursorPos);
 	_popupManager.Draw(ctx);
 
 	_compositor.EndOverlay(glCtx);
@@ -1894,6 +1895,8 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 		}
 	}
 
+	// Either keyboard consumer can undo before the next presentation pass.
+	{ std::scoped_lock lock(access.Mutex); _arp.TransferUndo(_undoHistory); }
 	if (auto editorRes = (*_editor).OnAction(action))
 		return *editorRes;
 
@@ -1911,7 +1914,6 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 
 	if ((90 == action.KeyChar) && (actions::KeyAction::KEY_UP == action.KeyActionType) && (Action::MODIFIER_CTRL & action.Modifiers))
 	{
-		{ std::scoped_lock lock(access.Mutex); _arp.TransferUndo(_undoHistory); }
 		return { _undoHistory.Undo() };
 	}
 

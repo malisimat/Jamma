@@ -243,6 +243,7 @@ void ArpControls::Disarm()
 void ArpControls::Cancel(std::string reason)
 {
 	Disarm();
+	ClearPresentation();
 	_picker = _list = false;
 	_filter.reset();
 	Notify(std::move(reason));
@@ -266,11 +267,13 @@ void ArpControls::Reset(bool session)
 	_rows.clear();
 	_live.clear();
 	_latest.clear();
-	_pressed = _keyHeld = _back = _escape = false;
+	_pressed.reset();
+	_keyHeld = _back = _escape = false;
 }
 
 void ArpControls::Context(bool modal, bool editor)
 {
+	if (modal != _modal || editor != _editor) ClearPresentation();
 	_modal = modal;
 	_editor = editor;
 	if (_modal && (_target || _picker || _list)) Cancel();
@@ -756,11 +759,14 @@ void ArpControls::CancelDrag()
 
 bool ArpControls::Move(const actions::TouchMoveAction& action)
 {
+	if (action.Origin == actions::TouchMoveAction::Provenance::CaptureCancellation) _pressed.reset();
 	if (!_drag) return false;
+	if (_pressed && (action.Touch != _pressed->first || (action.Touch == actions::TouchAction::TOUCH_FINGER
+		&& action.Index != _pressed->second))) return false;
 	if (action.Origin == actions::TouchMoveAction::Provenance::CaptureCancellation || !Active())
 	{
 		CancelDrag();
-		_pressed = false;
+		_pressed.reset();
 		return true;
 	}
 	if (action.Origin != actions::TouchMoveAction::Provenance::DeliveredPointer) return true;
@@ -803,7 +809,9 @@ bool ArpControls::Move(const actions::TouchMoveAction& action)
 bool ArpControls::Touch(const actions::TouchAction& action,
 	const std::function<bool(int, utils::Position2d)>& beginRelative)
 {
-	if (_modal) return false;
+	const auto pointer = std::pair{action.Touch, action.Index};
+	if (action.State == actions::TouchAction::TOUCH_UP && _pressed != pointer) return false;
+	if (action.State == actions::TouchAction::TOUCH_DOWN && (_modal || _pressed)) return false;
 	const bool right = action.Touch == actions::TouchAction::TOUCH_MOUSE && action.Index == 2;
 	if (action.Touch == actions::TouchAction::TOUCH_MOUSE && action.Index != 0 && !right) return false;
 	if (_drag)
@@ -827,11 +835,11 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 				ApplyCells();
 			}
 			_drag.reset();
-			_pressed = false;
+			_pressed.reset();
 		}
 		return true;
 	}
-	if (action.State != actions::TouchAction::TOUCH_DOWN) return std::exchange(_pressed, false);
+	if (action.State == actions::TouchAction::TOUCH_UP) { _pressed.reset(); return true; }
 	const auto p = action.Position;
 	const auto begin = [&](unsigned column, unsigned rank) {
 		const auto phrase = GridPattern();
@@ -840,7 +848,7 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 	};
 	if (Active() && _closeBounds.Contains(p))
 	{
-		_pressed = true;
+		_pressed = pointer;
 		if (Viewing() && !_replace) Cancel();
 		else Cancel("ARP cancelled");
 		return true;
@@ -848,7 +856,7 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 	if (Active()) for (const auto& tool : _tools)
 		if (p.X >= tool.X && p.X < tool.X + tool.W && p.Y >= tool.Y && p.Y < tool.Y + tool.H)
 		{
-			_pressed = true;
+			_pressed = pointer;
 			if (tool.Action == Command::Division && !right)
 			{
 				begin(0, 0);
@@ -863,7 +871,7 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 		}
 	if (Active() && _gridBounds.Contains(p))
 	{
-		_pressed = true;
+		_pressed = pointer;
 		if (_input && _input->State() != Port::Learning) return true;
 		Drain();
 		// Invert the integer boundaries used for drawing, including uneven cells.
@@ -914,7 +922,7 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 	if (_button && p.X >= _button->X && p.X < _button->X + _button->W &&
 		p.Y >= _button->Y && p.Y < _button->Y + _button->H)
 	{
-		_pressed = true;
+		_pressed = pointer;
 		const auto hit = *_button;
 		if (right) { CopyToLive(hit.Row); return true; }
 		if (Active() && _target->Live) Cancel();
@@ -924,8 +932,8 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 	for (const auto& hit : _hits)
 		if (p.X >= hit.X && p.X < hit.X + hit.W && p.Y >= hit.Y && p.Y < hit.Y + hit.H)
 		{
-			_pressed = true;
-			if (!right) Run(hit);
+			_pressed = pointer;
+			if (!right) Run(Hit(hit));
 			else if (hit.Action == Command::Live && !Active() && hit.Row.LiveSettings().Pattern.Enabled)
 				Open(hit.Row);
 			return true;
@@ -1194,6 +1202,18 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 			left += anchor->x - offset.X;
 			below += anchor->y - offset.Y;
 		}
+		// Clamping a clipped row upward can steal the bottom of a fader.
+		if (below < bottom + gap)
+		{
+			const double rackLeft = left - (static_cast<int>(fader->GetSize().Width) - w) / 2
+				+ rack->GlobalPosition().X - pos.X;
+			const auto right = rackLeft + rack->GetSize().Width + gap;
+			if (right + w + gap <= width) return fit(right, below);
+			if (rackLeft >= w + 2 * gap) return fit(rackLeft - w - gap, below);
+			const auto above = below + GuiRack::ArpGap + h + fader->GetSize().Height + gap;
+			if (above + h + gap <= top) return fit(left, above);
+			return {};
+		}
 		return fit(left, below);
 	}
 	// With the controls off screen, follow the projected take to the viewport edge.
@@ -1255,9 +1275,10 @@ void ArpControls::LayoutTools()
 
 std::string ArpControls::Feedback(utils::Position2d cursor) const
 {
+	if (!_feedback.empty() && std::chrono::steady_clock::now() < _feedbackUntil) return _feedback;
 	if (_drag && _drag->Button == 2) return "Velocity " +
 		std::to_string(_drag->Preview.Steps[_drag->Column].Velocity[_drag->Rank]);
-	if (_gridBounds.Contains(cursor)) return "Right-click for length. Right-drag for velocity. Alt-click removes a column";
+	if (_gridBounds.Contains(cursor)) return "Right-click a strike for length or the rest lane to replace. Right-drag for velocity";
 	if (Active() && _closeBounds.Contains(cursor))
 		return Viewing() && !_replace ? "Close grid" : "Cancel edits (Esc)";
 	for (const auto& t : _tools)
@@ -1283,7 +1304,6 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 	for (const auto& hit : _hits)
 		if (cursor.X >= hit.X && cursor.X < hit.X+hit.W && cursor.Y >= hit.Y && cursor.Y < hit.Y+hit.H)
 			return hit.Action == Command::Page ? "Next" : hit.Row.Label;
-	if (!_feedback.empty() && std::chrono::steady_clock::now() < _feedbackUntil) return _feedback;
 	if (Viewing() && !_target->Live && !Input(*_target)) return "No MIDI input";
 	if (_button && cursor.X >= _button->X && cursor.X < _button->X+_button->W &&
 		cursor.Y >= _button->Y && cursor.Y < _button->Y+_button->H)
@@ -1451,40 +1471,27 @@ bool ArpControls::ShortcutAt(utils::Position2d p) const
 	});
 }
 
-void ArpControls::DrawShortcuts(base::DrawContext& ctx, utils::Size2d size, utils::Position2d cursor,
-	const std::shared_ptr<MidiLoop>& editor, int top, base::SelectDepth depth, const glm::mat4& view, bool suppressed)
+void ArpControls::ClearPresentation()
 {
 	_hits.clear();
 	_button.reset();
 	_closeBounds = _gridBounds = {};
 	_tools.clear();
-	if (!_shortcut || size.Width < 80 || size.Height < 70 || (suppressed && !Active())) return;
-	if (_list || _picker) return;
-	LayoutButton(depth, view, size, top, editor);
-	if (_button) DrawShortcut(ctx, *_button, Active() && !_target->Live, cursor);
-	if (!editor && !_live.empty())
-	{
-		LayoutLiveButtons(size);
-		for (const auto& hit : _hits)
-			DrawShortcut(ctx, hit, hit.Row.LiveSettings().Pattern.Enabled, cursor);
-	}
 }
 
-void ArpControls::DrawOverlay(base::DrawContext& ctx, utils::Size2d size, utils::Position2d cursor, int top, bool suppressed)
+void ArpControls::LayoutPresentation(utils::Size2d size, const std::shared_ptr<MidiLoop>& editor,
+	int top, base::SelectDepth depth, const glm::mat4& view, bool suppressed)
 {
-	if (!_shortcut || size.Width < 80 || size.Height < 70 || (suppressed && !Active())) return;
-	const int width = static_cast<int>(size.Width), height = std::clamp(top, 70, static_cast<int>(size.Height));
+	ClearPresentation();
+	if (size.Width < 80 || size.Height < 70 || _modal || (suppressed && !Active())) return;
 	if (!_list && !_picker)
 	{
-		if (Active())
-		{
-			DrawLesson(ctx, size);
-			DrawTools(ctx, cursor);
-			_close->Paint(ctx, {_closeBounds.Left, _closeBounds.Bottom}, _closeBounds.Contains(cursor));
-		}
+		LayoutButton(depth, view, size, top, editor);
+		if (suppressed) _button.reset();
+		else if (!editor && !_live.empty()) LayoutLiveButtons(size);
 		return;
 	}
-
+	const int width = static_cast<int>(size.Width), height = std::clamp(top, 70, static_cast<int>(size.Height));
 	// Only simultaneous streams need a choice. Keep their names in the status bar.
 	auto rows = _picker && !_latest.empty() ? _latest : _rows;
 	if (_list)
@@ -1502,19 +1509,46 @@ void ArpControls::DrawOverlay(base::DrawContext& ctx, utils::Size2d size, utils:
 	{
 		const int x = left + int(i-_page)*32;
 		const auto& row = rows[i];
-		const auto pattern = row.Current();
-		const bool over = utils::Rect2d{x,y,x+30,y+30}.Contains(cursor);
-		const glm::vec3 ink{.44f,1,.79f};
-		_art[0]->Paint(ctx,x,y,30,30,{.04f,.1f,.13f},.95f,5);
-		for (int j = 0; j < 3; ++j)
-			_art[0]->Paint(ctx,x+5+j*7,y+5+j*7,6,5,ink,over || (pattern && pattern->Enabled) ? 1.f : .4f,1);
 		_hits.push_back({x,y,30,30,Command::Open,row,0});
 	}
 	if (rows.size() > count)
+		_hits.push_back({left + 32*int(end-_page),y,30,30,Command::Page,{},end});
+}
+
+void ArpControls::DrawShortcuts(base::DrawContext& ctx, utils::Position2d cursor)
+{
+	if (!_shortcut || _list || _picker) return;
+	if (_button) DrawShortcut(ctx, *_button, Active() && !_target->Live, cursor);
+	for (const auto& hit : _hits)
+		DrawShortcut(ctx, hit, hit.Row.LiveSettings().Pattern.Enabled, cursor);
+}
+
+void ArpControls::DrawOverlay(base::DrawContext& ctx, utils::Size2d size, utils::Position2d cursor)
+{
+	if (!_shortcut) return;
+	if (!_list && !_picker)
 	{
-		const int x = left + 32*int(end-_page);
+		if (Active() && !_gridBounds.IsEmpty())
+		{
+			DrawLesson(ctx, size);
+			DrawTools(ctx, cursor);
+			_close->Paint(ctx, {_closeBounds.Left, _closeBounds.Bottom}, _closeBounds.Contains(cursor));
+		}
+		return;
+	}
+	for (const auto& hit : _hits)
+	{
+		const int x = hit.X, y = hit.Y;
 		_art[0]->Paint(ctx,x,y,30,30,{.04f,.1f,.13f},.95f,5);
-		for (int i = 0; i < 3; ++i) _art[0]->Paint(ctx,x+6+i*7,y+13,4,4,{.7f,.8f,.9f},1,2);
-		_hits.push_back({x,y,30,30,Command::Page,{},end});
+		if (hit.Action == Command::Page)
+		{
+			for (int i = 0; i < 3; ++i) _art[0]->Paint(ctx,x+6+i*7,y+13,4,4,{.7f,.8f,.9f},1,2);
+			continue;
+		}
+		const auto pattern = hit.Row.Current();
+		const bool over = utils::Rect2d{x,y,x+30,y+30}.Contains(cursor);
+		const glm::vec3 ink{.44f,1,.79f};
+		for (int j = 0; j < 3; ++j)
+			_art[0]->Paint(ctx,x+5+j*7,y+5+j*7,6,5,ink,over || (pattern && pattern->Enabled) ? 1.f : .4f,1);
 	}
 }

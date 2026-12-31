@@ -114,9 +114,9 @@ into the first empty slot. Selection groups use mouse controls.
 ### Teach a MIDI part an arpeggio
 
 After a MIDI recording with notes, one **ARP** button follows its take across
-camera views. Look above the take's master fader or, at Station depth,
-above the Station name. If space is tight, look below the rack. The button
-moves to the side when both positions are occupied.
+camera views. Look below the master fader and above the VST header on
+the take or Station rack. Near the bottom edge, look beside the rack
+or above the fader. While Ctrl hides the shortcut, use the grid's **×** to close it.
 If you pan past the take, the button stays at the edge of the view. Hover
 to check the target in the status area.
 
@@ -130,6 +130,10 @@ small grid icons to identify the stream, then click one. A new stream with a
 connected keyboard starts Learn and offers a rising three-step phrase.
 An existing phrase opens with Learn off so you can keep playing. Release
 the keys and sustain pedal, then click the red circle to start or finish Learn.
+All connected keyboards wired to this Station participate. During Learn
+their teaching notes also stop reaching other Stations that share those inputs.
+Right-click the bottom rest lane of a saved step to replace it. Right-clicking
+an empty pitch cell adds a strike.
 
 Click **ARP** again to finish and close the grid. Outside Learn, edits apply
 immediately and **×** closes the grid. In Learn, **×** or **Esc** cancels the
@@ -142,7 +146,7 @@ to shorten the phrase. Zero clears it. The grid always has one spare column
 until the 32-step limit. A three-step phrase shows four columns and an
 empty phrase shows just one. The spare column adds no time.
 
-**Shift-click** a strike to cycle through short, medium and long gates
+**Right-click** or **Shift-click** a strike to cycle through short, medium and long gates
 (25%, 50% and 100% of a step). Shift-click an empty note cell to add a
 strike at the current gate. Short strikes are circles. Longer strikes
 widen into rounded bars that fill the cell at 100%.
@@ -151,9 +155,10 @@ gate and apply it to all strikes, clearing every override.
 
 **Alt-click** a column to remove it and slide later steps left.
 **Right-drag** a strike up or down to adjust its velocity. A taller strike
-means a stronger attack. Drag edits apply on release.
+means a stronger attack. Outside Learn you hear changes as you drag.
+Releasing sets the velocity for new strikes.
 
-The grid shows the saved phrase. Click a cell to add a note at velocity 100,
+The grid shows the saved phrase. Click a cell to add a note at the current velocity (initially 80),
 or click a strike to remove it. Stack strikes in one column to play them together.
 The first row above the bottom plays the lowest pitch. Each higher row
 selects the next pitch. Click the bottom row to make the whole step a rest.
@@ -178,8 +183,9 @@ stream. Use the grid's power icon to hear the original performance.
 **Ctrl+Z** in the performance window undoes a phrase edit. Unfreeze a printed
 destination before changing its pattern.
 
-The strip below the grid sets DIV from whole to 1/32. Hover to check a
-division before clicking. Each cell advances one step,
+Drag **DIV** below the grid up or down from whole to 1/32. Each accepted
+change takes effect immediately and survives Esc. If a stream is too dense,
+the take keeps its previous DIV. Each cell advances one step,
 even with snapping off. This changes every ARP on the take and may also
 resnap inherited source notes. See [MIDI editing](loop-grid-editor.md#midi-editing)
 for gate and single-step changes.
@@ -187,10 +193,10 @@ for gate and single-step changes.
 ### Play and record with Live ARP
 
 Wire a MIDI keyboard to a Station and load an instrument. At Station depth,
-click **Live** above the Station name, centred on its master fader.
+click **Live** between the master fader and the Station name.
 If space is tight, look below the rack. The button lights up and the grid
 opens. Hold three keys to hear the default rising phrase at 75% gate.
-Missing pitches leave rests. Click **Live** again to switch it off.
+Higher ranks repeat the chord in higher octaves. Click **Live** again to switch it off.
 
 Live grid edits apply as you click. The keyboard keeps playing until you
 click the red Learn circle. Click it again to apply the lesson and resume

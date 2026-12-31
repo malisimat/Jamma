@@ -62,9 +62,10 @@ namespace gui
 			const std::shared_ptr<midi::MidiLoop>& editor = {});
 		static utils::Rect2d LessonBounds(utils::Size2d viewport);
 		static utils::Rect2d LessonCloseBounds(utils::Size2d viewport);
-		void DrawShortcuts(base::DrawContext&, utils::Size2d, utils::Position2d, const std::shared_ptr<midi::MidiLoop>& editor,
+		void DrawShortcuts(base::DrawContext&, utils::Position2d);
+		void LayoutPresentation(utils::Size2d, const std::shared_ptr<midi::MidiLoop>& editor,
 			int top, base::SelectDepth, const glm::mat4& view, bool suppressed);
-		void DrawOverlay(base::DrawContext&, utils::Size2d, utils::Position2d, int top, bool suppressed);
+		void DrawOverlay(base::DrawContext&, utils::Size2d, utils::Position2d);
 		bool ShortcutAt(utils::Position2d) const;
 		void LayoutStationLabel(const std::shared_ptr<engine::Station>& station) const;
 		void LayoutLiveButtons(utils::Size2d);
@@ -103,6 +104,8 @@ namespace gui
 			bool VelocityMoved = false;
 		};
 		std::optional<Drag> _drag;
+		std::optional<std::pair<actions::TouchAction::TouchType, int>> _pressed;
+		void ClearPresentation();
 		void CancelDrag();
 		void Start(const Target&, bool prepareOnly);
 		void Disarm();
@@ -174,7 +177,7 @@ namespace gui
 		std::string _feedback;
 		std::chrono::steady_clock::time_point _feedbackUntil{};
 		std::uint64_t _rig = 0, _id = 0;
-		bool _blocked = false, _keyBound = false, _keyHeld = false, _pressed = false, _list = false, _picker = false;
+		bool _blocked = false, _keyBound = false, _keyHeld = false, _list = false, _picker = false;
 		unsigned _page = 0;
 	};
 }
