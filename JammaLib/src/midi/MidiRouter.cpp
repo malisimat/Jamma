@@ -1541,7 +1541,7 @@ void MidiRouter::PumpSerial(const io::UserConfig& userConfig,
 				[&](auto* recipients) { dispatchNormal(recipients, false); },
 				[&](auto* recipients) { dispatchNormal(recipients, true); });
 		}
-		else if (gateOpen && !releaseOnly) dispatchNormal(nullptr, false);
+		else if (gateOpen) dispatchNormal(nullptr, false);
 	}
 }
 
@@ -1585,7 +1585,7 @@ void MidiRouter::_DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
 				[&](auto* recipients) { dispatchNormal(recipients, false); },
 				[&](auto* recipients) { dispatchNormal(recipients, true); });
 	}
-	else if (gateOpen) dispatchNormal(nullptr, false);
+	else if (gateOpen && !releaseOnly) dispatchNormal(nullptr, false);
 }
 
 std::uint64_t MidiRouter::_PackLiveMidiInputConfig(std::uint32_t generation,
