@@ -20,6 +20,29 @@ LiveArpSettings ArpControls::Target::LiveSettings() const
 	return initial;
 }
 
+MidiQuantisationFraction ArpControls::Target::Division() const
+{
+	if (auto take = Take.lock()) return take->ResolvedMidiQuantisation().Fraction;
+	return LiveSettings().Fraction;
+}
+
+void ArpControls::Target::SetDivision(MidiQuantisationFraction fraction) const
+{
+	if (Frozen() || fraction == Division()) return;
+	if (auto take = Take.lock())
+	{
+		auto settings = take->MidiQuantisation();
+		settings.Fraction = fraction;
+		take->SetMidiQuantisation(settings);
+	}
+	else if (auto bus = Bus.lock(); Live && bus)
+	{
+		auto settings = LiveSettings();
+		settings.Fraction = fraction;
+		bus->LiveArpeggiator().Set(std::move(settings));
+	}
+}
+
 ArpControls::Pattern ArpControls::Target::Current() const
 {
 	if (Live) return LiveSettings().Pattern;
@@ -46,6 +69,15 @@ bool ArpControls::Target::Frozen() const
 bool ArpControls::Target::Apply(const Pattern& value) const
 {
 	auto bus = Bus.lock();
+	if (Live)
+	{
+		if (!bus) return false;
+		auto settings = LiveSettings();
+		if (value) settings.Pattern = *value;
+		else settings.Pattern.Enabled = false;
+		bus->LiveArpeggiator().Set(std::move(settings));
+		return true;
+	}
 	auto take = Take.lock();
 	auto stream = Stream.lock();
 	return bus && take && stream && !bus->MembershipRemoving() && !bus->IsRemote() && !take->IsReplacementMuted()
@@ -150,6 +182,7 @@ bool ArpControls::Active() const
 
 void ArpControls::Disarm()
 {
+	CancelDrag();
 	if (Viewing())
 		for (const auto& [name, port] : _ports)
 			if (port->State() == Port::Choose) port->Cancel();
@@ -160,7 +193,6 @@ void ArpControls::Disarm()
 	Reservation->Port.reset();
 	_input.reset();
 	_target.reset();
-	_drag.reset();
 	_displayGate = {};
 	_tools.clear();
 	_stayOpen = false;
@@ -311,13 +343,7 @@ void ArpControls::Change(const Target& row, const Pattern& pattern)
 {
 	if (row.Live)
 	{
-		if (auto bus = row.Bus.lock())
-		{
-			auto settings = row.LiveSettings();
-			if (pattern) settings.Pattern = *pattern;
-			else settings.Pattern.Enabled = false;
-			bus->LiveArpeggiator().Set(std::move(settings));
-		}
+		row.Apply(pattern);
 		return;
 	}
 	auto loop = row.Stream.lock();
@@ -448,7 +474,7 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 
 ArpPattern ArpControls::GridPattern() const
 {
-	if (_drag) return _drag->Preview;
+	if (_drag && !_drag->StartDivision) return _drag->Preview;
 	// The first key starts a fresh lesson. The first click edits the saved phrase.
 	if (_source == Source::None && _target && !_replace)
 	{
@@ -557,6 +583,11 @@ void ArpControls::CopyToLive(const Target& row)
 void ArpControls::GridAction(Tool hit)
 {
 	if (!_target || _target->Frozen()) return;
+	if (hit.Action == Command::Velocity)
+	{
+		_drawVelocity = static_cast<std::uint8_t>(hit.Step);
+		return;
+	}
 	const auto row = *_target;
 	const auto bus = row.Bus.lock();
 	const auto take = row.Take.lock();
@@ -571,23 +602,6 @@ void ArpControls::GridAction(Tool hit)
 		if (!Input(row)) { Notify("No MIDI input"); return; }
 		if (_source != Source::None) Finish();
 		Start(row, false);
-		return;
-	}
-	if (hit.Action == Command::Division)
-	{
-		const auto fraction = MidiQuantisation::FractionDisplayOrder[hit.Step];
-		if (row.Live)
-		{
-			auto settings = row.LiveSettings();
-			settings.Fraction = fraction;
-			bus->LiveArpeggiator().Set(std::move(settings));
-		}
-		else
-		{
-			auto settings = take->MidiQuantisation();
-			settings.Fraction = fraction;
-			take->SetMidiQuantisation(settings);
-		}
 		return;
 	}
 	if (hit.Action == Command::Channel)
@@ -688,12 +702,20 @@ bool ArpControls::Key(const actions::KeyAction& key, bool contextual)
 	return false;
 }
 
+void ArpControls::CancelDrag()
+{
+	if (_drag && _drag->VelocityMoved && Viewing() && _drag->Before != _drag->Preview &&
+		_target->Current() == _drag->Preview)
+		_target->Apply(_drag->Before);
+	_drag.reset();
+}
+
 bool ArpControls::Move(const actions::TouchMoveAction& action)
 {
 	if (!_drag) return false;
 	if (action.Origin == actions::TouchMoveAction::Provenance::CaptureCancellation || !Active())
 	{
-		_drag.reset();
+		CancelDrag();
 		_pressed = false;
 		return true;
 	}
@@ -702,11 +724,25 @@ bool ArpControls::Move(const actions::TouchMoveAction& action)
 	drag.Delta = action.IsRelative ? std::clamp(drag.Delta + action.RelativeDelta.Y, -1000000, 1000000)
 		: action.Position.Y - drag.StartY;
 	auto& pattern = drag.Preview;
-	if (drag.Button == 2)
+	if (drag.StartDivision)
+	{
+		_target->SetDivision(MidiQuantisation::ResolveDragFraction(*drag.StartDivision, drag.Delta));
+	}
+	else if (drag.Button == 2)
 	{
 		const int initial = drag.Before.Steps[drag.Column].Velocity[drag.Rank];
-		pattern.Steps[drag.Column].Velocity[drag.Rank] =
-			static_cast<std::uint8_t>(std::clamp(initial + drag.Delta / 4, 1, 127));
+		drag.VelocityMoved |= std::abs(drag.Delta) >= 4;
+		const auto next = static_cast<std::uint8_t>(std::clamp(initial + drag.Delta / 4, 1, 127));
+		auto& velocity = pattern.Steps[drag.Column].Velocity[drag.Rank];
+		if (velocity == next) return true;
+		// Audition saved phrases immediately. Learn and replacement drafts stay private.
+		if (Viewing() && _target->Current() != pattern) return true;
+		const auto previous = std::exchange(velocity, next);
+		if (Viewing() && !_target->Apply(pattern))
+		{
+			velocity = previous;
+			Notify("ARP not applied - stream busy");
+		}
 	}
 	else
 	{
@@ -727,7 +763,15 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 	{
 		if (action.State == actions::TouchAction::TOUCH_UP && action.Index == _drag->Button)
 		{
-			if (Active() && _drag->Preview != _drag->Before)
+			if (Active() && _drag->VelocityMoved && _drag->Preview != _drag->Before)
+				_drawVelocity = _drag->Preview.Steps[_drag->Column].Velocity[_drag->Rank];
+			if (_drag->VelocityMoved && Viewing())
+			{
+				// Playback already has the last successful value. Record one undo for the gesture.
+				if (!_target->Live && _drag->Preview != _drag->Before && _target->Current() == _drag->Preview)
+					_edits.push_back(std::make_shared<Edit>(*_target, _drag->Before, _drag->Preview, *_mutex));
+			}
+			else if (Active() && _drag->Preview != _drag->Before)
 			{
 				_lesson.Draft = _drag->Preview;
 				_source = Source::Grid;
@@ -756,7 +800,12 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 		if (p.X >= tool.X && p.X < tool.X + tool.W && p.Y >= tool.Y && p.Y < tool.Y + tool.H)
 		{
 			_pressed = true;
-			if (tool.Action == Command::Length)
+			if (tool.Action == Command::Division && !right)
+			{
+				begin(0, 0);
+				_drag->StartDivision = _target->Division();
+			}
+			else if (tool.Action == Command::Length)
 			{
 				if (!right && !_lesson.Pending.Mask && !_lesson.Rest) begin(0, 0);
 			}
@@ -800,8 +849,10 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 			}
 			return true;
 		}
+		const bool adding = row && !draft.Steps[col].Velocity[row-1];
 		if (_lesson.ToggleCell(col, row, (action.Modifiers & base::Action::MODIFIER_SHIFT) != 0))
 		{
+			if (adding) draft.Steps[col].Velocity[row-1] = _drawVelocity;
 			_source = Source::Grid;
 			ApplyCells();
 		}
@@ -869,9 +920,10 @@ void ArpControls::Init(resources::ResourceLib& lib, bool force)
 		if (!_art[i]) _art[i] = std::make_shared<Shape>(p);
 		_art[i]->InitResources(lib, force);
 	}
-	for (auto& label : {&_arpLabel, &_liveLabel, &_lengthLabel})
+	for (auto& label : {&_arpLabel, &_liveLabel, &_lengthLabel, &_divisionLabel})
 	{
 		auto p = GuiLabelParams::PanelHeader("", 480, 24);
+		if (label == &_divisionLabel) p.CenterHorizontally = true;
 		p.MinSize = {0, 0};
 		p.WrapWidth = 0;
 		p.Ellipsize = true;
@@ -890,7 +942,7 @@ void ArpControls::Release()
 		button->reset();
 	}
 	for (auto& shape : _art) if (shape) shape->ReleaseResources();
-	for (auto& label : {&_arpLabel, &_liveLabel, &_lengthLabel}) if (*label) (*label)->ReleaseResources();
+	for (auto& label : {&_arpLabel, &_liveLabel, &_lengthLabel, &_divisionLabel}) if (*label) (*label)->ReleaseResources();
 }
 
 void ArpControls::Shape::Paint(base::DrawContext& ctx, int x, int y, int w, int h, glm::vec3 color, float alpha, float radius)
@@ -1133,13 +1185,19 @@ void ArpControls::LayoutTools()
 			_tools.push_back({x, _closeBounds.Bottom, slot - 2, CloseSize, command, value});
 		x += slot;
 	};
-	for (int i = 0; i < MidiQuantisationFractionCount; ++i)
+	const int bottom = _gridBounds.Bottom - KeyStripHeight - DivisionHeight;
+	const int divisionWidth = std::min(100, width);
+	const int presetWidth = std::min(32, (width - divisionWidth - 4) / 3);
+	if (presetWidth >= 16)
 	{
-		const int a = width*i / MidiQuantisationFractionCount;
-		const int b = width*(i+1) / MidiQuantisationFractionCount;
-		_tools.push_back({left+a, _gridBounds.Bottom-KeyStripHeight-DivisionHeight, b-a, DivisionHeight,
-			Command::Division, static_cast<unsigned>(i)});
+		int presetX = left;
+		for (unsigned velocity : {48u, 100u, 127u})
+		{
+			_tools.push_back({presetX, bottom, presetWidth, DivisionHeight, Command::Velocity, velocity});
+			presetX += presetWidth;
+		}
 	}
+	_tools.push_back({_gridBounds.Right - divisionWidth, bottom, divisionWidth, DivisionHeight, Command::Division, 0});
 	if (Input(row)) add(Command::Learn, _input != nullptr);
 	if (width >= 64) _tools.push_back({_closeBounds.Left - 38, _closeBounds.Bottom, 34, CloseSize, Command::Length, GridPattern().Count});
 	if (!Viewing()) return;
@@ -1174,8 +1232,9 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 			case Command::Channel: return t.Step ? "Live MIDI channel " + std::to_string(t.Step) + ". Click for next" :
 				"All MIDI channels. Click to select a channel";
 			case Command::Length: return "Drag up or down to set length. Zero clears the phrase";
+			case Command::Velocity: return "Draw new notes at velocity " + std::to_string(t.Step);
 			case Command::Division: return std::string(_target->Live ? "Live DIV " : "Take DIV ") +
-				MidiQuantisation::FractionLabel(MidiQuantisation::FractionDisplayOrder[t.Step]);
+				MidiQuantisation::FractionLabel(_target->Division()) + ". Drag up or down";
 			default: break;
 			}
 		}
@@ -1194,8 +1253,7 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 void ArpControls::DrawTools(base::DrawContext& ctx, utils::Position2d cursor)
 {
 	if (_tools.empty() || !_target) return;
-	const auto take = _target->Take.lock();
-	const auto fraction = take ? take->ResolvedMidiQuantisation().Fraction : _target->LiveSettings().Fraction;
+	const auto fraction = _target->Division();
 	auto& flat = *_art[0];
 	const glm::vec3 mint{.44f,1,.79f}, pale{.73f,.8f,.87f}, coral{1,.34f,.37f};
 	const glm::vec3 dark{.035f,.075f,.105f};
@@ -1204,7 +1262,8 @@ void ArpControls::DrawTools(base::DrawContext& ctx, utils::Position2d cursor)
 		const int x = t.X + t.W/2, y = t.Y + t.H/2;
 		const bool over = utils::Rect2d{t.X,t.Y,t.X+t.W,t.Y+t.H}.Contains(cursor);
 		const auto ink = over ? glm::vec3(1.f) : pale;
-		flat.Paint(ctx,t.X,t.Y,t.W-1,t.H,dark,over ? 1.f : .89f,4);
+		if (t.Action != Command::Division)
+			flat.Paint(ctx,t.X,t.Y,t.W-1,t.H,dark,over ? 1.f : .89f,4);
 		switch (t.Action)
 		{
 		case Command::Learn:
@@ -1238,12 +1297,26 @@ void ArpControls::DrawTools(base::DrawContext& ctx, utils::Position2d cursor)
 			for (unsigned i = 0; i < 16; ++i)
 				flat.Paint(ctx,x-8+4*int(i%4),y+5-4*int(i/4),3,3,ink,!t.Step || t.Step == i+1 ? 1.f : .18f,1);
 			break;
+		case Command::Velocity:
+		{
+			const bool selected = t.Step == _drawVelocity;
+			const int radius = std::min(t.W/2 - 2, 1 + int(t.Step)/16);
+			flat.Paint(ctx,x-radius,y-radius,2*radius,2*radius,selected ? mint : ink,selected || over ? 1.f : .6f,radius);
+			if (selected) flat.Paint(ctx,t.X+2,t.Y,t.W-5,2,mint,1,1);
+			break;
+		}
 		case Command::Division:
 		{
-			const bool selected = MidiQuantisation::FractionDisplayOrder[t.Step] == fraction;
-			const int length = 3 + int(t.Step);
-			flat.Paint(ctx,x-2,y-length/2,4,length,selected ? mint : ink,selected || over ? 1.f : .45f,1);
-			if (selected) flat.Paint(ctx,t.X+2,t.Y,t.W-5,2,mint,1,1);
+			// Match the local DIV handle in the Ctrl overlay.
+			const bool active = over || (_drag && _drag->StartDivision);
+			if (t.W < 5) break;
+			flat.Paint(ctx,t.X,t.Y,t.W,t.H,coral,active ? 1.f : .88f,6);
+			flat.Paint(ctx,t.X+2,t.Y+2,t.W-4,t.H-4,coral * (active ? .46f : .3f),1,4);
+			_divisionLabel->SetPosition({t.X, y - 12});
+			_divisionLabel->SetSize({static_cast<unsigned>(t.W), 24});
+			_divisionLabel->SetTextColor(glm::vec3(1.f));
+			_divisionLabel->SetString(std::string("DIV ") + MidiQuantisation::FractionLabel(fraction));
+			_divisionLabel->Draw(ctx);
 			break;
 		}
 		default: break;

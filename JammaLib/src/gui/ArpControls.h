@@ -29,6 +29,8 @@ namespace gui
 			bool Live = false;
 			std::vector<std::string> Devices;
 			midi::LiveArpSettings LiveSettings() const;
+			midi::MidiQuantisationFraction Division() const;
+			void SetDivision(midi::MidiQuantisationFraction fraction) const;
 			Pattern Current() const;
 			bool Same(const Target& other) const;
 			bool Frozen() const;
@@ -75,7 +77,7 @@ namespace gui
 		std::vector<Target> _live;
 		void RefreshLive(const engine::RigSnapshot&);
 		bool _back = false, _escape = false;
-		enum class Command { Streams, Quick, Open, Learn, Power, Length, Gate, Page, Live, Division, Channel, Retrigger };
+		enum class Command { Streams, Quick, Open, Learn, Power, Length, Gate, Page, Live, Division, Velocity, Channel, Retrigger };
 		struct Hit { int X, Y, W, H; Command Action; Target Row; unsigned Step; };
 		struct Tool { int X, Y, W, H; Command Action; unsigned Step; };
 		std::optional<Hit> _button;
@@ -94,8 +96,11 @@ namespace gui
 			midi::ArpPattern Before, Preview;
 			int Button, StartY, Delta = 0;
 			unsigned Column = 0, Rank = 0;
+			std::optional<midi::MidiQuantisationFraction> StartDivision;
+			bool VelocityMoved = false;
 		};
 		std::optional<Drag> _drag;
+		void CancelDrag();
 		void Start(const Target&, bool prepareOnly);
 		void Disarm();
 		void Drain();
@@ -145,9 +150,10 @@ namespace gui
 		};
 		static constexpr int CloseSize = 24;
 		std::shared_ptr<Shortcut> _shortcut, _learning, _close;
-		static constexpr int DivisionHeight = 20;
+		static constexpr int DivisionHeight = 28;
+		std::uint8_t _drawVelocity = 100;
 		std::array<std::shared_ptr<Shape>, 2> _art;
-		std::shared_ptr<GuiLabel> _arpLabel, _liveLabel, _lengthLabel;
+		std::shared_ptr<GuiLabel> _arpLabel, _liveLabel, _lengthLabel, _divisionLabel;
 		std::vector<Tool> _tools;
 		std::vector<Hit> _hits;
 		std::vector<Target> _rows, _latest;
