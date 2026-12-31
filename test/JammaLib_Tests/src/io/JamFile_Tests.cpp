@@ -2,6 +2,8 @@
 #include "gtest/gtest.h"
 #include <limits>
 #include <regex>
+#include <string_view>
+#include <tuple>
 #include "resources/ResourceLib.h"
 #include "io/Json.h"
 #include "io/JamFile.h"
@@ -1629,6 +1631,39 @@ TEST(JamFile, PerformanceMixKeepsWetIdentityAndInvertedRange)
 	ASSERT_NE(version, std::string::npos);
 	bad.replace(version, 5, "0.3.0");
 	EXPECT_FALSE(JamFile::FromStream(std::stringstream(bad)));
+}
+
+TEST(JamFile, EmptyPerformanceRacksRequireDisabledStateAndNoWetIdentity)
+{
+	auto session = JamFile::FromStream(std::stringstream(JamFile::DefaultJson));
+	ASSERT_TRUE(session);
+	auto& jam = *session;
+	jam.Fx.Controls["trim"].Type = io::JamFile::KnobJob::Kind::Trim;
+	std::stringstream valid;
+	ASSERT_TRUE(JamFile::ToStream(jam, valid));
+	ASSERT_TRUE(JamFile::FromStream(std::stringstream(valid.str())));
+	for (const auto& [original, invalid] : {std::pair{"\"muted\":true", "\"muted\":false"},
+		std::pair{"\"enabled\":false", "\"enabled\":true"},
+		std::pair{"\"wetSlotId\":\"\"", "\"wetSlotId\":\"removed\""}})
+	{
+		auto bytes = valid.str();
+		const auto position = bytes.find(original);
+		ASSERT_NE(std::string::npos, position);
+		bytes.replace(position, std::string_view(original).size(), invalid);
+		EXPECT_FALSE(JamFile::FromStream(std::stringstream(bytes)));
+	}
+	for (const auto& [enableFx, enableMaster, wetId] : {std::tuple{true, false, ""},
+		std::tuple{false, true, ""}, std::tuple{false, false, "removed"}})
+	{
+		jam.Fx.Enabled = enableFx;
+		jam.Master.Enabled = enableMaster;
+		jam.Fx.WetId = wetId;
+		std::stringstream bytes;
+		std::string error;
+		EXPECT_FALSE(JamFile::ToStream(jam, bytes, &error));
+		EXPECT_EQ("Invalid performance rack", error);
+		EXPECT_TRUE(bytes.str().empty());
+	}
 }
 
 TEST(JamFile, SparsePerformanceBindingsWithoutAnImplicitSend)

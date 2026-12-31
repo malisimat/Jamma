@@ -96,8 +96,9 @@ public:
 	}
 };
 
-FxPanel::FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::PerformanceKnobs& knobs) :
-	GuiElement(base::GuiElementParams{}), _host(std::move(host)), _audio(audio), _knobs(knobs), _entries(audio.Fx.Configuration.Slots)
+FxPanel::FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::PerformanceKnobs& knobs,
+	vst::RackGroupLoad::PluginFactory createPlugin) :
+	GuiElement(base::GuiElementParams{}), _host(std::move(host)), _audio(audio), _knobs(knobs), _createPlugin(std::move(createPlugin))
 {
 	_frame = std::make_shared<GuiPanel>(GuiPanel::FrameParams());
 	_frame->SetHoverWithDescendants(true);
@@ -158,7 +159,6 @@ void FxPanel::Reset(bool removeVsts)
 	_pending.clear();
 	_reference.reset();
 	if (!removeVsts) return;
-	_entries.clear();
 	_repair = {};
 	for (auto& view : _views) view->Update({}, {});
 }
@@ -261,9 +261,18 @@ std::string FxPanel::Feedback(base::GuiElement* target) const
 			return binding->Label + " send " + std::to_string(std::lround(slider->Value() * 100)) + "%";
 	for (const auto& view : _views)
 		for (auto item = target; item; item = item->Parent().get())
-			if (item == view.get()) return view == _views[1]
-				? "Master: Shift-click a slot to enable/bypass the rack; Alt-click to remove"
-				: "Global FX: Shift-click a slot to enable/mute the rack; Alt-click to remove";
+			if (item == view.get())
+			{
+				const bool master = view == _views[1];
+				const auto& bus = master ? _audio.Master : _audio.Fx;
+				if (!bus.Current() && !bus.Configuration.Slots.empty())
+					return _audio.GetStreamParams().NumOutputChannels < 2 ? "Rack repair requires stereo audio"
+						: "Click a slot to relink it. Alt-click to remove it.";
+				if (_audio.GetStreamParams().NumOutputChannels < 2)
+					return "Rack suspended - choose a stereo output device";
+				return master ? "Master: Shift-click a slot to enable/bypass the rack; Alt-click to remove"
+					: "Global FX: Shift-click a slot to enable/mute the rack; Alt-click to remove";
+			}
 	return {};
 }
 
@@ -325,7 +334,7 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	constexpr int labelSpace = titleWidth + levelWidth + 2 * gap;
 	const bool compact = inner < labelSpace + 80;
 	const int bottom = outputY + sliderHeight + 2 + (compact ? labelHeight + 2 : 0);
-	const auto rows = std::max(_repair[0] ? _repair[0]->size() : _entries.size(),
+	const auto rows = std::max(_repair[0] ? _repair[0]->size() : _audio.Fx.Configuration.Slots.size(),
 		_repair[1] ? _repair[1]->size() : _audio.Master.Configuration.Slots.size());
 	const int fixedHeight = top + 22 + 40 + bottom + 8;
 	const int budget = std::max(40, static_cast<int>(viewport.Height) - frameBottom - fixedHeight - 11);
@@ -376,7 +385,7 @@ void FxPanel::_UpdateView(bool master, utils::Size2d viewport)
 	model.Revision = _revision;
 	model.ShowMidiChannels = false;
 	model.Editable = editable && stereo;
-	model.ProcessingEnabled = shown && shown->Enabled && !bus.Fault;
+	model.ProcessingEnabled = stereo && shown && shown->Enabled && !bus.Fault;
 	model.TotalSlots = entries.size();
 	for (std::size_t i = 0; i < entries.size(); ++i)
 	{
@@ -390,7 +399,8 @@ void FxPanel::_UpdateView(bool master, utils::Size2d viewport)
 	}
 	view->SetViewport(viewport);
 	view->Update(std::move(model), [this, master](auto command) { _intent = Intent{master, std::move(command)}; });
-	view->AppendButton()->SetEnabled(match && editable && stereo && entries.size() < audio::ProgramFx::MaxSlots);
+	view->AppendButton()->SetEnabled(match && editable && stereo && (shown || entries.empty()) &&
+		entries.size() < audio::ProgramFx::MaxSlots);
 }
 
 void FxPanel::Pump()
@@ -418,7 +428,9 @@ void FxPanel::Pump()
 	if (command->Operation == Kind::ToggleBypass)
 	{
 		std::scoped_lock lock(_host.Mutex);
-		if (!_host.EditsEnabled() || !prior || command->Ordinal >= fx.Configuration.Slots.size() ||
+		if (!_host.EditsEnabled()) return;
+		if (!prior) { _Notify("Click a slot to relink the unavailable rack"); return; }
+		if (command->Ordinal >= fx.Configuration.Slots.size() ||
 			fx.Configuration.Slots[command->Ordinal].Id != command->Identity) return;
 		const auto stream = _audio.GetStreamParams();
 		if (stream.NumOutputChannels < 2 || prior->Rate != stream.SampleRate || prior->Block != stream.BufSize ||
@@ -433,13 +445,12 @@ void FxPanel::Pump()
 	auto entries = repair ? *repair : fx.Configuration.Slots;
 	auto chain = std::make_shared<vst::VstChain>();
 	vst::RackGroupLoad load;
+	load.CreatePlugin = _createPlugin;
 	std::shared_ptr<vst::IVstPlugin> removed;
 	if (!prior && !entries.empty() && (command->Operation == Kind::Slot || command->Operation == Kind::Recover)
 		&& command->Ordinal < entries.size() && command->Identity == entries[command->Ordinal].Id)
 	{
-		if ((command->Modifiers & base::Action::MODIFIER_ALT) && (command->Modifiers & base::Action::MODIFIER_SHIFT))
-			entries.clear();
-		else if (command->Modifiers & base::Action::MODIFIER_ALT)
+		if (command->Modifiers & base::Action::MODIFIER_ALT)
 			entries.erase(entries.begin() + command->Ordinal);
 		else
 		{
@@ -522,9 +533,8 @@ void FxPanel::Pump()
 		for (std::size_t i = 0; i < entries.size(); ++i)
 			entries[i].ProgramClass = chain->GetPlugin(i)->ProgramClass();
 		repair.reset();
-		fx.Configuration.Slots = std::move(entries);
+		fx.SetSlots(std::move(entries));
 		_message.clear();
-		if (!master) fx.Configuration.WetId = _entries.empty() ? std::string{} : _entries.front().Id;
 		++_revision;
 		return true;
 	};

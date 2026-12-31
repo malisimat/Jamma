@@ -73,6 +73,28 @@ public:
 			job.PluginId.size() <= 256 && job.Class.size() <= 1024 && job.Name.size() <= 1024;
 	}
 
+	static bool ValidProgramRacks(const Performance& fx, const Performance& master)
+	{
+		if (!(fx.Trim >= 0.f && fx.Trim <= 1.f) || !(fx.MonitorSend >= 0.f && fx.MonitorSend <= 1.f) ||
+			!master.WetId.empty() || (master.Slots.empty() && master.Enabled) ||
+			(fx.Slots.empty() ? fx.Enabled || !fx.WetId.empty() : fx.Slots.front().Id != fx.WetId)) return false;
+		constexpr std::size_t maxStateBytes = 64u * 1024u * 1024u;
+		std::size_t bytes = 0;
+		for (const auto* rack : {&fx, &master})
+		{
+			if (rack->Slots.size() > 8) return false;
+			for (const auto& entry : rack->Slots)
+			{
+				if (entry.Path.empty() || entry.Id.empty() || entry.Id.size() > 256 || !entry.Frozen.empty() ||
+					entry.ProgramClass.empty() || !entry.GroupId.empty() || entry.MidiEnabled ||
+					entry.State.size() > maxStateBytes - bytes ||
+					(!entry.State.empty() && VstEntry::EncodeState(entry.DecodeState()) != entry.State)) return false;
+				bytes += entry.State.size();
+			}
+		}
+		return true;
+	}
+
 	static bool ReadFx(const Json::JsonPart& json, Performance& fx, Performance& master)
 	{
 		const auto targeting = Json::Value<std::string>(json, "targeting");
@@ -88,17 +110,13 @@ public:
 		if (!muted) return false;
 		fx.Enabled = !*muted;
 		fx.WetId = Json::Value<std::string>(*rack, "wetSlotId");
-		std::size_t bytes = 0;
 		const auto readSlots = [&](const Json::JsonPart& group, Performance& bus) {
 			const auto slots = Json::ArrayOrEmpty<Json::JsonPart>(Json::Field(group, "slots"));
 			if (!slots || slots->size() > 8) return false;
 			for (const auto& object : *slots)
 			{
 				auto entry = VstEntry::FromJson(object);
-				if (!entry || entry->Id.empty() || entry->Id.size() > 256 || !entry->Frozen.empty() || entry->ProgramClass.empty() ||
-					!entry->GroupId.empty() || entry->MidiEnabled || !Json::Get<std::string>(object, "state") ||
-					(bytes += entry->State.size()) > 64u * 1024u * 1024u ||
-					(!entry->State.empty() && VstEntry::EncodeState(entry->DecodeState()) != entry->State)) return false;
+				if (!entry || !Json::Get<std::string>(object, "state")) return false;
 				bus.Slots.push_back(std::move(*entry));
 			}
 			return true;
@@ -109,10 +127,10 @@ public:
 			const auto insert = Json::Get<Json::JsonPart>(json, "master");
 			if (!insert || !readSlots(*insert, master)) return false;
 			const auto enabled = Json::Get<bool>(*insert, "enabled");
-			if (!enabled || (*enabled && master.Slots.empty())) return false;
+			if (!enabled) return false;
 			master.Enabled = *enabled;
 		}
-		if (fx.Slots.empty() ? fx.Enabled || !fx.WetId.empty() : fx.Slots.front().Id != fx.WetId) return false;
+		if (!ValidProgramRacks(fx, master)) return false;
 		for (const auto& part : *jobs)
 		{
 			const auto tag = Json::Value<std::string>(part, "kind");
@@ -825,10 +843,10 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 		return false;
 	};
 	if (!PerformanceGroupPersistence::ValidateIdentities(jam)) return fail("Duplicate or invalid session identity");
+	if (!Reader::ValidProgramRacks(jam.Fx, jam.Master)) return fail("Invalid performance rack");
 	for (const auto& [id, job] : jam.Fx.Controls)
 		if ((job.MonitorFallback && job.Type != KnobJob::Kind::Send) || !Reader::ValidBinding(id, job)) return fail("Invalid performance binding");
 	const auto sendLevel = [](float value) { return std::isfinite(value) && value >= 0 && value <= 1; };
-	if (!sendLevel(jam.Fx.MonitorSend)) return fail("Invalid monitor send");
 	for (const auto& station : jam.Stations)
 	{
 		if (!sendLevel(station.FxSend)) return fail("Invalid Station send");

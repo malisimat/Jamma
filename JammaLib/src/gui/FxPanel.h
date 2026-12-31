@@ -3,6 +3,7 @@
 #include "VstRackControls.h"
 #include "../midi/PerformanceKnobs.h"
 #include "../audio/AudioHost.h"
+#include "../vst/RackState.h"
 
 namespace gui
 {
@@ -11,7 +12,8 @@ namespace gui
 	class FxPanel final : public base::GuiElement
 	{
 	public:
-		FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::PerformanceKnobs& knobs);
+		FxPanel(VstRackControls::Host host, audio::AudioHost& audio, midi::PerformanceKnobs& knobs,
+			vst::RackGroupLoad::PluginFactory createPlugin = {});
 		using GuiElement::OnAction;
 		actions::ActionResult OnAction(actions::GuiAction action) override;
 		void UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool visible, bool painting,
@@ -45,7 +47,7 @@ namespace gui
 		class OutputFader;
 		std::shared_ptr<OutputFader> _output;
 		std::shared_ptr<GuiLabel> _outputLabel, _outputLevel;
-		std::vector<io::JamFile::VstEntry>& _entries;
+		vst::RackGroupLoad::PluginFactory _createPlugin;
 		struct Intent { bool Master; GuiVstRack::Command Command; };
 		std::optional<Intent> _intent;
 		std::array<std::optional<std::vector<io::JamFile::VstEntry>>, 2> _repair;

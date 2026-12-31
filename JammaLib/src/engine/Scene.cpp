@@ -418,9 +418,14 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 		for (const auto& take : station->GetLoopTakes())
 			if (!take->FinishMidiRestore()) return std::nullopt;
 	scene->_audioEngine->RestoreOutputGain(jamStruct.MasterOutputGain);
-	scene->_audioEngine->Fx.Restore(jamStruct.Fx, restoreRate, rigStruct.User.Audio.BufSize, rigStruct.User.Audio.NumChannelsOut);
-	scene->_audioEngine->Master.Restore(jamStruct.Master, restoreRate, rigStruct.User.Audio.BufSize,
-		rigStruct.User.Audio.NumChannelsOut, scene->_audioEngine->Fx.Latency());
+	const auto restoreProgramRack = [&](auto& bus, auto& settings, const char* owner, unsigned otherDelay) {
+		const auto issue = bus.Restore(std::move(settings), restoreRate, rigStruct.User.Audio.BufSize,
+			rigStruct.User.Audio.NumChannelsOut, otherDelay);
+		if (!issue.empty()) scene->ReportRuntimeNotice(std::string(owner) + " rack unavailable", issue +
+			" The saved rack is retained. Open Global FX / Master with stereo audio available and click a slot to relink it, or Alt-click to remove it.");
+	};
+	restoreProgramRack(scene->_audioEngine->Fx, jamStruct.Fx, "Global FX (FX A)", 0);
+	restoreProgramRack(scene->_audioEngine->Master, jamStruct.Master, "Master", scene->_audioEngine->Fx.Latency());
 	scene->_inputSubsystem->Knobs().BeginSession();
 	if (loaded.HasFrozenRacks) scene->CommitChanges(false);
 	scene->_PublishAudioStations();

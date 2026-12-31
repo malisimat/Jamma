@@ -155,17 +155,21 @@ bool ProgramFx::Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate,
 	return true;
 }
 
+bool ProgramFx::_DelayFits(unsigned latency, unsigned rate, Geometry format) noexcept
+{
+	const auto total = static_cast<std::uint64_t>(format.Channels < 2 ? 0u : latency) + format.OtherDelay;
+	// Bound storage and leave headroom in each Take's two-second rate history.
+	return total <= PlaybackDelay::MaxDelaySamps && total <= rate / 2 &&
+		total * (static_cast<std::uint64_t>(format.Channels) + 1) <= 32u * 1024u * 1024u / sizeof(float);
+}
+
 bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, unsigned block, Geometry format, std::shared_ptr<Rack>& next)
 {
 	if (!chain || !rate || !block || block > constants::MaxBlockSize || chain->NumPlugins() > MaxSlots) return false;
 	const auto reported = chain->ProgramLatency();
 	if (!reported || (*reported && !format.Channels && !format.Drained)) return false;
 	const auto latency = format.Channels < 2 ? 0u : *reported;
-	if (latency != Latency() && !format.Drained) return false;
-	const auto total = static_cast<std::uint64_t>(latency) + format.OtherDelay;
-	// Bound storage and leave headroom in each Take's two-second rate history.
-	if (total > PlaybackDelay::MaxDelaySamps || total > rate / 2 ||
-		total * (static_cast<std::uint64_t>(format.Channels) + 1) > 32u * 1024u * 1024u / sizeof(float)) return false;
+	if ((latency != Latency() && !format.Drained) || !_DelayFits(latency, rate, format)) return false;
 	// A structural edit may reuse processors only in their prepared format.
 	const auto old = _rack.load();
 	if (old && !format.Drained && (old->Rate != rate || old->Block != block))
@@ -175,8 +179,10 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 	next->Chain = std::move(chain);
 	next->Rate = rate;
 	next->Block = block;
-	// New racks start audible; structural edits retain an explicit bypass.
-	next->Enabled = !old || old->Enabled.load();
+	// Recover saved enable intent before publication. Adding to an empty rack
+	// starts audible, while edits to a live rack retain its current bypass.
+	next->Enabled = next->Chain->NumPlugins() && (old && old->Chain->NumPlugins()
+		? old->Enabled.load() : Configuration.Slots.empty() || Configuration.Enabled);
 	next->Latency = latency;
 	if (format.Channels >= 2)
 	{
@@ -224,7 +230,6 @@ bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned ch
 {
 	const auto current = Current();
 	if (!current) return true;
-	const bool enabled = current->Enabled.load();
 	if (_formatDirty || current->Rate != rate || current->Block != block)
 	{
 		// A failed partial SDK update leaves the old metadata in place.
@@ -234,7 +239,6 @@ bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned ch
 	}
 	if (!Publish(current->Chain, rate, block, {channels, true, otherDelay})) return false;
 	_formatDirty = false;
-	Current()->Enabled.store(enabled);
 	return true;
 }
 
@@ -399,32 +403,69 @@ void ProgramFx::FinishMaster(float* output, const vst::HostTimeState& time, cons
 	ReturnPeak = peak;
 }
 
+void ProgramFx::_SetRackSettings(io::JamFile::Performance& settings, bool enabled) const
+{
+	settings.Enabled = !settings.Slots.empty() && enabled;
+	settings.WetId = !_serial && !settings.Slots.empty() ? settings.Slots.front().Id : std::string{};
+}
+
+void ProgramFx::SetSlots(std::vector<io::JamFile::VstEntry> slots)
+{
+	Configuration.Slots = std::move(slots);
+	const auto rack = Current();
+	_SetRackSettings(Configuration, rack && rack->Enabled.load());
+}
+
 bool ProgramFx::Capture(io::JamFile::Performance& out) const
 {
 	out = Configuration;
 	out.Trim = Trim.Value();
 	out.MonitorSend = MonitorSend.Value();
 	const auto rack = Current();
-	if (!rack) return true; // retain the original unavailable chain
-	out.Enabled = rack->Enabled.load();
-	return !rack->Chain->PendingProgramEdits() &&
-		vst::RackState::CaptureEntries(*rack->Chain, out.Slots, vst::RackState::StateCapture::RackCopy) &&
-		!rack->Chain->PendingProgramEdits() && rack == Current();
+	if (rack && (rack->Chain->PendingProgramEdits() ||
+		!vst::RackState::CaptureEntries(*rack->Chain, out.Slots, vst::RackState::StateCapture::RackCopy) ||
+		rack->Chain->PendingProgramEdits() || rack != Current())) return false;
+	_SetRackSettings(out, rack ? rack->Enabled.load() : Configuration.Enabled);
+	return true;
 }
 
-bool ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay)
+std::string ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay)
 {
 	Configuration = std::move(settings);
+	_SetRackSettings(Configuration, Configuration.Enabled);
 	Trim.SeedAfterDrain(Configuration.Trim);
 	MonitorSend.SeedAfterDrain(Configuration.MonitorSend);
-	if (Configuration.Slots.empty()) return true;
+	if (Configuration.Slots.empty()) return {};
+	if (!rate || !block || block > constants::MaxBlockSize) return "No usable audio stream format is configured.";
+	const auto slotIssue = [&](std::size_t index, const std::string& reason) {
+		return "Slot " + std::to_string(index + 1) + " (" + Configuration.Slots[index].Path + "): " + reason;
+	};
 	vst::RackGroupLoad load;
 	load.Configuration.Entries = Configuration.Slots;
 	load.TargetFormat = {static_cast<float>(rate), block, 2};
-	if (!rate || !block || !load.PrepareOnUiThread() || !Publish(load.PreparedChain, rate, block, {channels, true, otherDelay})) return false;
+	if (!load.PrepareOnUiThread())
+	{
+		if (load.FailureReason.empty()) return "The saved rack could not be prepared.";
+		return load.FailedSlot ? slotIssue(*load.FailedSlot, load.FailureReason) : load.FailureReason;
+	}
+	const Geometry format{channels, true, otherDelay};
+	unsigned latency = 0;
+	for (std::size_t i = 0; i < load.PreparedChain->NumPlugins(); ++i)
+	{
+		const auto plugin = load.PreparedChain->GetPlugin(i);
+		if (!plugin->StereoEffect() || plugin->IsBypassed() || !plugin->AudioEnabled())
+			return slotIssue(i, "The processor is unavailable as an active stereo effect.");
+		const auto delay = plugin->GetLatencySamples();
+		if (delay < 0 || static_cast<unsigned>(delay) > PlaybackDelay::MaxDelaySamps - latency)
+			return slotIssue(i, "The processor reports a delay outside the program budget.");
+		latency += static_cast<unsigned>(delay);
+		if (!_DelayFits(latency, rate, format))
+			return slotIssue(i, "The cumulative rack delay exceeds the budget for this audio format.");
+	}
+	if (!Publish(load.PreparedChain, rate, block, format))
+		return "The program rack could not be installed for this audio format.";
 	load.Installed = true;
-	Current()->Enabled.store(Configuration.Enabled);
-	return true;
+	return {};
 }
 
 bool SendGain::Replay(const midi::PerformanceAutomation::Route* route, float* out, unsigned frames,

@@ -22,6 +22,8 @@ RackGroupLoad::~RackGroupLoad()
 
 bool RackGroupLoad::PrepareOnUiThread()
 {
+	FailedSlot.reset();
+	FailureReason.clear();
 	try
 	{
 		if (ReturnedChain)
@@ -53,10 +55,12 @@ bool RackGroupLoad::PrepareOnUiThread()
 	}
 	catch (const std::exception& error)
 	{
+		FailureReason = error.what();
 		std::cerr << "[VST][rack] " << error.what() << std::endl;
 	}
 	catch (...)
 	{
+		FailureReason = "An unexpected error occurred during rack initialization.";
 		std::cerr << "[VST][rack] Unknown error during rack initialization." << std::endl;
 	}
 	return false;
@@ -68,6 +72,11 @@ std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain(const std::vector<io::Jam
 	auto chain = std::make_shared<VstChain>();
 	for (std::size_t index = 0u; index < entries.size(); ++index)
 	{
+		FailedSlot = index;
+		const auto fail = [&](const char* reason) -> std::shared_ptr<VstChain> {
+			FailureReason = reason;
+			return {};
+		};
 		const auto& entry = entries[index];
 		std::shared_ptr<IVstPlugin> plugin;
 		if (ReuseChain)
@@ -86,19 +95,22 @@ std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain(const std::vector<io::Jam
 		else
 		{
 			const auto path = utils::DecodeUtf8(entry.Path);
-			if (path.empty()) return {};
-			plugin = MakePluginForPath(path);
+			if (path.empty()) return fail("The saved module path is invalid.");
+			plugin = CreatePlugin ? CreatePlugin(path) : MakePluginForPath(path);
 			LoadedProcessors.push_back(plugin);
-			if (!plugin || !plugin->PreInit(path)) return {};
+			if (!plugin || !plugin->PreInit(path)) return fail("The module is missing or could not be opened.");
 		}
 		const auto state = entry.DecodeState();
-		if (!plugin || (!entry.State.empty() && state.empty()) ||
-			!plugin->Load(utils::DecodeUtf8(entry.Path), TargetFormat.SampleRate, TargetFormat.BlockSize,
-				std::max(1u, TargetFormat.Channels), HostedLayoutMode::Exact) ||
-			plugin->Role() == RenderRole::Unknown || plugin->GetLatencySamples() > 262144) return {};
-		if (!entry.ProgramClass.empty() && plugin->ProgramClass() != entry.ProgramClass) return {};
+		if (!entry.State.empty() && state.empty()) return fail("The saved plug-in state is invalid.");
+		if (!plugin || !plugin->Load(utils::DecodeUtf8(entry.Path), TargetFormat.SampleRate, TargetFormat.BlockSize,
+			std::max(1u, TargetFormat.Channels), HostedLayoutMode::Exact) || plugin->Role() == RenderRole::Unknown)
+			return fail("The module could not load in the required audio format.");
+		if (plugin->GetLatencySamples() > 262144) return fail("The plug-in exceeds the delay budget.");
+		if (!entry.ProgramClass.empty() && plugin->ProgramClass() != entry.ProgramClass)
+			return fail("The module does not contain the saved plug-in class.");
 		plugin->SetStateId(entry.Id);
-		if (RackState::RestoreUnpublishedState(*plugin, state, !entry.State.empty())) return {};
+		if (RackState::RestoreUnpublishedState(*plugin, state, !entry.State.empty()))
+			return fail("The plug-in could not restore its saved state.");
 		plugin->PollPendingChanges(); // state restoration may have changed lookahead
 		plugin->RefreshControlValues();
 		plugin->SetBypassed(entry.Bypass);
@@ -112,7 +124,10 @@ std::shared_ptr<VstChain> RackGroupLoad::_PrepareChain(const std::vector<io::Jam
 		}
 		chain->AddSlot(plugin, entry.GroupId);
 	}
-	return RackState::LatencyFeasible(*chain, 0u) ? chain : nullptr;
+	FailedSlot.reset();
+	if (RackState::LatencyFeasible(*chain, 0u)) return chain;
+	FailureReason = "The combined plug-in delay exceeds the rack budget.";
+	return {};
 }
 
 void RackState::AssignGroupIdentities(std::vector<io::JamFile::VstEntry>& entries)

@@ -34,6 +34,7 @@ namespace vst
 
 	struct RackGroupLoad
 	{
+		using PluginFactory = std::function<std::shared_ptr<IVstPlugin>(const std::wstring&)>;
 		struct Format
 		{
 			float SampleRate;
@@ -43,6 +44,9 @@ namespace vst
 
 		~RackGroupLoad();
 		bool PrepareOnUiThread();
+		PluginFactory CreatePlugin;
+		std::optional<std::size_t> FailedSlot;
+		std::string FailureReason;
 		Format TargetFormat{}; // Structural owner snapshots before UI preparation.
 		std::shared_ptr<VstChain> PreparedChain; // Published back through the job queue.
 		io::JamFile::VstRackGroup Configuration;

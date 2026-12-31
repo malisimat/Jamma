@@ -122,8 +122,10 @@ namespace audio
 		// Configuration is Scene-owned. SDK state capture and initial load run
 		// under the session writer, without a Scene lock or active audio.
 		io::JamFile::Performance Configuration;
+		void SetSlots(std::vector<io::JamFile::VstEntry> slots);
 		bool Capture(io::JamFile::Performance& out) const;
-		bool Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay = 0);
+		// Returns a diagnostic for a retained but unavailable rack.
+		std::string Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay = 0);
 		midi::PerformanceAutomation Automation;
 		SendGain Trim, MonitorSend;
 		std::atomic<float> InputPeak{0.f}, ReturnPeak{0.f};
@@ -143,8 +145,10 @@ namespace audio
 		void FinishMaster(float* output, const vst::HostTimeState& time, const midi::PerformanceAutomation& controls) noexcept;
 	private:
 		bool _Completed(vst::VstChain::ProgramResult result) noexcept;
+		static bool _DelayFits(unsigned latency, unsigned rate, Geometry format) noexcept;
 		bool _Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, unsigned block, Geometry format, std::shared_ptr<Rack>& next);
 		void _Install(std::shared_ptr<Rack> next, bool drained);
+		void _SetRackSettings(io::JamFile::Performance& settings, bool enabled) const;
 		const bool _serial;
 		std::atomic<unsigned> _latency{0};
 		unsigned _alignFrames = 0, _prime = 0;
