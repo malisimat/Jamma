@@ -121,12 +121,20 @@ namespace midi
 	{
 		std::weak_ptr<ArpInput> Port;
 		std::string Device;
+		std::vector<std::pair<std::string, std::weak_ptr<ArpInput>>> Others;
+		bool Uses(const std::string& name) const
+		{
+			if (name.empty() || name == Device) return true;
+			for (const auto& pair : Others) if (pair.first == name) return true;
+			return false;
+		}
 		void Recording(const std::vector<std::string>& inputs) const
 		{
 			for (const auto& name : inputs)
-				if (name.empty() || name == Device)
+				if (Uses(name))
 				{
 					if (auto input = Port.lock()) input->Cancel();
+					for (const auto& pair : Others) if (auto other = pair.second.lock()) other->Cancel();
 					return;
 				}
 		}

@@ -1,4 +1,5 @@
 #include "ArpControls.h"
+#include "../midi/MidiBlockTiming.h"
 #include "CableInteraction.h"
 #include "GuiVstRack.h"
 #include <algorithm>
@@ -11,9 +12,10 @@ using namespace engine;
 LiveArpSettings ArpControls::Target::LiveSettings() const
 {
 	if (auto bus = Bus.lock())
-		if (auto current = bus->LiveArpeggiator().Settings(); current && current->Device == Device)
+		if (auto current = bus->LiveArpeggiator().Settings(); current)
 			return *current;
 	auto initial = LiveArpSettings::Rising(Device);
+	initial.Devices = Devices;
 	initial.Pattern.Enabled = false;
 	return initial;
 }
@@ -27,7 +29,7 @@ ArpControls::Pattern ArpControls::Target::Current() const
 
 bool ArpControls::Target::Same(const Target& other) const
 {
-	if (Live || other.Live) return Live && other.Live && Bus.lock() == other.Bus.lock() && Device == other.Device;
+	if (Live || other.Live) return Live && other.Live && Bus.lock() == other.Bus.lock();
 	return Id == other.Id && Bus.lock() == other.Bus.lock() && Take.lock() == other.Take.lock()
 		&& Stream.lock() == other.Stream.lock() && !Stream.expired();
 }
@@ -56,17 +58,21 @@ void ArpControls::RefreshLive(const RigSnapshot& rig)
 	for (const auto& route : rig.InputDispatch.LiveMidi)
 	{
 		const std::string device = route.DeviceName.empty() ? "default" : route.DeviceName;
-		const auto& devices = rig.Rig.User.Midi.Devices;
-		const auto input = std::ranges::find_if(devices, [&](const auto& entry) { return entry.Id == device; });
-		const auto& label = input != devices.end() && !input->Name.empty() ? input->Name : device;
 		for (const auto& bus : route.Recipients)
 		{
 			if (!bus || bus->IsRemote() || bus->MembershipRemoving()) continue;
+			const auto found = std::ranges::find_if(_live, [&](const Target& t) { return t.Bus.lock() == bus; });
+			if (found != _live.end())
+			{
+				if (!std::ranges::count(found->Devices, device)) found->Devices.push_back(device);
+				continue;
+			}
 			Target row{};
 			row.Bus = bus;
 			row.Live = true;
 			row.Device = device;
-			row.Label = bus->Name() + " / " + label;
+			row.Label = bus->Name();
+			row.Devices.push_back(device);
 			_live.push_back(std::move(row));
 		}
 	}
@@ -121,10 +127,19 @@ void ArpControls::Refresh(const Stations& stations)
 	})) _latest.resize(1);
 }
 
+bool ArpControls::Connected(const Target& row, const std::string& device) const
+{
+	return std::ranges::any_of(_live, [&](const Target& t) {
+		return t.Bus.lock() == row.Bus.lock() && std::ranges::count(t.Devices, device);
+	});
+}
+
 std::shared_ptr<ArpInput> ArpControls::Input(const Target& row) const
 {
 	for (const auto& [name, port] : _ports)
-		if (name == (row.Live || _device.empty() ? row.Device : _device)) return port;
+		if (name == row.Device && Connected(row, name)) return port;
+	for (const auto& [name, port] : _ports)
+		if (Connected(row, name)) return port;
 	return {};
 }
 
@@ -136,9 +151,13 @@ bool ArpControls::Active() const
 void ArpControls::Disarm()
 {
 	if (_input) _input->Cancel();
+	for (auto& teacher : _teachers) teacher.Input->Cancel();
+	_teachers.clear();
+	Reservation->Others.clear();
 	Reservation->Port.reset();
 	_input.reset();
 	_target.reset();
+	_drag.reset();
 	_tools.clear();
 	_stayOpen = false;
 	_replace.reset();
@@ -191,7 +210,6 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 	const auto loop = row.Stream.lock();
 	const auto take = row.Take.lock();
 	const auto bus = row.Bus.lock();
-	const auto& device = row.Live || _device.empty() ? row.Device : _device;
 	std::string failure;
 	if (_blocked || _modal) failure = "Finish other Learn or recording";
 	else if (!row.Live && (!loop || !take || !bus || bus->MembershipRemoving() || take->IsReplacementMuted() ||
@@ -200,7 +218,7 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 		failure = "Recorded stream unavailable";
 	else if (!input && row.Closing) failure = "Choose a connected input";
 	else if (row.Frozen()) failure = "Unfreeze " + row.Label + " to change ARP";
-	else if (std::ranges::any_of(_recording, [&](const auto& name) { return name.empty() || name == device; }))
+	else if (std::ranges::any_of(_recording, [&](const auto& name) { return name.empty() || Connected(row, name); }))
 		failure = "Keyboard is recording";
 	if (!failure.empty())
 	{
@@ -217,11 +235,11 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 	}
 	if (!_target || !_target->Same(row) || _input != input || _input->State() == Port::Idle)
 	{
-		if (_input) _input->Cancel();
+		if (_input) Disarm();
 		_input = input;
 		_lesson = {};
 		_flash.reset();
-		Reservation->Device = device;
+		for (const auto& [name, port] : _ports) if (port == input) Reservation->Device = name;
 		Reservation->Port = input;
 		_input->Prepare(++_id, _rig);
 	}
@@ -231,20 +249,58 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 		_list = _picker = false;
 		_feedback.clear();
 		_input->Toggle();
+		JoinInputs();
 	}
+}
+
+void ArpControls::JoinInputs()
+{
+	if (!_teachers.empty() || !_input || !_target || _input->State() != Port::Learning) return;
+	_teachers.push_back({_input});
+	for (const auto& [name, port] : _ports)
+		if (port && port != _input && Connected(*_target, name))
+		{
+			Reservation->Others.emplace_back(name, port);
+			port->Prepare(_id, _rig);
+			port->Toggle();
+			_teachers.push_back({port});
+		}
+}
+
+void ArpControls::FinishInputs()
+{
+	if (_input->State() == Port::Learning) _input->Toggle();
+	for (auto& teacher : _teachers)
+		if (teacher.Input->State() == Port::Learning) teacher.Input->Toggle();
 }
 
 void ArpControls::Drain()
 {
 	if (!_input) return;
-	Port::Item item;
-	for (unsigned i = 0; i < 256 && _input->Notes.Pop(item); ++i)
-		if (item.Lesson == _id)
-		{
-			if (_source == Source::None && item.Event.IsNoteOn()) _source = Source::Keyboard;
-			_lesson.Accept(item.Event);
-			if (item.Event.IsNoteOn()) _flash.set(item.Event.data1 % 12);
-		}
+	// Merge the endpoint queues in sample order. A shared pitch stays down
+	// until the last keyboard releases it.
+	if (_teachers.empty()) _teachers.push_back({_input});
+	for (size_t i = 0; i < 256 * _teachers.size(); ++i)
+	{
+		Teacher* next = nullptr;
+		Port::Item item{}, candidate{};
+		for (auto& teacher : _teachers)
+			if (teacher.Input->Notes.Peek(candidate) && (!next ||
+				MidiSampleDelta(candidate.Event.sampleOffset, item.Event.sampleOffset) < 0))
+			{
+				next = &teacher;
+				item = candidate;
+			}
+		if (!next) break;
+		if (!next->Input->Notes.Pop(item) || item.Lesson != _id) continue;
+		const auto& event = item.Event;
+		const auto slot = event.Channel()*128 + (event.data1 & 127);
+		next->Held[slot] = event.IsNoteOn();
+		if (event.IsNoteOff() && std::ranges::any_of(_teachers, [&](const Teacher& t) { return t.Held[slot]; })) continue;
+		if (_source == Source::None && event.IsNoteOn()) _source = Source::Keyboard;
+		_lesson.Accept(event);
+		if (event.IsNoteOn()) _flash.set(event.data1 % 12);
+	}
 }
 
 void ArpControls::Change(const Target& row, const Pattern& pattern)
@@ -295,10 +351,17 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 	RefreshLive(rig);
 	for (const auto& station : stations)
 		if (station && !station->IsRemote())
-			if (const auto armed = station->LiveArpeggiator().Settings(); armed &&
-				std::ranges::none_of(_live, [&](const Target& row) {
-					return row.Bus.lock() == station && row.Device == armed->Device;
-				})) station->LiveArpeggiator().Clear();
+			if (auto armed = station->LiveArpeggiator().Settings())
+			{
+				const auto route = std::ranges::find_if(_live, [&](const Target& t) { return t.Bus.lock() == station; });
+				if (route == _live.end()) station->LiveArpeggiator().Clear();
+				else if (route->Devices != armed->Devices)
+				{
+					auto updated = *armed;
+					updated.Devices = route->Devices;
+					station->LiveArpeggiator().Set(std::move(updated));
+				}
+			}
 	const auto& targets = _target && _target->Live ? _live : _rows;
 	// A visible grid need not own the keyboard. Keep the MIDI port free for
 	// playback until Learn is explicitly armed or a new stream needs a phrase.
@@ -323,6 +386,14 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 	}
 	if (_input && _target)
 	{
+		JoinInputs();
+		for (const auto& teacher : _teachers)
+		{
+			const auto state = teacher.Input->State();
+			if (state == Port::Failed || state == Port::Busy || state == Port::Idle)
+			{ Cancel(state == Port::Busy ? "Release keys/pedal" : "ARP input unavailable"); return; }
+			if (state == Port::Finished) FinishInputs();
+		}
 		const auto phase = _input->State();
 		if (phase == Port::Failed || phase == Port::Busy)
 		{ Cancel(phase == Port::Failed ? "ARP input overflow" : "Release keys/pedal"); return; }
@@ -333,6 +404,8 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 			if (!std::ranges::any_of(_ports, [&](const auto& pair) {
 				return pair.first == Reservation->Device && pair.second == _input; }))
 			{ Cancel("Teaching input changed"); return; }
+			// Do not replace draft notes underneath a detached drag preview.
+			if (_drag) return;
 			Drain();
 			if (_target->Closing)
 			{
@@ -347,12 +420,14 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 			}
 			if (!std::ranges::any_of(targets, [&](const auto& row) { return row.Same(*_target); }) ||
 				_target->Frozen() || std::ranges::any_of(_recording, [&](const auto& device) {
-					return device.empty() || device == Reservation->Device;
+					return Reservation->Uses(device);
 				}))
 			{ Cancel("ARP target or input unavailable"); return; }
-			if (phase != Port::Finished || !_input->Settled()) return;
+			if (phase != Port::Finished || std::ranges::any_of(_teachers, [](const Teacher& t) {
+				return !t.Input->Settled();
+			})) return;
 			Drain();
-			if (_input->Overflowed(_id)) { Cancel("ARP input overflow"); return; }
+			if (std::ranges::any_of(_teachers, [&](const Teacher& t) { return t.Input->Overflowed(_id); })) { Cancel("ARP input overflow"); return; }
 			const auto resume = _stayOpen ? _target : std::nullopt;
 			Finish();
 			if (resume) _target = resume;
@@ -369,6 +444,7 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 
 ArpPattern ArpControls::GridPattern() const
 {
+	if (_drag) return _drag->Preview;
 	// The first key starts a fresh lesson. The first click edits the saved phrase.
 	if (_source == Source::None && _target && !_replace)
 	{
@@ -413,7 +489,15 @@ void ArpControls::Finish()
 	if (row.Live) pattern.Enabled = true;
 	if (pattern == current) return;
 	if (pattern.Valid()) Change(row, pattern);
-	else if (source == Source::Grid && current) Change(row, std::nullopt);
+	else if (source == Source::Grid && current)
+	{
+		if (row.Live)
+		{
+			pattern.Count = pattern.StartStep = 0;
+			Change(row, pattern);
+		}
+		else Change(row, std::nullopt);
+	}
 	else Notify("No playable phrase - kept previous ARP");
 }
 
@@ -425,18 +509,45 @@ void ArpControls::Open(const Target& row)
 	_target = row;
 }
 
-void ArpControls::ApplyLiveCells()
+void ArpControls::ApplyCells()
 {
-	if (!Viewing() || !_target->Live) return;
+	if (!Viewing() || _replace) return;
 	auto pattern = _lesson.Draft;
-	if (pattern.Count) pattern.StartStep %= pattern.Count;
-	if (pattern.Valid())
+	const auto current = _target->Current();
+	if (current)
 	{
-		pattern.Enabled = true;
-		Change(*_target, pattern);
+		pattern.Gate = current->Gate;
+		pattern.Retrigger = current->Retrigger;
+		pattern.Enabled = current->Enabled;
+	}
+	pattern.StartStep = pattern.Count ? pattern.StartStep % pattern.Count : 0;
+	const bool audible = pattern.Valid();
+	if (!audible && _target->Live) pattern.Count = pattern.StartStep = 0;
+	const Pattern value = audible || _target->Live ? Pattern{pattern} : std::nullopt;
+	if (current != value) Change(*_target, value);
+	// Keep empty columns available while building a phrase out of rests.
+	if (audible || !_lesson.Draft.Count)
+	{
+		_lesson.Draft = {};
 		_source = Source::None;
 	}
-	else Change(*_target, std::nullopt);
+}
+
+void ArpControls::CopyToLive(const Target& row)
+{
+	const auto bus = row.Bus.lock();
+	const auto take = row.Take.lock();
+	auto pattern = row.Current();
+	if (!bus || !take || !pattern) return;
+	const auto found = std::ranges::find_if(_live, [&](const Target& t) { return t.Bus.lock() == bus; });
+	if (found == _live.end()) { Notify("Connect a MIDI input to this Station"); return; }
+	auto settings = found->LiveSettings();
+	settings.Pattern = *pattern;
+	settings.Pattern.StartStep = settings.Pattern.FirstCellDelay = 0;
+	settings.Pattern.Enabled = settings.Pattern.Retrigger = true;
+	settings.Fraction = take->ResolvedMidiQuantisation().Fraction;
+	bus->LiveArpeggiator().Set(std::move(settings));
+	Notify("Copied to Live   " + found->Label);
 }
 
 void ArpControls::GridAction(Tool hit)
@@ -450,36 +561,12 @@ void ArpControls::GridAction(Tool hit)
 	{
 		if (_input)
 		{
-			if (_input->State() == Port::Learning) { _stayOpen = true; _input->Toggle(); }
+			if (_input->State() == Port::Learning) { _stayOpen = true; FinishInputs(); }
 			return;
 		}
 		if (!Input(row)) { Notify("No MIDI input"); return; }
 		if (_source != Source::None) Finish();
 		Start(row, false);
-		return;
-	}
-	if (hit.Action == Command::Input)
-	{
-		if (row.Live)
-		{
-			auto next = std::ranges::find_if(_live, [&](const Target& t) { return row.Same(t); });
-			if (next == _live.end()) return;
-			do
-			{
-				if (++next == _live.end()) next = _live.begin();
-			} while (next->Bus.lock() != bus);
-			auto settings = row.LiveSettings();
-			settings.Device = next->Device;
-			bus->LiveArpeggiator().Set(std::move(settings));
-			_target = *next;
-		}
-		else
-		{
-			auto it = std::ranges::find_if(_ports, [&](const auto& p) { return p.first == _device; });
-			if (it == _ports.end()) it = _ports.begin();
-			else ++it;
-			_device = it == _ports.end() ? "" : it->first;
-		}
 		return;
 	}
 	if (hit.Action == Command::Division)
@@ -508,24 +595,6 @@ void ArpControls::GridAction(Tool hit)
 	}
 	auto pattern = row.Current();
 	if (!pattern) return;
-	if (hit.Action == Command::SendLive)
-	{
-		const auto found = std::ranges::find_if(_live, [&](const Target& t) {
-			return t.Bus.lock() == bus && t.Device == row.Device;
-		});
-		if (found == _live.end()) return;
-		auto settings = found->LiveSettings();
-		settings.Pattern = GridPattern();
-		// The grid may hold draft notes while gate edits already affect playback.
-		settings.Pattern.Gate = pattern->Gate;
-		settings.Pattern.StartStep = settings.Pattern.FirstCellDelay = 0;
-		if (!settings.Pattern.Valid()) return;
-		settings.Pattern.Enabled = settings.Pattern.Retrigger = true;
-		settings.Fraction = take->ResolvedMidiQuantisation().Fraction;
-		bus->LiveArpeggiator().Set(std::move(settings));
-		Notify("Live ARP on   " + found->Label);
-		return;
-	}
 	if (hit.Action == Command::Power) pattern->Enabled = !pattern->Enabled;
 	else if (hit.Action == Command::Retrigger) pattern->Retrigger = !pattern->Retrigger;
 	else if (hit.Action == Command::Gate) pattern->Gate = pattern->Gate % 100 + 25;
@@ -553,7 +622,7 @@ void ArpControls::Run(const Hit& hit)
 		else if (hit.Action == Command::Quick)
 		{
 			if (Viewing()) Finish();
-			else _input->Toggle();
+			else FinishInputs();
 		}
 		return;
 	}
@@ -583,7 +652,7 @@ bool ArpControls::Key(const actions::KeyAction& key, bool contextual)
 	{
 		if (!down && _keyHeld) { _keyHeld = false; return true; }
 		if (_keyBound || contextual || _modal) return false;
-		if (down && !_keyHeld) Run({0, 0, 0, 0, Command::Quick, {}, 0});
+		if (down && !_keyHeld && !_drag) Run({0, 0, 0, 0, Command::Quick, {}, 0});
 		_keyHeld = down;
 		return true;
 	}
@@ -592,11 +661,12 @@ bool ArpControls::Key(const actions::KeyAction& key, bool contextual)
 	if (_modal) return false;
 	if (key.KeyChar == VK_ESCAPE && (Active() || _list || _picker))
 	{
-		if (down) { _escape = true; Cancel("ARP cancelled"); }
+		if (down) { _escape = true; Cancel(Viewing() && !_replace ? "" : "ARP cancelled"); }
 		return true;
 	}
 	if (key.KeyChar == VK_BACK && Active())
 	{
+		if (_drag) return true;
 		if (down && !_back)
 		{
 			_back = true;
@@ -607,24 +677,74 @@ bool ArpControls::Key(const actions::KeyAction& key, bool contextual)
 				if (_lesson.Draft.Count) _source = Source::Grid;
 			}
 			_lesson.Undo();
-			ApplyLiveCells();
+			ApplyCells();
 		}
 		return true;
 	}
 	return false;
 }
 
-bool ArpControls::Touch(const actions::TouchAction& action)
+bool ArpControls::Move(const actions::TouchMoveAction& action)
+{
+	if (!_drag) return false;
+	if (action.Origin == actions::TouchMoveAction::Provenance::CaptureCancellation || !Active())
+	{
+		_drag.reset();
+		_pressed = false;
+		return true;
+	}
+	if (action.Origin != actions::TouchMoveAction::Provenance::DeliveredPointer) return true;
+	auto& drag = *_drag;
+	drag.Delta = action.IsRelative ? std::clamp(drag.Delta + action.RelativeDelta.Y, -1000000, 1000000)
+		: action.Position.Y - drag.StartY;
+	auto& pattern = drag.Preview;
+	if (drag.Button == 2)
+	{
+		const int initial = drag.Before.Steps[drag.Column].Velocity[drag.Rank];
+		pattern.Steps[drag.Column].Velocity[drag.Rank] =
+			static_cast<std::uint8_t>(std::clamp(initial + drag.Delta / 4, 1, 127));
+	}
+	else
+	{
+		pattern = drag.Before;
+		pattern.Count = std::clamp(int(pattern.Count) + drag.Delta / 10, 0, int(pattern.Steps.size()));
+		std::fill(pattern.Steps.begin() + pattern.Count, pattern.Steps.end(), ArpStep{});
+	}
+	return true;
+}
+
+bool ArpControls::Touch(const actions::TouchAction& action,
+	const std::function<bool(int, utils::Position2d)>& beginRelative)
 {
 	if (_modal) return false;
 	const bool right = action.Touch == actions::TouchAction::TOUCH_MOUSE && action.Index == 2;
 	if (action.Touch == actions::TouchAction::TOUCH_MOUSE && action.Index != 0 && !right) return false;
+	if (_drag)
+	{
+		if (action.State == actions::TouchAction::TOUCH_UP && action.Index == _drag->Button)
+		{
+			if (Active() && _drag->Preview != _drag->Before)
+			{
+				_lesson.Draft = _drag->Preview;
+				_source = Source::Grid;
+				ApplyCells();
+			}
+			_drag.reset();
+			_pressed = false;
+		}
+		return true;
+	}
 	if (action.State != actions::TouchAction::TOUCH_DOWN) return std::exchange(_pressed, false);
 	const auto p = action.Position;
+	const auto begin = [&](unsigned column, unsigned rank) {
+		const auto phrase = GridPattern();
+		_drag = Drag{phrase, phrase, action.Index, p.Y, 0, column, rank};
+		if (beginRelative && action.Touch == actions::TouchAction::TOUCH_MOUSE) beginRelative(action.Index, p);
+	};
 	if (Active() && _closeBounds.Contains(p))
 	{
 		_pressed = true;
-		if (Viewing() && _target->Live) Cancel();
+		if (Viewing() && !_replace) Cancel();
 		else Cancel("ARP cancelled");
 		return true;
 	}
@@ -632,7 +752,11 @@ bool ArpControls::Touch(const actions::TouchAction& action)
 		if (p.X >= tool.X && p.X < tool.X + tool.W && p.Y >= tool.Y && p.Y < tool.Y + tool.H)
 		{
 			_pressed = true;
-			if (!right) GridAction(tool);
+			if (tool.Action == Command::Length)
+			{
+				if (!right && !_lesson.Pending.Mask && !_lesson.Rest) begin(0, 0);
+			}
+			else if (!right) GridAction(tool);
 			return true;
 		}
 	if (Active() && _gridBounds.Contains(p))
@@ -648,7 +772,10 @@ bool ArpControls::Touch(const actions::TouchAction& action)
 		const auto row = cell(p.Y - _gridBounds.Bottom, _gridBounds.Top - _gridBounds.Bottom, 12);
 		if (right)
 		{
-			if (Viewing() && !_target->Live && _source == Source::None && col < GridPattern().Count)
+			const auto phrase = GridPattern();
+			if (row && col < phrase.Count && phrase.Steps[col].Velocity[row-1])
+				begin(col, row-1);
+			else if (Viewing() && !_target->Live && _source == Source::None && col < phrase.Count)
 			{
 				const auto row = *_target;
 				Start(row, false);
@@ -657,10 +784,22 @@ bool ArpControls::Touch(const actions::TouchAction& action)
 			return true;
 		}
 		if (_source == Source::None) _lesson.Draft = GridPattern();
+		auto& draft = _lesson.Draft;
+		if ((action.Modifiers & base::Action::MODIFIER_SHIFT) && !_replace)
+		{
+			if (col < draft.Count)
+			{
+				std::move(draft.Steps.begin()+col+1, draft.Steps.begin()+draft.Count, draft.Steps.begin()+col);
+				draft.Steps[--draft.Count] = {};
+				_source = Source::Grid;
+				ApplyCells();
+			}
+			return true;
+		}
 		if (_lesson.ToggleCell(col, row))
 		{
 			_source = Source::Grid;
-			ApplyLiveCells();
+			ApplyCells();
 		}
 		else Notify("Release the held shape first");
 		return true;
@@ -670,8 +809,9 @@ bool ArpControls::Touch(const actions::TouchAction& action)
 	{
 		_pressed = true;
 		const auto hit = *_button;
+		if (right) { CopyToLive(hit.Row); return true; }
 		if (Active() && _target->Live) Cancel();
-		if (!right || !Active()) Run(hit);
+		Run(hit);
 		return true;
 	}
 	for (const auto& hit : _hits)
@@ -694,7 +834,8 @@ void ArpControls::Init(resources::ResourceLib& lib, bool force)
 	if (!_shortcut)
 	{
 		GuiButtonParams p;
-		p.Size = p.MinSize = ButtonSize;
+		p.Size = ButtonSize;
+		p.MinSize = {80, ButtonSize.Height};
 		p.TextureShader = "texture";
 		p.Texture = "arp_idle";
 		p.OverTexture = "arp_idle_over";
@@ -724,7 +865,7 @@ void ArpControls::Init(resources::ResourceLib& lib, bool force)
 		if (!_art[i]) _art[i] = std::make_shared<Shape>(p);
 		_art[i]->InitResources(lib, force);
 	}
-	for (auto& label : {&_arpLabel, &_liveLabel})
+	for (auto& label : {&_arpLabel, &_liveLabel, &_lengthLabel})
 	{
 		auto p = GuiLabelParams::PanelHeader("", 480, 24);
 		p.MinSize = {0, 0};
@@ -745,7 +886,7 @@ void ArpControls::Release()
 		button->reset();
 	}
 	for (auto& shape : _art) if (shape) shape->ReleaseResources();
-	for (auto& label : {&_arpLabel, &_liveLabel}) if (*label) (*label)->ReleaseResources();
+	for (auto& label : {&_arpLabel, &_liveLabel, &_lengthLabel}) if (*label) (*label)->ReleaseResources();
 }
 
 void ArpControls::Shape::Paint(base::DrawContext& ctx, int x, int y, int w, int h, glm::vec3 color, float alpha, float radius)
@@ -835,7 +976,7 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 	if (!_gridBounds.IsEmpty())
 	{
 		const auto phrase = GridPattern();
-		_columns = _replace ? 1 : std::clamp(OccupiedColumns(phrase) + 1, 5, static_cast<int>(phrase.Steps.size()));
+		_columns = _replace ? 1 : std::clamp(OccupiedColumns(phrase) + 1, 1, static_cast<int>(phrase.Steps.size()));
 	}
 	_closeBounds = !_gridBounds.IsEmpty() ? LessonCloseBounds(size) : utils::Rect2d{};
 	constexpr int w = ButtonSize.Width, h = ButtonSize.Height, gap = 6;
@@ -965,7 +1106,7 @@ void ArpControls::LayoutTools()
 	if (!bus) return;
 	const int left = _gridBounds.Left, width = _gridBounds.Right - left;
 	int x = left;
-	const int slot = std::min(32, (width - CloseSize) / 6);
+	const int slot = std::min(32, (width - CloseSize - 40) / 4);
 	const auto add = [&](Command command, unsigned value = 0) {
 		if (slot >= 16)
 			_tools.push_back({x, _closeBounds.Bottom, slot - 2, CloseSize, command, value});
@@ -979,6 +1120,7 @@ void ArpControls::LayoutTools()
 			Command::Division, static_cast<unsigned>(i)});
 	}
 	if (Input(row)) add(Command::Learn, _input != nullptr);
+	if (width >= 64) _tools.push_back({_closeBounds.Left - 38, _closeBounds.Bottom, 34, CloseSize, Command::Length, GridPattern().Count});
 	if (!Viewing()) return;
 	const auto pattern = row.Current();
 	if (pattern)
@@ -987,19 +1129,16 @@ void ArpControls::LayoutTools()
 		add(Command::Gate, pattern->Gate);
 		add(Command::Retrigger, pattern->Retrigger);
 		if (row.Live) add(Command::Channel, row.LiveSettings().Channel);
-		else if (std::ranges::any_of(_live, [&](const Target& t) {
-			return t.Bus.lock() == bus && t.Device == row.Device;
-		})) add(Command::SendLive);
 	}
-	if (row.Live ? std::ranges::any_of(_live, [&](const Target& t) {
-		return t.Bus.lock() == bus && t.Device != row.Device;
-	}) : _ports.size() > 1 || (!Input(row) && !_ports.empty()) || !_device.empty()) add(Command::Input);
 }
 
 std::string ArpControls::Feedback(utils::Position2d cursor) const
 {
+	if (_drag && _drag->Button == 2) return "Velocity " +
+		std::to_string(_drag->Preview.Steps[_drag->Column].Velocity[_drag->Rank]);
+	if (_gridBounds.Contains(cursor)) return "Right-drag a dot for velocity. Shift-click to remove a column";
 	if (Active() && _closeBounds.Contains(cursor))
-		return Viewing() && _target->Live ? "Close grid" : "Cancel edits (Esc)";
+		return Viewing() && !_replace ? "Close grid" : "Cancel edits (Esc)";
 	for (const auto& t : _tools)
 		if (cursor.X >= t.X && cursor.X < t.X+t.W && cursor.Y >= t.Y && cursor.Y < t.Y+t.H)
 		{
@@ -1008,10 +1147,11 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 			case Command::Learn: return t.Step ? "Finish Learn" : "Learn from keyboard";
 			case Command::Power: return t.Step ? "Bypass ARP" : "Enable ARP";
 			case Command::Gate: return "Gate " + std::to_string(t.Step) + "%";
-			case Command::Retrigger: return t.Step ? "Restart after release" : "Continue through rests";
-			case Command::Channel: return t.Step ? "Channel " + std::to_string(t.Step) : "All channels";
-			case Command::Input: return _target->Live ? _target->Label : "Learn from " + (_device.empty() ? _target->Device : _device);
-			case Command::SendLive: return "Copy to Live";
+			case Command::Retrigger: return t.Step ? "Restart after release. Click to continue through gaps" :
+				"Continue through gaps. Click to restart after release";
+			case Command::Channel: return t.Step ? "Live MIDI channel " + std::to_string(t.Step) + ". Click for next" :
+				"All MIDI channels. Click to select a channel";
+			case Command::Length: return "Drag up or down to set length. Zero clears the phrase";
 			case Command::Division: return std::string(_target->Live ? "Live DIV " : "Take DIV ") +
 				MidiQuantisation::FractionLabel(MidiQuantisation::FractionDisplayOrder[t.Step]);
 			default: break;
@@ -1024,7 +1164,8 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 	if (Viewing() && !_target->Live && !Input(*_target)) return "No MIDI input";
 	if (_button && cursor.X >= _button->X && cursor.X < _button->X+_button->W &&
 		cursor.Y >= _button->Y && cursor.Y < _button->Y+_button->H)
-		return Active() && !_target->Live ? "Finish ARP" : _button->Row.Label;
+		return (Active() && !_target->Live ? std::string("Finish ARP") : _button->Row.Label) +
+			(_button->Row.Current() ? "   Right-click to copy to Live" : "");
 	return {};
 }
 
@@ -1061,18 +1202,16 @@ void ArpControls::DrawTools(base::DrawContext& ctx, utils::Position2d cursor)
 			flat.Paint(ctx,x-5,y-1,11,2,ink,1);
 			for (int i = 0; i < 5; ++i) flat.Paint(ctx,x+2+i,y-4+i,2,10-2*i,ink,1);
 			break;
-		case Command::SendLive:
-			for (int i = 0; i < 3; ++i) flat.Paint(ctx,x-9+i*4,y-5+i*4,4,3,mint,1,1);
-			flat.Paint(ctx,x+2,y-5,6,2,ink,1);
-			flat.Paint(ctx,x+6,y-5,2,6,ink,1);
+		case Command::Length:
+			_lengthLabel->SetPosition({x - (t.Step < 10 ? 5 : 10), t.Y});
+			_lengthLabel->SetSize({30, 24});
+			_lengthLabel->SetTextColor(ink);
+			_lengthLabel->SetString(std::to_string(t.Step));
+			_lengthLabel->Draw(ctx);
 			break;
 		case Command::Channel:
 			for (unsigned i = 0; i < 16; ++i)
-				flat.Paint(ctx,x-7+4*int(i%4),y+5-4*int(i/4),3,3,ink,!t.Step || t.Step == i+1 ? 1.f : .18f,1);
-			break;
-		case Command::Input:
-			for (int i = 0; i < 4; ++i) flat.Paint(ctx,x-8+i*4,y-5,3,11,ink,1);
-			for (int i : {-5,-1}) flat.Paint(ctx,x+i,y,2,6,dark,1);
+				flat.Paint(ctx,x-8+4*int(i%4),y+5-4*int(i/4),3,3,ink,!t.Step || t.Step == i+1 ? 1.f : .18f,1);
 			break;
 		case Command::Division:
 		{
@@ -1090,7 +1229,9 @@ void ArpControls::DrawTools(base::DrawContext& ctx, utils::Position2d cursor)
 void ArpControls::DrawShortcut(base::DrawContext& ctx, const Hit& hit, bool enabled, utils::Position2d cursor)
 {
 	const bool over = utils::Rect2d{hit.X, hit.Y, hit.X+hit.W, hit.Y+hit.H}.Contains(cursor);
-	(enabled ? _learning : _shortcut)->Paint(ctx, {hit.X, hit.Y}, over);
+		auto& button = enabled ? _learning : _shortcut;
+	button->SetSize({static_cast<unsigned>(hit.W), static_cast<unsigned>(hit.H)});
+	button->Paint(ctx, {hit.X, hit.Y}, over);
 	const glm::vec3 ink = enabled ? glm::vec3{.03f,.16f,.18f} : over ? glm::vec3(1.f) : glm::vec3{.44f,1,.79f};
 	for (int step = 0; step < 3; ++step)
 		for (int rank = 0; rank < 3; ++rank)
@@ -1107,14 +1248,12 @@ void ArpControls::DrawShortcut(base::DrawContext& ctx, const Hit& hit, bool enab
 void ArpControls::LayoutLiveButtons(utils::Size2d size, utils::Rect2d sourceStrip, utils::Rect2d selection)
 {
 	_hits.clear();
-	constexpr int w = ButtonSize.Width, h = ButtonSize.Height, gap = 6;
+	constexpr int w = 84, h = ButtonSize.Height, gap = 6;
 	if ((Active() && !_target->Live) || _editor || _list || _picker) return;
 	for (const auto& row : _live)
 	{
 		const auto bus = row.Bus.lock();
-		if (!bus || !bus->IsVisible() || std::ranges::any_of(_hits, [&](const Hit& hit) {
-			return hit.Row.Bus.lock() == bus;
-		})) continue;
+		if (!bus || !bus->IsVisible()) continue;
 		const auto rack = bus->GetGuiRack();
 		if (!rack || !rack->IsVisible() || !rack->IsInView(size)) continue;
 		const auto fader = rack->GetMasterSlider();
@@ -1141,11 +1280,7 @@ void ArpControls::LayoutLiveButtons(utils::Size2d size, utils::Rect2d sourceStri
 			if (const auto vst = rack->VstRack()) y -= static_cast<int>(vst->BottomExtension() + vst->BottomInset());
 			if (!clear(y)) continue;
 		}
-		const auto armed = bus->LiveArpeggiator().Settings();
-		const auto current = std::ranges::find_if(_live, [&](const Target& t) {
-			return armed && t.Bus.lock() == bus && t.Device == armed->Device;
-		});
-		_hits.push_back({left, y, w, h, Command::Live, current == _live.end() ? row : *current, 0});
+		_hits.push_back({left, y, w, h, Command::Live, row, 0});
 	}
 }
 

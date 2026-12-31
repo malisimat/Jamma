@@ -3,6 +3,7 @@
 #include "MidiArp.h"
 #include "../base/PublishedAudioSnapshot.h"
 #include <atomic>
+#include <algorithm>
 #include <string>
 
 namespace midi
@@ -11,20 +12,26 @@ namespace midi
 
 	struct LiveArpSettings
 	{
-		std::string Device;
+		std::vector<std::string> Devices;
 		unsigned Channel = 0; // Zero selects all channels, each played separately.
 		ArpPattern Pattern;
 		MidiQuantisationFraction Fraction = MidiQuantisationFraction::Quarter;
-		std::uint64_t Revision = 0;
+		std::uint64_t Revision = 0, InputRevision = 0, TimingRevision = 0;
+		bool Playing() const noexcept { return Pattern.Enabled && Pattern.Count; }
 		static LiveArpSettings Rising(const std::string& device);
 		bool Matches(std::string_view device, unsigned channel) const noexcept
 		{
-			return Pattern.Enabled && Device == device && (!Channel || Channel == channel + 1);
+			return Playing() && std::ranges::find(Devices, device) != Devices.end() && (!Channel || Channel == channel + 1);
 		}
+	private:
+		friend class LiveArp;
+		// Prepared off the callback. Only the audio reader mutates voice state.
+		struct Keyboard;
+		std::shared_ptr<std::vector<Keyboard>> _keyboards;
 	};
 
-	// One keyboard per Station. Only the callback mutates the player. The input
-	// thread tags events with the armed revision before dropping device identity.
+	// Live and recorded phrases both rank notes per keyboard and channel. The input thread
+	// tags events with their slot in the published routing revision.
 	class LiveArp
 	{
 	public:
@@ -37,27 +44,22 @@ namespace midi
 		void Clear();
 		auto Settings() const { return _settings.load(); }
 		void Collect() { _settings.collect(); }
-		std::uint64_t InputRevision(std::string_view device, unsigned channel) const noexcept;
+		std::uint64_t InputRevision(std::string_view device, unsigned channel, unsigned* source = nullptr) const noexcept;
 		void Silence() noexcept { _epoch.fetch_add(1, std::memory_order_release); }
-		ArpPattern Capture(const LiveArpSettings& settings, unsigned channel, std::uint32_t start) const noexcept;
+		ArpPattern Capture(const LiveArpSettings& settings, unsigned channel, std::uint32_t start,
+			std::string_view device = {}) const noexcept;
 
 		void Tap(std::uint32_t sample, unsigned beat) noexcept;
 		Clock Preview(std::uint32_t sample, unsigned rate) const noexcept;
 		void Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMidiOutputSink& sink) noexcept;
-		bool Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutputSink& sink) noexcept;
+		bool Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutputSink& sink, unsigned source = 0) noexcept;
 		void Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept;
 		void End(std::uint32_t until, IMidiOutputSink& sink) noexcept;
 
 	private:
-		struct Channel
-		{
-			std::bitset<128> Held, Sounding, Playing;
-			bool Pedal = false;
-			unsigned Step = 0;
-			std::uint32_t FirstAttack = 0;
-			void Release(unsigned channel, std::uint32_t sample, IMidiOutputSink& sink, bool all) noexcept;
-		};
+		void Release(unsigned channel, std::uint32_t sample, IMidiOutputSink& sink, bool all) noexcept;
 		base::PublishedAudioSnapshot<const LiveArpSettings> _settings;
+		decltype(_settings)::Lease _block;
 		std::uint64_t _revision = 0;
 		std::atomic<unsigned> _epoch{0};
 		std::atomic<std::uint64_t> _tap{0};
@@ -65,14 +67,12 @@ namespace midi
 		// still matches after loading both the clock and channel position.
 		std::atomic<std::uint64_t> _phaseRevision{0};
 		std::atomic<double> _cellSamples{0};
-		std::array<std::atomic<std::uint32_t>, 16> _attack{};
 		std::atomic<unsigned> _sequence{0};
-		std::array<std::atomic<std::uint64_t>, 16> _phase{};
-		std::array<Channel, 16> _channels{};
+		std::array<std::bitset<128>, 16> _playing{};
 		ArpPattern _pattern;
-		std::uint64_t _active = 0;
+		std::uint64_t _active = 0, _playingRevision = 0;
 		double _next = 0, _period = 0;
-		std::uint32_t _start = 0;
+		std::uint32_t _start = 0, _cellStart = 0, _cellLength = 0;
 		std::optional<std::uint32_t> _off;
 		unsigned _budget = 0;
 	};

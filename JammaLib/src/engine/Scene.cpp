@@ -2333,7 +2333,7 @@ ActionResult Scene::OnAction(TouchAction action)
 		std::scoped_lock lock(_sceneMutex);
 		_UpdateArpContextLocked();
 		if (action.State == actions::TouchAction::TOUCH_DOWN) _workspace->Arp().Refresh(_stations);
-		if (_workspace->Arp().Touch(action)) return {true};
+		if (_workspace->TouchArp(action)) return {true};
 	}
 	const auto result = _workspace->OnTouch(action, { _sceneMutex, _stations }, _WorkspaceInputPresentation());
 	_CompleteWorkspaceInput();

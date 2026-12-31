@@ -131,22 +131,27 @@ connected keyboard starts Learn and offers a rising three-step phrase.
 An existing phrase opens with Learn off so you can keep playing. Release
 the keys and sustain pedal, then click the red circle to start or finish Learn.
 
-Click **ARP** again to finish and close the grid. **×** or **Esc** cancels an
-unfinished phrase. Changes to gate, bypass, retrigger and DIV apply directly.
-Hover an icon for its function in the status bar. **F11** and the
-[Rig footswitch](midi-trigger-mapping.md#arp-footswitch) still start Learn on
-the latest recording regardless of selection.
+Click **ARP** again to finish and close the grid. Outside Learn, edits apply
+immediately and **×** closes the grid. In Learn, **×** or **Esc** cancels the
+unfinished lesson. Hover an icon for its function in the status bar.
+**F11** and the [Rig footswitch](midi-trigger-mapping.md#arp-footswitch)
+start Learn on the latest recording regardless of selection.
 
-The grid shows at least five columns. Fill the shaded last column with a
-click or a keyboard shape and another appears on the right, up to 32 steps.
-Unused columns add no time to the phrase.
+The number beside **×** is the phrase length. Drag up to add rests or down
+to shorten the phrase. Zero clears it. The grid always has one spare column
+until the 32-step limit. A three-step phrase shows four columns and an
+empty phrase shows just one. The spare column adds no time.
+
+**Shift-click** any column to remove it and slide later steps left.
+**Right-drag** a dot up or down to adjust its velocity. A larger dot
+means a stronger attack. Drag edits apply on release.
 
 The grid shows the saved phrase. Click a cell to add a note at velocity 100,
 or click a dot to remove it. Stack dots in one column to play them together.
 The first row above the bottom plays the lowest pitch. Each higher row
 selects the next pitch. Click the bottom row to make the whole step a rest.
-Skipped and emptied columns keep their time. **Backspace** trims the last
-step. Removing every note and applying clears the phrase.
+Emptied columns keep their time. **Backspace** trims the last step.
+Removing every note restores dry playback.
 
 You can edit with just the mouse. In Learn, playing a key first starts a fresh phrase.
 After a grid edit, keyboard shapes append to the draft. Finish with **ARP**
@@ -185,16 +190,14 @@ click the red Learn circle. Click it again to apply the lesson and resume
 playing. **×** closes the grid and leaves Live running. Right-click a lit
 **Live** to reopen its grid without interrupting playback.
 
-If several keyboards feed the Station, click the keyboard icon to cycle
-through them. One keyboard can run Live per Station. The sixteen-dot icon
-cycles from all channels to individual channels. By default each channel
-plays separately. Selecting one leaves the others playing dry. The Station's
-usual MIDI routing chooses the instrument. Release your keys and pedal
-before changing settings, then play again.
+All MIDI keyboards wired to this Station can play and teach the phrase.
+Live runs it independently for each keyboard and channel, matching the
+recorded streams. The sixteen-dot icon cycles from all channels through
+individual channels. Other channels play dry. The Station's usual routing
+chooses the instrument. The four bars adjust gate while you hold a chord.
 
-To reuse a recorded phrase, open its **ARP** grid and click the rising
-steps with the arrow. This copies the steps, gate and take DIV to the
-original keyboard on that Station and enables retrigger. You can mute,
+Right-click a recorded **ARP** button to copy its saved phrase, gate and
+take DIV to Live on that Station with retrigger enabled. You can mute,
 edit or delete the loop without changing Live.
 
 - **Retrig** plays step one at the next grid boundary after the first key

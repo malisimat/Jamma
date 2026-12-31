@@ -537,20 +537,19 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	EXPECT_EQ(button.Left, pinned.Left);
 	EXPECT_EQ(button.Bottom, pinned.Bottom);
 	const auto close = gui::ArpControls::LessonCloseBounds({800, 600});
-	EXPECT_NE(std::string::npos, arp.Feedback({close.Left, close.Bottom}).find("Cancel"));
+	EXPECT_NE(std::string::npos, arp.Feedback({close.Left, close.Bottom}).find("Close"));
 	station->SetModelPosition({.75f, 0, 0});
 	EXPECT_GT(layout().Left, pinned.Left);
 	click(close);
 	station->SetModelPosition({-.5f, 0, 0});
 	pump();
-	EXPECT_NE(std::string::npos, arp.Feedback({}).find("cancelled"));
 	EXPECT_EQ(button.Left, layout().Left);
 	EXPECT_FALSE(loop->Arp());
 	actions::ActionUndoHistory history;
 	arp.TransferUndo(history);
 	EXPECT_FALSE(history.Undo());
 	const auto grid = gui::ArpControls::LessonBounds({800, 600});
-	auto cell = [&](int col, int row, int columns = 5) {
+	auto cell = [&](int col, int row, int columns) {
 		layout();
 		const int x = grid.Left + (grid.Right - grid.Left) * (2 * col + 1) / (2 * columns);
 		const int y = grid.Bottom + (grid.Top - grid.Bottom) * (2 * row + 1) / 24;
@@ -558,11 +557,14 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	};
 	click(layout());
 	const auto finish = layout();
-	cell(0, 1);
-	cell(0, 3);
-	cell(0, 3);
-	cell(2, 11);
-	EXPECT_FALSE(loop->Arp());
+	cell(0, 1, 1);
+	ASSERT_TRUE(loop->Arp());
+	cell(0, 3, 2);
+	EXPECT_EQ(5u, loop->Arp()->Steps[0].Mask);
+	cell(0, 3, 2);
+	cell(1, 0, 2);
+	cell(2, 11, 3);
+	EXPECT_EQ(3u, loop->Arp()->Count);
 	click(finish);
 	const auto phrase = loop->Arp();
 	ASSERT_TRUE(phrase);
@@ -575,17 +577,36 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	ASSERT_FALSE(saved.Streams.empty());
 	EXPECT_EQ(phrase, saved.Streams.front().Arp);
 	click(layout());
-	layout();
-	cell(0, 1);
+	auto drag = [&](utils::Position2d pos, int button, int dy) {
+		layout();
+		actions::TouchAction press;
+		press.Position = pos;
+		press.Index = button;
+		ASSERT_TRUE(arp.Touch(press));
+		actions::TouchMoveAction move;
+		move.IsRelative = true;
+		move.RelativeDelta.Y = dy;
+		ASSERT_TRUE(arp.Move(move));
+		press.State = actions::TouchAction::TOUCH_UP;
+		ASSERT_TRUE(arp.Touch(press));
+	};
+	drag({grid.Left+4, grid.Bottom+16}, 2, -80);
+	ASSERT_TRUE(loop->Arp());
+	EXPECT_EQ(80, loop->Arp()->Steps[0].Velocity[0]);
 	click(close);
+	EXPECT_EQ(80, loop->Arp()->Steps[0].Velocity[0]);
+	arp.TransferUndo(history);
+	ASSERT_TRUE(history.Undo());
 	EXPECT_EQ(phrase, loop->Arp());
 	click(layout());
-	layout();
-	cell(0, 1);
-	cell(2, 11);
-	click(layout());
+	cell(0, 1, 4);
+	ASSERT_TRUE(loop->Arp());
+	EXPECT_EQ(0, loop->Arp()->Steps[0].Mask);
+	cell(2, 11, 4);
 	EXPECT_FALSE(loop->Arp());
+	click(layout());
 	arp.TransferUndo(history);
+	ASSERT_TRUE(history.Undo());
 	ASSERT_TRUE(history.Undo());
 	EXPECT_EQ(phrase, loop->Arp());
 	click(layout());
@@ -603,11 +624,13 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	arp.TransferUndo(history);
 	ASSERT_TRUE(history.Undo());
 	EXPECT_EQ(phrase, loop->Arp());
-	ASSERT_TRUE(history.Undo());
-	EXPECT_FALSE(loop->Arp());
-	// Start in the spare column, skip four steps, then grow through the cap.
 	click(layout());
-	cell(4, 1);
+	const utils::Position2d length{close.Left - 20, close.Bottom+8};
+	drag(length, 0, -40);
+	EXPECT_FALSE(loop->Arp());
+	// Empty has just one buffer column. Drag out four rests, then append notes.
+	drag(length, 0, 40);
+	cell(4, 1, 5);
 	cell(5, 2, 6);
 	click(layout());
 	ASSERT_TRUE(loop->Arp());
@@ -643,6 +666,7 @@ TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 	std::mutex mutex;
 	engine::RigSnapshot rig;
 	rig.Revision = 7;
+	rig.InputDispatch.LiveMidi.push_back({"Keys", {newer, older}});
 	auto pump = [&] { arp.Pump(mutex, {newer, older}, rig, {{"Keys", keys}}, false); };
 	auto layout = [&](base::SelectDepth depth = base::DEPTH_STATION) {
 		return arp.LayoutButton(depth, glm::mat4(1.f), {800, 600}, 550);
@@ -749,7 +773,6 @@ TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 
 	// Reopening an existing phrase must leave the keyboard playing until Learn.
 	selected->Select();
-	rig.InputDispatch.LiveMidi.push_back({"Keys", {older}});
 	pump();
 	ASSERT_TRUE(click(layout()));
 	layout();
@@ -762,10 +785,16 @@ TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 		const int x = grid.Left + index * 32 + 4;
 		return utils::Rect2d{x, close.Bottom, x+2, close.Top};
 	};
-	// A draft and an immediate gate edit must both be included in the copy.
+	// The new notes and gate must both be included in the copy.
 	ASSERT_TRUE(click({grid.Left, grid.Top - 2, grid.Left + 2, grid.Top}));
 	ASSERT_TRUE(click(tool(2)));
-	ASSERT_TRUE(click(tool(4)));
+	const auto shortcut = layout();
+	actions::TouchAction copy;
+	copy.Position = {shortcut.Left+1, shortcut.Bottom+1};
+	copy.Index = 2;
+	ASSERT_TRUE(arp.Touch(copy));
+	copy.State = actions::TouchAction::TOUCH_UP;
+	ASSERT_TRUE(arp.Touch(copy));
 	ASSERT_TRUE(older->LiveArpeggiator().Settings());
 	EXPECT_EQ(100u, older->LiveArpeggiator().Settings()->Pattern.Gate);
 	EXPECT_EQ(1u, older->LiveArpeggiator().Settings()->Pattern.Steps[0].Mask);
@@ -799,11 +828,13 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	engine::RigSnapshot rig;
 	rig.Revision = 7;
 	rig.InputDispatch.LiveMidi.push_back({"Keys", {left, right}});
+	rig.InputDispatch.LiveMidi.push_back({"Pads", {right}});
+	const auto pads = std::make_shared<midi::ArpInput>();
 	gui::ArpControls arp;
 	std::mutex mutex;
 	const auto keys = std::make_shared<midi::ArpInput>();
 	keys->Bind(rig.Revision, 81);
-	auto pump = [&] { arp.Pump(mutex, {left, right}, rig, {{"Keys", keys}}, false); };
+	auto pump = [&] { arp.Pump(mutex, {left, right}, rig, {{"Keys", keys}, {"Pads", pads}}, false); };
 	pump();
 	const auto rack = right->GetGuiRack();
 	const auto slider = rack->GetMasterSlider();
@@ -838,18 +869,36 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	const auto grid = gui::ArpControls::LessonBounds({1600, 1200});
 	const auto close = gui::ArpControls::LessonCloseBounds({1600, 1200});
 	const utils::Position2d learn{grid.Left + 5, close.Bottom + 5};
+	// The fourth quarter of the grid is the spare column for a three-step phrase.
+	ASSERT_TRUE(click({grid.Left + 260, grid.Top - 3}));
+	EXPECT_EQ(4u, right->LiveArpeggiator().Settings()->Pattern.Count);
+	EXPECT_EQ(1024u, right->LiveArpeggiator().Settings()->Pattern.Steps[3].Mask);
+	actions::TouchAction remove;
+	remove.Position = {grid.Left+90, grid.Top-3};
+	remove.Modifiers = base::Action::MODIFIER_SHIFT;
+	arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {1600, 1200}, 1150);
+	ASSERT_TRUE(arp.Touch(remove));
+	remove.State = actions::TouchAction::TOUCH_UP;
+	ASSERT_TRUE(arp.Touch(remove));
+	EXPECT_EQ(3u, right->LiveArpeggiator().Settings()->Pattern.Count);
+	EXPECT_EQ(4u, right->LiveArpeggiator().Settings()->Pattern.Steps[1].Mask);
 	ASSERT_TRUE(click({grid.Left + 3, grid.Top - 3}));
 	EXPECT_EQ(1025u, right->LiveArpeggiator().Settings()->Pattern.Steps[0].Mask);
 	ASSERT_TRUE(click({grid.Left + 3, grid.Bottom - 32}));
 	EXPECT_EQ(midi::MidiQuantisationFraction::Whole, right->LiveArpeggiator().Settings()->Fraction);
+	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Matches("Pads", 0));
 	ASSERT_TRUE(click(learn));
+	ASSERT_TRUE(pads->Divert(midi::MidiEvent::MakeNoteOn(5, 0, 60, 90), 7));
+	ASSERT_TRUE(pads->Divert(midi::MidiEvent::MakeNoteOff(6, 0, 60), 7));
 	ASSERT_TRUE(keys->Divert(on, 7));
 	ASSERT_TRUE(keys->Divert(off, 7));
 	ASSERT_TRUE(click(learn));
 	pump();
 	EXPECT_FALSE(keys->Divert(on, 7));
 	EXPECT_FALSE(keys->Divert(off, 7));
-	EXPECT_EQ(1u, right->LiveArpeggiator().Settings()->Pattern.Count);
+	EXPECT_EQ(2u, right->LiveArpeggiator().Settings()->Pattern.Count);
+	EXPECT_EQ(16u, right->LiveArpeggiator().Settings()->Pattern.Steps[0].Mask);
+	EXPECT_EQ(1u, right->LiveArpeggiator().Settings()->Pattern.Steps[1].Mask);
 	ASSERT_TRUE(click({close.Left + 2, close.Bottom + 2}));
 	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
 	EXPECT_TRUE(click(centre, 2));
@@ -909,6 +958,7 @@ TEST(StationVisualState, QuickArpPinsClosingPartThroughLateIngressAndYieldsToNew
 	engine::RigSnapshot rig;
 	rig.Revision = 7;
 	keys->Bind(rig.Revision, 81);
+	rig.InputDispatch.LiveMidi.push_back({"Keys", {newer, older}});
 	auto pump = [&] { arp.Pump(mutex, {newer, older}, rig, {{"Keys", keys}}, false); };
 	auto pedal = [&] {
 		EXPECT_TRUE(keys->Divert({0, 0xb0, 81, 127}, 7));

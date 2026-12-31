@@ -150,22 +150,22 @@ std::optional<CaptureHistory::Replay> CaptureHistory::PrepareReplay(std::uint32_
 			return std::nullopt;
 		}
 		result.Held = _liveHeldMidi;
-		if (arp)
+		if (arp) for (const auto& device : arp->Devices)
 		{
 			PedalState pedal;
-			if (auto it = _pedalBeforeHistory.find(arp->Device); it != _pedalBeforeHistory.end()) pedal = it->second;
+			if (auto it = _pedalBeforeHistory.find(device); it != _pedalBeforeHistory.end()) pedal = it->second;
 			for (const auto& item : _recentPhysicalMidi)
-				if (item.Device == arp->Device && MidiSampleDelta(item.Event.sampleOffset, earliest) < 0)
+				if (item.Device == device && MidiSampleDelta(item.Event.sampleOffset, earliest) < 0)
 					pedal.Apply(item);
 			for (std::uint8_t ch = 0; ch < 16; ++ch)
 			{
-				if (!pedal.Down[ch] || !arp->Matches(arp->Device, ch)) continue;
-				result.Events.push_back({{earliest, static_cast<std::uint8_t>(0xb0 | ch), 64, 127}, arp->Device});
+				if (!pedal.Down[ch] || !arp->Matches(device, ch)) continue;
+				result.Events.push_back({{earliest, static_cast<std::uint8_t>(0xb0 | ch), 64, 127}, device});
 				for (std::uint8_t pitch = 0; pitch < 128; ++pitch)
 					if (const auto velocity = pedal.Tails.Velocity[MidiNote::NoteSlot(ch, pitch)])
 					{
-						result.Events.push_back({MidiEvent::MakeNoteOn(earliest, ch, pitch, velocity), arp->Device});
-						result.Events.push_back({MidiEvent::MakeNoteOff(earliest + 1, ch, pitch), arp->Device});
+						result.Events.push_back({MidiEvent::MakeNoteOn(earliest, ch, pitch, velocity), device});
+						result.Events.push_back({MidiEvent::MakeNoteOff(earliest + 1, ch, pitch), device});
 					}
 			}
 		}

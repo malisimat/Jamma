@@ -393,7 +393,7 @@ bool Quantiser::HandleTapTempo(std::uint64_t estimatedSampleAt,
         bool preview = false;
         for (const auto& station : stations)
             if (station && !station->IsRemote())
-                if (auto arp = station->LiveArpeggiator().Settings(); arp && arp->Pattern.Enabled)
+                if (auto arp = station->LiveArpeggiator().Settings(); arp && arp->Playing())
                 {
                     station->LiveArpeggiator().Tap(static_cast<std::uint32_t>(estimatedSampleAt),
                         static_cast<unsigned>(std::round(smoothedGap)));

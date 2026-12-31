@@ -5,10 +5,24 @@
 
 using namespace midi;
 
+struct LiveArpSettings::Keyboard
+{
+	struct Voice
+	{
+		std::bitset<128> Held, Sounding, Playing;
+		bool Pedal = false;
+		unsigned Step = 0;
+		std::uint32_t FirstAttack = 0;
+	};
+	std::array<Voice, 16> Channels{};
+	std::array<std::atomic<std::uint32_t>, 16> Attack{};
+	std::array<std::atomic<std::uint64_t>, 16> Phase{};
+};
+
 LiveArpSettings LiveArpSettings::Rising(const std::string& device)
 {
 	LiveArpSettings settings;
-	settings.Device = device;
+	settings.Devices.push_back(device);
 	settings.Pattern.Retrigger = true;
 	settings.Pattern.Count = 3;
 	for (unsigned i = 0; i < 3; ++i)
@@ -21,9 +35,20 @@ LiveArpSettings LiveArpSettings::Rising(const std::string& device)
 
 void LiveArp::Set(LiveArpSettings settings)
 {
-	if (settings.Device.empty() || settings.Channel > 16 || !settings.Pattern.Valid() ||
+	if (settings.Devices.empty() || settings.Channel > 16 || (settings.Pattern.Count && !settings.Pattern.Valid()) ||
 		MidiQuantisation::FractionIndex(settings.Fraction) >= MidiQuantisationFractionCount) return;
+	// Playback edits must not retire held keys or orphan their queued releases.
+	// Capture still needs a new revision for every change of phrase or grid.
+	const auto previous = Settings();
 	settings.Revision = ++_revision;
+	settings.InputRevision = previous && previous->Playing() && settings.Playing() &&
+		previous->Devices == settings.Devices && previous->Channel == settings.Channel
+		? previous->InputRevision : settings.Revision;
+	settings.TimingRevision = previous && settings.InputRevision == previous->InputRevision &&
+		settings.Fraction == previous->Fraction && settings.Pattern.Count == previous->Pattern.Count &&
+		settings.Pattern.Retrigger == previous->Pattern.Retrigger ? previous->TimingRevision : settings.Revision;
+	settings._keyboards = previous && settings.InputRevision == previous->InputRevision
+		? previous->_keyboards : std::make_shared<std::vector<LiveArpSettings::Keyboard>>(settings.Devices.size());
 	_settings.store(std::make_shared<const LiveArpSettings>(std::move(settings)));
 }
 
@@ -34,21 +59,30 @@ void LiveArp::Clear()
 	Silence();
 }
 
-std::uint64_t LiveArp::InputRevision(std::string_view device, unsigned channel) const noexcept
+std::uint64_t LiveArp::InputRevision(std::string_view device, unsigned channel, unsigned* source) const noexcept
 {
 	const auto settings = _settings.borrow();
-	return settings && settings->Matches(device, channel) ? (settings->Revision << 32) | _epoch.load() : 0;
+	if (!settings || !settings->Playing() || (settings->Channel && settings->Channel != channel + 1)) return 0;
+	const auto it = std::ranges::find(settings->Devices, device);
+	if (it == settings->Devices.end()) return 0;
+	if (source) *source = static_cast<unsigned>(it - settings->Devices.begin());
+	return (settings->InputRevision << 32) | _epoch.load();
 }
 
-ArpPattern LiveArp::Capture(const LiveArpSettings& settings, unsigned channel, std::uint32_t start) const noexcept
+ArpPattern LiveArp::Capture(const LiveArpSettings& settings, unsigned channel, std::uint32_t start,
+	std::string_view device) const noexcept
 {
 	auto result = settings.Pattern;
-	if (channel >= 16 || !result.Count) return result;
+	if (channel >= 16 || !result.Count || !settings._keyboards) return result;
+	const auto index = device.empty() ? 0u : static_cast<unsigned>(
+		std::ranges::find(settings.Devices, device) - settings.Devices.begin());
+	if (index >= settings._keyboards->size()) return result;
+	const auto& keyboard = (*settings._keyboards)[index];
 	const auto sequence = _sequence.load();
 	if (sequence & 1) return result;
-	const auto attack = _attack[channel].load();
-	const auto revision = (settings.Revision << 32) | _epoch.load();
-	const auto phase = _phase[channel].load();
+	const auto attack = keyboard.Attack[channel].load();
+	const auto revision = (settings.TimingRevision << 32) | _epoch.load();
+	const auto phase = keyboard.Phase[channel].load();
 	const auto period = _cellSamples.load();
 	if (_phaseRevision.load() != revision || _sequence.load() != sequence || period <= 0) return result;
 	const auto delta = MidiSampleDelta(start, static_cast<std::uint32_t>(phase));
@@ -65,16 +99,19 @@ ArpPattern LiveArp::Capture(const LiveArpSettings& settings, unsigned channel, s
 	return result;
 }
 
-void LiveArp::Channel::Release(unsigned channel, std::uint32_t sample, IMidiOutputSink& sink, bool all) noexcept
+void LiveArp::Release(unsigned channel, std::uint32_t sample, IMidiOutputSink& sink, bool all) noexcept
 {
-	if (Playing.none()) return;
+	auto& playing = _playing[channel];
+	if (playing.none()) return;
+	// Coincident attacks share one destination note. Keep it until the last
+	// contributing keyboard releases it, or the common gate closes.
+	std::bitset<128> retained;
+	if (!all) for (const auto& keyboard : *_block->_keyboards) retained |= keyboard.Channels[channel].Playing;
+	const auto stopped = playing & ~retained;
+	playing = retained;
 	for (unsigned pitch = 0; pitch < 128; ++pitch)
-		if (Playing[pitch] && (all || !Sounding[pitch]))
-		{
-			Playing.reset(pitch);
-			sink.OnEvent(0, MidiEvent::MakeNoteOff(sample, static_cast<std::uint8_t>(channel),
-				static_cast<std::uint8_t>(pitch)));
-		}
+		if (stopped[pitch]) sink.OnEvent(0, MidiEvent::MakeNoteOff(sample, static_cast<std::uint8_t>(channel),
+			static_cast<std::uint8_t>(pitch)));
 }
 
 void LiveArp::Tap(std::uint32_t sample, unsigned beat) noexcept
@@ -91,20 +128,37 @@ LiveArp::Clock LiveArp::Preview(std::uint32_t sample, unsigned rate) const noexc
 
 void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMidiOutputSink& sink) noexcept
 {
-	const auto settings = _settings.borrow();
-	const auto revision = settings && settings->Pattern.Enabled && clock.SamplesPerBeat > 0 ? (settings->Revision << 32) | _epoch.load() : 0;
+	_block = _settings.borrow();
+	const auto& settings = _block;
+	const auto epoch = _epoch.load();
+	const auto revision = settings && settings->Playing() && clock.SamplesPerBeat > 0
+		? (settings->InputRevision << 32) | epoch : 0;
 	const bool reset = revision != _active;
 	if (!revision && !_active) return;
 	for (unsigned ch = 0; ch < 16; ++ch)
-		if (reset || !(enabled & (1u << ch)))
-		{
-			_channels[ch].Release(ch, start, sink, true);
-			_channels[ch] = {};
-		}
+		if (reset || !(enabled & (1u << ch))) Release(ch, start, sink, true);
 	if (reset) { _off.reset(); _phaseRevision.store(0); }
 	_active = revision;
 	if (!_active) return;
-	if (reset) _pattern = settings->Pattern;
+	const auto playing = (settings->Revision << 32) | epoch;
+	const bool edited = reset || playing != _playingRevision;
+	if (edited)
+	{
+		_playingRevision = playing;
+		_pattern = settings->Pattern;
+		if (_off)
+		{
+			const auto end = _cellStart + std::max(1u, (_cellLength * _pattern.Gate + 50) / 100);
+			_off = MidiSampleDelta(end, start) < 0 ? start : end;
+		}
+	}
+	for (auto& keyboard : *settings->_keyboards)
+		for (unsigned ch = 0; ch < 16; ++ch)
+		{
+			auto& channel = keyboard.Channels[ch];
+			if (reset || !(enabled & (1u << ch))) channel = {};
+			else if (edited) channel.Step = channel.Sounding.none() && _pattern.Retrigger ? 0 : channel.Step % _pattern.Count;
+		}
 	const auto divisor = MidiQuantisation::Divisor(settings->Fraction);
 	_start = start;
 	_period = std::max(1.0, clock.SamplesPerBeat / divisor);
@@ -115,13 +169,13 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 	_budget = 64;
 }
 
-bool LiveArp::Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutputSink& sink) noexcept
+bool LiveArp::Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutputSink& sink, unsigned source) noexcept
 {
 	if (!revision) return false;
 	const bool pedal = event.MessageType() == 0xb0 && event.data1 == 64;
 	if (!pedal && !event.IsNoteOn() && !event.IsNoteOff()) return false;
-	if (revision != _active) return event.IsNoteOn() || (pedal && event.data2 >= 64);
-	auto& channel = _channels[event.Channel()];
+	if (revision != _active || !_block || source >= _block->_keyboards->size()) return event.IsNoteOn() || (pedal && event.data2 >= 64);
+	auto& channel = (*_block->_keyboards)[source].Channels[event.Channel()];
 	// A key or pedal pressed before arming still belongs to direct delivery.
 	if ((pedal && event.data2 < 64 && !channel.Pedal) ||
 		(event.IsNoteOff() && !channel.Held[event.data1 & 127])) return false;
@@ -137,53 +191,60 @@ bool LiveArp::Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutput
 		channel.Held[pitch] = event.IsNoteOn();
 		if (!channel.Pedal || event.IsNoteOn()) channel.Sounding[pitch] = event.IsNoteOn();
 	}
-	channel.Release(event.Channel(), event.sampleOffset, sink, false);
+	channel.Playing &= channel.Sounding;
+	Release(event.Channel(), event.sampleOffset, sink, false);
 	if (channel.Sounding.none() && _pattern.Retrigger) channel.Step = 0;
 	return true;
 }
 
 void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 {
-	if (!_active) return;
+	if (!_active || !_block) return;
 	while (_budget)
 	{
 		const auto at = _start + static_cast<std::uint32_t>(std::floor(_next + .5));
 		if (_off && MidiSampleDelta(*_off, until) < 0 && MidiSampleDelta(*_off, at) <= 0)
 		{
 			for (unsigned ch = 0; ch < 16; ++ch)
-				_channels[ch].Release(ch, *_off, sink, true);
+				Release(ch, *_off, sink, true);
 			_off.reset();
 		}
 		if (MidiSampleDelta(at, until) >= 0) break;
 		--_budget;
 		_next += _period;
 		const auto next = _start + static_cast<std::uint32_t>(std::floor(_next + .5));
-		_off = at + std::max(1u, ((next - at) * _pattern.Gate + 50) / 100);
-		for (unsigned ch = 0; ch < 16; ++ch)
-		{
-			auto& channel = _channels[ch];
-			channel.Release(ch, at, sink, true);
-			const auto& step = _pattern.Steps[channel.Step];
-			if (channel.Sounding.none() && _pattern.Retrigger) continue;
-			channel.Step = (channel.Step + 1) % _pattern.Count;
-			unsigned rank = 0;
-			for (unsigned pitch = 0; pitch < 128 && rank < 11 && step.Mask; ++pitch)
+		_cellStart = at;
+		_cellLength = next - at;
+		_off = at + std::max(1u, (_cellLength * _pattern.Gate + 50) / 100);
+		for (unsigned ch = 0; ch < 16; ++ch) Release(ch, at, sink, true);
+		for (auto& keyboard : *_block->_keyboards)
+			for (unsigned ch = 0; ch < 16; ++ch)
 			{
-				if (!channel.Sounding[pitch]) continue;
-				if (const auto velocity = step.Velocity[rank++])
+				auto& channel = keyboard.Channels[ch];
+				channel.Playing.reset();
+				const auto& step = _pattern.Steps[channel.Step];
+				if (channel.Sounding.none() && _pattern.Retrigger) continue;
+				channel.Step = (channel.Step + 1) % _pattern.Count;
+				unsigned rank = 0;
+				for (unsigned pitch = 0; pitch < 128 && rank < 11 && step.Mask; ++pitch)
 				{
-					channel.Playing.set(pitch);
-					sink.OnEvent(0, MidiEvent::MakeNoteOn(at, static_cast<std::uint8_t>(ch),
-						static_cast<std::uint8_t>(pitch), velocity));
+					if (!channel.Sounding[pitch]) continue;
+					if (const auto velocity = step.Velocity[rank++])
+					{
+						channel.Playing.set(pitch);
+						if (_playing[ch][pitch]) continue;
+						_playing[ch].set(pitch);
+						sink.OnEvent(0, MidiEvent::MakeNoteOn(at, static_cast<std::uint8_t>(ch),
+							static_cast<std::uint8_t>(pitch), velocity));
+					}
 				}
 			}
-		}
 	}
 }
 
 void LiveArp::End(std::uint32_t until, IMidiOutputSink& sink) noexcept
 {
-	if (!_active) return;
+	if (!_active || !_block) { _block.reset(); return; }
 	Advance(until, sink);
 	_sequence.fetch_add(1);
 	// Coherent capture receipt: next device frame, sub-frame fraction and next
@@ -192,13 +253,15 @@ void LiveArp::End(std::uint32_t until, IMidiOutputSink& sink) noexcept
 	const auto fraction = static_cast<std::uint64_t>(std::clamp(
 		32768LL + std::llround((_next - std::floor(_next + .5)) * 65536), 0LL, 65535LL));
 	_cellSamples.store(_period);
-	for (unsigned ch = 0; ch < 16; ++ch)
-	{
-		const auto& channel = _channels[ch];
-		const std::uint64_t step = channel.Sounding.none() && _pattern.Retrigger ? 255 : channel.Step;
-		_attack[ch].store(channel.FirstAttack);
-		_phase[ch].store(frame | (fraction << 32) | (step << 56));
-	}
-	_phaseRevision.store(_active);
+	for (auto& keyboard : *_block->_keyboards)
+		for (unsigned ch = 0; ch < 16; ++ch)
+		{
+			const auto& channel = keyboard.Channels[ch];
+			const std::uint64_t step = channel.Sounding.none() && _pattern.Retrigger ? 255 : channel.Step;
+			keyboard.Attack[ch].store(channel.FirstAttack);
+			keyboard.Phase[ch].store(frame | (fraction << 32) | (step << 56));
+		}
+	_phaseRevision.store((_block->TimingRevision << 32) | static_cast<unsigned>(_playingRevision));
+	_block.reset();
 	_sequence.fetch_add(1);
 }

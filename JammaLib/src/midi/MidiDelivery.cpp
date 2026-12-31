@@ -1320,7 +1320,7 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 			if (liveMidi.IsNoteOn())
 				revision = _liveNoteOnRevisions[midi::MidiNote::NoteSlot(liveMidi.Channel(), liveMidi.data1)].fetch_add(1u, std::memory_order_release) + 1u;
 			Arp.Advance(liveMidi.sampleOffset, arpSink);
-			if (!chooseSynthetic && Arp.Accept(liveMidi, immediateEntry.ArpRevision, arpSink)) continue;
+			if (!chooseSynthetic && Arp.Accept(liveMidi, immediateEntry.ArpRevision, arpSink, immediateEntry.ArpSource)) continue;
 			_DispatchLiveMidi(state, liveMidi, chooseSynthetic && syntheticEntry.SourceLossNoteOff, revision);
 		}
 	}
@@ -1524,9 +1524,10 @@ bool MidiDelivery::TryEnqueueImmediateLiveMidi(const MidiEvent& event, const Pre
 	// A callback may still hold an older graph when the producer sees a newly
 	// enabled route. Leave that input queued until a matching/newer graph runs.
 	// Releases and bounded snapshot-read failures remain conservatively admitted.
-	const auto revision = Arp.InputRevision(device, event.Channel());
+	unsigned source = 0;
+	const auto revision = Arp.InputRevision(device, event.Channel(), &source);
 	const bool queued = _TryEnqueueOrderedLiveMidi(_immediateLiveMidiIngress,
-		_hasLastImmediateLiveMidiSample, _lastImmediateLiveMidiSample, {event, release ? 0u : (state ? state->Generation : fallbackGeneration), revision});
+		_hasLastImmediateLiveMidiSample, _lastImmediateLiveMidiSample, {event, release ? 0u : (state ? state->Generation : fallbackGeneration), revision, source});
 	if (!queued && release && revision) Arp.Silence();
 	return queued;
 }

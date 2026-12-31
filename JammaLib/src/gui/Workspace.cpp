@@ -789,6 +789,10 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 
 actions::ActionResult Workspace::OnMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
 {
+	{
+		std::scoped_lock lock(access.Mutex);
+		if (_arp.Move(action)) { _cursorPos = action.Position; return {true}; }
+	}
 	if (_muteMarquee.HandlesInput())
 	{
 		if (action.Touch != TouchAction::TOUCH_MOUSE) return {true};

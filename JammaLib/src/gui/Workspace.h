@@ -115,6 +115,7 @@ namespace gui
 		midi::LoopGridEditor& Editor() noexcept { return *_editor; }
 		const midi::LoopGridEditor& Editor() const noexcept { return *_editor; }
 		ArpControls& Arp() { return _arp; }
+		bool TouchArp(const actions::TouchAction& action) { return _arp.Touch(action, _beginRelativePointer); }
 		actions::ActionUndoHistory& Undo() noexcept { return _undoHistory; }
 		QuantisationInteractionContext InteractionContextLocked(unsigned int sampleRate) const;
 		enum class KeyboardCommand { TapTempo, ObserveTriggerLearnKey, ApplyKey };

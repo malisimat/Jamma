@@ -5,6 +5,7 @@
 #include "GuiButton.h"
 #include "GuiPanel.h"
 #include <chrono>
+#include "../actions/TouchMoveAction.h"
 
 namespace gui
 {
@@ -26,6 +27,7 @@ namespace gui
 			bool Closing, Played;
 			std::uint32_t Last;
 			bool Live = false;
+			std::vector<std::string> Devices;
 			midi::LiveArpSettings LiveSettings() const;
 			Pattern Current() const;
 			bool Same(const Target& other) const;
@@ -50,7 +52,9 @@ namespace gui
 		void Cancel(std::string reason = {});
 		void Reset(bool session = false);
 		bool Key(const actions::KeyAction&, bool contextual);
-		bool Touch(const actions::TouchAction&);
+		bool Touch(const actions::TouchAction&,
+			const std::function<bool(int, utils::Position2d)>& beginRelative = {});
+		bool Move(const actions::TouchMoveAction&);
 		utils::Rect2d LayoutButton(base::SelectDepth, const glm::mat4& view, utils::Size2d, int top,
 			const std::shared_ptr<midi::MidiLoop>& editor = {});
 		static utils::Rect2d LessonBounds(utils::Size2d viewport);
@@ -71,7 +75,7 @@ namespace gui
 		std::vector<Target> _live;
 		void RefreshLive(const engine::RigSnapshot&);
 		bool _back = false, _escape = false;
-		enum class Command { Streams, Quick, Open, Learn, Power, Input, Gate, Page, Live, SendLive, Division, Channel, Retrigger };
+		enum class Command { Streams, Quick, Open, Learn, Power, Length, Gate, Page, Live, Division, Channel, Retrigger };
 		struct Hit { int X, Y, W, H; Command Action; Target Row; unsigned Step; };
 		struct Tool { int X, Y, W, H; Command Action; unsigned Step; };
 		std::optional<Hit> _button;
@@ -83,10 +87,27 @@ namespace gui
 		void LayoutTools();
 		void DrawTools(base::DrawContext&, utils::Position2d cursor);
 		void DrawShortcut(base::DrawContext&, const Hit&, bool enabled, utils::Position2d cursor);
-		void ApplyLiveCells();
+		void ApplyCells();
+		void CopyToLive(const Target&);
+		struct Drag
+		{
+			midi::ArpPattern Before, Preview;
+			int Button, StartY, Delta = 0;
+			unsigned Column = 0, Rank = 0;
+		};
+		std::optional<Drag> _drag;
 		void Start(const Target&, bool prepareOnly);
 		void Disarm();
 		void Drain();
+		void JoinInputs();
+		void FinishInputs();
+		bool Connected(const Target&, const std::string& device) const;
+		struct Teacher
+		{
+			std::shared_ptr<Port> Input;
+			std::bitset<2048> Held;
+		};
+		std::vector<Teacher> _teachers;
 		void Finish();
 		midi::ArpPattern GridPattern() const;
 		int OccupiedColumns(const midi::ArpPattern& phrase) const
@@ -94,7 +115,7 @@ namespace gui
 			return static_cast<int>(phrase.Count) + (_lesson.Pending.Mask || _lesson.Rest);
 		}
 		// Hit-test the last displayed cells even if queued notes extend the draft.
-		int _columns = 5;
+		int _columns = 1;
 		void Change(const Target&, const Pattern&);
 		bool _modal = false, _editor = false;
 		std::shared_ptr<Port> Input(const Target&) const;
@@ -124,7 +145,7 @@ namespace gui
 		std::shared_ptr<Shortcut> _shortcut, _learning, _close;
 		static constexpr int DivisionHeight = 20;
 		std::array<std::shared_ptr<Shape>, 2> _art;
-		std::shared_ptr<GuiLabel> _arpLabel, _liveLabel;
+		std::shared_ptr<GuiLabel> _arpLabel, _liveLabel, _lengthLabel;
 		std::vector<Tool> _tools;
 		std::vector<Hit> _hits;
 		std::vector<Target> _rows, _latest;
@@ -138,7 +159,7 @@ namespace gui
 		enum class Source { None, Keyboard, Grid };
 		Source _source = Source::None;
 		std::bitset<12> _flash;
-		std::string _device, _feedback;
+		std::string _feedback;
 		std::chrono::steady_clock::time_point _feedbackUntil{};
 		std::uint64_t _rig = 0, _id = 0;
 		bool _blocked = false, _keyBound = false, _keyHeld = false, _pressed = false, _list = false, _picker = false;

@@ -128,6 +128,7 @@ namespace midi
 			midi::MidiEvent Event;
 			std::uint64_t Generation = 0u; // Accepted topology observed by producer.
 			std::uint64_t ArpRevision = 0;
+			unsigned ArpSource = 0;
 		};
 		struct SyntheticMidi
 		{

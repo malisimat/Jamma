@@ -26,12 +26,16 @@ Edits commit once on release. Escape, lost pointer capture, or a changed edit ta
 **ARP** appears when the stream has a note, including one drawn in the editor.
 Click **ARP** to open the [phrase grid](performance-console.md#teach-a-midi-part-an-arpeggio)
 with or without a MIDI keyboard. Click a cell to add a note or click the same
-cell again to remove it. Click **ARP** to apply the phrase before saving the
-session. Click **×** or press **Esc** to discard your edits.
-The red circle toggles keyboard Learn. The power icon bypasses the phrase.
-To replace one step, right-click its column in a saved phrase, then click
-notes in the single column or play one shape or a B rest. Press **ARP** to
-finish. The four bars cycle gate through 25%, 50%, 75% and 100%.
+cell again to remove it. Changes apply immediately outside Learn. **×**
+closes the grid. **Ctrl+Z** undoes a phrase edit.
+
+Right-drag a dot vertically to adjust velocity. Shift-click a column to
+delete it. Drag the length beside **×** down to shorten or clear the phrase.
+The red circle toggles Learn on the Station's connected keyboards.
+**ARP** finishes a lesson and **Esc** cancels it. The power icon bypasses
+the recorded phrase. To replace one step, right-click a blank cell in its
+column, click notes in the single column or play one shape, then press
+**ARP**. The four bars cycle gate through 25%, 50%, 75% and 100%.
 The strip below the grid sets the take's **DIV** and changes the speed
 of its arpeggios. A loop-level DIV override affects source snapping only.
 

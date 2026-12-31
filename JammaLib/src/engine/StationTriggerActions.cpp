@@ -224,8 +224,10 @@ ActionResult Station::TriggerOperation::StartCapture()
 	if (!timing) return ActionResult::NoAction();
 
 	auto arp = _station.LiveArpeggiator().Settings();
-	if (overdub || !captureMidi || !arp || !arp->Pattern.Enabled ||
-		!std::ranges::count(_action.MidiInputDevices, arp->Device)) arp.reset();
+	if (overdub || !captureMidi || !arp || !arp->Playing() ||
+		std::ranges::none_of(_action.MidiInputDevices, [&](const auto& device) {
+			return std::ranges::count(arp->Devices, device);
+		})) arp.reset();
 	if (arp)
 		timing->LiveArpBeatSamps = static_cast<unsigned>(_station.LiveArpeggiator().Preview(
 			*timing->TriggerSample, static_cast<unsigned>(_station._sampleRate)).SamplesPerBeat);
@@ -268,7 +270,7 @@ ActionResult Station::TriggerOperation::StartCapture()
 			{
 				const auto channel = take->MidiLoopChannels()[i];
 				if (arp->Matches(take->MidiLoopDevices()[i], channel))
-					take->GetMidiLoops()[i]->InheritArp(_station.LiveArpeggiator().Capture(*arp, channel, origin));
+					take->GetMidiLoops()[i]->InheritArp(_station.LiveArpeggiator().Capture(*arp, channel, origin, take->MidiLoopDevices()[i]));
 			}
 		}
 		take->StageCaptureLinks(_action.StereoLinks);
