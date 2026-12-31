@@ -1,6 +1,7 @@
 #include "LiveArp.h"
 #include "MidiBlockTiming.h"
 #include "MidiLoop.h"
+#include "../vst/ReservedMidiEvents.h"
 #include <cmath>
 
 using namespace midi;
@@ -10,6 +11,7 @@ struct LiveArpSettings::Keyboard
 	unsigned Source = 0;
 	std::atomic<unsigned> Losses{0};
 	unsigned ObservedLosses = 0; // Audio owner.
+	std::bitset<16> Active;
 	struct Voice
 	{
 		std::bitset<128> Held, Sounding, Playing, Direct;
@@ -251,7 +253,8 @@ void LiveArp::Release(unsigned channel, std::uint32_t sample, IMidiOutputSink& s
 	// Coincident attacks share one destination note. Keep it until the last
 	// contributing keyboard releases it, or the common gate closes.
 	std::bitset<128> retained;
-	if (!all) for (const auto& keyboard : _block->_keyboards) retained |= keyboard->Channels[channel].Playing;
+	if (!all) for (const auto& keyboard : _block->_keyboards)
+		if (keyboard->Active[channel]) retained |= keyboard->Channels[channel].Playing;
 	const auto stopped = playing & ~retained;
 	playing = retained;
 	for (unsigned pitch = 0; pitch < 128; ++pitch)
@@ -275,7 +278,7 @@ void LiveArp::ScheduleGates(std::uint32_t start) noexcept
 {
 	_offs = {};
 	for (const auto& keyboard : _block->_keyboards)
-		for (const auto& voice : keyboard->Channels)
+		if (keyboard->Active.any()) for (const auto& voice : keyboard->Channels)
 		{
 			if (voice.Playing.none()) continue;
 			const auto& step = _pattern.Steps[voice.Column];
@@ -299,7 +302,7 @@ void LiveArp::ScheduleGates(std::uint32_t start) noexcept
 void LiveArp::ReleaseGate(unsigned gate, std::uint32_t sample, IMidiOutputSink& sink) noexcept
 {
 	for (auto& keyboard : _block->_keyboards)
-		for (auto& voice : keyboard->Channels)
+		if (keyboard->Active.any()) for (auto& voice : keyboard->Channels)
 		{
 			if (voice.Playing.none()) continue;
 			const auto& step = _pattern.Steps[voice.Column];
@@ -379,6 +382,7 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 				if (running && direct) channel.ReleaseDirect(start, static_cast<std::uint8_t>(ch), *direct);
 			}
 			else if (edited && running) channel.Step = channel.Sounding.none() && _pattern.Retrigger ? 0 : channel.Step % _pattern.Count;
+			keyboard->Active[ch] = channel.Sounding.any();
 		}
 	}
 	if (reconcile && !restart)
@@ -417,7 +421,12 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 		}
 		ScheduleGates(start);
 	}
-	_budget = 64;
+	// Limit full keyboard scans independently of the adapter's attack quota.
+	// Even at 255 connected devices a callback visits at most 1024 keyboard
+	// cells. Releases and recovery are never charged to the attack budget.
+	_budget = std::min(64u, 1024u / std::max(1u, static_cast<unsigned>(settings->_keyboards.size())));
+	_attacks = vst::MidiBlockCapacity::Ordinary;
+	_exhausted = false;
 }
 
 bool LiveArp::Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutputSink& sink, unsigned source) noexcept
@@ -450,6 +459,7 @@ bool LiveArp::Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutput
 		if (!channel.Pedal || event.IsNoteOn()) channel.Sounding[pitch] = event.IsNoteOn();
 	}
 	channel.UpdateChord();
+	(*it)->Active[event.Channel()] = channel.Sounding.any();
 	if (_block->_starter)
 	{
 		if (_running && event.IsNoteOn()) _block->_starter->Grow(channel, _pattern);
@@ -463,8 +473,8 @@ bool LiveArp::Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutput
 
 void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 {
-	if (!_running || !_block) return;
-	while (_budget)
+	if (!_running || !_block || _exhausted) return;
+	for (;;)
 	{
 		const auto at = _start + static_cast<std::uint32_t>(std::floor(DeviceFrame(_next) + .5));
 		for (unsigned i = 0; i < _offs.size(); ++i)
@@ -475,6 +485,17 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 			off.reset();
 		}
 		if (MidiSampleDelta(at, until) >= 0) break;
+		if (!_budget)
+		{
+			_overloaded.store(true, std::memory_order_relaxed);
+			for (unsigned ch = 0; ch < 16; ++ch) Release(ch, at, sink, true);
+			for (auto& keyboard : _block->_keyboards)
+				for (auto& channel : keyboard->Channels) channel.Playing.reset();
+			_offs = {};
+			_phaseRevision.store(0);
+			_exhausted = true;
+			return;
+		}
 		--_budget;
 		_next += _period;
 		const auto next = _start + static_cast<std::uint32_t>(std::floor(DeviceFrame(_next) + .5));
@@ -483,6 +504,7 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 		_sequence.fetch_add(1);
 		for (auto& keyboard : _block->_keyboards)
 		{
+			if (_pattern.Retrigger && keyboard->Active.none()) continue;
 			const auto written = keyboard->Written.load(std::memory_order_relaxed);
 			auto& tick = keyboard->History[written % keyboard->History.size()];
 			tick.Frame.store(at, std::memory_order_relaxed);
@@ -493,6 +515,8 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 		_sequence.fetch_add(1);
 		for (unsigned ch = 0; ch < 16; ++ch) Release(ch, at, sink, true);
 		for (auto& keyboard : _block->_keyboards)
+		{
+			if (_pattern.Retrigger && keyboard->Active.none()) continue;
 			for (unsigned ch = 0; ch < 16; ++ch)
 			{
 				auto& channel = keyboard->Channels[ch];
@@ -505,8 +529,15 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 				const auto& chord = channel.Chord;
 				for (unsigned row = 0; chord.Count && row < step.Velocity.size(); ++row)
 				{
+					if (!step.Velocity[row]) continue;
+					if (!_attacks)
+					{
+						_overloaded.store(true, std::memory_order_relaxed);
+						break;
+					}
 					const auto velocity = step.Velocity[row];
 					if (!chord.OwnsPitch(step, row, _pattern.Gate)) continue;
+					--_attacks;
 					const unsigned rank = step.RankOffset + row;
 					const auto pitch = chord.Pitch(rank);
 					channel.Source[row] = chord.Source(rank);
@@ -516,6 +547,7 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 					sink.OnEvent(0, MidiEvent::MakeNoteOn(at, static_cast<std::uint8_t>(ch), pitch, velocity));
 				}
 			}
+		}
 		ScheduleGates(at);
 	}
 }
@@ -524,6 +556,7 @@ void LiveArp::End(std::uint32_t until, IMidiOutputSink& sink) noexcept
 {
 	if (!_running || !_block) return;
 	Advance(until, sink);
+	if (_exhausted) return;
 	_sequence.fetch_add(1);
 	// Coherent capture receipt: next device frame, sub-frame fraction and next
 	// phrase step. An idle retriggered channel starts on step zero.

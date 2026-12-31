@@ -1304,6 +1304,36 @@ TEST(LiveArp, IndependentKeyboardsCaptureTheirOwnPhaseDuringGateEdit)
 	EXPECT_TRUE(sink.events.back().event.IsNoteOff());
 }
 
+TEST(LiveArp, DenseLiveFanoutBoundsAttacksWithoutStrandingReleases)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Devices.push_back("Pads");
+	auto pattern = midi::ArpPattern::Rising(1);
+	pattern.Steps[0].Mask = 2047;
+	pattern.Steps[0].Velocity.fill(80);
+	settings.ReplacePattern(pattern);
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 65535, sink);
+	for (const auto& name : settings.Devices)
+		for (std::uint8_t ch = 0; ch < 16; ++ch)
+		{
+			unsigned id = 0;
+			const auto stamp = player.InputRevision(name, ch, &id);
+			ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, ch, 24, 90), stamp, sink, id));
+		}
+	player.End(400, sink);
+	EXPECT_TRUE(player.ConsumeOverload());
+	EXPECT_EQ(192, std::count_if(sink.events.begin(), sink.events.end(), [](const auto& e) { return e.event.IsNoteOn(); }));
+	EXPECT_TRUE(sink.events.back().event.IsNoteOff());
+	sink.events.clear();
+	player.Silence();
+	player.Begin({1, 400}, 400, 65535, sink);
+	player.End(500, sink);
+	EXPECT_TRUE(sink.events.empty());
+}
+
 TEST(LiveArp, RateRampCrossingsAndGatesAreIndependentOfBlockSize)
 {
 	for (double target : { 1., 2. })

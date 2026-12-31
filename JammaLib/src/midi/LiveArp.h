@@ -94,10 +94,10 @@ namespace midi
 		std::array<std::bitset<128>, 16> _playing{};
 		ArpPattern _pattern;
 		std::uint64_t _active = 0, _playingRevision = 0;
-		bool _running = false;
+		bool _running = false, _exhausted = false;
 		double _next = 0, _period = 0;
 		std::uint32_t _start = 0, _cellStart = 0, _cellLength = 0;
 		std::array<std::optional<std::uint32_t>, 4> _offs{};
-		unsigned _budget = 0;
+		unsigned _budget = 0, _attacks = 0;
 	};
 }
