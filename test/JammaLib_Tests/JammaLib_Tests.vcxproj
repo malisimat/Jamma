@@ -203,7 +203,9 @@
 		<ClCompile Include="src\engine\RigTriggerInputGate_Tests.cpp" />
 	<ClCompile Include="src\engine\PerformanceGroups_Tests.cpp" />
 	<ClCompile Include="src\engine\PerformanceGroupService_Tests.cpp" />
-	<ClCompile Include="src\engine\SceneRoutingIntegration_Tests.cpp" />
+	<ClCompile Include="src\engine\SceneRoutingIntegration_Tests.cpp">
+	  <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+	</ClCompile>
     <ClCompile Include="src\engine\Quantisation_Tests.cpp" />
     <ClCompile Include="src\engine\Timer_Tests.cpp" />
     <ClCompile Include="src\engine\UndoHistory_Tests.cpp" />
