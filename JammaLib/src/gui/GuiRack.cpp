@@ -203,12 +203,13 @@ GuiRack::GuiRack(GuiRackParams params) :
 }
 
 
-void GuiRack::SetArpRowVisible(bool visible)
+bool GuiRack::SetArpRowVisible(bool visible)
 {
 	const auto space = visible ? GuiButtonParams::DefaultHeight + ArpGap : 0u;
-	if (_arpSpace == space) return;
+	if (_arpSpace == space) return false;
 	_arpSpace = space;
-	SetSize(_rackParams.Size);
+	SetSize(_requestedSize);
+	return true;
 }
 
 unsigned int GuiRack::ConstrainHeight(unsigned int height) const noexcept
@@ -222,6 +223,7 @@ void GuiRack::SetSize(utils::Size2d size)
 {
 	// The silence, unity and maximum anchors need distinct pixel rows even on
 	// compact layouts. This leaves at least three pixels of handle travel.
+	_requestedSize = size;
 	size.Height = ConstrainHeight(size.Height);
 	// Leave room for the small Loop target hint as well as the VST glyphs.
 	const auto minFaderWidth = _rackParams.EnableVstControl ? 64u : 40u;
@@ -793,7 +795,7 @@ void GuiRack::SetNumInputChannels(unsigned int channels)
 		_stereoToggles.back()->DetachGuiOwnershipForRetirement();
 		_stereoToggles.pop_back();
 	}
-	SetSize(_rackParams.Size);
+	SetSize(_requestedSize);
 }
 
 void GuiRack::SetNumOutputChannels(unsigned int channels)
@@ -821,7 +823,7 @@ void GuiRack::SetStereoLinks(const audio::StereoLinks& links, const std::vector<
 		}
 	}
 	_stereoLinks = links;
-	if (topologyChanged) SetSize(_rackParams.Size);
+	if (topologyChanged) SetSize(_requestedSize);
 	_router->SetStereoLinks(links);
 	RefreshStereoAvailability();
 	for (auto i = 0u; i < _channelSliders.size(); ++i)

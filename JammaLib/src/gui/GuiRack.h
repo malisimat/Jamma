@@ -97,7 +97,7 @@ namespace gui
 
 		virtual void SetSize(utils::Size2d size) override;
 		unsigned int ConstrainHeight(unsigned int height) const noexcept;
-		void SetArpRowVisible(bool visible);
+		bool SetArpRowVisible(bool visible);
 		static constexpr int ArpGap = 6;
 		virtual void SetVisible(bool visible) override;
 		void SetMasterControlsVisible(bool visible);
@@ -183,6 +183,7 @@ namespace gui
 		std::vector<std::shared_ptr<gui::GuiToggle>> _midiChannelToggles;
 		std::array<std::shared_ptr<GuiButton>, 2> _midiSelectionButtons;
 		GuiRackParams _rackParams;
+		utils::Size2d _requestedSize{};
 		unsigned int _arpSpace = 0;
 		std::shared_ptr<GuiStationLabel> _stationLabel;
 		std::shared_ptr<GuiVstRack> _vstRack;

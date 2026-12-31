@@ -50,6 +50,7 @@ namespace gui
 		std::shared_ptr<midi::ArpReservation> Reservation = std::make_shared<midi::ArpReservation>();
 		void Context(bool modal, bool editor);
 		void Refresh(const Stations&);
+		bool ApplyRackRows(const Stations&) const;
 		void Pump(std::mutex& mutex, const Stations&, const engine::RigSnapshot&, midi::MidiRouter::ArpPorts ports, bool blocked);
 		void Cancel(std::string reason = {});
 		void Reset(bool session = false);

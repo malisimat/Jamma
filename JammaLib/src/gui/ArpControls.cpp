@@ -133,12 +133,10 @@ void ArpControls::Refresh(const Stations& stations)
 	{
 		if (!bus || bus->MembershipRemoving() || bus->IsRemote()) continue;
 		unsigned number = 0;
-		const auto busStart = _rows.size();
 		for (const auto& take : bus->GetLoopTakes())
 		{
 			++number;
 			if (!take || take->IsReplacementMuted()) continue;
-			const auto takeStart = _rows.size();
 			for (const auto& row : take->ArpStreams())
 			{
 				if (!row.Closing && !take->HasSettledPlayback())
@@ -158,9 +156,7 @@ void ArpControls::Refresh(const Stations& stations)
 				if (row.Close > latest) { _latest.clear(); latest = row.Close; }
 				_latest.push_back(target);
 			}
-			if (const auto rack = take->GetGuiRack()) rack->SetArpRowVisible(_rows.size() != takeStart);
 		}
-		if (const auto rack = bus->GetGuiRack()) rack->SetArpRowVisible(_rows.size() != busStart);
 	}
 	_groupClosing = std::ranges::any_of(_latest, &Target::Closing);
 	if (_groupClosing) for (auto& row : _latest) row.Closing = true;
@@ -171,6 +167,28 @@ void ArpControls::Refresh(const Stations& stations)
 	else if (!_latest.empty() && std::ranges::all_of(_latest, [&](const Target& t) {
 		return t.Closing && t.Take.lock() == _latest.front().Take.lock() && t.Device == _latest.front().Device;
 	})) _latest.resize(1);
+}
+
+// Refresh may run on the job thread. Only the window applies its result,
+// including negative transitions for retained, replacement-muted takes.
+bool ArpControls::ApplyRackRows(const Stations& stations) const
+{
+	bool changed = false;
+	for (const auto& station : stations)
+	{
+		if (!station || station->IsRemote()) continue;
+		bool any = false;
+		for (const auto& take : station->GetLoopTakes())
+		{
+			if (!take) continue;
+			const bool visible = !take->IsReplacementMuted() && std::ranges::any_of(_rows,
+				[&](const Target& row) { return row.Take.lock() == take; });
+			any |= visible;
+			if (const auto rack = take->GetGuiRack()) changed |= rack->SetArpRowVisible(visible);
+		}
+		if (const auto rack = station->GetGuiRack()) changed |= rack->SetArpRowVisible(any);
+	}
+	return changed;
 }
 
 bool ArpControls::Connected(const Target& row, const std::string& device) const

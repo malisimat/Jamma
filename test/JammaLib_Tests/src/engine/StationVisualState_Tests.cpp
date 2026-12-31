@@ -516,7 +516,11 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	edit.Events[1] = midi::MidiEvent::MakeNoteOff(600, 0, 60);
 	edit.EventCount = 2;
 	ASSERT_TRUE(loop->PublishEdit(edit));
+	const auto restingY = station->GetGuiRack()->GetMasterSlider()->Position().Y;
 	pump();
+	EXPECT_EQ(restingY, station->GetGuiRack()->GetMasterSlider()->Position().Y);
+	EXPECT_TRUE(arp.ApplyRackRows({station}));
+	EXPECT_FALSE(arp.ApplyRackRows({station}));
 	const auto button = layout();
 	ASSERT_FALSE(button.IsEmpty());
 	const auto fader = station->GetGuiRack()->GetMasterSlider();
@@ -690,6 +694,8 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	edit.EventCount = 0;
 	ASSERT_TRUE(loop->PublishEdit(edit));
 	pump();
+	EXPECT_TRUE(arp.ApplyRackRows({station}));
+	EXPECT_EQ(restingY, station->GetGuiRack()->GetMasterSlider()->Position().Y);
 	EXPECT_TRUE(layout().IsEmpty());
 }
 

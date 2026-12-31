@@ -66,6 +66,7 @@ TEST(GuiRack, RecordedArpFitsBetweenCompactFaderAndVstRack)
 	rack.SetArpRowVisible(false);
 	EXPECT_EQ(original, slider->Position().Y);
 	EXPECT_EQ(minimum, rack.ConstrainHeight(1));
+	EXPECT_EQ(minimum, rack.GetSize().Height);
 }
 
 TEST(GuiRack, CompactConstructionAndResizeKeepScaleAnchorsDistinct)

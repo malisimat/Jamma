@@ -602,6 +602,10 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	const bool mainChanged = _mainPanel && _mainPanel->AdvanceAnimation(elapsed);
 	const bool selectionChanged = _selectionPanel && _selectionPanel->AdvanceAnimation(elapsed);
 	if (mainChanged || selectionChanged) _pointer.InvalidateHover();
+	// A slider's press anchors are in rack-local coordinates. Keep them
+	// stable until release, including VST drags and inline renames.
+	if (!_pointer.Captured() && !_focusManager.IsEditingText() && !_interaction.OwnsPointer()
+		&& _arp.ApplyRackRows(stations)) _pointer.InvalidateHover();
 	bool stationsMoved = false;
 	for (const auto& station : stations) stationsMoved |= station->AdvancePresentationMove(elapsed);
 	const auto previousViewProjection = _viewProj;
