@@ -169,7 +169,7 @@ void LiveArp::Clear()
 
 void LiveArp::LoseDevice(std::string_view device) noexcept
 {
-	const auto settings = _settings.borrow();
+	const auto settings = BorrowSettings();
 	if (!settings.ReadSucceeded()) { Silence(); return; }
 	if (!settings) return;
 	const auto it = std::ranges::find(settings->Devices, device);
@@ -179,7 +179,7 @@ void LiveArp::LoseDevice(std::string_view device) noexcept
 
 std::uint64_t LiveArp::InputRevision(std::string_view device, unsigned channel, unsigned* source) const noexcept
 {
-	const auto settings = _settings.borrow();
+	const auto settings = BorrowSettings();
 	if (!settings.ReadSucceeded())
 	{
 		// Never classify an unverified attack as dry, or leave a possibly
@@ -336,7 +336,7 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 {
 	// Hold the last valid lease across a failed read. A successful null
 	// publication, in contrast, really does end the session.
-	auto read = _settings.borrow();
+	auto read = BorrowSettings();
 	if (read.ReadSucceeded()) _block = std::move(read);
 	else _overloaded.store(true, std::memory_order_relaxed);
 	const auto& settings = _block;

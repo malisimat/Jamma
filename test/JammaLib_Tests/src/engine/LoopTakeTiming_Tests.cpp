@@ -262,6 +262,11 @@ TEST(LoopTakeArp, RejectsDenseSiblingBeforeSavingAndAllowsRetryAfterBypass)
 	EXPECT_FALSE(take->TryEditMidiGrid(fine, nullptr, &reason));
 	EXPECT_NE(std::string::npos, reason.find("stream 2"));
 	EXPECT_EQ(before, loops[0]->ProjectPlaybackEvents().size());
+	std::string failure;
+	EXPECT_FALSE(take->PrepareLocalMasterQuantisation(3000, 0, 0, 0, &failure));
+	EXPECT_NE(std::string::npos, failure.find("ARP too dense"));
+	take->CancelLocalMasterQuantisationOnOwner();
+	EXPECT_EQ(before, loops[0]->ProjectPlaybackEvents().size());
 	LoopTake::MidiExportState saved;
 	ASSERT_TRUE(take->SnapshotMidiForExport(saved));
 	EXPECT_EQ(state.Quantisation.Fraction, saved.Quantisation.Fraction);

@@ -1304,6 +1304,40 @@ TEST(LiveArp, IndependentKeyboardsCaptureTheirOwnPhaseDuringGateEdit)
 	EXPECT_TRUE(sink.events.back().event.IsNoteOff());
 }
 
+TEST(LiveArp, ReaderExhaustionRetainsBlockLeaseAndFailsClosedOnIngress)
+{
+	midi::LiveArp player;
+	player.Set(midi::LiveArpSettings::Rising("Keys"));
+	test::MidiLoopCapturingOutputSink sink;
+	const auto stamp = player.InputRevision("Keys", 0);
+	player.Begin({0, 400}, 0, 1, sink);
+	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 100), stamp, sink));
+	player.End(40, sink);
+	ASSERT_EQ(1u, sink.events.size());
+	std::vector<decltype(player.BorrowSettings())> leases;
+	for (unsigned i = 0; i < 16; ++i)
+	{
+		auto lease = player.BorrowSettings();
+		if (!lease.ReadSucceeded()) break;
+		leases.push_back(std::move(lease));
+	}
+	ASSERT_FALSE(player.BorrowSettings().ReadSucceeded());
+	player.Begin({.1, 400}, 40, 1, sink);
+	player.End(120, sink);
+	ASSERT_EQ(3u, sink.events.size());
+	EXPECT_EQ(75u, sink.events[1].event.sampleOffset);
+	EXPECT_EQ(100u, sink.events.back().event.sampleOffset);
+	EXPECT_NE(0u, player.InputRevision("Keys", 0));
+	leases.clear();
+	EXPECT_NE(stamp, player.InputRevision("Keys", 0));
+	player.Begin({.3, 400}, 120, 1, sink);
+	player.End(300, sink);
+	ASSERT_EQ(4u, sink.events.size());
+	EXPECT_TRUE(sink.events.back().event.IsNoteOff());
+	player.Clear();
+	EXPECT_EQ(0u, player.InputRevision("Keys", 0));
+}
+
 TEST(LiveArp, DenseLiveFanoutBoundsAttacksWithoutStrandingReleases)
 {
 	midi::LiveArp player;
@@ -1624,6 +1658,26 @@ TEST(MidiLoop, ArpDeliveryPinsGridAndRejectsDenseOrExhaustedPublication) {
 	ASSERT_TRUE(loop->SetQuantisation(grid));
 	EXPECT_TRUE(loop->ArpTooDense());
 	EXPECT_EQ(80, loop->ProjectPlaybackEvents().front().data2);
+}
+
+TEST(MidiLoop, DenseRetriggerCompletionFallsBackToSnappedDryNotesAndPreservesRaw)
+{
+	auto loop = std::make_unique<MidiLoop>(48000.f, 0);
+	loop->StartRecord();
+	MidiQuantisationSettings grid;
+	grid.Enabled = true;
+	grid.GrainSamps = 4000;
+	ASSERT_TRUE(loop->SetQuantisation(grid));
+	loop->InheritArp(midi::ArpPattern::Rising(1));
+	const std::array notes{MidiEvent::MakeNoteOn(200, 0, 60, 80), MidiEvent::MakeNoteOff(4999200, 0, 60)};
+	loop->ReplaceRecordedEvents(notes.data(), notes.size(), 5000000);
+	ASSERT_TRUE(loop->ArpTooDense());
+	const auto playback = loop->ProjectPlaybackEvents();
+	ASSERT_FALSE(playback.empty());
+	EXPECT_EQ(0u, playback.front().sampleOffset);
+	MidiEvent raw{};
+	ASSERT_TRUE(loop->TryGetEvent(0, raw));
+	EXPECT_EQ(200u, raw.sampleOffset);
 }
 
 TEST(MidiLoop, ArpShiftedReleaseAtZeroDoesNotResurrectThePreviousLap) {

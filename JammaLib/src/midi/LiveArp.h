@@ -56,6 +56,7 @@ namespace midi
 		void Set(LiveArpSettings settings);
 		void Clear();
 		auto Settings() const { return _settings.load(); }
+		auto BorrowSettings() const noexcept { return _settings.borrow(); }
 		void Collect() { _settings.collect(); }
 		std::uint64_t InputRevision(std::string_view device, unsigned channel, unsigned* source = nullptr) const noexcept;
 		void LoseDevice(std::string_view device) noexcept;
