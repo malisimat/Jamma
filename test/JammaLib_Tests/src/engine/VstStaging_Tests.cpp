@@ -902,6 +902,8 @@ TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)
 		};
 		ASSERT_TRUE(button);
 		const auto centreBeforeHover = centre(button);
+		gui::GuiVstRack::TemplateCable cable{{"template", 1u, 4u}, {120, 200}};
+		rack->SetTemplateCable(cable);
 		ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(centre(button)), true));
 		EXPECT_EQ(centreBeforeHover, centre(button));
 		EXPECT_EQ(extensionBeforeHover, rack->BottomExtension());
@@ -960,6 +962,10 @@ TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)
 		click.Position = rack->GlobalToLocal(centre(save));
 		rack->OnAction(click);
 		ASSERT_TRUE(rack->StreamPressActive());
+		// Expanding the control strip repositions the template socket during a press.
+		cable.Socket.Y -= 40;
+		rack->SetTemplateCable(cable);
+		EXPECT_TRUE(rack->StreamPressActive());
 		click.State = actions::TouchAction::TOUCH_UP;
 		rack->OnAction(click);
 		ASSERT_EQ(1u, commands.size());

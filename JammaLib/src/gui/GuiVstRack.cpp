@@ -643,7 +643,10 @@ void GuiVstRack::SetTemplateCable(std::optional<TemplateCable> cable, std::funct
 {
 	if (_templateCable != cable)
 	{
-		CancelInteraction();
+		// Opening the strip moves the template socket. Keep the strip and its
+		// pressed button alive when the same assignment follows the layout.
+		if (_drag || !_templateCable || !cable || _templateCable->Assignment != cable->Assignment)
+			CancelInteraction();
 		_templateCable = std::move(cable);
 		_LayoutChannelPanel();
 		for (auto index = 0u; index < _toggles.size(); ++index)
