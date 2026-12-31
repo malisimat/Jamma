@@ -123,6 +123,7 @@ namespace engine
 		utils::Position3d TopCapModelPosition() const;
 		// Graphics/window owner only. Engine topology and serialization use ModelPosition.
 		utils::Position3d PresentationModelPosition() const;
+		void SetMovePreview(float offset) noexcept { _movePreview = offset; }
 		void BeginPresentationMove(float startX);
 		bool AdvancePresentationMove(float elapsedSeconds);
 		void FinishPresentationMove() noexcept;
@@ -147,6 +148,10 @@ namespace engine
 		void ApplyFirstMasterRecordingAtAudioBoundary(utils::Timer& clock, std::uint64_t blockStartSample = 0u,
 			bool followingRemote = false) noexcept;
 		std::optional<RecordedMasterReference> FirstRecordedMasterReference() const noexcept;
+		static bool RecordedMasterCandidatePrecedes(const Station* left, const Station* right) noexcept;
+		// Prepared off the audio thread. The published snapshot owns these Stations.
+		static std::vector<const Station*> OrderLocalRecordedMasterCandidates(
+			const std::vector<std::shared_ptr<Station>>& stations);
         std::optional<bool> CanApplyRemotePlaybackRate(unsigned long remoteLength, unsigned long legacySourceLength) const noexcept;
 		void BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std::uint64_t deviceStart,
 			const audio::PlaybackRateHistory* history, bool followingRemote, double legacyRemoteRate = 1.0) noexcept;
@@ -193,6 +198,19 @@ namespace engine
 			return (_HasUncommittedChanges() && _flipTakeBuffer) ? _backLoopTakes : _loopTakes;
 		}
 		std::vector<std::shared_ptr<LoopTake>> GetLoopTakeSnapshot() const;
+		// Presentation owner only, under Scene serialization (or detached load).
+		using Takes = std::vector<std::shared_ptr<LoopTake>>;
+		const Takes& GetLoopTakesInDisplayOrder();
+		std::uint64_t TakeDisplayRevision() const noexcept { return _displayRevision; }
+		bool ReorderTakes(std::uint64_t membership, std::uint64_t displayRevision, const std::vector<std::string>& ids);
+		void RestoreTakeDisplayOrder(const std::vector<std::string>& ids);
+		struct TakeExport
+		{
+			std::uint64_t Generation;
+			Takes Storage;
+			std::vector<std::string> Display;
+		};
+		std::optional<TakeExport> CopyTakesForExport();
 		// Scene-serialized source admission; muted material remains eligible.
 		bool ContainsOverdubSource(const std::shared_ptr<LoopTake>& source) const;
 		std::string OverdubSourceRejection(const std::shared_ptr<LoopTake>& source) const;
@@ -404,6 +422,7 @@ namespace engine
 		static constexpr unsigned int _DefaultNumBusChannels = 8;
 
 		static constexpr float _StationModelHeight = 470.0f;
+		float _movePreview = 0.0f; // UI only, independent of membership settlement.
 		static constexpr float _StationModelYOffset = _StationModelHeight * 0.5f;
 
 		static unsigned int _CalcTakeHeight(unsigned int stationHeight, unsigned int numTakes);
@@ -487,6 +506,11 @@ namespace engine
 			std::vector<PrintInputs> Prints;
 		};
 
+		struct LoopTakeSnapshot
+		{
+			std::uint64_t Generation = 0;
+			std::vector<std::weak_ptr<LoopTake>> Members;
+		};
 	public:
 		// Single-use preparation under the Scene writer lock. The transaction
 		// pins the replacement until the owner takes over after audio adoption.
@@ -503,7 +527,7 @@ namespace engine
 			std::unique_lock<std::mutex> HeldLock;
 			std::shared_ptr<AudioState> Next;
 			vst::VstChain* StationRackToWake = nullptr; // Pinned by the previous publication until commit.
-			std::shared_ptr<const std::vector<std::weak_ptr<LoopTake>>> Snapshot;
+			std::shared_ptr<const LoopTakeSnapshot> Snapshot;
 			midi::AutomationPlayback::Prepared Automation;
 			base::PreparedAudioAdoptions Adoptions;
 		};
@@ -513,13 +537,19 @@ namespace engine
 		void _ResetMixerGains();
 		static void _EstablishReopenedPrintBaselines(const AudioState& state);
 		void _CommitAudioState(const std::shared_ptr<AudioState>& state);
-		using LoopTakeSnapshot = std::vector<std::weak_ptr<LoopTake>>;
+		// Only the UI reconciles this cache. Capture publishes membership and
+		// never reads the cache, its owners, revision or presentation geometry.
+		std::vector<std::string> _displayIds;
+		Takes _displayTakes;
+		std::uint64_t _displayGeneration = 0, _displayRevision = 0;
+		bool _RefreshTakeDisplay(bool resize = false);
+		void _LayoutTakes();
 
 		void _CollapseMidiGrids();
 		void _CollapseOtherTakeRouters();
 		void _CollapseOtherTakeRoutersToChannels();
 		void _ApplyMidiQuantisationPhaseOffset() noexcept;
-		void _PublishLoopTakeSnapshot();
+		void _PublishLoopTakeSnapshot(bool initial = false);
 		std::shared_ptr<const LoopTakeSnapshot> _LoopTakeSnapshotState() const;
 		struct StationRackPublication
 		{

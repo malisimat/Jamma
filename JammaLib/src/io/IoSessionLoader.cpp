@@ -435,6 +435,9 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 		std::cout << "Load: invalid stereo links in Station " << stationStruct.Name << std::endl;
 		return std::nullopt;
 	}
+	// Skipping the last sidecar of a take must not reorder its surviving siblings.
+	std::erase_if(stationStruct.TakeDisplayOrder, [&](const auto& id) { return !restoredTakes.contains(id); });
+	station->RestoreTakeDisplayOrder(stationStruct.TakeDisplayOrder);
 	// Empty stations are valid saved state: a station may contain its VST chain,
 	// routing configuration, or simply be ready for a new take. Only malformed
 	// station data should prevent the station from being reconstructed.

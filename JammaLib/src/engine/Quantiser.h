@@ -141,6 +141,8 @@ namespace engine
             std::chrono::steady_clock::time_point now=std::chrono::steady_clock::now(),bool sessionAllowed=true);
         bool CanUseMasterTarget(const std::shared_ptr<base::GuiElement>& target,unsigned int depth,const std::vector<std::shared_ptr<Station>>& stations) const;
         std::string DescribeMasterTarget(const std::shared_ptr<base::GuiElement>& target,unsigned int depth,const std::vector<std::shared_ptr<Station>>& stations,unsigned int sampleRate,const io::UserConfig& cfg) const;
+        // Window owner only, while presenting the Timing page under the Scene lock.
+        void RefreshMasterLabels(const std::vector<std::shared_ptr<Station>>& stations);
         const std::string& MasterStatus() const noexcept { return _masterStatus; }
         std::string CurrentMasterDescription() const { return _acceptedMasterIdentity ? _acceptedMasterIdentity->Name : std::string{}; }
         bool PendingMasterTargetValid(const std::vector<std::shared_ptr<Station>>& stations) const;
@@ -245,9 +247,10 @@ namespace engine
         {
             std::weak_ptr<LoopTake> Take; std::weak_ptr<Loop> ExplicitLoop;
             bool HasExplicitLoop=false; MasterGeometry Geometry; std::string Name;
+            std::string Timing;
         };
         std::string _MasterTargetLabel(const std::shared_ptr<LoopTake>& take,const std::shared_ptr<Loop>& explicitLoop,
-            const std::vector<std::shared_ptr<Station>>& stations) const;
+            const std::vector<std::shared_ptr<Station>>& stations, bool display = false) const;
         void _RememberRecordedMaster(const std::shared_ptr<LoopTake>& take,const std::shared_ptr<Loop>& explicitLoop,
             const std::vector<std::shared_ptr<Station>>& stations,unsigned int sampleRate=0u);
         std::optional<MasterIdentity> _acceptedMasterIdentity,_pendingMasterIdentity;

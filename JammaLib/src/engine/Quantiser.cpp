@@ -591,15 +591,34 @@ void Quantiser::ApplyOverlayAlpha(float alpha,
 }
 
 std::string Quantiser::_MasterTargetLabel(const std::shared_ptr<LoopTake>& take,const std::shared_ptr<Loop>& explicitLoop,
-    const std::vector<std::shared_ptr<Station>>& stations) const
+    const std::vector<std::shared_ptr<Station>>& stations, bool display) const
 {
     for(const auto& station:stations) if(station)
     {
-        const auto& takes=station->GetLoopTakes(); const auto found=std::find(takes.begin(),takes.end(),take);
+        const auto& takes=display ? station->GetLoopTakesInDisplayOrder() : station->GetLoopTakes();
+        const auto found=std::find(takes.begin(),takes.end(),take);
         if(found!=takes.end()) return station->Name()+" / take "+std::to_string(std::distance(takes.begin(),found)+1)+
             (explicitLoop ? " / audio "+std::to_string(explicitLoop->LoopChannel()+1u) : "");
     }
     return {};
+}
+
+void Quantiser::RefreshMasterLabels(const std::vector<std::shared_ptr<Station>>& stations)
+{
+    // Keep the original tempo description. Moving a take never re-deduces timing.
+    for (auto* identity : {&_pendingMasterIdentity, &_acceptedMasterIdentity})
+    {
+        if (!*identity) continue;
+        auto& master = **identity;
+        const auto label = _MasterTargetLabel(master.Take.lock(), master.ExplicitLoop.lock(), stations, true);
+        if (label.empty()) continue;
+        auto next = label + master.Timing;
+        if (master.Name == next) continue;
+        if ((identity == &_pendingMasterIdentity || !_pendingMasterIdentity) &&
+            !master.Name.empty() && _masterStatus.ends_with(master.Name))
+            _masterStatus.replace(_masterStatus.size() - master.Name.size(), master.Name.size(), next);
+        master.Name = std::move(next);
+    }
 }
 
 void Quantiser::_RememberRecordedMaster(const std::shared_ptr<LoopTake>& take,const std::shared_ptr<Loop>& explicitLoop,
@@ -611,10 +630,11 @@ void Quantiser::_RememberRecordedMaster(const std::shared_ptr<LoopTake>& take,co
     const auto seed=EffectiveSamps() ? EffectiveSamps() : _clock ? _clock->QuantiseSamps() : 0u;
     const auto bpi=ActiveGridDivisions() ? ActiveGridDivisions() : seed ? static_cast<unsigned int>(length/seed) : 0u;
     auto label=_MasterTargetLabel(take,explicitLoop,stations);
-    if(auto timing=TimingFromSeedAndMaster(seed,length,sampleRate)) label+=" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(bpi)+" BPI";
+    std::string suffix;
+    if(auto timing=TimingFromSeedAndMaster(seed,length,sampleRate)) suffix=" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(bpi)+" BPI";
     _acceptedMasterIdentity=MasterIdentity{take,explicitLoop,static_cast<bool>(explicitLoop),
-        {length,_masterOriginalBufferLengthSamps.load(),take->RecordingMasterLengthSamps(),seed,bpi,sampleRate,_clock ? _clock->Quantisation()==Timer::QUANTISE_POWER : _seedUsesPowers,static_cast<unsigned int>(take->GetSampleRate()),take->RecordingGeometry().Bpi,explicitLoop ? explicitLoop->LoopLength() : take->VisualLoopLengthSamps()},label};
-    _masterStatus="Current master - "+label;
+        {length,_masterOriginalBufferLengthSamps.load(),take->RecordingMasterLengthSamps(),seed,bpi,sampleRate,_clock ? _clock->Quantisation()==Timer::QUANTISE_POWER : _seedUsesPowers,static_cast<unsigned int>(take->GetSampleRate()),take->RecordingGeometry().Bpi,explicitLoop ? explicitLoop->LoopLength() : take->VisualLoopLengthSamps()},label+suffix,suffix};
+    _masterStatus="Current master - "+_acceptedMasterIdentity->Name;
 }
 
 bool Quantiser::TrySetMasterFromHover(const std::shared_ptr<base::GuiElement>& hovering,unsigned int depth,
@@ -644,8 +664,8 @@ std::string Quantiser::DescribeMasterTarget(const std::shared_ptr<base::GuiEleme
     if(_acceptedMasterIdentity && _acceptedMasterIdentity->Take.lock()==target->TakeRef &&
         _acceptedMasterIdentity->HasExplicitLoop==static_cast<bool>(loop) && (!loop || _acceptedMasterIdentity->ExplicitLoop.lock()==loop) &&
         _acceptedMasterIdentity->Geometry.Length==target->MasterLengthSamps && _acceptedMasterIdentity->Geometry.Rate==sampleRate)
-        return _acceptedMasterIdentity->Name;
-    auto text=_MasterTargetLabel(target->TakeRef,loop,stations);
+        return _MasterTargetLabel(target->TakeRef,loop,stations,true)+_acceptedMasterIdentity->Timing;
+    auto text=_MasterTargetLabel(target->TakeRef,loop,stations,true);
     if(const auto timing=DeduceSeedTiming(target->MasterLengthSamps,sampleRate,Policy(cfg)))
         text+=" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(timing->Bpi)+" BPI";
     return text;
@@ -696,8 +716,8 @@ Quantiser::MasterResult Quantiser::SetMasterFromTarget(const std::shared_ptr<bas
     }
     if (!sessionAllowed) return reject("Master change unavailable while session is busy");
     const auto name=_MasterTargetLabel(target->TakeRef,explicitLoop,stations);
-    MasterIdentity identity{target->TakeRef,explicitLoop,static_cast<bool>(explicitLoop),geometry,
-        name+" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(timing->Bpi)+" BPI"};
+    const auto suffix=" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(timing->Bpi)+" BPI";
+    MasterIdentity identity{target->TakeRef,explicitLoop,static_cast<bool>(explicitLoop),geometry,name+suffix,suffix};
 
 	if (_localMasterTimingPublisher && !_localMasterTimingPending)
 	{
@@ -751,8 +771,8 @@ Quantiser::MasterResult Quantiser::SetMasterFromTarget(const std::shared_ptr<bas
 	UpdateStationHints(hovering, depth, confirm, stations);
 
     if (_localMasterTimingPublisher)
-        _masterStatus="Applying - "+name+" - "+std::to_string(static_cast<int>(std::lround(timing->Bpm)))+" BPM / "+std::to_string(timing->Bpi)+" BPI";
-    else { _acceptedMasterIdentity=identity; _masterStatus="Current master - "+name; }
+        _masterStatus="Applying - "+identity.Name;
+    else { _acceptedMasterIdentity=identity; _masterStatus="Current master - "+identity.Name; }
     return {_localMasterTimingPublisher ? MasterOutcome::Applying : MasterOutcome::Accepted,_masterStatus};
 }
 
@@ -1366,46 +1386,76 @@ void engine::Quantiser::RestoreChosenMasterReference(const std::optional<ChosenM
 void engine::Quantiser::AdoptRecordedMaster(const std::vector<std::shared_ptr<Station>>& stations)
 {
 	if (_suspendedMaster || _masterLoop || (_acceptedMasterIdentity && !_acceptedMasterIdentity->Take.expired()) || _localMasterTimingPending) return;
+	const auto wasPresentBeforeReset = [&](const auto& take) {
+		return std::any_of(_restoredMasterCandidates.begin(), _restoredMasterCandidates.end(),
+			[&](const auto& loaded) { return loaded.lock() == take; }) ||
+			std::find(_preReclockTakeIds.begin(), _preReclockTakeIds.end(), take->Id()) != _preReclockTakeIds.end();
+	};
+	const Station* chosenStation = nullptr;
+	std::shared_ptr<LoopTake> chosenTake;
+	const auto hasPriority = [&](const auto& station) {
+		return station && !station->IsRemote() && !station->MembershipRemoving() &&
+			(!chosenStation || Station::RecordedMasterCandidatePrecedes(station.get(), chosenStation));
+	};
+
 	if (_acceptedRemoteGrid.IntervalLengthSamps > 0ul
 		&& _masterLoopLengthSamps.load(std::memory_order_acquire) == 0ul)
 	{
 		for (const auto& station : stations)
-			if (station && !station->IsRemote() && !station->MembershipRemoving())
+			if (hasPriority(station))
 				for (const auto& take : station->GetLoopTakes())
-					if (take && std::none_of(_restoredMasterCandidates.begin(),_restoredMasterCandidates.end(),[&](const auto& loaded) { return loaded.lock()==take; }) && take->IsIndependentRecording() && !take->IsCaptureCancelled() && take->IsCompletedRecording()
-						&& std::find(_preReclockTakeIds.begin(), _preReclockTakeIds.end(), take->Id()) == _preReclockTakeIds.end())
+					if (take && take->IsIndependentRecording() && !take->IsCaptureCancelled() &&
+						take->IsCompletedRecording() && !wasPresentBeforeReset(take))
 					{
-						_masterLoop = take->GetLoops().empty() ? nullptr : take->GetLoops().front();
-						const auto length = take->VisualLoopLengthSamps();
-						_masterLoopLengthSamps.store(length, std::memory_order_release);
-						_masterOriginalBufferLengthSamps.store(_masterLoop ? _masterLoop->PhysicalLoopLength() : length,
-							std::memory_order_release);
-                        _RememberRecordedMaster(take,{},stations);
-						return;
+						chosenStation = station.get();
+						chosenTake = take;
+						break;
 					}
-	}
-	for (const auto& station : stations)
-	{
-		if (!station || station->IsRemote() || station->MembershipRemoving()) continue;
-		const auto take = station->RecordedMasterTakeOnOwner();
-		if (!take || std::any_of(_restoredMasterCandidates.begin(),_restoredMasterCandidates.end(),[&](const auto& loaded) { return loaded.lock()==take; }) || std::find(_preReclockTakeIds.begin(), _preReclockTakeIds.end(), take->Id()) != _preReclockTakeIds.end()) continue;
-		const auto takes = station->GetLoopTakes();
-		if (std::find(takes.begin(), takes.end(), take) == takes.end()) continue;
-		for (const auto& loop : take->GetLoops()) if (loop && loop->LoopLength())
+		if (chosenTake)
 		{
-			_masterLoop = loop;
-			_masterLoopLengthSamps.store(loop->LoopLength(), std::memory_order_release);
-			_masterOriginalBufferLengthSamps.store(loop->PhysicalLoopLength(), std::memory_order_release);
-            _RememberRecordedMaster(take,{},stations);
+			const auto& loops = chosenTake->GetLoops();
+			_masterLoop = loops.empty() ? nullptr : loops.front();
+			const auto length = chosenTake->VisualLoopLengthSamps();
+			_masterLoopLengthSamps.store(length, std::memory_order_release);
+			_masterOriginalBufferLengthSamps.store(_masterLoop ? _masterLoop->PhysicalLoopLength() : length,
+				std::memory_order_release);
+			_RememberRecordedMaster(chosenTake, {}, stations);
 			return;
 		}
-        if(take->VisualLoopLengthSamps()>0ul && !take->GetMidiLoops().empty())
-        {
-            _masterLoopLengthSamps.store(take->VisualLoopLengthSamps());
-            _masterOriginalBufferLengthSamps.store(take->VisualLoopLengthSamps());
-            _RememberRecordedMaster(take,{},stations); return;
-        }
 	}
+
+	std::shared_ptr<Loop> chosenLoop;
+	for (const auto& station : stations)
+	{
+		if (!hasPriority(station)) continue;
+		const auto take = station->RecordedMasterTakeOnOwner();
+		if (!take || wasPresentBeforeReset(take)) continue;
+		const auto& takes = station->GetLoopTakes();
+		if (std::find(takes.begin(), takes.end(), take) == takes.end()) continue;
+		const auto& loops = take->GetLoops();
+		const auto audio = std::find_if(loops.begin(), loops.end(),
+			[](const auto& loop) { return loop && loop->LoopLength(); });
+		if (audio != loops.end() || (take->VisualLoopLengthSamps() > 0ul && !take->GetMidiLoops().empty()))
+		{
+			chosenStation = station.get();
+			chosenTake = take;
+			chosenLoop = audio != loops.end() ? *audio : nullptr;
+		}
+	}
+	if (!chosenTake) return;
+	if (chosenLoop)
+	{
+		_masterLoop = chosenLoop;
+		_masterLoopLengthSamps.store(chosenLoop->LoopLength(), std::memory_order_release);
+		_masterOriginalBufferLengthSamps.store(chosenLoop->PhysicalLoopLength(), std::memory_order_release);
+	}
+	else
+	{
+		const auto length = chosenTake->VisualLoopLengthSamps();
+		_masterLoopLengthSamps.store(length);
+		_masterOriginalBufferLengthSamps.store(length);
+	}
+	_RememberRecordedMaster(chosenTake, {}, stations);
 }
 
 std::int32_t engine::Quantiser::_MasterAudioReferenceOffsetSamps() const noexcept

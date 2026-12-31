@@ -325,6 +325,7 @@ namespace engine
 		std::string _RequestStationRenameLocked(const std::shared_ptr<Station>& station,
 			std::uint64_t revision, const std::string& name);
 		bool _JobReceiverAvailableLocked(const std::shared_ptr<base::ActionReceiver>& receiver) const;
+		void _RequestMoveLocked(const gui::MoveGesture::Request& move);
 		bool _StationManagementAvailableLocked() const;
 
 		// Pass a locked station list or a snapshot; remote updates can erase entries.
@@ -413,6 +414,7 @@ namespace engine
 		RigCoordinator _rigCoordinator;
 		std::vector<std::shared_ptr<Station>> _retiredStations; // Scene mutex; UI reclaims after all callback/job pins release.
 		std::optional<ninjam::NinjamRemoteSnapshot> _deferredRemoteSnapshot; // Scene mutex; latest remote membership while a local change commits.
+		RigCoordinator::EditReceiptPtr _triggerMove;
 		StationManagement _stationManagement; // All access under _sceneMutex; UI teardown.
 
 		std::uint64_t _rigTransitionRequestedRevision = 0u;

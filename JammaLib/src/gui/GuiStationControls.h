@@ -26,15 +26,65 @@ namespace gui
 			std::shared_ptr<midi::MidiLoop> Midi;
 			bool ChooseMidi = false;
 		};
+		struct Grip
+		{
+			std::weak_ptr<engine::Station> Station;
+			std::weak_ptr<engine::LoopTake> Take;
+			bool IsTake;
+			std::shared_ptr<GuiMoveGrip> Button;
+			utils::Position2d Centre() const
+			{ return Button->Position() + utils::Position2d{24, static_cast<int>(Button->GetSize().Height / 2)}; }
+		};
+		~GuiStationControls()
+		{
+			for (auto& grip : _grips) grip.Button->DetachGuiOwnershipForRetirement();
+		}
+		bool HasPress() const { return _pressed.has_value(); }
+		const Grip* GripAt(utils::Position2d point) const
+		{
+			if (HasPress() || std::any_of(_controls.begin(), _controls.end(), [&](const auto& control) {
+				return HitButton(*control.Button, control.Button->ParentToLocal(point));
+			})) return nullptr;
+			const Grip* nearest = nullptr;
+			int best = 0;
+			for (const auto& grip : _grips)
+			{
+				if (!grip.Button->IsVisible() || !HitButton(*grip.Button, grip.Button->ParentToLocal(point))) continue;
+				const auto d = point - grip.Centre();
+				const auto distance = d.X * d.X + d.Y * d.Y;
+				if (!nearest || distance <= best) { nearest = &grip; best = distance; }
+			}
+			return nearest;
+		}
+		const auto& Grips() const { return _grips; }
 		void Update(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const glm::mat4& view, utils::Size2d viewport, bool ctrl,
-			bool stationDitchVisible, bool takeDitchVisible, bool enabled, bool loopVisible = false)
+			bool stationDitchVisible, bool takeDitchVisible, bool enabled, bool loopVisible = false, bool moving = false)
 		{
 			_enabled = enabled;
 			_binsVisible = ctrl;
 			if (!ctrl) CancelBinPress();
 			const auto locals = engine::StationManagement::LocalCount(stations);
 			std::vector<Control> next;
+			std::vector<Grip> grips;
+			const auto grip = [&](utils::Position2d bin, const auto& station, std::shared_ptr<engine::LoopTake> take)
+			{
+				auto button = grips.size() < _grips.size() ? _grips[grips.size()].Button : nullptr;
+				if (!button)
+				{
+					auto params = GuiButtonParams::MoveGrip(48u, "move_grip");
+					params.MinSize.Height = 1u;
+					button = std::make_shared<GuiMoveGrip>(params);
+					button->Init();
+					if (_resources) button->InitResources(*_resources, false);
+				}
+				// Keep the Station grip on the opposite side of the bin column.
+				// A hidden Station still occupies its slot in the drag permutation.
+				button->SetVisible(take || station->GetGuiRack()->MasterControlsVisible());
+				if (!take && button->GetSize().Height != 48u) button->SetSize({48u, 48u});
+				button->SetPosition({bin.X + (take ? -52 : 52), bin.Y + 24 - static_cast<int>(button->GetSize().Height / 2)});
+				grips.push_back({station, take, take != nullptr, button});
+			};
 			const auto add = [&](utils::Position3d p, Intent intent, bool bin, bool active, int offset = 0, const std::string& label = {})
 			{
 				const auto projected = CableInteraction::ProjectAnchor(view * glm::vec4(p.X, p.Y, p.Z, 1.0f), viewport);
@@ -61,25 +111,39 @@ namespace gui
 				{
 					if (!first) first = station;
 					last = station;
-					if (ctrl && stationDitchVisible && station->GetGuiRack()->MasterControlsVisible())
+					if (ctrl && (stationDitchVisible || enabled || moving))
 					{
 						auto p = station->TopCapModelPosition(); p.Y += 65.0f;
-						add(p, {false, station, {}, {}}, true, locals > 1u);
-						if (!next.empty() && next.back().Action.Remove == station)
-							if (auto label = station->GetGuiRack()->StationLabel())
-								next.back().Button->SetPosition(label->BinPosition(next.back().Button->Position()));
+						const bool showBin = stationDitchVisible && station->GetGuiRack()->MasterControlsVisible();
+						if (showBin) add(p, {false, station, {}, {}}, true, locals > 1u);
+						if (const auto anchor = CableInteraction::ProjectAnchor(view * glm::vec4(p.X, p.Y, p.Z, 1.0f), viewport))
+						{
+							utils::Position2d bin{static_cast<int>(anchor->x) - 24, static_cast<int>(anchor->y) - 24};
+							if (auto label = station->GetGuiRack()->StationLabel()) bin = label->BinPosition(bin);
+							if (showBin) next.back().Button->SetPosition(bin);
+							if ((enabled || moving) && locals > 1u) grip(bin, station, nullptr);
+						}
 					}
 					if (ctrl && (takeDitchVisible || loopVisible))
 					{
 						const auto stationPosition = station->PresentationModelPosition();
 						const auto stationScale = static_cast<float>(station->ModelScale());
-						for (const auto& take : station->GetLoopTakes())
+						const auto& takes = station->GetLoopTakesInDisplayOrder();
+						const auto firstGrip = grips.size();
+						for (const auto& take : takes)
 						{
 							if (!take || !take->IsVisible() || !take->GetGuiRack()->MasterControlsVisible()) continue;
 							auto p = stationPosition + take->ModelPosition() * utils::Position3d{stationScale, stationScale, stationScale};
 							p.Y += 65.0f * stationScale;
 							const bool active = !take->IsCaptureCancelled();
-							if (!loopVisible) { add(p, {false, {}, station, take}, true, active); continue; }
+							if (!loopVisible)
+							{
+								add(p, {false, {}, station, take}, true, active);
+								if ((enabled || moving) && active && takes.size() > 1 &&
+									!next.empty() && next.back().Action.Take == take)
+									grip(next.back().Button->Position(), station, take);
+								continue;
+							}
 							const auto& streams = take->GetMidiLoops();
 							const auto count = static_cast<int>(take->GetLoops().size()) + !streams.empty();
 							int offset = (1 - count) * 25;
@@ -92,6 +156,24 @@ namespace gui
 							if (!streams.empty())
 								add(p, {false, {}, station, take, {}, streams.size() == 1 ? streams.front() : nullptr,
 									streams.size() > 1}, true, active, offset, "M");
+						}
+						if (!moving && grips.size() > firstGrip)
+						{
+							// Keep projected centres fixed. Compact views need shorter grips,
+							// and a view down the stack has no vertical insertion axis.
+							int pitch = 50;
+							for (auto i = firstGrip + 1; i < grips.size(); ++i)
+								pitch = (std::min)(pitch, grips[i].Centre().Y - grips[i - 1].Centre().Y);
+							const auto height = static_cast<unsigned int>((std::max)(1, pitch - 2));
+							for (auto i = firstGrip; i < grips.size(); ++i)
+							{
+								const auto& button = grips[i].Button;
+								button->SetVisible(pitch > 0 && grips.size() - firstGrip == takes.size());
+								if (button->GetSize().Height == height) continue;
+								const auto centre = grips[i].Centre();
+								button->SetSize({48, height});
+								button->SetPosition({centre.X - 24, centre.Y - static_cast<int>(height / 2)});
+							}
 						}
 					}
 				}
@@ -109,12 +191,19 @@ namespace gui
 			for (auto& old : _controls)
 				if (std::none_of(next.begin(), next.end(), [&](const auto& current) { return current.Button == old.Button; }))
 					old.Button->ReleaseResources();
+			for (auto i = grips.size(); i < _grips.size(); ++i)
+			{
+				_grips[i].Button->ReleaseResources();
+				_grips[i].Button->DetachGuiOwnershipForRetirement();
+			}
+			_grips = std::move(grips);
 			_controls = std::move(next);
 		}
 		void InitResources(resources::ResourceLib& resources)
-		{ _resources = &resources; for (auto& c : _controls) c.Button->InitResources(resources, false); }
+		{ _resources = &resources; for (auto& g : _grips) g.Button->InitResources(resources, false); for (auto& c : _controls) c.Button->InitResources(resources, false); }
 		void Draw(base::DrawContext& ctx)
 	{
+		for (auto& g : _grips) g.Button->Draw(ctx);
 		for (auto& c : _controls)
 		{
 			if (c.Bin && !_binsVisible) continue;
@@ -169,7 +258,7 @@ namespace gui
 		}
 		void CancelBinPress() { _binsVisible = false; if (_pressed && _pressed->Bin) { _cancelledRelease = true; Cancel(); } }
 		void Cancel() { if (_pressed) { _cancelledRelease = true; _pressed->Button->ClearPointerState(); } _pressed.reset(); }
-		void ReleaseResources() { Cancel(); for (auto& c : _controls) c.Button->ReleaseResources(); _resources = nullptr; }
+		void ReleaseResources() { Cancel(); for (auto& g : _grips) g.Button->ReleaseResources(); for (auto& c : _controls) c.Button->ReleaseResources(); _resources = nullptr; }
 	private:
 		static bool HitButton(const GuiButton& button, utils::Position2d position)
 	{
@@ -188,6 +277,7 @@ namespace gui
 			return std::make_shared<GuiButton>(p);
 		}
 		struct Control { std::shared_ptr<GuiButton> Button; Intent Action; bool Bin; };
+		std::vector<Grip> _grips;
 		std::vector<Control> _controls;
 		std::optional<Control> _pressed;
 		resources::ResourceLib* _resources = nullptr; // Render-thread resource owner.

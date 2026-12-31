@@ -4512,6 +4512,14 @@ std::uint64_t LoopTake::MidiQuantisationTransportStartSamps() const noexcept
 	return _midiTransportStartSamps.load(std::memory_order_acquire);
 }
 
+bool LoopTake::IsCompletedRecordingAtAudioBoundary(const RenderState& render) const noexcept
+{
+	// Owner-side deletion can be reconciling _loops after audio has adopted the new render.
+	if (_state.load(std::memory_order_acquire) != STATE_PLAYING || IsCaptureCancelled()) return false;
+	return MidiLoopLengthSamps() || (render.Audio && std::ranges::any_of(render.Audio->Loops,
+		[](const auto& loop) { return loop && loop->LoopLength(); }));
+}
+
 bool LoopTake::IsCompletedRecording() const noexcept
 {
     return _state.load(std::memory_order_acquire) == STATE_PLAYING && VisualLoopLengthSamps() > 0ul;

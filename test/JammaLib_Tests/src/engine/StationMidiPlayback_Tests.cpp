@@ -234,6 +234,27 @@ TEST(StationMidiInstrument, PartialFanoutAcceptanceRetainsTheAudibleLoopNote)
 	EXPECT_EQ(266u, accepted->ProcessedEvents[2].sampleOffset);
 }
 
+TEST(StationMidiInstrument, RepeatedSkippedBlocksKeepExactPendingPedalLift)
+{
+	auto station = MakeStation("skipped-pedal");
+	auto plugin = AddPlugin(station, L"fake-skipped-pedal.dll");
+	AllowAllMidiChannels(station);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent{0u, 0xb0u, 64u, 87u}));
+	RenderStationBlock(station, 0u);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent{128u, 0xb0u, 64u, 29u}));
+	for (auto sample : {128u, 256u})
+	{
+		plugin->SkipNextProcess = true;
+		RenderStationBlock(station, sample);
+		ASSERT_EQ(1u, plugin->ProcessedEvents.size());
+	}
+	RenderStationBlock(station, 384u);
+	RenderStationBlock(station, 512u);
+	ASSERT_EQ(2u, plugin->ProcessedEvents.size());
+	EXPECT_TRUE(plugin->ProcessedEvents.back().IsSustain());
+	EXPECT_EQ(29u, plugin->ProcessedEvents.back().data2);
+}
+
 TEST(StationMidiInstrument, SkippedPluginBlockFlushesContinuationAndDropsStaleController)
 {
 	auto station = MakeStation("skipped-editor-block");
@@ -1124,12 +1145,12 @@ public:
 		}
 	}
 
-	static void CheckSourcePedalReleaseRetry()
+	static void CheckSourcePedalReleaseRetry(bool flush)
 	{
 		PreparedState state;
 		auto take = MakeMidiTake("source-pedal-fanout");
 		auto loop = std::make_shared<midi::MidiLoop>();
-		const std::array source{MidiEvent{0u, 0xb0u, 64u, 127u}, MidiEvent{10u, 0xb0u, 64u, 0u},
+		const std::array source{MidiEvent{0u, 0xb0u, 64u, 127u}, MidiEvent{10u, 0xb0u, 64u, 27u},
 			MidiEvent{20u, 0xb0u, 64u, 127u}, MidiEvent{400u, 0xb0u, 64u, 127u}};
 		loop->ReplaceRecordedEvents(source.data(), source.size(), 1000u);
 		state.MidiPlaybackRoutes.emplace_back();
@@ -1158,10 +1179,14 @@ public:
 		EXPECT_TRUE(slow.PluginSustain.test(0u));
 		EXPECT_FALSE(fast.PluginSustain.test(0u));
 		ASSERT_EQ(2u, plugins[1]->Events.size()); // Down20 must not overtake the source's pending up10.
-		EXPECT_EQ(0u, plugins[1]->Events.back().data2);
+		EXPECT_EQ(27u, plugins[1]->Events.back().data2);
+		if (flush) loop->FlushPlaybackHeldNotes(29u, sink); // Full queue must retain the actual lift.
 		slow.ScheduledCount = 0u;
-		loop->ReadBlock(30u, 10u, sink);
+		if (flush) loop->FlushPlaybackHeldNotes(30u, sink);
+		else loop->ReadBlock(30u, 10u, sink);
 		_DrainScheduledMidi(state, 256u, 128u);
+		ASSERT_EQ(2u, plugins[0]->Events.size());
+		EXPECT_EQ(27u, plugins[0]->Events.back().data2);
 		EXPECT_FALSE(slow.PluginSustain.test(0u));
 		EXPECT_FALSE(fast.PluginSustain.test(0u));
 		loop->ReadBlock(400u, 1u, sink);
@@ -1327,7 +1352,8 @@ TEST(StationMidiInstrument, RecordedHalfPedalRespectsLiveAndRecordedOwnersAndRet
 TEST(StationMidiInstrument, FullDelayedDestinationRetainsReleaseUntilRetry)
 {
 	PlaybackReviewDelivery::CheckFanoutReleaseRetry();
-	PlaybackReviewDelivery::CheckSourcePedalReleaseRetry();
+	PlaybackReviewDelivery::CheckSourcePedalReleaseRetry(false);
+	PlaybackReviewDelivery::CheckSourcePedalReleaseRetry(true);
 	PlaybackReviewDelivery::CheckReplacementPedalOrdering();
 }
 
@@ -1438,6 +1464,39 @@ TEST(StationMidiInstrument, RemovingStreamRetriesItsHeldNoteAndPedalThroughOldBi
 	ASSERT_EQ(1u, take->GetMidiLoops().size());
 	EXPECT_EQ(streams[1], take->GetMidiLoops().front());
 	EXPECT_EQ(1u, take->MidiLoopChannels().front());
+}
+
+TEST(StationMidiInstrument, DeletingWholeTakePreservesPhysicalPedalOnSurvivingRack)
+{
+	auto station = MakeStation("delete-take-live-pedal");
+	auto plugin = AddPlugin(station, L"fake-keys.dll");
+	AllowAllMidiChannels(station);
+	auto take = MakeMidiTake("removed");
+	take->Record({}, station->Name(), {0u}, {"keys"});
+	take->Play(0u, 10000u, 0u);
+	const MidiEvent recorded{0u, 0xb0u, 64u, 81u};
+	take->GetMidiLoops().front()->ReplaceRecordedEvents(&recorded, 1u, 10000u);
+	station->AddTake(take);
+	station->CommitChanges();
+	const MidiEvent down{0u, 0xb0u, 64u, 92u};
+	station->ObservePhysicalMidiForRecording(down, "keys");
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(down));
+	RenderStationBlock(station, 0u);
+	ASSERT_EQ(2u, plugin->ProcessedEvents.size());
+	engine::Station::Removal batch;
+	batch.Whole.push_back(take);
+	ASSERT_TRUE(station->PrepareRemoval(batch));
+	station->AdoptRemovalAtAudioBoundary(batch);
+	station->CommitRemoval(batch);
+	station->FinishRemoval(batch);
+	RenderStationBlock(station, 128u);
+	EXPECT_EQ(2u, plugin->ProcessedEvents.size());
+	const MidiEvent lift{256u, 0xb0u, 64u, 31u};
+	station->ObservePhysicalMidiForRecording(lift, "keys");
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(lift));
+	RenderStationBlock(station, 256u);
+	ASSERT_EQ(3u, plugin->ProcessedEvents.size());
+	EXPECT_EQ(31u, plugin->ProcessedEvents.back().data2);
 }
 
 TEST(StationMidiInstrument, PartialRemovalCancelsOnlyRetiredControllersAndKeepsLivePedal)

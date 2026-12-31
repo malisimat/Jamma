@@ -284,6 +284,13 @@ std::shared_ptr<GuiHud::TriggerCard> GuiHud::TriggerCard::Build(GuiHud& hud, std
 	});
 	card->AddChild(card->_manual);
 
+	auto grip = GuiButtonParams::MoveGrip(22u, "trigger_grip");
+	grip.Position = {static_cast<int>((Width - grip.Size.Width) / 2), static_cast<int>(Height - grip.Size.Height)};
+	grip.GuiPassThrough = true;
+	card->_grip = std::make_shared<GuiMoveGrip>(grip);
+	card->_grip->SetVisible(false);
+	card->AddChild(card->_grip);
+
 	constexpr unsigned int closeSize = 24u;
 	GuiButtonParams closeParams;
 	closeParams.Texture = "trigger_close";

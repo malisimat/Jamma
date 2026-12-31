@@ -821,7 +821,6 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 	{
 		if (!destination.Plugin->TrySendDirectMidiEvent({event.sampleOffset, event.status, 64u, destination.PendingPedalValue[event.Channel()]}, true)) return false;
 		destination.PendingSustainRelease.reset(event.Channel());
-		destination.PendingPedalValue[event.Channel()] = 0u;
 		destination.PluginSustain.reset(event.Channel());
 	}
 	if (event.IsNoteOn() && destination.PendingReleases.test(slot))
@@ -854,11 +853,9 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 	if (sustain)
 	{
 		destination.PluginSustain.set(event.Channel(), event.data2 >= 64u);
-		if (event.data2 < 64u)
-		{
-			destination.PendingSustainRelease.reset(event.Channel());
-			destination.PendingPedalValue[event.Channel()] = 0u;
-		}
+		// Adapter acceptance is provisional until the plugin processes the block.
+		destination.PendingPedalValue[event.Channel()] = event.data2 < 64u ? event.data2 : 0u;
+		if (event.data2 < 64u) destination.PendingSustainRelease.reset(event.Channel());
 	}
 	else if (event.IsNoteOff())
 	{
@@ -912,6 +909,7 @@ void MidiDelivery::_RecoverSkippedMidiBlocks(const PreparedState& state) noexcep
 		// All accepted events in this block were discarded by the adapter.
 		destination->PendingReleases |= destination->BlockHeldAtStart | destination->BlockTouched;
 		destination->PendingSustainRelease |= destination->BlockSustainAtStart | destination->PluginSustain;
+		destination->PluginSustain = destination->BlockSustainAtStart;
 		for (const auto& routes : state.MidiPlaybackRoutes)
 			for (const auto& binding : routes)
 				if (binding && binding->Destination == destination)
@@ -1429,6 +1427,7 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 			{
 				destination->PendingReleases |= destination->PluginHeld | destination->BlockHeldAtStart;
 				destination->PendingSustainRelease |= destination->PluginSustain | destination->BlockSustainAtStart;
+				destination->PluginSustain = destination->BlockSustainAtStart;
 				allRetiredReleased = false;
 				continue;
 			}

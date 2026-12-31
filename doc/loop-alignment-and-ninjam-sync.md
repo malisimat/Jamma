@@ -251,6 +251,13 @@ independent take becomes the new recorded-master reference; older takes and thei
 overdubs do not take that role. Acknowledgement of an explicit local reclock/tap
 request retains the master just established locally.
 
+When several Stations have eligible recordings at the same selection boundary,
+automatic selection uses the lowest persistent Station ID. Within that Station,
+the first eligible take in recording order wins. Moving a Station in the UI or
+reopening a saved session with unique Station IDs preserves this priority.
+Imported Stations that share an ID have consistent priority for the current
+session.
+
 At actual capture admission, each new take freezes the full accepted source
 interval/BPI. A take recorded at 128 BPM plays at normal recorded speed while the
 remote tempo remains 128 BPM, even if older 113 BPM material remains present.

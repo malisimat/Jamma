@@ -2,6 +2,7 @@
 #include "SceneTestFixture.h"
 #include "../gui/LoopGridEditorTestAccess.h"
 
+#include <glm/ext.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -15,6 +16,8 @@
 #include "gui/LinkedGain.h"
 #include "engine/StationRemote.h"
 #include "midi/MidiEvent.h"
+#include "midi/MidiLoopEditUndo.h"
+#include "engine/TakeRemovalRequest.h"
 
 using actions::KeyAction;
 using actions::TouchAction;
@@ -874,6 +877,60 @@ TEST(Scene, GainUndoRetainsBusyGroupAndDiscardsReboundGroup)
 	EXPECT_EQ(1., b->MasterLevelForExport());
 }
 
+TEST(Scene, DeletedMidiStreamAndReorderedGainTargetDoNotBlockEarlierUndo)
+{
+	TestScene scene;
+	scene.PauseJobForTest();
+	auto a = MakeTestStation("gain-a"), b = MakeTestStation("gain-b");
+	scene.AddStationForTest(a);
+	scene.AddStationForTest(b);
+	const gui::LinkedGain::Stations stations{a, b};
+	a->Select();
+	b->Select();
+	auto gain = gui::LinkedGain::Capture(stations, base::DEPTH_STATION, a->GetGuiRack()->GetMasterSlider());
+	ASSERT_TRUE(gain);
+	a->SetMasterGain(.5);
+	gain->Apply(stations, false);
+	auto& history = scene.UndoForTest();
+	history.Add(gain->Finish());
+	auto first = EditorSelectionTestData::AddMidiTake(a, {0u, 1u}, {0u, 1u});
+	auto second = EditorSelectionTestData::AddMidiTake(a, {2u}, {2u});
+	first->Select();
+	second->Select();
+	auto pair = gui::LinkedGain::Capture(stations, base::DEPTH_LOOPTAKE, first->GetGuiRack()->GetMasterSlider());
+	ASSERT_TRUE(pair);
+	first->SetMasterGain(.25);
+	pair->Apply(stations, false);
+	history.Add(pair->Finish());
+	const auto removed = first->GetMidiLoops().front();
+	auto state = std::make_unique<midi::MidiLoop::EditState>();
+	ASSERT_TRUE(removed->SnapshotForEdit(*state));
+	history.Add(std::make_shared<actions::MidiLoopEditUndo>(first, removed, *state, *state, state->SourceRevision,
+		std::make_shared<actions::MidiEditRevisionCursor>()));
+	ASSERT_TRUE(a->ReorderTakes(a->LoopTakeRevision(), a->TakeDisplayRevision(), {second->Id(), first->Id()}));
+	EXPECT_EQ("Station 1 / take 1", engine::TakeRemovalRequest::Capture(a, second, stations).Label);
+	auto edit = first->PrepareChildRemoval({}, {removed});
+	ASSERT_TRUE(edit && a->RemoveChildren(first, *edit));
+	EXPECT_EQ((std::vector{second, first}), a->GetLoopTakesInDisplayOrder());
+	engine::Station::Removal batch;
+	batch.Whole.push_back(second);
+	ASSERT_TRUE(a->PrepareRemoval(batch));
+	a->AdoptRemovalAtAudioBoundary(batch);
+	a->CommitRemoval(batch);
+	a->FinishRemoval(batch);
+	KeyAction undo;
+	undo.KeyChar = 'Z';
+	undo.Modifiers = base::Action::MODIFIER_CTRL;
+	undo.KeyActionType = KeyAction::KEY_UP;
+	ASSERT_TRUE(scene.OnAction(undo).IsEaten); // Removed MIDI stream, still pinned.
+	ASSERT_TRUE(scene.OnAction(undo).IsEaten); // One gain target was deleted.
+	EXPECT_EQ(.25, first->MasterLevelForExport());
+	EXPECT_EQ(.5, a->MasterLevelForExport());
+	ASSERT_TRUE(scene.OnAction(undo).IsEaten);
+	EXPECT_EQ(1., a->MasterLevelForExport());
+	EXPECT_EQ(1., b->MasterLevelForExport());
+}
+
 TEST(Scene, GainScopeRequiresGrabbedOwnerAtDepthAndDeduplicatesStereo)
 {
 	using Selection = engine::HierarchySelection;
@@ -1212,4 +1269,207 @@ TEST(SceneReset, ConnectedEmptyPreservesTimingAndEachDisconnectClearsOnce) {
 	scene.PumpEmptyLocalContentForTest();
 	EXPECT_FALSE(scene.HasTimingForTest());
 	EXPECT_TRUE(scene.IsSceneResetForTest());
+}
+
+TEST(MoveSlots, EverySmallSubsetPreservesMembershipBothRelativeOrdersAndGaps)
+{
+	for (int n = 1; n <= 8; ++n)
+		for (int mask = 1; mask < (1 << n); ++mask)
+		{
+			std::vector<int> moving, others;
+			for (int i = 0; i < n; ++i) ((mask >> i) & 1 ? moving : others).push_back(i);
+			for (int d = -n; d <= n; ++d)
+			{
+				const auto order = gui::MoveSlots::Order(n, moving, d);
+				std::vector<int> moved, rest;
+				for (int i = 0; i < n; ++i)
+				{
+					ASSERT_GE(order[i], 0);
+					ASSERT_LT(order[i], n);
+					((mask >> order[i]) & 1 ? moved : rest).push_back(order[i]);
+					if (!d) EXPECT_EQ(i, order[i]);
+				}
+				EXPECT_EQ(moving, moved);
+				EXPECT_EQ(others, rest);
+				if (d == n) EXPECT_TRUE(std::equal(moving.rbegin(), moving.rend(), order.rbegin()));
+				if (d == -n) EXPECT_TRUE(std::equal(moving.begin(), moving.end(), order.begin()));
+			}
+		}
+}
+
+TEST(MoveSlots, ReversesImmediatelyAfterCompressionFromEitherGripAndResistsJitter)
+{
+	for (const int grip : {1, 3})
+	{
+		gui::MoveSlots slots({0, 100, 200, 300, 400, 500, 600, 700}, {1, 3}, grip);
+		EXPECT_FALSE(slots.Travel(51));
+		EXPECT_TRUE(slots.Travel(4));
+		EXPECT_FALSE(slots.Travel(-6));
+		slots.Travel(251);
+		EXPECT_EQ((std::vector<int>{0, 2, 4, 5, 1, 6, 3, 7}), slots.Current());
+		slots.Travel(100);
+		const std::vector<int> nearEnd{0, 2, 4, 5, 6, 1, 7, 3};
+		EXPECT_EQ(nearEnd, slots.Current());
+		slots.Travel(1000);
+		EXPECT_FLOAT_EQ(grip == 1 ? 6.0f : 7.0f, slots.GrabbedPosition());
+		EXPECT_EQ((std::vector<int>{0, 2, 4, 5, 6, 7, 1, 3}), slots.Current());
+		slots.Travel(-100);
+		EXPECT_EQ(nearEnd, slots.Current());
+		slots.Travel(-400);
+		EXPECT_EQ((std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7}), slots.Current());
+		slots.Travel(-1000);
+		EXPECT_FLOAT_EQ(grip == 1 ? 0.0f : 1.0f, slots.GrabbedPosition());
+		EXPECT_EQ((std::vector<int>{1, 3, 0, 2, 4, 5, 6, 7}), slots.Current());
+	}
+}
+
+TEST(Scene, MovingStationGripPreviewsOnlyAndConsumesLostCaptureRelease)
+{
+	const auto a = MakeTestStation("A"), b = MakeTestStation("B");
+	a->SetModelPosition({-300, 0, 0});
+	b->SetModelPosition({300, 0, 0});
+	a->Select();
+	b->Select();
+	gui::GuiHudParams params;
+	params.Size = {1000, 800};
+	auto hud = std::make_shared<gui::GuiHud>(params);
+	gui::GuiStationControls controls;
+	const auto view = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f));
+	b->GetGuiRack()->SetMasterControlsVisible(false);
+	controls.Update({a, b}, view, params.Size, true, false, false, true);
+	ASSERT_EQ(2u, controls.Grips().size());
+	EXPECT_FALSE(controls.Grips().back().Button->IsVisible());
+	EXPECT_EQ(nullptr, controls.GripAt(controls.Grips().back().Centre()));
+	EXPECT_EQ(48u, controls.Grips().front().Button->GetSize().Width);
+	EXPECT_EQ(48u, controls.Grips().front().Button->GetSize().Height);
+	const auto start = controls.Grips().front().Button->Position() + utils::Position2d{5, 5};
+	const auto grip = controls.Grips().front().Button;
+	const auto end = start + utils::Position2d{350, 0};
+	gui::MoveGesture gesture;
+	auto down = MakeSceneTouch(TouchAction::TOUCH_DOWN, start, 0, LeftMouseButtonMask);
+	auto up = MakeSceneTouch(TouchAction::TOUCH_UP, end, 0, 0);
+	ASSERT_TRUE(gesture.Press(down, base::DEPTH_LOOP, {a, b}, controls, *hud));
+	EXPECT_EQ(gui::GuiMoveGrip::STATE_DOWN, grip->GestureState());
+	gesture.Move(MakeSceneTouchMove(end, LeftMouseButtonMask), *hud);
+	EXPECT_FLOAT_EQ(300, a->PresentationModelPosition().X);
+	EXPECT_FLOAT_EQ(-300, a->ModelPosition().X);
+	EXPECT_FALSE(gesture.Current(base::DEPTH_LOOP, {a, MakeTestStation("B")}, *hud));
+	gesture.Move(MakeSceneTouchMove(end, 0), *hud);
+	EXPECT_FALSE(gesture.Captured());
+	EXPECT_EQ(gui::GuiMoveGrip::STATE_NORMAL, grip->GestureState());
+	EXPECT_TRUE(gesture.ConsumeRelease(up));
+	gesture.Advance(0.2f, params.Size, *hud);
+	EXPECT_FLOAT_EQ(-300, a->PresentationModelPosition().X);
+	EXPECT_TRUE(a->IsSelected() && b->IsSelected());
+	ASSERT_TRUE(gesture.Press(down, base::DEPTH_STATION, {a, b}, controls, *hud));
+	gesture.Move(MakeSceneTouchMove(end, LeftMouseButtonMask), *hud);
+	EXPECT_FALSE(gesture.Release(up)); // Both selected at Station depth.
+	EXPECT_EQ(gui::GuiMoveGrip::STATE_NORMAL, grip->GestureState());
+}
+
+TEST(Scene, ProjectedGripUnderSettingsBecomesReachableWhenCtrlSuppressesSettings)
+{
+	class GripScene : public TestScene
+	{
+	public:
+		gui::Workspace& Workspace() { return *_workspace; }
+	};
+	GripScene scene;
+	scene.PauseJobForTest();
+	auto& workspace = scene.Workspace();
+	const auto panel = workspace.MainPanel();
+	const auto handle = panel->TryGetChild(1u);
+	ASSERT_TRUE(handle);
+	const auto point = handle->GlobalPosition() + utils::Position2d{ 5, 5 };
+	ASSERT_TRUE(panel->RouteHitTest(panel->GlobalToLocal(point)));
+
+	const auto first = MakeTestStation("first"), second = MakeTestStation("second");
+	first->SetModelPosition({ -300, 0, 0 });
+	second->SetModelPosition({ 300, 0, 0 });
+	auto& controls = gui::WorkspaceTestAccess::StationControls(workspace);
+	const auto projection = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f));
+	controls.Update({ first, second }, projection, { 1400u, 900u }, true, false, false, true);
+	ASSERT_EQ(2u, controls.Grips().size());
+	const auto grip = controls.Grips().front().Button;
+	grip->SetPosition(point - utils::Position2d{ 24, 24 });
+	ASSERT_TRUE(controls.GripAt(point));
+	EXPECT_FALSE(gui::WorkspaceTestAccess::HitMoveGrip(workspace, point));
+
+	KeyAction ctrl;
+	ctrl.KeyChar = 17u;
+	ctrl.KeyActionType = KeyAction::KEY_DOWN;
+	scene.OnAction(ctrl);
+	ASSERT_TRUE(workspace.EditControlsSuppressed());
+	EXPECT_EQ(grip, gui::WorkspaceTestAccess::HitMoveGrip(workspace, point));
+}
+
+TEST(Scene, TakeGripMovesOnlySelectedSiblingsAndRejectsChangedMembership)
+{
+	const auto a = MakeTestStation("A"), b = MakeTestStation("B");
+	a->SetSize({300, 800});
+	a->SetModelPosition({-300, -400, 0});
+	b->SetModelPosition({300, 0, 0});
+	const auto one = a->AddTake(), two = a->AddTake(), three = a->AddTake(), four = a->AddTake();
+	const auto foreign = b->AddTake();
+	a->CommitChanges();
+	b->CommitChanges();
+	one->Select();
+	three->Select();
+	foreign->Select();
+	gui::GuiHudParams params;
+	params.Size = {1000, 800};
+	auto hud = std::make_shared<gui::GuiHud>(params);
+	gui::GuiStationControls controls;
+	const auto view = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f));
+	gui::MoveGesture gesture;
+	const auto drag = [&] {
+		controls.Update({a, b}, view, params.Size, true, false, true, true);
+		std::vector<utils::Position2d> points;
+		for (const auto& grip : controls.Grips())
+			if (grip.IsTake) points.push_back(grip.Centre());
+		ASSERT_EQ(4u, points.size());
+		auto down = MakeSceneTouch(TouchAction::TOUCH_DOWN, points[0], 0, LeftMouseButtonMask);
+		ASSERT_TRUE(gesture.Press(down, base::DEPTH_LOOPTAKE, {a, b}, controls, *hud));
+		ASSERT_TRUE(gesture.Captured());
+		gesture.Move(MakeSceneTouchMove(points[3], LeftMouseButtonMask), *hud);
+	};
+	drag();
+	const auto request = gesture.Release(MakeSceneTouch(TouchAction::TOUCH_UP, {}, 0, 0));
+	ASSERT_TRUE(request && request->Matches({a, b}));
+	EXPECT_EQ((std::vector<int>{1, 3, 0, 2}), request->Order);
+	std::vector<std::string> ids;
+	for (auto index : request->Order) ids.push_back(request->Items[index].Id);
+	ASSERT_TRUE(a->ReorderTakes(request->Membership, request->DisplayRevision, ids));
+	gesture.Complete(true, *hud);
+	const auto busy = controls.Grips().back().Centre();
+	EXPECT_TRUE(gesture.Press(MakeSceneTouch(TouchAction::TOUCH_DOWN, busy, 0, LeftMouseButtonMask),
+		base::DEPTH_LOOPTAKE, {a, b}, controls, *hud));
+	EXPECT_FALSE(gesture.Captured());
+	EXPECT_TRUE(gesture.ConsumeRelease(MakeSceneTouch(TouchAction::TOUCH_UP, busy, 0, 0)));
+	gesture.Advance(0.2f, params.Size, *hud);
+	EXPECT_EQ((std::vector{one, two, three, four}), a->GetLoopTakes());
+	EXPECT_EQ((std::vector{two, four, one, three}), a->GetLoopTakesInDisplayOrder());
+	drag();
+	const auto added = a->AddTake();
+	EXPECT_FALSE(gesture.Current(base::DEPTH_LOOPTAKE, {a, b}, *hud));
+	ASSERT_TRUE(a->DitchTake(four));
+	a->CommitChanges();
+	const auto stale = gesture.Release(MakeSceneTouch(TouchAction::TOUCH_UP, {}, 0, 0));
+	ASSERT_TRUE(stale);
+	EXPECT_FALSE(stale->Matches({a, b}));
+	gesture.Complete(false, *hud);
+	gesture.Advance(0.2f, params.Size, *hud);
+	EXPECT_FALSE(a->ReorderTakes(stale->Membership, stale->DisplayRevision, ids));
+	EXPECT_EQ((std::vector{two, one, three, added}), a->GetLoopTakesInDisplayOrder());
+	EXPECT_TRUE(one->IsSelected() && three->IsSelected() && foreign->IsSelected());
+
+	// With eight takes on a normal Station the projected pitch can be
+	// smaller than the grip. Every visible centre must hit its own owner.
+	a->SetSize({136, 300});
+	for (int i = 0; i < 4; ++i) a->AddTake();
+	a->CommitChanges();
+	controls.Update({a, b}, view, params.Size, true, false, true, true);
+	ASSERT_EQ(10u, controls.Grips().size());
+	for (const auto& grip : controls.Grips())
+		EXPECT_EQ(&grip, controls.GripAt(grip.Centre()));
 }

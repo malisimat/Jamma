@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <memory>
 
 #include "../base/ActionUndo.h"
@@ -38,6 +39,16 @@ namespace actions
 
 		bool Undo() override { return Apply(_after, _before); }
 		bool Redo() override { return Apply(_before, _after); }
+
+		// Called under the Scene lock. A revision mismatch alone is retryable.
+		bool TargetRemoved() const
+		{
+			const auto take = _take.lock();
+			const auto loop = _loop.lock();
+			if (!take || !loop || take->IsCaptureCancelled()) return true;
+			const auto& streams = take->GetMidiLoops();
+			return std::ranges::find(streams, loop) == streams.end();
+		}
 
 	private:
 		static bool SameContent(const midi::MidiLoop::EditState& lhs,

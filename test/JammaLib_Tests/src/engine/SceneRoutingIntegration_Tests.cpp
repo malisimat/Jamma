@@ -6,6 +6,7 @@
 #include "StationMidiInstrumentTestSupport.h"
 #include "../midi/MidiTestSinks.h"
 #include "engine/FreezeOperation.h"
+#include "engine/PerformanceGroupController.h"
 #include "io/FreezeFile.h"
 #include "../vst/InertVstPlugin.h"
 #include "../../TestPaths.h"
@@ -571,11 +572,24 @@ namespace engine
             jobExclusion = std::unique_lock(operation.LifecycleMutex());
             return result;
         }
-        static bool Export(Scene& scene, const std::wstring& directory)
+        static PerformanceGroupController& Groups(Scene& scene) { return scene._performanceGroups; }
+        static bool Export(Scene& scene, const std::wstring& directory, const PerformanceGroups* groups = nullptr)
         {
             return io::IoSessionExporter::ExportSessionToDirectory(scene.SnapshotStations(), scene.AcceptedRigSnapshot(),
                 scene._quantisation, scene._globalMidiQuantState, scene._transportOffsetLoopFrac,
-                scene._userConfig, scene._audioEngine->GetStreamParams(), nullptr, scene._sceneMutex, nullptr, directory);
+                scene._userConfig, scene._audioEngine->GetStreamParams(), nullptr, scene._sceneMutex, nullptr, directory, groups);
+        }
+        static std::vector<utils::Position2d> MoveGrips(Scene& scene, bool takes = false)
+        {
+            std::scoped_lock lock(scene._sceneMutex);
+            auto& controls = gui::WorkspaceTestAccess::StationControls(*scene._workspace);
+            const auto view = glm::scale(glm::mat4(1.0f), glm::vec3(0.0005f, 0.001f, 0.001f));
+            controls.Update(scene._stations, view, {1200, 800}, true, !takes, takes,
+                scene._StationManagementAvailableLocked());
+            std::vector<utils::Position2d> points;
+            for (const auto& grip : controls.Grips())
+                if (grip.IsTake == takes) points.push_back(grip.Centre());
+            return points;
         }
         static void Manage(Scene& scene, bool prepend, std::shared_ptr<Station> remove = {})
         {
@@ -707,6 +721,7 @@ namespace engine
                 return *result == RigCoordinator::EditResult::Pending;
             });
         }
+		static ManualTriggerRouting& Manual(Scene& scene) { return scene._manualRouting; }
 		static void AudioHeartbeat(Scene& scene)
 		{ scene._audioEngine->_audioCallbackHeartbeat.fetch_add(1u); }
 		static void PublishRecoveredAudio(Scene& scene, const io::UserConfig::AudioSettings& settings)
@@ -779,6 +794,7 @@ namespace engine
             scene._audioEngine->CloseCallbackAdmission();
             scene._operation.CloseSourceRecoveryGateLocked();
         }
+		static void PumpTriggerStructuralActions(Scene& scene) { scene._PumpTriggerStructuralActions(); }
         static void StartRecording(Scene& scene, const std::shared_ptr<Trigger>& trigger,
             const io::UserConfig& cfg)
         {
@@ -855,7 +871,8 @@ protected:
 		std::function<bool(const io::RigFile&)> saveRig = [](const io::RigFile&) { return true; },
 		std::vector<io::JamFile::TriggerHistory> histories = {},
 		std::function<std::chrono::steady_clock::time_point()> routingNow = [] {
-			return std::chrono::steady_clock::time_point{std::chrono::seconds(1)}; })
+			return std::chrono::steady_clock::time_point{std::chrono::seconds(1)}; },
+		std::function<void()> onJobStart = {})
 	{
 		io::JamFile jam{};
 		jam.Stations = std::move(stations);
@@ -871,6 +888,7 @@ protected:
 		// No audio callback runs here; test-owned time keeps routing independent
 		// of layout, gesture duration and machine scheduling.
 		params.RoutingEditNow = std::move(routingNow);
+		params.OnJobThreadStart = std::move(onJobStart);
 		auto scene = engine::Scene::FromFile(params, std::move(jam), std::move(rig), L"", std::move(saveRig));
 		return scene.has_value() ? scene.value() : nullptr;
 	}
@@ -1236,6 +1254,47 @@ TEST_F(SceneRoutingIntegrationTest, ConfiguredMissingMidiSourceCreatesEditableTa
     }
     jobExclusion.unlock();
     scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, SimultaneousCaptureStartsAppendByTriggerIdAcrossRigFileOrders)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto first = Trigger("a", "Keys");
+	auto second = Trigger("z", "Keys");
+	first.CaptureInputs.Midi = {"first"};
+	second.CaptureInputs.Midi = {"second"};
+	for (const bool reversed : {false, true})
+	{
+		SCOPED_TRACE(reversed);
+		auto scene = FreshScene({Station("Keys")}, reversed
+			? std::vector{second, first} : std::vector{first, second});
+		ASSERT_TRUE(scene);
+		auto job = Access::ExcludeJob(*scene);
+		const auto rig = scene->AcceptedRigSnapshot();
+		ASSERT_EQ(reversed ? second.Id : first.Id, rig->Triggers.front().Id);
+		const auto station = scene->SnapshotStations().front();
+		const auto when = utils::Timer::GetTime();
+		io::UserConfig cfg;
+		cfg.Trigger = {0u, 0u};
+		base::Action action;
+		Access::WhileSceneLocked(*scene, [&] {
+			station->BeginCaptureAudioBoundary(0u, 0u, 0u);
+			for (const auto& row : rig->Triggers)
+				ASSERT_TRUE(row.Instance->QueueExternalControlAction(true, true, action, rig->Revision).IsEaten);
+			for (const auto& row : rig->Triggers)
+				row.Instance->OnTick(when, 0u, cfg, std::nullopt, rig->Revision, 0u);
+		});
+		Access::PumpTriggerStructuralActions(*scene);
+		scene->CommitChanges();
+		const auto takes = station->GetLoopTakeSnapshot();
+		ASSERT_EQ(2u, takes.size());
+		ASSERT_FALSE(takes[0]->MidiLoopDevices().empty());
+		ASSERT_FALSE(takes[1]->MidiLoopDevices().empty());
+		EXPECT_EQ("first", takes[0]->MidiLoopDevices().front());
+		EXPECT_EQ("second", takes[1]->MidiLoopDevices().front());
+		job.unlock();
+		scene->Shutdown();
+	}
 }
 
 TEST_F(SceneRoutingIntegrationTest, SuccessfulMidiConnectionLossCancelsCaptureThroughStoppedRecovery)
@@ -1791,6 +1850,9 @@ TEST_F(SceneRoutingIntegrationTest, FreshScenesResolveReorderedAndAdditionalStat
 	additional->Shutdown();
 }
 
+static std::shared_ptr<engine::LoopTake> AddCompletedSourceChoiceTake(
+	const std::shared_ptr<engine::Station>& station, bool includeMidi, bool includeAudio, bool siblingMidi);
+
 TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithSharedStation)
 {
 	// Restoration must pin real saved material; nonexistent IDs are correctly
@@ -1823,14 +1885,20 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 	auto drums = Station("Drums");
 	addSavedTakes(bass, { "bass-source", "bass-target", "other-source", "other-target" });
 	addSavedTakes(drums, { "drums-source", "drums-target" });
+	bass.TakeDisplayOrder = { "other-target", "other-source", "bass-target", "bass-source" };
 	auto drumTrigger = Trigger("drums", "Drums"); drumTrigger.Id = "drums-id";
 	auto firstBassTrigger = Trigger("bass-first", "Bass"); firstBassTrigger.Id = "bass-first-id";
 	auto secondBassTrigger = Trigger("bass-second", "Bass"); secondBassTrigger.Id = "bass-second-id";
 	// Station order differs from trigger order, and two triggers share Bass.
+	// Own the first job tick until the drop so lifecycle try-lock admission
+	// is deterministic. The normal pump then owns the transition.
+	std::promise<void> releaseJob;
 	auto scene = FreshScene({ bass, drums }, { drumTrigger, firstBassTrigger, secondBassTrigger }, {}, {
 		{ "drums-id", { { static_cast<unsigned int>(engine::TriggerTake::SOURCE_ADC), "drums-source", "drums-target" } } },
 		{ "bass-first-id", { { static_cast<unsigned int>(engine::TriggerTake::SOURCE_ADC), "bass-source", "bass-target" } } },
-		{ "bass-second-id", { { static_cast<unsigned int>(engine::TriggerTake::SOURCE_ADC), "other-source", "other-target" } } } });
+		{ "bass-second-id", { { static_cast<unsigned int>(engine::TriggerTake::SOURCE_ADC), "other-source", "other-target" } } } },
+		[] { return std::chrono::steady_clock::time_point{std::chrono::seconds(1)}; },
+		[ready = releaseJob.get_future().share()] { ready.wait_for(std::chrono::seconds(5)); });
 	ASSERT_TRUE(scene);
 	const auto restoredStations = scene->SnapshotStations();
 	ASSERT_EQ(2u, restoredStations.size());
@@ -1851,7 +1919,181 @@ TEST_F(SceneRoutingIntegrationTest, RestoresDistinctHistoriesToTriggersWithShare
 	EXPECT_EQ("bass-target", rig->Triggers[1].Instance->GetTakes()[0].TargetTakeId);
 	ASSERT_EQ(1u, rig->Triggers[2].Instance->GetTakes().size());
 	EXPECT_EQ("other-source", rig->Triggers[2].Instance->GetTakes()[0].SourceTakeId);
+
+	// Move two selected cards, including the clipped card above the viewport.
+	// The drag uses the restored MIDI material and its real Trigger histories.
+	using Access = engine::SourceLossIntegrationTestAccess;
+	using Rail = gui::GuiHudTestAccess;
+	scene->SetSize({1200u, 480u});
+	auto hud = Access::PrepareHud(*scene);
+	scene->CommitChanges();
+	LayoutHud(hud);
+	const auto source = restoredStations[0]->GetLoopTakeSnapshot().front();
+	std::shared_ptr<engine::LoopTake> armed;
+	Access::WhileSceneLocked(*scene, [&] {
+		ASSERT_TRUE(Access::ApplyMuteBoundary(*scene)); // Let the job pump acknowledge manual fences without a device.
+		// An idle restored take can carry history but cannot be armed.
+		armed = AddCompletedSourceChoiceTake(restoredStations[1], true, false, false);
+		ASSERT_TRUE(rig->Triggers[0].Instance->BindNextOverdubSource(restoredStations[1], armed))
+			<< rig->Triggers[0].Instance->NextOverdubSourceStatus();
+	});
+	auto& manual = Access::Manual(*scene);
+	const std::vector<std::string> selected{"drums-id", "bass-first-id"};
+	for (const auto& id : selected) ASSERT_TRUE(manual.Toggle(rig->Revision, id));
+	const auto applied = [&](std::uint64_t revision) {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+		while (std::chrono::steady_clock::now() < deadline)
+		{
+			const auto view = manual.Applied();
+			if (view && view->RigRevision == revision && view->Selected == selected) return true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		return false;
+	};
+	// Acknowledge just the Manual fence while quiescent. Only the real job
+	// thread may acknowledge the rig input gate.
+	Access::WhileSceneLocked(*scene, [&] {
+		for (const auto& row : rig->Triggers)
+			row.Instance->OnTick(utils::Timer::GetTime(), 0u, io::UserConfig{}, {}, rig->Revision);
+		manual.Pump();
+	});
+	ASSERT_TRUE(applied(rig->Revision));
+	const auto oldGrip = Rail::GripOwner(*hud, 1);
+	actions::KeyAction modifier;
+	modifier.KeyChar = VK_CONTROL;
+	modifier.KeyActionType = actions::KeyAction::KEY_DOWN;
+	scene->OnAction(modifier);
+	scene->AdvanceUiAnimations();
+	EXPECT_FALSE(oldGrip.lock()->IsVisible());
+	modifier.KeyActionType = actions::KeyAction::KEY_UP;
+	scene->OnAction(modifier);
+	modifier.KeyChar = VK_MENU;
+	modifier.KeyActionType = actions::KeyAction::KEY_DOWN;
+	scene->OnAction(modifier);
+	scene->AdvanceUiAnimations();
+	ASSERT_TRUE(oldGrip.lock()->IsVisible());
+	EXPECT_EQ(22u, oldGrip.lock()->GetSize().Width);
+	EXPECT_EQ(22u, oldGrip.lock()->GetSize().Height);
+	{
+		gui::MoveGesture edge;
+		const auto first = Rail::Grip(*hud, 0);
+		const auto press = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN, first, 0, 1);
+		ASSERT_TRUE(edge.Press(press, base::DEPTH_STATION, restoredStations, {}, *hud));
+		ASSERT_TRUE(edge.Captured());
+		EXPECT_FALSE(edge.DraggedTrigger());
+		const utils::Position2d bottom{first.X, hud->TriggerViewport().Bottom};
+		edge.Move(test::MakeSceneTouchMove(bottom, 1), *hud);
+		EXPECT_EQ(0u, edge.DraggedTrigger());
+		for (int frame = 0; frame < 12; ++frame) edge.Advance(0.15f, hud->GetSize(), *hud);
+		EXPECT_GT(Rail::Scroll(*hud), 0);
+		EXPECT_EQ(0, hud->ScrollTriggers(1));
+		EXPECT_TRUE(hud->TriggerViewport().Contains(Rail::Grip(*hud, 1))); // Leading selected card.
+		const auto outside = bottom - utils::Position2d{0, 300};
+		edge.Move(test::MakeSceneTouchMove(outside, 1), *hud);
+		edge.Move(test::MakeSceneTouchMove(outside + utils::Position2d{0, 142}, 1), *hud);
+		edge.Advance(0.2f, hud->GetSize(), *hud);
+		EXPECT_FALSE(edge.Release(test::MakeSceneTouch(actions::TouchAction::TOUCH_UP, outside, 0, 0)));
+		EXPECT_FALSE(edge.DraggedTrigger());
+		edge.Advance(0.2f, hud->GetSize(), *hud);
+		hud->ScrollTriggers(-Rail::Scroll(*hud));
+	}
+	const auto scroll = hud->ScrollTriggers(110);
+	ASSERT_GT(scroll, 0);
+	const auto start = Rail::Grip(*hud, 1);
+	ASSERT_TRUE(hud->TriggerViewport().Contains(start));
+	EXPECT_FALSE(hud->TriggerGripAt(Rail::Grip(*hud, 0)));
+	const auto end = start + utils::Position2d{0, -110};
+	const auto down = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN, start, 0, 1);
+	const auto up = test::MakeSceneTouch(actions::TouchAction::TOUCH_UP, end, 0, 0);
+	ASSERT_TRUE(scene->OnAction(down).IsEaten);
+	actions::KeyAction escape;
+	escape.KeyChar = VK_ESCAPE;
+	escape.KeyActionType = actions::KeyAction::KEY_DOWN;
+	ASSERT_TRUE(scene->OnAction(escape).IsEaten);
+	escape.KeyActionType = actions::KeyAction::KEY_UP;
+	scene->OnAction(escape);
+	ASSERT_TRUE(scene->OnAction(up).IsEaten);
+	EXPECT_EQ(rig, scene->AcceptedRigSnapshot());
+	ASSERT_TRUE(scene->OnAction(down).IsEaten);
+	ASSERT_TRUE(scene->OnAction(test::MakeSceneTouchMove(end, 1)).IsEaten);
+	EXPECT_LT(Rail::Grip(*hud, 1).Y, start.Y);
+	EXPECT_EQ(rig, scene->AcceptedRigSnapshot());
+	ASSERT_TRUE(scene->OnAction(up).IsEaten);
+	releaseJob.set_value();
+	Settle(scene);
+	const auto moved = scene->AcceptedRigSnapshot();
+	ASSERT_EQ(rig->Revision + 1, moved->Revision);
+	const auto processingIds = [](const engine::RigSnapshot& snapshot) {
+		std::vector<std::string> ids;
+		snapshot.ForEachTriggerInProcessingOrder([&](const auto& row) { ids.push_back(row.Id); });
+		return ids;
+	};
+	const std::vector<std::string> expectedProcessingOrder{"bass-first-id", "bass-second-id", "drums-id"};
+	EXPECT_EQ(expectedProcessingOrder, processingIds(*rig));
+	EXPECT_EQ(expectedProcessingOrder, processingIds(*moved));
+	ASSERT_TRUE(applied(moved->Revision));
+	{
+		auto idle = Access::ExcludeJob(*scene);
+		scene->CommitChanges();
+	}
+	EXPECT_TRUE(oldGrip.expired());
+	EXPECT_EQ(scroll, Rail::Scroll(*hud));
+	EXPECT_EQ(gui::RoutingEditAvailability::Ready, Access::RoutingAvailability(*scene));
+	const size_t order[] = {2, 0, 1};
+	for (size_t i = 0; i < 3; ++i)
+	{
+		const auto& previous = rig->Triggers[order[i]];
+		EXPECT_EQ(previous.Instance, moved->Triggers[i].Instance);
+		EXPECT_EQ(previous.BoundReceiver, moved->Triggers[i].BoundReceiver);
+		EXPECT_EQ(rig->Rig.Triggers[order[i]], moved->Rig.Triggers[i]);
+	}
+	Access::WhileSceneLocked(*scene, [&] { EXPECT_EQ(armed, moved->Triggers[1].Instance->NextOverdubSource()); });
+	EXPECT_EQ("bass-target", moved->Triggers[2].Instance->GetTakes().at(0).TargetTakeId);
+	std::stringstream saved;
+	const auto committed = scene->CaptureCommittedRig();
+	ASSERT_TRUE(committed && io::RigFile::ToJsonStream(*committed, saved));
+	const auto reloaded = io::RigFile::FromStream(std::move(saved));
+	ASSERT_TRUE(reloaded);
+	EXPECT_EQ(moved->Rig.Triggers, reloaded->Triggers);
+
+	// Reopen the independent files together. The selected MIDI source is
+	// first in storage, last on screen and owned by the now-last card.
+	ScopedMuteDirectory directory("moved-history-");
+	engine::PerformanceGroups groups;
+	engine::SelectionGroupSnapshot group;
+	group.Targets.push_back({{engine::GroupTargetKind::Take, restoredStations[0]->Id(), source->Id(), {}}, true});
+	ASSERT_TRUE(groups.Selection.Store(1u, group));
+	{
+		auto idle = Access::ExcludeJob(*scene);
+		Access::SetSaveTiming(*scene);
+		ASSERT_TRUE(Access::Export(*scene, directory.Path.wstring(), &groups));
+	}
 	scene->Shutdown();
+	std::ifstream file(directory.Path / "session.jam");
+	std::stringstream json;
+	json << file.rdbuf();
+	const auto jam = io::JamFile::FromStream(std::move(json));
+	ASSERT_TRUE(jam && jam->SelectionGroups[0]);
+	engine::SceneParams params({ "" }, {}, {640u, 480u});
+	auto reopened = engine::Scene::FromFile(params, *jam, *reloaded, directory.Path.wstring());
+	ASSERT_TRUE(reopened);
+	const auto members = (*reopened)->SnapshotStations();
+	const auto loaded = (*reopened)->AcceptedRigSnapshot();
+	EXPECT_EQ(expectedProcessingOrder, processingIds(*loaded));
+	Access::WhileSceneLocked(**reopened, [&] {
+		EXPECT_EQ("bass-target", loaded->Triggers.at(2).Instance->GetTakes().at(0).TargetTakeId);
+		auto& controller = Access::Groups(**reopened);
+		ASSERT_TRUE(controller.Groups().Selection.Get(1u));
+		ASSERT_TRUE(controller.Execute(true, engine::GroupCommand::RecallOrStore, 1u,
+			members, engine::GroupTargetKind::Take, {}));
+		const auto& visible = members.at(0)->GetLoopTakesInDisplayOrder();
+		ASSERT_EQ(4u, visible.size());
+		EXPECT_EQ("bass-source", visible.back()->Id());
+		EXPECT_EQ(visible.back(), members.at(0)->GetLoopTakeSnapshot().at(0));
+		EXPECT_TRUE(visible.back()->IsSelected());
+		EXPECT_FALSE(visible.front()->IsSelected());
+	});
+	(*reopened)->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, FreshScenesLeaveRenamedMissingAmbiguousAndFewerTargetsUnbound)
@@ -2331,6 +2573,141 @@ TEST_F(SceneRoutingIntegrationTest, PhaseSliderSceneCaptureFocusLossRestoresAcce
  scene->OnAction(press); // Delayed release must not replay a canceled phase preview.
  EXPECT_DOUBLE_EQ(0.125, field->Value());
  exclusion.unlock(); scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, GroupMoveUndoPrecedesLinkedGainUndoAfterReselection)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B"), Station("C")}, {});
+	ASSERT_TRUE(scene);
+	scene->SetSize({1200, 800});
+	const auto original = scene->SnapshotStations();
+	auto a = original.at(0), b = original.at(1), c = original.at(2);
+	a->Select();
+	b->Select();
+	a->SetMasterGain(.75);
+	b->SetMasterGain(.375);
+	auto gain = gui::LinkedGain::Capture(original, base::DEPTH_STATION, a->GetGuiRack()->GetMasterSlider());
+	ASSERT_TRUE(gain);
+	a->SetMasterGain(.5);
+	gain->Apply(original, false);
+	auto& history = Access::Workspace(*scene).Undo();
+	history.Add(gain->Finish());
+	const auto previous = history.NextUndo();
+	ASSERT_TRUE(previous);
+	const auto linked = b->MasterLevelForExport();
+	ASSERT_LT(linked, .375);
+
+	actions::KeyAction ctrl;
+	ctrl.KeyChar = VK_CONTROL;
+	ctrl.KeyActionType = actions::KeyAction::KEY_DOWN;
+	scene->OnAction(ctrl);
+	const auto grips = Access::MoveGrips(*scene);
+	ASSERT_EQ(3u, grips.size());
+	scene->OnAction(test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN, grips[0], 0, 1));
+	scene->OnAction(test::MakeSceneTouchMove(grips[2], 1));
+	scene->OnAction(test::MakeSceneTouch(actions::TouchAction::TOUCH_UP, grips[2], 0, 0));
+	ctrl.KeyActionType = actions::KeyAction::KEY_UP;
+	scene->OnAction(ctrl);
+	Settle(scene);
+	ASSERT_EQ((std::vector{c, a, b}), scene->SnapshotStations());
+	Access::FinishMotion(*scene);
+	a->DeSelect();
+	b->DeSelect();
+	c->Select();
+	actions::KeyAction undo;
+	undo.KeyChar = 'Z';
+	undo.KeyActionType = actions::KeyAction::KEY_UP;
+	undo.Modifiers = base::Action::MODIFIER_CTRL;
+	const auto move = history.NextUndo();
+	ASSERT_NE(previous, move);
+	ASSERT_TRUE(scene->OnAction(undo).IsEaten);
+	EXPECT_EQ(move, history.NextUndo());
+	Settle(scene);
+	ASSERT_EQ(original, scene->SnapshotStations());
+	EXPECT_EQ(previous, history.NextUndo());
+	EXPECT_EQ(linked, b->MasterLevelForExport());
+	Access::FinishMotion(*scene);
+	ASSERT_TRUE(scene->OnAction(undo).IsEaten);
+	EXPECT_EQ(.75, a->MasterLevelForExport());
+	EXPECT_EQ(.375, b->MasterLevelForExport());
+	EXPECT_TRUE(c->IsSelected());
+	scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, StationGripCommitsOncePreservesRoutesRoundTripsAndUndoes)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B"), Station("C")},
+		{Trigger("record", "A"), Trigger("missing", "Gone"), Trigger("unbound", "")});
+	ASSERT_TRUE(scene);
+	scene->SetSize({1200, 800});
+	engine::StationParams remoteParams;
+	remoteParams.Name = "A"; // Must not make the local rig target ambiguous.
+	remoteParams.Size = {160u, 320u};
+	remoteParams.ModelPosition = {1800, 0, 0};
+	auto remote = std::make_shared<engine::RemoteSelectionStation>(remoteParams,
+		engine::Station::GetMixerParams(remoteParams.Size, audio::MergeMixBehaviourParams{}));
+	Access::AddStation(*scene, remote);
+	const auto before = scene->SnapshotStations();
+	const auto old = scene->AcceptedRigSnapshot();
+	before[1]->Select();
+	actions::KeyAction ctrl;
+	ctrl.KeyChar = VK_CONTROL;
+	ctrl.KeyActionType = actions::KeyAction::KEY_DOWN;
+	scene->OnAction(ctrl);
+	const auto points = Access::MoveGrips(*scene);
+	ASSERT_EQ(3u, points.size());
+	ASSERT_TRUE(scene->OnAction(test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN, points[0], 0, 1)).IsEaten);
+	ASSERT_TRUE(scene->OnAction(test::MakeSceneTouchMove(points[2], 1)).IsEaten);
+	EXPECT_FLOAT_EQ(before[2]->ModelPosition().X, before[0]->PresentationModelPosition().X);
+	EXPECT_EQ(before, scene->SnapshotStations());
+	ctrl.KeyActionType = actions::KeyAction::KEY_UP;
+	scene->OnAction(ctrl);
+	actions::KeyAction plain;
+	plain.KeyChar = 'Z';
+	EXPECT_FALSE(scene->OnAction(plain).IsEaten); // Only the undo chord belongs to the move.
+	plain.KeyActionType = actions::KeyAction::KEY_UP;
+	EXPECT_FALSE(scene->OnAction(plain).IsEaten);
+	ASSERT_TRUE(scene->OnAction(test::MakeSceneTouch(actions::TouchAction::TOUCH_UP, points[2], 0, 0)).IsEaten);
+	Settle(scene);
+	const auto after = scene->SnapshotStations();
+	ASSERT_EQ((std::vector{before[1], before[2], before[0], before[3]}), after);
+	EXPECT_TRUE(before[1]->IsSelected());
+	EXPECT_FLOAT_EQ(1800.0f, remote->ModelPosition().X);
+	EXPECT_EQ(before[0], old->Stations->front());
+	const auto accepted = scene->AcceptedRigSnapshot();
+	EXPECT_EQ(old->Revision + 1, accepted->Revision);
+	for (size_t i = 0; i < old->Triggers.size(); ++i)
+	{
+		EXPECT_EQ(old->Triggers[i].Instance, accepted->Triggers[i].Instance);
+		EXPECT_EQ(old->Triggers[i].BoundReceiver, accepted->Triggers[i].BoundReceiver);
+		EXPECT_EQ(old->Rig.Triggers[i].StationTarget, accepted->Rig.Triggers[i].StationTarget);
+	}
+	EXPECT_EQ(2u, accepted->Triggers[0].StationIndex);
+	ScopedMuteDirectory directory("station-order-");
+	ASSERT_TRUE(Access::Export(*scene, directory.Path.wstring()));
+	std::ifstream file(directory.Path / "session.jam");
+	std::stringstream json;
+	json << file.rdbuf();
+	const auto jam = io::JamFile::FromStream(std::move(json));
+	ASSERT_TRUE(jam);
+	auto restored = engine::Scene::FromFile(engine::SceneParams({""}, {}, {640u, 480u}), *jam, accepted->Rig, directory.Path.wstring());
+	ASSERT_TRUE(restored);
+	EXPECT_EQ(after[0]->Id(), (*restored)->SnapshotStations()[0]->Id());
+	EXPECT_EQ(before[0]->Id(), (*restored)->SnapshotStations()[2]->Id());
+	EXPECT_EQ((*restored)->SnapshotStations()[2], (*restored)->AcceptedRigSnapshot()->Triggers[0].BoundReceiver);
+	(*restored)->Shutdown();
+
+	Access::FinishMotion(*scene);
+	actions::KeyAction undo;
+	undo.KeyChar = 'Z';
+	undo.KeyActionType = actions::KeyAction::KEY_UP;
+	undo.Modifiers = base::Action::MODIFIER_CTRL;
+	ASSERT_TRUE(scene->OnAction(undo).IsEaten);
+	Settle(scene);
+	EXPECT_EQ(before, scene->SnapshotStations());
+	scene->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, StationMotionPreservesFinalTopologyAndAppendLeavesSurvivorsStill)
@@ -3358,6 +3735,7 @@ TEST_F(SceneRoutingIntegrationTest, TakeBinPublishesAllStationsTogetherOnlyAfter
 		auto oldA = before->Materials.at(0), oldB = before->Materials.at(1);
 		auto newA = after->Materials.at(0), newB = after->Materials.at(1);
 		EXPECT_NE(before->Inventory, after->Inventory);
+		EXPECT_EQ(engine::Station::OrderLocalRecordedMasterCandidates(stations), after->Inventory->RecordedMasterCandidates);
 		ASSERT_TRUE(newA && newB);
 		EXPECT_TRUE(recording->IsCaptureCancelled());
 		ASSERT_EQ(1u, newA->OwnedLoopTakes.size());

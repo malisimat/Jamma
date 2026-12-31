@@ -525,6 +525,8 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 	const auto previousInputs = _midiInputs.load(std::memory_order_acquire);
 	const auto previousRoutes = _rigInputDispatch.load(std::memory_order_acquire);
 	auto midiInputs = std::make_shared<std::vector<std::shared_ptr<MidiInputEndpoint>>>();
+	if (_liveMidiDispatchNotification)
+		_liveMidiDispatchNotification->RigIngressGeneration.fetch_add(1u, std::memory_order_acq_rel);
 	try
 	{
 	const auto previousVerbose = _loggingVerbose;
@@ -649,6 +651,7 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 				endpoint->LastMappedSample = std::max(endpoint->LastMappedSample, mappedSample);
 
 				ingress.sampleOffset = static_cast<std::uint32_t>(endpoint->LastMappedSample);
+				const auto ingressGeneration = notification->RigIngressGeneration.load(std::memory_order_acquire);
 				const auto inputConfig = notification->InputConfig.load(std::memory_order_acquire);
 				// Keep trigger matching on the physical channel; derive the station copy below.
 				ingress.status = status;
@@ -660,7 +663,7 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 					_LiveMidiConfigAffectsLive(inputConfig) ? _LiveMidiConfigForcedChannel(inputConfig) : 0u);
 				endpoint->Ingress.Push({ ingress, rigRevision, timestamp.EventMicros,
 					callbackArrivalMicros, deltaSeconds, timestamp.Source,
-					notification->RigIngressGeneration.load(std::memory_order_acquire), liveEvent.Channel() });
+					ingressGeneration, liveEvent.Channel() });
 				endpoint->LiveIngress.Push({ liveEvent, rigRevision,
 					_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++ });
 				SetEvent(notification->WorkEvent);
@@ -892,10 +895,11 @@ void MidiRouter::_CloseMidi()
 void MidiRouter::PublishRigInputDispatch(std::shared_ptr<const engine::RigSnapshot> snapshot)
 {
 	std::scoped_lock lock(_rigInputPublicationMutex);
-	_PublishRigInputDispatch(std::move(snapshot));
+	_PublishRigInputDispatch(std::move(snapshot), !_midiDispatchSuspended);
 }
 
-void MidiRouter::_PublishRigInputDispatch(std::shared_ptr<const engine::RigSnapshot> snapshot)
+void MidiRouter::_PublishRigInputDispatch(std::shared_ptr<const engine::RigSnapshot> snapshot,
+	bool allowReorderContinuity)
 {
 	if (!snapshot)
 	{
@@ -903,11 +907,23 @@ void MidiRouter::_PublishRigInputDispatch(std::shared_ptr<const engine::RigSnaps
 		_PublishEmptyRigInputDispatch();
 		return;
 	}
+	const auto previous = _rigInputDispatch.load(std::memory_order_acquire);
+	if (allowReorderContinuity && previous && previous->Snapshot == snapshot)
+		return;
+
+	// Only revisions published during this chain of verified reorders can
+	// share live routing and feed the same physical capture histories.
+	const bool continuesPhysicalMidi = allowReorderContinuity && previous && previous->Snapshot &&
+		snapshot->ReorderedFromRevision != 0u && snapshot->ReorderedFromRevision == previous->Revision &&
+		snapshot->Revision > previous->Revision;
 	_retainedRigInputSnapshot = snapshot;
 	auto published = std::make_shared<PublishedRigInputDispatch>();
 	published->Revision = snapshot->Revision;
+	published->FirstContinuousMidiRevision = continuesPhysicalMidi
+		? previous->FirstContinuousMidiRevision : published->Revision;
 	published->Snapshot = std::move(snapshot);
-	published->LiveMidi.Generation = ++_nextLiveMidiRoutingGeneration;
+	published->LiveMidi.Generation = continuesPhysicalMidi
+		? previous->LiveMidi.Generation : ++_nextLiveMidiRoutingGeneration;
 
 	const auto midiInputs = _midiInputs.load(std::memory_order_acquire);
 	if (midiInputs)
@@ -1307,25 +1323,32 @@ void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& s
 		while (input->Ingress.Pop(queued))
 		{
 			const auto dispatchState = _rigInputDispatch.load(std::memory_order_acquire);
-			if (!dispatchState || !IsCurrentRigIngressRevision(queued.RigRevision, dispatchState->Revision) ||
+			if (!dispatchState || !dispatchState->AcceptsPhysicalMidi(queued.RigRevision) ||
 				!_liveMidiDispatchNotification || queued.RoutingGeneration !=
 				_liveMidiDispatchNotification->RigIngressGeneration.load(std::memory_order_acquire))
 				continue;
 			const auto& ingress = queued.Event;
-			const auto triggerEvent = DeriveStationEvent(ingress,
-				_channelOverrideTriggers.load(std::memory_order_acquire)
-					? ForcedChannelOverride() : 0u);
-			const auto stationEvent = DeriveStationEvent(ingress,
-				_channelOverrideLive.load(std::memory_order_acquire)
-					? ForcedChannelOverride() : 0u);
-			if (_TriggerLearnArmed() && queued.CallbackArrivalMicros > _triggerLearnStartMicros)
-				if (auto binding = io::TriggerBindingLearn::Midi(input->ConfiguredName, triggerEvent))
-					_ObserveTriggerLearn(std::move(*binding), ingress.Channel());
-
+			const bool currentRevision = IsCurrentRigIngressRevision(queued.RigRevision, dispatchState->Revision);
 			lost |= observeDrop();
-			_DispatchMidiTriggerEvent(*input, triggerEvent, ingress.Channel(), queued.EffectiveStationChannel,
-				queued.EventSteadyMicros, userConfig, audioParams, dispatchState, lost);
-			// Derive trigger and station events independently from the raw ingress event.
+			if (currentRevision)
+			{
+				const auto triggerEvent = DeriveStationEvent(ingress,
+					_channelOverrideTriggers.load(std::memory_order_acquire) ? ForcedChannelOverride() : 0u);
+				if (_TriggerLearnArmed() && queued.CallbackArrivalMicros > _triggerLearnStartMicros)
+					if (auto binding = io::TriggerBindingLearn::Midi(input->ConfiguredName, triggerEvent))
+						_ObserveTriggerLearn(std::move(*binding), ingress.Channel());
+
+				_DispatchMidiTriggerEvent(*input, triggerEvent, ingress.Channel(), queued.EffectiveStationChannel,
+					queued.EventSteadyMicros, userConfig, audioParams, dispatchState, lost);
+			}
+			else if (_manualRouting)
+			{
+				unsigned int value, state;
+				if (engine::Trigger::TryEncodeMidiEvent(ingress, value, state))
+					_manualRouting->ReleaseQuarantinedBeforeReorder(dispatchState->Revision, queued.RigRevision,
+						{engine::TRIGGER_MIDI, value, state, value, input->ConfiguredName,
+							queued.EventSteadyMicros, ingress.sampleOffset, queued.EffectiveStationChannel});
+			}
 			const auto msgType = ingress.MessageType();
 			if (_loggingVerbose && (msgType == midi::MidiEvent::NoteOn || msgType == midi::MidiEvent::NoteOff))
 			{
@@ -1369,11 +1392,13 @@ void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& s
 			constexpr std::uint8_t ControlChange = 0xB0u;
 			if (msgType == ControlChange)
 			{
-				const auto channel = stationEvent.Channel();
+				const auto stationEvent = DeriveStationEvent(ingress,
+					_channelOverrideLive.load(std::memory_order_acquire) ? ForcedChannelOverride() : 0u);
+				const auto channel = currentRevision ? stationEvent.Channel() : queued.EffectiveStationChannel;
 				const auto cc = stationEvent.data1;
 
 				// Learn capture: the user moved a physical knob while in learn mode.
-				if (_learnMidiCCMode.load(std::memory_order_relaxed))
+				if (currentRevision && _learnMidiCCMode.load(std::memory_order_relaxed))
 				{
 					_learnedChannel.store(channel, std::memory_order_relaxed);
 					_learnedCC.store(cc, std::memory_order_relaxed);
@@ -1475,19 +1500,26 @@ void MidiRouter::PumpSerial(const io::UserConfig& userConfig,
 		}
 		if (!available) break;
 		const auto dispatch = _rigInputDispatch.load(std::memory_order_acquire);
-		if (!dispatch || !IsCurrentRigIngressRevision(queued.RigRevision, dispatch->Revision) || !dispatch->Snapshot)
+		if (!dispatch || !dispatch->AcceptsPhysicalMidi(queued.RigRevision) || !dispatch->Snapshot)
 			continue;
-		const auto gateOpen = _rigTriggerInputGate.TryAcceptJob(dispatch->Revision);
 		const auto& ev = queued.Event;
-
-		base::Action action;
-		action.SetActionTime(utils::Timer::GetTime());
-		action.SetUserConfig(userConfig);
-		action.SetAudioParams(audioParams);
 		const auto& device = ev.Device ? *ev.Device : EmptyDevice;
 		if (_manualRouting && !device.empty() &&
 			std::find(connected.begin(), connected.end(), device) == connected.end())
 			continue;
+		if (!IsCurrentRigIngressRevision(queued.RigRevision, dispatch->Revision))
+		{
+			if (_manualRouting)
+				_manualRouting->ReleaseQuarantinedBeforeReorder(dispatch->Revision, queued.RigRevision,
+					{engine::TRIGGER_SERIAL, ev.ButtonIndex, ev.IsPressed ? 1u : 0u, ev.ButtonIndex,
+						device, queued.EventTimeUsec, {}});
+			continue;
+		}
+		const auto gateOpen = _rigTriggerInputGate.TryAcceptJob(dispatch->Revision);
+		base::Action action;
+		action.SetActionTime(utils::Timer::GetTime());
+		action.SetUserConfig(userConfig);
+		action.SetAudioParams(audioParams);
 		if (gateOpen && !device.empty())
 		{
 			const auto key = std::make_pair(device, ev.ButtonIndex);
@@ -1681,7 +1713,7 @@ void MidiRouter::_DispatchAvailableLiveMidi() noexcept
 			continue;
 
 		const auto routes = _rigInputDispatch.load(std::memory_order_acquire);
-		if (!routes || !IsCurrentRigIngressRevision(dispatchedEvent.RigRevision, routes->Revision)
+		if (!routes || !routes->AcceptsPhysicalMidi(dispatchedEvent.RigRevision)
 			|| dispatchedEvent.RoutingGeneration != routes->LiveMidi.Generation)
 		{
 			if (_loggingVerbose)

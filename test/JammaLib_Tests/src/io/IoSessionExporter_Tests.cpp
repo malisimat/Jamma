@@ -1053,9 +1053,11 @@ TEST(IoSessionExporter, MixedTakeReloadsTheRemainingKindWithItsMediaAndAutomatio
 		stream.Device = "keyboard";
 		stream.Channel = 3;
 		stream.Loop.LoopLengthSamps = 128;
-		stream.Loop.EventCount = 2;
+		stream.Loop.EventCount = 4;
 		stream.Loop.Events[0] = MidiEvent::MakeNoteOn(32, 3, 60, 91);
-		stream.Loop.Events[1] = MidiEvent::MakeNoteOff(64, 3, 60);
+		stream.Loop.Events[1] = MidiEvent{64u, 0xb3u, 64u, 87u};
+		stream.Loop.Events[2] = MidiEvent::MakeNoteOff(64, 3, 60);
+		stream.Loop.Events[3] = MidiEvent{96u, 0xb3u, 64u, 23u};
 		auto& lane = stream.Loop.AutomationLanes[0];
 		lane.MatchKey = midi::AutomationMapping::MakeEditorMatchKey();
 		lane.SavedTarget.Scope = "station";
@@ -1065,7 +1067,13 @@ TEST(IoSessionExporter, MixedTakeReloadsTheRemainingKindWithItsMediaAndAutomatio
 		ASSERT_TRUE(take->RestoreMidiFromExport(midiState));
 		take->CommitChanges();
 		station->AddTake(take);
+		auto sibling = IoSessionExporterTest::MakeTake("sibling");
+		sibling->AddLoop(IoSessionExporterTest::MakeAudioLoop(256, 0, 8, .001f));
+		sibling->CommitChanges();
+		station->AddTake(sibling);
 		station->CommitChanges();
+		ASSERT_TRUE(station->ReorderTakes(station->LoopTakeRevision(), station->TakeDisplayRevision(),
+			{sibling->Id(), take->Id()}));
 		auto edit = keepMidi ? take->PrepareChildRemoval({loop}, {}) :
 			take->PrepareChildRemoval({}, {take->GetMidiLoops().front()});
 		ASSERT_TRUE(edit && station->RemoveChildren(take, *edit));
@@ -1088,7 +1096,10 @@ TEST(IoSessionExporter, MixedTakeReloadsTheRemainingKindWithItsMediaAndAutomatio
 		ASSERT_TRUE(loaded);
 		(*loaded)->SetupBuffers(64);
 		(*loaded)->CommitChanges();
-		ASSERT_EQ(1u, (*loaded)->GetLoopTakes().size());
+		ASSERT_EQ(2u, (*loaded)->GetLoopTakes().size());
+		ASSERT_EQ(2u, (*loaded)->GetLoopTakesInDisplayOrder().size());
+		EXPECT_EQ(sibling->Id(), (*loaded)->GetLoopTakesInDisplayOrder().front()->Id());
+		EXPECT_EQ(take->Id(), (*loaded)->GetLoopTakes().front()->Id());
 		auto restored = (*loaded)->GetLoopTakes().front();
 		EXPECT_EQ(keepMidi, restored->GetLoops().empty());
 		EXPECT_EQ(!keepMidi, restored->GetMidiLoops().empty());
@@ -1100,7 +1111,12 @@ TEST(IoSessionExporter, MixedTakeReloadsTheRemainingKindWithItsMediaAndAutomatio
 			EXPECT_EQ(stream.Id, result.Streams.front().Id);
 			EXPECT_EQ(stream.Device, result.Streams.front().Device);
 			EXPECT_EQ(stream.Channel, result.Streams.front().Channel);
-			EXPECT_EQ(2u, result.Streams.front().Loop.EventCount);
+			const auto& events = result.Streams.front().Loop;
+			ASSERT_EQ(4u, events.EventCount);
+			EXPECT_TRUE(events.Events[1].IsSustain());
+			EXPECT_EQ(87u, events.Events[1].data2);
+			EXPECT_TRUE(events.Events[2].IsNoteOff());
+			EXPECT_EQ(23u, events.Events[3].data2);
 			const auto& retained = result.Streams.front().Loop.AutomationLanes[0];
 			ASSERT_EQ(1u, retained.PointCount);
 			EXPECT_EQ("offline", retained.SavedTarget.PluginId);
@@ -1831,7 +1847,13 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	take->AddLoop(leaf);
 	take->CommitChanges();
 	station->AddTake(take);
+	const auto last = IoSessionExporterTest::MakeTake("last-take");
+	last->AddLoop(IoSessionExporterTest::MakeAudioLoop(128u, 1u, 37u, 0.005f));
+	last->CommitChanges();
+	station->AddTake(last);
 	station->CommitChanges();
+	const std::vector<std::string> display{last->Id(), take->Id()};
+	ASSERT_TRUE(station->ReorderTakes(station->LoopTakeRevision(), station->TakeDisplayRevision(), display));
 
 	auto pass = chain->Freeze().Prepare({128u, 1u, leaf->AudioSourceGeneration()}, 1u, 8192u);
 	ASSERT_TRUE(pass);
@@ -1862,10 +1884,29 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	std::ifstream manifest(dir.Path / "session.jam");
 	std::stringstream contents;
 	contents << manifest.rdbuf();
+	const auto manifestText = contents.str();
 	const auto jam = io::JamFile::FromStream(std::move(contents));
 	ASSERT_TRUE(jam);
 	EXPECT_EQ(1u, jam->FormatMajor);
-	const auto& saved = jam->Stations.at(0).LoopTakes.at(0).Loops.at(0);
+	const auto& bus = jam->Stations.at(0);
+	EXPECT_EQ(display, bus.TakeDisplayOrder);
+	EXPECT_EQ(take->Id(), bus.LoopTakes.at(0).Id);
+	EXPECT_EQ(last->Id(), bus.LoopTakes.at(1).Id);
+	const auto start = manifestText.find("\"takeDisplayOrder\"");
+	ASSERT_NE(std::string::npos, start);
+	const auto end = manifestText.find("],", start);
+	ASSERT_NE(std::string::npos, end);
+	for (const auto replacement : {"", R"("takeDisplayOrder":["last-take"],)",
+		R"("takeDisplayOrder":["last-take","last-take"],)", R"("takeDisplayOrder":["last-take","missing"],)"})
+	{
+		auto text = manifestText;
+		text.replace(start, end + 2 - start, replacement);
+		const auto legacy = io::JamFile::FromStream(std::stringstream(text));
+		ASSERT_TRUE(legacy);
+		EXPECT_TRUE(legacy->Stations.at(0).TakeDisplayOrder.empty());
+		EXPECT_EQ(2u, legacy->Stations.at(0).LoopTakes.size());
+	}
+	const auto& saved = bus.LoopTakes.at(0).Loops.at(0);
 	ASSERT_TRUE(io::FreezeFile::Present(saved.VstChain));
 	EXPECT_FALSE(io::FreezeFile::Read(saved.VstChain, "wrong", dir.Path.wstring()));
 	auto unsafe = saved.VstChain;
@@ -1891,6 +1932,8 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	const auto restoredBus = engine::FreezeOperation::StationChain(**restored);
 	ASSERT_TRUE(restoredBus && restoredBus->Freeze().Frozen());
 	EXPECT_FALSE(restoredBus->Freeze().Current()->Incomplete);
+	EXPECT_EQ(last->Id(), (*restored)->GetLoopTakesInDisplayOrder().at(0)->Id());
+	EXPECT_EQ(take->Id(), (*restored)->GetLoopTakes().at(restoredBus->Freeze().Layout().TakeIndex)->Id());
 	EXPECT_TRUE(restoredBus->Freeze().Layout().Grouped);
 	EXPECT_EQ(layout.Step, restoredBus->Freeze().Layout().Step);
 	EXPECT_EQ(busPass->Audio.Origin, restoredBus->Freeze().Current()->Audio.Origin);
@@ -1932,6 +1975,10 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	float* channels[]{&sample};
 	ASSERT_TRUE(damaged->Freeze().Read(channels, 1, 0., {}));
 	EXPECT_EQ(0.0f, sample);
+	actions::TriggerAction overdub;
+	overdub.ActionType = actions::TriggerAction::TRIGGER_OVERDUB_START;
+	overdub.InputChannels = {0u};
+	EXPECT_EQ(last->Id(), (*restored)->OnAction(overdub).SourceId);
 }
 
 TEST(IoSessionExporter, AutomationUsesCompactedLoopsAndStagedSlotsWithOneStateRead)

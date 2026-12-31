@@ -7,6 +7,7 @@
 #include <array>
 #include <limits>
 #include <memory>
+#include <span>
 #include <vector>
 #include <mutex>
 #include <atomic>
@@ -48,6 +49,7 @@ namespace audio
 		// Stations again after this boundary, without changing rig membership.
 		std::vector<std::uint64_t> MaterialGenerations;
 		std::uint64_t TopologyRevision = 0u;
+		std::vector<const engine::Station*> RecordedMasterCandidates;
 	};
 
 	class AudioHost
@@ -330,7 +332,10 @@ namespace audio
 			unsigned int sampleRate,
 			const std::vector<std::shared_ptr<engine::Station>>* stations,
 			utils::Timer* timingClock) noexcept;
-		const std::vector<std::shared_ptr<engine::Station>>* _SelectStationsForCallback() const noexcept;
+		const std::vector<std::shared_ptr<engine::Station>>* _SelectStationsForCallback(
+			std::span<const engine::Station* const>* recordedMasterCandidates = nullptr) const noexcept;
+		void _AdoptRecordedMasterReferenceAtAudioBoundary(
+			std::span<const engine::Station* const> candidates) noexcept;
 		void ApplyPendingRigSnapshotAtAudioBoundary() noexcept;
 		void ApplyPendingGroupMuteAtAudioBoundary() noexcept;
 		void ApplyBorrowedGroupMuteAtAudioBoundary(const engine::GroupMuteApplication* application) noexcept;

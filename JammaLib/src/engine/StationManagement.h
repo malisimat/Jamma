@@ -59,7 +59,7 @@ namespace engine
 		}
 		static size_t LocalCount(const std::vector<std::shared_ptr<Station>>& stations)
 		{ return std::count_if(stations.begin(), stations.end(), [](const auto& s) { return s && !s->IsRemote(); }); }
-		void Cancel() { Targets.clear(); Ids.clear(); Scope.clear(); Revision = 0u; }
+		void Cancel() { Targets.clear(); Ids.clear(); Scope.clear(); Revision = 0u; Reordering = NeedsConfirmation = false; }
 		void Finish()
 		{
 			Candidate.reset();
@@ -75,6 +75,7 @@ namespace engine
 		Contents Scope;
 		size_t ReceiverIndex = 0u;
 		bool ReceiverRequested = false;
+		bool Reordering = false;
 		std::uint64_t Revision = 0u;
 		RigCoordinator::SnapshotPtr Candidate;
 		std::shared_ptr<Station> Added;

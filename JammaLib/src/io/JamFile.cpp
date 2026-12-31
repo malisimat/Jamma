@@ -18,6 +18,7 @@
 #include <limits>
 #include <filesystem>
 #include <regex>
+#include <set>
 #include <string>
 #include <type_traits>
 #include "../utils/MathUtils.h"
@@ -1065,6 +1066,16 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 			ss << formatDouble(station.BusLevels[busIndex]);
 		}
 		ss << "],";
+		if (!station.TakeDisplayOrder.empty() && station.TakeDisplayOrder.size() <= MaxTakesPerStation)
+		{
+			ss << quoted("takeDisplayOrder") << ":[";
+			for (size_t i = 0; i < station.TakeDisplayOrder.size(); ++i)
+			{
+				if (i) ss << ",";
+				ss << quoted(station.TakeDisplayOrder[i]);
+			}
+			ss << "],";
+		}
 		if (!station.StereoLinks.empty())
 			ss << quoted("stereoLinks") << ":" << stereoLinksToJson(station.StereoLinks) << ",";
 		if (!station.DisabledAutoLinks.empty())
@@ -1510,6 +1521,15 @@ std::optional<JamFile::Station> JamFile::Station::FromJson(const Json::JsonPart&
 		for (const auto& object : *takes)
 			if (auto take = LoopTake::FromJson(object)) station.LoopTakes.push_back(std::move(*take));
 			else if (Json::Field(object, "stereoLinks")) return std::nullopt;
+	}
+	// A bad layout is recoverable metadata. Never reject or truncate material.
+	if (const auto order = Json::Array<std::string>(Json::Field(json, "takeDisplayOrder"));
+		order && order->size() <= MaxTakesPerStation && order->size() == station.LoopTakes.size())
+	{
+		std::set<std::string> ids;
+		for (const auto& take : station.LoopTakes) if (!take.Id.empty()) ids.insert(take.Id);
+		if (std::all_of(order->begin(), order->end(), [&](const auto& id) { return ids.erase(id) == 1u; }))
+			station.TakeDisplayOrder = *order;
 	}
 	if (!Reader::ValidStationStereo(station)) return std::nullopt;
 	station.StationPhaseOffsetSamps = Reader::Offset(json, "stationphaseoffsetsamps");

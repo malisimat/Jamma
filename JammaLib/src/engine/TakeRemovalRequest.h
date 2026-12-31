@@ -28,7 +28,7 @@ namespace engine
 			TakeRemovalRequest request{owner, take, owner->Id(), take->Id()};
 			request.Children = Inventory(*take);
 			request.Recording = take->IsArmed() || take->HasPendingTriggerCapture();
-			const auto& takes = owner->GetLoopTakes();
+			const auto& takes = owner->GetLoopTakesInDisplayOrder();
 			request.Label = "Station " + std::to_string(std::ranges::find(stations, owner) - stations.begin() + 1) +
 				" / take " + std::to_string(std::ranges::find(takes, take) - takes.begin() + 1);
 			return request;

@@ -43,6 +43,7 @@ namespace engine
 		void PublishRig(std::shared_ptr<const RigSnapshot> rig);
 		std::shared_ptr<const View> Applied() const noexcept { return _applied.load(std::memory_order_acquire); }
 		bool Toggle(std::uint64_t revision, const std::string& id);
+		bool CanReorderRig(std::uint64_t revision);
 		bool PrepareRigChange(std::uint64_t nextRevision);
 		void Pump(const std::function<void(const RigSnapshot&)>& quiescentBoundary = {});
 		void RetirePointers();
@@ -51,6 +52,8 @@ namespace engine
 			TriggerInputDomain domain, bool reset);
 		bool Route(std::uint64_t revision, TriggerInputDomain domain, const PhysicalEdge& edge,
 			bool allowPress, bool gateOpen, const NormalDispatch& normal, const NormalDispatch& normalPress = {});
+		void ReleaseQuarantinedBeforeReorder(std::uint64_t revision, std::uint64_t eventRevision,
+			const PhysicalEdge& edge);
 		void RunNormal(std::uint64_t revision, const std::function<void()>& normal);
 		actions::ActionResult Direct(const std::shared_ptr<Trigger>& instance, bool activate,
 			std::uint64_t revision, const actions::TouchAction& action, bool gateOpen);
@@ -75,6 +78,7 @@ namespace engine
 			std::string Device;
 			unsigned int PhysicalValue;
 			TriggerControl Control;
+			std::uint64_t PressRevision;
 			std::vector<TriggerBinding> Releases;
 			std::vector<NormalDestination> NormalRecipients;
 			Batch* Admitted = nullptr;
@@ -91,7 +95,6 @@ namespace engine
 		};
 
 		static std::int64_t TimeUsec(const base::Action& action);
-		static const RigManualBinding* _Press(const PhysicalEdge& edge, const std::vector<RigManualBinding>* candidates);
 		static bool _MatchesRelease(const Hold& hold, const TriggerBinding& release, const PhysicalEdge& edge);
 		Batch* _Prepare(std::optional<std::int64_t> previousRelease = {}, const PhysicalEdge* press = nullptr);
 		bool _Queue(Batch& batch, TriggerControl control, TriggerEdge edge,

@@ -102,7 +102,7 @@ GuiHud::GuiHud(GuiHudParams params) :
 	SetSize(params.Size);
 }
 
-void GuiHud::Draw(base::DrawContext& ctx)
+void GuiHud::DrawStationSockets(base::DrawContext& ctx)
 {
 	if (!_isVisible)
 		return;
@@ -116,6 +116,44 @@ void GuiHud::Draw(base::DrawContext& ctx)
 	if (_triggerList)
 		_triggerList->ComputeLayout();
 	_UpdateRoutingEditPresentation();
+
+	auto& glCtx = dynamic_cast<GlDrawContext&>(ctx);
+	const auto pos = Position();
+	glCtx.PushMvp(glm::translate(glm::mat4(1.0f), glm::vec3(pos.X, pos.Y, 0.0f)));
+	auto controlsOpacity = ctx.WithOpacity(1.0f - _editModeAlpha);
+	const auto& presentation = _PresentedCables();
+	const auto& cables = presentation.Cables;
+	for (const auto& socket : std::span(presentation.Endpoints).subspan(presentation.StationEndpointStart))
+	{
+		if (socket.TriggerIndex) continue;
+		const bool revealed = _cableRevealHeld || (_loopEditorMode && std::any_of(cables.begin(), cables.end(),
+			[this, &socket](const auto& cable) {
+				return cable.Finish.StationIndex == socket.StationIndex && _CableVisible(cable);
+			}));
+		_stationSocketIcon->SetVisible(!_loopEditorMode || revealed);
+		_stationSocketIcon->SetPosition({ socket.Position.X - static_cast<int>(_SocketSize / 2u),
+			socket.Position.Y - static_cast<int>(_SocketSize / 2u) });
+		const bool highlighted = _hoveredCableEndpoint && !_hoveredCableRoute &&
+			_hoveredCableEndpoint->Kind == CableInteraction::EndpointKind::Station &&
+			_hoveredCableEndpoint->StationIndex == socket.StationIndex;
+		const bool snapped = _cableDrag && _cableDrag->Snap &&
+			_cableDrag->Snap->Kind == CableInteraction::EndpointKind::Station &&
+			_cableDrag->Snap->StationIndex == socket.StationIndex;
+		_stationSocketIcon->SetHighlighted(highlighted || snapped);
+		_stationSocketIcon->Draw(ctx);
+	}
+
+	// Connected plugs must stay on the same layer as their station sockets.
+	for (const auto& cable : cables)
+		if (cable.Finish.Kind == CableInteraction::EndpointKind::Station && (!_loopEditorMode || _CableVisible(cable)))
+			_DrawCableEnd(ctx, cable, CableInteraction::End::Finish);
+	glCtx.PopMvp();
+}
+
+void GuiHud::Draw(base::DrawContext& ctx, std::optional<size_t> draggedTrigger)
+{
+	if (!_isVisible)
+		return;
 
 	for (std::size_t i = 0u; i < _inputVus.size() && i < _sourceWidgets.size(); ++i)
 	{
@@ -133,8 +171,14 @@ void GuiHud::Draw(base::DrawContext& ctx)
 
 	{
 		auto controlsOpacity = ctx.WithOpacity(1.0f - _editModeAlpha);
+		// Defer only the grabbed card. The stack keeps its layout and routing order.
+		if (draggedTrigger && (*draggedTrigger >= _triggerCards.size() || !_triggerCards[*draggedTrigger]->IsVisible()))
+			draggedTrigger.reset();
+		const auto dragged = draggedTrigger ? _triggerCards[*draggedTrigger].get() : nullptr;
+		if (dragged) dragged->SetVisible(false);
 		for (auto& child : _children)
 			if (child != _statusPanel) child->Draw(ctx);
+		if (dragged) dragged->SetVisible(true);
 
 		_DrawCables(ctx);
 
@@ -157,17 +201,7 @@ void GuiHud::Draw(base::DrawContext& ctx)
 		};
 		drawSourceOverlays(_topAudioScroll, io::RigFileRouting::SourceKind::Adc);
 		drawSourceOverlays(_topMidiScroll, io::RigFileRouting::SourceKind::Midi);
-		if (_triggerScroll)
-		{
-			const auto clip = _ContentClip(_triggerScroll);
-			glCtx.PushScissorRect({ clip.Left, clip.Bottom }, {
-				static_cast<unsigned int>(clip.Right - clip.Left), static_cast<unsigned int>(clip.Top - clip.Bottom) });
-			for (const auto& card : _triggerCards)
-				for (auto* control : card->OverlayControls())
-					_DrawOverlayElement(ctx, *control);
-			glCtx.PopScissorRect();
-		}
-		_DrawCableSockets(ctx);
+		_DrawPanelOverlays(ctx, draggedTrigger);
 		_LayoutCableMonitors();
 		_cableMonitors.Draw(ctx);
 	}
@@ -487,6 +521,15 @@ void GuiHud::_RebuildPanels()
 	const int previousAudioOffset = _topAudioScroll ? _topAudioScroll->ScrollOffset() : 0;
 	const int previousMidiOffset = _topMidiScroll ? _topMidiScroll->ScrollOffset() : 0;
 	const bool revealNewest = _revealNewestTrigger;
+	// Scroll content is hosted outside the normal child tree. Retire
+	// outgoing card callbacks and their parent links on the window owner.
+	for (const auto& panel : _children) panel->ReleaseResources();
+	for (const auto& scroll : {_triggerScroll, _topAudioScroll, _topMidiScroll})
+		if (scroll && scroll->Content())
+		{
+			scroll->Content()->DetachGuiOwnershipForRetirement();
+			scroll->SetContent({});
+		}
 	_sourceWidgets.clear();
 	_stereoLinkWidgets.clear();
 	_stereoLinkReceivers.clear();
@@ -504,6 +547,8 @@ void GuiHud::_RebuildPanels()
 	_addTriggerButton.reset();
 	_routingStatusLabel.reset();
 	_lastRoutingEditAvailability.reset();
+	// Each rebuilt panel owns a tree of children with strong parent links.
+	for (const auto& panel : _children) panel->DetachGuiOwnershipForRetirement();
 	_children.clear();
 
 	_BuildPanels();
@@ -571,7 +616,9 @@ void GuiHud::SetRoutingConfig(unsigned int audioInputCount,
 {
 	if (_displayedRevision != 0u && _displayedRevision != routing.Revision)
 	{
-		_CancelCableDrag();
+		ClearPointerState();
+		_editedCableTrigger.reset();
+		_overdubSourceHints.clear();
 		_deleteTriggerIndex.reset();
 		if (_popupManager)
 		{
@@ -983,7 +1030,7 @@ void GuiHud::PrepareOverdubSourcesLocked(const std::shared_ptr<engine::Trigger>&
 		if (source)
 			if (const auto station = std::dynamic_pointer_cast<engine::Station>(source->Parent()))
 			{
-				const auto& takes = station->GetLoopTakes();
+				const auto& takes = station->GetLoopTakesInDisplayOrder();
 				const auto found = std::find(takes.begin(), takes.end(), source);
 				if (found != takes.end()) label = "Next take " + std::to_string(std::distance(takes.begin(), found) + 1);
 			}
@@ -1159,59 +1206,31 @@ std::span<const CableInteraction::Endpoint> GuiHud::_PickableCableSockets(const 
 	return _loopEditorMode ? endpoints.first(presentation.StationEndpointStart) : endpoints;
 }
 
-void GuiHud::_DrawCableSockets(base::DrawContext& ctx)
+void GuiHud::_DrawCableEnd(base::DrawContext& ctx, const CableInteraction::Cable& cable, CableInteraction::End end)
 {
-	const auto& presentation = _PresentedCables();
-	const auto& cables = presentation.Cables;
-	for (const auto& socket : std::span(presentation.Endpoints).subspan(presentation.StationEndpointStart))
+	const auto& endpoint = end == CableInteraction::End::Start ? cable.Start : cable.Finish;
+	const auto selected = _hoveredCableEnd == end && _hoveredCableRoute == cable.Route;
+	_cableEndIcon->SetSize(endpoint.Continuation ? Size2d{ 8u, 3u } : Size2d{ _CableEndSize, _CableEndSize });
+	_cableEndIcon->SetTint(endpoint.Continuation ? glm::vec3(0.55f, 0.60f, 0.65f) : cable.Route.Kind == CableInteraction::RouteKind::Capture
+		? glm::vec3(0.86f, 0.24f, 0.26f) : glm::vec3(0.92f, 0.79f, 0.20f));
+	_cableEndIcon->SetHighlighted(selected && !endpoint.Continuation);
+	const auto iconSize = _cableEndIcon->GetSize();
+	auto iconPos = Position2d{ endpoint.Position.X - static_cast<int>(iconSize.Width / 2u),
+		endpoint.Position.Y - static_cast<int>(iconSize.Height / 2u) };
+	if (endpoint.Continuation && endpoint.HitBounds)
 	{
-		if (socket.TriggerIndex) continue;
-		const bool revealed = _cableRevealHeld || (_loopEditorMode && std::any_of(cables.begin(), cables.end(),
-			[this, &socket](const auto& cable) {
-				return cable.Finish.StationIndex == socket.StationIndex && _CableVisible(cable);
-			}));
-		_stationSocketIcon->SetVisible(!_loopEditorMode || revealed);
-		_stationSocketIcon->SetPosition({ socket.Position.X - static_cast<int>(_SocketSize / 2u),
-			socket.Position.Y - static_cast<int>(_SocketSize / 2u) });
-		const bool highlighted = _hoveredCableEndpoint && !_hoveredCableRoute &&
-			_hoveredCableEndpoint->Kind == CableInteraction::EndpointKind::Station &&
-			_hoveredCableEndpoint->StationIndex == socket.StationIndex;
-		const bool snapped = _cableDrag && _cableDrag->Snap &&
-			_cableDrag->Snap->Kind == CableInteraction::EndpointKind::Station &&
-			_cableDrag->Snap->StationIndex == socket.StationIndex;
-		_stationSocketIcon->SetHighlighted(highlighted || snapped);
-		_stationSocketIcon->Draw(ctx);
+		const auto bounds = *endpoint.HitBounds;
+		iconPos.X = std::clamp(iconPos.X, bounds.Left, std::max(bounds.Left, bounds.Right - static_cast<int>(iconSize.Width)));
+		iconPos.Y = std::clamp(iconPos.Y, bounds.Bottom, std::max(bounds.Bottom, bounds.Top - static_cast<int>(iconSize.Height)));
 	}
+	_cableEndIcon->SetPosition(iconPos);
+	_cableEndIcon->Draw(ctx);
+}
 
-	const auto drawEnd = [this, &ctx](const CableInteraction::Cable& cable, CableInteraction::End end)
-	{
-		const auto& endpoint = end == CableInteraction::End::Start ? cable.Start : cable.Finish;
-		const auto selected = _hoveredCableEnd == end && _hoveredCableRoute == cable.Route;
-		_cableEndIcon->SetSize(endpoint.Continuation ? Size2d{ 8u, 3u } : Size2d{ _CableEndSize, _CableEndSize });
-		_cableEndIcon->SetTint(endpoint.Continuation ? glm::vec3(0.55f, 0.60f, 0.65f) : cable.Route.Kind == CableInteraction::RouteKind::Capture
-			? glm::vec3(0.86f, 0.24f, 0.26f) : glm::vec3(0.92f, 0.79f, 0.20f));
-		_cableEndIcon->SetHighlighted(selected && !endpoint.Continuation);
-		const auto iconSize = _cableEndIcon->GetSize();
-		auto iconPos = Position2d{ endpoint.Position.X - static_cast<int>(iconSize.Width / 2u),
-			endpoint.Position.Y - static_cast<int>(iconSize.Height / 2u) };
-		if (endpoint.Continuation && endpoint.HitBounds)
-		{
-			const auto bounds = *endpoint.HitBounds;
-			iconPos.X = std::clamp(iconPos.X, bounds.Left, std::max(bounds.Left, bounds.Right - static_cast<int>(iconSize.Width)));
-			iconPos.Y = std::clamp(iconPos.Y, bounds.Bottom, std::max(bounds.Bottom, bounds.Top - static_cast<int>(iconSize.Height)));
-		}
-		_cableEndIcon->SetPosition(iconPos);
-		_cableEndIcon->Draw(ctx);
-	};
-	for (const auto& cable : cables)
-	{
-		// Plugs indicate connections even when curves cannot be edited.
-		if ((!_loopEditorMode || _CableVisible(cable)) &&
-			cable.Finish.Kind != CableInteraction::EndpointKind::TriggerInput &&
-			cable.Finish.Kind != CableInteraction::EndpointKind::TriggerOutput)
-			drawEnd(cable, CableInteraction::End::Finish);
-	}
-	const auto drawSourceEnds = [this, &ctx, &cables, &drawEnd](const std::shared_ptr<GuiScrollPanel>& scroll,
+void GuiHud::_DrawPanelOverlays(base::DrawContext& ctx, std::optional<size_t> draggedTrigger)
+{
+	const auto& cables = _PresentedCables().Cables;
+	const auto drawSourceEnds = [this, &ctx, &cables](const std::shared_ptr<GuiScrollPanel>& scroll,
 		CableInteraction::EndpointKind kind)
 	{
 		if (!scroll)
@@ -1222,7 +1241,7 @@ void GuiHud::_DrawCableSockets(base::DrawContext& ctx)
 			static_cast<unsigned int>(clip.Right - clip.Left), static_cast<unsigned int>(clip.Top - clip.Bottom) });
 		for (const auto& cable : cables)
 			if (cable.Start.Kind == kind)
-				drawEnd(cable, CableInteraction::End::Start);
+				_DrawCableEnd(ctx, cable, CableInteraction::End::Start);
 		glCtx.PopScissorRect();
 	};
 	drawSourceEnds(_topAudioScroll, CableInteraction::EndpointKind::AdcSource);
@@ -1233,14 +1252,29 @@ void GuiHud::_DrawCableSockets(base::DrawContext& ctx)
 		const auto clip = _ContentClip(_triggerScroll);
 		glCtx.PushScissorRect({ clip.Left, clip.Bottom }, {
 			static_cast<unsigned int>(clip.Right - clip.Left), static_cast<unsigned int>(clip.Top - clip.Bottom) });
-		for (const auto& cable : cables)
+		for (size_t i = 0; i < _triggerCards.size(); ++i)
 		{
-			if (cable.Start.Kind == CableInteraction::EndpointKind::TriggerInput ||
-				cable.Start.Kind == CableInteraction::EndpointKind::TriggerOutput)
-				drawEnd(cable, CableInteraction::End::Start);
-			if (cable.Finish.Kind == CableInteraction::EndpointKind::TriggerInput ||
-				cable.Finish.Kind == CableInteraction::EndpointKind::TriggerOutput)
-				drawEnd(cable, CableInteraction::End::Finish);
+			if (i == draggedTrigger) continue;
+			for (auto* control : _triggerCards[i]->OverlayControls())
+				_DrawOverlayElement(ctx, *control);
+		}
+		const auto drawTriggerPlugs = [&](bool foreground) {
+			for (const auto& cable : cables)
+			{
+				if ((draggedTrigger == cable.Route.TriggerIndex) != foreground) continue;
+				if (cable.Start.Kind == CableInteraction::EndpointKind::TriggerInput ||
+					cable.Start.Kind == CableInteraction::EndpointKind::TriggerOutput)
+					_DrawCableEnd(ctx, cable, CableInteraction::End::Start);
+				if (cable.Finish.Kind == CableInteraction::EndpointKind::TriggerInput ||
+					cable.Finish.Kind == CableInteraction::EndpointKind::TriggerOutput)
+					_DrawCableEnd(ctx, cable, CableInteraction::End::Finish);
+			}
+		};
+		drawTriggerPlugs(false);
+		if (draggedTrigger)
+		{
+			_DrawOverlayElement(ctx, *_triggerCards[*draggedTrigger]);
+			drawTriggerPlugs(true);
 		}
 		glCtx.PopScissorRect();
 	}
@@ -2151,4 +2185,77 @@ void GuiHud::SetPerformanceGroupFeedback(const std::string& text)
 	else if (!text.empty()) _routingStatusLabel->SetString(text);
 	else if (!_quantisationFeedback.empty()) _routingStatusLabel->SetString(_quantisationFeedback);
 	else _lastRoutingEditAvailability.reset();
+}
+
+void GuiHud::ShowMoveGrips(bool show)
+{
+	_showMoveGrips = show && _triggerCards.size() > 1 && _displayedRevision == CurrentRigRevision();
+	for (const auto& card : _triggerCards) card->Grip()->SetVisible(_showMoveGrips);
+}
+
+std::optional<int> GuiHud::TriggerGripAt(Position2d point) const
+{
+	if (!_showMoveGrips || !IsVisible() || !IsEnabled() || !_triggerRail || !_triggerRail->IsVisible() ||
+		!TriggerViewport().Contains(point)) return {};
+	const auto hit = std::find_if(_triggerCards.begin(), _triggerCards.end(), [&](const auto& card) {
+		const auto& grip = card->Grip();
+		return card->IsVisible() && grip->IsVisible() && grip->HitTest(grip->GlobalToLocal(point));
+	});
+	if (hit == _triggerCards.end()) return {};
+	return static_cast<int>(hit - _triggerCards.begin());
+}
+
+std::shared_ptr<GuiMoveGrip> GuiHud::TriggerGrip(size_t index) const
+{
+	return index < _triggerCards.size() ? _triggerCards[index]->Grip() : nullptr;
+}
+
+bool GuiHud::CaptureTriggerMove(Position2d point, MoveGesture::Request& request, int& grabbed) const
+{
+	const auto hit = TriggerGripAt(point);
+	if (!hit) return false;
+	if (_displayedRevision != CurrentRigRevision() || _triggerCards.size() != _displayedRig.Triggers.size() ||
+		_triggers.size() != _triggerCards.size()) return true; // Consume the stale grip without arming.
+	grabbed = *hit;
+	request.List = MoveGesture::Kind::Triggers;
+	const auto manual = _manualSelection ? _manualSelection() : nullptr;
+	for (size_t i = 0; i < _triggerCards.size(); ++i)
+	{
+		const auto& id = _displayedRig.Triggers[i].Id;
+		const bool selected = manual && manual->RigRevision == _displayedRevision &&
+			std::find(manual->Selected.begin(), manual->Selected.end(), id) != manual->Selected.end();
+		const auto& grip = _triggerCards[i]->Grip();
+		const int centre = grip->GlobalPosition().Y + static_cast<int>(grip->GetSize().Height / 2);
+		request.Items.push_back({id, _triggers[i], -static_cast<float>(centre), selected});
+	}
+	return true;
+}
+
+bool GuiHud::MatchesTriggerMove(const MoveGesture::Request& request) const
+{
+	if (_displayedRevision != request.RigRevision || _triggers.size() != request.Items.size() ||
+		_displayedRig.Triggers.size() != request.Items.size()) return false;
+	for (size_t i = 0; i < _triggers.size(); ++i)
+		if (_displayedRig.Triggers[i].Id != request.Items[i].Id || _triggers[i].expired() ||
+			_triggers[i].lock() != request.Items[i].Owner.lock()) return false;
+	return true;
+}
+
+void GuiHud::PreviewTriggerMove(const std::vector<float>& offsets)
+{
+	if (!_triggerList || offsets.size() != _triggerCards.size()) return;
+	// Stack layout can run again during resource initialisation. Offset the
+	// card's presented position so its socket children follow every layout.
+	const int spacing = TriggerCard::Height + _RightRailSpacing;
+	for (size_t i = 0; i < offsets.size(); ++i)
+		_triggerCards[i]->SetPreviewOffset(-static_cast<int>(std::lround(offsets[i] * spacing)));
+	_InvalidateCableGeometry();
+	_cablesDirty = true;
+}
+
+int GuiHud::ScrollTriggers(int pixels)
+{
+	const int before = _triggerScroll->ScrollOffset();
+	_triggerScroll->SetScrollOffset(before + pixels);
+	return _triggerScroll->ScrollOffset() - before;
 }

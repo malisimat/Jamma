@@ -1235,7 +1235,7 @@ void MidiLoop::FlushHeldNotes(std::uint32_t atGlobalSample, IMidiSink& sink,
 	if (policy == HeldFlushPolicy::All) _pedalChaseNeeded = true;
 	if (policy == HeldFlushPolicy::All)
 		for (auto channel = 0u; channel < 16u; ++channel)
-			if (_sustainHeld.test(channel))
+			if (_sustainHeld.test(channel) && !_pendingSustainReleases.test(channel))
 			{
 				if (sink.TryOnVoiceEvent({atGlobalSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, 0u}, { .PairedPedalRelease = true }))
 				{

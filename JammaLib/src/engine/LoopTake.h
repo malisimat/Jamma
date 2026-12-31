@@ -166,6 +166,14 @@ namespace engine
 		virtual void EndMultiWrite(unsigned int numSamps,
 			bool updateIndex,
 			Audible::AudioSourceType source) override;
+		bool HasMovePreview() const noexcept { return _movePreview != 0; }
+		void SetMovePreview(float offset) noexcept { _movePreview = offset; }
+		utils::Position3d ModelPosition() const override
+		{
+			auto p = base::Moveable::ModelPosition();
+			p.Y += _movePreview;
+			return p;
+		}
 		virtual void SetSelectDepth(base::SelectDepth depth) override;
 		using Jammable::OnAction;
 		virtual actions::ActionResult OnAction(actions::GuiAction action) override;
@@ -593,6 +601,7 @@ namespace engine
 		void SetMidiBaseGrid(std::uint32_t interval, std::uint32_t divisions) noexcept;
 		void SetTransportMidiBaseGrid(std::uint32_t interval, std::uint32_t divisions, double masterRecordingRate) noexcept;
 		bool IsCompletedRecording() const noexcept;
+		bool IsCompletedRecordingAtAudioBoundary(const RenderState& render) const noexcept;
 		void SetRemoteMidiQuantisationGrid(const RemoteTransportGeometry& geometry,
 			std::int64_t originSamps, unsigned long legacySourceLength = 0ul) noexcept;
 		void SetRackVisibility(bool visible);
@@ -722,6 +731,7 @@ namespace engine
 			base::AudioSource::AudioSourceType source) const;
 
 	private:
+		float _movePreview = 0.0f; // UI only, shared by drawing, picking and rack projection.
 		void _ApplyAudioPhaseOffset() noexcept;
 		static unsigned long _NormalizeLoopIndex(long long index, unsigned long loopLength) noexcept;
 		static unsigned long _InitialMidiPlayIndex(unsigned long loopLength,

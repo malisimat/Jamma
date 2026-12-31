@@ -791,7 +791,9 @@ namespace io
 
 				std::optional<ExportAutomationTargets> stationTargets;
 
-				const auto& takes = station->GetLoopTakes();
+				auto ordered = station->CopyTakesForExport();
+				if (!ordered) { appendError("Take membership changed. Retry saving the Jam."); return false; }
+				const auto& takes = ordered->Storage;
 				for (std::size_t takeIndex = 0u; takeIndex < takes.size(); ++takeIndex)
 				{
 					const auto& take = takes[takeIndex];
@@ -981,6 +983,14 @@ namespace io
 						FreezeFile::Children(jamTake))) return false;
 					jamStation.LoopTakes.push_back(std::move(jamTake));
 				}
+
+				if (ordered->Generation != station->LoopTakeRevision())
+				{ appendError("Take membership changed. Retry saving the Jam."); return false; }
+				std::erase_if(ordered->Display, [&](const auto& id) {
+					return std::ranges::find(jamStation.LoopTakes, id, &JamFile::LoopTake::Id) == jamStation.LoopTakes.end();
+				});
+				if (!std::ranges::equal(jamStation.LoopTakes, ordered->Display, std::ranges::equal_to{}, &JamFile::LoopTake::Id))
+					jamStation.TakeDisplayOrder = std::move(ordered->Display);
 
 				const auto busRack = engine::FreezeOperation::StationChain(*station);
 				const auto anchor = busRack ? busRack->Freeze().Layout().TakeIndex : 0u;
