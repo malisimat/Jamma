@@ -329,6 +329,7 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 	_target = row;
 	if (!prepareOnly)
 	{
+		if (_list || _picker) ClearPresentation();
 		_list = _picker = false;
 		_feedback.clear();
 		_input->Toggle();
@@ -506,7 +507,7 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 							(!_target->Played || t.Same(*_target)); }))
 				{ Cancel("Recording failed or empty"); return; }
 				if (_groupClosing) return;
-				if (_latest.size() > 1) { _picker = true; return; }
+				if (_latest.size() > 1) { if (!_picker) ClearPresentation(); _picker = true; return; }
 				_target = _latest.front();
 			}
 			if (!std::ranges::any_of(targets, [&](const auto& row) { return row.Same(*_target); }) ||
@@ -592,7 +593,7 @@ void ArpControls::Finish()
 	else Notify("No playable phrase - kept previous ARP");
 }
 
-void ArpControls::Open(const Target& row)
+void ArpControls::Open(Target row)
 {
 	if (!row.Live && !row.Current()) { Start(row, false); return; }
 	Cancel();
@@ -683,7 +684,7 @@ void ArpControls::GridAction(Tool hit)
 
 void ArpControls::Run(const Hit& hit)
 {
-	if (hit.Action == Command::Page) { _page = hit.Step; return; }
+	if (hit.Action == Command::Page) { _page = hit.Step; ClearPresentation(); return; }
 	if (hit.Action == Command::Live)
 	{
 		if (!std::ranges::any_of(_live, [&](const Target& t) { return t.Same(hit.Row); })) return;
@@ -697,7 +698,7 @@ void ArpControls::Run(const Hit& hit)
 	if (Active())
 	{
 		if (_picker && hit.Action == Command::Open && _target && hit.Row.Close == _target->Close)
-		{ _target = hit.Row; _picker = false; }
+		{ _target = hit.Row; _picker = false; ClearPresentation(); }
 		else if (hit.Action == Command::Quick)
 		{
 			if (Viewing()) Finish();
@@ -708,6 +709,7 @@ void ArpControls::Run(const Hit& hit)
 	if (hit.Action == Command::Streams)
 	{
 		Disarm();
+		ClearPresentation();
 		_filter = hit.Row.Take;
 		_page = 0;
 		_list = true;
@@ -717,7 +719,7 @@ void ArpControls::Run(const Hit& hit)
 	{
 		if (_latest.size() == 1) Start(_latest.front(), false);
 		else if (!_latest.empty() || !_rows.empty())
-		{ Disarm(); _picker = true; _page = 0; }
+		{ Disarm(); ClearPresentation(); _picker = true; _page = 0; }
 		return;
 	}
 	if (hit.Action == Command::Open &&

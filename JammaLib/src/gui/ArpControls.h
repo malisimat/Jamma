@@ -88,7 +88,7 @@ namespace gui
 		utils::Rect2d _closeBounds, _gridBounds;
 		void Notify(std::string message);
 		void Run(const Hit&);
-		void Open(const Target&);
+		void Open(Target);
 		void GridAction(Tool);
 		void LayoutTools();
 		void DrawTools(base::DrawContext&, utils::Position2d cursor);

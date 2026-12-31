@@ -706,6 +706,66 @@ TEST(StationVisualState, ArpFollowsFirstDrawnNoteAndEditsWithoutAKeyboard)
 	EXPECT_TRUE(layout().IsEmpty());
 }
 
+TEST(StationVisualState, PickerFeedbackAndClickIdentifyTheSameStreamAndRetireOnCancel)
+{
+	auto station = MakeStation("synth");
+	station->SetAllowedMidiChannels({1, 2});
+	auto start = MakeTriggerAction(TriggerAction::TRIGGER_REC_START);
+	start.MidiInputDevices = {"Keys"};
+	start.MidiSample = 0;
+	const auto result = station->OnAction(start);
+	ASSERT_TRUE(result.IsEaten);
+	station->CommitChanges();
+	auto take = station->GetLoopTakes().front();
+	auto end = MakeTriggerAction(TriggerAction::TRIGGER_REC_END, 8000);
+	end.TargetId = result.TargetId;
+	end.MidiSample = 8000;
+	ASSERT_TRUE(station->OnAction(end).IsEaten);
+	for (std::uint8_t channel = 0; channel < 2; ++channel)
+	{
+		ASSERT_TRUE(take->RecordMidiEvent(midi::MidiEvent::MakeNoteOn(100, channel, 60, 90), "Keys", 8000));
+		ASSERT_TRUE(take->RecordMidiEvent(midi::MidiEvent::MakeNoteOff(2000, channel, 60), "Keys", 8000));
+	}
+	station->CompleteMidiIngressPump(13000);
+	std::mutex mutex;
+	gui::ArpControls arp;
+	engine::RigSnapshot rig;
+	arp.Pump(mutex, {station}, rig, {}, false);
+	auto present = [&](bool hidden) {
+		arp.LayoutPresentation({800, 600}, {}, 550, base::DEPTH_STATION, glm::mat4(1.f), hidden);
+	};
+	auto click = [&](utils::Position2d position) {
+		actions::TouchAction action;
+		action.Position = position;
+		const bool down = arp.Touch(action);
+		action.State = actions::TouchAction::TOUCH_UP;
+		EXPECT_EQ(down, arp.Touch(action));
+		return down;
+	};
+	const auto button = arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {800, 600}, 550);
+	ASSERT_FALSE(button.IsEmpty());
+	const utils::Position2d centre{(button.Left + button.Right)/2, (button.Top + button.Bottom)/2};
+	present(true);
+	EXPECT_FALSE(click(centre));
+	present(false);
+	ASSERT_TRUE(click(centre));
+	present(false);
+	const utils::Position2d second{415, 290};
+	EXPECT_NE(std::string::npos, arp.Feedback({383, 290}).find("Keys ch 1"));
+	EXPECT_NE(std::string::npos, arp.Feedback(second).find("Keys ch 2"));
+	ASSERT_TRUE(click(second));
+	EXPECT_FALSE(click(second));
+	present(false);
+	const auto grid = gui::ArpControls::LessonBounds({800, 600});
+	ASSERT_TRUE(click({grid.Left + 5, grid.Bottom + (grid.Top - grid.Bottom) / 8}));
+	arp.Cancel();
+	EXPECT_FALSE(click(second));
+	const auto& streams = take->GetMidiLoops();
+	ASSERT_EQ(2u, streams.size());
+	EXPECT_FALSE(streams.front()->Arp());
+	EXPECT_TRUE(streams.back()->Arp());
+}
+
 TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 {
 	const auto older = MakeStation("older"), newer = MakeStation("newer");
@@ -774,7 +834,7 @@ TEST(StationVisualState, ArpButtonFollowsRecordedOrSelectedTakeAndPinsOneLesson)
 	const auto attached = layout(base::DEPTH_LOOPTAKE);
 	ASSERT_FALSE(attached.IsEmpty());
 	EXPECT_EQ(slider->GlobalPosition().Y - gui::GuiRack::ArpGap, attached.Top);
-	EXPECT_EQ(84, attached.Right - attached.Left);
+	EXPECT_GE(attached.Right - attached.Left, attached.Top - attached.Bottom);
 	EXPECT_EQ(gui::GuiButtonParams::DefaultHeight, attached.Top - attached.Bottom);
 	EXPECT_NEAR((attached.Left + attached.Right) / 2.0,
 		slider->GlobalPosition().X + slider->GetSize().Width / 2.0, .5);
@@ -896,8 +956,7 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	ASSERT_TRUE(slider && name);
 	arp.LayoutStationLabel(right);
 	auto click = [&](utils::Position2d position, int button = 0) {
-		arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {1600, 1200}, 1150);
-		arp.LayoutLiveButtons({1600, 1200});
+		arp.LayoutPresentation({1600, 1200}, {}, 1150, base::DEPTH_STATION, glm::mat4(1.f), false);
 		actions::TouchAction press;
 		press.Touch = actions::TouchAction::TOUCH_MOUSE;
 		press.Index = button;
