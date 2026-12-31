@@ -108,7 +108,7 @@ std::shared_ptr<vst::RackFreeze::Pass> FreezeOperation::PrepareEffects(Station& 
 	return pass;
 }
 
-std::vector<FreezeOperation::Target> FreezeOperation::Targets(Scope scope, bool descendants)
+std::vector<FreezeOperation::Target> FreezeOperation::Targets(Scope scope, bool descendants, bool displayNames)
 {
 	std::vector<Target> result;
 	const auto state = scope.Bus->_AudioStateSnapshot();
@@ -121,7 +121,14 @@ std::vector<FreezeOperation::Target> FreezeOperation::Targets(Scope scope, bool 
 		const auto& render = *state->TakeRenders[t];
 		auto* take = state->OwnedLoopTakes[t].get();
 		if (scope.Take && scope.Take != take) continue;
-		const auto name = "Take " + std::to_string(t + 1);
+		auto number = t + 1;
+		if (displayNames)
+		{
+			const auto& order = scope.Bus->GetLoopTakesInDisplayOrder();
+			const auto slot = std::ranges::find(order, state->OwnedLoopTakes[t]);
+			if (slot != order.end()) number = static_cast<unsigned int>(slot - order.begin()) + 1;
+		}
+		const auto name = "Take " + std::to_string(number);
 		if ((descendants || scope.Leaf) && !scope.Stream && render.Audio)
 			for (auto i = 0u; i < render.LoopChains.size(); ++i)
 			{
@@ -187,7 +194,7 @@ bool FreezeOperation::Start(Session stations, Scope scope, Action action)
 {
 	if (!scope.Bus || Includes(scope) || std::ranges::none_of(stations, [&](const auto& item) { return item.get() == scope.Bus; }))
 		return false;
-	for (auto& target : Targets(scope))
+	for (auto& target : Targets(scope, false, true))
 	{
 		if (target.Owner != scope || (action != Action::Freeze && !target.Rack->Freeze().Frozen())) continue;
 		target.Rack->Freeze().ClearIntent();
@@ -323,9 +330,10 @@ void FreezeOperation::Tick(Session stations)
 	const auto scope = target.Owner;
 	auto& rack = *target.Rack;
 	auto& freeze = rack.Freeze();
-	const auto current = Targets(scope);
-	if (std::ranges::none_of(current, [&](const auto& item) { return item.Owner == scope && item.Rack == target.Rack; }))
-		return _Finish("rack changed");
+	const auto current = Targets(scope, false, true);
+	const auto live = std::ranges::find_if(current, [&](const auto& item) { return item.Owner == scope && item.Rack == target.Rack; });
+	if (live == current.end()) return _Finish("rack changed");
+	target.Name = live->Name;
 	auto& pass = target.Attempt;
 	if (pass && freeze.Current() != pass)
 	{
@@ -491,9 +499,6 @@ void FreezeOperation::PrepareInputs(Station::AudioState& state)
 				inputs.Streams.push_back(binding->Loop.get());
 				inputs.Routes = inputs.Routes * 1099511628211ull + reinterpret_cast<std::uintptr_t>(plugin) + accepted.Channels;
 			}
-		// Establish the reopened graph before the first editor gesture.
-		if (const auto pass = chain->Freeze().Current(); pass && pass->SampleRate && !pass->ReopenedInputs.load())
-			chain->Freeze().CheckInputs(inputs.Revision());
 	};
 	append(state.StationRack.get(), nullptr, nullptr, false);
 	for (const auto& rack : midi.Racks)

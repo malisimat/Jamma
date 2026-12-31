@@ -7,6 +7,7 @@
 #include <array>
 #include <limits>
 #include <memory>
+#include <span>
 #include <vector>
 #include <mutex>
 #include <atomic>
@@ -44,7 +45,11 @@ namespace audio
 
 	struct StationInventory : std::vector<std::shared_ptr<engine::Station>>
 	{
+		// One immutable commit receipt. Normal rack edits can advance individual
+		// Stations again after this boundary, without changing rig membership.
+		std::vector<std::uint64_t> MaterialGenerations;
 		std::uint64_t TopologyRevision = 0u;
+		std::vector<const engine::Station*> RecordedMasterCandidates;
 	};
 
 	class AudioHost
@@ -131,6 +136,11 @@ namespace audio
 		// It proves engine-reader quiescence, not driver teardown: stream geometry
 		// and AudioHost lifetime still require the existing driver lifecycle barrier.
 		void CloseCallbackAdmission() noexcept;
+		// The audio boundary validates and adopts prepared state. The structural
+		// writer retains it until commit takes over ownership after acceptance.
+		bool EditBetweenBlocks(std::shared_ptr<const StationInventory> inventory,
+			const std::function<bool()>& validate, const std::function<void()>& adopt,
+			const std::function<void()>& commit);
 		bool CallbackAdmissionIsQuiescent() const noexcept;
 		// Lifecycle failure can leave admission closed even if the device still runs.
 		bool IsCallbackRecoveryBlocked() const noexcept
@@ -142,6 +152,14 @@ namespace audio
 			GetStationsSnapshot() const { return _audioStations.load(); }
 		base::PublishedAudioSnapshot<const StationInventory>::Lease
 			BorrowStationsSnapshot() const noexcept { return _audioStations.borrow(); }
+		struct MaterialLease
+		{
+			std::shared_ptr<const StationInventory> Inventory;
+			std::vector<std::shared_ptr<const engine::Station::Material>> Materials;
+		};
+		// Structural readers hold the Scene writer lock only during acquisition.
+		// The returned pins can outlive acknowledgement and retirement collection.
+		std::optional<MaterialLease> PinMaterialLocked() const;
 		// Audio owner or quiescent caller. The retained leases pin the chosen view.
 		const std::vector<std::shared_ptr<engine::Station>>& AudioStationsForCallback() const noexcept
 		{
@@ -243,6 +261,7 @@ namespace audio
 			InitialPlayback playback = InitialPlayback::Playing);
 		friend class LocalMasterPromotionSafetyTestAccess;
 		bool TryEnterCallback() noexcept;
+		void AdoptPreparedEditAtAudioBoundary() noexcept;
 		void PrepareStream(const AudioStreamParams& params);
 		void PrepareCaptureCompensation(const AudioStreamParams& params);
 		bool CaptureBusyAtBoundary();
@@ -313,7 +332,10 @@ namespace audio
 			unsigned int sampleRate,
 			const std::vector<std::shared_ptr<engine::Station>>* stations,
 			utils::Timer* timingClock) noexcept;
-		const std::vector<std::shared_ptr<engine::Station>>* _SelectStationsForCallback() const noexcept;
+		const std::vector<std::shared_ptr<engine::Station>>* _SelectStationsForCallback(
+			std::span<const engine::Station* const>* recordedMasterCandidates = nullptr) const noexcept;
+		void _AdoptRecordedMasterReferenceAtAudioBoundary(
+			std::span<const engine::Station* const> candidates) noexcept;
 		void ApplyPendingRigSnapshotAtAudioBoundary() noexcept;
 		void ApplyPendingGroupMuteAtAudioBoundary() noexcept;
 		void ApplyBorrowedGroupMuteAtAudioBoundary(const engine::GroupMuteApplication* application) noexcept;
@@ -506,6 +528,19 @@ namespace audio
 		static constexpr std::uint32_t _CallbackAdmissionClosed = 2u;
 		static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 		std::atomic<std::uint32_t> _callbackAdmission{ 0u };
+		struct PreparedBlockEdit
+		{
+			enum class Result : std::uint8_t { Pending, Rejected, Adopted };
+			const StationInventory* Inventory;
+			const engine::GroupMuteApplication* GroupMute;
+			const std::function<bool()>& Validate;
+			const std::function<void()>& Adopt;
+			std::atomic<Result> Receipt{Result::Pending};
+		};
+		void ApplyPreparedEditAtAudioBoundary(PreparedBlockEdit& edit) noexcept;
+		static_assert(std::atomic<PreparedBlockEdit*>::is_always_lock_free);
+		static_assert(std::atomic<PreparedBlockEdit::Result>::is_always_lock_free);
+		std::atomic<PreparedBlockEdit*> _pendingBlockEdit{ nullptr };
 		// Rejected callbacks cannot borrow prepared parameters while the job owner
 		// has the gate. This scalar supplies only the output silencing geometry.
 		std::atomic<unsigned int> _callbackOutputChannels{ 0u };

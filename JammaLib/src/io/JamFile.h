@@ -297,6 +297,7 @@ namespace io
 			std::vector<unsigned int> DisabledAutoLinks;
 			bool HasAudioRoutes = false;
 			std::string Id;
+			std::vector<std::string> TakeDisplayOrder; // Empty means chronological (LoopTakes) order.
 			static std::optional<Station> FromJson(const Json::JsonPart& json);
 		};
 

@@ -306,7 +306,7 @@ bool VstRackControls::UpdateLocked(base::SelectDepth depth, const glm::mat4& pro
 	{
 		_PresentStationLocked(station);
 		changed |= _PresentStationPanelLocked(station, depth, projection, viewport, visible);
-		for (const auto& take : station->GetLoopTakes())
+		for (const auto& take : station->GetLoopTakesInDisplayOrder())
 		{
 			auto rack = take->GetGuiRack();
 			if (depth != base::DEPTH_LOOP)
@@ -785,7 +785,8 @@ bool VstRackControls::_PresentStationPanelLocked(const std::shared_ptr<engine::S
 	if (station->IsRemote() || station->MembershipRemoving()) return false;
 	const auto position = station->PresentationModelPosition();
 	const auto anchor = CableInteraction::ProjectAnchor(projection * glm::vec4(position.X, position.Y, position.Z, 1.0f), viewport);
-	const bool presented = visible && station->IsVisible() && anchor;
+	// These controls live outside the rack tree, but share its suppression at every depth.
+	const bool presented = visible && station->IsVisible() && station->GetGuiRack()->MasterControlsVisible() && anchor;
 	auto found = std::find_if(_stationPanels.begin(), _stationPanels.end(), [&](const auto& panel) {
 		return panel->Station.lock() == station;
 	});
@@ -807,9 +808,10 @@ bool VstRackControls::_PresentStationPanelLocked(const std::shared_ptr<engine::S
 	{
 		if (!presented)
 		{
+			panel.Mode->Close();
 			panel.ClearPointerState();
+			// Remember the source so restoring the panel won't reopen a manually closed grid.
 			if (const auto grid = panel.ChannelSource.lock()) grid->SetTemplateCable({});
-			panel.ChannelSource.reset();
 		}
 		panel.SetVisible(presented);
 	}
@@ -845,7 +847,7 @@ bool VstRackControls::_PresentStationPanelLocked(const std::shared_ptr<engine::S
 	else if (depth != base::DEPTH_STATION)
 	{
 		// Keep the template beneath the recorded racks.
-		for (const auto& take : station->GetLoopTakes())
+		for (const auto& take : station->GetLoopTakesInDisplayOrder())
 		{
 			const auto& rack = take->GetGuiRack()->VstRack();
 			if (rack && rack->IsPresented())
@@ -1183,7 +1185,7 @@ void VstRackControls::_PumpTemplateEditor(const TemplateIntent& intent)
 	}
 	else if (intent.Edit == TemplateEdit::Audio || intent.Edit == TemplateEdit::Midi)
 	{
-		if (!plugin || !plugin->HasMidiOutput()) return;
+		if (!plugin || !GuiVstRack::CanToggleStreams(*plugin)) return;
 		auto& entry = entries[ordinal];
 		if (intent.Edit == TemplateEdit::Audio) entry.AudioEnabled = !entry.AudioEnabled;
 		else entry.MidiEnabled = !entry.MidiEnabled;
@@ -1527,7 +1529,7 @@ void VstRackControls::_PumpStream(const Intent& intent, const std::function<bool
 		std::scoped_lock lock(_host.Mutex);
 		if (!valid()) return;
 		const auto slot = _SlotLocked(intent.Owner);
-		if (slot.Pending || !slot.Plugin || !slot.Plugin->IsLoaded() || !slot.Plugin->HasMidiOutput()) return;
+		if (slot.Pending || !slot.Plugin || !slot.Plugin->IsLoaded() || !GuiVstRack::CanToggleStreams(*slot.Plugin)) return;
 		if (intent.RackCommand->Operation == GuiVstRack::Command::Kind::ToggleAudio)
 			slot.Plugin->SetAudioEnabled(!slot.Plugin->AudioEnabled());
 		else

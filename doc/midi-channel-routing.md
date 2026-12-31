@@ -28,6 +28,8 @@ Recorded destination queues carry the same transient articulation provenance thr
 
 Plugins with **MIDI out** enabled can send generated events to the next available MIDI-capable plugin further down the same rack. To feed an instrument from a MIDI generator, put the generator first and cable the input channel to the generator alone. Without that cable, broadcast can also send the original input directly to the instrument. If both paths play the same pitch on the same channel, releasing one path can cut the other note short. The **Audio** and **MIDI out** controls are independent where supported by the plugin.
 
+For instruments you can set both controls before the plugin reports any MIDI output. **MIDI out** only forwards events the plugin generates. It leaves incoming note delivery unchanged.
+
 An armed template sends live input to its first instrument. If an upstream MIDI generator is classified as an effect by the host, use an explicit cable in a Station, Take or Loop rack to feed it.
 
 ## VST rack order
@@ -59,8 +61,20 @@ JAM Station `muted` saves retained intent, defaults to false when absent, and is
 
 ## Saved takes and overdubs
 
+A JAM keeps every captured MIDI stream's identity, routing, timing and rack in the manifest. Streams with no events or automation lanes use `"empty":true` and need no `.jammidi` file. Existing sidecars, including empty ones, still load.
+
 Punch-in releases the recorded source's notes and sustain pedal through their playback routes. On punch-out each route resumes the notes and pedal active at the current loop position. Those notes retain recorded ownership so their later note-offs reach the instrument. The live input path only sends releases for held live notes at punch-out.
 
 Each take and audio Loop saves its own performer mute in `muted`. A take gates its recorded MIDI. Older JAMs without a take flag load that take unmuted. A legacy audio Loop's combined flag remains a performer mute because the file cannot distinguish why it was silent.
 
 A completed replacement saves `replacementSourceTakeId`. The source saves `replacementMuted`, and an individually auditioned audio Loop saves `replacementAuditioned`. Loading restores all claims before applying auditions, even if the current Rig has different triggers. Trigger history alone never creates a claim. Ditch releases only the discarded replacement's claim and leaves performer mutes intact.
+
+## Recording controllers
+
+MIDI takes record physical control changes on the same configured input and effective channel as notes. Repeated values, controller pairs and channel-mode commands play through the instrument route. Commands such as All Notes Off can affect other music on that destination and channel. Trigger bindings, live monitoring and explicitly mapped parameter automation remain independent. Recording a controller creates no automation lane.
+
+A recording starts with the last known CC64 value for its input and channel. With no prior value, the pedal starts up. A later press records that initial state so the final press cannot sustain the start of the next lap. A wildcard accepts all devices and seeds a known value only from a single pedal source. Playback can start in the middle of a pedal gesture, and stopping or muting releases the recorded pedal. A punch uses the live pedal inside the window and restores the source pedal on exit. Other controllers change only when a recorded message occurs.
+
+Values of 64 and above hold sustain. Lower values reach the instrument unless another recorded stream or live input still holds that destination's pedal. The last owner to lift sends its actual release value. A physical release after the recording window affects live monitoring only.
+
+Trigger history retains up to 4,096 events across inputs for up to 1.2 seconds. Each MIDI stream holds 4,096 events including notes and controllers. At 100 controller messages per second that allows about 41 seconds before accounting for notes. Overdub also buffers incoming controllers while waiting for punch edges. Missing trigger history rejects the start. Capture overflow cancels the take. Reduce controller traffic or record a shorter loop if this occurs.

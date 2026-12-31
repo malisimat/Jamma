@@ -41,6 +41,16 @@ namespace gui
 			return params;
 		}
 
+		static GuiButtonParams MoveGrip(unsigned int side, const std::string& texture)
+		{
+			GuiButtonParams params;
+			params.Size = params.MinSize = {side, side};
+			params.Texture = texture;
+			params.OverTexture = texture + "_over";
+			params.DownTexture = texture + "_down";
+			return params;
+		}
+
 	public:
 		std::string Text;
 		glm::vec3 TextColor{1.0f};
@@ -85,5 +95,23 @@ namespace gui
 		GuiButtonParams _buttonParams;
 		std::optional<glm::vec3> _textHighlight;
 		std::shared_ptr<GuiLabel> _label;
+	};
+
+	// Grip artwork follows the move owner independently of ordinary button dispatch.
+	class GuiMoveGrip final : public GuiButton
+	{
+	public:
+		using GuiButton::GuiButton;
+		void SetGestureState(GuiElementState state) { _gestureState = state; }
+		GuiElementState GestureState() const { return _gestureState; }
+
+	protected:
+		graphics::Image& _CurrentTexture() override
+		{
+			return _ResolveStateTexture(_gestureState, _texture, _overTexture, _downTexture, _outTexture);
+		}
+
+	private:
+		GuiElementState _gestureState = STATE_NORMAL;
 	};
 }

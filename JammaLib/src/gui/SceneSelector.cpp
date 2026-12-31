@@ -161,6 +161,12 @@ actions::ActionResult SceneSelector::OnAction(actions::TouchAction action)
 	return res;
 }
 
+bool SceneSelector::PastDragThreshold(utils::Position2d position) const
+{
+	const auto delta = position - _initPos;
+	return delta.X * delta.X + delta.Y * delta.Y >= 16;
+}
+
 actions::ActionResult SceneSelector::OnAction(actions::TouchMoveAction action)
 {
 	auto res = GuiElement::OnAction(action);
@@ -178,9 +184,7 @@ actions::ActionResult SceneSelector::OnAction(actions::TouchMoveAction action)
 
 	if (SELECT_SELECT == _selectMode || (muting && _clickPressed))
 	{
-		const auto dx = action.Position.X - _initPos.X;
-		const auto dy = action.Position.Y - _initPos.Y;
-		if (dx * dx + dy * dy >= 16)
+		if (PastDragThreshold(action.Position))
 		{
 			if (!muting)
 				_selectMode = _pressHoverSelected ? SELECT_SELECTREMOVE : SELECT_SELECTADD;

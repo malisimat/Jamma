@@ -4,6 +4,7 @@
 #include <map>
 #include "SceneSelector.h"
 #include "MuteMarquee.h"
+#include "LinkedGain.h"
 #include "QuantiserController.h"
 #include "../io/IoInputSubsystem.h"
 #include "../engine/HierarchySelection.h"
@@ -15,6 +16,7 @@
 #include "GuiFocusManager.h"
 #include "GuiPopupManager.h"
 #include "GuiStationControls.h"
+#include "../engine/TakeRemovalRequest.h"
 #include "NinjamTempoPrompt.h"
 #include "RuntimeDialogs.h"
 #include "../graphics/Compositor.h"
@@ -106,6 +108,7 @@ namespace gui
 		{
 			std::optional<GuiStationControls::Intent> StationControl;
 			std::optional<bool> MuteAll;
+			std::optional<MoveGesture::Request> Move;
 			bool CancelTakeDitch = false, CancelStationRemoval = false;
 		};
 		void InitializeMuteGestures(engine::PerformanceGroupController& controller, engine::PerformanceGroupController::Publish publish)
@@ -121,13 +124,13 @@ namespace gui
 			bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard);
 		void InitializeRacks(VstRackControls::Host host);
 		VstRackControls& Racks() noexcept { return *_racks; }
-		struct TakeDitchTarget { std::shared_ptr<engine::Station> Station; std::shared_ptr<engine::LoopTake> Take; std::uint64_t Revision = 0u; };
+		struct TakeDitchTarget { std::vector<engine::TakeRemovalRequest> Requests; std::uint64_t Revision = 0u; bool Choosing = false; };
 		TakeDitchTarget TakeDitchTargetLocked() { return std::exchange(_takeDitchTarget, {}); }
 		void AttachStationLabel(const std::shared_ptr<engine::Station>& station, std::function<std::string(const std::string&, std::uint64_t)> submit);
-		void OpenTakeDitch(std::shared_ptr<engine::Station> station, std::shared_ptr<engine::LoopTake> take, std::uint64_t revision, const std::shared_ptr<base::ActionReceiver>& receiver);
-		void OpenStationRemoval(const std::string& name, const std::shared_ptr<base::ActionReceiver>& receiver);
+		void OpenTakeDitch(TakeDitchTarget target, bool chooseMidi, const std::shared_ptr<base::ActionReceiver>& receiver);
+		void OpenStationRemoval(const std::vector<std::string>& labels, size_t takes, const std::shared_ptr<base::ActionReceiver>& receiver);
 		void CompleteMembershipPresentationLocked(const std::vector<std::shared_ptr<engine::Station>>& stations,
-			const std::shared_ptr<engine::Station>& removed, const std::shared_ptr<engine::Station>& added, std::size_t affectedBindings);
+			const std::vector<std::shared_ptr<engine::Station>>& outgoing, const std::shared_ptr<engine::Station>& added, std::size_t affectedBindings);
 		static utils::Position3d StationCentre(const std::vector<std::shared_ptr<engine::Station>>& stations);
 		void AdvanceCamera(Time now, float deltaSeconds, const graphics::Camera::Presentation& presentation,
 			const engine::CameraRecordingObservation& recordings, bool controlsAvailable, StationAccess access, const InputPresentation& input);
@@ -146,7 +149,13 @@ namespace gui
 		base::PointerCursor CursorHint(bool altHeld) const;
 		bool NeedsOverdubSourceReleasePick() const noexcept { return _overdubSourceDrag && !_overdubSourceDrag->Clear; }
 		bool OverdubSourceDragActive() const noexcept { return _overdubSourceDrag.has_value(); }
-		bool HasPointerCapture() const noexcept { return _pointer.HasCapture(); }
+		bool MoveOwnsKey(const actions::KeyAction& action) const
+		{
+			const auto key = action.KeyChar;
+			return (_move.Captured() && (key == 27u || key == 9u || key == 'E')) ||
+				((_move.Busy() || _undoingMove) && key == 'Z' && (action.Modifiers & base::Action::MODIFIER_CTRL));
+		}
+		bool HasPointerCapture() const noexcept { return _pointer.HasCapture() || _move.Captured(); }
 		bool QuantisationOwnsPointer() const noexcept { return _interaction.OwnsPointer(); }
 		void CommitFocus() { _focusManager.ClearFocus(); }
 		void CancelBackgroundClick(StationAccess access);
@@ -175,7 +184,7 @@ namespace gui
 		void SynchronizeTempoPrompt(const std::optional<ninjam::NinjamTempoProposal>& prompt) { _tempoPrompt.Synchronize(prompt, _popupManager, _size); }
 		glm::mat4 ViewProjection() const noexcept { return _viewProj; }
 		bool RequestFocus(const std::shared_ptr<base::GuiElement>& editor) { return _focusManager.RequestFocus(editor); }
-		void OpenPopup(std::shared_ptr<base::GuiElement> popup) { _muteMarquee.RequestCancel(); _CancelOverdubSourceDrag(); if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({}); if (_editor) _editor->CancelInput(); _popupManager.Open(std::move(popup)); }
+		void OpenPopup(std::shared_ptr<base::GuiElement> popup) { _move.Cancel(); _muteMarquee.RequestCancel(); _CancelOverdubSourceDrag(); if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({}); if (_editor) _editor->CancelInput(); _popupManager.Open(std::move(popup)); }
 		void ClosePopups() { _popupManager.CloseAll(); }
 		void CloseTopPopup() { _popupManager.Close(); }
 		bool IsSelectionMutePressed() const { return _selector->IsMutePressed(); }
@@ -183,6 +192,8 @@ namespace gui
 		bool OwnsBackgroundClick() const { return _selector->OwnsBackgroundClick(); }
 		const std::shared_ptr<GuiPopup>& StationRemovalConfirmation() const { return _stationDeleteDialog; }
 		void ApplyControlPresentation(engine::SessionControl::Presentation presentation, const std::shared_ptr<base::ActionReceiver>& receiver);
+		void CompleteMoveLocked(bool accepted, std::string reason = {}, bool obsolete = false);
+		void LayoutStationsLocked(const MoveGesture::Stations& stations, bool reorder, const std::shared_ptr<engine::Station>& added = {});
 		InputCommands TakeInputCommands() { return std::exchange(_inputCommands, {}); }
 		actions::ActionResult OnTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
 		actions::ActionResult OnMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation);
@@ -199,6 +210,7 @@ namespace gui
 		bool EditControlsSuppressed() const;
 
 		void InvalidateHover2d();
+		void InvalidateHierarchyPicksLocked(const std::vector<std::shared_ptr<engine::Station>>& stations);
 
 		void ApplyHoverPath2d(const std::vector<std::weak_ptr<base::GuiElement>>& nextPath);
 
@@ -253,6 +265,12 @@ namespace gui
 		static bool _HasSelectionLocked(StationAccess access);
 
 		actions::ActionUndoHistory _undoHistory;
+		void _CancelGainLocked(const LinkedGain::Stations& stations);
+		template<class Pointer>
+		actions::ActionResult _DispatchGain(Pointer action, StationAccess access, const InputPresentation& presentation);
+		std::optional<LinkedGain> _linkedGain;
+		std::weak_ptr<base::GuiElement> _mutePress;
+		base::SelectDepth _muteDepth = base::DEPTH_STATION;
 		InputCommands _inputCommands;
 		TakeDitchTarget _takeDitchTarget;
 		gui::PointerInteraction _pointer;
@@ -281,6 +299,27 @@ namespace gui
 		void _CancelOverdubSourceDrag();
 		bool _OverdubSourceDragCurrentLocked(const std::vector<std::shared_ptr<engine::Station>>& stations) const;
 		std::optional<actions::ActionResult> _RouteOverdubSourceTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation);
+		class MoveUndo final : public base::ActionUndo
+		{
+		public:
+			explicit MoveUndo(const MoveGesture::Request& move) : ActionUndo(std::weak_ptr<base::ActionSender>{}), Inverse(move.Inverse()) {}
+			MoveGesture::Request Inverse;
+		};
+		std::shared_ptr<MoveUndo> _undoingMove;
+		MoveGesture _move;
+		struct MoveGripHit
+		{
+			std::shared_ptr<GuiMoveGrip> Grip;
+			bool Trigger = false;
+		};
+		std::weak_ptr<GuiMoveGrip> _hoveredMoveGrip;
+		bool _MoveGripPointerAvailable() const;
+		bool _CtrlHandleAt(utils::Position2d point) const;
+		MoveGripHit _HitMoveGrip(utils::Position2d point) const;
+		void _SetHoveredMoveGrip(const std::shared_ptr<GuiMoveGrip>& grip);
+		bool _TriggerMoveModifier() const;
+		bool _MovingStationOrTake() const { return _move.Captured() && _move.List() != MoveGesture::Kind::Triggers; }
+		bool _MoveBlocked(const InputPresentation& presentation) const;
 		MuteMarquee _muteMarquee;
 		MuteMarquee::Context _MarqueeContext(const MuteMarquee::Stations& stations) const;
 		engine::PerformanceGroupController* _muteController = nullptr; // Scene lifetime; only borrowed under its mutex.

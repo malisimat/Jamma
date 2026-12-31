@@ -82,13 +82,33 @@ namespace audio
 			host._audioDevice = std::move(device);
 		}
 		static void Heartbeat(AudioHost& host) { host._audioCallbackHeartbeat.fetch_add(1u); }
+		static void PrepareCallback(AudioHost& host, const std::shared_ptr<utils::Timer>& clock)
+		{
+			const auto params = host.GetStreamParams();
+			host._channelMixer = std::make_shared<ChannelMixer>(ChannelMixerParams{params.BufSize,
+				ChannelMixer::DefaultBufferSize, params.NumInputChannels, params.NumOutputChannels});
+			host.PrepareStream(params);
+			host.SetTimingClock(clock);
+			host._tickCallback = [clock](auto, unsigned int frames, const auto&, const auto&) {
+				AudioHost::AdvanceBlock(clock.get(), frames);
+			};
+		}
+		static bool WaitForBlockEdit(const AudioHost& host)
+		{
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+			do {
+				if (host._pendingBlockEdit.load(std::memory_order_acquire)) return true;
+				std::this_thread::yield();
+			} while (std::chrono::steady_clock::now() < deadline);
+			return false;
+		}
 		static bool EnterCallback(AudioHost& host) { return host.TryEnterCallback(); }
 		static void LeaveCallback(AudioHost& host) { host.LeaveCallback(); }
 		static bool AdmissionClosed(const AudioHost& host)
 		{
 			return (host._callbackAdmission.load(std::memory_order_acquire) & AudioHost::_CallbackAdmissionClosed) != 0;
 		}
-		static void RenderClosedCallback(AudioHost& host, float* output, unsigned int frames)
+		static void RenderCallback(AudioHost& host, float* output, unsigned int frames)
 		{
 			AudioHost::AudioCallback(output, nullptr, frames, 0.0, 0u, &host);
 		}
@@ -138,6 +158,99 @@ namespace audio
 }
 
 using Access = audio::AsioStreamTestAccess;
+
+TEST(AsioStreamRecovery, LiveEditAdoptsBeforeRenderAndOwnerCommitDoesNotInterruptTransport)
+{
+	Access::Calls calls;
+	audio::AudioHost host(io::UserConfig{});
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls), 48000u, 4096u));
+	auto clock = std::make_shared<utils::Timer>();
+	Access::PrepareCallback(host, clock);
+	const auto previous = host.GetStationsSnapshot();
+	auto next = std::make_shared<audio::StationInventory>();
+	next->TopologyRevision = 1u;
+	std::promise<void> commitStarted, finishCommit;
+	auto started = commitStarted.get_future();
+	auto finish = finishCommit.get_future();
+	bool adopted = false;
+	auto edit = std::async(std::launch::async, [&] {
+		return host.EditBetweenBlocks(next, [] { return true; }, [&] { adopted = true; }, [&] {
+			commitStarted.set_value();
+			finish.wait();
+		});
+	});
+
+	EXPECT_TRUE(Access::WaitForBlockEdit(host));
+	constexpr unsigned int frames = 32;
+	float output[frames * 2u]{};
+	Access::RenderCallback(host, output, frames);
+	EXPECT_TRUE(adopted);
+	const auto commitStatus = started.wait_for(std::chrono::seconds(1));
+	EXPECT_EQ(commitStatus, std::future_status::ready);
+	if (commitStatus == std::future_status::ready)
+	{
+		EXPECT_EQ(host.BorrowStationsSnapshot().get(), next.get());
+		EXPECT_EQ(host.GetStationsSnapshot(), previous);
+		Access::RenderCallback(host, output, frames);
+		EXPECT_EQ(host.GetAudioSampleCounter(), frames * 2u);
+		EXPECT_EQ(clock->SceneSamplePos(), frames * 2u);
+	}
+	finishCommit.set_value();
+	EXPECT_TRUE(edit.get());
+	EXPECT_EQ(host.GetStationsSnapshot().get(), next.get());
+}
+
+TEST(AsioStreamRecovery, LiveEditTimeoutAndCallbackRejectionPreservePublication)
+{
+	Access::Calls calls;
+	audio::AudioHost host(io::UserConfig{});
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls), 48000u, 4096u));
+	Access::PrepareCallback(host, std::make_shared<utils::Timer>());
+	const auto previous = host.GetStationsSnapshot();
+	auto next = std::make_shared<const audio::StationInventory>();
+	std::weak_ptr<const audio::StationInventory> abandoned = next;
+	const auto unexpected = [] { ADD_FAILURE() << "Rejected edit must not adopt or commit"; };
+	EXPECT_FALSE(host.EditBetweenBlocks(next, [] { return true; }, unexpected, unexpected));
+	bool validated = false;
+	auto edit = std::async(std::launch::async, [&] {
+		return host.EditBetweenBlocks(next, [&] { validated = true; return false; }, unexpected, unexpected);
+	});
+	EXPECT_TRUE(Access::WaitForBlockEdit(host));
+	constexpr unsigned int frames = 32;
+	float output[frames * 2u]{};
+	Access::RenderCallback(host, output, frames);
+	EXPECT_FALSE(edit.get());
+	EXPECT_TRUE(validated);
+	next.reset();
+	EXPECT_TRUE(abandoned.expired());
+	EXPECT_EQ(host.GetStationsSnapshot(), previous);
+	EXPECT_EQ(host.GetAudioSampleCounter(), frames);
+}
+
+TEST(AsioStreamRecovery, AdoptedSnapshotSurvivesOwnerExceptionAndReclaimsAfterReplacement)
+{
+	Access::Calls calls;
+	audio::AudioHost host(io::UserConfig{});
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls), 48000u, 4096u));
+	Access::PrepareCallback(host, std::make_shared<utils::Timer>());
+	auto next = std::make_shared<const audio::StationInventory>();
+	std::weak_ptr<const audio::StationInventory> retained = next;
+	auto edit = std::async(std::launch::async, [&] {
+		return host.EditBetweenBlocks(std::move(next), [] { return true; }, [] {},
+			[] { throw std::runtime_error("Injected handoff failure"); });
+	});
+	EXPECT_TRUE(Access::WaitForBlockEdit(host));
+	float output[64]{};
+	Access::RenderCallback(host, output, 32u);
+	EXPECT_THROW(edit.get(), std::runtime_error);
+	EXPECT_FALSE(retained.expired());
+	EXPECT_EQ(host.BorrowStationsSnapshot().get(), retained.lock().get());
+
+	host.SetStations({});
+	Access::RenderCallback(host, output, 32u);
+	host.CollectRetiredSnapshots();
+	EXPECT_TRUE(retained.expired());
+}
 
 TEST(AsioStreamRecovery, FreshSignedReportDistinguishesZeroFromInvalidAndFailedValues)
 {
@@ -676,7 +789,7 @@ TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 	std::array<float, 8> output;
 	output.fill(1.0f);
 	const auto sample = host.GetAudioSampleCounter();
-	Access::RenderClosedCallback(host, output.data(), 4u);
+	Access::RenderCallback(host, output.data(), 4u);
 	EXPECT_EQ((std::array<float, 8>{}), output);
 	EXPECT_EQ(sample, host.GetAudioSampleCounter());
 	const auto paused = Access::PausePresentation(control, host);

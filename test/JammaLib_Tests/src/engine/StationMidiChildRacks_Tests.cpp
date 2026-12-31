@@ -1512,6 +1512,12 @@ TEST(StationMidiInstrument, SharedCaptureKeepsItsOriginalRackWhenChildCaptureCop
 	EXPECT_EQ(chain, station->LiveRacks().ActiveRackTemplate()->Chain);
 	EXPECT_FALSE(childTake->GetVstPlugin(0u));
 	EXPECT_TRUE(station->LiveRacks().CanRetryCapturedRacks(childTake));
+	childTake->AddLoop(0u, station->Id());
+	station->CommitChanges();
+	auto edit = childTake->PrepareChildRemoval({}, {childStream});
+	ASSERT_TRUE(edit);
+	EXPECT_FALSE(station->RemoveChildren(childTake, *edit));
+	ASSERT_EQ(childStream, childTake->ResolveCapturedMidiStream(3u, std::string("Keys")));
 
 	ASSERT_TRUE(station->LiveRacks().RetryCapturedRacks(childTake));
 	jobs = station->LiveRacks().TakeRackGroupJobs();

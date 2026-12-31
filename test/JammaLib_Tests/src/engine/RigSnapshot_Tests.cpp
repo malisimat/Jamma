@@ -6,6 +6,7 @@
 #include "../../../../Jamma/src/RigDefaultSave.h"
 #include "audio/AudioHost.h"
 #include "engine/Station.h"
+#include "engine/StationRemote.h"
 #include "engine/PerformanceGroupService.h"
 #include "engine/PerformanceGroupController.h"
 #include "gui/GuiHud.h"
@@ -560,6 +561,85 @@ TEST_F(RigSnapshotTest, MonitorCapacityReportsTheAffectedCablesWhileKeepingTheir
 	EXPECT_FALSE(cables[limit - 1u].MonitorLimited);
 	EXPECT_TRUE(cables[limit].MonitorLimited);
 	EXPECT_TRUE(runtime->Rig.Triggers.front().CaptureInputs.Audio[limit].Monitor);
+
+	// Splitting the last route onto a second card must not let a move
+	// silently displace an active monitor when the bank is full.
+	rig.Triggers.front().CaptureInputs.Audio.pop_back();
+	auto extra = TriggerDescriptor("extra", "Station");
+	extra.CaptureInputs.Audio.push_back({limit, true});
+	rig.Triggers.push_back(extra);
+	engine::RigCoordinator coordinator;
+	ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("Station")}, {RuntimeStation("Station")},
+		limit + 1u, {}, engine::TriggerParams(), {}));
+	auto candidate = coordinator.Accepted()->Rig;
+	std::swap(candidate.Triggers[0], candidate.Triggers[1]);
+	EXPECT_EQ(engine::RigCoordinator::EditResult::ValidationFailed, coordinator.SubmitCandidate(candidate));
+	EXPECT_TRUE(coordinator.EditsEnabled());
+	EXPECT_FALSE(coordinator.Staged());
+	EXPECT_EQ(runtime->Rig.Triggers.front().Id, coordinator.Accepted()->Rig.Triggers.front().Id);
+}
+
+TEST_F(RigSnapshotTest, MovingCardsPreservesMonitorWinnersAtIntermediateInputWidths)
+{
+	auto rig = EmptyRig();
+	auto high = TriggerDescriptor("high", "First");
+	auto low = TriggerDescriptor("low", "First");
+	const unsigned int limit = audio::LiveInputMonitor::MaxInputRoutes;
+	for (unsigned int channel = 0u; channel < limit; ++channel)
+	{
+		high.CaptureInputs.Audio.push_back({limit + channel, true});
+		low.CaptureInputs.Audio.push_back({channel, true});
+	}
+	auto duplicate = TriggerDescriptor("duplicate", "First");
+	duplicate.CaptureInputs.Audio = low.CaptureInputs.Audio;
+	auto extra = TriggerDescriptor("extra", "Second");
+	extra.CaptureInputs.Audio.push_back({0u, true});
+	rig.Triggers = {high, low, duplicate, extra};
+	const auto first = RuntimeStation("First");
+	const auto second = RuntimeStation("Second");
+	engine::RigCoordinator coordinator;
+	ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("First"), StationDescriptor("Second")},
+		{first, second}, 0u, {}, engine::TriggerParams(), {}));
+	const auto offline = coordinator.Accepted();
+	ASSERT_TRUE(offline->LiveInputRoutes.empty());
+	auto candidate = offline->Rig;
+	std::swap(candidate.Triggers[1], candidate.Triggers[3]);
+	EXPECT_EQ(engine::RigCoordinator::EditResult::ValidationFailed, coordinator.SubmitCandidate(candidate));
+	EXPECT_FALSE(coordinator.Staged());
+	EXPECT_EQ(offline, coordinator.Accepted());
+
+	// The high bank fills the cap when every input is available. The same
+	// move still changes the winners on a device with only the low bank.
+	const auto online = coordinator.RefreshRuntimeAvailability(2u * limit, {});
+	ASSERT_TRUE(online);
+	ASSERT_EQ(limit, online->LiveInputRoutes.size());
+	EXPECT_EQ(limit, online->LiveInputRoutes.front().AdcChannel);
+	EXPECT_EQ(engine::RigCoordinator::EditResult::ValidationFailed, coordinator.SubmitCandidate(candidate));
+	EXPECT_FALSE(coordinator.Staged());
+
+	candidate = online->Rig;
+	std::swap(candidate.Triggers[1], candidate.Triggers[2]);
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(candidate));
+	ASSERT_TRUE(coordinator.Staged());
+	EXPECT_EQ(online->Revision, coordinator.Staged()->ReorderedFromRevision);
+}
+
+TEST_F(RigSnapshotTest, MovingCardsCannotChangeWhichKeyReleasesAManualPress)
+{
+	auto rig = EmptyRig();
+	rig.Triggers = {TriggerDescriptor("first", "Station"), TriggerDescriptor("split", "Station"),
+		TriggerDescriptor("other", "Station")};
+	for (auto& card : rig.Triggers) card.ControlBindings.Activate.push_back(KeyboardButton('A'));
+	rig.Triggers[1].ControlBindings.Activate[0].Release.Code = 'B';
+	engine::RigCoordinator coordinator;
+	ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("Station")}, {RuntimeStation("Station")},
+		2u, {}, engine::TriggerParams(), {}));
+	auto candidate = coordinator.Accepted()->Rig;
+	std::swap(candidate.Triggers[0], candidate.Triggers[1]);
+	EXPECT_EQ(engine::RigCoordinator::EditResult::ValidationFailed, coordinator.SubmitCandidate(candidate));
+	EXPECT_FALSE(coordinator.Staged());
+	std::swap(candidate.Triggers[0], candidate.Triggers[2]);
+	EXPECT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(candidate));
 }
 
 TEST_F(RigSnapshotTest, ReopenedRegistryInputRestoresCaptureWithoutReplacingTriggerOrSavedSelectors)
@@ -725,6 +805,13 @@ TEST_F(RigSnapshotTest, ReorderPreservesStableTriggerInstancesAndDisplayOrder)
 	EXPECT_EQ(accepted->Triggers[1].Instance, staged->Triggers[0].Instance);
 	EXPECT_EQ(accepted->Triggers[0].Instance, staged->Triggers[1].Instance);
 	EXPECT_TRUE(staged->TriggerReplacementChecks.empty());
+	EXPECT_EQ(accepted->Revision, staged->ReorderedFromRevision);
+
+	ASSERT_EQ(engine::RigCoordinator::EditResult::TransitionRejected,
+		coordinator.CompleteTransition(staged->Revision, false, {}));
+	candidate.Name = "Changed with the order";
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(candidate));
+	EXPECT_EQ(0u, coordinator.Staged()->ReorderedFromRevision);
 }
 
 TEST_F(RigSnapshotTest, DeletionAndActivationReplacementAreClassifiedByStableId)
@@ -1069,6 +1156,14 @@ TEST_F(RigSnapshotTest, AudioBoundaryPublishesFreshTriggerTransition)
 	audio::RigAudioBoundaryTestAccess::PublishTransition(host);
 	EXPECT_EQ(0u, host.TransitionReadyRigRevision());
 	EXPECT_EQ(42u, host.RejectedRigRevision());
+
+	auto reorder = std::make_shared<engine::RigSnapshot>();
+	reorder->Revision = 43u;
+	reorder->ReorderedFromRevision = snapshot->Revision;
+	host.RequestRigTriggerTransition(reorder->Revision, snapshot, reorder);
+	audio::RigAudioBoundaryTestAccess::PublishTransition(host);
+	EXPECT_EQ(0u, host.TransitionReadyRigRevision());
+	EXPECT_EQ(reorder->Revision, host.RejectedRigRevision());
 }
 
 TEST_F(RigSnapshotTest, ReplacementKeepsLatestHistoryForTheSameTriggerId)
@@ -1465,6 +1560,40 @@ TEST_F(RigSnapshotTest, PrependingPreservesReceiverIdentityAndDoesNotCreateTrigg
  EXPECT_EQ(3u, coordinator.Accepted()->Stations->size());
 }
 
+TEST_F(RigSnapshotTest, StationReorderKeepsRemoteSuffixOutOfFutureRigEdits)
+{
+	auto a = RuntimeStation("A"), b = RuntimeStation("B");
+	engine::StationParams params;
+	params.Name = "Remote";
+	params.Size = { 100u, 100u };
+	const auto remote = std::make_shared<engine::StationRemote>(params,
+		engine::Station::GetMixerParams(params.Size, audio::MergeMixBehaviourParams{}));
+	auto rig = EmptyRig();
+	rig.Triggers = { TriggerDescriptor("first", "A") };
+	engine::RigCoordinator coordinator;
+	ASSERT_TRUE(coordinator.BuildInitial(rig, { StationDescriptor("A"), StationDescriptor("B") },
+		{ a, b }, 0u, {}, {}, {}));
+	const auto initial = coordinator.Accepted();
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({ b, a, remote }, {}, true));
+	const auto moved = coordinator.Staged();
+	ASSERT_TRUE(moved->Stations);
+	EXPECT_EQ((std::vector<std::shared_ptr<engine::Station>>{ b, a, remote }), *moved->Stations);
+	EXPECT_EQ(initial->Revision, moved->ReorderedFromRevision);
+	EXPECT_EQ(a, moved->Triggers[0].BoundReceiver);
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.CompleteTransition(moved->Revision, true, {}));
+	coordinator.ApplyPendingAtAudioBoundary();
+	ASSERT_TRUE(coordinator.AcknowledgeInput(moved->Revision));
+	ASSERT_TRUE(coordinator.PromoteAcknowledged());
+
+	auto edit = moved->Rig;
+	edit.Triggers.front().StationTarget = "Remote";
+	ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitCandidate(edit));
+	const auto edited = coordinator.Staged();
+	EXPECT_EQ((std::vector<std::shared_ptr<engine::Station>>{ b, a }), *edited->Stations);
+	EXPECT_FALSE(edited->Triggers.front().BoundReceiver);
+	EXPECT_EQ(0u, edited->ReorderedFromRevision);
+}
+
 TEST_F(RigSnapshotTest, StationRenamePromotesOnlyAcknowledgedMetadataAndPreservesIdentity)
 {
 	auto a = RuntimeStation("A"), b = RuntimeStation("B");
@@ -1541,7 +1670,7 @@ TEST_F(RigSnapshotTest, RemovalExplicitlyUnbindsAndNeverRedirectsToIndexOccupant
  engine::RigCoordinator coordinator;
  ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("A"), StationDescriptor("B")}, {a, b}, 0u, {}, {}, {}));
  const auto original = coordinator.Accepted();
- ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({b}, a));
+ ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({b}, {a}));
  const auto candidate = coordinator.Staged();
  EXPECT_FALSE(candidate->Rig.Triggers[0].StationTarget);
  EXPECT_FALSE(candidate->Triggers[0].StationIndex);
@@ -1560,7 +1689,7 @@ TEST_F(RigSnapshotTest, SameIndexWithNewStationIsAReceiverChange)
  engine::RigCoordinator coordinator;
  ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("A")}, {a}, 0u, {}, {}, {}));
  // Same display name is not the original receiver identity.
- ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({replacement}, a));
+ ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({replacement}, {a}));
  const auto candidate = coordinator.Staged();
  EXPECT_FALSE(candidate->Triggers[0].StationIndex);
  ASSERT_EQ(1u, candidate->TriggerRouteUpdates.size());
@@ -1571,7 +1700,7 @@ TEST_F(RigSnapshotTest, RemovalValidationUsesIdentityRevisionAndTakePresence)
 {
  auto a = RuntimeStation("A"), b = RuntimeStation("B");
  engine::StationManagement management;
- management.Target = a; management.Revision = 7u;
+ management.Capture({a}, 7u);
  using Result = engine::StationManagement::Validation;
  EXPECT_EQ(Result::Ready, management.Validate({a, b}, 7u, false));
  EXPECT_EQ(Result::FinalStation, management.Validate({a}, 7u, true));
@@ -1579,6 +1708,8 @@ TEST_F(RigSnapshotTest, RemovalValidationUsesIdentityRevisionAndTakePresence)
  EXPECT_EQ(Result::Stale, management.Validate({RuntimeStation("A"), b}, 7u, true));
  a->AddTake();
  EXPECT_EQ(Result::Confirm, management.Validate({a, b}, 7u, false));
+ EXPECT_EQ(Result::Confirm, management.Validate({a, b}, 7u, true));
+ management.Capture({a}, 7u);
  EXPECT_EQ(Result::Ready, management.Validate({a, b}, 7u, true));
  management.Cancel();
  EXPECT_EQ(Result::Stale, management.Validate({a, b}, 7u, true));
@@ -1709,8 +1840,42 @@ TEST_F(RigSnapshotTest, DisabledFinalBinConsumesPressAndRelease)
  unsigned activations = 0u;
  EXPECT_TRUE(controls.Touch(action, [&](auto) { ++activations; }));
  action.State = actions::TouchAction::TOUCH_UP;
- EXPECT_TRUE(controls.Touch(action, [&](auto) { ++activations; }));
+ bool warned = false;
+ EXPECT_TRUE(controls.Touch(action, [&](auto) { ++activations; }, [&] { warned = true; }));
+ EXPECT_TRUE(warned);
  EXPECT_EQ(0u, activations);
+}
+
+TEST_F(RigSnapshotTest, OverlappingLoopBinsPickTheLastDrawnOwnerUntilCtrlIsReleased)
+{
+ auto a = RuntimeStation("A"), b = RuntimeStation("B");
+ a->AddTake()->AddLoop(0u, a->Id());
+ const auto top = b->AddTake()->AddLoop(0u, b->Id());
+ a->CommitChanges();
+ b->CommitChanges();
+ gui::GuiStationControls controls;
+ const auto view = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f, 0.000001f, 0.000001f));
+ controls.Update({a, b}, view, {800u, 600u}, true, false, false, true, true);
+ const auto x = b->PresentationModelPosition().X + b->GetLoopTakes().front()->ModelPosition().X * b->ModelScale();
+ const auto point = gui::CableInteraction::ProjectAnchor(view * glm::vec4(x, 0.f, 0.f, 1.f), {800u, 600u});
+ ASSERT_TRUE(point);
+ std::shared_ptr<engine::Loop> picked;
+ const auto click = [&] {
+  actions::TouchAction action;
+  action.Position = {static_cast<int>(point->x), 300};
+  action.Index = 0;
+  for (auto state : {actions::TouchAction::TOUCH_DOWN, actions::TouchAction::TOUCH_UP})
+  {
+   action.State = state;
+   controls.Touch(action, [&](auto intent) { picked = intent.Audio; });
+  }
+ };
+ click();
+ EXPECT_EQ(top, picked);
+ picked.reset();
+ controls.CancelBinPress();
+ click(); // The presentation has not refreshed yet.
+ EXPECT_FALSE(picked);
 }
 
 TEST_F(RigSnapshotTest, ReleasingCtrlCancelsBinAndConsumesItsRelease)

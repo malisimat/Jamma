@@ -975,7 +975,7 @@ void Trigger::SetReceiver(std::shared_ptr<base::ActionReceiver> receiver)
 	ActionSender::SetReceiver(std::move(receiver));
 	_acceptedRouteIdentity.store(_receiver.get(), std::memory_order_release);
 	if (changed) _acceptedRouteRevision.fetch_add(1u, std::memory_order_release);
-	_RefreshNextOverdubSource();
+	NextOverdubSourceInvalid();
 }
 
 bool Trigger::RoutesToStation(const std::shared_ptr<Station>& station) const noexcept
@@ -1024,13 +1024,17 @@ void Trigger::ClearNextOverdubSource()
 	_nextSourceStatus.clear();
 }
 
-void Trigger::_RefreshNextOverdubSource()
+bool Trigger::NextOverdubSourceInvalid()
 {
-	if (!_nextSourceVersion || _nextSourceInvalid) return;
+	if (!_nextSourceVersion || _nextSourceInvalid) return _nextSourceInvalid;
 	const auto revision = _acceptedRouteRevision.load(std::memory_order_acquire);
-	if (revision & 1u) return; // A routing boundary is in progress; admission will retry/reject.
+	if (revision & 1u) return true; // A routing boundary is in progress; admission will retry/reject.
 	const auto station = _nextSourceStation.lock();
 	const auto source = _nextSource.lock();
+	// A staged Station removal temporarily rejects starts. Only an accepted
+	// route change or actual source loss should invalidate the armed choice.
+	if (station && station->MembershipRemoving() && revision == _nextSourceRouteRevision &&
+		station.get() == _acceptedRouteIdentity.load(std::memory_order_acquire)) return true;
 	if (!station || revision != _nextSourceRouteRevision ||
 		station.get() != _acceptedRouteIdentity.load(std::memory_order_acquire) ||
 		_removingReceiver.load(std::memory_order_acquire) == station.get() ||
@@ -1039,12 +1043,18 @@ void Trigger::_RefreshNextOverdubSource()
 		_nextSourceInvalid = true;
 		_nextSourceStatus = "Next overdub source is no longer available; clear or rebind it";
 	}
+	return _nextSourceInvalid;
 }
 
 std::shared_ptr<LoopTake> Trigger::NextOverdubSource()
 {
-	_RefreshNextOverdubSource();
-	return _nextSourceInvalid ? nullptr : _nextSource.lock();
+	return NextOverdubSourceInvalid() ? nullptr : _nextSource.lock();
+}
+
+std::string Trigger::NextOverdubSourceStatus()
+{
+	if (NextOverdubSourceInvalid() && !_nextSourceInvalid) return "Next overdub source temporarily unavailable";
+	return _nextSourceStatus;
 }
 
 void Trigger::ApplyCaptureRouting(std::shared_ptr<base::ActionReceiver>& receiver,
@@ -1099,17 +1109,20 @@ bool Trigger::IsDitchDown() const
 	return _publishedTriggerDitchDown.load(std::memory_order_acquire);
 }
 
-void Trigger::RequestReceiverRemoval(base::ActionReceiver* receiver) noexcept
+void Trigger::RequestReceiverRemoval(base::ActionReceiver* receiver, std::uint64_t revision) noexcept
 {
-	_receiverRemovalReady.store(false, std::memory_order_relaxed);
+	_receiverRemovalRevision = revision;
 	if (_receiver.get() == receiver) _inputLossGeneration.fetch_add(1u, std::memory_order_release);
 	_removingReceiver.store(receiver, std::memory_order_release);
 }
 
 void Trigger::_ApplyReceiverRemovalAtAudioBoundary() noexcept
 {
+	// Acquire the job's slot release before sampling the next receiver. Loading
+	// the pointer first could acknowledge A twice while the job advances to B.
+	if (_receiverRemovalReady.load(std::memory_order_acquire)) return;
 	const auto removed = _removingReceiver.load(std::memory_order_acquire);
-	if (!removed || _receiverRemovalReady.load(std::memory_order_acquire)) return;
+	if (!removed) return;
 	const bool removingBinding = _receiver.get() == removed;
 	const bool removingActive = _activeHistoryIndex && _loopTakeHistory[*_activeHistoryIndex].Session &&
 		_loopTakeHistory[*_activeHistoryIndex].Session->Receiver.get() == removed;
@@ -1143,6 +1156,15 @@ void Trigger::_ApplyReceiverRemovalAtAudioBoundary() noexcept
 			discard(_pendingDitchDelayedActions, _pendingDitchDelayedActionCount);
 			discard(_pendingDitchDelayedPunchActions, _pendingDitchDelayedPunchActionCount);
 			_ReleaseSourceMuteClaim(session);
+			// Keep completed history usable if this exact candidate is rejected.
+			// Cancelled captures and standalone drains retire immediately.
+			if (_receiverRemovalRevision && (!session || !session->TargetTake ||
+				!session->TargetTake->IsTriggerCaptureInactive()))
+			{
+				_loopTakeHistory[i - 1u].RemoveAtRevision = _receiverRemovalRevision;
+				if (_activeHistoryIndex == i - 1u) _activeHistoryIndex.reset();
+				continue;
+			}
 			if (session) session->RetiredByAudio.store(true, std::memory_order_release);
 			_EraseHistory(i - 1u);
 		}
@@ -1159,23 +1181,56 @@ void Trigger::_ApplyReceiverRemovalAtAudioBoundary() noexcept
 void Trigger::CompleteReceiverRemovalOnJob()
 {
 	if (!ReceiverRemovalReady()) return;
-	const auto removed = _removingReceiver.load(std::memory_order_acquire);
+	ForgetRemovedReceiverOnJob(_removingReceiver.load(std::memory_order_acquire), _receiverRemovalRevision != 0u);
+	_removingReceiver.store(nullptr, std::memory_order_release);
+	_receiverRemovalReady.store(false, std::memory_order_release);
+}
+
+void Trigger::AdoptReceiverRemovalsAtAudioBoundary(std::uint64_t revision) noexcept
+{
+	// One bounded compaction of borrowed records. Only the job releases pins.
+	size_t kept = 0;
+	for (size_t i = 0; i < _loopTakeHistorySize; ++i)
+	{
+		const auto& entry = _loopTakeHistory[i];
+		const bool removed = entry.RemoveAtRevision == revision;
+		const auto next = removed ? std::nullopt : std::optional<size_t>{kept};
+		if (_activeHistoryIndex == i) _activeHistoryIndex = next;
+		if (_pendingPriorActiveIndex == i) _pendingPriorActiveIndex = next;
+		if (removed)
+		{
+			if (entry.Session) entry.Session->RetiredByAudio.store(true, std::memory_order_release);
+			continue;
+		}
+		_loopTakeHistory[kept++] = entry;
+	}
+	for (size_t i = kept; i < _loopTakeHistorySize; ++i) _loopTakeHistory[i] = {};
+	_loopTakeHistorySize = kept;
+}
+
+void Trigger::ForgetRemovedReceiverOnJob(base::ActionReceiver* removed, bool cancelledOnly)
+{
+	const auto retired = [&](auto token) {
+		return std::ranges::any_of(_captureSessions, [&](const auto& session) {
+			return session && session->Token == token && session->RetiredByAudio.load(std::memory_order_acquire);
+		});
+	};
 	size_t kept = 0u;
 	for (size_t i = 0u; i < _jobTakeHistorySize; ++i)
-		if (_jobTakeHistory[i].Receiver.get() != removed)
+		if (_jobTakeHistory[i].Receiver.get() != removed || (cancelledOnly && !retired(_jobTakeTokens[i])))
 		{
 			_jobTakeHistory[kept] = _jobTakeHistory[i];
 			_jobTakeTokens[kept++] = _jobTakeTokens[i];
 		}
-	for (size_t i = kept; i < _jobTakeHistorySize; ++i) { _jobTakeHistory[i] = {}; _jobTakeTokens[i] = 0u; }
-	_jobTakeHistorySize = kept;
-	_PublishJobHistory();
+	if (kept != _jobTakeHistorySize)
+	{
+		for (size_t i = kept; i < _jobTakeHistorySize; ++i) { _jobTakeHistory[i] = {}; _jobTakeTokens[i] = 0u; }
+		_jobTakeHistorySize = kept;
+		_PublishJobHistory();
+	}
 	for (auto& session : _captureSessions)
 		if (session && session->Receiver.get() == removed && session->RetiredByAudio.load(std::memory_order_acquire))
 		{ session.reset(); --_captureSessionCount; }
-	// Audio removed every borrower before publishing readiness.
-	_removingReceiver.store(nullptr, std::memory_order_release);
-	_receiverRemovalReady.store(false, std::memory_order_release);
 }
 
 void Trigger::Reset()
@@ -1416,6 +1471,42 @@ void Trigger::_FlushDelayedPunchActions(unsigned int samps) noexcept
 	_delayedPunchActionCount = write;
 }
 
+bool Trigger::WouldCancelOtherCapture(const std::vector<std::shared_ptr<LoopTake>>& removed) const
+{
+	return WouldCancelOtherCaptureAtAudioBoundary(PrepareCaptureRemovalCheck(removed));
+}
+
+std::vector<std::size_t> Trigger::PrepareCaptureRemovalCheck(
+	const std::vector<std::shared_ptr<LoopTake>>& removed,
+	std::vector<const base::TriggerPunchTarget*>* punchTargets) const
+{
+	std::vector<std::size_t> sessions;
+	if (!punchTargets && removed.empty()) return sessions;
+	for (std::size_t slot = 0u; slot < _captureSessions.size(); ++slot)
+	{
+		const auto& session = _captureSessions[slot];
+		if (!session || !session->TargetTake) continue;
+		// Delayed audio punches keep borrowing their session-owned target.
+		if (punchTargets && session->HasAudioCapture) punchTargets->push_back(session->TargetTake.get());
+		if (session->SourceTake && std::ranges::find(removed, session->SourceTake) != removed.end() &&
+			std::ranges::find(removed, session->TargetTake) == removed.end())
+			sessions.push_back(slot);
+	}
+	return sessions;
+}
+
+bool Trigger::WouldCancelOtherCaptureAtAudioBoundary(const std::vector<std::size_t>& sessions) const noexcept
+{
+	const auto live = _publishedLiveSessionToken.load(std::memory_order_acquire);
+	for (const auto slot : sessions)
+	{
+		const auto& session = _captureSessions[slot];
+		if (!session->RetiredByAudio.load(std::memory_order_acquire) &&
+			(session->Token == live || session->TargetTake->HasPendingTriggerCapture())) return true;
+	}
+	return false;
+}
+
 bool Trigger::HasPendingSourceLoss() const noexcept
 {
 	return _sourceLossScanRequested.load(std::memory_order_acquire) ||
@@ -1599,7 +1690,7 @@ void Trigger::ProcessStructuralActionsOnJob(
 		}
 	}
 	_publishedCapturePending.store(capturePending, std::memory_order_release);
-	_RefreshNextOverdubSource();
+	NextOverdubSourceInvalid();
 	StructuralCommand command;
 	if (!_structuralCommands.Peek(command))
 		return;

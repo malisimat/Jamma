@@ -4,6 +4,8 @@
 #include "gui/CableInteraction.h"
 #include <limits>
 #include "gui/GuiHud.h"
+#include "gui/GuiHudControls.h"
+#include "graphics/GlDrawContext.h"
 #include "gui/GuiMainPanel.h"
 #include "gui/GuiButton.h"
 #include "gui/GuiScrollPanel.h"
@@ -15,6 +17,7 @@
 using gui::CableInteraction;
 
 #include "GuiHudTestAccess.h"
+#include "../engine/SceneTestFixture.h"
 
 TEST(CableGeometry, BoundaryResolutionKeepsVisiblePointsAndClampsEveryEdge)
 {
@@ -117,6 +120,34 @@ protected:
 		}
 	}
 };
+
+TEST_F(HudCableGeometryTests, StationPassDrawsSocketAndItsPlugWithoutPanelPlugs)
+{
+	struct SocketProbe final : gui::GuiHudSocket
+	{
+		SocketProbe() : GuiHudSocket({}, 10u, glm::vec3(1.0f)) {}
+		void Draw(base::DrawContext&) override { ++Draws; }
+		int Draws = 0;
+	};
+	gui::GuiHudParams params;
+	params.Size = {1200u, 800u};
+	auto hud = std::make_shared<gui::GuiHud>(params);
+	engine::RigSnapshot snapshot;
+	io::RigFileRouting::TriggerResolution trigger;
+	trigger.TriggerIndex = 0u;
+	trigger.StationIndex = 0u;
+	trigger.Sources.push_back({io::RigFileRouting::SourceKind::Adc, 0u, {}, true});
+	snapshot.Graph.Triggers.push_back(trigger);
+	hud->SetRoutingConfig(1u, {}, snapshot);
+	hud->SetStationAnchors({{0u, "A", glm::dvec2{600, 400}, glm::vec4{1.0f}}});
+	auto socket = std::make_shared<SocketProbe>();
+	auto plug = std::make_shared<SocketProbe>();
+	gui::GuiHudTestAccess::SetSocketIcons(*hud, socket, plug);
+	graphics::GlDrawContext context(params.Size, base::DrawContext::SCREEN);
+	hud->DrawStationSockets(context);
+	EXPECT_EQ(1, socket->Draws);
+	EXPECT_EQ(1, plug->Draws);
+}
 
 TEST_F(HudCableGeometryTests, BothScrolledEndsAndStationBoundaryRetainOriginalRouteIdentity)
 {
@@ -406,6 +437,47 @@ protected:
 	std::vector<CableInteraction::Cable> Cables;
 	utils::Position2d ReplacementSocket{};
 };
+
+TEST_F(HudCableInteractionTests, TriggerGripYieldsToOverlappingSettingsAndClearsPressedArtworkOnCancel)
+{
+	class GripScene : public test::TestScene
+	{
+	public:
+		gui::Workspace& Workspace() { return *_workspace; }
+	};
+	GripScene scene;
+	scene.PauseJobForTest();
+	auto& workspace = scene.Workspace();
+	gui::WorkspaceTestAccess::ReplaceHud(workspace, Hud);
+	Hud->ShowMoveGrips(true);
+
+	std::shared_ptr<gui::GuiMoveGrip> grip;
+	utils::Position2d point{};
+	for (size_t index = 0; index < Routing->Triggers.size(); ++index)
+	{
+		const auto candidate = Hud->TriggerGrip(index);
+		ASSERT_TRUE(candidate);
+		point = candidate->GlobalPosition() + utils::Position2d{ 11, 11 };
+		if (Hud->TriggerGripAt(point) == static_cast<int>(index)) { grip = candidate; break; }
+	}
+	ASSERT_TRUE(grip);
+	const auto panel = workspace.MainPanel();
+	const auto handle = panel->TryGetChild(1u);
+	ASSERT_TRUE(handle);
+	panel->SetPosition(panel->Position() + point - (handle->GlobalPosition() + utils::Position2d{ 5, 5 }));
+	ASSERT_TRUE(panel->RouteHitTest(panel->GlobalToLocal(point)));
+	EXPECT_FALSE(gui::WorkspaceTestAccess::HitMoveGrip(workspace, point));
+	panel->SetVisible(false);
+	EXPECT_EQ(grip, gui::WorkspaceTestAccess::HitMoveGrip(workspace, point));
+
+	gui::MoveGesture move;
+	auto press = test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN, point, 0, test::LeftMouseButtonMask);
+	ASSERT_TRUE(move.Press(press, base::DEPTH_STATION, {}, gui::WorkspaceTestAccess::StationControls(workspace), *Hud));
+	ASSERT_TRUE(move.Captured());
+	EXPECT_EQ(gui::GuiMoveGrip::STATE_DOWN, grip->GestureState());
+	move.Cancel();
+	EXPECT_EQ(gui::GuiMoveGrip::STATE_NORMAL, grip->GestureState());
+}
 
 TEST_F(HudCableInteractionTests, GapButtonSubmitsOnlyTheAcceptedRigAndUnlinksOnNextClick)
 {

@@ -123,6 +123,9 @@ void MidiNote::SortMidiEvents(MidiEvent* events,
 		if (lhs.sampleOffset != rhs.sampleOffset)
 			return lhs.sampleOffset < rhs.sampleOffset;
 
+		// Insertion stops at a controller: a same-sample pedal change
+		// must stay on its original side of a key release.
+		if (lhs.IsControlChange() || rhs.IsControlChange()) return false;
 		return priority(lhs) < priority(rhs);
 	};
 

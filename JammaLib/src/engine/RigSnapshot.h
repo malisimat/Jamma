@@ -86,6 +86,42 @@ namespace engine
 			return entry == _presses.end() ? nullptr : &entry->second;
 		}
 
+		static const RigManualBinding* Press(const std::vector<RigManualBinding>* candidates,
+			TriggerSource source, unsigned int value, unsigned int state, const std::string& device)
+		{
+			if (!candidates) return nullptr;
+			const RigManualBinding* ditch = nullptr;
+			for (const auto& candidate : *candidates)
+			{
+				if (!candidate.Binding.Down().Test(source, value, state, device)) continue;
+				if (candidate.Control == TRIGGER_CONTROL_ACTIVATE) return &candidate;
+				if (!ditch) ditch = &candidate;
+			}
+			return ditch;
+		}
+
+		// A pure permutation has exactly the same physical presses. Check
+		// collisions using the same priority and device matching as dispatch.
+		bool PreservesReleases(const RigManualBindings& reordered) const
+		{
+			for (const auto& [key, candidates] : _presses)
+			{
+				if (candidates.size() < 2) continue;
+				const auto other = reordered._presses.find(key);
+				if (other == reordered._presses.end()) return false;
+				for (const auto& candidate : candidates)
+				{
+					const auto& down = candidate.Binding.Down();
+					const auto resolve = [&](const auto& list) {
+						return Press(&list, down.TriggerSource, down.Value, down.State, down.Device);
+					};
+					const auto a = resolve(candidates), b = resolve(other->second);
+					if (!a || !b || a->Control != b->Control || a->Binding.Release() != b->Binding.Release()) return false;
+				}
+			}
+			return true;
+		}
+
 	private:
 		static std::uint64_t _Key(TriggerSource source, unsigned int value, unsigned int state)
 		{
@@ -107,6 +143,7 @@ namespace engine
 	struct RigSnapshot
 	{
 		std::uint64_t Revision = 0u;
+		std::uint64_t ReorderedFromRevision = 0u; // Verified pure reorder of this accepted revision.
 		io::RigFile Rig;
 		std::uint64_t TopologyRevision = 0u; // Survives later rig-only publications.
 		bool MembershipChange = false;
@@ -115,7 +152,7 @@ namespace engine
 		std::string StationName;
 		std::shared_ptr<const std::vector<std::shared_ptr<Station>>> Stations;
 		std::vector<io::JamFile::Station> StationDescriptors;
-		Station* RemovedStation = nullptr; // Identity only; controller pins outgoing owner until retirement.
+		std::vector<Station*> RemovedStations; // Identity only; controller pins outgoing owner until retirement.
 		io::RigFile::Diagnostics Diagnostics;
 		// Prepared job/UI values, immutable after publication. Availability readers
 		// use this same snapshot rather than racing mutable coordinator caches.
@@ -125,8 +162,24 @@ namespace engine
 		RoutingGraph Graph;
 		std::vector<audio::LiveInputRoute> LiveInputRoutes;
 		std::vector<RigSnapshotTrigger> Triggers;
+		// Indices into Triggers, sorted by persistent Trigger ID before publication.
+		// Presentation, input dispatch and monitor validation use their existing order.
+		std::vector<size_t> TriggerProcessingOrder;
+		std::vector<const Station*> RecordedMasterCandidates;
 		std::vector<TriggerReplacementCheck> TriggerReplacementChecks;
 		std::vector<TriggerRouteUpdate> TriggerRouteUpdates;
 		RigInputDispatch InputDispatch;
+
+		template<typename Visit>
+		void ForEachTriggerInProcessingOrder(Visit&& visit) const
+		{
+			if (TriggerProcessingOrder.empty())
+			{
+				// Standalone snapshots used by tests may omit the prepared indices.
+				for (const auto& trigger : Triggers) visit(trigger);
+				return;
+			}
+			for (const auto index : TriggerProcessingOrder) visit(Triggers[index]);
+		}
 	};
 }

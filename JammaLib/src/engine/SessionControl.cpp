@@ -191,13 +191,14 @@ void SessionControl::RecoverSourcesLocked(StationAccess access, bool membershipB
 	const auto revision = _audio->AppliedRigRevision();
 	const auto streamParams = _audio->GetStreamParams();
 	const auto forcedLiveCaptureChannel = _input->ForcedLiveCaptureChannel();
-	for (const auto& runtime : accepted->Triggers)
+	accepted->ForEachTriggerInProcessingOrder([&](const auto& runtime) {
 		if (runtime.Instance)
 		{
 			runtime.Instance->OnTick(Timer::GetTime(), 0u, (*_config), streamParams, revision);
 			runtime.Instance->ProcessStructuralActionsOnJob((*_config), streamParams, forcedLiveCaptureChannel);
 			runtime.Instance->OnTick(Timer::GetTime(), 0u, (*_config), streamParams, revision);
 		}
+	});
 	_audio->ApplyPendingRigWhileQuiescent();
 	// The gate is the reader acknowledgement when a stopped driver cannot
 	// observe newly published removals. External target pins do not hold it shut.

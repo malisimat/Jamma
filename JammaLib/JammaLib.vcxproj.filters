@@ -101,6 +101,8 @@
     <ClInclude Include="src\ninjam\NinjamTimingDiagnosticPresenter.h">
       <Filter>src\ninjam</Filter>
     </ClInclude>
+    <ClCompile Include="src\engine\LoopTakeRemoval.cpp"><Filter>src\engine</Filter></ClCompile>
+    <ClInclude Include="src\engine\TakeRemovalRequest.h"><Filter>src\engine</Filter></ClInclude>
     <ClInclude Include="src\engine\StationManagement.h"><Filter>src\engine</Filter></ClInclude>
     <ClInclude Include="src\gui\GuiStationControls.h"><Filter>src\gui</Filter></ClInclude>
     <ClInclude Include="include\stdafx.h">
@@ -431,6 +433,7 @@
     <ClInclude Include="src\gui\GuiScrollPanel.h">
       <Filter>src\gui</Filter>
     </ClInclude>
+    <ClInclude Include="src\gui\LinkedGain.h"><Filter>src\gui</Filter></ClInclude>
     <ClInclude Include="src\gui\GuiSlider.h">
       <Filter>src\gui</Filter>
     </ClInclude>
@@ -657,6 +660,12 @@
       <Filter>src\gui</Filter>
     </ClInclude>
     <ClInclude Include="src\gui\MuteMarquee.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\MoveSlots.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\gui\MoveGesture.h">
       <Filter>src\gui</Filter>
     </ClInclude>
     <ClInclude Include="src\gui\QuantiserController.h">
@@ -946,6 +955,9 @@
     <ClCompile Include="src\engine\StationTriggerActions.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
+    <ClCompile Include="src\engine\StationTakeDisplay.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
     <ClCompile Include="src\engine\StationLiveRacks.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
@@ -1078,6 +1090,7 @@
     <ClCompile Include="src\gui\GuiLabel.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
+    <ClCompile Include="src\gui\LinkedGain.cpp"><Filter>src\gui</Filter></ClCompile>
     <ClCompile Include="src\gui\GuiSlider.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
@@ -1277,6 +1290,9 @@
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\MuteMarquee.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
+    <ClCompile Include="src\gui\MoveGesture.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
     <ClCompile Include="src\gui\QuantiserController.cpp">

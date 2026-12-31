@@ -2,6 +2,7 @@
 
 #include <vector>
 #include <memory>
+#include <optional>
 #include <span>
 #include <variant>
 #include "AudioSource.h"
@@ -53,6 +54,8 @@ namespace audio
 			unsigned int numSamps,
 			unsigned int startIndex) const {};
 
+		virtual ~MixBehaviour() = default;
+		virtual std::unique_ptr<const MixBehaviour> Clone(unsigned) const { return std::make_unique<MixBehaviour>(*this); }
 		virtual BehaviourParams GetParams() const { return BehaviourParams(); }
 		virtual void SetParams(BehaviourParams params) { }
 		virtual void SetMaxChannels(unsigned int channels) { }
@@ -68,6 +71,7 @@ namespace audio
 		}
 
 	public:
+		std::unique_ptr<const MixBehaviour> Clone(unsigned) const override { return std::make_unique<WireMixBehaviour>(*this); }
 		virtual void ApplyBlock(const std::shared_ptr<base::MultiAudioSink>& dest,
 			const float* srcBuf,
 			float fadeLevel,
@@ -111,6 +115,7 @@ namespace audio
 		}
 
 	public:
+		std::unique_ptr<const MixBehaviour> Clone(unsigned inputChannels) const override;
 		virtual void ApplyBlock(const std::shared_ptr<base::MultiAudioSink>& dest,
 			const float* srcBuf,
 			float fadeLevel,
@@ -132,6 +137,7 @@ namespace audio
 
 	protected:
 		PanMixBehaviourParams _mixParams;
+		std::optional<unsigned> _preparedInputChannels;
 	};
 
 	class BounceMixBehaviour : public WireMixBehaviour
@@ -144,6 +150,7 @@ namespace audio
 		}
 
 	public:
+		std::unique_ptr<const MixBehaviour> Clone(unsigned) const override { return std::make_unique<BounceMixBehaviour>(*this); }
 		virtual void ApplyBlock(const std::shared_ptr<base::MultiAudioSink>& dest,
 			const float* srcBuf,
 			float fadeLevel,
@@ -161,6 +168,7 @@ namespace audio
 		}
 
 	public:
+		std::unique_ptr<const MixBehaviour> Clone(unsigned) const override { return std::make_unique<MergeMixBehaviour>(*this); }
 		virtual void ApplyBlock(const std::shared_ptr<base::MultiAudioSink>& dest,
 			const float* srcBuf,
 			float fadeLevel,
@@ -248,12 +256,20 @@ namespace audio
 		std::uint64_t RoutingRevision() const noexcept { return _routingRevision.load(); }
 		float UnmutedVelocityScale() const noexcept { return _unmutedVelocityScale.load(std::memory_order_acquire); }
 		void SetUnmutedLevel(double level);
+		void ResetGainAtAudioBoundary() noexcept
+		{
+			_unmutedVelocityScale.store(1.f, std::memory_order_release);
+			_unmutedFadeTarget.store(DefaultLevel, std::memory_order_release);
+		}
 		BehaviourParams GetBehaviourParams() const
 			{ return _behaviour ? _behaviour->GetParams() : BehaviourParams{}; }
+		std::unique_ptr<const MixBehaviour> CopyBehaviour(unsigned inputChannels) const
+			{ return _behaviour ? _behaviour->Clone(inputChannels) : std::make_unique<MixBehaviour>(); }
 		void WriteBlock(const std::shared_ptr<base::MultiAudioSink>& dest,
 			const float* srcBuf,
 			unsigned int numSamps, const std::span<const unsigned int>* stationOutputs = nullptr,
-			LiveInputMonitor* monitor = nullptr, const double* target = nullptr);
+			LiveInputMonitor* monitor = nullptr, const double* target = nullptr,
+			const MixBehaviour* preparedBehaviour = nullptr);
 		void Offset(unsigned int numSamps, const double* target = nullptr);
 		void SetChannels(std::vector<unsigned int> channels);
 		// Owner-side readback of wire and merge output routing.

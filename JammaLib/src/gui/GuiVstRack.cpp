@@ -21,15 +21,30 @@ public:
 	void ClearPointerState() override { ApplyHoverState(false); GuiElement::ClearPointerState(); }
 };
 
-class GuiVstRack::Button : public GuiButton
+template<class Control>
+class GuiVstRack::CommandButton : public Control
 {
 public:
-	Button(GuiButtonParams params) : GuiButton(params) {}
+	CommandButton(const auto& params, GuiVstRack& rack, std::function<Command()> capture) : Control(params)
+	{
+		Capture = [life = std::weak_ptr<int>(rack._lifetime), capture = std::move(capture)] {
+			return life.expired() ? Command{} : capture();
+		};
+		Submit = [&rack, life = std::weak_ptr<int>(rack._lifetime)](Command command) {
+			if (life.expired() || !rack._submit) return;
+			if (command.Operation != Command::Kind::Diagnostic && !rack._feedback.empty())
+			{
+				rack._feedback.clear();
+				rack._presentationDirty = true;
+			}
+			rack._submit(std::move(command));
+		};
+	}
 	void SetSize(Size2d size) override
 	{
 		// Layout runs each frame; unchanged sizes must not dirty nine-patch buffers.
-		if (GetSize().Width == size.Width && GetSize().Height == size.Height) return;
-		GuiButton::SetSize(size);
+		if (this->GetSize().Width == size.Width && this->GetSize().Height == size.Height) return;
+		Control::SetSize(size);
 	}
 	std::function<Command()> Capture;
 	std::function<void(Command)> Submit;
@@ -39,19 +54,21 @@ public:
 	bool CustomDraw = false;
 	void ApplyHoverState(bool inside) override
 	{
-		GuiButton::ApplyHoverState(inside);
+		this->GuiButton::ApplyHoverState(inside);
 		if (Hover && inside != Hovered)
 		{
 			Hovered = inside;
 			if (inside) Hover();
 		}
 	}
-	void ClearPointerState() override { _press.reset(); Hovered = false; GuiButton::ClearPointerState(); }
+	ActionResult OnAction(KeyAction action) override { return this->GuiButton::OnAction(action); }
+	void ClearPointerState() override { _press.reset(); Hovered = false; this->GuiButton::ClearPointerState(); }
 	ActionResult OnAction(TouchAction action) override
 	{
 		if (action.Touch == TouchAction::TOUCH_MOUSE && action.Index != 0) return ActionResult::NoAction();
-		if (!IsEnabled() || !IsVisible()) { _press.reset(); return ActionResult::NoAction(); }
-		auto result = GuiButton::OnAction(action);
+		if (!this->IsEnabled() || !this->IsVisible()) { _press.reset(); return ActionResult::NoAction(); }
+		// Use GuiToggle only for rendering. Plugin state changes after command validation.
+		auto result = this->GuiButton::OnAction(action);
 		if (action.State == TouchAction::TOUCH_DOWN && result.IsEaten && Capture)
 		{
 			_press = Capture(); _press->Modifiers = action.Modifiers;
@@ -60,7 +77,7 @@ public:
 		else if (action.State == TouchAction::TOUCH_UP)
 		{
 			auto captured = std::exchange(_press, std::nullopt);
-			if (captured && action.Index == _indexDown && action.Touch == _sourceDown && HitTest(action.Position) && Submit)
+			if (captured && action.Index == _indexDown && action.Touch == _sourceDown && this->HitTest(action.Position) && Submit)
 				Submit(std::move(*captured));
 		}
 		return result;
@@ -68,8 +85,8 @@ public:
 	void Draw(base::DrawContext& context) override
 	{
 		if (CustomDraw) return;
-		auto opacity = context.WithOpacity(IsEnabled() || KeepReadableWhenDisabled ? 1.0f : 0.40f);
-		GuiButton::Draw(context);
+		auto opacity = context.WithOpacity(this->IsEnabled() || KeepReadableWhenDisabled ? 1.0f : 0.40f);
+		this->GuiButton::Draw(context);
 	}
 private:
 	std::optional<Command> _press;
@@ -131,14 +148,7 @@ std::shared_ptr<GuiVstRack::Button> GuiVstRack::_MakeButton(
 		if (texture == "plus") params.OutTexture = texture + "_down_out";
 	}
 	params.Size = {_width, _RowHeight}; params.MinSize = {1u, _RowHeight};
-	auto button = std::make_shared<Button>(params);
-	button->Capture = [life = std::weak_ptr<int>(_lifetime), capture = std::move(capture)] {
-		return life.expired() ? Command{} : capture();
-	};
-	button->Submit = [this, life = std::weak_ptr<int>(_lifetime)](Command command) {
-		if (!life.expired() && _submit) { if (command.Operation != Command::Kind::Diagnostic && !_feedback.empty()) { _feedback.clear(); _presentationDirty = true; } _submit(std::move(command)); }
-	};
-	return button;
+	return std::make_shared<Button>(params, *this, std::move(capture));
 }
 
 GuiVstRack::GuiVstRack(std::shared_ptr<base::GuiElement> channels,
@@ -455,10 +465,25 @@ void GuiVstRack::_RebuildRows()
 			static constexpr std::array operations{Command::Kind::WriteTemplate, Command::Kind::ToggleAudio, Command::Kind::ToggleMidi};
 			const auto operation = operations[stream];
 			auto& button = row.StreamButtons[stream];
-			button = _MakeButton("", {}, [this, id = row.Id, operation, ordinal = row.Ordinal] {
+			auto capture = [this, id = row.Id, operation, ordinal = row.Ordinal] {
 				Command command; command.Operation = operation; command.Identity = id; command.Ordinal = ordinal;
 				command.Revision = _model.Revision; return command;
-			}, graphics::FontOptions::FONT_COMPACT);
+			};
+			if (operation == Command::Kind::WriteTemplate)
+				button = _MakeButton(_CompactStrip() ? "Template" : "Save template", {}, capture);
+			else
+			{
+				GuiToggleParams params;
+				params.Size = params.MinSize = {_IconSize, _IconSize};
+				params.TextureShader = "texture";
+				params.Texture = operation == Command::Kind::ToggleAudio ? "vst_audio" : "vst_midi";
+				params.OverTexture = params.Texture + "_over";
+				params.DownTexture = params.Texture + "_down";
+				params.ToggledTexture = params.Texture + "_toggled";
+				params.ToggledOverTexture = params.ToggledTexture + "_over";
+				params.ToggledDownTexture = params.ToggledTexture + "_down";
+				button = std::make_shared<StreamIcon>(params, *this, capture);
+			}
 			button->SetVisible(false);
 			_content->AddChild(button);
 		}
@@ -527,9 +552,13 @@ void GuiVstRack::_LayoutRows()
 	_heading->SetPosition({0, top + static_cast<int>(header) / 2 - 11});
 	_heading->SetSize({std::max(1u, _width - hitWidth), 22u});
 	const auto scrollHeight = _rows.empty() ? 0u : height;
-	_scroll->SetPosition({0, top - static_cast<int>(scrollHeight)}); _scroll->SetSize({_width, scrollHeight});
+	_scroll->SetPosition({0, top - static_cast<int>(scrollHeight)});
 	_scroll->SetVisible(!_rows.empty());
 	_content->SetSize({_width, rowsHeight});
+	// Leave room for both icons and the scroll panel's two-pixel insets even at 64 px.
+	const auto barWidth = std::clamp(static_cast<int>(_width) - static_cast<int>(_PairWidth) - 4, 2, 8);
+	_scroll->SetScrollBarWidth(static_cast<unsigned int>(barWidth));
+	_scroll->SetSize({_width, scrollHeight});
 	// Keep the button borders inside the scroll panel's inset clipping rectangle.
 	const auto contentRect = _scroll->ContentRect();
 	const auto rowWidth = static_cast<unsigned int>(std::max(1, contentRect.Right - contentRect.Left));
@@ -537,23 +566,19 @@ void GuiVstRack::_LayoutRows()
 	{
 		const auto y = static_cast<int>(rowsHeight - (i + 1u) * rowPitch - (_streamRow && i > *_streamRow ? stripHeight : 0u));
 		for (auto& button : _rows[i].Buttons) { button->SetPosition({contentRect.Left, y}); button->SetSize({rowWidth, _rowHeight}); }
-		const bool compact = _width < 180u;
-		constexpr unsigned int controlHeight = 22u;
-		constexpr unsigned int gap = 2u;
-		const auto stripBottom = y - static_cast<int>(_StripHeight());
+		const bool compact = _CompactStrip();
+		const int stripBottom = y - static_cast<int>(_StripHeight());
 		auto& buttons = _rows[i].StreamButtons;
-		const auto split = compact ? rowWidth / 2u : rowWidth * 2u / 5u;
-		const auto audioRight = compact ? split : (rowWidth + split) / 2u;
-		buttons[0]->SetPosition({contentRect.Left, compact ? stripBottom + static_cast<int>(controlHeight + gap) : stripBottom});
-		buttons[0]->SetSize({std::max(1u, compact ? rowWidth : split - std::min(split, gap)), controlHeight});
-		const auto audioLeft = compact ? 0u : split;
-		buttons[1]->SetPosition({contentRect.Left + static_cast<int>(audioLeft), stripBottom});
-		buttons[1]->SetSize({std::max(1u, audioRight - audioLeft - std::min(audioRight - audioLeft, gap)), controlHeight});
-		buttons[2]->SetPosition({contentRect.Left + static_cast<int>(audioRight), stripBottom});
-		buttons[2]->SetSize({std::max(1u, rowWidth - audioRight), controlHeight});
+		const auto saveWidth = compact ? rowWidth : rowWidth - _PairWidth - _ControlGap;
+		buttons[0]->SetPosition({contentRect.Left, compact ? stripBottom + static_cast<int>(_IconSize + _ControlGap) : stripBottom});
+		buttons[0]->SetSize({saveWidth, GuiStyle::ControlHeight});
+		const int freeWidth = static_cast<int>(rowWidth) - static_cast<int>(_PairWidth);
+		const int iconX = contentRect.Left + (compact ? freeWidth / 2 : freeWidth);
+		const int iconY = stripBottom + (compact ? 0 : static_cast<int>((GuiStyle::ControlHeight - _IconSize) / 2u));
+		buttons[1]->SetPosition({iconX, iconY});
+		buttons[2]->SetPosition({iconX + static_cast<int>(_IconSize + _ControlGap), iconY});
 		_rows[i].Socket->SetPosition({contentRect.Left + 1, y + static_cast<int>((_rowHeight - 10u) / 2u)});
 	}
-	_scroll->SetSize({_width, scrollHeight}); // Refresh content metrics without resetting scroll.
 	int bottom = top - static_cast<int>(scrollHeight) - _FrameFooter() - static_cast<int>(rowPitch);
 	for (const auto& control : {_append, _recover, _clearRoutes, _diagnostic})
 	{
@@ -572,7 +597,7 @@ void GuiVstRack::_LayoutRows()
 
 unsigned int GuiVstRack::_StripHeight() const noexcept
 {
-	return _width < 180u ? 48u : 24u;
+	return GuiStyle::ControlHeight + _ControlGap + (_CompactStrip() ? _IconSize + _ControlGap : 0u);
 }
 
 bool GuiVstRack::_OverSlotStrip(std::size_t index, Position2d global) const
@@ -618,7 +643,10 @@ void GuiVstRack::SetTemplateCable(std::optional<TemplateCable> cable, std::funct
 {
 	if (_templateCable != cable)
 	{
-		CancelInteraction();
+		// Opening the strip moves the template socket. Keep the strip and its
+		// pressed button alive when the same assignment follows the layout.
+		if (_drag || !_templateCable || !cable || _templateCable->Assignment != cable->Assignment)
+			CancelInteraction();
 		_templateCable = std::move(cable);
 		_LayoutChannelPanel();
 		for (auto index = 0u; index < _toggles.size(); ++index)
@@ -897,6 +925,13 @@ void GuiVstRack::_FinishDrag()
 	if (command.ChannelRoutes != _model.ChannelRoutes && _submit) _submit(std::move(command));
 }
 
+bool GuiVstRack::CanToggleStreams(const vst::IVstPlugin& plugin) noexcept
+{
+	// VST instruments can report MIDI output only after emitting their first
+	// event. VstChain still checks actual output before forwarding events.
+	return plugin.Role() == vst::RenderRole::Instrument || plugin.HasMidiOutput();
+}
+
 void GuiVstRack::RefreshStreamLabels()
 {
 	if (!_streamRow) return;
@@ -904,15 +939,17 @@ void GuiVstRack::RefreshStreamLabels()
 	const auto& plugin = _model.Slots[index].Value.Plugin;
 	if (!plugin) return;
 	const auto& buttons = _rows[index].StreamButtons;
-	const bool compact = _width < 180u;
-	buttons[0]->SetText(compact ? "Template" : "Save template");
-	buttons[0]->SetEnabled(_model.Editable && !_model.Suspended);
-	buttons[1]->SetText(compact ? (plugin->AudioEnabled() ? "A on" : "A off") :
-		(plugin->AudioEnabled() ? "Audio on" : "Audio off"));
-	buttons[2]->SetText(compact ? (plugin->MidiEnabled() ? "M on" : "M off") :
-		(plugin->MidiEnabled() ? "MIDI on" : "MIDI off"));
-	for (auto index = 1u; index < buttons.size(); ++index)
-		buttons[index]->SetEnabled(_model.Editable && !_model.Suspended && plugin->HasMidiOutput());
+	buttons[0]->SetText(_CompactStrip() ? "Template" : "Save template");
+	const bool editable = _model.Editable && !_model.Suspended;
+	buttons[0]->SetEnabled(editable);
+	const bool canToggle = editable && CanToggleStreams(*plugin);
+	const auto refresh = [canToggle](const std::shared_ptr<GuiButton>& button, bool on) {
+		auto& icon = static_cast<StreamIcon&>(*button);
+		icon.SetToggleState(on ? GuiToggleParams::TOGGLE_ON : GuiToggleParams::TOGGLE_OFF, true);
+		icon.SetEnabled(canToggle);
+	};
+	refresh(buttons[1], plugin->AudioEnabled());
+	refresh(buttons[2], plugin->MidiEnabled());
 }
 
 bool GuiVstRack::UpdateStreamHover(Position2d point, bool enabled)
@@ -926,9 +963,10 @@ bool GuiVstRack::UpdateStreamHover(Position2d point, bool enabled)
 		_streamPress.reset();
 		_consumeRelease = true;
 	}
-	if (_streamPress || (enabled && _streamRow && clip.Contains(global) && _OverSlotStrip(*_streamRow, global)))
+	const bool available = enabled && IsPresented() && IsEnabled() && !_drag && !_slotMove;
+	if (_streamPress || (available && _streamRow && clip.Contains(global) && _OverSlotStrip(*_streamRow, global)))
 		next = _streamRow;
-	else if (enabled && IsPresented() && IsEnabled() && !_drag && !_slotMove && clip.Contains(global))
+	else if (available && clip.Contains(global))
 	{
 		for (std::size_t i = 0u; i < _model.Slots.size(); ++i)
 		{
@@ -942,6 +980,9 @@ bool GuiVstRack::UpdateStreamHover(Position2d point, bool enabled)
 			}
 		}
 	}
+	// Retain the last strip while Ctrl is held without claiming a miss as a hit.
+	const bool hit = next.has_value();
+	if (!hit && available) next = _streamRow;
 	if (_streamRow && _streamRow != next)
 		for (auto& button : _rows[*_streamRow].StreamButtons) button->SetVisible(false);
 	if (_streamRow != next)
@@ -954,7 +995,7 @@ bool GuiVstRack::UpdateStreamHover(Position2d point, bool enabled)
 		if (_streamRow)
 		{
 			const auto bounds = _scroll->EffectiveContentRect({0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)});
-			const auto control = _rows[*_streamRow].StreamButtons.back();
+			const auto control = _rows[*_streamRow].StreamButtons[_CompactStrip() ? 1u : 0u];
 			const auto clipped = bounds.Bottom - control->GlobalPosition().Y;
 			if (clipped > 0 && !bounds.IsEmpty())
 			{
@@ -974,7 +1015,7 @@ bool GuiVstRack::UpdateStreamHover(Position2d point, bool enabled)
 			button->ApplyHoverState(button->IsEnabled() && button->HitTest(button->GlobalToLocal(global)));
 		}
 	}
-	return _streamRow.has_value();
+	return hit;
 }
 
 void GuiVstRack::MovePointer(TouchMoveAction action)

@@ -48,7 +48,7 @@ namespace midi
 			std::uint32_t loopLengthSamps);
 
 		// Canonical playback order: sampleOffset ascending; same-sample NoteOffs
-		// before NoteOns; stable for equal-priority ties. Optional unmatched-start
+		// before NoteOns within runs separated by CCs. Stable for ties. Optional unmatched-start
 		// metadata follows its event through the same permutation.
 		static void SortMidiEvents(MidiEvent* events,
 			std::size_t eventCount, std::uint8_t* unmatchedStarts = nullptr,

@@ -878,28 +878,71 @@ TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)
 		gui::GuiVstRack::Model model;
 		model.OwnerId = "strip";
 		model.Editable = true;
-		model.TotalSlots = 1u;
+		model.TotalSlots = 2u;
+		model.Revision = 17u;
+		const auto effect = std::make_shared<MidiEffect>();
+		effect->SetAudioEnabled(true);
+		effect->SetMidiEnabled(false);
 		gui::GuiVstRack::Slot slot;
+		slot.Value.Identity = "audio-only";
+		slot.Value.Plugin = std::make_shared<StateGatePlugin>();
+		model.Slots.push_back(slot);
 		slot.Value.Identity = "effect";
-		slot.Value.Plugin = std::make_shared<MidiEffect>();
+		slot.Value.Plugin = effect;
 		model.Slots.push_back(std::move(slot));
 		std::vector<gui::GuiVstRack::Command> commands;
-		rack->Update(std::move(model), [&](auto command) { commands.push_back(std::move(command)); });
-		rack->SetAvailableExtension(100u);
+		const auto submit = [&](auto command) { commands.push_back(std::move(command)); };
+		rack->Update(model, submit);
+		rack->SetAvailableExtension(220u);
 		const auto extensionBeforeHover = rack->BottomExtension();
-		const auto button = rack->SlotButton(0u);
+		const auto button = rack->SlotButton(1u);
 		const auto centre = [](const auto& control) {
 			const auto size = control->GetSize();
 			return control->GlobalPosition() + utils::Position2d{static_cast<int>(size.Width / 2u), static_cast<int>(size.Height / 2u)};
 		};
 		ASSERT_TRUE(button);
 		const auto centreBeforeHover = centre(button);
+		gui::GuiVstRack::TemplateCable cable{{"template", 1u, 4u}, {120, 200}};
+		rack->SetTemplateCable(cable);
 		ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(centre(button)), true));
 		EXPECT_EQ(centreBeforeHover, centre(button));
 		EXPECT_EQ(extensionBeforeHover, rack->BottomExtension());
-		const auto save = rack->SlotControl(0u, Kind::WriteTemplate);
-		const auto audio = rack->SlotControl(0u, Kind::ToggleAudio);
-		const auto midi = rack->SlotControl(0u, Kind::ToggleMidi);
+		const auto save = rack->SlotControl(1u, Kind::WriteTemplate);
+		const auto audio = rack->SlotControl(1u, Kind::ToggleAudio);
+		const auto midi = rack->SlotControl(1u, Kind::ToggleMidi);
+		const auto speaker = std::dynamic_pointer_cast<gui::GuiToggle>(audio);
+		const auto socket = std::dynamic_pointer_cast<gui::GuiToggle>(midi);
+		ASSERT_TRUE(speaker);
+		ASSERT_TRUE(socket);
+		EXPECT_EQ(gui::GuiToggleParams::TOGGLE_ON, speaker->GetToggleState());
+		EXPECT_EQ(gui::GuiToggleParams::TOGGLE_OFF, socket->GetToggleState());
+		effect->SetAudioEnabled(false);
+		effect->SetMidiEnabled(true);
+		rack->RefreshStreamLabels();
+		EXPECT_EQ(gui::GuiToggleParams::TOGGLE_OFF, speaker->GetToggleState());
+		EXPECT_EQ(gui::GuiToggleParams::TOGGLE_ON, socket->GetToggleState());
+		EXPECT_EQ(36u, save->GetSize().Height);
+		for (const auto& icon : {audio, midi})
+		{
+			EXPECT_TRUE(icon->Text().empty());
+			EXPECT_EQ(28u, icon->GetSize().Width);
+			EXPECT_EQ(28u, icon->GetSize().Height);
+		}
+		EXPECT_EQ(30, centre(midi).X - centre(audio).X);
+		EXPECT_EQ(centre(audio).Y, centre(midi).Y);
+		if (width == 64u)
+		{
+			EXPECT_EQ("Template", save->Text());
+			EXPECT_EQ(button->GetSize().Width, save->GetSize().Width);
+			EXPECT_EQ(centre(save).X, (centre(audio).X + centre(midi).X) / 2);
+			EXPECT_EQ(34, centre(save).Y - centre(audio).Y);
+		}
+		else
+		{
+			EXPECT_EQ("Save template", save->Text());
+			EXPECT_EQ(button->GetSize().Width, save->GetSize().Width + 60u);
+			EXPECT_EQ(centre(save).Y, centre(audio).Y);
+		}
 		const auto window = utils::Rect2d{0, 0, 800, 650};
 		const auto clip = rack->SlotScroll()->EffectiveContentRect(window);
 		for (const auto& control : {save, audio, midi})
@@ -919,11 +962,34 @@ TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)
 		click.Position = rack->GlobalToLocal(centre(save));
 		rack->OnAction(click);
 		ASSERT_TRUE(rack->StreamPressActive());
+		// Expanding the control strip repositions the template socket during a press.
+		cable.Socket.Y -= 40;
+		rack->SetTemplateCable(cable);
+		EXPECT_TRUE(rack->StreamPressActive());
 		click.State = actions::TouchAction::TOUCH_UP;
 		rack->OnAction(click);
 		ASSERT_EQ(1u, commands.size());
 		EXPECT_EQ(Kind::WriteTemplate, commands.back().Operation);
 		EXPECT_EQ("effect", commands.back().Identity);
+		for (auto kind : {Kind::ToggleAudio, Kind::ToggleMidi})
+		{
+			click.Position = rack->GlobalToLocal(centre(rack->SlotControl(1u, kind)));
+			click.State = actions::TouchAction::TOUCH_DOWN;
+			rack->OnAction(click);
+			ASSERT_TRUE(rack->StreamPressActive());
+			click.State = actions::TouchAction::TOUCH_UP;
+			rack->OnAction(click);
+			EXPECT_EQ(kind, commands.back().Operation);
+		}
+		ASSERT_EQ(3u, commands.size());
+		for (const auto& command : commands)
+		{
+			EXPECT_EQ("effect", command.Identity);
+			EXPECT_EQ(1u, command.Ordinal);
+			EXPECT_EQ(17u, command.Revision);
+		}
+		EXPECT_EQ(gui::GuiToggleParams::TOGGLE_OFF, speaker->GetToggleState());
+		EXPECT_EQ(gui::GuiToggleParams::TOGGLE_ON, socket->GetToggleState());
 
 		click.State = actions::TouchAction::TOUCH_DOWN;
 		rack->OnAction(click);
@@ -933,8 +999,77 @@ TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)
 		click.State = actions::TouchAction::TOUCH_UP;
 		click.Modifiers = base::Action::MODIFIER_NONE;
 		rack->OnAction(click);
-		EXPECT_EQ(1u, commands.size());
+		EXPECT_EQ(3u, commands.size());
 		EXPECT_FALSE(save->IsVisible());
+
+		ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(centre(rack->SlotButton(0u))), true));
+		EXPECT_TRUE(rack->SlotControl(0u, Kind::WriteTemplate)->IsEnabled());
+		click.Modifiers = base::Action::MODIFIER_CTRL;
+		for (auto kind : {Kind::ToggleAudio, Kind::ToggleMidi})
+		{
+			const auto disabled = rack->SlotControl(0u, kind);
+			EXPECT_FALSE(disabled->IsEnabled());
+			click.Position = rack->GlobalToLocal(centre(disabled));
+			click.State = actions::TouchAction::TOUCH_DOWN;
+			rack->OnAction(click);
+			EXPECT_FALSE(rack->StreamPressActive());
+			click.State = actions::TouchAction::TOUCH_UP;
+			rack->OnAction(click);
+		}
+		EXPECT_EQ(3u, commands.size());
+		rack->UpdateStreamHover({}, false);
+		model.Suspended = true;
+		rack->Update(model, submit);
+		ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(centre(button)), true));
+		for (const auto& control : {save, audio, midi}) EXPECT_FALSE(control->IsEnabled());
+		rack->DetachGuiOwnershipForRetirement();
+	}
+}
+
+TEST(VstStaging, RackStripScrollRevealsWholeControlsAndRestoresOffset)
+{
+	using Kind = gui::GuiVstRack::Command::Kind;
+	for (const auto width : {64u, 220u})
+	{
+		auto rack = std::make_shared<gui::GuiVstRack>();
+		rack->Init();
+		rack->SetPosition({150, 500});
+		rack->Layout(width, 20, {}, {});
+		rack->SetViewport({800u, 650u});
+		gui::GuiVstRack::Model model;
+		model.OwnerId = "scroll";
+		model.Editable = true;
+		model.TotalSlots = 10u;
+		for (auto i = 0u; i < model.TotalSlots; ++i)
+		{
+			gui::GuiVstRack::Slot slot;
+			slot.Value.Identity = std::to_string(i);
+			slot.Value.Plugin = std::make_shared<StateGatePlugin>();
+			model.Slots.push_back(std::move(slot));
+		}
+		rack->Update(std::move(model), [](auto) {});
+		const auto scroll = rack->SlotScroll();
+		ASSERT_TRUE(scroll->IsScrollBarVisible());
+		const auto point = rack->SlotButton(6u)->GlobalPosition() + utils::Position2d{10, 18};
+		ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(point), true));
+		EXPECT_GT(scroll->ScrollOffset(), 0);
+		const auto clip = scroll->EffectiveContentRect({0, 0, 800, 650});
+		for (auto kind : {Kind::WriteTemplate, Kind::ToggleAudio, Kind::ToggleMidi})
+		{
+			const auto control = rack->SlotControl(6u, kind);
+			const auto origin = control->GlobalPosition();
+			EXPECT_GE(origin.X, clip.Left);
+			EXPECT_GE(origin.Y, clip.Bottom);
+			EXPECT_LE(origin.X + static_cast<int>(control->GetSize().Width), clip.Right);
+			EXPECT_LE(origin.Y + static_cast<int>(control->GetSize().Height), clip.Top);
+		}
+		// Leaving the rack while Ctrl is down keeps the controls, without claiming the pointer.
+		EXPECT_FALSE(rack->UpdateStreamHover({-100, -100}, true));
+		EXPECT_TRUE(rack->SlotControl(6u, Kind::WriteTemplate)->IsVisible());
+		EXPECT_GT(scroll->ScrollOffset(), 0);
+		EXPECT_FALSE(rack->UpdateStreamHover({}, false));
+		EXPECT_FALSE(rack->SlotControl(6u, Kind::WriteTemplate)->IsVisible());
+		EXPECT_EQ(0, scroll->ScrollOffset());
 		rack->DetachGuiOwnershipForRetirement();
 	}
 }
@@ -1603,6 +1738,76 @@ protected:
   rack->OnAction(action);
  }
 };
+
+TEST_F(VstRackControlsTest, SavingFromSecondSlotStoresTheWholeRackGroup)
+{
+	std::vector<io::JamFile::VstEntry> entries(2u);
+	entries[0].Path = "instrument.vst3";
+	entries[1].Path = "effect.vst3";
+	const auto loadPair = [&](const auto& job) {
+		CompleteTemplateLoad(Station, job, {
+			std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Instrument),
+			std::make_shared<RackTemplateTestPlugin>(vst::RenderRole::Effect)});
+	};
+	loadPair(Station->LiveRacks().EditActiveRackTemplate(entries));
+	loadPair(Station->LiveRacks().InstantiateRackTemplate());
+	const auto slots = Station->GetVstRackSlots();
+	ASSERT_EQ(2u, slots.size());
+	ASSERT_EQ(slots[0].GroupId, slots[1].GroupId);
+	ASSERT_FALSE(Station->LiveRacks().RackTemplate());
+
+	const auto rack = Station->GetGuiRack()->VstRack();
+	ASSERT_TRUE(rack);
+	rack->Init();
+	Update(base::DEPTH_STATION);
+	rack->SetPosition({150, 400});
+	rack->Layout(220u, 20, {}, {});
+	rack->SetViewport({900u, 650u});
+	const auto second = rack->SlotButton(1u);
+	ASSERT_TRUE(second);
+	const utils::Position2d inset{12, 12};
+	ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(second->GlobalPosition() + inset), true));
+	const auto save = rack->SlotControl(1u, gui::GuiVstRack::Command::Kind::WriteTemplate);
+	ASSERT_TRUE(save && save->IsEnabled());
+	actions::TouchAction click;
+	click.Index = 0;
+	click.Touch = actions::TouchAction::TOUCH_MOUSE;
+	click.Modifiers = base::Action::MODIFIER_CTRL;
+	click.Position = rack->GlobalToLocal(save->GlobalPosition() + inset);
+	click.State = actions::TouchAction::TOUCH_DOWN;
+	rack->OnAction(click);
+	click.State = actions::TouchAction::TOUCH_UP;
+	rack->OnAction(click);
+	Controls->Pump();
+
+	const auto& saved = Station->LiveRacks().RackTemplate();
+	ASSERT_TRUE(saved);
+	ASSERT_EQ(2u, saved->size());
+	for (auto i = 0u; i < saved->size(); ++i)
+	{
+		EXPECT_EQ(slots[i].Identity, saved->at(i).Id);
+		EXPECT_EQ(slots[i].GroupId, saved->at(i).GroupId);
+		EXPECT_EQ(entries[i].Path, saved->at(i).Path);
+	}
+	EXPECT_EQ(1u, Commits);
+	// An instrument can accept MIDI without advertising generated MIDI.
+	ASSERT_FALSE(slots[0].Plugin->HasMidiOutput());
+	ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(rack->SlotButton(0u)->GlobalPosition() + inset), true));
+	using Kind = gui::GuiVstRack::Command::Kind;
+	for (const auto kind : {Kind::ToggleAudio, Kind::ToggleMidi})
+	{
+		const auto control = rack->SlotControl(0u, kind);
+		ASSERT_TRUE(control && control->IsEnabled());
+		click.Position = rack->GlobalToLocal(control->GlobalPosition() + inset);
+		click.State = actions::TouchAction::TOUCH_DOWN;
+		rack->OnAction(click);
+		click.State = actions::TouchAction::TOUCH_UP;
+		rack->OnAction(click);
+		Controls->Pump();
+	}
+	EXPECT_FALSE(slots[0].Plugin->AudioEnabled());
+	EXPECT_FALSE(slots[0].Plugin->MidiEnabled());
+}
 
 TEST_F(VstRackControlsTest, RemovalWaitsForDecisionAndCancellationPreservesSlot)
 {

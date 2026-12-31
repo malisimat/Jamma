@@ -221,6 +221,15 @@ namespace base
 				child->Init();
 				_children.push_back(child);
 			}
+			_RemoveStagedChildren(toRemove);
+			committed = staged;
+		}
+
+		// A removal-only publication can commit the render lists first, then
+		// update GUI ownership and pick indices once callback admission reopens.
+		template<typename Child>
+		void _RemoveStagedChildren(const std::vector<std::shared_ptr<Child>>& toRemove)
+		{
 			for (const auto& child : toRemove)
 			{
 				if (const auto found = std::find(_children.begin(), _children.end(), child); found != _children.end())
@@ -229,7 +238,6 @@ namespace base
 
 			for (unsigned int i = 0u; i < _children.size(); ++i)
 				_children[i]->SetIndex(i);
-			committed = staged;
 		}
 
 		// Owners that publish child render state finish after every child commit.

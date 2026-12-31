@@ -13,7 +13,13 @@ void ManualTriggerRouting::PublishRig(std::shared_ptr<const RigSnapshot> rig)
 {
 	std::scoped_lock lock(_mutex);
 	if (!rig || (_rig && rig->Revision <= _rig->Revision)) return;
+	const bool reordered = _rig && rig->ReorderedFromRevision == _rig->Revision;
 	_rig = std::move(rig);
+	if (reordered)
+	{
+		_PublishView();
+		return;
+	}
 	_pointers.clear();
 	std::erase_if(_requested, [&](const auto& id)
 	{
@@ -32,6 +38,18 @@ bool ManualTriggerRouting::Toggle(std::uint64_t revision, const std::string& id)
 	++_request;
 	_Fence();
 	return true;
+}
+
+bool ManualTriggerRouting::CanReorderRig(std::uint64_t revision)
+{
+	std::scoped_lock lock(_mutex);
+	return _rig && revision == _rig->Revision && !_closing && _pointers.empty() &&
+		std::ranges::none_of(_holds, [](const auto& hold) { return !hold.Quarantined; }) &&
+		std::all_of(_rig->Triggers.begin(), _rig->Triggers.end(), [](const auto& trigger)
+		{
+			return !trigger.Instance || (!trigger.Instance->HasPendingControlBoundary() &&
+				trigger.Instance->CanApplyCaptureRouting());
+		});
 }
 
 bool ManualTriggerRouting::PrepareRigChange(std::uint64_t nextRevision)
@@ -103,20 +121,6 @@ void ManualTriggerRouting::_Collect()
 		return batch.Released && std::all_of(batch.Destinations.get(), batch.Destinations.get() + batch.Size,
 			[](const auto& destination) { return destination.Gesture.Finished.load(std::memory_order_acquire); });
 	});
-}
-
-const RigManualBinding* ManualTriggerRouting::_Press(const PhysicalEdge& edge,
-	const std::vector<RigManualBinding>* candidates)
-{
-	if (!candidates) return nullptr;
-	const RigManualBinding* ditch = nullptr;
-	for (const auto& candidate : *candidates)
-	{
-		if (!candidate.Binding.Down().Test(edge.Source, edge.Value, edge.State, edge.Device)) continue;
-		if (candidate.Control == TRIGGER_CONTROL_ACTIVATE) return &candidate;
-		if (!ditch) ditch = &candidate;
-	}
-	return ditch;
 }
 
 bool ManualTriggerRouting::_MatchesRelease(const Hold& hold, const TriggerBinding& release, const PhysicalEdge& edge)
@@ -235,7 +239,7 @@ bool ManualTriggerRouting::Route(std::uint64_t revision, TriggerInputDomain doma
 
 	const bool manual = !_selected.empty() || _closing;
 	const auto* candidates = _rig->InputDispatch.ManualBindings.Find(edge.Source, edge.Value, edge.State);
-	const auto* press = _Press(edge, candidates);
+	const auto* press = RigManualBindings::Press(candidates, edge.Source, edge.Value, edge.State, edge.Device);
 	// In normal mode a pinned split release can also be a fresh press.
 	// Dispatch only the new downs because receipt handling completed the ups.
 	if (released && (!press || !gateOpen || !normalPress)) return false;
@@ -248,7 +252,7 @@ bool ManualTriggerRouting::Route(std::uint64_t revision, TriggerInputDomain doma
 	std::vector<NormalDestination>* normalRecipients = nullptr;
 	if (press && allowPress && duplicate == _holds.end())
 	{
-		auto& hold = _holds.emplace_back(Hold{edge.Source, edge.Device, edge.PhysicalValue, press->Control});
+		auto& hold = _holds.emplace_back(Hold{edge.Source, edge.Device, edge.PhysicalValue, press->Control, revision});
 		if (manual)
 		{
 			if (press->Binding.Release()) hold.Releases.push_back(*press->Binding.Release());
@@ -277,6 +281,19 @@ bool ManualTriggerRouting::Route(std::uint64_t revision, TriggerInputDomain doma
 	const auto& normalDispatch = released ? normalPress : normal;
 	if (!manual && allowPress && gateOpen && normalDispatch) normalDispatch(normalRecipients);
 	return manual && press && allowPress;
+}
+
+void ManualTriggerRouting::ReleaseQuarantinedBeforeReorder(std::uint64_t revision,
+	std::uint64_t eventRevision, const PhysicalEdge& edge)
+{
+	std::scoped_lock lock(_mutex);
+	if (!_rig || revision != _rig->Revision || eventRevision >= revision) return;
+	std::erase_if(_holds, [&](const auto& hold)
+	{
+		return hold.Quarantined && hold.PressRevision <= eventRevision &&
+			hold.Source == edge.Source && hold.Device == edge.Device &&
+			std::ranges::any_of(hold.Releases, [&](const auto& release) { return _MatchesRelease(hold, release, edge); });
+	});
 }
 
 void ManualTriggerRouting::RunNormal(std::uint64_t revision, const std::function<void()>& normal)

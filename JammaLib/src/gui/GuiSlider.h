@@ -156,6 +156,7 @@ namespace gui
 		virtual void ClearPointerState() override;
 		virtual bool Undo(std::shared_ptr<base::ActionUndo> undo) override;
 		virtual bool Redo(std::shared_ptr<base::ActionUndo> undo) override;
+		static bool IsStaleUndo(const std::shared_ptr<base::ActionUndo>& undo);
 
 		bool DragHandleIsOverForTest() const noexcept;
 
@@ -173,6 +174,13 @@ namespace gui
 		static constexpr unsigned int BalanceHeight = BalanceDiameter + 20u;
 		void SetBalanceControl(bool enabled);
 		std::string BalanceText() const;
+		std::uint64_t UndoEpoch() const noexcept { return _undoEpoch; }
+		enum class Gesture { None, Move, Commit, Reset, Cancel, Interrupted };
+		Gesture LastGesture() const { return _gesture; }
+		const GuiSliderParams& ScaleParams() const { return _sliderParams; }
+		void AbandonDrag();
+		actions::ActionResult InterruptDrag();
+		bool Dragging() const noexcept { return _isDragging; }
 		void InvalidateUndoHistory() noexcept
 		{
 			// The owner has already accepted the old gesture. A normal pointer
@@ -205,6 +213,7 @@ namespace gui
 	private:
 		GuiSliderParams _sliderParams;
 		bool _InteractionAvailable() const;
+		Gesture _gesture = Gesture::None;
 		bool _isDragging;
 		bool _resetOnRelease = false;
 		bool _clickMoved = false;

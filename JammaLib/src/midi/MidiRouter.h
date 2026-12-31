@@ -230,7 +230,7 @@ namespace midi
 		{
 			std::atomic<std::uint64_t> InputConfig{ 0u };
 			std::atomic<std::uint64_t> RigRevision{ 0u };
-			// Lifecycle writer increments for an explicit writer suspension;
+			// Lifecycle writer increments for device reconciliation or a writer suspension;
 			// backend callback stamps and job reader rejects delayed actions.
 			std::atomic<std::uint32_t> RigIngressGeneration{ 1u };
 			HANDLE WorkEvent = nullptr;
@@ -247,9 +247,15 @@ namespace midi
 		struct PublishedRigInputDispatch
 		{
 			std::uint64_t Revision = 0u;
+			std::uint64_t FirstContinuousMidiRevision = 0u;
 			std::shared_ptr<const engine::RigSnapshot> Snapshot;
 			std::vector<MidiTriggerRoute> MidiTriggers;
 			LiveMidiRoutingSnapshot LiveMidi;
+
+			bool AcceptsPhysicalMidi(std::uint64_t revision) const noexcept
+			{
+				return revision != 0u && revision >= FirstContinuousMidiRevision && revision <= Revision;
+			}
 		};
 
 		struct SerialIngressEvent
@@ -276,7 +282,8 @@ namespace midi
 		void _DispatchAvailableLiveMidi() noexcept;
 		void _ReleaseHeldLiveMidi() noexcept;
 		void _CloseMidi();
-		void _PublishRigInputDispatch(std::shared_ptr<const engine::RigSnapshot> snapshot);
+		void _PublishRigInputDispatch(std::shared_ptr<const engine::RigSnapshot> snapshot,
+			bool allowReorderContinuity = false);
 		void _PublishEmptyRigInputDispatch();
 		void _PublishLiveMidiInputConfig(std::uint32_t generation,
 			std::uint8_t forcedChannelOverride,

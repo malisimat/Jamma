@@ -115,7 +115,8 @@ IoSessionLoader::PreparedMedia IoSessionLoader::PrepareMedia(const JamFile& jam,
 					}
 					return decoded;
 				};
-				media.Midi.push_back(JamFile::IsSafeSidecarPath(midi.SidecarPath)
+				media.Midi.push_back(midi.SidecarPath.empty() ? LoopTake::ReadSavedMidi(midi, {}, stop) :
+					JamFile::IsSafeSidecarPath(midi.SidecarPath)
 					? recover({AssetKind::Midi, station.Name + " / " + take.Name, midi.SidecarPath,
 						"The original MIDI sidecar is missing or incompatible."}, read, recovered)
 					: std::nullopt);
@@ -435,6 +436,9 @@ std::optional<std::shared_ptr<Station>> IoSessionLoader::ReconstructStation(Stat
 		std::cout << "Load: invalid stereo links in Station " << stationStruct.Name << std::endl;
 		return std::nullopt;
 	}
+	// Skipping the last sidecar of a take must not reorder its surviving siblings.
+	std::erase_if(stationStruct.TakeDisplayOrder, [&](const auto& id) { return !restoredTakes.contains(id); });
+	station->RestoreTakeDisplayOrder(stationStruct.TakeDisplayOrder);
 	// Empty stations are valid saved state: a station may contain its VST chain,
 	// routing configuration, or simply be ready for a new take. Only malformed
 	// station data should prevent the station from being reconstructed.

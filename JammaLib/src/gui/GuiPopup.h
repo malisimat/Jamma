@@ -27,6 +27,7 @@ namespace gui
 		bool Active = false;
 		bool Recent = false;
 		bool ActionsEnabled = true;
+		bool ShowRemove = true;
 	};
 
 	struct GuiPopupButtonConfig
@@ -58,6 +59,7 @@ namespace gui
 		void SetVisualMode(GuiPopupParams::VisualMode mode);
 		void SetBodyLines(const std::vector<std::string>& lines);
 		void ConfigureButtons(const GuiPopupButtonConfig& config);
+		void Retire();
 		void SetButtonReceiver(std::shared_ptr<base::ActionReceiver> receiver);
 		void SetActionEnabled(unsigned int index, bool enabled);
 		void SetRowText(const std::string& subtitle, const std::string& status);

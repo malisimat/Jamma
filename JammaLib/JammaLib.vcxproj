@@ -225,6 +225,8 @@
     <ClInclude Include="src\gui\SceneSettingsControls.h" />
     <ClInclude Include="src\gui\NinjamTempoPrompt.h" />
     <ClInclude Include="src\ninjam\NinjamTempoProposal.h" />
+    <ClCompile Include="src\engine\LoopTakeRemoval.cpp" />
+    <ClInclude Include="src\engine\TakeRemovalRequest.h" />
     <ClInclude Include="src\engine\StationManagement.h" />
     <ClInclude Include="src\gui\GuiStationControls.h" />
     <ClInclude Include="src\midi\MidiPitchViewGesture.h" />
@@ -271,6 +273,8 @@
     <ClInclude Include="include\Constants.h" />
     <ClInclude Include="src\gui\PointerInteraction.h" />
     <ClInclude Include="src\gui\MuteMarquee.h" />
+    <ClInclude Include="src\gui\MoveSlots.h" />
+    <ClInclude Include="src\gui\MoveGesture.h" />
     <ClInclude Include="src\gui\QuantiserController.h" />
     <ClInclude Include="src\gui\SceneSelector.h" />
     <ClInclude Include="src\gui\GuiRadio.h" />
@@ -317,6 +321,7 @@
     <ClInclude Include="src\io\SerialDevice.h" />
     <ClInclude Include="src\io\SerialTriggerProtocol.h" />
     <ClInclude Include="lib\rtmidi\RtMidi.h" />
+    <ClInclude Include="src\gui\LinkedGain.h" />
     <ClInclude Include="src\gui\GuiSlider.h" />
     <ClInclude Include="src\gui\GuiVu.h" />
     <ClInclude Include="src\base\Moveable.h" />
@@ -524,6 +529,7 @@
     <ClCompile Include="src\graphics\Camera.cpp" />
     <ClCompile Include="src\gui\PointerInteraction.cpp" />
     <ClCompile Include="src\gui\MuteMarquee.cpp" />
+    <ClCompile Include="src\gui\MoveGesture.cpp" />
     <ClCompile Include="src\gui\QuantiserController.cpp" />
     <ClCompile Include="src\gui\SceneSelector.cpp" />
     <ClCompile Include="src\gui\GuiRadio.cpp" />
@@ -553,6 +559,7 @@
     <ClCompile Include="src\midi\MidiDevice.cpp" />
     <ClCompile Include="src\midi\MidiRouter.cpp" />
     <ClCompile Include="lib\rtmidi\RtMidi.cpp" />
+    <ClCompile Include="src\gui\LinkedGain.cpp" />
     <ClCompile Include="src\gui\GuiSlider.cpp" />
     <ClCompile Include="src\gui\GuiVu.cpp" />
     <ClCompile Include="src\gui\GuiGrid.cpp" />
@@ -611,6 +618,7 @@
     <ClCompile Include="src\io\ReaperTimeline.cpp" />
     <ClCompile Include="src\engine\Station.cpp" />
     <ClCompile Include="src\engine\StationTriggerActions.cpp" />
+    <ClCompile Include="src\engine\StationTakeDisplay.cpp" />
     <ClCompile Include="src\engine\StationLiveRacks.cpp" />
     <ClCompile Include="src\engine\FreezeOperation.cpp" />
     <ClCompile Include="src\engine\Loop.cpp" />
