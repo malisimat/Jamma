@@ -925,6 +925,13 @@ void GuiVstRack::_FinishDrag()
 	if (command.ChannelRoutes != _model.ChannelRoutes && _submit) _submit(std::move(command));
 }
 
+bool GuiVstRack::CanToggleStreams(const vst::IVstPlugin& plugin) noexcept
+{
+	// VST instruments can report MIDI output only after emitting their first
+	// event. VstChain still checks actual output before forwarding events.
+	return plugin.Role() == vst::RenderRole::Instrument || plugin.HasMidiOutput();
+}
+
 void GuiVstRack::RefreshStreamLabels()
 {
 	if (!_streamRow) return;
@@ -935,7 +942,7 @@ void GuiVstRack::RefreshStreamLabels()
 	buttons[0]->SetText(_CompactStrip() ? "Template" : "Save template");
 	const bool editable = _model.Editable && !_model.Suspended;
 	buttons[0]->SetEnabled(editable);
-	const bool canToggle = editable && plugin->HasMidiOutput();
+	const bool canToggle = editable && CanToggleStreams(*plugin);
 	const auto refresh = [canToggle](const std::shared_ptr<GuiButton>& button, bool on) {
 		auto& icon = static_cast<StreamIcon&>(*button);
 		icon.SetToggleState(on ? GuiToggleParams::TOGGLE_ON : GuiToggleParams::TOGGLE_OFF, true);

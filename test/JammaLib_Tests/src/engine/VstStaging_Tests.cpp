@@ -1785,6 +1785,23 @@ TEST_F(VstRackControlsTest, SavingFromSecondSlotStoresTheWholeRackGroup)
 		EXPECT_EQ(entries[i].Path, saved->at(i).Path);
 	}
 	EXPECT_EQ(1u, Commits);
+	// An instrument can accept MIDI without advertising generated MIDI.
+	ASSERT_FALSE(slots[0].Plugin->HasMidiOutput());
+	ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(rack->SlotButton(0u)->GlobalPosition() + inset), true));
+	using Kind = gui::GuiVstRack::Command::Kind;
+	for (const auto kind : {Kind::ToggleAudio, Kind::ToggleMidi})
+	{
+		const auto control = rack->SlotControl(0u, kind);
+		ASSERT_TRUE(control && control->IsEnabled());
+		click.Position = rack->GlobalToLocal(control->GlobalPosition() + inset);
+		click.State = actions::TouchAction::TOUCH_DOWN;
+		rack->OnAction(click);
+		click.State = actions::TouchAction::TOUCH_UP;
+		rack->OnAction(click);
+		Controls->Pump();
+	}
+	EXPECT_FALSE(slots[0].Plugin->AudioEnabled());
+	EXPECT_FALSE(slots[0].Plugin->MidiEnabled());
 }
 
 TEST_F(VstRackControlsTest, RemovalWaitsForDecisionAndCancellationPreservesSlot)

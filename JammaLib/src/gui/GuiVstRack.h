@@ -114,6 +114,7 @@ namespace gui
 		bool IsPresented() const;
 		void MovePointer(actions::TouchMoveAction action);
 		void RefreshStreamLabels();
+		static bool CanToggleStreams(const vst::IVstPlugin& plugin) noexcept;
 		bool UpdateStreamHover(utils::Position2d point, bool enabled);
 		bool StreamPressActive() const noexcept { return bool(_streamPress); }
 		void BuildInteractionGeometry(std::vector<CableInteraction::Endpoint>& endpoints,

@@ -1185,7 +1185,7 @@ void VstRackControls::_PumpTemplateEditor(const TemplateIntent& intent)
 	}
 	else if (intent.Edit == TemplateEdit::Audio || intent.Edit == TemplateEdit::Midi)
 	{
-		if (!plugin || !plugin->HasMidiOutput()) return;
+		if (!plugin || !GuiVstRack::CanToggleStreams(*plugin)) return;
 		auto& entry = entries[ordinal];
 		if (intent.Edit == TemplateEdit::Audio) entry.AudioEnabled = !entry.AudioEnabled;
 		else entry.MidiEnabled = !entry.MidiEnabled;
@@ -1529,7 +1529,7 @@ void VstRackControls::_PumpStream(const Intent& intent, const std::function<bool
 		std::scoped_lock lock(_host.Mutex);
 		if (!valid()) return;
 		const auto slot = _SlotLocked(intent.Owner);
-		if (slot.Pending || !slot.Plugin || !slot.Plugin->IsLoaded() || !slot.Plugin->HasMidiOutput()) return;
+		if (slot.Pending || !slot.Plugin || !slot.Plugin->IsLoaded() || !GuiVstRack::CanToggleStreams(*slot.Plugin)) return;
 		if (intent.RackCommand->Operation == GuiVstRack::Command::Kind::ToggleAudio)
 			slot.Plugin->SetAudioEnabled(!slot.Plugin->AudioEnabled());
 		else

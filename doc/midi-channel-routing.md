@@ -28,6 +28,8 @@ Recorded destination queues carry the same transient articulation provenance thr
 
 Plugins with **MIDI out** enabled can send generated events to the next available MIDI-capable plugin further down the same rack. To feed an instrument from a MIDI generator, put the generator first and cable the input channel to the generator alone. Without that cable, broadcast can also send the original input directly to the instrument. If both paths play the same pitch on the same channel, releasing one path can cut the other note short. The **Audio** and **MIDI out** controls are independent where supported by the plugin.
 
+For instruments you can set both controls before the plugin reports any MIDI output. **MIDI out** only forwards events the plugin generates. It leaves incoming note delivery unchanged.
+
 An armed template sends live input to its first instrument. If an upstream MIDI generator is classified as an effect by the host, use an explicit cable in a Station, Take or Loop rack to feed it.
 
 ## VST rack order
