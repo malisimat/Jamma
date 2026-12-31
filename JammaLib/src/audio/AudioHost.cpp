@@ -1601,7 +1601,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		const auto outputChannels = engine->_callbackOutputChannels.load(std::memory_order_relaxed);
 		engine->_outputRecorder->Capture(static_cast<const float*>(outBuffer), numSamps,
 			static_cast<const float*>(inBuffer), outputChannels,
-			monitor ? engine->_liveInputMonitor.ProgramInputs() : std::span<const unsigned>{});
+			monitor ? engine->_liveInputMonitor.ProgramInputs() : std::span<const ProgramInputActivity>{});
 		if (monitor) engine->_liveInputMonitor.EndBlock(static_cast<float*>(outBuffer), outputChannels, 2u);
 		// DAC only, after Master, click, the recording tap and direct monitoring.
 		engine->ApplyOutputGain(static_cast<float*>(outBuffer), outputChannels, numSamps);

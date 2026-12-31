@@ -42,7 +42,7 @@ bool OutputRecorder::Session::Drained() const noexcept
 }
 
 void OutputRecorder::Session::Copy(const float* output, std::size_t frames, const float* input,
-	unsigned int outputStride, std::span<const unsigned> programInputs) noexcept
+	unsigned int outputStride, std::span<const ProgramInputActivity> programInputs) noexcept
 {
 	if (outputStride && outputStride != OutputStride)
 	{
@@ -74,11 +74,13 @@ void OutputRecorder::Session::Copy(const float* output, std::size_t frames, cons
 	if (InputChannels)
 	{
 		CopyFrames(InputSamples, input, InputChannels, at, first, frames);
-		for (const auto channel : programInputs)
+		for (const auto& monitor : programInputs)
 		{
-			if (channel >= InputChannels) continue;
-			for (std::size_t i = 0; i < frames; ++i)
-				InputSamples[(i < first ? at + i : i - first) * InputChannels + channel] = 0.f;
+			if (monitor.Channel >= InputChannels) continue;
+			const auto covered = (std::min)(frames, monitor.ActiveFrames.size());
+			for (std::size_t i = 0; i < covered; ++i)
+				if (monitor.ActiveFrames[i])
+					InputSamples[(i < first ? at + i : i - first) * InputChannels + monitor.Channel] = 0.f;
 		}
 	}
 	Produced.store(produced + frames, std::memory_order_release);
@@ -299,7 +301,7 @@ void OutputRecorder::Join()
 }
 
 void OutputRecorder::Capture(const float* output, unsigned int frames, const float* input,
-	unsigned int outputStride, std::span<const unsigned> programInputs) noexcept
+	unsigned int outputStride, std::span<const ProgramInputActivity> programInputs) noexcept
 {
 	if (!_tap.has_value()) return;
 	auto session = _tap.borrow();

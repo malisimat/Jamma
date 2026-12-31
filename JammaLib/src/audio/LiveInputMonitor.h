@@ -19,6 +19,12 @@ namespace audio
 		bool operator==(const LiveInputRoute&) const = default;
 	};
 
+	struct ProgramInputActivity
+	{
+		unsigned int Channel;
+		std::span<const unsigned char> ActiveFrames;
+	};
+
 	// AudioHost owns both the block scratch and the audio-thread route fades.
 	class LiveInputMonitor
 	{
@@ -35,11 +41,13 @@ namespace audio
 			std::span<const unsigned int> outputs, float masterGain, bool muted) noexcept;
 		void MixBus(const float* busGains, float busGain, unsigned int frames, unsigned int offset) noexcept;
 		const float* OutputChannel(unsigned int channel) const noexcept;
-		std::span<const unsigned> ProgramInputs() const noexcept { return {_programInputs.data(), _programCount}; }
+		// The returned views borrow the current block's routing activity.
+		std::span<const ProgramInputActivity> ProgramInputs() const noexcept { return {_programInputs.data(), _programCount}; }
 		void EndBlock(float* output, unsigned int outputChannels, unsigned int firstChannel = 0) noexcept;
 
 	private:
-		std::array<unsigned, MaxInputRoutes * 2u> _programInputs{};
+		std::array<ProgramInputActivity, MaxInputRoutes * 2u> _programInputs{};
+		std::vector<unsigned char> _programActivity;
 		unsigned _programCount = 0;
 		struct DacRoute
 		{
@@ -60,7 +68,7 @@ namespace audio
 			bool Desired = false;
 			bool WasAudible = false;
 			bool Seen = false;
-			bool InProgram = false;
+			unsigned char* ProgramFrames = nullptr;
 			unsigned int DacCount = 0u;
 			std::array<DacRoute, MaxDacDestinations * 2u> Dacs;
 		};
@@ -68,6 +76,7 @@ namespace audio
 		void _UpdateInputs(std::span<const LiveInputRoute> routes) noexcept;
 		void _UpdateOutputs(InputRoute& input, std::span<const unsigned int> outputs) noexcept;
 		float* _TouchOutput(unsigned int channel) noexcept;
+		unsigned char* _TouchProgramInput(InputRoute& route) noexcept;
 
 		std::array<InputRoute, MaxInputRoutes * 2u> _routes;
 		std::array<InputRoute*, MaxInputRoutes * 2u> _stationRoutes{};

@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "audio/OutputRecorder.h"
 #include "engine/SessionControl.h"
+#include "engine/Station.h"
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -403,6 +405,90 @@ TEST_F(FloatWaveWriterTest, MultichannelFilePreservesExactFloatPayloadAndGeometr
 	EXPECT_EQ(At<std::uint32_t>(bytes, 104), 2u);
 	EXPECT_EQ(At<std::uint32_t>(bytes, 112), sizeof(samples));
 	EXPECT_EQ(std::memcmp(bytes.data() + 116, samples.data(), sizeof(samples)), 0);
+}
+
+TEST_F(FloatWaveWriterTest, AllDeviceRecordingUsesRawInputWhenEveryProgramPathIsSilent)
+{
+	constexpr auto fadeFrames = audio::LiveInputMonitor::FadeFrames;
+	constexpr auto frames = fadeFrames + 2u;
+	constexpr auto inputChannels = 3u;
+	constexpr auto outputChannels = 4u;
+	engine::Station station(engine::StationParams{},
+		engine::Station::GetMixerParams({200, 200}, audio::MergeMixBehaviourParams{}));
+	const std::array routes{audio::LiveInputRoute{&station, 0u, 0u},
+		audio::LiveInputRoute{&station, 0u, 1u}, audio::LiveInputRoute{&station, 1u, 2u}};
+	audio::LiveInputMonitor monitor;
+	monitor.Prepare(outputChannels, frames);
+	std::array<float, frames * inputChannels> input{};
+	for (auto frame = 0u; frame < frames; ++frame)
+	{
+		input[frame * inputChannels] = 0.5f;
+		input[frame * inputChannels + 1u] = 0.125f; // Auxiliary only.
+		input[frame * inputChannels + 2u] = -0.25f; // No monitor at all.
+	}
+
+	audio::OutputRecorder recorder;
+	recorder.Start({48000, outputChannels}, frames,
+		[&] { return std::make_unique<io::FloatWaveWriter>(directory); }, {inputChannels, 0});
+	const auto deadline = std::chrono::steady_clock::now() + 3s;
+	while (recorder.Current() == audio::OutputRecorder::State::Starting && std::chrono::steady_clock::now() < deadline)
+	{
+		recorder.Pump();
+		std::this_thread::sleep_for(1ms);
+	}
+	ASSERT_EQ(recorder.Current(), audio::OutputRecorder::State::Recording);
+
+	const auto render = [&](float leftBusGain, const float* leftGains, float rightMasterGain, bool muted) {
+		ASSERT_TRUE(monitor.BeginBlock(input.data(), inputChannels, frames, 1u, routes));
+		ASSERT_TRUE(monitor.SelectStation(&station));
+		const std::array left{0u}, right{1u}, aux{3u};
+		ASSERT_TRUE(monitor.SelectBus(0u, 1u, left, 0.5f, muted));
+		monitor.MixBus(leftGains, leftBusGain, 2u, 0u);
+		monitor.MixBus(leftGains ? leftGains + 2u : nullptr, leftBusGain, frames - 2u, 2u);
+		ASSERT_TRUE(monitor.SelectBus(1u, 1u, right, rightMasterGain, muted));
+		monitor.MixBus(nullptr, 0.25f, frames, 0u);
+		ASSERT_TRUE(monitor.SelectBus(2u, 1u, aux, 1.f, false));
+		monitor.MixBus(nullptr, 1.f, frames, 0u);
+
+		std::array<float, frames * outputChannels> output{};
+		for (auto channel = 0u; channel < 2u; ++channel)
+		{
+			const auto* samples = monitor.OutputChannel(channel);
+			ASSERT_NE(samples, nullptr);
+			for (auto frame = 0u; frame < frames; ++frame)
+				output[frame * outputChannels + channel] = samples[frame];
+		}
+		recorder.Capture(output.data(), frames, input.data(), outputChannels, monitor.ProgramInputs());
+		monitor.EndBlock(output.data(), outputChannels, 2u);
+		EXPECT_FLOAT_EQ(output.back(), 0.125f);
+	};
+
+	render(0.5f, nullptr, 0.f, false); // Fade in. The first frame has zero program gain.
+	std::array<float, frames> leftGains{};
+	leftGains.fill(0.5f);
+	leftGains[2] = 0.f; // Other program path still carries the input across mix spans.
+	render(0.f, leftGains.data(), 1.f, false);
+	render(0.5f, nullptr, 0.f, true); // Fade out. The last two frames use raw input.
+	render(0.f, nullptr, 0.f, false); // Both program paths silent for the whole block.
+	recorder.Join();
+	ASSERT_TRUE(recorder.Result().Error.empty()) << recorder.Result().Error;
+	const auto bytes = Read(recorder.Result().Path);
+	constexpr auto payload = 116u;
+	ASSERT_EQ(bytes.size(), payload + 4u * frames * outputChannels * sizeof(float));
+	for (auto frame = 0u; frame < frames; ++frame)
+	{
+		const auto fade = static_cast<float>((std::min)(frame, fadeFrames)) / fadeFrames;
+		const std::array expectedLeft{frame == 0u ? 0.5f : 0.125f * fade,
+			frame == 2u ? 0.f : 0.125f, frame < fadeFrames ? 0.125f * (1.f - fade) : 0.5f, 0.5f};
+		for (auto block = 0u; block < expectedLeft.size(); ++block)
+		{
+			const auto offset = payload + (block * frames + frame) * outputChannels * sizeof(float);
+			EXPECT_FLOAT_EQ(At<float>(bytes, offset), expectedLeft[block]) << block << ':' << frame;
+			EXPECT_FLOAT_EQ(At<float>(bytes, offset + sizeof(float)), block == 1u ? 0.25f : 0.125f);
+			EXPECT_FLOAT_EQ(At<float>(bytes, offset + 2u * sizeof(float)), -0.25f);
+			EXPECT_FLOAT_EQ(At<float>(bytes, offset + 3u * sizeof(float)), 0.f);
+		}
+	}
 }
 
 TEST_F(FloatWaveWriterTest, RF64FinalizationReplacesReservedChunkAndUsesWideLengths)

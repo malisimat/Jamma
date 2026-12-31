@@ -9,10 +9,12 @@ void LiveInputMonitor::Prepare(unsigned int outputChannels, unsigned int frameCa
 {
 	_frameCapacity = frameCapacity;
 	_output.resize(static_cast<std::size_t>(outputChannels) * frameCapacity);
+	_programActivity.resize(_programInputs.size() * frameCapacity);
 	_touched.assign(outputChannels, 0u);
 	_touchedChannels.clear();
 	_touchedChannels.reserve(outputChannels);
 	_routeCount = 0u;
+	_programCount = 0u;
 	_hasRigRevision = false;
 }
 
@@ -21,6 +23,7 @@ bool LiveInputMonitor::BeginBlock(const float* input, unsigned int inputChannels
 {
 	for (const auto channel : _touchedChannels) _touched[channel] = 0u;
 	_touchedChannels.clear();
+	_programCount = 0u;
 	if (!input || inputChannels == 0u || frames == 0u || frames > _frameCapacity || _touched.empty())
 	{
 		_routeCount = 0u;
@@ -38,9 +41,11 @@ bool LiveInputMonitor::BeginBlock(const float* input, unsigned int inputChannels
 		_rigRevision = rigRevision;
 		_hasRigRevision = true;
 	}
-	_programCount = 0;
 	for (unsigned int i = 0u; i < _routeCount; ++i)
-		_routes[i].Seen = _routes[i].InProgram = false;
+	{
+		_routes[i].Seen = false;
+		_routes[i].ProgramFrames = nullptr;
+	}
 	return _routeCount != 0u;
 }
 
@@ -156,12 +161,7 @@ void LiveInputMonitor::MixBus(const float* busGains, float busGain, unsigned int
 		{
 			auto& dac = route.Dacs[dacIndex];
 			if (dac.Silent()) continue;
-			// At most one entry per route, including routes fading out.
-			if (dac.Channel < 2 && !route.InProgram)
-			{
-				route.InProgram = true;
-				_programInputs[_programCount++] = route.Key.AdcChannel;
-			}
+			auto* program = dac.Channel < 2u ? _TouchProgramInput(route) + offset : nullptr;
 			auto* output = _TouchOutput(dac.Channel) + offset;
 			const auto* input = _input + static_cast<std::size_t>(offset) * _inputChannels + route.Key.AdcChannel;
 			const auto steadyGain = _masterGain * busGain;
@@ -170,6 +170,7 @@ void LiveInputMonitor::MixBus(const float* busGains, float busGain, unsigned int
 			{
 				const auto gain = busGains ? _masterGain * busGains[frame] : steadyGain;
 				output[frame] += input[static_cast<std::size_t>(frame) * _inputChannels] * gain * dac.Level;
+				if (program) program[frame] |= (gain * dac.Level != 0.f);
 				dac.Level += dac.Step;
 			}
 			dac.Remaining -= fading;
@@ -178,15 +179,35 @@ void LiveInputMonitor::MixBus(const float* busGains, float busGain, unsigned int
 			if (busGains)
 			{
 				for (auto frame = fading; frame < frames; ++frame)
+				{
 					output[frame] += input[static_cast<std::size_t>(frame) * _inputChannels] * _masterGain * busGains[frame];
+					if (program) program[frame] |= (_masterGain * busGains[frame] != 0.f);
+				}
 			}
 			else
 			{
 				for (auto frame = fading; frame < frames; ++frame)
 					output[frame] += input[static_cast<std::size_t>(frame) * _inputChannels] * steadyGain;
+				if (program && steadyGain != 0.f) std::fill(program + fading, program + frames, 1u);
 			}
 		}
 	}
+}
+
+unsigned char* LiveInputMonitor::_TouchProgramInput(InputRoute& route) noexcept
+{
+	if (route.ProgramFrames) return route.ProgramFrames;
+	// All routes for one ADC mark the same frames. An inactive path cannot clear an active one.
+	auto index = 0u;
+	while (index < _programCount && _programInputs[index].Channel != route.Key.AdcChannel) ++index;
+	auto* frames = _programActivity.data() + static_cast<std::size_t>(index) * _frameCapacity;
+	if (index == _programCount)
+	{
+		std::fill_n(frames, _frames, 0u);
+		_programInputs[_programCount++] = {route.Key.AdcChannel, {frames, _frames}};
+	}
+	route.ProgramFrames = frames;
+	return frames;
 }
 
 float* LiveInputMonitor::_TouchOutput(unsigned int channel) noexcept

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "LiveInputMonitor.h"
 #include "../base/PublishedAudioSnapshot.h"
 #include "../io/FloatWaveWriter.h"
 #include <functional>
@@ -34,9 +35,10 @@ namespace audio
 		void Pump();
 		void Join();
 		// A zero stride uses the latched device stride. Stereo performance copies DAC
-		// 1/2 including processed monitors. All-device skips their raw ADC copies.
+		// 1/2 including processed monitors. All-device adds raw ADC per frame
+		// when no monitor path for that input reaches the program pair.
 		void Capture(const float* output, unsigned int frames, const float* input = nullptr,
-			unsigned int outputStride = 0, std::span<const unsigned> programInputs = {}) noexcept;
+			unsigned int outputStride = 0, std::span<const ProgramInputActivity> programInputs = {}) noexcept;
 		State Current() const noexcept { return _state; }
 		const io::OutputRecordingResult& Result() const noexcept { return _result; }
 
@@ -51,7 +53,7 @@ namespace audio
 			bool Closed() const noexcept;
 			bool Drained() const noexcept;
 			void Copy(const float* output, std::size_t frames, const float* input = nullptr,
-				unsigned int outputStride = 0, std::span<const unsigned> programInputs = {}) noexcept;
+				unsigned int outputStride = 0, std::span<const ProgramInputActivity> programInputs = {}) noexcept;
 			static void CopyFrames(std::vector<float>& buffer, const float* source, unsigned int channels,
 				std::size_t at, std::size_t first, std::size_t frames) noexcept;
 			void MixInputs(std::size_t at, std::size_t frames, std::uint64_t consumed) noexcept;
