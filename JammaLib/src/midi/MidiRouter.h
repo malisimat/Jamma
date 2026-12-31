@@ -218,6 +218,7 @@ namespace midi
 				MidiTimestampSource TimestampSource = MidiTimestampSource::InitialArrival;
 				std::uint32_t RoutingGeneration = 0u;
 				std::uint8_t EffectiveStationChannel = 0u;
+				bool ReleaseOnly = false;
 			};
 			midi::MidiQueue<1024, RigMidiIngressEvent> Ingress;
 			midi::MidiQueue<1024, LiveMidiIngressEvent> LiveIngress;
@@ -271,7 +272,7 @@ namespace midi
 			std::int64_t eventSteadyMicros,
 			const io::UserConfig& userConfig,
 			const audio::AudioStreamParams& audioParams,
-			const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost);
+			const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost, bool releaseOnly);
 		std::pair<std::shared_ptr<engine::Station>, std::shared_ptr<midi::MidiLoop>> _ResolveAutomationTarget(
 			const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const std::vector<unsigned char>& hoverPath,

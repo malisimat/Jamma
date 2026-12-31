@@ -235,6 +235,28 @@ TEST(MidiRouterChannelOverride, StaleAndUntaggedIngressCannotCrossRoutingRevisio
 	EXPECT_FALSE(midi::MidiRouter::IsCurrentRigIngressRevision(0u, 12u));
 }
 
+TEST(MidiRouter, SeparatePedalTogglesOnlyThePreparedKeyboardLessonWithoutPumping)
+{
+	midi::ArpInput pedal;
+	auto keys = std::make_shared<midi::ArpInput>();
+	pedal.Bind(7, 81);
+	keys->Prepare(11, 7);
+	pedal.LinkSwitch(keys, 11);
+	auto tap = [&] {
+		EXPECT_TRUE(pedal.Divert({0, 0xb0, 81, 127}, 7));
+		EXPECT_TRUE(pedal.Divert({0, 0xb0, 81, 0}, 7));
+	};
+	tap();
+	EXPECT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOn(1, 0, 60, 100), 7));
+	tap();
+	EXPECT_EQ(midi::ArpInput::Finished, keys->State());
+	EXPECT_TRUE(keys->Divert(midi::MidiEvent::MakeNoteOff(2, 0, 60), 7));
+	EXPECT_FALSE(keys->Divert(midi::MidiEvent::MakeNoteOn(3, 0, 61, 100), 7));
+	keys->Prepare(12, 7);
+	tap();
+	EXPECT_EQ(midi::ArpInput::Ready, keys->State());
+}
+
 TEST(MidiRouter, ArpPedalGatesBothConsumersBeforePumpAndOwnsTrailingReleases)
 {
 	midi::ArpInput keys, other;

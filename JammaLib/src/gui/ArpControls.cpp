@@ -223,7 +223,11 @@ void ArpControls::Disarm()
 	if (Viewing())
 		for (const auto& [name, port] : _ports)
 			if (port->State() == Port::Choose) port->Cancel();
-	if (_input) _input->Cancel();
+	if (_input)
+	{
+		_input->Cancel();
+		for (const auto& [name, port] : _ports) port->LinkSwitch({}, 0);
+	}
 	for (auto& teacher : _teachers) teacher.Input->Cancel();
 	_teachers.clear();
 	Reservation->Others.clear();
@@ -318,6 +322,7 @@ void ArpControls::Start(const Target& row, bool prepareOnly)
 		for (const auto& [name, port] : _ports) if (port == input) Reservation->Device = name;
 		Reservation->Port = input;
 		_input->Prepare(++_id, _rig);
+		for (const auto& [name, port] : _ports) port->LinkSwitch(_input, _id);
 	}
 	_target = row;
 	if (!prepareOnly)
@@ -1286,7 +1291,12 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 		{
 			switch (t.Action)
 			{
-			case Command::Learn: return t.Step ? "Finish Learn" : "Learn from keyboard";
+			case Command::Learn: {
+				std::string names;
+				for (const auto& [name, port] : _ports)
+					if (Connected(*_target, name)) names += (names.empty() ? " " : ", ") + name;
+				return (t.Step ? "Finish Learn" : "Learn from") + (names.empty() ? " (no MIDI input)" : names);
+			}
 			case Command::Power: return t.Step ? "Bypass ARP" : "Enable ARP";
 			case Command::Gate: return (GridPattern().HasOverrides() ? "Mixed gates. Set all to " : "Set all gates to ") +
 				std::to_string(t.Step % 100 + 25) + "%";

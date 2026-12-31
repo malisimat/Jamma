@@ -663,12 +663,13 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 				ingress.data2 = data2;
 				ingress.flags = 0u;
 				const auto rigRevision = notification->RigRevision.load(std::memory_order_acquire);
-				if (endpoint->Arp->Divert(ingress, rigRevision)) return;
+				const bool releaseOnly = endpoint->Arp->Divert(ingress, rigRevision);
 				const auto liveEvent = DeriveStationEvent(ingress,
 					_LiveMidiConfigAffectsLive(inputConfig) ? _LiveMidiConfigForcedChannel(inputConfig) : 0u);
 				endpoint->Ingress.Push({ ingress, rigRevision, timestamp.EventMicros,
 					callbackArrivalMicros, deltaSeconds, timestamp.Source,
-					notification->RigIngressGeneration.load(std::memory_order_acquire), liveEvent.Channel() });
+					notification->RigIngressGeneration.load(std::memory_order_acquire), liveEvent.Channel(), releaseOnly });
+				if (releaseOnly) return;
 				endpoint->LiveIngress.Push({ liveEvent, rigRevision,
 					_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++ });
 				SetEvent(notification->WorkEvent);
@@ -1335,13 +1336,14 @@ void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& s
 			const auto stationEvent = DeriveStationEvent(ingress,
 				_channelOverrideLive.load(std::memory_order_acquire)
 					? ForcedChannelOverride() : 0u);
-			if (_TriggerLearnArmed() && queued.CallbackArrivalMicros > _triggerLearnStartMicros)
+			if (!queued.ReleaseOnly && _TriggerLearnArmed() && queued.CallbackArrivalMicros > _triggerLearnStartMicros)
 				if (auto binding = io::TriggerBindingLearn::Midi(input->ConfiguredName, triggerEvent))
 					_ObserveTriggerLearn(std::move(*binding), ingress.Channel());
 
 			lost |= observeDrop();
 			_DispatchMidiTriggerEvent(*input, triggerEvent, ingress.Channel(), queued.EffectiveStationChannel,
-				queued.EventSteadyMicros, userConfig, audioParams, dispatchState, lost);
+				queued.EventSteadyMicros, userConfig, audioParams, dispatchState, lost, queued.ReleaseOnly);
+			if (queued.ReleaseOnly) continue;
 			// Derive trigger and station events independently from the raw ingress event.
 			const auto msgType = ingress.MessageType();
 			if (_loggingVerbose && (msgType == midi::MidiEvent::NoteOn || msgType == midi::MidiEvent::NoteOff))
@@ -1539,7 +1541,7 @@ void MidiRouter::PumpSerial(const io::UserConfig& userConfig,
 				[&](auto* recipients) { dispatchNormal(recipients, false); },
 				[&](auto* recipients) { dispatchNormal(recipients, true); });
 		}
-		else if (gateOpen) dispatchNormal(nullptr, false);
+		else if (gateOpen && !releaseOnly) dispatchNormal(nullptr, false);
 	}
 }
 
@@ -1548,7 +1550,7 @@ void MidiRouter::_DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
 	std::int64_t eventSteadyMicros,
 	const io::UserConfig& userConfig,
 	const audio::AudioStreamParams& audioParams,
-	const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost)
+	const std::shared_ptr<const PublishedRigInputDispatch>& routes, bool lost, bool releaseOnly)
 {
 	if (!routes) return;
 	base::Action triggerAction;
@@ -1579,7 +1581,7 @@ void MidiRouter::_DispatchMidiTriggerEvent(const MidiInputEndpoint& endpoint,
 			_manualRouting->Route(routes->Revision, engine::TRIGGER_INPUT_JOB,
 				{engine::TRIGGER_MIDI, value, state, engine::Trigger::MidiValueOnChannel(value, physicalChannel),
 					endpoint.ConfiguredName, eventSteadyMicros, event.sampleOffset, effectiveStationChannel},
-				true, gateOpen && !lost,
+				!releaseOnly, gateOpen && !lost,
 				[&](auto* recipients) { dispatchNormal(recipients, false); },
 				[&](auto* recipients) { dispatchNormal(recipients, true); });
 	}

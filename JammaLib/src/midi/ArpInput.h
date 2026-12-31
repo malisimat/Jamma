@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "MidiQueue.h"
+#include "../base/PublishedAudioSnapshot.h"
 
 namespace midi
 {
@@ -48,9 +49,18 @@ namespace midi
 			auto value = _state.load();
 			if ((value & 7) == Ready) _state.compare_exchange_strong(value, Idle);
 		}
-		void Toggle() noexcept
+		// Only the switch endpoint borrows this link. Its owner retires old
+		// links off ingress. A late edge cannot toggle a different lesson.
+		void LinkSwitch(const std::shared_ptr<ArpInput>& target, std::uint64_t id)
+		{
+			if (_controller.load() < 128 && target && target.get() != this)
+				_link.store(std::make_shared<const Link>(Link{target, id}));
+			else if (_link.has_value()) _link.store(nullptr);
+		}
+		void Toggle(std::uint64_t expectedLesson = 0) noexcept
 		{
 			auto value = _state.load();
+			if (expectedLesson && (value >> 3) != expectedLesson) return;
 			const auto phase = value & 7;
 			const auto next = phase == Learning ? Finished : phase == Ready ?
 				(_live.load() ? Busy : Learning) : phase == Idle ? Choose : Idle;
@@ -66,7 +76,13 @@ namespace midi
 			{
 				const bool down = event.data2 >= 64;
 				if (down && !_switches[event.data1] && rig && _bindingRig.load() == rig
-					&& (State() == Idle || _lessonRig.load() == rig)) Toggle();
+					&& (State() == Idle || _lessonRig.load() == rig))
+				{
+					const auto link = _link.borrow();
+					if (link && link->Target->_lessonRig.load() == rig)
+						link->Target->Toggle(link->Lesson);
+					else if (link.ReadSucceeded()) Toggle();
+				}
 				_switches[event.data1] = down;
 				return true;
 			}
@@ -107,6 +123,8 @@ namespace midi
 			return capture || (owned && !down);
 		}
 	private:
+		struct Link { std::shared_ptr<ArpInput> Target; std::uint64_t Lesson; };
+		base::PublishedAudioSnapshot<const Link> _link;
 		std::bitset<2064> _owned, _ordinary;
 		std::bitset<128> _switches;
 		std::atomic<unsigned> _controller{128};
