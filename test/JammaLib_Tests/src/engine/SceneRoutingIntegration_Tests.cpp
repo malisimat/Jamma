@@ -1811,7 +1811,7 @@ TEST_F(SceneRoutingIntegrationTest, FirstWirePublishesNewRigControlBeforeCommitt
 		const auto captured = scene->CaptureCommittedRig();
 		ASSERT_TRUE(captured);
 		std::stringstream rigBytes;
-		ASSERT_TRUE(io::RigFile::ToStream(*captured, rigBytes));
+		ASSERT_TRUE(io::RigFile::ToJsonStream(*captured, rigBytes));
 		const auto saved = io::RigFile::FromStream(std::move(rigBytes));
 		ASSERT_TRUE(saved);
 		auto job = Access::ExcludeJob(*scene);

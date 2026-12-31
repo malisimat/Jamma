@@ -2765,6 +2765,9 @@ TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 	EXPECT_FALSE(port.Route({0, 0x92, 60, 100}, *seq, false));
 	EXPECT_FALSE(port.Route({0, 0xb3, 22, 127}, *seq, false));
 	auto keys = MakeStation(2), drums = MakeStation(2);
+	// Selection admission reads the published DAC routes on every movement.
+	keys->CommitChanges();
+	drums->CommitChanges();
 	controls.SelectSources({engine::SendSource::Whole(keys)}, true);
 	turn(cc(22, 1));
 	turn(cc(22, 80));
@@ -2979,6 +2982,7 @@ TEST(PerformanceKnobs, MonitorFallbackUsesPickupOnlyForEmptyValidSelection)
 	chain->AddSlot(std::make_shared<ProgramDelay>());
 	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
 	const auto station = MakeStation(2);
+	station->CommitChanges();
 	midi::PerformanceKnobs::Stations stations{station};
 	controls.Bind(fx, &stations);
 	auto& job = fx.Configuration.Controls["dial"];

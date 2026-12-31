@@ -4,6 +4,7 @@
 #include "../../../../Jamma/src/ConsoleCapture.h"
 #include <gtest/gtest.h>
 #include <array>
+#include <bitset>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -121,6 +122,7 @@ protected:
 		DWORD SetupThread = 0;
 		int Processes = 0, PointCount = 0, EventCount = 0;
 		std::array<Point, 16> Points{};
+		std::array<Steinberg::Vst::Event, 16> Events{};
 		vst::Vst3Plugin* ReenterPoll = nullptr;
 		int NestedPolls = 0;
 		bool SparseParameters = false;
@@ -194,6 +196,8 @@ protected:
 			++Probe.Processes;
 			Probe.PointCount = 0;
 			Probe.EventCount = data.inputEvents->getEventCount();
+			for (int32 i = 0; i < Probe.EventCount && i < static_cast<int32>(Probe.Events.size()); ++i)
+				EXPECT_EQ(data.inputEvents->getEvent(i, Probe.Events[i]), Steinberg::kResultOk);
 			for (int32 queueIndex = 0; queueIndex < data.inputParameterChanges->getParameterCount(); ++queueIndex)
 			{
 				auto* queue = data.inputParameterChanges->getParameterData(queueIndex);
@@ -425,7 +429,7 @@ TEST_F(Vst3SdkLifecycle, LatencySkipDiscardsMappedPointsAndRestagesAnEditorGestu
 	for (const unsigned skipped : {1u, 3u})
 	for (const unsigned nextFrames : {128u, 512u})
 	{
-		SCOPED_TRACE(::testing::Message() << skipped << ' ' << nextFrames);
+		SCOPED_TRACE(::testing::Message() << busy << ' ' << skipped << ' ' << nextFrames);
 		State state;
 		Factory factory(state, true);
 		vst::Vst3Plugin plugin;
@@ -461,7 +465,25 @@ TEST_F(Vst3SdkLifecycle, LatencySkipDiscardsMappedPointsAndRestagesAnEditorGestu
 		ASSERT_TRUE(plugin.MidiBlockWasProcessed());
 		plugin.CommitControls(controls);
 		EXPECT_EQ(state.Processes, 1);
-		EXPECT_EQ(state.EventCount, 0);
+		// A failed exclusive admission requests MIDI panic at the next block.
+		// Only the fresh offset-zero All Notes Off events may reach the SDK.
+		ASSERT_EQ(state.EventCount, busy ? 16 : 0);
+		if (busy)
+		{
+			std::bitset<16> channels;
+			for (const auto& event : state.Events)
+			{
+				EXPECT_EQ(event.busIndex, 0);
+				EXPECT_EQ(event.sampleOffset, 0);
+				ASSERT_EQ(event.type, Steinberg::Vst::Event::kLegacyMIDICCOutEvent);
+				EXPECT_EQ(event.midiCCOut.controlNumber, 123u);
+				EXPECT_EQ(event.midiCCOut.value, 0);
+				ASSERT_GE(event.midiCCOut.channel, 0);
+				ASSERT_LT(event.midiCCOut.channel, 16);
+				channels.set(event.midiCCOut.channel);
+			}
+			EXPECT_TRUE(channels.all());
+		}
 		ASSERT_EQ(state.PointCount, 3);
 		EXPECT_EQ(state.Points[0].Id, MidiId);
 		EXPECT_EQ(state.Points[0].Offset, 0);
@@ -474,6 +496,7 @@ TEST_F(Vst3SdkLifecycle, LatencySkipDiscardsMappedPointsAndRestagesAnEditorGestu
 		EXPECT_EQ(plugin.StageControls().Count, 0u);
 		plugin.ProcessBlockMulti(pair, 2, nextFrames);
 		EXPECT_EQ(state.Processes, 2);
+		EXPECT_EQ(state.EventCount, 0);
 		EXPECT_EQ(state.PointCount, 0);
 	}
 }
