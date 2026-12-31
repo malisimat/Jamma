@@ -904,6 +904,12 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	midiState.LoopLengthSamps = 97u;
 	midiState.Quantisation = firstTake->MidiQuantisation();
 	midiState.QuantisationTransportStartSamps = 777u;
+	auto& empty = midiState.Streams.emplace_back();
+	empty.Id = "unused-input";
+	empty.Channel = 2u;
+	empty.Device = "keyboard";
+	empty.Loop.LoopLengthSamps = 97u;
+	empty.Loop.AutomationGlobalSampleOrigin = 321u;
 	LoopTake::MidiStreamExport midiStream;
 	midiStream.Channel = 0u;
 	midiStream.Device = "keyboard";
@@ -987,9 +993,19 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	ASSERT_EQ(1u, savedTake.Loops.size());
 	EXPECT_EQ(43ul, savedTake.Loops[0].Length);
 	EXPECT_EQ(13ul, savedTake.Loops[0].BodyPlayIndex);
-	ASSERT_EQ(1u, savedTake.MidiStreams.size());
+	ASSERT_EQ(2u, savedTake.MidiStreams.size());
+	EXPECT_TRUE(savedTake.MidiStreams[0].SidecarPath.empty());
+	EXPECT_EQ(2u, savedTake.MidiStreams[0].Channel);
+	EXPECT_EQ("keyboard", savedTake.MidiStreams[0].Device);
+	EXPECT_EQ(1, std::ranges::count_if(std::filesystem::directory_iterator(dir),
+		[](const auto& file) { return file.path().extension() == ".jammidi"; }));
+	const auto prepared = io::IoSessionLoader::PrepareMedia(*jam, dir.wstring());
+	const auto& silent = prepared.Stations.at(0).at(0).Midi.at(0);
+	ASSERT_TRUE(silent);
+	EXPECT_EQ(321u, silent->AutomationGlobalSampleOrigin);
+	EXPECT_TRUE(silent->Events.empty());
 
-	std::ifstream midiFile(dir / savedTake.MidiStreams[0].SidecarPath, std::ios::binary);
+	std::ifstream midiFile(dir / savedTake.MidiStreams[1].SidecarPath, std::ios::binary);
 	ASSERT_TRUE(midiFile);
 	std::string sidecarError;
 	auto midi = io::NativeMidiSidecar::FromStream(midiFile, &sidecarError);
@@ -1015,12 +1031,13 @@ TEST(IoSessionExporter, ExplicitDirectoryRoundTripsLocalManifestAndSidecars)
 	EXPECT_EQ(97ul, restoredTake.value()->MidiLoopLengthSamps());
 	ASSERT_EQ(1u, restoredTake.value()->GetLoops().size());
 	EXPECT_EQ(13ul, restoredTake.value()->GetLoops()[0]->BodyPlayIndex());
-	ASSERT_EQ(1u, restoredTake.value()->GetMidiLoops().size());
+	ASSERT_EQ(2u, restoredTake.value()->GetMidiLoops().size());
+	EXPECT_EQ("unused-input", restoredTake.value()->GetMidiLoops()[0]->Id());
 	MidiEvent restoredEvent{};
-	ASSERT_TRUE(restoredTake.value()->GetMidiLoops()[0]->TryGetEvent(0u, restoredEvent));
+	ASSERT_TRUE(restoredTake.value()->GetMidiLoops()[1]->TryGetEvent(0u, restoredEvent));
 	EXPECT_EQ(40u, restoredEvent.sampleOffset);
 	EXPECT_EQ(60u, restoredEvent.data1);
-	ASSERT_TRUE(restoredTake.value()->GetMidiLoops()[0]->TryGetEvent(1u, restoredEvent));
+	ASSERT_TRUE(restoredTake.value()->GetMidiLoops()[1]->TryGetEvent(1u, restoredEvent));
 	EXPECT_EQ(40u, restoredEvent.sampleOffset);
 	EXPECT_EQ(64u, restoredEvent.data1);
 

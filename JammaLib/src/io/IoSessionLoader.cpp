@@ -115,7 +115,8 @@ IoSessionLoader::PreparedMedia IoSessionLoader::PrepareMedia(const JamFile& jam,
 					}
 					return decoded;
 				};
-				media.Midi.push_back(JamFile::IsSafeSidecarPath(midi.SidecarPath)
+				media.Midi.push_back(midi.SidecarPath.empty() ? LoopTake::ReadSavedMidi(midi, {}, stop) :
+					JamFile::IsSafeSidecarPath(midi.SidecarPath)
 					? recover({AssetKind::Midi, station.Name + " / " + take.Name, midi.SidecarPath,
 						"The original MIDI sidecar is missing or incompatible."}, read, recovered)
 					: std::nullopt);

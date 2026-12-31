@@ -128,6 +128,14 @@ std::optional<io::NativeMidiSidecar::Stream> LoopTake::ReadSavedMidi(
 	std::stop_token stop, const std::function<void(std::size_t)>& reserveBytes)
 {
 	if (stop.stop_requested()) return std::nullopt;
+	if (descriptor.SidecarPath.empty())
+	{
+		// An explicitly empty stream still owns its channel, rack and timing.
+		if (!descriptor.LogicalLength || descriptor.LogicalLength > io::JamFile::MaxLoopLengthSamps
+			|| descriptor.AutomationGlobalSampleOrigin > std::numeric_limits<std::uint32_t>::max())
+			return std::nullopt;
+		return io::NativeMidiSidecar::Stream{descriptor.LogicalLength, descriptor.AutomationGlobalSampleOrigin};
+	}
 	std::ifstream stream(std::filesystem::path(filename), std::ios::binary);
 	std::string error;
 	auto sidecar = stream ? io::NativeMidiSidecar::FromStream(stream, &error, stop, reserveBytes) : std::nullopt;

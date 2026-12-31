@@ -917,9 +917,6 @@ namespace io
 					for (std::size_t streamIndex = 0u; streamIndex < midiExport.Streams.size(); ++streamIndex)
 					{
 						const auto& stream = midiExport.Streams[streamIndex];
-						const auto stem = assetPrefix + "s" + std::to_string(stationIndex) + "_t" + std::to_string(takeIndex)
-							+ "_m" + std::to_string(streamIndex);
-						const auto filename = stem + ".jammidi";
 						NativeMidiSidecar::Stream sidecar;
 						sidecar.LogicalLength = stream.Loop.LoopLengthSamps;
 						sidecar.AutomationGlobalSampleOrigin = stream.Loop.AutomationGlobalSampleOrigin;
@@ -956,7 +953,7 @@ namespace io
 								lane.Points.push_back({ exportedLane.Points[pointIndex].first, exportedLane.Points[pointIndex].second });
 							sidecar.Lanes.push_back(std::move(lane));
 						}
-						jamTake.MidiStreams.push_back({ filename, stream.Channel, stream.Device,
+						jamTake.MidiStreams.push_back({ {}, stream.Channel, stream.Device,
 							stream.Loop.LoopLengthSamps, stream.Loop.AutomationGlobalSampleOrigin });
 						auto& manifestStream = jamTake.MidiStreams.back();
 						manifestStream.Id = stream.Id;
@@ -972,8 +969,11 @@ namespace io
 							manifestStream.MidiQuantFraction = midi::MidiQuantisation::FractionIndex(*overrides.Fraction);
 						manifestStream.PhaseOffsetSamps = overrides.PhaseOffsetSamps;
 
+						if (sidecar.Events.empty() && sidecar.Lanes.empty()) continue;
+						manifestStream.SidecarPath = assetPrefix + "s" + std::to_string(stationIndex)
+							+ "_t" + std::to_string(takeIndex) + "_m" + std::to_string(streamIndex) + ".jammidi";
 						CapturedSession::MidiSnapshot midiSnapshot;
-						midiSnapshot.FinalPath = (directory / utils::DecodeUtf8(filename)).wstring();
+						midiSnapshot.FinalPath = (directory / utils::DecodeUtf8(manifestStream.SidecarPath)).wstring();
 						midiSnapshot.TemporaryPath = midiSnapshot.FinalPath + L".tmp";
 						midiSnapshot.Stream = std::move(sidecar);
 						midiStreams.push_back(std::move(midiSnapshot));
@@ -1161,6 +1161,7 @@ namespace io
                 const auto midiById = SavedSidecarSource::UniqueIds(oldTake ? &take.MidiStreams : nullptr);
                 for (auto& stream : take.MidiStreams)
                 {
+                    if (stream.SidecarPath.empty()) continue;
                     const auto& snapshot = midiStreams[midiIndex++];
                     std::stringstream bytes;
                     std::string error;

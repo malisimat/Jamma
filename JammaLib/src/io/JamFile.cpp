@@ -929,7 +929,9 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 		{
 			const auto& stream = streams[i];
 			if (i > 0) out += ",";
-			out += "{" + kvStr("id", stream.Id) + "," + kvStr("sidecar", stream.SidecarPath) + "," + kvUlong("channel", stream.Channel) + ","
+			out += "{" + kvStr("id", stream.Id) + ","
+				+ (stream.SidecarPath.empty() ? kvBool("empty", true) : kvStr("sidecar", stream.SidecarPath))
+				+ "," + kvUlong("channel", stream.Channel) + ","
 				+ kvStr("device", stream.Device) + "," + kvUlong("logicalLength", stream.LogicalLength) + ","
 				+ kvStr("automationGlobalSampleOrigin", std::to_string(stream.AutomationGlobalSampleOrigin));
 			if (stream.MidiQuantEnabled) out += "," + kvBool("midiQuantEnabled", *stream.MidiQuantEnabled);
@@ -1002,7 +1004,8 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 					return fail("Invalid audio loop length, position, or sidecar path");
 			for (const auto& stream : take.MidiStreams)
 			{
-				if (stream.LogicalLength == 0u || stream.Channel > 15u || !IsSafeSidecarPath(stream.SidecarPath))
+				if (stream.LogicalLength == 0u || stream.Channel > 15u
+					|| (!stream.SidecarPath.empty() && !IsSafeSidecarPath(stream.SidecarPath)))
 					return fail("Invalid MIDI stream length, channel, or sidecar path");
 				if (stream.Rack && !stream.Rack->Valid()) return fail("Invalid MIDI stream rack");
 			}
@@ -1362,7 +1365,9 @@ bool JamFile::Reader::MidiStreams(const Json::JsonPart& json, std::vector<MidiSt
 		const auto origin = Json::Get<std::string>(object, "automationGlobalSampleOrigin");
 		const auto channel = Json::GetUnsigned(object, "channel");
 		const auto length = Json::GetUnsigned(object, "logicalLength");
-		if (!sidecar || !origin || !channel || !length || !IsSafeSidecarPath(*sidecar)
+		const bool empty = Json::Value<bool>(object, "empty");
+		if ((empty ? Json::Field(object, "sidecar") != nullptr : !sidecar || !IsSafeSidecarPath(*sidecar))
+			|| !origin || !channel || !length
 			|| *channel > 15u || *length == 0u || *length > MaxLoopLengthSamps)
 		{
 			std::cout << "JamFile: skipped invalid MIDI stream" << std::endl;
@@ -1377,7 +1382,7 @@ bool JamFile::Reader::MidiStreams(const Json::JsonPart& json, std::vector<MidiSt
 
 		MidiStream stream;
 		stream.Id = Json::Value<std::string>(object, "id");
-		stream.SidecarPath = *sidecar;
+		if (sidecar) stream.SidecarPath = *sidecar;
 		stream.Device = Json::Value<std::string>(object, "device");
 		stream.Channel = *channel;
 		stream.LogicalLength = *length;

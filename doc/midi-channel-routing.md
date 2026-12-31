@@ -59,6 +59,8 @@ JAM Station `muted` saves retained intent, defaults to false when absent, and is
 
 ## Saved takes and overdubs
 
+A JAM keeps every captured MIDI stream's identity, routing, timing and rack in the manifest. Streams with no events or automation lanes use `"empty":true` and need no `.jammidi` file. Existing sidecars, including empty ones, still load.
+
 Punch-in releases the recorded source's notes and sustain pedal through their playback routes. On punch-out each route resumes the notes and pedal active at the current loop position. Those notes retain recorded ownership so their later note-offs reach the instrument. The live input path only sends releases for held live notes at punch-out.
 
 Each take and audio Loop saves its own performer mute in `muted`. A take gates its recorded MIDI. Older JAMs without a take flag load that take unmuted. A legacy audio Loop's combined flag remains a performer mute because the file cannot distinguish why it was silent.
