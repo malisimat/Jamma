@@ -441,6 +441,8 @@ namespace midi
 		std::optional<ArpPattern> Arp() const noexcept;
 		std::uint64_t ArpRevision() const noexcept { return _arpRevision.load(); }
 		bool ArpTooDense() const noexcept;
+		bool PreparationFailed() const noexcept { return _allocationFailed || LastPreparationTooDense(); }
+		bool AllocationFailed() const noexcept { return _allocationFailed; }
 		bool LastPreparationTooDense() const noexcept { return _arpTooDense.load(); }
 		bool ArpRateOverflow() const noexcept { return _arpRateOverflow.load(); }
 		bool ArpApplying() const noexcept { const auto state = PublishedStateAtAudioBoundary(); return state && _heardRevision.load() != state->Revision; }
@@ -589,6 +591,7 @@ namespace midi
 		void ReconcileHeldVoices(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept;
 		const PlaybackSnapshot* _deliveryImage = nullptr;
 		unsigned _deliveryDepth = 0;
+		std::atomic<bool> _allocationFailed{false};
 		std::atomic<bool> _arpTooDense{false}, _arpRateOverflow{false};
 		std::atomic<std::uint64_t> _heardRevision{0}, _arpRevision{0};
 		std::optional<ArpPattern> _arp;

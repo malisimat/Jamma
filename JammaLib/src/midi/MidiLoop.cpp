@@ -1483,7 +1483,18 @@ void MidiLoop::PublishCompletionWithRetry(const MidiEvent* raw, std::size_t coun
 	// one of the fixed buffers can finish independently, making a slot reusable.
 	while (!PublishCompletedEvents(raw, count, length, revision,
 		_quantisation, _quantisationTransportStartSamps, true, true))
+	{
+		if (AllocationFailed())
+		{
+			// Keep owner-side raw events for retry. Never replay a previous take.
+			AcquireOwnerPublicationGate();
+			_playbackSnapshot.store(nullptr, std::memory_order_seq_cst);
+			_preparedPlaybackSnapshot.store(nullptr, std::memory_order_seq_cst);
+			ReleaseOwnerPublicationGate();
+			return;
+		}
 		std::this_thread::yield();
+	}
 }
 
 void MidiLoop::ClassifyUnmatchedStarts(PlaybackSnapshot& snapshot) noexcept
@@ -1830,6 +1841,7 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 	bool inheritActiveGrid, bool ownerGateHeld, PublicationKind kind, const VoiceTokens* tokens,
 	const MidiQuantisationSettings* takeGrid) noexcept
 {
+	_allocationFailed = false;
 	_arpTooDense.store(false);
 	if (count > DefaultCapacity || length == 0u)
 		return false;
@@ -1908,37 +1920,60 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 	snapshot.PlaybackQuantisation = effectiveQuantisation;
 	if (_takePhaseTrajectory) snapshot.PlaybackQuantisation.PhaseOffsetSamps = _loopQuantisationOverride.PhaseOffsetSamps.value_or(0);
 	snapshot.QuantisationTransportStartSamps = effectiveTransportStart;
-	ClassifyUnmatchedStarts(snapshot);
-	// A live-style retrigger samples the chord actually held on the boundary.
-	// Nearest-note snapping could move a late key back onto the previous step.
-	if (_arp && _arp->Enabled && _arp->Retrigger && snapshot.TakeGrid.GridInterval())
-		snapshot.PlaybackQuantisation.Enabled = false;
-	snapshot.QuantisationActive = snapshot.PlaybackQuantisation.Enabled
-		&& effectiveQuantisation.GridInterval() > 0u && effectiveQuantisation.GridDivisions() > 0u && count > 0u;
-	MidiQuantisation::BuildPlaybackEvents(snapshot.Raw.data(), count,
-		length, snapshot.PlaybackQuantisation, effectiveTransportStart, snapshot.Quantised.data(), false);
-	const bool shifted = snapshot.PlaybackQuantisation.PhaseOffsetSamps != 0 && length > 0u;
-	snapshot.QuantisedUnmatchedStarts.fill(0u);
-	snapshot.QuantisedContinuationRoots.fill(0u);
-	snapshot.PlaybackViewActive = MergePlaybackSeamNotes(snapshot) || snapshot.QuantisationActive || shifted;
-	std::sort(snapshot.Voices.begin(), snapshot.Voices.end(), [&](const SourceVoice& left, const SourceVoice& right) { return snapshot.Tokens[left.SourceOn] < snapshot.Tokens[right.SourceOn]; });
-	BuildChaseHead(snapshot, false);
-	if (snapshot.PlaybackViewActive)
+	try
 	{
-		MidiNote::SortMidiEvents(snapshot.Quantised.data(), snapshot.PlaybackEventCount, snapshot.QuantisedUnmatchedStarts.data(),
-			snapshot.QuantisedContinuationRoots.data(), nullptr, snapshot.PlaybackOwners.data());
-		BuildChaseHead(snapshot, true);
-	}
-	if (_arp && _arp->Enabled && snapshot.TakeGrid.GridInterval() && !BuildArpView(snapshot))
-	{
-		_arpTooDense.store(true);
-		// A mandatory replacement (e.g. overdub completion) cannot retry
-		// permanently invalid material. Retain its phrase but play the dry image.
-		if (!sourceChanged || !inheritActiveGrid)
+		ClassifyUnmatchedStarts(snapshot);
+		// A live-style retrigger samples the chord actually held on the boundary.
+		// Nearest-note snapping could move a late key back onto the previous step.
+		const bool retrigger = _arp && _arp->Enabled && _arp->Retrigger && snapshot.TakeGrid.GridInterval();
+		auto project = [&](bool snap) {
+			snapshot.PlaybackQuantisation.Enabled = snap;
+			snapshot.PlaybackEventCount = count;
+			snapshot.RawOwners.fill(0u);
+			snapshot.PlaybackOwners.fill(0u);
+			snapshot.Owners.clear();
+			snapshot.Voices.clear();
+			snapshot.QuantisationActive = snapshot.PlaybackQuantisation.Enabled
+				&& effectiveQuantisation.GridInterval() > 0u && effectiveQuantisation.GridDivisions() > 0u && count > 0u;
+			MidiQuantisation::BuildPlaybackEvents(snapshot.Raw.data(), count,
+				length, snapshot.PlaybackQuantisation, effectiveTransportStart, snapshot.Quantised.data(), false);
+			const bool shifted = snapshot.PlaybackQuantisation.PhaseOffsetSamps != 0 && length > 0u;
+			snapshot.QuantisedUnmatchedStarts.fill(0u);
+			snapshot.QuantisedContinuationRoots.fill(0u);
+			snapshot.PlaybackViewActive = MergePlaybackSeamNotes(snapshot) || snapshot.QuantisationActive || shifted;
+			std::sort(snapshot.Voices.begin(), snapshot.Voices.end(), [&](const SourceVoice& left, const SourceVoice& right) { return snapshot.Tokens[left.SourceOn] < snapshot.Tokens[right.SourceOn]; });
+			BuildChaseHead(snapshot, false);
+			if (snapshot.PlaybackViewActive)
+			{
+				MidiNote::SortMidiEvents(snapshot.Quantised.data(), snapshot.PlaybackEventCount, snapshot.QuantisedUnmatchedStarts.data(),
+					snapshot.QuantisedContinuationRoots.data(), nullptr, snapshot.PlaybackOwners.data());
+				BuildChaseHead(snapshot, true);
+			}
+		};
+		project(!retrigger && effectiveQuantisation.Enabled);
+		if (count && _arp && _arp->Enabled && snapshot.TakeGrid.GridInterval())
 		{
-			if (!ownerGateHeld) ReleaseOwnerPublicationGate();
-			return false;
+			try { _arpTooDense = !BuildArpView(snapshot); }
+			catch (const std::bad_alloc&) { _allocationFailed = true; }
 		}
+		if (PreparationFailed())
+		{
+			// A mandatory replacement (e.g. overdub completion) cannot retry
+			// permanently invalid material. Retain its phrase but play the dry image.
+			if (!sourceChanged || !inheritActiveGrid)
+			{
+				if (!ownerGateHeld) ReleaseOwnerPublicationGate();
+				return false;
+			}
+		}
+		// Always expose canonical dry snapping to the editor and mandatory fallback.
+		if (retrigger && effectiveQuantisation.Enabled) project(true);
+	}
+	catch (const std::bad_alloc&)
+	{
+		_allocationFailed = true;
+		if (!ownerGateHeld) ReleaseOwnerPublicationGate();
+		return false;
 	}
 	// A stored, bypassed phrase must preserve ordinary editor token reconciliation.
 	snapshot.RecoveryEpoch = kind == PublicationKind::EditorEdit && current && !current->Generated && !snapshot.Generated
@@ -2531,7 +2566,7 @@ bool MidiLoop::ArpTooDense() const noexcept
 	// an enabled phrase. An unchanged grid notification cannot make it audible.
 	const auto* dry = AcquirePlaybackSnapshot();
 	if (!dry) return false;
-	const bool fallback = dry->Pattern && dry->Pattern->Enabled && dry->TakeGrid.GridInterval() && !dry->Generated;
+	const bool fallback = dry->EventCount && dry->Pattern && dry->Pattern->Enabled && dry->TakeGrid.GridInterval() && !dry->Generated;
 	ReleasePlaybackSnapshot();
 	return fallback;
 }

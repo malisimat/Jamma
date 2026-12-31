@@ -1242,7 +1242,7 @@ void engine::Quantiser::SetDefaultMidiQuantisationFraction(midi::MidiQuantisatio
 		{
 			auto settings = take->MidiQuantisation();
 			settings.Fraction = fraction;
-			take->SetMidiQuantisation(settings);
+			take->TryEditMidiGrid(settings);
 		}
 	}
 }

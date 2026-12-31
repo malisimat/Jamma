@@ -2149,7 +2149,7 @@ void LoopTake::CancelLocalMasterQuantisationOnOwner() noexcept
 
 bool LoopTake::PrepareLocalMasterQuantisation(unsigned int grainSamps,
 	std::uint64_t rebasedTransportStartSamps,
-	unsigned int masterTapLengthSamps, unsigned int masterTapDivisions) noexcept
+	unsigned int masterTapLengthSamps, unsigned int masterTapDivisions, std::string* failure)
 {
 	std::scoped_lock lock(_midiCaptureMutex);
 	// Serialize the complete prepared value with callback claims, including
@@ -2194,7 +2194,13 @@ bool LoopTake::PrepareLocalMasterQuantisation(unsigned int grainSamps,
 	_localMasterQuantisationPrepared.store(true, std::memory_order_release);
 	for (const auto& loop : _midiLoops)
 		if (loop && !loop->PrepareQuantisation(resolved, rebasedTransportStartSamps,
-			_ForcedMidiQuantisationEnabled())) return false;
+			_ForcedMidiQuantisationEnabled()))
+		{
+			if (failure && loop->PreparationFailed())
+				*failure = std::string(loop->AllocationFailed() ? "MIDI preparation out of memory" : "ARP too dense")
+					+ " on take " + std::to_string(_index + 1);
+			return false;
+		}
 	return true;
 }
 
@@ -4194,7 +4200,7 @@ bool LoopTake::_ApplyMidiQuantisation(const MidiLoopSnapshot& loops)
 	{
 		if (!loop) continue;
 		if (!loop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled())
-			&& !loop->LastPreparationTooDense()) applied = false;
+			&& !loop->PreparationFailed()) applied = false;
 		loop->QueueModelUpdateFromEvents(displayLength, true);
 	}
 	return applied;
@@ -4219,7 +4225,7 @@ void LoopTake::_PublishMidiLoopSnapshot()
 	for (const auto& loop : *state)
 		if (loop)
 			while (!loop->SetQuantisation(settings, transportStart,
-				_ForcedMidiQuantisationEnabled()) && !loop->LastPreparationTooDense())
+				_ForcedMidiQuantisationEnabled()) && !loop->PreparationFailed())
 				std::this_thread::yield();
 	_midiLoopSnapshot.store(std::move(state), std::memory_order_release);
 	_promotionTopologyGate.store(0u, std::memory_order_seq_cst);
@@ -4350,9 +4356,51 @@ void LoopTake::SetMidiQuantisation(const midi::MidiQuantisationSettings& setting
 		_RequestMidiQuantisationUpdate();
 }
 
+bool LoopTake::TryEditMidiGrid(const midi::MidiQuantisationSettings& settings,
+	const midi::MidiLoop* target, std::string* refusal)
+{
+	std::scoped_lock lock(_midiCaptureMutex);
+	if (_localMasterQuantisationPrepared.load() || (target && (!HasSettledPlayback()
+		|| !std::ranges::any_of(_midiLoops, [target](const auto& loop) { return loop.get() == target; }))))
+		return false;
+
+	// Grid work driven by the clock still uses SetMidiQuantisation. Only an
+	// interactive edit may be vetoed by an individual stream.
+	if (!std::ranges::any_of(_midiLoops, [](const auto& loop) { return loop && loop->Arp(); }))
+	{
+		SetMidiQuantisation(settings);
+		return true;
+	}
+	const auto resolved = _ResolvedMidiQuantisation(settings);
+	const auto start = MidiQuantisationTransportStartSamps();
+	const auto forced = _ForcedMidiQuantisationEnabled();
+	for (std::size_t i = 0; i < _midiLoops.size(); ++i)
+	{
+		const auto& loop = _midiLoops[i];
+		if (!loop) continue;
+		if (!ArpFrozen(*loop) && loop->PrepareQuantisation(resolved, start, forced)) continue;
+		for (const auto& sibling : _midiLoops)
+			if (sibling) sibling->CancelPreparedQuantisationOnOwner();
+		if (refusal) *refusal = "Take DIV unchanged (stream " + std::to_string(i + 1) + "): " +
+			(loop->AllocationFailed() ? "out of memory" : loop->LastPreparationTooDense()
+				? "try a coarser DIV" : "busy or frozen");
+		return false;
+	}
+	// No fallible work after admission. The capture mutex also serializes
+	// save, source replacement, and preparation of a new master.
+	for (const auto& loop : _midiLoops)
+		if (loop)
+		{
+			loop->ActivatePreparedQuantisationAtAudioBoundary();
+			loop->CompletePreparedQuantisationOnOwner();
+		}
+	SetMidiQuantisation(settings);
+	return true;
+}
+
 void LoopTake::SetMidiQuantisationFromUserEdit(const midi::MidiQuantisationSettings& settings) noexcept
 {
-	SetMidiQuantisation(settings);
+	if (!TryEditMidiGrid(settings)) return;
 
 	if (_receiver)
 	{

@@ -30,7 +30,7 @@ namespace gui
 			std::vector<std::string> Devices;
 			midi::LiveArpSettings LiveSettings() const;
 			midi::MidiQuantisationFraction Division() const;
-			void SetDivision(midi::MidiQuantisationFraction fraction) const;
+			bool SetDivision(midi::MidiQuantisationFraction fraction, std::string& refusal) const;
 			Pattern Current() const;
 			bool Same(const Target& other) const;
 			bool Frozen() const;

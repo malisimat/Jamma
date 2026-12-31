@@ -281,7 +281,7 @@ namespace engine
 		void CancelLocalMasterQuantisationOnOwner() noexcept;
 		bool PrepareLocalMasterQuantisation(unsigned int grainSamps,
 			std::uint64_t rebasedTransportStartSamps,
-			unsigned int masterTapLengthSamps = 0u, unsigned int masterTapDivisions = 0u) noexcept;
+			unsigned int masterTapLengthSamps = 0u, unsigned int masterTapDivisions = 0u, std::string* failure = nullptr);
 		bool TryClaimPreparedMidiQuantisationAtAudioBoundary() noexcept;
 		void ReleasePreparedMidiQuantisationClaimAtAudioBoundary() noexcept;
 		void ActivatePreparedMidiQuantisationAtAudioBoundary() noexcept;
@@ -581,6 +581,8 @@ namespace engine
 		// every owned midi::MidiLoop. Underlying recorded events are never modified;
 		// disabling restores original timing exactly.
 		void SetMidiQuantisation(const midi::MidiQuantisationSettings& settings) noexcept;
+		bool TryEditMidiGrid(const midi::MidiQuantisationSettings& settings,
+			const midi::MidiLoop* target = nullptr, std::string* refusal = nullptr);
 		void SetMidiQuantisationFromUserEdit(const midi::MidiQuantisationSettings& settings) noexcept;
 		midi::MidiQuantisationSettings MidiQuantisation() const noexcept;
 		midi::MidiQuantisationSettings ResolvedMidiQuantisation() const noexcept;

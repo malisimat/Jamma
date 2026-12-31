@@ -26,21 +26,25 @@ MidiQuantisationFraction ArpControls::Target::Division() const
 	return LiveSettings().Fraction;
 }
 
-void ArpControls::Target::SetDivision(MidiQuantisationFraction fraction) const
+bool ArpControls::Target::SetDivision(MidiQuantisationFraction fraction, std::string& refusal) const
 {
-	if (Frozen() || fraction == Division()) return;
+	if (fraction == Division()) return true;
+	if (Frozen()) return false;
 	if (auto take = Take.lock())
 	{
 		auto settings = take->MidiQuantisation();
 		settings.Fraction = fraction;
-		take->SetMidiQuantisation(settings);
+		auto stream = Stream.lock();
+		return stream && take->TryEditMidiGrid(settings, stream.get(), &refusal);
 	}
 	else if (auto bus = Bus.lock(); Live && bus)
 	{
 		auto settings = LiveSettings();
 		settings.Fraction = fraction;
 		bus->LiveArpeggiator().Set(std::move(settings));
+		return true;
 	}
+	return false;
 }
 
 ArpControls::Pattern ArpControls::Target::Current() const
@@ -748,7 +752,10 @@ bool ArpControls::Move(const actions::TouchMoveAction& action)
 	auto& pattern = drag.Preview;
 	if (drag.StartDivision)
 	{
-		_target->SetDivision(MidiQuantisation::ResolveDragFraction(*drag.StartDivision, drag.Delta));
+		std::string refusal;
+		if (!_target->SetDivision(MidiQuantisation::ResolveDragFraction(*drag.StartDivision, drag.Delta), refusal))
+			Notify(refusal.empty() ? "DIV unchanged - target unavailable" : refusal);
+		else _feedback.clear();
 	}
 	else if (drag.Button == 2)
 	{

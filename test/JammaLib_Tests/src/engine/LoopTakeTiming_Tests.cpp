@@ -231,6 +231,58 @@ static std::shared_ptr<TimingTestLoopTake> MakeTimingTestLoopTake(const std::str
 	return std::make_shared<TimingTestLoopTake>(params, mixerParams);
 }
 
+TEST(LoopTakeArp, RejectsDenseSiblingBeforeSavingAndAllowsRetryAfterBypass)
+{
+	auto take = MakeTimingTestLoopTake();
+	LoopTake::MidiExportState state;
+	state.LoopLengthSamps = 384000;
+	state.Quantisation.GrainSamps = 24000;
+	state.Quantisation.Fraction = midi::MidiQuantisationFraction::Quarter;
+	for (unsigned count : {1u, 11u})
+	{
+		auto& stream = state.Streams.emplace_back();
+		stream.Arp = midi::ArpPattern::Rising(1);
+		auto& step = stream.Arp->Steps[0];
+		step.Mask = static_cast<std::uint16_t>((1u << count) - 1);
+		std::fill_n(step.Velocity.begin(), count, 90);
+		stream.Loop.LoopLengthSamps = state.LoopLengthSamps;
+		for (unsigned i = 0; i < count; ++i)
+			stream.Loop.Events[stream.Loop.EventCount++] = midi::MidiEvent::MakeNoteOn(0, 0, 36 + i, 80);
+		for (unsigned i = 0; i < count; ++i)
+			stream.Loop.Events[stream.Loop.EventCount++] = midi::MidiEvent::MakeNoteOff(383999, 0, 36 + i);
+	}
+	ASSERT_TRUE(take->RestoreMidiFromExport(state));
+	const auto loops = take->GetMidiLoops();
+	ASSERT_EQ(2u, loops.size());
+	const auto before = loops[0]->ProjectPlaybackEvents().size();
+	ASSERT_GT(before, 2u);
+	auto fine = state.Quantisation;
+	fine.Fraction = midi::MidiQuantisationFraction::ThirtySecond;
+	std::string reason;
+	EXPECT_FALSE(take->TryEditMidiGrid(fine, nullptr, &reason));
+	EXPECT_NE(std::string::npos, reason.find("stream 2"));
+	EXPECT_EQ(before, loops[0]->ProjectPlaybackEvents().size());
+	LoopTake::MidiExportState saved;
+	ASSERT_TRUE(take->SnapshotMidiForExport(saved));
+	EXPECT_EQ(state.Quantisation.Fraction, saved.Quantisation.Fraction);
+	auto restored = MakeTimingTestLoopTake("reopened");
+	ASSERT_TRUE(restored->RestoreMidiFromExport(saved));
+	const auto reopened = restored->GetMidiLoops();
+	ASSERT_EQ(2u, reopened.size());
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		EXPECT_EQ(state.Streams[i].Loop.EventCount, saved.Streams[i].Loop.EventCount);
+		EXPECT_EQ(loops[i]->ProjectPlaybackEvents().size(), reopened[i]->ProjectPlaybackEvents().size());
+		EXPECT_EQ(state.Streams[i].Arp, reopened[i]->Arp());
+	}
+	auto bypass = *reopened[1]->Arp();
+	bypass.Enabled = false;
+	ASSERT_TRUE(reopened[1]->SetArp(bypass));
+	ASSERT_TRUE(restored->TryEditMidiGrid(fine));
+	EXPECT_GT(reopened[0]->ProjectPlaybackEvents().size(), before);
+	EXPECT_EQ(22u, reopened[1]->ProjectPlaybackEvents().size());
+}
+
 TEST(LoopTakePlaybackRate, SharedIntegralKeepsFractionAcrossPartitionsAndRecordingBaselines)
 {
 	auto first = MakeTimingTestLoopTake("rate-one");
