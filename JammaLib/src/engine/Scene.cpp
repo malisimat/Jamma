@@ -2782,7 +2782,8 @@ ActionResult Scene::OnAction(KeyAction action)
 {
 	_inputSubsystem->ObserveAuditionKey(action);
 	const bool freshLearnKey = _workspace->PrepareKeyboard(action, { _sceneMutex, _stations });
-	bool contextual = _workspace->MoveOwnsKey(action) || _operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
+	const bool gesture = _workspace->GestureOwnsKey(action);
+	bool contextual = gesture || _operation.RigSaveDialogOpen() || _operation.HoldsWriter() ||
 		_workspace->PopupOpen() || _workspace->IsEditingText() || _workspace->Editor().IsEngaged();
 	bool arpConsumed = false;
 	{
@@ -2791,7 +2792,7 @@ ActionResult Scene::OnAction(KeyAction action)
 		if (action.KeyChar == VK_F10) _workspace->Arp().Refresh(_stations);
 		// The accepted Rig can change between teaching-input pumps.
 		const bool reserved = action.KeyChar == VK_F10 && IsCameraTriggerKey(VK_F10);
-		arpConsumed = !_workspace->MoveOwnsKey(action) && _workspace->Arp().Key(action, contextual || reserved ||
+		arpConsumed = !gesture && _workspace->Arp().Key(action, contextual || reserved ||
 			(action.KeyChar == VK_F10 && _contextualKeyboard.Suppresses(VK_F10)));
 		contextual |= arpConsumed;
 	}

@@ -558,7 +558,7 @@ namespace midi
 			std::uint32_t hi,
 			std::uint32_t globalBase,
 			const PlaybackSnapshot& snapshot,
-			IMidiSink& sink, bool restoredCursor, bool restoredRoute) noexcept;
+			IMidiSink& sink, bool restoredCursor, bool restoredRoute, std::bitset<16> restoredPedals) noexcept;
 		enum class HeldFlushPolicy { All, Seam };
 		void RetryPendingReleases(std::uint32_t atGlobalSample, IMidiSink& sink) noexcept;
 		void FlushHeldNotes(std::uint32_t atGlobalSample, IMidiSink& sink,
@@ -573,7 +573,8 @@ namespace midi
 		static std::size_t ControllerSlot(const MidiEvent& event) noexcept;
 		static bool ChaseControllers(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink) noexcept;
 		static void BuildChaseHead(PlaybackSnapshot& snapshot, bool quantised) noexcept;
-		bool ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink, bool routeChase = false, bool pedalOnly = false) noexcept;
+		bool ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot, IMidiSink& sink,
+			std::bitset<16>* routePedals = nullptr, bool pedalOnly = false) noexcept;
 		class OwnerPublicationGuard
 		{
 		public:

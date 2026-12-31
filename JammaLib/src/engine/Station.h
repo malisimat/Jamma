@@ -465,7 +465,8 @@ namespace engine
 		struct PrintInputs
 		{
 			vst::VstChain* Rack = nullptr;
-			bool Bus = false;
+			enum class Scope { Bus, AudioLoop, MidiStream };
+			Scope Output = Scope::Bus;
 			std::vector<const LoopTake*> Takes;
 			std::vector<const Loop*> Loops;
 			std::vector<const audio::AudioMixer*> Mixers;

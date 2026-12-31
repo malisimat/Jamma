@@ -26,6 +26,7 @@
 #include "io/JamFile.h"
 #include "ninjam/NinjamLoopAlignment.h"
 #include "utils/Timer.h"
+#include "../midi/MidiTestSinks.h"
 
 namespace engine
 {
@@ -232,6 +233,48 @@ static std::shared_ptr<TimingTestLoopTake> MakeTimingTestLoopTake(const std::str
 	return std::make_shared<TimingTestLoopTake>(params, mixerParams);
 }
 
+TEST(LoopTakeArp, MasterReplacementRebasesRecordedTicksBeforeRateRamp)
+{
+	auto take = MakeTimingTestLoopTake();
+	LoopTake::MidiExportState state;
+	state.LoopLengthSamps = 4800;
+	state.Quantisation.GrainSamps = 1600;
+	state.Quantisation.Fraction = midi::MidiQuantisationFraction::Quarter;
+	auto& stream = state.Streams.emplace_back();
+	stream.Arp = midi::ArpPattern::Rising(1);
+	stream.Loop.LoopLengthSamps = state.LoopLengthSamps;
+	stream.Loop.Events[0] = midi::MidiEvent::MakeNoteOn(0, 0, 60, 90);
+	stream.Loop.Events[1] = midi::MidiEvent::MakeNoteOff(4799, 0, 60);
+	stream.Loop.EventCount = 2;
+	ASSERT_TRUE(take->RestoreMidiFromExport(state));
+	const auto loop = take->GetMidiLoops().front();
+	ASSERT_TRUE(take->PrepareLocalMasterQuantisation(1200, 60));
+	const auto oldGrid = loop->ProjectPlaybackEvents();
+	ASSERT_FALSE(oldGrid.empty());
+	EXPECT_EQ(0u, oldGrid.front().sampleOffset);
+	ASSERT_TRUE(take->TryClaimPreparedMidiQuantisationAtAudioBoundary());
+	take->ActivatePreparedMidiQuantisationAtAudioBoundary();
+	take->ReleasePreparedMidiQuantisationClaimAtAudioBoundary();
+	take->CompleteLocalMasterQuantisationOnOwner();
+
+	// Quarter boundaries 300, 600, ... minus the new transport origin.
+	const audio::PlaybackRateBlock rate{1.0, 1.75, 32.0, 512u, 1u};
+	take->BeginPlaybackRateBlock(rate, 0, nullptr, false);
+	test::MidiLoopCapturingOutputSink sink;
+	ASSERT_EQ(1u, take->ReadMidiBlock(0, rate.Frames, sink));
+	unsigned tick = 240;
+	for (const auto& hit : sink.events)
+	{
+		if (!hit.event.IsNoteOn()) continue;
+		const auto frame = hit.event.sampleOffset;
+		EXPECT_LE(rate.Advance(frame), tick);
+		EXPECT_GT(rate.Advance(frame + 1), tick);
+		tick += 300;
+	}
+	EXPECT_GE(tick, rate.Advance(rate.Frames));
+	EXPECT_GT(tick, 240u);
+}
+
 TEST(LoopTakeArp, ReopenedDensePhraseRetainsSavedSnappingAndRawTiming)
 {
 	LoopTake::MidiExportState state;
@@ -247,8 +290,10 @@ TEST(LoopTakeArp, ReopenedDensePhraseRetainsSavedSnappingAndRawTiming)
 	for (int reopen = 0; reopen < 2; ++reopen)
 	{
 		auto take = MakeTimingTestLoopTake();
-		take->SetGlobalMidiQuantState(io::JamFile::GlobalMidiQuantState::Mixed);
 		ASSERT_TRUE(take->RestoreMidiFromExport(state));
+		// The session applies its global mode after constructing all takes.
+		take->SetGlobalMidiQuantState(io::JamFile::GlobalMidiQuantState::Mixed);
+		ASSERT_TRUE(take->FinishMidiRestore());
 		const auto loop = take->GetMidiLoops().front();
 		ASSERT_TRUE(loop->ArpTooDense());
 		const auto playback = loop->ProjectPlaybackEvents();
@@ -1221,7 +1266,6 @@ TEST(TriggerPredelayStation, TooShortSignedCaptureRejectedBeforePlayback)
 }
 
 #include "midi/MidiRouter.h"
-#include "../midi/MidiTestSinks.h"
 #include "engine/RigSnapshot.h"
 #include "StationMidiInstrumentTestSupport.h"
 

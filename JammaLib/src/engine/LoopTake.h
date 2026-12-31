@@ -720,7 +720,8 @@ namespace engine
 			unsigned int stationLatencySamps, unsigned int takeLatencySamps, unsigned int leafLatencySamps,
 			const RenderState* prepared, std::size_t leafIndex) noexcept;
 		using MidiLoopSnapshot = std::vector<std::shared_ptr<midi::MidiLoop>>;
-		bool _ApplyMidiQuantisation(const MidiLoopSnapshot& loops);
+		bool _ApplyMidiQuantisation(const MidiLoopSnapshot& loops,
+			midi::MidiLoop::GridUpdate update = midi::MidiLoop::GridUpdate::Interactive);
 		// Structural owner only. The audio callback uses the prepared render lanes.
 		std::vector<MidiStreamRack> _midiStreamRacks;
 

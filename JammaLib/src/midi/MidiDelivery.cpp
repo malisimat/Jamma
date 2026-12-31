@@ -491,9 +491,29 @@ void MidiDelivery::_DrainScheduledMidi(const PreparedState& state,
 			if (!delivered && entry.Owner && entry.Voice.RouteAttack)
 			{
 				auto& owner = *entry.Owner;
-				owner.RetryRouteChase = true;
-				dropUnheardAttack(owner, entry.Event);
-				owner.HasHeld.store(owner.Held.any(), std::memory_order_release);
+				// The source cursor can be ahead of the compensated attack.
+				// A subsequent retrigger already owns its future release.
+				const auto& event = entry.Event;
+				const auto slot = MidiNote::NoteSlot(event.Channel(), event.data1);
+				bool replaced = false;
+				if (owner.Held.test(slot) && owner.QueuedEvents.load(std::memory_order_relaxed) > 1u)
+					for (std::size_t i = 0; i < destination->ScheduledCount; ++i)
+					{
+						const auto& next = destination->Scheduled[i];
+						if (next.Owner == &owner && next.Sequence > entry.Sequence &&
+							next.Sequence > owner.SuppressAttacksThrough && next.Event.IsNoteOn() &&
+							next.Event.Channel() == event.Channel() && next.Event.data1 == event.data1)
+						{
+							replaced = true;
+							break;
+						}
+					}
+				if (!replaced)
+				{
+					owner.RetryRouteChase = true;
+					dropUnheardAttack(owner, event);
+					owner.HasHeld.store(owner.Held.any(), std::memory_order_release);
+				}
 			}
 			else if (!delivered && entry.Event.IsNoteOn() && entry.Owner
 				&& destination->BlockEvents < vst::MidiBlockCapacity::Ordinary)

@@ -476,7 +476,8 @@ void FreezeOperation::PrepareInputs(Station::AudioState& state)
 		if (!chain || !chain->NumPlugins()) return;
 		auto& inputs = state.Prints.emplace_back();
 		inputs.Rack = chain;
-		inputs.Bus = !leaf && !stream;
+		using OutputScope = Station::PrintInputs::Scope;
+		inputs.Output = stream ? OutputScope::MidiStream : leaf ? OutputScope::AudioLoop : OutputScope::Bus;
 		const bool separate = !leaf && !stream && !chain->ProcessesBusInput(!take);
 		for (auto i = 0u; i < state.TakeRenders.size(); ++i)
 		{

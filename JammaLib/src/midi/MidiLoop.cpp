@@ -1057,7 +1057,7 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
 	if (_pedalChaseNeeded && _pendingSustainReleases.none())
 	{
 		const auto& head = snapshot->PlaybackViewActive ? snapshot->QuantisedChaseHead : snapshot->RawChaseHead;
-		_pedalChaseNeeded = head.HasPedal && !ChaseAtCursor(globalSample, *snapshot, sink, false, true);
+		_pedalChaseNeeded = head.HasPedal && !ChaseAtCursor(globalSample, *snapshot, sink, nullptr, true);
 	}
 
 	std::uint32_t remaining = numSamples;
@@ -1090,18 +1090,19 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
 		// Rack ownership may publish after the first seam of an accepted take.
 		// Reconstruct the transferred route at its first available cursor.
 		bool restoredRoute = false;
+		std::bitset<16> restoredPedals;
 		if (remaining == numSamples && sink.BeginRouteChase())
 		{
 			restoredRoute = !restoreControllers && (snapshot->IsArpView || _chaseArpTransition);
 			if (restoredRoute) ChaseControllers(cursor, *snapshot, sink);
-			ChaseAtCursor(cursor, *snapshot, sink, true);
+			ChaseAtCursor(cursor, *snapshot, sink, &restoredPedals);
 			sink.FinishRouteChase();
 		}
 
 		// globalBase is the absolute sample corresponding to loopOffset.
 		const std::uint32_t globalBase = cursor - loopOffset;
 		EmitEventsInRange(loopOffset, loopOffset + segment, globalBase, *snapshot, sink,
-			restoreControllers && remaining == numSamples, restoredRoute);
+			restoreControllers && remaining == numSamples, restoredRoute, restoredPedals);
 
 		const bool wraps = (segment == roomInLoop) && (remaining > roomInLoop);
 		if (wraps)
@@ -1161,7 +1162,7 @@ void MidiLoop::EmitEventsInRange(std::uint32_t lo,
                                  std::uint32_t hi,
                                  std::uint32_t globalBase,
 								 const PlaybackSnapshot& snapshot,
-                                 IMidiSink& sink, bool restoredCursor, bool restoredRoute) noexcept
+                                 IMidiSink& sink, bool restoredCursor, bool restoredRoute, std::bitset<16> restoredPedals) noexcept
 {
 	const MidiEvent* events = snapshot.PlaybackViewActive ? snapshot.Quantised.data() : snapshot.Raw.data();
 
@@ -1207,6 +1208,11 @@ void MidiLoop::EmitEventsInRange(std::uint32_t lo,
 		}
 		provenance.PreserveControllerOrder = snapshot.HasControllers;
 		provenance.RestoredAtCursor = restoredRoute && off == lo && ControllerSlot(src) != TotalNoteSlots;
+		if (off == lo && src.IsSustain() && restoredPedals[src.Channel()])
+		{
+			provenance.RestoredAtCursor = true;
+			restoredPedals.reset(src.Channel());
+		}
 		// A standalone low CC64 is a value for the current route. A lift
 		// after a press is also a release for the original routes only.
 		provenance.PairedPedalRelease = src.IsSustain() && src.data2 < 64u && _sustainHeld.test(src.Channel());
@@ -2173,8 +2179,9 @@ bool MidiLoop::ChaseControllers(std::uint32_t sample, const PlaybackSnapshot& sn
 }
 
 bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot,
-	IMidiSink& sink, bool routeChase, bool pedalOnly) noexcept
+	IMidiSink& sink, std::bitset<16>* routePedals, bool pedalOnly) noexcept
 {
+	const bool routeChase = routePedals != nullptr;
 	const bool quantised = snapshot.PlaybackViewActive;
 	auto state = quantised ? snapshot.QuantisedChaseHead : snapshot.RawChaseHead;
 	const auto* events = quantised ? snapshot.Quantised.data() : snapshot.Raw.data();
@@ -2198,8 +2205,21 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 		for (std::size_t i = 0; i < (quantised ? snapshot.PlaybackEventCount : snapshot.EventCount); ++i)
 		{
 			if (events[i].sampleOffset > offset) break;
-			if (events[i].sampleOffset == offset && events[i].IsSustain())
-				state.Sustain[events[i].Channel()].reset();
+			if (events[i].sampleOffset != offset || !events[i].IsSustain()) continue;
+			const auto channel = events[i].Channel();
+			// A down-to-down update sustains the previous tail. Restore the
+			// exact value before its attack on the returning binding only.
+			if (routeChase && state.Sustained[channel].any() && state.Sustain[channel].value_or(0) >= 64 &&
+				events[i].data2 >= 64 && !_pendingSustainReleases[channel])
+			{
+				if (!routePedals->test(channel)) state.Sustain[channel] = events[i].data2;
+				routePedals->set(channel);
+			}
+			else
+			{
+				if (routeChase) routePedals->reset(channel);
+				state.Sustain[channel].reset();
+			}
 		}
 		for (std::uint8_t channel = 0; channel < 16u; ++channel)
 		{

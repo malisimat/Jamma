@@ -995,10 +995,10 @@ TEST(LiveArp, RetriggersOnTheGridAfterPedalUpAndMatchesRecordedPlayback)
 		{MidiEvent::MakeNoteOff(180, 2, 64), 2}, {{221, 0xb2, 64, 0}, 0},
 		{MidiEvent::MakeNoteOn(230, 2, 72, 80), 3}, {MidiEvent::MakeNoteOff(360, 2, 72), 3}
 	};
-	for (auto [event, owner] : input)
+	for (const auto& item : input)
 	{
-		player.Advance(event.sampleOffset, sink);
-		ASSERT_TRUE(player.Accept(event, revision, sink));
+		player.Advance(item.Event.sampleOffset, sink);
+		ASSERT_TRUE(player.Accept(item.Event, revision, sink));
 	}
 	player.Advance(400, sink);
 	ASSERT_EQ(6u, sink.events.size());

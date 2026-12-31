@@ -152,6 +152,11 @@ namespace gui
 		base::PointerCursor CursorHint(bool altHeld) const;
 		bool NeedsOverdubSourceReleasePick() const noexcept { return _overdubSourceDrag && !_overdubSourceDrag->Clear; }
 		bool OverdubSourceDragActive() const noexcept { return _overdubSourceDrag.has_value(); }
+		bool GestureOwnsKey(const actions::KeyAction& action) const
+		{
+			return MoveOwnsKey(action) || (action.KeyChar == 27u &&
+				(_linkedGain || _overdubSourceDrag || _muteMarquee.Active() || _selector->OwnsBackgroundClick()));
+		}
 		bool MoveOwnsKey(const actions::KeyAction& action) const
 		{
 			const auto key = action.KeyChar;

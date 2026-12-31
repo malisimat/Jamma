@@ -425,8 +425,9 @@ TEST(StationMidiInstrument, AuditionReturnsToSustainedArpWithOneControllerAndNoS
 
 TEST(StationMidiInstrument, AuditionRestoresPedalOnlyTailAfterExcludedArpBypass)
 {
-	for (const auto lift : {256u, 300u})
+	for (const auto boundary : {0, 23, 110})
 	{
+		const auto lift = boundary == 23 ? 256u : 300u;
 		auto station = MakeStation("bypass");
 		auto plugin = AddPlugin(station, L"bypass.dll");
 		auto take = MakeMidiTake("pedal");
@@ -438,8 +439,10 @@ TEST(StationMidiInstrument, AuditionRestoresPedalOnlyTailAfterExcludedArpBypass)
 		take->SetMidiQuantisation(grid);
 		ASSERT_TRUE(take->FinishMidiRestore()); // Publish the pending grid before compiling the phrase.
 		auto stream = take->GetMidiLoops().front();
-		const std::array source{MidiEvent{0, 0xb0, 64, 93}, MidiEvent::MakeNoteOn(8, 0, 60, 100),
-			MidiEvent::MakeNoteOff(60, 0, 60), MidiEvent{lift, 0xb0, 64, 23}};
+		std::vector<MidiEvent> source{MidiEvent{0, 0xb0, 64, 93}, MidiEvent::MakeNoteOn(8, 0, 60, 100),
+			MidiEvent::MakeNoteOff(60, 0, 60)};
+		if (boundary == 110) source.push_back({256, 0xb0, 64, 110});
+		source.push_back({lift, 0xb0, 64, 23});
 		stream->ReplaceRecordedEvents(source.data(), source.size(), 1024);
 		ASSERT_TRUE(stream->SetArp(midi::ArpPattern::Rising(1)));
 		station->AddTake(take);
@@ -456,7 +459,7 @@ TEST(StationMidiInstrument, AuditionRestoresPedalOnlyTailAfterExcludedArpBypass)
 		if (lift > 256u)
 		{
 			EXPECT_TRUE(events[0].IsSustain());
-			EXPECT_EQ(93, events[0].data2);
+			EXPECT_EQ(boundary == 110 ? 110 : 93, events[0].data2);
 			EXPECT_TRUE(events[1].IsNoteOn());
 			EXPECT_TRUE(events[2].IsNoteOff());
 			EXPECT_EQ(256u, events[2].sampleOffset);
@@ -1106,6 +1109,42 @@ public:
 			EXPECT_EQ(0xe0, plugin->Events.front().status);
 			EXPECT_TRUE(plugin->Events.back().IsNoteOn());
 		}
+	}
+
+	static void CheckRejectedChaseBeforeRetrigger()
+	{
+		PreparedState state;
+		auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+		plugin->Load(L"", 48000.f, 128u, 2u);
+		auto route = std::make_shared<MidiPlaybackBinding>();
+		route->Take = MakeMidiTake("retrigger");
+		route->Loop = std::make_shared<midi::MidiLoop>();
+		route->Destination = std::make_shared<MidiDestination>();
+		route->Destination->Plugin = plugin;
+		route->Destination->ActiveCompensationDelaySamps = 96;
+		state.MidiDestinations.push_back(route->Destination);
+		state.MidiPlaybackRoutes.push_back({route});
+		CompleteFixtureTopology(state);
+		route->RetryRouteChase = true;
+		MidiPlaybackSink output(state);
+		ASSERT_TRUE(output.BeginRouteChase(0));
+		ASSERT_TRUE(output.TryOnEvent(0, MidiEvent::MakeNoteOn(0, 0, 60, 90)));
+		output.FinishRouteChase();
+		ASSERT_TRUE(output.TryOnEvent(0, MidiEvent::MakeNoteOff(32, 0, 60)));
+		ASSERT_TRUE(output.TryOnEvent(0, MidiEvent::MakeNoteOn(64, 0, 60, 80)));
+		plugin->MaxAcceptedPerBlock = 0;
+		_DrainScheduledMidi(state, 0, 128);
+		EXPECT_TRUE(plugin->Events.empty());
+		plugin->MaxAcceptedPerBlock = 16;
+		MidiPlaybackSink next(state);
+		ASSERT_TRUE(next.TryOnEvent(0, MidiEvent::MakeNoteOff(128, 0, 60)));
+		_DrainScheduledMidi(state, 128, 128);
+		ASSERT_EQ(2u, plugin->Events.size());
+		EXPECT_TRUE(plugin->Events[0].IsNoteOn());
+		EXPECT_EQ(160u, plugin->Events[0].sampleOffset);
+		EXPECT_TRUE(plugin->Events[1].IsNoteOff());
+		EXPECT_EQ(224u, plugin->Events[1].sampleOffset);
+		EXPECT_FALSE(route->AudibleHeld.any());
 	}
 
 	static void CheckSharedInstrumentBudget(unsigned delay)
@@ -2567,6 +2606,7 @@ TEST(StationMidiInstrument, OnlyRouteRejectingControllerRetriesBeforeItsAttack)
 	PlaybackReviewDelivery::CheckControllerRetry(50);
 	PlaybackReviewDelivery::CheckControllerRetry(50, true);
 	PlaybackReviewDelivery::CheckControllerRetry(50, true, true);
+	PlaybackReviewDelivery::CheckRejectedChaseBeforeRetrigger();
 }
 
 TEST(StationMidiInstrument, SharedMidiBudgetReservesReleasesForTwoStreamsIncludingDelayedEvents)

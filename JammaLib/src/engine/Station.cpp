@@ -721,12 +721,13 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 		auto& freeze = inputs.Rack->Freeze();
 		if (!freeze.Active()) continue;
 		freeze.CheckInputs(inputs.Revision());
-		// A temporary audition must never become a bus's permanent print.
-		// Private outputs fade downstream of their own print, and existing
-		// frozen material keeps its persistent revision across auditions.
+		// A temporary audition must never become a permanent print. MIDI
+		// can feed an audio Loop rack as well as a bus. Private MIDI streams
+		// always fade downstream of their own print.
+		if (inputs.Output == PrintInputs::Scope::MidiStream || freeze.Frozen()) continue;
 		const auto excluded = [](const auto* input) { return input->AuditionExcludedAudio; };
-		if (inputs.Bus && !freeze.Frozen() && (std::ranges::any_of(inputs.Takes, excluded)
-			|| std::ranges::any_of(inputs.Loops, excluded) || std::ranges::any_of(inputs.Streams, excluded)))
+		if (std::ranges::any_of(inputs.Streams, excluded) || (inputs.Output == PrintInputs::Scope::Bus &&
+			(std::ranges::any_of(inputs.Takes, excluded) || std::ranges::any_of(inputs.Loops, excluded))))
 			freeze.LiveInput(true, 0u);
 	}
 	if (state.StationRack) boundary(*state.StationRack);

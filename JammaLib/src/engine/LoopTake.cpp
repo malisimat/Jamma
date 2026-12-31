@@ -4275,10 +4275,10 @@ bool LoopTake::FinishMidiRestore()
 {
 	// The loading owner has exclusive access. Publish before Station captures print inputs.
 	return !_midiQuantisationUpdatePending.exchange(false, std::memory_order_acq_rel)
-		|| _ApplyMidiQuantisation(_midiLoops);
+		|| _ApplyMidiQuantisation(_midiLoops, midi::MidiLoop::GridUpdate::Restore);
 }
 
-bool LoopTake::_ApplyMidiQuantisation(const MidiLoopSnapshot& loops)
+bool LoopTake::_ApplyMidiQuantisation(const MidiLoopSnapshot& loops, midi::MidiLoop::GridUpdate update)
 {
 	std::scoped_lock midiLock(_midiCaptureMutex);
 	const auto settings = ResolvedMidiQuantisation();
@@ -4287,7 +4287,7 @@ bool LoopTake::_ApplyMidiQuantisation(const MidiLoopSnapshot& loops)
 	for (const auto& loop : loops)
 	{
 		if (!loop) continue;
-		if (!loop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled())
+		if (!loop->SetQuantisation(settings, MidiQuantisationTransportStartSamps(), _ForcedMidiQuantisationEnabled(), update)
 			&& !loop->PreparationFailed()) applied = false;
 		loop->QueueModelUpdateFromEvents(displayLength, true);
 	}
