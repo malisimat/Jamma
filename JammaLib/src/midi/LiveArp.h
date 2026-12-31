@@ -1,6 +1,8 @@
 #pragma once
 
 #include "MidiArp.h"
+#include "../audio/PlaybackRate.h"
+#include "../../include/Constants.h"
 #include "../base/PublishedAudioSnapshot.h"
 #include <atomic>
 #include <algorithm>
@@ -49,6 +51,7 @@ namespace midi
 		{
 			double Beats = 0;
 			double SamplesPerBeat = 0;
+			const audio::PlaybackRateBlock* Rate = nullptr;
 		};
 		void Set(LiveArpSettings settings);
 		void Clear();
@@ -68,6 +71,9 @@ namespace midi
 		void End(std::uint32_t until, IMidiOutputSink& sink) noexcept;
 
 	private:
+		double DeviceFrame(double progress) const noexcept;
+		std::array<double, constants::MaxBlockSize + 1> _progress{};
+		unsigned _frames = 0;
 		void ScheduleGates(std::uint32_t start) noexcept;
 		void ReleaseGate(unsigned gate, std::uint32_t sample, IMidiOutputSink& sink) noexcept;
 		void Release(unsigned channel, std::uint32_t sample, IMidiOutputSink& sink, bool all) noexcept;

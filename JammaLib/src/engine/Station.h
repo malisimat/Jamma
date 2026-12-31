@@ -644,6 +644,7 @@ namespace engine
 		midi::MidiQuantisationFraction _defaultMidiQuantisationFraction = midi::MidiQuantisationFraction::Quarter;
 		std::int32_t _globalPhaseOffsetSamps = 0;
 		std::int32_t _stationPhaseOffsetSamps = 0;
+		audio::PlaybackRateBlock _liveRateBlock{}; // Callback only, local master trajectory.
 		std::atomic<std::int32_t> _liveArpPhaseOffsetSamps{ 0 };
 
 	private:

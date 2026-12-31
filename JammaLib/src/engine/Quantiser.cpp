@@ -371,7 +371,7 @@ bool Quantiser::HandleTapTempo(std::uint64_t estimatedSampleAt,
     {
         std::scoped_lock tapTempoLock(_tapTempoMutex);
         std::optional<double> sourceGap;
-        if (rateHistory && (!remote || (editRemoteMaster && eligible == 1u)))
+        if (rateHistory && (eligible || interval) && (!remote || (editRemoteMaster && eligible == 1u)))
         {
             const auto last = _tapTempo.LastTapSample();
             if (last && estimatedSampleAt > *last)

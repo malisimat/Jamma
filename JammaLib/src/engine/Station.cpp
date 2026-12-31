@@ -721,6 +721,8 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 	if (hostTime.hasPpqPos && masterLength)
 		arpClock.Beats -= static_cast<double>(_liveArpPhaseOffsetSamps.load(std::memory_order_relaxed))
 			* _clock->MasterBeatsPerInterval() / masterLength;
+	if (hostTime.hasPpqPos && masterLength && _liveRateBlock.Frames == sampsToRead && !_liveRateBlock.IsConstant())
+		arpClock.Rate = &_liveRateBlock;
 	_midiDelivery.ProcessBlock(state.Midi, state.InstrumentPtrs,
 		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity, arpClock);
 	// Dispatch wins even on the block that would have adopted a checked lap.
@@ -922,6 +924,7 @@ bool Station::CanBeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, s
 void Station::BeginPlaybackRateBlock(const audio::PlaybackRateBlock& block, std::uint64_t deviceStart,
 	const audio::PlaybackRateHistory* history, bool followingRemote, double legacyRemoteRate) noexcept
 {
+	_liveRateBlock = followingRemote ? audio::PlaybackRateBlock{} : block;
 	_captureMusicalHistory.store(history, std::memory_order_release);
 	auto state = _BorrowAudioState();
 	if (!state) return;

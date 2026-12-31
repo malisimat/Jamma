@@ -196,6 +196,16 @@ void LiveArp::Release(unsigned channel, std::uint32_t sample, IMidiOutputSink& s
 			static_cast<std::uint8_t>(pitch)));
 }
 
+// PPQ uses the first increment for tempo. Invert the callback's integrated
+// increments in those same units, rounding only the final device edge.
+double LiveArp::DeviceFrame(double progress) const noexcept
+{
+	if (!_frames || progress <= 0) return progress;
+	const auto edge = std::lower_bound(_progress.begin() + 1, _progress.begin() + _frames, progress);
+	const auto i = static_cast<unsigned>(edge - _progress.begin());
+	return i - 1 + (progress - _progress[i - 1]) / (_progress[i] - _progress[i - 1]);
+}
+
 // Four shared deadlines bound the work regardless of chord size. Remember
 // the rank of each sounding attack so gate edits can retime it mid-cell.
 void LiveArp::ScheduleGates(std::uint32_t start) noexcept
@@ -211,7 +221,13 @@ void LiveArp::ScheduleGates(std::uint32_t start) noexcept
 				const auto pitch = voice.Pitch[rank];
 				if (pitch >= 128 || !voice.Playing[pitch]) continue;
 				const auto gate = voice.Column < _pattern.Count ? step.GateAt(rank, _pattern.Gate) : _pattern.Gate;
-				const auto end = _cellStart + std::max(1u, (_cellLength * gate + 50) / 100);
+				auto end = _cellStart + std::max(1u, (_cellLength * gate + 50) / 100);
+				if (_frames)
+				{
+					const auto target = _next - _period * (100 - gate) / 100;
+					end = _start + static_cast<std::uint32_t>(std::max(0.0, std::floor(DeviceFrame(target) + .5)));
+					if (end == _cellStart) ++end;
+				}
 				_offs[gate / 25 - 1] = MidiSampleDelta(end, start) < 0 ? start : end;
 			}
 		}
@@ -272,7 +288,6 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 	{
 		_playingRevision = playing;
 		_pattern = settings->ResolvedPattern();
-		if (!restart && running) ScheduleGates(start);
 	}
 	for (auto& keyboard : *settings->_keyboards)
 		for (unsigned ch = 0; ch < 16; ++ch)
@@ -297,6 +312,24 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 	// Recompute from PPQ each block, including a crossing rounded onto frame zero.
 	_next = (std::ceil(position - .5 / _period) - position) * _period;
 	if (_next < -.5) _next += _period;
+	const bool wasRamping = _frames != 0;
+	_frames = clock.Rate ? std::min(clock.Rate->Frames, constants::MaxBlockSize) : 0;
+	if (_frames)
+	{
+		auto cursor = clock.Rate->Cursor();
+		const auto scale = 1.0 / clock.Rate->RateAt(0);
+		for (unsigned i = 0; i < _frames; ++i)
+			_progress[i + 1] = _progress[i] + cursor.Next() * scale;
+	}
+	if (!restart && (edited || _frames || wasRamping))
+	{
+		if (wasRamping && !_frames)
+		{
+			_cellStart = _start + static_cast<std::int32_t>(std::floor(_next - _period + .5));
+			_cellLength = _start + static_cast<std::uint32_t>(std::floor(DeviceFrame(_next) + .5)) - _cellStart;
+		}
+		ScheduleGates(start);
+	}
 	_budget = 64;
 }
 
@@ -342,7 +375,7 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 	if (!_running || !_block) return;
 	while (_budget)
 	{
-		const auto at = _start + static_cast<std::uint32_t>(std::floor(_next + .5));
+		const auto at = _start + static_cast<std::uint32_t>(std::floor(DeviceFrame(_next) + .5));
 		for (unsigned i = 0; i < _offs.size(); ++i)
 		{
 			auto& off = _offs[i];
@@ -353,7 +386,7 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 		if (MidiSampleDelta(at, until) >= 0) break;
 		--_budget;
 		_next += _period;
-		const auto next = _start + static_cast<std::uint32_t>(std::floor(_next + .5));
+		const auto next = _start + static_cast<std::uint32_t>(std::floor(DeviceFrame(_next) + .5));
 		_cellStart = at;
 		_cellLength = next - at;
 		for (unsigned ch = 0; ch < 16; ++ch) Release(ch, at, sink, true);
@@ -392,9 +425,9 @@ void LiveArp::End(std::uint32_t until, IMidiOutputSink& sink) noexcept
 	_sequence.fetch_add(1);
 	// Coherent capture receipt: next device frame, sub-frame fraction and next
 	// phrase step. An idle retriggered channel starts on step zero.
-	const auto frame = _start + static_cast<std::uint32_t>(std::floor(_next + .5));
+	const auto frame = _start + static_cast<std::uint32_t>(std::floor(DeviceFrame(_next) + .5));
 	const auto fraction = static_cast<std::uint64_t>(std::clamp(
-		32768LL + std::llround((_next - std::floor(_next + .5)) * 65536), 0LL, 65535LL));
+		32768LL + std::llround((DeviceFrame(_next) - std::floor(DeviceFrame(_next) + .5)) * 65536), 0LL, 65535LL));
 	_cellSamples.store(_period);
 	for (auto& keyboard : *_block->_keyboards)
 		for (unsigned ch = 0; ch < 16; ++ch)

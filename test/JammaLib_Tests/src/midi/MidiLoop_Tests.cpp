@@ -1304,6 +1304,44 @@ TEST(LiveArp, IndependentKeyboardsCaptureTheirOwnPhaseDuringGateEdit)
 	EXPECT_TRUE(sink.events.back().event.IsNoteOff());
 }
 
+TEST(LiveArp, RateRampCrossingsAndGatesAreIndependentOfBlockSize)
+{
+	for (double target : { 1., 2. })
+	{
+		std::vector<unsigned> reference;
+		for (unsigned frames : { 4096u, 256u })
+		{
+			audio::PlaybackRate rate;
+			ASSERT_TRUE(rate.Configure(48000));
+			ASSERT_TRUE(rate.Jump(3. - target));
+			ASSERT_TRUE(rate.SetTarget(target, 1));
+			midi::LiveArp player;
+			auto settings = midi::LiveArpSettings::Rising("Keys");
+			settings.Pattern.Gate = 50;
+			player.Set(settings);
+			test::MidiLoopCapturingOutputSink sink;
+			double source = 1000.;
+			for (unsigned start = 0; start < 8192; start += frames)
+			{
+				const auto block = rate.DescribeBlock(frames);
+				player.Begin({ source / 24000., 24000. / block.RateAt(0), &block }, start, 1, sink);
+				if (!start) ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(0, 0, 60, 100),
+					player.InputRevision("Keys", 0), sink));
+				player.End(start + frames, sink);
+				source += block.Advance(frames);
+				ASSERT_TRUE(rate.Commit(block));
+			}
+			std::vector<unsigned> edges;
+			for (const auto& entry : sink.events) edges.push_back(entry.event.sampleOffset);
+			ASSERT_GE(edges.size(), 2u);
+			if (target == 2.) EXPECT_NEAR(2739., edges.front(), 1.);
+			else EXPECT_GT(edges.front(), 4096u);
+			if (reference.empty()) reference = edges;
+			else EXPECT_EQ(reference, edges);
+		}
+	}
+}
+
 TEST(LiveArp, FractionalGridCaptureRejectsStaleSettingsAndQueuedAttacks)
 {
 	midi::LiveArp player;
