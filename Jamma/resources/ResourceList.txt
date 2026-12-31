@@ -70,6 +70,18 @@
 1 loopmode_toggled
 1 loopmode_toggled_over
 1 loopmode_toggled_down
+1 vst_audio
+1 vst_audio_over
+1 vst_audio_down
+1 vst_audio_toggled
+1 vst_audio_toggled_over
+1 vst_audio_toggled_down
+1 vst_midi
+1 vst_midi_over
+1 vst_midi_down
+1 vst_midi_toggled
+1 vst_midi_toggled_over
+1 vst_midi_toggled_down
 1 rounded_but ninepatch 12 12
 1 status_bar_background ninepatch 16 8
 1 panel_fill_flat ninepatch 36 32
