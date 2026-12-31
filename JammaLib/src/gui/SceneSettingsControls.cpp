@@ -1,5 +1,4 @@
 #include "SceneSettingsControls.h"
-#include "../midi/PerformanceKnobs.h"
 #include "../audio/AudioDevice.h"
 #include "../audio/OutputRecorder.h"
 #include "../ninjam/NinjamTimingCoordinator.h"
@@ -240,11 +239,6 @@ SceneSettingsControls::SceneSettingsControls(std::uint8_t channel, double offset
 	_midiSubdivisionRadio = std::make_shared<GuiRadio>(subdivisionParams);
 
 	_deviceStatus = _StatusLabel("Ready", 66u);
-	_knobStatus = _StatusLabel("7-bit CC only", 66u);
-	const char* actions[] = {"Learn four", "Back", "Cancel", "Test current rig", "Apply four knobs"};
-	for (unsigned int i = 0; i < 5; ++i) _knobCommands[i] = _SessionButton(actions[i]);
-	for (unsigned int i = 5; i < 17; ++i)
-		_knobCommands[i] = _SessionButton((i - 5) % 3 == 0 ? "Mode" : (i - 5) % 3 == 1 ? "Invert" : "Sensitivity");
 	_activeAudioStatus = _StatusLabel("Audio stopped", 44u);
 	_audioApplyButton = std::make_shared<SceneSettingsApplyButton>();
 	RefreshAudioApply(false);
@@ -272,16 +266,9 @@ SceneSettingsControls::SceneSettingsControls(std::uint8_t channel, double offset
 
 }
 
-void SceneSettingsControls::RefreshKnobs(const midi::PerformanceKnobs& knobs)
-{
-	_knobStatus->SetString(knobs.Status.empty() ? "7-bit CC only. Test direction before applying." : knobs.Status);
-	for (auto i = 0u; i < 4; ++i) _knobCommands[5 + 3 * i]->SetText(knobs.DeviceLabel(i));
-	for (auto i = 1u; i < 17; ++i) _knobCommands[i]->SetEnabled(i == 3 || knobs.Setup());
-}
-
 std::vector<GuiSettingEntry> SceneSettingsControls::SettingsEntries() const
 {
-	std::vector<GuiSettingEntry> entries{
+	return {
 		{ SettingsPage::Timing, "", _audioPauseButton, AudioPauseControlIndex },
 		{ SettingsPage::Timing, "Global MIDI quantisation", _globalMidiQuantRadio, 101u },
 		{ SettingsPage::Timing, "Playback rate", _playbackRateSlider, PlaybackRateControlIndex },
@@ -314,11 +301,6 @@ std::vector<GuiSettingEntry> SceneSettingsControls::SettingsEntries() const
 		{ SettingsPage::Session, "", _saveAsJamButton, SaveSessionAsControlIndex },
 		{ SettingsPage::Session, "", _exportReaperButton, ExportReaperControlIndex }
 	};
-	entries.push_back({SettingsPage::Midi, "Performance knobs", _knobStatus, 0u});
-	for (auto i = 0u; i < _knobCommands.size(); ++i)
-		entries.push_back({SettingsPage::Midi, i >= 5 && (i - 5) % 3 == 0 ? "Click to change mode" : "",
-			_knobCommands[i], KnobSetupIndex + i});
-	return entries;
 }
 
 std::vector<GuiSettingEntry> SceneSettingsControls::SelectionEntries() const

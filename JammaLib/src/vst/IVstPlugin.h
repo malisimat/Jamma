@@ -188,12 +188,14 @@ namespace vst
 			}
 			return {};
 		}
+		static std::uint64_t NextGesture() noexcept { return ++_gestureCounter; }
+		static std::uint64_t LatestGesture() noexcept { return _gestureCounter.load(); }
 		void EditorGesture(std::uint32_t id) noexcept
 		{
 			if (IsStateOperationActive()) return;
 			_touchId.store(id);
 			_touchGeneration.store(AutomationGeneration());
-			_touchSequence.store(++_gestureCounter);
+			_touchSequence.store(NextGesture());
 		}
 		std::optional<Control> LastGesture() const
 		{
@@ -202,33 +204,48 @@ namespace vst
 			const auto result = Describe(_touchId.load());
 			return _gestureCounter.load() == sequence ? result : std::nullopt;
 		}
-		// Single Scene writer. A block consumes one coherent final value per
-		// control, deferring a concurrent publication to the next block.
-		void QueueControl(unsigned int knob, std::uint32_t id, float value, std::uint64_t ticket = 0) noexcept
+		// Scene is the sole producer. Reuse the native parameter's mailbox
+		// across inputs. A full block drops new destinations, never a sibling.
+		static constexpr unsigned MaxPendingControls = 64;
+		bool QueueControl(std::uint32_t id, float value, std::uint64_t ticket = 0) noexcept
 		{
-			if (knob >= 4 || !std::isfinite(value)) return;
-			auto& control = _pendingControls[knob];
+			if (!std::isfinite(value)) return false;
+			const auto count = _controlCount.load();
+			auto slot = count;
+			for (unsigned i = 0; i < count; ++i)
+			{
+				const auto& candidate = _pendingControls[i];
+				if ((candidate.Value.load() >> 32) == id) { slot = i; break; }
+				if (slot == count && !candidate.Pending(candidate.Version.load())) slot = i;
+			}
+			if (slot == MaxPendingControls) return false;
+			auto& control = _pendingControls[slot];
 			++control.Version;
 			control.Value.store((std::uint64_t{id} << 32) |
 				std::bit_cast<std::uint32_t>(std::clamp(value, 0.f, 1.f)) | 0x80000000u);
 			control.Generation.store(ControlGeneration());
 			control.Ticket.store(ticket);
 			++control.Version;
+			if (slot == count) _controlCount.store(count + 1);
 			// A frozen effect may never run StageControls until its bake is
 			// invalidated. Publish the edit after the mailbox is readable.
 			MarkEdited();
+			return true;
 		}
-		void CancelControl(unsigned knob) noexcept
+		void CancelControls() noexcept
 		{
-			auto& control = _pendingControls[knob];
-			control.Cancelled.store(control.Version.load());
+			for (auto& control : _pendingControls) control.Cancelled.store(control.Version.load());
 		}
-		std::optional<float> PendingControl(unsigned int knob, std::uint32_t id) const noexcept
+		std::optional<float> PendingControl(std::uint32_t id) const noexcept
 		{
-			const auto& control = _pendingControls[knob];
-			const auto word = control.Value.load();
-			if (!word || (word >> 32) != id || !control.Pending(control.Version.load())) return {};
-			return std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
+			for (const auto& control : _pendingControls)
+			{
+				const auto word = control.Value.load();
+				if (word && (word >> 32) == id && control.Generation.load() == ControlGeneration() &&
+					control.Pending(control.Version.load()))
+					return std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
+			}
+			return {};
 		}
 		bool ControlsPending() const noexcept
 		{
@@ -237,7 +254,9 @@ namespace vst
 		}
 		struct ControlBatch
 		{
-			std::uint64_t Versions[4]{}, Tickets[4]{};
+			struct Entry { unsigned Slot; std::uint64_t Version, Ticket; };
+			Entry Entries[MaxPendingControls];
+			unsigned Count = 0;
 		};
 		virtual bool AttachingEditor() const noexcept { return false; }
 		virtual bool ApplyPerformanceControl(unsigned index, std::uint32_t, float value) noexcept
@@ -250,7 +269,8 @@ namespace vst
 		{
 			ControlBatch batch;
 			if (AttachingEditor()) return batch;
-			for (unsigned i = 0; i < _pendingControls.size(); ++i)
+			const auto count = _controlCount.load();
+			for (unsigned i = 0; i < count; ++i)
 			{
 				auto& control = _pendingControls[i];
 				const auto version = control.Version.load();
@@ -265,9 +285,9 @@ namespace vst
 				{
 					const auto value = std::bit_cast<float>(static_cast<std::uint32_t>(word) & 0x7fffffffu);
 					if (!ApplyPerformanceControl(index, native, value)) continue;
-					batch.Tickets[i] = ticket;
+					batch.Entries[batch.Count++] = {i, version, ticket};
 				}
-				batch.Versions[i] = version;
+				else control.Consumed.store(version);
 			}
 			return batch;
 		}
@@ -275,11 +295,11 @@ namespace vst
 		// An interrupted call retries the most recent version next block.
 		void CommitControls(const ControlBatch& batch) noexcept
 		{
-			for (unsigned i = 0; i < _pendingControls.size(); ++i)
+			for (unsigned i = 0; i < batch.Count; ++i)
 			{
-				if (!batch.Versions[i]) continue;
-				if (batch.Tickets[i]) midi::ControlBlock::Applied(batch.Tickets[i]);
-				_pendingControls[i].Consumed.store(batch.Versions[i]);
+				const auto& entry = batch.Entries[i];
+				if (entry.Ticket) midi::ControlBlock::Applied(entry.Ticket);
+				_pendingControls[entry.Slot].Consumed.store(entry.Version);
 			}
 		}
 		void ApplyControls() noexcept { CommitControls(StageControls()); }
@@ -368,7 +388,7 @@ namespace vst
 		std::atomic<bool> _audioEnabled{true};
 		std::atomic<bool> _midiEnabled{true};
 		std::atomic<std::uint64_t> _editRevision{0};
-		// Only verified window-thread editor gestures advance this counter.
+		// Editor and strip touches share one ordering at their origin.
 		inline static std::atomic<std::uint64_t> _gestureCounter{0};
 		mutable std::atomic<std::uint64_t> _controlGeneration{0}, _touchSequence{0};
 		std::atomic<std::uint64_t> _touchGeneration{0};
@@ -379,7 +399,8 @@ namespace vst
 			bool Pending(std::uint64_t version) const noexcept
 			{ return version != Consumed.load() && version != Cancelled.load(); }
 		};
-		std::array<PendingMovement, 4> _pendingControls{};
+		std::atomic<unsigned> _controlCount{0};
+		std::array<PendingMovement, MaxPendingControls> _pendingControls{};
 		std::array<std::atomic<std::uint64_t>, 1024> _parameterValues{};
 		std::string _stateId = utils::GetGuid();
 	public:

@@ -51,7 +51,6 @@ void MidiRouter::_ArmTriggerLearn()
 	const auto dispatch = _rigInputDispatch.load(std::memory_order_acquire);
 	if (_triggerLearnGeneration != _triggerLearnLifecycle.load(std::memory_order_acquire))
 		result.Error = "Input devices changed; cancel and reopen learning";
-	else if (Knobs.Setup()) result.Error = "Finish performance knob setup first";
 	else if (Knobs.Wiring()) result.Error = "Finish wiring first before learning a trigger";
 	else if (!dispatch || dispatch->Revision != request.Revision) result.Error = "Rig changed; cancel and reopen learning";
 	else
@@ -584,7 +583,7 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 		auto endpoint = std::make_shared<MidiInputEndpoint>();
 		endpoint->ConfiguredName = attempt.RegistryId;
 		if (const auto profile = _reserved.load())
-			endpoint->Controls.Lookup.store(KnobPort::Compile(*profile, endpoint->ConfiguredName, false));
+			endpoint->Controls.Configure(*profile, endpoint->ConfiguredName);
 		endpoint->SampleRate = sampleRate;
 		endpoint->Device = std::make_unique<midi::MidiDevice>();
 		endpoint->LastClockAnchor = initialAnchor;
@@ -1243,20 +1242,19 @@ void MidiRouter::_PublishKnobLookup()
 {
 	const auto& profile = Knobs.Profile();
 	_reserved.store(std::make_shared<const KnobProfile>(profile));
+	const auto routing = _rigInputDispatch.load();
+	const auto* rig = routing && routing->Snapshot ? &routing->Snapshot->Rig : nullptr;
+	_capturingControl = Knobs.Wiring();
+	const auto capture = _capturingControl ? std::make_shared<std::atomic<unsigned>>(0) : nullptr;
 	if (const auto inputs = _midiInputs.load())
 		for (const auto& input : *inputs) if (input)
-			input->Controls.Lookup.store(KnobPort::Compile(profile, input->ConfiguredName, Knobs.Setup()));
+			input->Controls.Configure(profile, input->ConfiguredName, rig, capture, input->DeviceSlot);
 }
 
-void MidiRouter::KnobCommand(unsigned int action)
+void MidiRouter::WiringShortcut(bool restore, const vst::IVstPlugin* editor)
 {
-	if (_triggerLearnObservation || Knobs.Wiring())
-	{
-		Knobs.Status = "Finish other MIDI learn first";
-		return;
-	}
-	const auto routing = _rigInputDispatch.load();
-	Knobs.Command(action, routing && routing->Snapshot ? &routing->Snapshot->Rig : nullptr);
+	if (restore) Knobs.RestoreJobs();
+	else Knobs.Wire(editor);
 	_PublishKnobLookup();
 }
 
@@ -1273,12 +1271,10 @@ void MidiRouter::_PumpKnobs()
 	if (!inputs) return;
 	const auto routing = _rigInputDispatch.load();
 	const auto* rig = routing && routing->Snapshot ? &routing->Snapshot->Rig : nullptr;
-	const auto& profile = Knobs.Profile();
-	for (auto& position : Knobs.Positions()) position.Connected = false;
+	if (_capturingControl != Knobs.Wiring()) _PublishKnobLookup();
 	for (const auto& input : *inputs) if (input)
 	{
-		for (unsigned int i = 0; i < 4; ++i)
-			if (profile[i].Device == input->ConfiguredName) Knobs.Positions()[i].Connected = true;
+		input->Controls.Lookup.collect();
 		const auto dropped = input->Controls.Events.DroppedCount();
 		Knobs.Drops += dropped - input->LastKnobDrop;
 		input->LastKnobDrop = dropped;
@@ -1299,21 +1295,18 @@ void MidiRouter::_PumpKnobs()
 		}
 		if (!source) break;
 		source->Controls.Events.Pop(next);
+		if (next.Revision != source->Controls.Revision) continue;
+		// A backend can be preempted between assigning a serial and publishing.
+		// Never replay an older movement over a newer one from another port.
+		if (next.Sequence <= _lastMovement) { ++Knobs.Drops; continue; }
+		_lastMovement = next.Sequence;
+		if (_loggingVerbose)
+			std::cout << "[MIDI control] device=" << source->ConfiguredName
+				<< " channel=" << (next.Event.Channel() + 1) << " CC=" << unsigned(next.Event.data1)
+				<< " value=" << unsigned(next.Event.data2) << " wiring=" << Knobs.Wiring() << std::endl;
 		Knobs.Receive(source->ConfiguredName, next, rig);
-		for (unsigned int i = 0; i < 4; ++i)
-			if (profile[i].Matches(source->ConfiguredName, next.Event)) source->LastKnobSequence[i] = next.Sequence;
 	}
-	for (const auto& input : *inputs) if (input && input->Controls.Events.Empty())
-		for (unsigned int i = 0; i < 4; ++i)
-		{
-			const auto packed = input->Controls.Overflow[i].exchange(0);
-			const auto serial = packed >> 24;
-			if (serial <= input->LastKnobSequence[i]) continue;
-			const auto key = ((packed >> 8) & 4095u) - 1u;
-			MidiEvent event{0u, static_cast<std::uint8_t>(0xb0u | (key >> 7)),
-				static_cast<std::uint8_t>(key & 127u), static_cast<std::uint8_t>(packed & 127u)};
-			Knobs.Receive(input->ConfiguredName, {event, serial, false}, rig);
-		}
+	if (_capturingControl != Knobs.Wiring()) _PublishKnobLookup();
 }
 
 void MidiRouter::PumpMidi(const std::vector<std::shared_ptr<engine::Station>>& stations,

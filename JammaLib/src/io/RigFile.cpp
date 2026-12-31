@@ -1,3 +1,4 @@
+#include <set>
 #include "RigFile.h"
 #include "../utils/StringUtils.h"
 #include <algorithm>
@@ -209,21 +210,24 @@ public:
 	std::optional<RigFile> Read(const Json::JsonValue& value)
 	{
 		const auto root = Object(&value, "$" );
-		if (!root || !Keys(*root, "$", {"version", "name", "devices", "settings", "triggers", "performanceKnobs"})) return std::nullopt;
+		if (!root || !Keys(*root, "$", {"version", "name", "devices", "settings", "triggers", "performanceControls"})) return std::nullopt;
 		RigFile rig{};
 		if (!Scalar(*root, "version", "$", rig.Version) || !Scalar(*root, "name", "$", rig.Name)) return std::nullopt;
-		if (root->KeyValues.contains("performanceKnobs"))
+		const bool legacyAudio = rig.Version == "2.0";
+		if (!legacyAudio && rig.Version != "2.1" && rig.Version != CurrentVersion) { Error("$.version", "Unsupported rig version"); return std::nullopt; }
+		rig.Version = CurrentVersion;
+		if (root->KeyValues.contains("performanceControls"))
 		{
-			const std::string path = "$.performanceKnobs";
-			const auto controls = Array<Json::JsonPart>(Field(*root, "performanceKnobs", "$"), path);
-			if (!controls || controls->size() != 4) { Error(path, "Expected four controls"); return std::nullopt; }
-			for (unsigned i = 0; i < 4; ++i)
+			const std::string path = "$.performanceControls";
+			const auto controls = Array<Json::JsonPart>(Field(*root, "performanceControls", "$"), path);
+			if (!controls) return std::nullopt;
+			for (const auto& part : *controls)
 			{
-				const auto& part = controls->at(i);
-				auto& input = rig.Knobs[i];
+				auto& input = rig.Controls.emplace_back();
 				unsigned mode = 0;
 				double scale = 0;
-				if (!Keys(part, path, {"device","channel","cc","mode","invert","sensitivity"}) ||
+				if (!Keys(part, path, {"id","device","channel","cc","mode","invert","sensitivity"}) ||
+					!Scalar(part, "id", path, input.Id) ||
 					!Scalar(part, "device", path, input.Device) || input.Device.empty() ||
 					!Scalar(part, "channel", path, input.Channel) || !input.Channel ||
 					!Scalar(part, "cc", path, input.CC) || !Scalar(part, "mode", path, mode) || mode > 2 ||
@@ -234,9 +238,6 @@ public:
 				input.Sensitivity = static_cast<float>(scale);
 			}
 		}
-		const bool legacyAudio = rig.Version == "2.0";
-		if (!legacyAudio && rig.Version != CurrentVersion) { Error("$.version", "Unsupported rig version"); return std::nullopt; }
-		rig.Version = CurrentVersion;
 		const auto devices = Object(Field(*root, "devices", "$"), "$.devices");
 		const auto settings = Object(Field(*root, "settings", "$"), "$.settings");
 		if (!devices || !settings || !Keys(*devices, "$.devices", {"audio", "midi", "serial"}) || !Keys(*settings, "$.settings", {"loop", "trigger", "midi"})) return std::nullopt;
@@ -406,17 +407,15 @@ std::optional<RigFile> RigFile::Normalize(const RigFile& rig, Diagnostics* diagn
 			!require(Reader::ValidText(device.Name), path + ".name", "Hardware selector must be nonempty UTF-8 without NUL")) return std::nullopt;
 		midiIds.insert(device.Id);
 	}
-	if (rig.Knobs != midi::KnobProfile{})
+	std::unordered_set<std::string> controlIds;
+	std::set<std::tuple<std::string, unsigned, unsigned>> inputs;
+	for (const auto& input : rig.Controls)
 	{
-		for (unsigned int i = 0; i < 4; ++i)
-		{
-			const auto& input = rig.Knobs[i];
-			bool valid = midiIds.contains(input.Device) && !KnobConflict(input, rig) &&
-				static_cast<unsigned>(input.Encoding) <= 2 && input.Sensitivity >= 0.25f && input.Sensitivity <= 4.f;
-			for (unsigned j = 0; j < i; ++j)
-				if (input.Device == rig.Knobs[j].Device && input.Channel == rig.Knobs[j].Channel && input.CC == rig.Knobs[j].CC) valid = false;
-			if (!require(valid, "$.performanceKnobs", "Invalid, duplicate or conflicting performance CC")) return std::nullopt;
-		}
+		const bool valid = Reader::ValidText(input.Id) && input.Id.size() <= 256 && controlIds.insert(input.Id).second &&
+			inputs.emplace(input.Device, input.Channel, input.CC).second && midiIds.contains(input.Device) &&
+			!KnobConflict(input, rig) && static_cast<unsigned>(input.Encoding) <= 2 &&
+			input.Sensitivity >= 0.25f && input.Sensitivity <= 4.f;
+		if (!require(valid, "$.performanceControls", "Invalid, duplicate or conflicting performance CC or ID")) return std::nullopt;
 	}
 	for (size_t i = 0u; i < rig.User.Serial.Devices.size(); ++i)
 	{
@@ -619,13 +618,13 @@ bool RigFile::ToJsonStream(const RigFile& rig, std::stringstream& ss, Diagnostic
 			{"target", trigger.StationTarget ? Json::JsonValue(*trigger.StationTarget) : Json::JsonValue(std::monostate{})}, {"controls", controls}, {"capture", capture}}});
 	}
 	Part root{{{"version", value.Version}, {"name", value.Name}, {"devices", devices}, {"settings", settings}, {"triggers", array(std::move(triggers))}}};
-	if (value.Knobs != midi::KnobProfile{})
+	if (!value.Controls.empty())
 	{
 		std::vector<Part> controls;
-		for (const auto& input : value.Knobs)
-			controls.push_back(Part{{{"device", input.Device}, {"channel", integer(input.Channel + 1)}, {"cc", integer(input.CC)},
+		for (const auto& input : value.Controls)
+			controls.push_back(Part{{{"id", input.Id}, {"device", input.Device}, {"channel", integer(input.Channel + 1)}, {"cc", integer(input.CC)},
 				{"mode", integer(static_cast<unsigned>(input.Encoding))}, {"invert", input.Invert}, {"sensitivity", static_cast<double>(input.Sensitivity)}}});
-		root.KeyValues.emplace("performanceKnobs", array(std::move(controls)));
+		root.KeyValues.emplace("performanceControls", array(std::move(controls)));
 	}
 	const auto previousPrecision = ss.precision((std::numeric_limits<double>::max_digits10));
 	const auto written = Json::ToStream(root, ss) && ss.good();
@@ -927,7 +926,7 @@ std::optional<RigFile> RigFileRouting::WithoutMidiInput(const RigFile& rig, size
 }
 
 const std::string RigFile::DefaultJson = R"json({
-  "version":"2.1",
+  "version":"2.2",
   "name":"default",
   "devices":{
     "audio":{"name":"default","samplerate":44100,"bufsize":512,"numbuffers":4,"numchannelsin":2,"numchannelsout":2},
@@ -951,7 +950,7 @@ const std::string RigFile::DefaultJson = R"json({
 
 bool RigFile::KnobConflict(const midi::KnobInput& input, const io::RigFile& rig)
 {
-	if (input.CC == 64 || input.CC >= 120 || input.Channel >= 16) return true;
+	if (input.CC == 64 || input.CC == 66 || input.CC == 69 || input.CC >= 120 || input.Channel >= 16) return true;
 	for (const auto& trigger : rig.Triggers)
 		for (const auto* group : {&trigger.ControlBindings.Activate, &trigger.ControlBindings.Ditch})
 			for (const auto& binding : *group)

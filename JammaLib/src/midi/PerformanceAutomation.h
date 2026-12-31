@@ -28,16 +28,19 @@ namespace midi
 		{
 			std::shared_ptr<engine::LoopTake> Take;
 			unsigned Origin, Length;
-			std::uint64_t First;
+			std::uint64_t Ticket;
 		};
 		void Pin(std::uint64_t ticket, std::shared_ptr<engine::LoopTake> take, unsigned origin, unsigned length);
+		void Release(std::uint64_t ticket);
 		void Applied(std::uint64_t ticket, unsigned start, unsigned frame) noexcept;
 		void Collect();
 		void Prune(const std::vector<std::shared_ptr<engine::Station>>& stations);
 		void Clear();
 		std::atomic<std::uint64_t> Missed{0};
 	private:
-		std::array<base::PublishedAudioSnapshot<const Timing>, 16> _timing;
+		using Slot = base::PublishedAudioSnapshot<const Timing>;
+		std::vector<Slot> _timing = std::vector<Slot>(capacity);
+		std::vector<size_t> _retired;
 	};
 	class ControlBlock
 	{

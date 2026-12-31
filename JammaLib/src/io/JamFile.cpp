@@ -18,6 +18,7 @@
 #include <limits>
 #include <filesystem>
 #include <regex>
+#include <set>
 #include <string>
 #include <type_traits>
 #include "../utils/MathUtils.h"
@@ -47,14 +48,41 @@ public:
 		return true;
 	}
 
+	static bool ValidBinding(const std::string& id, const KnobJob& job)
+	{
+		using Kind = KnobJob::Kind;
+		if (id.empty() || id.size() > 256 || id.find('\0') != std::string::npos ||
+			!(job.Low >= 0 && job.Low <= 1 && job.High >= 0 && job.High <= 1) || job.Low == job.High) return false;
+		if (job.Type == Kind::StationGroup)
+		{
+			std::set<std::string> unique;
+			return job.StationIds.size() >= 2 && std::ranges::all_of(job.StationIds, [&](const auto& station) {
+				return !station.empty() && station.size() <= 256 && station.find('\0') == std::string::npos &&
+					unique.insert(station).second;
+			});
+		}
+		if (!job.StationIds.empty()) return false;
+		if (job.Type == Kind::Send || job.Type == Kind::Trim) return true;
+		const bool bus = job.Scope == "returnA" || job.Scope == "master";
+		if (job.StationId.size() > 256 || job.TakeId.size() > 256 || job.LoopId.size() > 256 ||
+			(!bus && job.Scope != "station" && job.Scope != "take" && job.Scope != "loop") ||
+			bus != job.StationId.empty() || (job.Scope == "loop" || job.Scope == "take") == job.TakeId.empty() ||
+			(job.Scope == "loop") == job.LoopId.empty()) return false;
+		if (job.Type == Kind::FixedSend) return !bus;
+		return job.Type == Kind::Parameter && !job.Class.empty() && !job.Name.empty() && !job.PluginId.empty() &&
+			job.PluginId.size() <= 256 && job.Class.size() <= 1024 && job.Name.size() <= 1024;
+	}
+
 	static bool ReadFx(const Json::JsonPart& json, Performance& fx, Performance& master)
 	{
 		const auto targeting = Json::Value<std::string>(json, "targeting");
 		fx.FollowDepth = targeting == "followDepth";
-		if (Json::Value<unsigned long>(json, "version") != 1 || (!fx.FollowDepth && targeting != "wholeStation")) return false;
+		if (Json::Value<unsigned long>(json, "version") != 2 || (!fx.FollowDepth && targeting != "wholeStation")) return false;
 		const auto rack = Json::Get<Json::JsonPart>(json, "returnA");
-		const auto jobs = Json::Array<Json::JsonPart>(Json::Field(json, "knobs"));
-		if (!rack || !jobs || jobs->size() != 4 || !Gain(*rack, "trim", fx.Trim)) return false;
+		const auto entries = Json::Field(json, "bindings");
+		const std::vector<Json::JsonPart> empty;
+		const auto jobs = entries ? Json::ArrayOrEmpty<Json::JsonPart>(entries) : &empty;
+		if (!rack || !jobs || !Gain(*rack, "trim", fx.Trim)) return false;
 		const auto muted = Json::Get<bool>(*rack, "muted");
 		if (!muted) return false;
 		fx.Enabled = !*muted;
@@ -84,43 +112,42 @@ public:
 			master.Enabled = *enabled;
 		}
 		if (fx.Slots.empty() ? fx.Enabled || !fx.WetId.empty() : fx.Slots.front().Id != fx.WetId) return false;
-		for (unsigned i = 0; i < 4; ++i)
+		for (const auto& part : *jobs)
 		{
-			auto& job = fx.Jobs[i];
-			const auto& part = jobs->at(i);
 			const auto tag = Json::Value<std::string>(part, "kind");
+			const auto key = Json::Value<std::string>(part, "id");
+			if (fx.Controls.contains(key)) return false;
+			auto& job = fx.Controls[key];
 			using Kind = KnobJob::Kind;
-			if (tag == "off") { job = {}; continue; }
 			if (tag == "selectionSend") job.Type = Kind::Send;
 			else if (tag == "returnTrim") job.Type = Kind::Trim;
-			else if (tag == "parameter")
-			{
-				job.Type = Kind::Parameter;
-				job.Scope = Json::Value<std::string>(part, "scope");
-				job.Class = Json::Value<std::string>(part, "class");
-				job.PluginId = Json::Value<std::string>(part, "pluginId");
-				job.Name = Json::Value<std::string>(part, "name");
-				job.StationId = Json::Value<std::string>(part, "stationId");
-				job.TakeId = Json::Value<std::string>(part, "takeId");
-				job.LoopId = Json::Value<std::string>(part, "loopId");
-				const auto id = Json::Get<unsigned long>(part, "parameterId");
-				if (!id || job.Class.empty() || job.Name.empty() || job.PluginId.empty() ||
-					job.StationId.size() > 256 || job.TakeId.size() > 256 || job.LoopId.size() > 256 ||
-					job.PluginId.size() > 256 || job.Class.size() > 1024 || job.Name.size() > 1024 ||
-					!Gain(part, "min", job.Low) || !Gain(part, "max", job.High) || job.Low == job.High ||
-					(job.Scope != "returnA" && job.Scope != "master" && job.Scope != "station" && job.Scope != "take" && job.Scope != "loop") ||
-					(job.Scope == "returnA" || job.Scope == "master") != job.StationId.empty() ||
-					(job.Scope == "loop" || job.Scope == "take") == job.TakeId.empty() ||
-					(job.Scope == "loop") == job.LoopId.empty()) return false;
-				job.Index = *id;
-			}
+			else if (tag == "fixedSend") job.Type = Kind::FixedSend;
+			else if (tag == "stationGroup") job.Type = Kind::StationGroup;
+			else if (tag == "parameter") job.Type = Kind::Parameter;
 			else return false;
-			for (unsigned j = 0; j < i; ++j)
+			if ((Json::Field(part, "min") && !Gain(part, "min", job.Low)) ||
+				(Json::Field(part, "max") && !Gain(part, "max", job.High)) || job.Low == job.High) return false;
+			if (const auto ids = Json::Field(part, "stationIds"))
 			{
-				const auto& other = fx.Jobs[j];
-				if (job.Type == other.Type && job.Index == other.Index && job.PluginId == other.PluginId) return false;
+				const auto stations = Json::ArrayOrEmpty<std::string>(ids);
+				if (job.Type != Kind::StationGroup || !stations) return false;
+				job.StationIds = *stations;
+				continue;
 			}
+			if (job.Type == Kind::Send || job.Type == Kind::Trim) continue;
+			job.Scope = Json::Value<std::string>(part, "scope");
+			job.StationId = Json::Value<std::string>(part, "stationId");
+			job.TakeId = Json::Value<std::string>(part, "takeId");
+			job.LoopId = Json::Value<std::string>(part, "loopId");
+			if (job.Type == Kind::FixedSend) continue;
+			job.Class = Json::Value<std::string>(part, "class");
+			job.PluginId = Json::Value<std::string>(part, "pluginId");
+			job.Name = Json::Value<std::string>(part, "name");
+			const auto id = Json::Get<unsigned long>(part, "parameterId");
+			if (!id) return false;
+			job.Index = *id;
 		}
+		for (const auto& [id, job] : fx.Controls) if (!ValidBinding(id, job)) return false;
 		return true;
 	}
 
@@ -487,7 +514,7 @@ bool JamFile::Reader::FormatVersion(const std::string& text, JamFile& jam)
 		std::cout << "JamFile: invalid formatVersion '" << text << "'" << std::endl;
 		return false;
 	}
-	if (jam.FormatMajor > CurrentFormatMajor && text != "1.0.1" && text != "1.1.0")
+	if (jam.FormatMajor > CurrentFormatMajor && text != "1.0.1" && text != "1.2.0")
 	{
 		std::cout << "JamFile: formatVersion '" << text << "' has unsupported newer major" << std::endl;
 		return false;
@@ -668,7 +695,7 @@ std::optional<JamFile> JamFile::FromStream(std::stringstream ss)
 		jam.QuantiseSamps = static_cast<unsigned int>(Json::Value<unsigned long>(*json, "quantisesamps"));
 	}
 
-	const bool performance = jam.FormatMajor == 1 && jam.FormatMinor == 1;
+	const bool performance = jam.FormatMajor == 1 && jam.FormatMinor == 2;
 	if (performance || Json::Field(*json, "performanceFx"))
 	{
 		const auto block = Json::Get<Json::JsonPart>(*json, "performanceFx");
@@ -791,6 +818,8 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 		return false;
 	};
 	if (!PerformanceGroupPersistence::ValidateIdentities(jam)) return fail("Duplicate or invalid session identity");
+	for (const auto& [id, job] : jam.Fx.Controls)
+		if (!Reader::ValidBinding(id, job)) return fail("Invalid performance binding");
 	const auto sendLevel = [](float value) { return std::isfinite(value) && value >= 0 && value <= 1; };
 	for (const auto& station : jam.Stations)
 	{
@@ -1149,7 +1178,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 	ss << "{";
 	const auto& fx = jam.Fx;
 	const bool performance = fx.FollowDepth || !jam.Master.Slots.empty() || fx.HasAutomation || !fx.Slots.empty() || fx.Trim != Performance::InitialTrim ||
-		fx.Jobs != Performance{}.Jobs || std::any_of(jam.Stations.begin(), jam.Stations.end(), [](const auto& owner) {
+		!fx.Controls.empty() || std::any_of(jam.Stations.begin(), jam.Stations.end(), [](const auto& owner) {
 			if (owner.FxSend != 0) return true;
 			for (const auto& take : owner.LoopTakes)
 			{
@@ -1158,29 +1187,43 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 			}
 			return false;
 		});
-	ss << kvStr("formatVersion", performance ? "1.1.0" : jam.FormatMajor == 1u ? "1.0.1" : "0.3.0") << ",";
+	ss << kvStr("formatVersion", performance ? "1.2.0" : jam.FormatMajor == 1u ? "1.0.1" : "0.3.0") << ",";
 	if (performance)
 	{
-		ss << quoted("performanceFx") << ":{" << kvUlong("version",1) << "," << kvStr("targeting", fx.FollowDepth ? "followDepth" : "wholeStation")
+		ss << quoted("performanceFx") << ":{" << kvUlong("version",2) << "," << kvStr("targeting", fx.FollowDepth ? "followDepth" : "wholeStation")
 			<< "," << quoted("returnA") << ":{" << kvBool("muted", !fx.Enabled) << "," << kvDouble("trim",fx.Trim)
 			<< "," << kvStr("wetSlotId",fx.WetId) << "," << quoted("slots") << ":" << vstChainToJson(fx.Slots)
 			<< "}," << quoted("master") << ":{" << kvBool("enabled", jam.Master.Enabled)
 			<< "," << quoted("slots") << ":" << vstChainToJson(jam.Master.Slots)
-			<< "}," << quoted("knobs") << ":[";
-		for (unsigned i = 0; i < 4; ++i)
+			<< "}";
+		if (!fx.Controls.empty()) ss << "," << quoted("bindings") << ":[";
+		bool first = true;
+		for (const auto& [id, job] : fx.Controls)
 		{
-			const auto& job = fx.Jobs[i];
-			static constexpr const char* tags[] = {"off","selectionSend","returnTrim","parameter"};
-			if (i) ss << ",";
-			ss << "{" << kvStr("kind", tags[static_cast<unsigned>(job.Type)]);
+			static constexpr const char* tags[] = {"off","selectionSend","returnTrim","parameter","fixedSend","stationGroup"};
+			const auto kind = static_cast<unsigned>(job.Type);
+			if (!first) ss << ",";
+			first = false;
+			ss << "{" << kvStr("id", id) << "," << kvStr("kind", tags[kind]);
+			if (job.Type == KnobJob::Kind::StationGroup)
+			{
+				ss << "," << quoted("stationIds") << ":[";
+				for (size_t i = 0; i < job.StationIds.size(); ++i)
+					ss << (i ? "," : "") << quoted(job.StationIds[i]);
+				ss << "]";
+			}
+			if (job.Type == KnobJob::Kind::Parameter || job.Type == KnobJob::Kind::FixedSend)
+				ss << "," << kvStr("scope",job.Scope) << "," << kvStr("stationId",job.StationId)
+					<< "," << kvStr("takeId",job.TakeId) << "," << kvStr("loopId",job.LoopId);
 			if (job.Type == KnobJob::Kind::Parameter)
-				ss << "," << kvStr("pluginId",job.PluginId) << "," << kvStr("scope",job.Scope)
-					<< "," << kvStr("stationId",job.StationId) << "," << kvStr("takeId",job.TakeId) << "," << kvStr("loopId",job.LoopId)
-					<< "," << kvStr("name",job.Name) << "," << kvStr("class",job.Class) << "," << kvUlong("parameterId",job.Index)
-					<< "," << kvDouble("min",job.Low) << "," << kvDouble("max",job.High);
+				ss << "," << kvStr("pluginId",job.PluginId) << "," << kvStr("name",job.Name)
+					<< "," << kvStr("class",job.Class) << "," << kvUlong("parameterId",job.Index);
+			if (job.Low != 0.f || job.High != 1.f)
+				ss << "," << kvDouble("min",job.Low) << "," << kvDouble("max",job.High);
 			ss << "}";
 		}
-		ss << "]},";
+		if (!fx.Controls.empty()) ss << "]";
+		ss << "},";
 	}
 	ss << kvStr("name", jam.Name) << ",";
 	ss << kvDouble("masterOutputGain", jam.MasterOutputGain) << ",";

@@ -349,10 +349,10 @@ Export reads the original DAC block. The recorder receives the processed
 block and still aligns raw ADC against the physical device. Direct input
 monitoring follows program processing.
 
-Pause audio before changing latency, switching Live mode or re-aligning a
-faulted rack. Finish any capture, freeze and output recording first. The
-writer prepares zeroed history and pins a compatible graph before callbacks
-resume. Live suspends the rack and releases its delay. The total delay must
+A valid reported delay change takes effect before playback and capture
+read the next block's timing. A notification during processing discards
+that wet block and retries at the next boundary. Structural edits that
+change latency still require a drained writer. The total delay must
 fit PlaybackDelay, half a second of rate-history headroom and 32 MiB across
 all output and click lines. Recheck physical loopback on the target rig.
 
@@ -360,5 +360,3 @@ The optional Master adds M frames after the dry and wet sum. ProgramDelay
 is F + M. The other DACs and click traverse both delays. The program pair
 uses the Master's own delay during processing and a continuously primed
 matched dry line during bypass or failure. Bypass crossfades over 5 ms.
-Live suspends both racks together and releases F + M. Resume checks both
-budgets before installing either change.

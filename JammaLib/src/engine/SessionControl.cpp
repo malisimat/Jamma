@@ -1360,6 +1360,7 @@ void SessionControl::_CaptureSession(const audio::AudioStreamParams& actual, Sta
 			outcome.File.Error = "Save unavailable during capture or pending actions";
 			return {};
 		}
+		_saveSession = _input->Knobs().Session();
 		auto publication = effects.CaptureSession(std::move(destination), actual, outcome.File);
 		_saveSnapshotDuration = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - snapshotStarted);
 		return publication;
@@ -1422,6 +1423,11 @@ void SessionControl::_FinishSave(SavePublicationResult publication, StationAcces
 	using Clock = std::chrono::steady_clock;
 	const auto operation = Identity();
 	const bool continueLoad = std::exchange(_loadAfterSave, false) && publication.File.Success;
+	if (publication.File.Success && !publication.File.Cancelled && !IsReplacing())
+	{
+		std::scoped_lock lock(access.Mutex);
+		_input->Knobs().Saved(_saveSession, std::move(publication.File.Controls));
+	}
 	_RecordSaveOutcome(publication);
 	const auto restartStarted = Clock::now();
 	FinishOperation(nullptr, access, false);

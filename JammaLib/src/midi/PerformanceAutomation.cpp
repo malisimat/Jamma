@@ -144,7 +144,7 @@ void PerformanceReceipts::Pin(std::uint64_t ticket, std::shared_ptr<engine::Loop
 void PerformanceReceipts::Applied(std::uint64_t ticket, unsigned start, unsigned frame) noexcept
 {
 	const auto timing = _timing[ticket % _timing.size()].borrow();
-	if (!timing || ticket < timing->First || !timing->Length || timing->Take->IsCaptureCancelled())
+	if (!timing || ticket != timing->Ticket || !timing->Length || timing->Take->IsCaptureCancelled())
 	{
 		++Missed;
 		return;
@@ -152,18 +152,29 @@ void PerformanceReceipts::Applied(std::uint64_t ticket, unsigned start, unsigned
 	const auto& take = *timing->Take;
 	const auto source = take.HasPlaybackRateBlock() ? take.MidiSourcePhaseAtFrame(frame, timing->Length) :
 		static_cast<double>((start + frame - timing->Origin - static_cast<unsigned>(take.MidiAnchorCorrection())) % timing->Length);
-	Push({ticket, source});
+	if (!Push({ticket, source})) ++Missed;
+}
+
+void PerformanceReceipts::Release(std::uint64_t ticket)
+{
+	auto& slot = _timing[ticket % capacity];
+	if (const auto timing = slot.load(); timing && timing->Ticket == ticket)
+	{
+		slot.store(nullptr);
+		if (slot.collect()) _retired.push_back(ticket % capacity);
+	}
 }
 
 void PerformanceReceipts::Collect()
 {
-	for (auto& item : _timing) item.collect();
+	std::erase_if(_retired, [&](size_t index) { return !_timing[index].collect(); });
 }
 
 void PerformanceReceipts::Clear()
 {
 	MidiQueue<2048, PerformanceReceipt>::Clear();
 	Missed = 0;
+	_retired.clear();
 	for (auto& item : _timing) { item.store(nullptr); item.collect(); }
 }
 
@@ -176,6 +187,6 @@ void PerformanceReceipts::Prune(const std::vector<std::shared_ptr<engine::Statio
 			const auto& takes = station->GetLoopTakes();
 			return std::find(takes.begin(), takes.end(), timing->Take) != takes.end();
 		});
-		if (!retained) item.store(nullptr);
+		if (!retained) Release(timing->Ticket);
 	}
 }

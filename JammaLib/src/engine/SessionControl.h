@@ -266,6 +266,7 @@ namespace engine
 			std::chrono::milliseconds DefaultDuration{};
 		};
 		std::future<SavePublicationResult> _savePublication;
+		std::uint64_t _saveSession = 0;
 		std::chrono::steady_clock::time_point _saveHoldStarted{};
 		std::chrono::milliseconds _saveSnapshotDuration{};
 		bool _panelLoadRequested = false;

@@ -98,14 +98,25 @@ slot allocation, SDK lifecycle call or plugin retirement runs on the callback.
 ### Performance control recording
 
 MIDI ingress stamps physical CCs before channel remapping and forks reserved
-events into one bounded ring per port. Scene serializes target resolution,
+events into one bounded ring per port. Ctrl+W prepares eligible CCs per port
+off the callback. The first new input claims capture across devices. Its
+initial movement stays out of instrument and recording input. The UI submits
+the rig edit and input acknowledgement commits the binding. Fixed Station
+groups use one movement ticket per Station for independent recording clocks.
+Scene serializes target resolution,
 gesture ownership, lane writes and immutable route publication. An audio block
 acknowledges opaque movement tickets through a single-producer receipt queue.
 The acknowledgement time is the gain edge frame or the final frame of the
 parameter block. The callback never edits curves or transfers owning handles.
+Each movement pins its own timing by exact ticket in 2,048 slots. A stale
+or overwritten receipt cannot borrow a different Take. The port queues
+drop the newest event on overflow. Per plug-in, up to 64 distinct pending
+native parameters coalesce to their last values. A full set rejects new
+destinations. Send edges keep separate timestamps. Overflow retains the
+latest live gain without recording a synthetic point.
 Station sends use step playback with the same smoothing as live input.
 
-The 1.1.0 JAM manifest adds performanceFx and owner gains. Native MIDI 0.6
+JAM 1.2.0 stores sparse performanceFx bindings and owner gains. Native MIDI 0.6
 carries explicit scope tags and native parameter identity for performance
 curves. Saves without extended targets retain 0.5 sidecars. Legacy CC lanes
 still dispatch independently of connected controllers.
@@ -125,7 +136,7 @@ faded back in. A latency notification during processing discards that wet block
 and retries at the next boundary without changing the user's bypass setting.
 Invalid formats and out-of-budget delays still quarantine the rack. Only a
 drained writer may reclaim the processing history or rebuild stream geometry.
-JAM 1.1 stores the optional `performanceFx.master` object with `enabled`
+JAM 1.2 stores the optional `performanceFx.master` object with `enabled`
 and ordered `slots`. The MIDI sidecar preserves a distinct `master` scope.
 The JAM's `masterOutputGain` stores the final output fader (linear 0–1),
 independently of rack enable. Older files default to unity. Loading seeds
@@ -154,8 +165,5 @@ lane's new points. Map refresh invalidates the old parameter index under
 exclusive access and signals the Scene to rebuild after release.
 
 Save refuses pending performance controls and unprocessed global editor
-edits. Resume processing before saving a paused edit. Kill FX mutes before
-resetting the processor and allows a final silent block to deliver outstanding
-edits. If the rack cannot run, restore stereo processing or explicitly
-discard the failed rack. Repeated Loop wires that overwrite an earlier mix
+edits. Resume processing before saving a paused edit. Repeated Loop wires that overwrite an earlier mix
 suspend isolated Loop sends on that Take.

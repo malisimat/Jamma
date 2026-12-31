@@ -123,13 +123,15 @@ namespace io
 		};
 		struct KnobJob
 		{
-			enum class Kind { Off, Send, Trim, Parameter };
+			enum class Kind { Off, Send, Trim, Parameter, FixedSend, StationGroup };
 			Kind Type = Kind::Off;
 			float Low = 0, High = 1;
 			unsigned int Index = 0;
 			std::string Name, Class, PluginId, Scope, StationId, TakeId, LoopId;
+			std::vector<std::string> StationIds;
 			bool operator==(const KnobJob&) const = default;
 		};
+		using Bindings = std::map<std::string, KnobJob>;
 		struct Performance
 		{
 			static constexpr float InitialTrim = 0.25118864f;
@@ -137,7 +139,7 @@ namespace io
 			std::string WetId;
 			bool Enabled = false;
 			float Trim = InitialTrim;
-			std::array<KnobJob, 4> Jobs{{{KnobJob::Kind::Send}}};
+			Bindings Controls;
 			bool HasAutomation = false;
 			bool FollowDepth = false;
 		};

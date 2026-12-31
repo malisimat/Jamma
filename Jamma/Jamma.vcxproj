@@ -201,6 +201,7 @@
     <ClInclude Include="src\CrtCapture.h" />
     <ClInclude Include="src\JobFailureNotice.h" />
     <ClInclude Include="src\StartupLog.h" />
+    <ClInclude Include="src\StartupArguments.h" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="resources\**\*.*" Exclude="resources\**\source\**\*.*">

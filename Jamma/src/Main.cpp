@@ -26,6 +26,7 @@
 #include "ConsoleCapture.h"
 #include "CrtCapture.h"
 #include "StartupLog.h"
+#include "StartupArguments.h"
 #include "JobFailureNotice.h"
 #include "../vst/Vst3Plugin.h"
 #include <objbase.h>
@@ -586,31 +587,45 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		return -1;
 	}
 
-	std::wstring startupJamPath;
+	StartupArguments startup;
 	std::optional<JamFile> startupJam;
+	const auto reportStartupError = [&](const std::wstring& message) {
+		startupLog.Write("[BOOT] " + EncodeUtf8(message));
+		MessageBoxW(nullptr, message.c_str(), L"Jamma startup", MB_OK | MB_ICONERROR);
+	};
 	if (lpCmdLine && *lpCmdLine)
 	{
 		int argumentCount = 0;
 		const std::unique_ptr<wchar_t*, decltype(&LocalFree)> arguments(
 			CommandLineToArgvW(GetCommandLineW(), &argumentCount), LocalFree);
-		const auto reportStartupError = [&](const std::wstring& message) {
-			startupLog.Write("[BOOT] " + EncodeUtf8(message));
-			MessageBoxW(nullptr, message.c_str(), L"Jamma startup", MB_OK | MB_ICONERROR);
-		};
-		if (!arguments || argumentCount != 3 || std::wstring_view(arguments.get()[1]) != L"--jam" ||
-			!arguments.get()[2][0])
+		const auto parsed = arguments && argumentCount > 1
+			? StartupArguments::Parse({arguments.get() + 1, static_cast<size_t>(argumentCount - 1)})
+			: std::nullopt;
+		if (!parsed)
 		{
-			reportStartupError(L"Usage: Jamma.exe --jam <session.jam>");
+			reportStartupError(L"Usage: Jamma.exe [--jam <session.jam>] [--rig <setup.rig>]");
 			return -1;
 		}
-		std::error_code error;
-		startupJamPath = std::filesystem::absolute(arguments.get()[2], error).wstring();
-		if (!error) startupJam = LoadJamFile(startupJamPath);
+		startup = *parsed;
+	}
+	if (!startup.Jam.empty())
+	{
+		startupJam = LoadJamFile(startup.Jam);
 		if (!startupJam || !io::StartupConfig::ValidateJam(*startupJam))
 		{
-			reportStartupError(L"Could not load the requested JAM: " + std::wstring(arguments.get()[2]));
+			reportStartupError(L"Could not load the requested JAM: " + startup.Jam);
 			return -1;
 		}
+	}
+
+	// Keep the session's Save target separate from the persisted startup choices.
+	const bool temporaryRig = !startup.Rig.empty();
+	auto selectedRig = *defaults;
+	if (temporaryRig)
+	{
+		selectedRig.Rig = startup.Rig;
+		selectedRig.RigLoadType = InitFile::LOAD_SPECIFIC;
+		selectedRig.RigOrigin = "user";
 	}
 
 	SceneParams sceneParams(DrawableParams{ "" },
@@ -678,16 +693,21 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			std::cerr << "[BOOT] JAM restore failed with an unknown error; continuing with an empty session." << std::endl;
 		}
 
-		const bool rigExists = GetFileAttributesW(defaults->Rig.c_str()) != INVALID_FILE_ATTRIBUTES;
+		const bool rigExists = GetFileAttributesW(utils::ToVerbatimPath(selectedRig.Rig).c_str()) != INVALID_FILE_ATTRIBUTES;
 		bool rigReadable = false;
-		auto rigOpt = LoadRig(defaults.value(), rigReadable);
+		auto rigOpt = LoadRig(selectedRig, rigReadable);
+		if (temporaryRig && !rigOpt)
+		{
+			reportStartupError(L"Could not load the requested RIG: " + startup.Rig);
+			return -1;
+		}
 		// Unavailable station targets remain in the complete canonical rig.
 		// Recovery is reserved for unreadable or invalid definitions, never a
 		// different jam or disconnected hardware. Load/close do not save the rig.
 		const auto rigDecision = io::StartupConfig::Decide(
-			io::StartupConfig::Classify(rigExists, rigReadable, rigOpt.has_value()), defaults->RigOrigin);
+			io::StartupConfig::Classify(rigReadable || rigExists, rigReadable, rigOpt.has_value()), selectedRig.RigOrigin);
 		rigGenerated = rigDecision.Generate;
-		logSelection("RIG", defaults->Rig, rigDecision, "generating a default rig from available hardware.");
+		logSelection("RIG", selectedRig.Rig, rigDecision, "generating a default rig from available hardware.");
 		if (rigOpt.has_value())
 			rig = rigOpt.value();
 	}
@@ -734,7 +754,8 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	// the MIDI job owner. Readers retain an immutable target through disk work.
 	const auto hardwareDefaults = std::make_shared<std::atomic<std::shared_ptr<const io::InitFile>>>(
 		std::make_shared<const io::InitFile>(*defaults));
-	const auto saveRig = [hardwareDefaults](const io::RigFile& candidate) {
+	const auto saveRig = [hardwareDefaults, temporaryRig](const io::RigFile& candidate) {
+		if (temporaryRig) return false;
 		const auto target = hardwareDefaults->load(std::memory_order_acquire);
 		if (!target) return false;
 		auto savedDefaults = *target;
@@ -744,7 +765,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	};
 	if (jamGenerated)
 		jam = RecoveryJam(rig, !rigGenerated);
-	const auto& selectedJamPath = startupJam ? startupJamPath : defaults->Jam;
+	const auto& selectedJamPath = startupJam ? startup.Jam : defaults->Jam;
 	const auto jamDirectory = !selectedJamPath.empty() ?
 		utils::GetParentDirectory(selectedJamPath) :
 		utils::GetParentDirectory(initPath);
@@ -773,8 +794,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	{
 		if (startupJam)
 		{
-			startupLog.Write("[BOOT] Could not restore the requested JAM: " + EncodeUtf8(startupJamPath));
-			MessageBoxW(nullptr, startupJamPath.c_str(), L"Could not restore the requested JAM", MB_OK | MB_ICONERROR);
+			reportStartupError(L"Could not restore the requested JAM: " + startup.Jam);
 			return -1;
 		}
 		std::cout << "[BOOT] Could not restore JAM; starting with an empty session." << std::endl;
@@ -990,7 +1010,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	}
 
 	bool generatedJamPublished = false;
-	if (jamGenerated)
+	if (jamGenerated && !temporaryRig)
 	{
 		const auto jamPath = NewGeneratedPath(generatedDirectory, L"default", L".jam");
 		// Only a selected rig contributes station names to the built-in recovery JAM.
@@ -1010,10 +1030,12 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			startupLog.Write("[JAM] generated session publication failed");
 		}
 	}
-	bool rigReadyForDefaults = !rigGenerated ||
+	bool rigReadyForDefaults = (!temporaryRig && !rigGenerated) ||
 		(generatedRigPath && defaults->Rig == *generatedRigPath && generatedRigPublished);
 	const bool jamReadyForDefaults = !jamGenerated || generatedJamPublished;
-	if (!rigReadyForDefaults)
+	if (temporaryRig)
+		startupLog.Write("[BOOT] requested rig is session-only, skipping automatic defaults publication");
+	else if (!rigReadyForDefaults)
 		startupLog.Write("[BOOT] defaults publication deferred: no validated rig file");
 	if (!jamReadyForDefaults)
 		startupLog.Write("[BOOT] defaults publication deferred: no validated jam file");
@@ -1069,7 +1091,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		startupSummary << "'" << device.Name << "' ";
 	startupSummary << " stations=" << scene.value()->SnapshotStations().size()
 		<< " triggers=" << rig.Triggers.size()
-		<< " rig=" << EncodeUtf8(defaults->Rig)
+		<< " rig=" << EncodeUtf8(temporaryRig ? startup.Rig : defaults->Rig)
 		<< " jam=" << EncodeUtf8(selectedJamPath)
 		<< " defaults=" << EncodeUtf8(publishedDefaultsPath)
 		<< " log=" << EncodeUtf8(startupLog.Path());
@@ -1106,7 +1128,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 	hardwareDefaults->store(std::make_shared<const io::InitFile>(*defaults), std::memory_order_release);
 	RigDefaultSave rigDefaultSave(GetPath(PATH_ROAMING) + L"\\Jamma", initPath, SaveRigAtomic, UpdateIni);
 	if (const auto accepted = scene.value()->AcceptedRigSnapshot())
-		rigDefaultSave.InitializeCurrentPath(*defaults, !rigGenerated && defaults->RigOrigin != io::StartupConfig::GeneratedOrigin, accepted->Revision);
+		rigDefaultSave.InitializeCurrentPath(selectedRig, !rigGenerated && selectedRig.RigOrigin != io::StartupConfig::GeneratedOrigin, accepted->Revision);
 	MSG msg{};
 	bool active = true;
 	const auto startupDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -1177,11 +1199,13 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 					consoleWindow.Contains(msg.hwnd), msg.hwnd == window.GetWindowHandle(),
 					(msg.lParam & (1LL << 30)) != 0);
 			}
-			if (dispatch && msg.message == WM_KEYDOWN && msg.wParam == 'W' &&
+			if (dispatch && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.wParam == 'W' &&
 				(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_SHIFT) & 0x8000) &&
-				!(GetKeyState(VK_MENU) & 0x8000) && graphics::VstEditorWindow::AcceptsWire(msg.hwnd))
+				!(GetKeyState(VK_RMENU) & 0x8000))
 			{
-				if ((msg.lParam & (1LL << 30)) || scene.value()->WireFromEditor()) dispatch = false;
+				if (const auto editor = graphics::VstEditorWindow::WireTarget(msg.hwnd))
+					if ((msg.lParam & (1LL << 30)) || scene.value()->WiringShortcut((GetKeyState(VK_MENU) & 0x8000) != 0, editor.get()))
+						dispatch = false;
 			}
 			if (dispatch)
 			{
@@ -1268,9 +1292,30 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				bool readable = false;
 				const auto candidate = LoadRig(selected, readable);
 				engine::RigCoordinator::EditReceiptPtr receipt;
-				if (!candidate || scene.value()->RequestRigEdit(*candidate, &receipt) != engine::RigCoordinator::EditResult::Pending)
-					scene.value()->ReportRuntimeNotice("Load rig", "Rig could not be applied. Check the log; device setup changes require a restart.");
-				else rigDefaultSave.TrackLoadedPath(filename, scene.value()->Identity(), std::move(receipt));
+				using Result = engine::RigCoordinator::EditResult;
+				const auto result = candidate ? scene.value()->RequestRigEdit(*candidate, &receipt) : Result::ValidationFailed;
+				const auto notice = [&](const std::string& message) { scene.value()->ReportRuntimeNotice("Load rig", message); };
+				switch (result)
+				{
+				case Result::Pending:
+					rigDefaultSave.TrackLoadedPath(filename, scene.value()->Identity(), std::move(receipt));
+					break;
+				case Result::ReinitialisationRequired:
+					notice("This rig changes device or startup settings. Launch Jamma with this command to use it once:\nJamma.exe --rig \"" +
+						EncodeUtf8(filename) + "\"");
+					break;
+				case Result::ValidationFailed:
+					notice("The rig could not be read or validated. Check the log for details.");
+					break;
+				case Result::AudioCallbackInactive:
+					notice("Start audio before loading a rig, or launch Jamma with --rig.");
+					break;
+				case Result::TriggerBusy:
+					notice("A trigger is busy. Try loading the rig again when it is idle.");
+					break;
+				default:
+					notice("The rig change could not start. Wait for other operations to finish and try again.");
+				}
 			}
 		}
 		const bool windowLoadRequested = window.ConsumeJamLoadRequest();

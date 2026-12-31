@@ -99,7 +99,8 @@ outside the console; the loop editor consumes contextual key input.
 | **PageUp** / **PageDown** | Increase/decrease MIDI channel override, clamped from unchanged through 1–16 |
 | Hold **PageUp+PageDown** | Reset MIDI channel override to unchanged |
 | Hold **Insert** | Record MIDI/plugin automation while held |
-| **Ctrl+W** | Wire the last editor touch to the next performance knob |
+| **Ctrl+W** | Wire the last parameter or strip send to the next eligible MIDI CC. Repeat to cancel |
+| **Ctrl+Alt+W** | Restore wiring from the last successful JAM save or load |
 | **Ctrl+Shift+X** | Clear that automation lane |
 | **Ctrl+Shift+[** / **Ctrl+Shift+]** | Previous/next automation lane, wrapping at the ends |
 
@@ -184,6 +185,8 @@ replacement for that slot. Cancelling the picker leaves the rack unchanged.
 Alt-click a content slot to remove it immediately, including a pending load;
 the surviving slots keep their identities and state. The bottom **+** remains.
 Long stacks scroll within the rack.
+
+For [Station send wiring](midi-trigger-mapping.md#performance-controls), press **Ctrl+W** with nothing selected to follow selection. Select one or more Stations first to keep a fixed target. Save the rig after adding a new physical control.
 
 The MIDI channel grid (revealed by toggling the expander button to the left of the master fader) controls the MIDI channels that a station listens to for live MIDI sources, and how they are wired. Also affects recorded MIDI playback
 when no separate recorded output route is set. Enabled unwired

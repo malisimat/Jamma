@@ -41,15 +41,10 @@ namespace audio
 			_applied = value;
 			_consumed = _latest = std::bit_cast<std::uint32_t>(value);
 		}
-		void Close() noexcept
-		{
-			Set(0.f);
-			_closed.store(_latest.load());
-		}
 		void ClearAfterDrain() noexcept
 		{
 			_edges.Clear();
-			_closed = _readback = _consumed = _latest = 0;
+			_readback = _consumed = _latest = 0;
 			_hold = 0;
 			_applied = 0;
 			ResetRamp();
@@ -69,7 +64,7 @@ namespace audio
 	private:
 		struct Edge { std::uint64_t Word; std::uint32_t Sample; std::uint64_t Ticket; bool Manual; };
 		midi::MidiQueue<64, Edge> _edges;
-		std::atomic<std::uint64_t> _latest{0}, _closed{0}, _overflowTime{0}, _readback{0};
+		std::atomic<std::uint64_t> _latest{0}, _overflowTime{0}, _readback{0};
 		unsigned _hold = 0;
 		std::uint64_t _consumed = 0;
 		float _applied = 0;
@@ -100,7 +95,6 @@ namespace audio
 		{
 			unsigned Channels = 0;
 			bool Drained = false;
-			bool Live = false;
 			unsigned OtherDelay = 0;
 		};
 		struct Rack
@@ -108,8 +102,7 @@ namespace audio
 			std::shared_ptr<vst::VstChain> Chain;
 			unsigned int Rate = 0, Block = 0, Latency = 0;
 			std::shared_ptr<Alignment> Delay;
-			bool Live = false;
-			std::atomic<bool> Enabled{false}, Quiet{true}, Killed{false};
+			std::atomic<bool> Enabled{false};
 		};
 		// Structural writers and collection serialized by the Scene lock.
 		// A chain is sealed before publication. Slot edits build a new chain.
@@ -145,8 +138,6 @@ namespace audio
 			unsigned int count, unsigned int offset) noexcept;
 		void Finish(float* output, const vst::HostTimeState& time) noexcept;
 		void FinishMaster(float* output, const vst::HostTimeState& time, const midi::PerformanceAutomation& controls) noexcept;
-		// Caller has exclusive, drained ownership of both racks.
-		bool SetLiveAfterDrain(ProgramFx& master, bool live, unsigned channels);
 	private:
 		bool _Completed(vst::VstChain::ProgramResult result) noexcept;
 		bool _Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, unsigned block, Geometry format, std::shared_ptr<Rack>& next);

@@ -27,6 +27,7 @@ namespace io
             bool AudioResumed = true;
             std::wstring Path;
             std::string Error;
+            JamFile::Bindings Controls;
         };
 
         class PreparedDestination;

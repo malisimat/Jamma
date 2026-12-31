@@ -67,23 +67,14 @@ A completed replacement saves `replacementSourceTakeId`. The source saves `repla
 
 ## Stereo program return
 
-Click the bottom arrow to open the two racks. Click it again to collapse
-them. The panel starts closed. While open, **Left/Right** choose an action
-in the status bar, **Enter** applies it and **Up/Down** adjust a value.
-Closing the panel leaves the sound and assignments alone.
+Open the bottom panel and click **+** under **Global FX** to load a stereo
+effect. Set the first effect to 100% wet with internal bypass off. **Master**
+is a separate serial insert on DAC 1/2, including remote playback.
 
-Use **+** under **Global FX** to load a stereo effect. Set its first plug-in
-to 100% wet with internal bypass off. Choose Global FX and press **Enter**
-to confirm, or press it again to mute. **Up/Down** trim the wet sum.
-Structural edits mute the return until you confirm again. Click a slot to
-open its editor or relink a missing effect, drag its handle to move it, or
-Alt-click to remove it. Pause before changing processing latency.
-
-**Master** is an independent serial insert on DAC 1/2, including remote
-playback. Choose Master and press **Enter** to enable or bypass it while
-preserving timing. With audio paused, choose **Timing** and press **Enter**
-to suspend both racks and reclaim their delay, resume them, or re-align
-after a latency fault. Check the status bar before enabling the racks.
+New racks start enabled. Shift-click a slot to bypass or enable its rack.
+Click to edit or repair a missing plug-in, drag the handle to reorder, or
+Alt-click to remove. Closing the panel leaves the sound alone. Reported
+latency changes align automatically within the supported delay budget.
 
 ### Choosing the source
 
@@ -97,13 +88,16 @@ FX, with parent routing and faders applied once. Other DACs, direct ADC
 monitoring, the click, NINJAM export and loop capture bypass the return.
 Performance recording includes it.
 
-For the selection-based performance knob, choose **Whole Station** or
-**Follow depth** with Left/Right and toggle with Enter. Whole Station
-includes shared instruments. Follow depth targets a Take or audio Loop
-at the current selection depth. An ineligible member blocks the group.
+When [wiring a Station send](midi-trigger-mapping.md#performance-controls),
+press **Ctrl+W** with no Stations selected to follow future selections.
+Selecting one or more Stations before pressing the shortcut fixes the
+assignment to those Stations. Changing selection while waiting for a CC
+leaves that choice intact. Take and Loop strips always wire their own send.
+Follow depth in JSON lets a selection send follow the current hierarchy
+depth. An ineligible member blocks the group.
 
 Insert can record sibling audio Loops together on their Take's last completed
 MIDI timeline when all lanes fit. If timing or capacity is ambiguous the
-movement stays live. JAM 1.1 stores `targeting` as `followDepth` or
+movement stays live. JAM 1.2 stores `targeting` as `followDepth` or
 `wholeStation` and `fxSendA` on the individual source. MIDI sidecar 0.6
 uses distinct `stationSend`, `takeSend` and `loopSend` tags and stable IDs.

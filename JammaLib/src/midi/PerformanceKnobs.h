@@ -5,13 +5,13 @@
 #include "../audio/ProgramFx.h"
 #include <string_view>
 #include <chrono>
+#include <bitset>
 
 namespace engine { class Station; }
 
 namespace midi
 {
 	// Single backend producer, single job consumer, one pipe per physical port.
-	// All four reservations change together. Zero is an unassigned key.
 	struct KnobPort
 	{
 		struct Tick
@@ -19,11 +19,21 @@ namespace midi
 			MidiEvent Event;
 			std::uint64_t Sequence = 0;
 			bool Insert = false;
+			std::uint64_t Revision = 0;
 		};
-		std::atomic<std::uint64_t> Lookup{0};
+		struct Routes
+		{
+			std::bitset<16 * 128> Reserved;
+			std::bitset<16 * 128> Eligible;
+			std::shared_ptr<std::atomic<unsigned>> Capture;
+			unsigned Port;
+			std::uint64_t Revision;
+		};
+		base::PublishedAudioSnapshot<const Routes> Lookup;
 		MidiQueue<256, Tick> Events;
-		std::array<std::atomic<std::uint64_t>, 4> Overflow{};
-		static std::uint64_t Compile(const KnobProfile& profile, std::string_view device, bool learn);
+		std::uint64_t Revision = 0;
+		void Configure(const KnobProfile& profile, std::string_view device,
+			const io::RigFile* rig = nullptr, std::shared_ptr<std::atomic<unsigned>> capture = {}, unsigned port = 0);
 		bool Route(const MidiEvent& event, std::atomic<std::uint64_t>& sequence, bool insert) noexcept;
 	};
 
@@ -39,23 +49,25 @@ namespace midi
 			std::weak_ptr<vst::IVstPlugin> Plugin;
 			unsigned int Index = 0;
 			std::string Name, Class, PluginId, Scope, StationId, TakeId, LoopId;
+			std::vector<std::string> StationIds;
 		};
 		struct Position
 		{
 			int Raw = -1;
-			bool Picked = false, Connected = false;
+			bool Picked = false;
 			float Expected = 0;
 		};
 		using Stations = std::vector<std::shared_ptr<engine::Station>>;
 		void Bind(audio::ProgramFx& fx, const Stations* stations = nullptr, audio::ProgramFx* master = nullptr)
 		{ _fx = &fx; _stations = stations; _master = master; }
-		void RestoreProfile(const KnobProfile& profile) { _profile = profile; _setup = false; ChangedPorts(); Status.clear(); }
+		void RestoreProfile(const KnobProfile& profile);
+		void BeginSession();
+		std::uint64_t Session() const { return _session; }
+		void Saved(std::uint64_t session, io::JamFile::Bindings bindings);
 		void RestoreJobs();
-		void Wire();
-		void Back();
+		void TouchSend(const engine::SendSource& source, std::uint64_t gesture);
+		void Wire(const vst::IVstPlugin* editor = nullptr);
 		void Poll();
-		void SaveDefault(unsigned i);
-		bool Temporary() const { return _temporary; }
 		bool Wiring() const { return _pending.has_value(); }
 		bool TriggerLearning = false;
 		void Insert(bool held);
@@ -63,31 +75,19 @@ namespace midi
 		void ClockAt(std::uint32_t sample, unsigned rate) { _now = sample; if (rate) _rate = rate; }
 		unsigned Depth = 0;
 		void SelectSources(const std::vector<engine::SendSource>& sources, bool routed);
-		void Select(const std::vector<std::weak_ptr<engine::Station>>& sources, bool routed);
 		void Receive(std::string_view id, const KnobPort::Tick& tick, const io::RigFile* rig);
-		void MoveFader(bool trim, float value, bool insert);
 		void MoveSend(const engine::SendSource& source, float value, bool insert);
-		void Move(unsigned int knob, float travel, bool relative, std::uint32_t sample, bool insert, bool hardware = false);
+		void Move(unsigned int knob, float travel, bool relative, std::uint32_t sample, bool insert);
 		void RackChanged();
-		void ResetPickup();
-		std::uint64_t AssignmentRevision() const { return _assignmentRevision; }
 		void ChangedPorts();
-		void UseLastTouch(unsigned int knob, bool low, bool high);
-		void SetJob(unsigned int knob, Assignment job);
-		void Command(unsigned int action, const io::RigFile* rig);
-		std::string Description(unsigned int knob) const;
-		std::string DeviceLabel(unsigned int knob) const;
-		std::optional<float> Value(unsigned int knob) const;
-		bool Setup() const noexcept { return _setup; }
-		bool Learning() const noexcept { return _setup && _learn < 4; }
+		const auto& Registration() const noexcept { return _registration; }
+		void RejectRegistration();
 		std::uint64_t Fence() const noexcept { return _sequence->load(); }
 		auto Sequence() const { return _sequence; }
-		const auto& Draft() const noexcept { return _draft; }
 		const auto& Profile() const noexcept { return _profile; }
 		const auto& Jobs() const noexcept { return _jobs; }
-		auto& Positions() noexcept { return _positions; }
 		std::string Status;
-		std::uint64_t Drops = 0;
+		std::uint64_t Drops = 0, FeedbackRevision = 0;
 	private:
 		struct Destination
 		{
@@ -108,37 +108,42 @@ namespace midi
 			unsigned Received = 0;
 			double Frame = 0;
 		};
-		std::uint64_t _Record(unsigned knob, float value, bool insert, const engine::SendSource* direct = nullptr);
-		std::shared_ptr<Destination> _Destination(unsigned knob, const engine::SendSource* direct);
+		std::uint64_t _Record(std::shared_ptr<Destination>& destination, const Assignment& job, float value, bool insert, const engine::SendSource* direct = nullptr);
+		std::shared_ptr<Destination> _Destination(const Assignment& job, const engine::SendSource* direct);
 		void _Commit(const Movement& movement, double frame);
 		void _CommitGroup(const Movement& movement, double frame, MidiLoop& loop);
-		void _CancelMovement(unsigned knob);
 		void _RefreshAutomation();
-		std::array<std::shared_ptr<Destination>, 6> _destinations{};
-		std::vector<Movement> _movements = std::vector<Movement>(2048);
+		std::vector<std::vector<std::shared_ptr<Destination>>> _destinations;
+		std::shared_ptr<Destination> _strip;
+		std::vector<Movement> _movements = std::vector<Movement>(PerformanceReceipts::capacity);
 		std::uint64_t _ticket = 0, _generation = 1, _revision = 0, _mapRevision = PerformanceAutomation::MapRevision.load(), _pressFence = 0;
 		std::uint32_t _now = 0, _rate = 48000;
-		bool _held = false, _parked = false;
+		bool _held = false, _recordBlocked = false;
 		std::vector<const engine::Station*> _owners;
 		using Clock = std::chrono::steady_clock;
 		const Stations* _stations = nullptr;
 		std::optional<Assignment> _pending;
-		std::array<int, 4> _baseline{};
 		Clock::time_point _deadline{};
-		bool _temporary = false;
 		std::optional<Assignment> _Find(const Assignment* saved = nullptr) const;
 		bool _Valid(const Assignment& job) const;
+		void ResetPickup();
+		std::optional<float> Value(unsigned int knob) const;
+		void _ResolveJobs();
+		std::vector<engine::SendSource> _Fixed(const Assignment& job) const;
+		void _Assign(size_t index);
+		void _CancelWire();
+		io::JamFile::Bindings _saved;
+		std::uint64_t _session = 0, _stripGesture = 0, _sessionStart = 0;
+		Assignment _touched;
 		audio::ProgramFx* _fx = nullptr;
 		audio::ProgramFx* _master = nullptr;
 		std::vector<engine::SendSource> _sources;
 		bool _routed = true;
-		std::array<Assignment, 4> _jobs{{{Job::Send}}};
-		std::array<Position, 4> _positions{};
+		std::vector<Assignment> _jobs;
+		std::vector<Position> _positions;
 		const std::shared_ptr<std::atomic<std::uint64_t>> _sequence = std::make_shared<std::atomic<std::uint64_t>>(0);
-		std::uint64_t _fence = 0, _assignmentRevision = 0;
-		KnobProfile _profile{}, _draft{};
-		unsigned int _learn = 4;
-		bool _setup = false;
-		std::optional<unsigned int> _moveTo;
+		std::uint64_t _fence = 0;
+		KnobProfile _profile;
+		std::optional<KnobInput> _registration;
 	};
 }

@@ -452,14 +452,15 @@ LRESULT CALLBACK VstEditorWindow::WindowProcedure(HWND hWnd,
 	}
 }
 
-bool graphics::VstEditorWindow::AcceptsWire(HWND focused)
+std::shared_ptr<vst::IVstPlugin> graphics::VstEditorWindow::WireTarget(HWND focused)
 {
-	if (!focused || focused != GetFocus()) return false;
+	if (!focused || focused != GetFocus()) return {};
 	const auto root = GetAncestor(focused, GA_ROOT);
 	wchar_t type[128]{};
 	if (root != GetForegroundWindow() || !IsWindowEnabled(root) ||
-		!GetClassNameW(root, type, 128) || lstrcmpW(type, _ClassName)) return false;
+		!GetClassNameW(root, type, 128) || lstrcmpW(type, _ClassName)) return {};
 	if (!GetClassNameW(focused, type, 128) || !lstrcmpiW(type, L"Edit") ||
-		!lstrcmpiW(type, L"ComboBox") || ! _wcsnicmp(type, L"RichEdit", 8)) return false;
-	return true;
+		!lstrcmpiW(type, L"ComboBox") || ! _wcsnicmp(type, L"RichEdit", 8)) return {};
+	const auto* editor = reinterpret_cast<VstEditorWindow*>(GetWindowLongPtr(root, GWLP_USERDATA));
+	return editor ? editor->Plugin() : nullptr;
 }

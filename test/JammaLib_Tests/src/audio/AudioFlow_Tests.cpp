@@ -2433,6 +2433,8 @@ private:
 	bool _loaded = false, _bypassed = false, _processed = false;
 };
 
+#endif
+
 class ProgramDelay final : public test::InertVstPlugin
 {
 public:
@@ -2462,6 +2464,180 @@ public:
 	bool Bypass = false;
 };
 
+TEST(PerformanceKnobs, FirstEligibleCcWiresAcrossPortsAndPreservesAdvancedControls)
+{
+	midi::PerformanceKnobs controls;
+	audio::ProgramFx fx;
+	auto plugin = std::make_shared<ProgramDelay>();
+	plugin->SetStateId("echo");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	controls.Bind(fx);
+	io::RigFile rig;
+	rig.Controls = {{"keys", 2, 5, midi::KnobInput::Mode::Offset64, true, 0.5f, "existing"}};
+	controls.RestoreProfile(rig.Controls);
+	controls.BeginSession();
+	plugin->Touch(0);
+	midi::KnobPort ports[2];
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		const auto device = i ? "right" : "left";
+		auto& port = ports[i];
+		auto& trigger = rig.Triggers.emplace_back();
+		trigger.ControlBindings.Activate.push_back({io::RigFile::BindingSource::Midi, device,
+			{33, 1, io::RigFile::CC, 2u}, {33, 0, io::RigFile::CC, 2u}});
+		for (std::uint8_t cc = 0; cc < 16; ++cc)
+		{
+			controls.Wire();
+			ASSERT_TRUE(controls.Wiring()) << controls.Status;
+			auto capture = std::make_shared<std::atomic<unsigned>>(0);
+			port.Configure(rig.Controls, device, &rig, capture, i);
+			ports[1-i].Configure({}, "other", &rig, capture, 1-i);
+			EXPECT_FALSE(port.Route({0, 0xb2, 33, 100}, *controls.Sequence(), false));
+			EXPECT_FALSE(port.Route({0, 0xb2, 64, 100}, *controls.Sequence(), false));
+			EXPECT_FALSE(port.Route({0, 0xb2, 122, 100}, *controls.Sequence(), false));
+			EXPECT_TRUE(port.Events.Empty());
+			EXPECT_EQ(capture->load(), 0u);
+			EXPECT_TRUE(port.Route({0, 0xb2, cc, 100}, *controls.Sequence(), false));
+			EXPECT_TRUE(port.Route({0, 0xb2, cc, 105}, *controls.Sequence(), false));
+			EXPECT_FALSE(ports[1-i].Route({0, 0xb2, cc, 101}, *controls.Sequence(), false));
+			midi::KnobPort::Tick tick;
+			ASSERT_TRUE(port.Events.Pop(tick));
+			EXPECT_TRUE(port.Events.Empty());
+			controls.Receive(device, tick, &rig);
+			ASSERT_TRUE(controls.Registration());
+			EXPECT_EQ(controls.Profile(), rig.Controls);
+			EXPECT_FALSE(fx.Configuration.Controls.contains(controls.Registration()->Id));
+			rig.Controls.push_back(*controls.Registration());
+			controls.RestoreProfile(rig.Controls);
+			EXPECT_FALSE(controls.Wiring());
+			EXPECT_FALSE(controls.Registration());
+			EXPECT_EQ(controls.Jobs().back().Kind, midi::PerformanceKnobs::Job::Parameter);
+			EXPECT_FALSE(plugin->ControlsPending());
+		}
+	}
+	ASSERT_EQ(fx.Configuration.Controls.size(), 1u);
+	EXPECT_TRUE(fx.Configuration.Controls.contains(rig.Controls.back().Id));
+	EXPECT_EQ(controls.Jobs()[1].Kind, midi::PerformanceKnobs::Job::Off);
+	EXPECT_EQ(controls.Profile().size(), 33u);
+	EXPECT_EQ(controls.Profile().front().Encoding, midi::KnobInput::Mode::Offset64);
+	EXPECT_NE(controls.Profile()[1].Id, controls.Profile()[17].Id);
+	controls.Wire();
+	controls.Receive("left", {{0, 0xb2, 19, 40}, ++*controls.Sequence()}, &rig);
+	ASSERT_TRUE(controls.Registration());
+	controls.RejectRegistration();
+	EXPECT_FALSE(controls.Wiring());
+	EXPECT_EQ(controls.Profile(), rig.Controls);
+	controls.Wire();
+	controls.ChangedPorts();
+	EXPECT_FALSE(controls.Wiring());
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		ports[i].Configure(rig.Controls, i ? "right" : "left");
+		EXPECT_TRUE(ports[i].Route({0, 0xb2, 15, 10}, *controls.Sequence(), false));
+		EXPECT_FALSE(ports[i].Route({0, 0xb1, 15, 10}, *controls.Sequence(), false));
+	}
+}
+
+TEST(PerformanceKnobs, StationSelectionIsFrozenAtArmAndEmptySelectionFollows)
+{
+	using Job = midi::PerformanceKnobs::Job;
+	midi::PerformanceKnobs controls;
+	audio::ProgramFx fx;
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	const auto a = MakeStation(2), b = MakeStation(2), c = MakeStation(2);
+	midi::PerformanceKnobs::Stations stations{a,b,c};
+	for (const auto& station : stations)
+	{
+		auto take = MakeTake();
+		take->Record({}, station->Name(), {0u}, {"keys"});
+		take->Play(0u, 1024u, 0u);
+		station->AddTake(take);
+		station->CommitChanges();
+		station->DeSelect();
+	}
+	controls.Bind(fx, &stations);
+	controls.BeginSession();
+	controls.RestoreProfile({{"keys", 0, 7, {}, false, 1, "dial"}});
+	const auto turn = [&](std::uint8_t value) {
+		controls.Receive("keys", {{0, 0xb0, 7, value}, ++*controls.Sequence()}, nullptr);
+	};
+	controls.TouchSend(engine::SendSource::Whole(c), vst::IVstPlugin::NextGesture());
+	controls.Wire();
+	a->Select();
+	turn(100);
+	ASSERT_EQ(controls.Jobs()[0].Kind, Job::Send);
+	controls.SelectSources({engine::SendSource::Whole(a)}, true);
+	turn(0); turn(127);
+	EXPECT_FLOAT_EQ(a->FxSend.Value(), 1);
+	controls.SelectSources({engine::SendSource::Whole(b)}, true);
+	turn(0); turn(64);
+	EXPECT_GT(b->FxSend.Value(), 0);
+	controls.Wire();
+	turn(30);
+	ASSERT_EQ(controls.Jobs()[0].StationId, a->Id());
+	b->Select();
+	controls.Wire();
+	a->DeSelect(); b->DeSelect(); c->Select();
+	controls.SelectSources({engine::SendSource::Whole(c)}, true);
+	turn(80);
+	const auto& binding = fx.Configuration.Controls.at("dial");
+	ASSERT_EQ(binding.Type, Job::StationGroup);
+	EXPECT_EQ(binding.StationIds, (std::vector<std::string>{a->Id(), b->Id()}));
+	controls.Saved(controls.Session(), fx.Configuration.Controls);
+	controls.RestoreJobs();
+	controls.Insert(true);
+	controls.Move(0, 0.5f, false, 1032, true);
+	std::array<float, 64> envelope{};
+	{
+		midi::ControlBlock block(fx.Automation.Receipts, 1024, 64);
+		for (const auto& station : stations) station->FxSend.Render(envelope.data(), 64, 4, 1024);
+	}
+	controls.Insert(false);
+	fx.Automation.Begin();
+	EXPECT_NE(fx.Automation.For(a->FxSend), nullptr);
+	EXPECT_NE(fx.Automation.For(b->FxSend), nullptr);
+	EXPECT_FLOAT_EQ(a->FxSend.Value(), 0.25f);
+	EXPECT_FLOAT_EQ(b->FxSend.Value(), 0.25f);
+	EXPECT_FLOAT_EQ(c->FxSend.Value(), 0);
+	stations.erase(stations.begin());
+	controls.Move(0, 1.f, false, 0, false);
+	EXPECT_FLOAT_EQ(b->FxSend.Value(), 0.25f);
+	EXPECT_FLOAT_EQ(c->FxSend.Value(), 0);
+}
+
+TEST(PerformanceKnobs, RestoredMasterParameterFollowsMomentaryCcAfterPickup)
+{
+	constexpr unsigned id = 1073733438;
+	auto plugin = std::make_shared<ProgramDelay>();
+	plugin->SetStateId("effect");
+	plugin->SetParameter(id, 0.0157f);
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	audio::ProgramFx fx, master(true);
+	ASSERT_TRUE(master.Publish(chain, 44100, 128));
+	midi::PerformanceKnobs controls;
+	controls.Bind(fx, nullptr, &master);
+	fx.Configuration.Controls["peg"] = {midi::PerformanceKnobs::Job::Parameter,
+		2.f / 127, 20.f / 127, id, "Attack", "fake", "effect", "master"};
+	controls.BeginSession();
+	controls.RestoreProfile({{"device", 0, 23, {}, false, 1, "peg"}});
+	const auto move = [&](std::uint8_t value) {
+		controls.Receive("device", {{0, 0xb0, 23, value}, ++*controls.Sequence()}, nullptr);
+		plugin->ApplyControls();
+	};
+	move(80);
+	move(0);
+	EXPECT_FLOAT_EQ(*plugin->Observed(id), 0.0157f);
+	move(80);
+	EXPECT_NEAR(*plugin->Observed(id), (2.f + 18.f * 80 / 127) / 127, 1.e-6f);
+	move(0);
+	EXPECT_NEAR(*plugin->Observed(id), 2.f / 127, 1.e-6f);
+}
+
 TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 {
 	midi::PerformanceKnobs controls;
@@ -2477,25 +2653,19 @@ TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 		return midi::MidiEvent{sample, 0xb2, static_cast<std::uint8_t>(code), static_cast<std::uint8_t>(raw)};
 	};
 	const auto turn = [&](midi::MidiEvent e) {
-		ASSERT_EQ(port.Route(e, *seq, false), !controls.Setup());
+		ASSERT_TRUE(port.Route(e, *seq, false));
 		midi::KnobPort::Tick tick;
 		ASSERT_TRUE(port.Events.Pop(tick));
 		controls.Receive("faders", tick, &rig);
 	};
 	EXPECT_FALSE(port.Route(cc(22, 0), *seq, false));
-	controls.Command(0, &rig);
-	port.Lookup = midi::KnobPort::Compile({}, "faders", true);
+	fx.Configuration.Controls["send"] = {midi::PerformanceKnobs::Job::Send};
+	controls.RestoreProfile({{"faders", 2, 22, {}, false, 1, "send"}});
+	port.Configure(controls.Profile(), "faders");
 	EXPECT_FALSE(port.Route({0, 0x92, 60, 100}, *seq, false));
-	turn(cc(22, 0));
-	turn(cc(22, 1));
-	for (auto i : {23, 24, 25}) turn(cc(i, 0));
-	ASSERT_FALSE(controls.Learning());
-	controls.Command(4, &rig);
-	port.Lookup = midi::KnobPort::Compile(controls.Profile(), "faders", false);
-	EXPECT_EQ(midi::KnobPort::Compile(controls.Profile(), "keys", false), 0u);
 	EXPECT_FALSE(port.Route({0, 0xb3, 22, 127}, *seq, false));
 	auto keys = MakeStation(2), drums = MakeStation(2);
-	controls.Select({keys}, true);
+	controls.SelectSources({engine::SendSource::Whole(keys)}, true);
 	turn(cc(22, 1));
 	turn(cc(22, 80));
 	EXPECT_EQ(keys->FxSend.Value(), 0.f);
@@ -2503,7 +2673,7 @@ TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 	turn(cc(22, 80));
 	const auto held = keys->FxSend.Value();
 	EXPECT_NEAR(held, 0.3968f, 0.0001f);
-	controls.Select({drums}, true);
+	controls.SelectSources({engine::SendSource::Whole(drums)}, true);
 	turn(cc(22, 81));
 	EXPECT_EQ(drums->FxSend.Value(), 0.f);
 	turn(cc(22, 0));
@@ -2517,16 +2687,10 @@ TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 	EXPECT_FLOAT_EQ(envelope.back(), 0.f);
 	EXPECT_FLOAT_EQ(keys->FxSend.Value(), held);
 	turn(cc(22, 90));
-	controls.Move(0, 0, false, 0, false);
+	controls.MoveSend(engine::SendSource::Whole(drums), 0.f, false);
 	turn(cc(22, 89));
 	EXPECT_EQ(drums->FxSend.Value(), 0.f);
-	drums->FxSend.Schedule(1, 1066, false);
-	drums->FxSend.Schedule(0, 1074, false);
-	drums->FxSend.Close();
-	drums->FxSend.Render(envelope.data(), 512, 240, 2000);
-	EXPECT_EQ(*std::max_element(envelope.begin(), envelope.end()), 0.f);
-	drums->FxSend.Schedule(1, 2100, false);
-	drums->FxSend.Schedule(0, 2900, false);
+	drums->FxSend.ClearAfterDrain();
 	drums->FxSend.Admit(1, 10);
 	drums->FxSend.Render(envelope.data(), 512, 240, 3000);
 	EXPECT_EQ(*std::max_element(envelope.begin(), envelope.end()), 0.f);
@@ -2538,7 +2702,7 @@ TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 	drums->FxSend.Render(envelope.data(), 64, 4, 3064);
 	EXPECT_FLOAT_EQ(envelope[6], 1.f);
 	EXPECT_FLOAT_EQ(envelope[63], 0.f);
-	controls.Select({keys, drums}, true);
+	controls.SelectSources({engine::SendSource::Whole(keys), engine::SendSource::Whole(drums)}, true);
 	controls.Move(0, 0.1f, true, 0, false);
 	EXPECT_NEAR(std::sqrt(keys->FxSend.Value()), std::sqrt(held) + 0.1f, 1.e-6f);
 	EXPECT_NEAR(drums->FxSend.Value(), 0.01f, 1.e-6f);
@@ -2549,6 +2713,59 @@ TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 	drums->FxSend.Set(0.f);
 	drums->FxSend.Render(envelope.data(), 512, 240, 2000);
 	EXPECT_FLOAT_EQ(envelope.back(), 0.f);
+}
+
+#ifdef _DEBUG
+TEST(FxPanel, SelectionSendReachesLiveMidiDelayWithoutOpeningPanel)
+{
+	constexpr unsigned frames = 256;
+	audio::AudioHost host(io::UserConfig{});
+	const auto station = MakeStation(1);
+	station->SetAllowedMidiChannels({1});
+	auto instrument = std::make_shared<CallbackMidiFixedPlugin>();
+	instrument->RenderNotes = true;
+	actions::JobAction job;
+	job.JobActionType = actions::JobAction::JOB_LOADVST;
+	job.VstPath = L"live-instrument.dll";
+	job.PreInitPlugin = instrument;
+	ASSERT_TRUE(station->StageVstJob(job));
+	station->OnAction(job);
+	station->CommitChanges();
+	auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{station});
+	using Access = audio::AudioHostRealtimeTestAccess;
+	Access::Prepare(host, stations, {"test", 48000u, 2u, frames, 0u, 0u, 0u, 2u});
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	ASSERT_TRUE(host.Fx.Publish(chain, 48000, frames));
+	host.Fx.Trim.Set(1.f);
+	host.Fx.Configuration.Controls["send"] = {midi::PerformanceKnobs::Job::Send};
+	midi::PerformanceKnobs knobs;
+	knobs.Bind(host.Fx, stations.get(), &host.Master);
+	knobs.BeginSession();
+	knobs.RestoreProfile({{"midi-5", 1, 20, {}, false, 1, "send"}});
+	std::mutex mutex;
+	vst::VstEditorWindowManager editors;
+	gui::VstRackControls::Host view{mutex, *stations, editors, [] { return true; }};
+	auto panel = std::make_shared<gui::FxPanel>(view, host, knobs);
+	panel->Init();
+	station->Select();
+	const auto turn = [&](std::uint8_t value) {
+		panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+		EXPECT_FALSE(panel->Expanded());
+		knobs.Receive("midi-5", {{0, 0xb1, 20, value}, ++*knobs.Sequence()}, nullptr);
+	};
+	turn(64);
+	EXPECT_FLOAT_EQ(station->FxSend.Value(), 0.f);
+	turn(0);
+	turn(127);
+	ASSERT_FLOAT_EQ(station->FxSend.Value(), 1.f);
+	std::array<float, frames * 2> output{};
+	ASSERT_EQ(Access::InvokeCallback(host, output.data(), nullptr, frames), 0);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(midi::MidiEvent::MakeNoteOn(0, 0, 60, 100)));
+	ASSERT_EQ(Access::InvokeCallback(host, output.data(), nullptr, frames), 0);
+	EXPECT_GT(output[0], 0.f);
+	EXPECT_FLOAT_EQ(output[2], output[0]); // One-sample echo on the left channel.
+	panel->DetachGuiOwnershipForRetirement();
 }
 
 TEST(AudioCallbackRealtime, SharedWetReturnSumsProgramRoutesOnceAndPreservesTailAndStem)
@@ -3466,6 +3683,152 @@ TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShi
 }
 
 #ifdef _DEBUG
+TEST(PerformanceKnobs, CoalescesByParameterAndRejectsStaleTiming)
+{
+	auto plugin = std::make_shared<ProgramDelay>();
+	midi::PerformanceReceipts receipts;
+	std::vector<std::shared_ptr<engine::LoopTake>> takes;
+	for (unsigned i = 0; i < plugin->MaxPendingControls; ++i)
+	{
+		auto take = i < 24 ? MakeTake() : takes[i % 24];
+		takes.push_back(take);
+		receipts.Pin(i + 1, take, i, 1024);
+		ASSERT_TRUE(plugin->QueueControl(i, 0.5f, i + 1));
+	}
+	EXPECT_FALSE(plugin->QueueControl(1000, 0.75f));
+	receipts.Pin(101, takes.front(), 0, 1024);
+	ASSERT_TRUE(plugin->QueueControl(0, 0.75f, 101));
+	EXPECT_EQ(plugin->PendingControl(0), 0.75f);
+	AudioCallbackAllocationProbe::Counts counts;
+	{
+		AudioCallbackAllocationProbe::Scope probe;
+		midi::ControlBlock block(receipts, 64, 64);
+		plugin->ApplyControls();
+		counts = probe.GetCounts();
+	}
+	EXPECT_EQ(counts.Allocations + counts.Reallocations + counts.Frees, 0u);
+	EXPECT_EQ(plugin->Observed(0), 0.75f);
+	EXPECT_FALSE(plugin->ControlsPending());
+	midi::PerformanceReceipt receipt{};
+	for (unsigned i = 0; i < plugin->MaxPendingControls; ++i)
+	{
+		ASSERT_TRUE(receipts.Pop(receipt));
+		EXPECT_EQ(receipt.Ticket, i ? i + 1 : 101);
+		EXPECT_EQ(receipt.Frame, 127 - i);
+	}
+	receipts.Pin(1 + receipts.capacity, takes.back(), 80, 1024);
+	receipts.Applied(1, 100, 1);
+	receipts.Applied(1 + 2 * receipts.capacity, 100, 1);
+	EXPECT_EQ(receipts.Missed.load(), 2u);
+	EXPECT_TRUE(receipts.Empty());
+}
+
+#endif
+
+TEST(PerformanceKnobs, WiringUsesNewestTouchAndRestoreOnlyChangesTheMap)
+{
+	using Job = midi::PerformanceKnobs::Job;
+	midi::PerformanceKnobs controls;
+	auto plugin = std::make_shared<ProgramDelay>();
+	plugin->SetStateId("echo");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	audio::ProgramFx fx;
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	const auto station = MakeStation(2);
+	station->CommitChanges();
+	midi::PerformanceKnobs::Stations stations{station};
+	controls.Bind(fx, &stations);
+	fx.Configuration.Controls["offline"] = {Job::Trim};
+	controls.BeginSession();
+	controls.Wire();
+	EXPECT_FALSE(controls.Wiring());
+	EXPECT_NE(controls.Status.find("Touch"), std::string::npos);
+	controls.RestoreProfile({{"faders", 0, 7, midi::KnobInput::Mode::TwosComplement, false, 1, "a"},
+		{"faders", 0, 8, midi::KnobInput::Mode::TwosComplement, false, 1, "b"}});
+	const auto tick = [&](std::uint8_t code, std::uint8_t delta) {
+		controls.Receive("faders", {{0, 0xb0, code, delta}, ++*controls.Sequence(), false}, nullptr);
+	};
+	plugin->Touch(1);
+	const auto source = engine::SendSource::Whole(station);
+	station->Select();
+	controls.TouchSend(source, vst::IVstPlugin::NextGesture());
+	controls.Wire();
+	ASSERT_TRUE(controls.Wiring()) << controls.Status;
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	tick(7, 4);
+	ASSERT_EQ(controls.Jobs()[0].Kind, Job::FixedSend);
+	EXPECT_EQ(station->FxSend.Value(), 0.f);
+	const auto saved = fx.Configuration.Controls;
+	controls.Saved(controls.Session(), saved);
+	controls.SelectSources({}, true);
+	tick(7, 32);
+	const auto gain = station->FxSend.Value();
+	EXPECT_GT(gain, 0.f);
+	plugin->Touch(1);
+	ProgramDelay otherEditor;
+	controls.Wire(&otherEditor);
+	EXPECT_FALSE(controls.Wiring());
+	EXPECT_EQ(fx.Configuration.Controls, saved);
+	for (auto cc : {7, 8})
+	{
+		controls.Wire();
+		ASSERT_TRUE(controls.Wiring());
+		tick(static_cast<std::uint8_t>(cc), 1);
+		EXPECT_FALSE(plugin->ControlsPending());
+	}
+	EXPECT_FALSE(fx.Configuration.Controls.contains("a"));
+	EXPECT_EQ(controls.Jobs()[0].Kind, Job::Off);
+	tick(7, 6);
+	EXPECT_FALSE(plugin->ControlsPending());
+
+	// Imported aliases remain playable until an explicit successful rewire.
+	auto& bindings = fx.Configuration.Controls;
+	bindings["a"] = bindings.at("b");
+	bindings["unplugged"] = bindings.at("b");
+	bindings["otherRack"] = bindings.at("b");
+	bindings["otherRack"].Scope = "master";
+	controls.BeginSession();
+	tick(8, 12);
+	tick(7, 6);
+	plugin->ApplyControls();
+	EXPECT_NEAR(*plugin->Observed(1), 18.f / 127, 1.e-6f);
+	tick(7, 5);
+	tick(8, 2);
+	plugin->ApplyControls();
+	EXPECT_NEAR(*plugin->Observed(1), 25.f / 127, 1.e-6f);
+	plugin->EditorGesture(1);
+	controls.Wire(plugin.get());
+	ASSERT_TRUE(controls.Wiring());
+	controls.Wire();
+	EXPECT_TRUE(bindings.contains("unplugged"));
+	controls.Wire(plugin.get());
+	tick(7, 3);
+	EXPECT_FALSE(bindings.contains("b"));
+	EXPECT_FALSE(bindings.contains("unplugged"));
+	EXPECT_TRUE(bindings.contains("a"));
+	EXPECT_TRUE(bindings.contains("otherRack"));
+	controls.Saved(controls.Session(), saved);
+	controls.Wire();
+	controls.RestoreJobs();
+	EXPECT_FALSE(controls.Wiring());
+	EXPECT_EQ(fx.Configuration.Controls, saved);
+	EXPECT_EQ(station->FxSend.Value(), gain);
+	EXPECT_NEAR(*plugin->Observed(1), 25.f / 127, 1.e-6f);
+	controls.Wire();
+	plugin->Bypass = true;
+	tick(7, 8);
+	EXPECT_FALSE(controls.Wiring());
+	EXPECT_EQ(fx.Configuration.Controls, saved);
+	EXPECT_EQ(station->FxSend.Value(), gain);
+	const auto oldSession = controls.Session();
+	fx.Configuration.Controls.clear();
+	controls.BeginSession();
+	controls.Saved(oldSession, saved);
+	controls.RestoreJobs();
+	EXPECT_TRUE(fx.Configuration.Controls.empty());
+}
+
 TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring)
 {
 	const auto station = MakeStation(2);
@@ -3490,10 +3853,10 @@ TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring
 	ASSERT_TRUE(master.Publish(insert, 48000, 64));
 	midi::PerformanceKnobs controls;
 	controls.Bind(fx, &stations, &master);
-	controls.Select({station}, true);
-	midi::KnobProfile profile{};
-	profile[1] = {"faders", 0, 22};
-	controls.RestoreProfile(profile);
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	fx.Configuration.Controls["send"] = {midi::PerformanceKnobs::Job::Send};
+	controls.RestoreProfile({{"faders", 0, 21, {}, false, 1, "send"}, {"faders", 0, 22, {}, false, 1, "dial"}});
+	controls.BeginSession();
 	controls.Insert(true);
 	controls.Move(0, 1, false, 1032, true);
 	controls.Move(0, 0, false, 1048, true);
@@ -3503,7 +3866,7 @@ TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring
 		station->FxSend.Render(live.data(), 64, 4, 1024);
 	}
 	controls.Insert(false);
-	controls.Select({}, true);
+	controls.SelectSources({}, true);
 	fx.Automation.Begin();
 	const auto* route = fx.Automation.For(station->FxSend);
 	ASSERT_NE(nullptr, route);
@@ -3513,7 +3876,7 @@ TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring
 	EXPECT_EQ(live, replay);
 	EXPECT_FLOAT_EQ(replay[13], 1.f);
 	EXPECT_FLOAT_EQ(replay[30], 0.f);
-	controls.Select({station}, true);
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
 	const auto tick = [&](std::uint8_t value) {
 		controls.Receive("faders", {{0, 0xb0, 22, value}, ++*controls.Sequence(), false}, nullptr);
 	};
@@ -3521,13 +3884,11 @@ TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring
 	{
 		plugin->Touch(id);
 		controls.Wire();
-		tick(20);
-		tick(21);
-		EXPECT_TRUE(controls.Wiring());
+		ASSERT_TRUE(controls.Wiring());
 		tick(24);
-		ASSERT_TRUE(controls.Temporary());
+		ASSERT_FALSE(controls.Wiring());
 		EXPECT_EQ(controls.Jobs()[1].Index, id);
-		EXPECT_EQ(controls.Jobs()[0].Kind, midi::PerformanceKnobs::Job::Off);
+		EXPECT_EQ(controls.Jobs()[0].Kind, midi::PerformanceKnobs::Job::Send);
 		controls.Insert(true);
 		controls.Move(1, 0.25f + id * 0.5f, false, 2200, true);
 		{
@@ -3537,10 +3898,11 @@ TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring
 		controls.Insert(false);
 		tick(20);
 	}
-	controls.Back();
+	controls.RestoreJobs();
 	EXPECT_EQ(controls.Jobs()[0].Kind, midi::PerformanceKnobs::Job::Send);
 	limiter->Touch(0);
-	controls.UseLastTouch(1, false, false);
+	controls.Wire();
+	tick(30);
 	ASSERT_EQ(controls.Jobs()[1].Scope, "master");
 	controls.Insert(true);
 	controls.Move(1, 0.6f, false, 2360, true);
@@ -3567,7 +3929,7 @@ TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring
 	EXPECT_EQ(plugin->Observed(1), 0.75f);
 
 	// Queue a change while playback is covered by a print. It must wake
-	// the print, survive a preceding bounce and expire if the knob moves.
+	// the print, survive a preceding bounce and remain with the original parameter.
 	const auto revision = limiter->EditRevision();
 	limiter->Pending = false;
 	master.Configuration.Slots.resize(1);
@@ -3581,9 +3943,10 @@ TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring
 	insert->ProcessRackMono(audio.data(), scratch.data(), 64, false);
 	EXPECT_EQ(limiter->Observed(0), 0.6f);
 	ASSERT_TRUE(limiter->ControlsPending());
-	controls.SetJob(1, {});
+	controls.RestoreJobs();
+	EXPECT_FALSE(fx.Configuration.Controls.contains("dial"));
 	limiter->ApplyControls();
-	EXPECT_EQ(limiter->Observed(0), 0.6f);
+	EXPECT_EQ(limiter->Observed(0), 0.9f);
 	EXPECT_FALSE(limiter->ControlsPending());
 	EXPECT_TRUE(master.Capture(saved));
 
@@ -3599,6 +3962,7 @@ TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring
 	EXPECT_FALSE(fresh.Replay(fx.Automation.For(station->FxSend), replay.data(), 64, 4, 51200));
 }
 
+#ifdef _DEBUG
 TEST(AudioCallbackRealtime, AppliedSendReceiptsFollowTakeSourceRateBeforeAdvance)
 {
 	audio::AudioHost host(io::UserConfig{});
@@ -3694,11 +4058,6 @@ TEST(AudioCallbackRealtime, CompensatedWetImpulseKeepsStemsClickAndMusicalEchoSe
 		EXPECT_TRUE(fx.Current()->Enabled.load());
 		EXPECT_EQ(calls + 1, probe->Calls);
 		EXPECT_TRUE(fx.Publish(chain, 48000, frames, {3, false}));
-		ASSERT_TRUE(fx.Publish(chain, 48000, frames, {3, true, true}));
-		EXPECT_EQ(fx.Latency(), 0u);
-		render(true);
-		EXPECT_EQ(output.front(), 1.f);
-		EXPECT_EQ(calls + 1, probe->Calls);
 		ASSERT_TRUE(fx.ReconfigureAfterDrain(44100, 127, 2));
 		EXPECT_EQ(probe->Block, 127u);
 		EXPECT_FLOAT_EQ(probe->Rate, 44100.f);
@@ -3708,9 +4067,9 @@ TEST(AudioCallbackRealtime, CompensatedWetImpulseKeepsStemsClickAndMusicalEchoSe
 		ASSERT_TRUE(fx.ReconfigureAfterDrain(44100, 127, 2));
 		EXPECT_EQ(probe->Block, 127u);
 		EXPECT_FLOAT_EQ(probe->Rate, 44100.f);
-		fx.Current()->Killed = true;
+		fx.Current()->Enabled = false;
 		ASSERT_TRUE(fx.ReconfigureAfterDrain(44100, 127, 0));
-		EXPECT_TRUE(fx.Current()->Killed.load());
+		EXPECT_FALSE(fx.Current()->Enabled.load());
 		EXPECT_EQ(0u, fx.Latency());
 		probe->Reported = 262145;
 		EXPECT_FALSE(fx.Publish(chain, 44100, 127, {2, true}));
@@ -3884,7 +4243,7 @@ TEST(ControllerEdits, PausedEditorSweepsKeepOneFinalPointPerNativeId)
 	EXPECT_TRUE(queue.Empty());
 }
 
-TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassFaultAndLive)
+TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassAndFault)
 {
 	constexpr unsigned block = 64, f = 128, m = 960;
 	audio::ProgramFx fx, master(true);
@@ -3896,7 +4255,7 @@ TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassFaultAndLive)
 	wet->AddSlot(echo);
 	insert->AddSlot(limiter);
 	ASSERT_TRUE(fx.Publish(wet, 48000, block, {3, true}));
-	ASSERT_TRUE(master.Publish(insert, 48000, block, {3, true, false, f}));
+	ASSERT_TRUE(master.Publish(insert, 48000, block, {3, true, f}));
 	master.Current()->Enabled = true;
 	fx.Current()->Enabled = true;
 	fx.Trim.Set(1.f);
@@ -3919,7 +4278,7 @@ TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassFaultAndLive)
 		master.DelayClick(click.data(), block);
 	};
 	limiter->Interrupted = true;
-	limiter->QueueControl(1, 7, 0.5f);
+	limiter->QueueControl(7, 0.5f);
 	render(false);
 	EXPECT_TRUE(limiter->ControlsPending());
 	EXPECT_TRUE(master.Current()->Enabled.load());
@@ -3951,16 +4310,11 @@ TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassFaultAndLive)
 		EXPECT_EQ(master.Fault.load(), pass == 2);
 		EXPECT_EQ(master.Latency(), m);
 	}
-	limiter->Reported = m; // Restore valid plugin geometry before changing host timing mode.
-	ASSERT_TRUE(fx.SetLiveAfterDrain(master, true, 3));
-	EXPECT_EQ(fx.Latency() + master.Latency(), 0u);
-	render(true);
-	EXPECT_FLOAT_EQ(output[0], 1.f);
 	limiter->Reported = 24000;
-	EXPECT_FALSE(fx.SetLiveAfterDrain(master, false, 3));
-	EXPECT_EQ(fx.Latency() + master.Latency(), 0u);
+	EXPECT_FALSE(master.ReconfigureAfterDrain(48000, block, 3, f));
+	EXPECT_EQ(fx.Latency() + master.Latency(), f + m);
 	limiter->Reported = m;
-	ASSERT_TRUE(fx.SetLiveAfterDrain(master, false, 3));
+	ASSERT_TRUE(master.ReconfigureAfterDrain(48000, block, 3, f));
 	EXPECT_EQ(fx.Latency() + master.Latency(), f + m);
 }
 
@@ -3992,7 +4346,7 @@ TEST(AudioCallbackRealtime, PausedRackResetDropsPendingChildDelay)
 	EXPECT_FLOAT_EQ(resumed->Output(0)[0], 0.f);
 }
 
-TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShortcutsStayLocal)
+TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShiftClickTogglesEachRack)
 {
 	audio::AudioHost audio(io::UserConfig{});
 	audio::AudioHostRealtimeTestAccess::PresentStream(audio, {"FX", 48000, 2, 256, 0, 0, 0, 2});
@@ -4001,7 +4355,7 @@ TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShortcutsStayLocal)
 		auto chain = std::make_shared<vst::VstChain>();
 		chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
 		ASSERT_TRUE(bus->Publish(chain, 48000, 256));
-		bus->Current()->Enabled = false; // Exercise keyboard toggles from an explicit bypass.
+		bus->Current()->Enabled = false; // Exercise slot toggles from an explicit bypass.
 		bus->Configuration.Slots.emplace_back().Id = utils::GetGuid();
 	}
 	std::mutex mutex;
@@ -4014,12 +4368,9 @@ TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShortcutsStayLocal)
 	panel->Init();
 	const auto update = [&] { panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false); };
 	update();
-	actions::KeyAction next;
-	next.KeyChar = VK_RIGHT;
 	EXPECT_FALSE(panel->Expanded());
 	EXPECT_FALSE(audio.Fx.Current()->Enabled);
 	EXPECT_FALSE(audio.Master.Current()->Enabled);
-	EXPECT_FALSE(panel->HandleKeyLocked(next, true));
 	EXPECT_FALSE(panel->RouteHitTest({-100, 40}));
 	auto handle = std::dynamic_pointer_cast<gui::GuiToggle>(panel->FindTopmostDescendant({32, 10}));
 	ASSERT_TRUE(handle);
@@ -4038,22 +4389,24 @@ TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShortcutsStayLocal)
 	EXPECT_LT(expandedFrame->GlobalPosition().Y, closedY + static_cast<int>(handle->GetSize().Height));
 	EXPECT_EQ(40, expandedFrame->TryGetChild(0)->Position().X);
 	EXPECT_EQ(handle, panel->FindTopmostDescendant({32, 10}));
-	actions::KeyAction enter;
-	enter.KeyChar = VK_RETURN;
-	ASSERT_FALSE(audio.Fx.Current()->Enabled);
-	ASSERT_TRUE(panel->HandleKeyLocked(enter, true));
-	ASSERT_TRUE(panel->HandleKeyLocked(enter, false));
-	EXPECT_TRUE(audio.Fx.Current()->Enabled);
-	EXPECT_FALSE(audio.Master.Current()->Enabled);
-	enter.KeyActionType = actions::KeyAction::KEY_UP;
-	EXPECT_TRUE(panel->ConsumeKeyRelease(enter));
-	enter.KeyActionType = actions::KeyAction::KEY_DOWN;
 	EXPECT_TRUE(panel->RouteHitTest({-100, 40}));
-	EXPECT_TRUE(panel->HandleKeyLocked(next, true));
-	EXPECT_NE(std::string::npos, panel->Feedback(nullptr).find("Master"));
-	ASSERT_TRUE(panel->HandleKeyLocked(enter, true));
-	EXPECT_TRUE(audio.Master.Current()->Enabled);
-	EXPECT_TRUE(audio.Fx.Current()->Enabled);
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		auto view = std::dynamic_pointer_cast<gui::GuiVstRack>(expandedFrame->TryGetChild(i));
+		ASSERT_TRUE(view);
+		const auto button = view->SlotButton(0);
+		ASSERT_TRUE(button);
+		actions::TouchAction toggle;
+		toggle.Position = {10, 10};
+		toggle.Modifiers = base::Action::MODIFIER_SHIFT;
+		ASSERT_TRUE(button->OnAction(toggle).IsEaten);
+		toggle.State = actions::TouchAction::TOUCH_UP;
+		ASSERT_TRUE(button->OnAction(toggle).IsEaten);
+		panel->Pump();
+		update();
+		EXPECT_TRUE(audio.Fx.Current()->Enabled);
+		EXPECT_EQ(audio.Master.Current()->Enabled.load(), i == 1);
+	}
 	panel->UpdateLocked(base::DEPTH_STATION, {800u, 480u}, true, false, 472, 620);
 	auto frame = panel->TryGetChild(0);
 	ASSERT_TRUE(frame);
@@ -4110,11 +4463,6 @@ TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShortcutsStayLocal)
 	EXPECT_FLOAT_EQ(audio.OutputGain(), 0.5f);
 	EXPECT_TRUE(audio.Fx.Current()->Enabled);
 	EXPECT_TRUE(audio.Master.Current()->Enabled);
-	next.KeyActionType = actions::KeyAction::KEY_UP;
-	EXPECT_TRUE(panel->ConsumeKeyRelease(next));
-	EXPECT_FALSE(panel->ConsumeKeyRelease(next));
-	next.KeyActionType = actions::KeyAction::KEY_DOWN;
-	EXPECT_FALSE(panel->HandleKeyLocked(next, true));
 	EXPECT_FALSE(panel->RouteHitTest({-100, 40}));
 	panel->DetachGuiOwnershipForRetirement();
 }
@@ -4247,8 +4595,18 @@ TEST(AudioCallbackRealtime, DepthSendsIsolateSiblingsAndRecordAllSelectedLoopsTo
 	midi::PerformanceKnobs controls;
 	controls.Bind(host.Fx, owners.get());
 	controls.Depth = base::DEPTH_LOOP;
-	controls.SelectSources(one.Sources, true);
-	controls.Move(0, 1.f, false, 0, false);
+	host.Fx.Configuration.Controls["group"] = {midi::PerformanceKnobs::Job::Send};
+	controls.RestoreProfile({{"keys", 0, 1, {}, false, 1, "group"}, {"keys", 0, 2, {}, false, 1, "fixed"}});
+	controls.TouchSend(one.Sources.front(), vst::IVstPlugin::NextGesture());
+	controls.Wire();
+	ASSERT_TRUE(controls.Wiring());
+	controls.Receive("keys", {{0, 0xb0, 2, 87}, ++*controls.Sequence(), false}, nullptr);
+	const auto& fixed = host.Fx.Configuration.Controls.at("fixed");
+	EXPECT_EQ(fixed.StationId, station->Id());
+	EXPECT_EQ(fixed.TakeId, take->Id());
+	EXPECT_EQ(fixed.LoopId, left->Id());
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	controls.Move(1, 1.f, false, 0, false);
 	AudioCallbackAllocationProbe::Counts counts;
 	{
 		AudioCallbackAllocationProbe::Scope probe;

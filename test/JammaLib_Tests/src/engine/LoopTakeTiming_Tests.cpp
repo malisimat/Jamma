@@ -1163,6 +1163,11 @@ namespace midi
             ingress.RoutingGeneration = 1u;
             ASSERT_TRUE(router._midiInputs.load()->at(slot)->Ingress.Push(ingress));
         }
+        static bool RouteCc(MidiRouter& router, unsigned slot, std::uint8_t cc)
+        {
+            auto endpoint = router._midiInputs.load()->at(slot);
+            return endpoint->Controls.Route({0, 0xb2, cc, 80}, *router.Knobs.Sequence(), false);
+        }
         static std::int64_t ArmBoundary(const MidiRouter& router) { return router._triggerLearnStartMicros; }
         static void Serial(MidiRouter& router, const std::string& device, bool down)
         { ASSERT_TRUE(router._serialIngress.Push({{&device, 7u, down},1u,++router._serialEnqueueSequence})); }
@@ -1600,6 +1605,47 @@ TEST(TriggerPredelayStation, NewFormatRejectsLookbackAcrossItsEpoch)
 }
 
 
+TEST(PerformanceKnobRouting, ShortcutReservesOnlyWinnerAndExcludesTriggerLearn)
+{
+    using Access = midi::MidiRouterCaptureTestAccess;
+    auto station = TriggerPredelayStationTest::MakeStation();
+    station->SetNumBusChannels(2);
+    station->SetNumDacChannels(2);
+    station->CommitChanges();
+    audio::ProgramFx fx;
+    midi::PerformanceKnobs::Stations owners{station};
+    midi::MidiRouter router;
+    Access::Setup(router, station);
+    ASSERT_TRUE(router.OpenRigTriggerInput(1u));
+    router.Knobs.Bind(fx, &owners);
+    io::UserConfig config;
+    audio::AudioStreamParams params; params.SampleRate = 48000u;
+    router.PumpMidi(owners, 200u, config, params);
+    EXPECT_FALSE(Access::RouteCc(router, 0, 22));
+    router.Knobs.TouchSend(engine::SendSource::Whole(station), vst::IVstPlugin::NextGesture());
+    router.WiringShortcut(false);
+    ASSERT_TRUE(router.Knobs.Wiring()) << router.Knobs.Status;
+    router.RequestTriggerLearn({11u,1u,1u});
+    router.PumpMidi(owners, 220u, config, params);
+    EXPECT_FALSE(router.TriggerLearnObservation()->Error.empty());
+    EXPECT_FALSE(router.TriggerLearnObservation()->Armed);
+    router.EndTriggerLearn();
+    EXPECT_FALSE(Access::RouteCc(router, 0, 64));
+    EXPECT_TRUE(Access::RouteCc(router, 1, 22));
+    EXPECT_FALSE(Access::RouteCc(router, 0, 22));
+    router.PumpMidi(owners, 240u, config, params);
+    ASSERT_TRUE(router.Knobs.Registration());
+    EXPECT_EQ(router.Knobs.Registration()->Device, "Keys B");
+    EXPECT_EQ(router.Knobs.Registration()->Channel, 2u);
+    router.RestoreKnobs({*router.Knobs.Registration()});
+    ASSERT_FALSE(router.Knobs.Wiring());
+    EXPECT_TRUE(Access::RouteCc(router, 1, 22));
+    EXPECT_FALSE(Access::RouteCc(router, 0, 22));
+    router.WiringShortcut(false);
+    router.WiringShortcut(false);
+    EXPECT_FALSE(Access::RouteCc(router, 1, 23));
+}
+
 TEST(TriggerBindingLearn, FreshValidatedPassiveIngressFreezesOneCandidateAndInfersInverseEdges)
 {
     auto station = TriggerPredelayStationTest::MakeStation();
@@ -1645,10 +1691,6 @@ TEST(TriggerBindingLearn, FreshValidatedPassiveIngressFreezesOneCandidateAndInfe
     router.ObserveTriggerLearnKey(66u); EXPECT_FALSE(router.TriggerLearnObservation()->Binding);
     EXPECT_FALSE(router.TriggerLearnObservation()->Armed);
     router.EndTriggerLearn(); EXPECT_FALSE(router.TriggerLearnObservation());
-    router.KnobCommand(0);
-    router.RequestTriggerLearn({11u,1u,1u}); router.PumpMidi({station},270u,config,params);
-    EXPECT_FALSE(router.TriggerLearnObservation()->Error.empty()); EXPECT_FALSE(router.TriggerLearnObservation()->Armed);
-    router.EndTriggerLearn(); router.KnobCommand(2);
     auto stop = TriggerPredelayStationTest::Start(48100u,0.0); stop.ActionType = actions::TriggerAction::TRIGGER_REC_END;
     stop.TargetId = started.TargetId; stop.SampleCount = 48000u; ASSERT_TRUE(station->OnAction(stop).IsEaten);
     router.PumpMidi({station},54000u,config,params); EXPECT_FALSE(take->MidiTriggerCapturePending());

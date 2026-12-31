@@ -19,7 +19,6 @@
 namespace ninjam { enum class NinjamLocalTempoState : std::uint8_t; }
 namespace audio { struct AsioInventory; enum class OutputRecordingMode; }
 
-namespace midi { class PerformanceKnobs; }
 
 namespace gui
 {
@@ -115,8 +114,6 @@ namespace gui
 		void RefreshAudioPause(bool paused, bool enabled);
 		void RefreshOutputRecording(bool canStop, bool enabled, bool modeEditable, audio::OutputRecordingMode mode,
 			unsigned int adcChannels, unsigned int dacChannels, const std::string& status);
-		static constexpr unsigned int KnobSetupIndex = 8500u; // 8400-8412 belong to Station and rig controls.
-		void RefreshKnobs(const midi::PerformanceKnobs& knobs);
 		void RefreshChannelPresentation(std::uint8_t channel);
 		void RefreshOffsetPresentation(double acceptedOffset);
 		void RefreshPlaybackRate(double target, double applied, bool following, bool canRequest, double bpm, unsigned int bpi, bool unsupportedRemoteRate = false, bool aligning = false, bool controlPending = false);
@@ -144,8 +141,6 @@ namespace gui
 		std::uint64_t _audioDraftRevision = 0u, _midiDraftRevision = 0u;
 		io::UserConfig::AudioSettings _audioDraft{}, _acceptedAudio{};
 		std::shared_ptr<GuiButton> _audioApplyButton;
-		std::array<std::shared_ptr<GuiButton>, 17> _knobCommands;
-		std::shared_ptr<GuiLabel> _knobStatus;
 		bool _audioApplyPending = false;
 		std::vector<io::UserConfig::MidiSettings> _midiDraft;
 		static constexpr unsigned int AudioDeviceControlIndex = 7200u;

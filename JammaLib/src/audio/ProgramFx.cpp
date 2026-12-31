@@ -23,18 +23,10 @@ void SendGain::Render(float* envelope, unsigned int frames, unsigned int ramp, s
 		while (at < end) envelope[at++] = Next(_applied, ramp);
 	};
 	Edge edge{};
-	const auto closed = _closed.load();
 	bool first = true;
 	for (auto left = _edges.Size(); left && _consumed != latest && _edges.Peek(edge); --left)
 	{
 		if (static_cast<std::int32_t>((edge.Word >> 32) - (latest >> 32)) > 0) break;
-		if (closed && static_cast<std::int32_t>((edge.Word >> 32) - (closed >> 32)) <= 0)
-		{
-			_edges.Pop(edge);
-			_applied = 0;
-			_consumed = edge.Word;
-			continue;
-		}
 		if (edge.Sample && static_cast<std::int32_t>(edge.Sample - start) >= static_cast<std::int32_t>(frames))
 		{
 			advance(frames);
@@ -168,7 +160,7 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 	if (!chain || !rate || !block || block > constants::MaxBlockSize || chain->NumPlugins() > MaxSlots) return false;
 	const auto reported = chain->ProgramLatency();
 	if (!reported || (*reported && !format.Channels && !format.Drained)) return false;
-	const auto latency = format.Live || format.Channels < 2 ? 0u : *reported;
+	const auto latency = format.Channels < 2 ? 0u : *reported;
 	if (latency != Latency() && !format.Drained) return false;
 	const auto total = static_cast<std::uint64_t>(latency) + format.OtherDelay;
 	// Bound storage and leave headroom in each Take's two-second rate history.
@@ -176,20 +168,17 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 		total * (static_cast<std::uint64_t>(format.Channels) + 1) > 32u * 1024u * 1024u / sizeof(float)) return false;
 	// A structural edit may reuse processors only in their prepared format.
 	const auto old = _rack.load();
-	const bool keepKilled = format.Drained && old && old->Killed.load() && old->Chain == chain;
-	if (old && !keepKilled && (old->Killed.load() || (!format.Drained && (old->Rate != rate || old->Block != block))))
+	if (old && !format.Drained && (old->Rate != rate || old->Block != block))
 		for (std::size_t i = 0; i < chain->NumPlugins(); ++i)
 			if (old->Chain->ContainsPlugin(chain->GetPlugin(i).get())) return false;
 	next = std::make_shared<Rack>();
 	next->Chain = std::move(chain);
 	next->Rate = rate;
 	next->Block = block;
-	next->Live = format.Live;
 	// New racks start audible; structural edits retain an explicit bypass.
 	next->Enabled = !old || old->Enabled.load();
-	next->Killed = keepKilled;
 	next->Latency = latency;
-	if (format.Channels >= 2 && !format.Live)
+	if (format.Channels >= 2)
 	{
 		const auto current = _rack.load();
 		if (!format.Drained && current && current->Delay && Latency() == latency &&
@@ -231,22 +220,6 @@ void ProgramFx::_Install(std::shared_ptr<Rack> next, bool drained)
 	Fault = false;
 }
 
-bool ProgramFx::SetLiveAfterDrain(ProgramFx& master, bool live, unsigned channels)
-{
-	std::shared_ptr<Rack> wet, insert;
-	const auto prepare = [&](ProgramFx& bus, unsigned other, std::shared_ptr<Rack>& next) {
-		const auto old = bus.Current();
-		if (!old) return true;
-		if (!bus._Prepare(old->Chain, old->Rate, old->Block, {channels, true, live, other}, next)) return false;
-		next->Enabled.store(old->Enabled.load());
-		return true;
-	};
-	if (!prepare(*this, 0, wet) || !prepare(master, wet ? wet->Latency : 0, insert)) return false;
-	if (wet) _Install(std::move(wet), true);
-	if (insert) master._Install(std::move(insert), true);
-	return true;
-}
-
 bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay)
 {
 	const auto current = Current();
@@ -259,7 +232,7 @@ bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned ch
 		_formatDirty = true;
 		if (!current->Chain->ReconfigureAudioFormat(static_cast<float>(rate), block)) return false;
 	}
-	if (!Publish(current->Chain, rate, block, {channels, true, current->Live, otherDelay})) return false;
+	if (!Publish(current->Chain, rate, block, {channels, true, otherDelay})) return false;
 	_formatDirty = false;
 	Current()->Enabled.store(enabled);
 	return true;
@@ -287,9 +260,8 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 		if (Fault.load() || InputPeak.load() || ReturnPeak.load()) { Fault = false; InputPeak = ReturnPeak = 0.f; }
 		return false;
 	}
-	if (_active->Live || channels < 2)
+	if (channels < 2)
 	{
-		_active->Quiet = true;
 		InputPeak = ReturnPeak = 0.f;
 		return false;
 	}
@@ -304,7 +276,7 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 		Trim.ResetRamp();
 	}
 	const bool wasEnabled = _enabled;
-	_enabled = _active->Enabled.load() && !_active->Killed.load();
+	_enabled = _active->Enabled.load();
 	if (!_enabled && wasEnabled) ++_sendEpoch;
 	const bool ready = !_quarantined && channels >= 2 && frames && frames <= block && frames <= _left.size() &&
 		_active->Rate == rate && _active->Block == block && reported == Latency() &&
@@ -314,11 +286,9 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 	// VST3 needs process() to deliver editor edits even during wet setup.
 	if (!ready || (!_serial && !_enabled && Trim.Silent() && !_active->Chain->PendingProgramEdits()))
 	{
-		_active->Quiet.store(true);
 		InputPeak = ReturnPeak = 0.f;
 		return false;
 	}
-	_active->Quiet.store(false);
 	_channels = channels;
 	_frames = frames;
 	_ramp = std::max(1u, rate / 200u);
@@ -435,7 +405,7 @@ bool ProgramFx::Capture(io::JamFile::Performance& out) const
 	out.Trim = Trim.Value();
 	const auto rack = Current();
 	if (!rack) return true; // retain the original unavailable chain
-	out.Enabled = rack->Enabled.load() && !rack->Killed.load();
+	out.Enabled = rack->Enabled.load();
 	return !rack->Chain->PendingProgramEdits() &&
 		vst::RackState::CaptureEntries(*rack->Chain, out.Slots, vst::RackState::StateCapture::RackCopy) &&
 		!rack->Chain->PendingProgramEdits() && rack == Current();
@@ -449,7 +419,7 @@ bool ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, un
 	vst::RackGroupLoad load;
 	load.Configuration.Entries = Configuration.Slots;
 	load.TargetFormat = {static_cast<float>(rate), block, 2};
-	if (!rate || !block || !load.PrepareOnUiThread() || !Publish(load.PreparedChain, rate, block, {channels, true, false, otherDelay})) return false;
+	if (!rate || !block || !load.PrepareOnUiThread() || !Publish(load.PreparedChain, rate, block, {channels, true, otherDelay})) return false;
 	load.Installed = true;
 	Current()->Enabled.store(Configuration.Enabled);
 	return true;

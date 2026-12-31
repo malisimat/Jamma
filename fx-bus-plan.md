@@ -1,4 +1,15 @@
-# One FX bus, four knobs and a separate master rack
+# FX bus and Master rack design history
+
+> [Revised performance knob plan](performance-knob-plan.md) supersedes the knob defaults, wiring, selection reset, setup and FX keyboard UX described below. The original design remains here for context.
+
+See the [MIDI guide](doc/midi-trigger-mapping.md#performance-controls) for
+one-step Ctrl+W wiring, Station groups, Ctrl+Alt+W and sparse bindings. See [program timing](doc/loop-alignment-and-ninjam-sync.md#program-output-timing)
+for automatic delay changes. The four-control examples and manual rack
+commands below are historical.
+
+<details>
+<summary>Original proposal</summary>
+
 
 Proposed implementation plan for Jamma. Ship the shared stereo return and Station throws first. The master rack is a separate output stage. Neither rack belongs to a Station.
 
@@ -288,3 +299,5 @@ Each slice should leave an independently testable build. Test with deterministic
 - **Repo checks** — reuse focused coverage in `test/JammaLib_Tests`. Read local `.vscode/tasks.json` before each build or native test run. Use incremental affected-project MSBuild outside the sandbox with normal debug symbols. Update in-app help, glossary, routing, freeze and save-format docs as the features land.
 
 **First demo worth playing** — one delay, a live synth, a drum loop and four knobs. Throw the final chord, turn K1 down, switch to the snare without cutting the chord's repeats, darken both tails, borrow a knob for synth attack, then click back to Keys. Save, reopen and do it differently on the next lap.
+
+</details>

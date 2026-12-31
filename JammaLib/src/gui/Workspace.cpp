@@ -1724,7 +1724,7 @@ QuantisationInteractionContext Workspace::InteractionContextLocked(unsigned int 
 actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess access, const InputPresentation& presentation,
 	bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard)
 {
-	if ((_fx && _fx->ConsumeKeyRelease(action)) || _racks->ConsumeTemplateRelease(action)) return {true};
+	if (_racks->ConsumeTemplateRelease(action)) return {true};
 	if (_overdubSourceDrag)
 	{
 		if (action.KeyChar == 27u && action.KeyActionType == KeyAction::KEY_DOWN)
@@ -1892,11 +1892,6 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 	if (auto editorRes = (*_editor).OnAction(action))
 		return *editorRes;
 
-	if (_fx && !contextual && !suppressedKey && _fx->Expanded())
-	{
-		std::scoped_lock lock(access.Mutex);
-		if (_fx->HandleKeyLocked(action, freshLearnKey)) return {true};
-	}
 	if (auto editorRes = (*_editor).TryOpenFromKey(action))
 		return *editorRes;
 	if ((9u == action.KeyChar)
@@ -2175,7 +2170,6 @@ void Workspace::ResetKeyboardObservation()
 void Workspace::OnFocusLostLocked(StationAccess access, const InputPresentation& presentation)
 {
 	if (_racks) _racks->ResetTemplateKeys();
-	if (_fx) _fx->ResetKeys();
 	_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
 	_CancelOverdubSourceDrag();
 	if (auto popup = _popupManager.Top()) popup->ClearPointerState();

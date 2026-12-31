@@ -21,10 +21,11 @@ namespace midi
 		Mode Encoding = Mode::Absolute;
 		bool Invert = false;
 		float Sensitivity = 1.f;
+		std::string Id;
 		bool operator==(const KnobInput&) const = default;
 		bool Matches(std::string_view device, const MidiEvent& event) const noexcept;
 	};
-	using KnobProfile = std::array<KnobInput, 4>;
+	using KnobProfile = std::vector<KnobInput>;
 
 }
 
@@ -32,7 +33,7 @@ namespace io
 {
 	struct RigFile
 	{
-		static constexpr const char* CurrentVersion = "2.1";
+		static constexpr const char* CurrentVersion = "2.2";
 		static constexpr const char* KeyboardDevice = "keyboard";
 		static constexpr std::size_t MaxControlBindings = 64u;
 		static constexpr std::size_t MaxTriggers = 256u;
@@ -128,7 +129,7 @@ namespace io
 		std::vector<Trigger> Triggers;
 		// Zero-based physical ADC left slots. Right member is left + 1.
 		std::vector<unsigned int> StereoLinks;
-		midi::KnobProfile Knobs{};
+		midi::KnobProfile Controls;
 		static bool KnobConflict(const midi::KnobInput&, const RigFile&);
 		bool operator==(const RigFile&) const = default;
 

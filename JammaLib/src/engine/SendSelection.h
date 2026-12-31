@@ -31,6 +31,5 @@ namespace engine
 		static SendSelection Resolve(const std::vector<std::shared_ptr<Station>>& stations, unsigned depth,
 			bool follow, const base::GuiElement* reference = nullptr,
 			const audio::SendGain* direct = nullptr);
-		static void CloseAll(const std::vector<std::shared_ptr<Station>>& stations);
 	};
 }

@@ -55,7 +55,7 @@ namespace midi
 	public:
 		// UI/job callers serialize these with Scene's existing mutex. No audio reader.
 		PerformanceKnobs Knobs;
-		void KnobCommand(unsigned int action);
+		void WiringShortcut(bool restore, const vst::IVstPlugin* editor = nullptr);
 		void RequestTriggerLearn(io::TriggerBindingLearn::Request request);
 		void EndTriggerLearn();
 		std::shared_ptr<const io::TriggerBindingLearn::Observation> TriggerLearnObservation() const;
@@ -64,9 +64,10 @@ namespace midi
 	private:
 		void _ArmTriggerLearn();
 		void _PublishKnobLookup();
+		bool _capturingControl = false;
 		void _PumpKnobs();
 		std::atomic<std::shared_ptr<const KnobProfile>> _reserved;
-		std::uint64_t _knobLifecycle = 0;
+		std::uint64_t _knobLifecycle = 0, _lastMovement = 0;
 		void _ObserveTriggerLearn(io::RigFile::Binding binding, std::optional<unsigned int> physical = {});
 		bool _TriggerLearnArmed() const;
 		std::optional<io::TriggerBindingLearn::Request> _triggerLearnRequest;
@@ -221,7 +222,6 @@ namespace midi
 			};
 			KnobPort Controls;
 			std::uint64_t LastKnobDrop = 0;
-			std::array<std::uint64_t, 4> LastKnobSequence{};
 			midi::MidiQueue<1024, RigMidiIngressEvent> Ingress;
 			midi::MidiQueue<1024, LiveMidiIngressEvent> LiveIngress;
 			MidiClockAnchorSnapshot LastClockAnchor;
@@ -374,7 +374,7 @@ namespace midi
 			std::atomic<unsigned int>           ParamIndex{ 0u };
 			std::atomic<std::uint32_t>          ExpirySample{ 0u };
 		};
-		static constexpr std::size_t MaxAutomationSuppressions = 16u;
+		static constexpr std::size_t MaxAutomationSuppressions = 64u;
 		static std::array<AutomationSuppressionSlot, MaxAutomationSuppressions> _automationSuppressions;
 		static std::atomic<std::uint8_t> _automationSuppressionCount;
 	};

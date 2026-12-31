@@ -10,19 +10,6 @@ SendSource SendSource::Whole(const std::shared_ptr<Station>& station)
 		"stationSend", station->Id(), station->Name()};
 }
 
-void SendSelection::CloseAll(const std::vector<std::shared_ptr<Station>>& stations)
-{
-	for (const auto& station : stations) if (station && !station->IsRemote())
-	{
-		station->FxSend.Close();
-		for (const auto& take : station->GetLoopTakes())
-		{
-			take->FxSend.Close();
-			for (const auto& loop : take->GetLoops()) loop->FxSend.Close();
-		}
-	}
-}
-
 static bool FeedsProgram(const audio::StereoRows& routes, unsigned bus)
 {
 	return bus < routes.size() && std::ranges::any_of(routes[bus], [](auto channel) { return channel < 2; });

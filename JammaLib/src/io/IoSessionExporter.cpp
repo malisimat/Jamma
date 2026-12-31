@@ -1234,6 +1234,7 @@ namespace io
         { appendError("Manifest commit failed (possible version collision); retry Save"); return result; }
         files.Committed = true;
         result.Path = std::move(reportedPath);
+        result.Controls = std::move(jam.Fx.Controls);
         result.Success = true;
         return result;
         }

@@ -4,6 +4,7 @@
 #include "gui/GuiStationControls.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include "../../../../Jamma/src/RigDefaultSave.h"
+#include "../../../../Jamma/src/StartupArguments.h"
 #include "audio/AudioHost.h"
 #include "engine/Station.h"
 #include "engine/PerformanceGroupService.h"
@@ -2105,6 +2106,41 @@ TEST_F(RigSnapshotTest, SuccessfulRigWriteKeepsCapturedRevisionDespiteDefaultUpd
 	EXPECT_TRUE((*created)->BeginExplicitRigSave());
 	(*created)->FinishExplicitRigSave();
 	(*created)->Shutdown();
+}
+
+TEST(StartupArgumentsTest, SelectsJamAndRigIndependentlyInEitherOrder)
+{
+	const wchar_t* rigOnly[] = { L"--rig", L"Stage setup.rig" };
+	const wchar_t* jamOnly[] = { L"--jam", L"Set.jam" };
+	const wchar_t* rigFirst[] = { L"--rig", rigOnly[1], L"--jam", jamOnly[1] };
+	const wchar_t* jamFirst[] = { L"--jam", jamOnly[1], L"--rig", rigOnly[1] };
+	const auto rig = StartupArguments::Parse(rigOnly);
+	const auto jam = StartupArguments::Parse(jamOnly);
+	ASSERT_TRUE(rig && jam);
+	EXPECT_TRUE(rig->Jam.empty());
+	EXPECT_TRUE(jam->Rig.empty());
+	EXPECT_EQ(std::filesystem::absolute(rigOnly[1]).wstring(), rig->Rig);
+	EXPECT_EQ(std::filesystem::absolute(jamOnly[1]).wstring(), jam->Jam);
+	for (const auto& both : {StartupArguments::Parse(rigFirst), StartupArguments::Parse(jamFirst)})
+	{
+		ASSERT_TRUE(both);
+		EXPECT_EQ(rig->Rig, both->Rig);
+		EXPECT_EQ(jam->Jam, both->Jam);
+	}
+}
+
+TEST(StartupArgumentsTest, RejectsMissingEmptyUnknownAndRepeatedOptions)
+{
+	const wchar_t* missing[] = { L"--rig" };
+	const wchar_t* empty[] = { L"--rig", L"" };
+	const wchar_t* unknown[] = { L"--other", L"a.rig" };
+	const wchar_t* repeated[] = { L"--rig", L"a.rig", L"--rig", L"b.rig" };
+	const wchar_t* flag[] = { L"--jam", L"--rig" };
+	EXPECT_FALSE(StartupArguments::Parse(missing));
+	EXPECT_FALSE(StartupArguments::Parse(empty));
+	EXPECT_FALSE(StartupArguments::Parse(unknown));
+	EXPECT_FALSE(StartupArguments::Parse(repeated));
+	EXPECT_FALSE(StartupArguments::Parse(flag));
 }
 
 TEST_F(RigSnapshotTest, SeamWindowCanChangeWithoutAcceptingOtherLifecycleSettings)

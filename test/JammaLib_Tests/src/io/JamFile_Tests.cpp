@@ -1595,18 +1595,18 @@ TEST(JamFile, PerformanceMixKeepsWetIdentityAndInvertedRange)
 	entry.State = JamFile::VstEntry::EncodeState({1,2,3});
 	entry.MidiEnabled = false;
 	fx.Enabled = true;
-	fx.Jobs[1] = {JamFile::KnobJob::Kind::Parameter, 0.7f, 0.1f, 81, "Cutoff", "vst3/test", "wet", "returnA"};
+	fx.Controls["offline"] = {JamFile::KnobJob::Kind::Parameter, 0.7f, 0.1f, 81, "Cutoff", "vst3/test", "wet", "returnA"};
 	jam->Master.Enabled = true;
 	auto& insert = jam->Master.Slots.emplace_back(entry);
 	insert.Id = "limiter";
-	fx.Jobs[2] = {JamFile::KnobJob::Kind::Parameter, 0.f, 1.f, 81, "Cutoff", "vst3/test", "limiter", "master"};
+	fx.Controls["desk"] = {JamFile::KnobJob::Kind::Parameter, 0.f, 1.f, 81, "Cutoff", "vst3/test", "limiter", "master"};
 	jam->Stations[0].FxSend = 0.4f;
 	std::stringstream bytes;
 	ASSERT_TRUE(JamFile::ToStream(*jam, bytes));
 	const auto parsed = JamFile::FromStream(std::stringstream(bytes.str()));
 	ASSERT_TRUE(parsed);
-	EXPECT_EQ(parsed->FormatMinor, 1u);
-	EXPECT_EQ(parsed->Fx.Jobs, fx.Jobs);
+	EXPECT_EQ(parsed->FormatMinor, 2u);
+	EXPECT_EQ(parsed->Fx.Controls, fx.Controls);
 	ASSERT_TRUE(parsed->Master.Enabled);
 	ASSERT_EQ(parsed->Master.Slots.size(), 1u);
 	EXPECT_EQ(parsed->Master.Slots[0].Id, "limiter");
@@ -1620,8 +1620,43 @@ TEST(JamFile, PerformanceMixKeepsWetIdentityAndInvertedRange)
 	ASSERT_EQ(parsed->Stations.size(), 1u);
 	EXPECT_FLOAT_EQ(parsed->Stations[0].FxSend, 0.4f);
 	auto bad = bytes.str();
-	const auto version = bad.find("1.1.0");
+	const auto version = bad.find("1.2.0");
 	ASSERT_NE(version, std::string::npos);
 	bad.replace(version, 5, "0.3.0");
 	EXPECT_FALSE(JamFile::FromStream(std::stringstream(bad)));
+}
+
+TEST(JamFile, SparsePerformanceBindingsWithoutAnImplicitSend)
+{
+	auto jam = JamFile::FromStream(std::stringstream(JamFile::DefaultJson));
+	ASSERT_TRUE(jam);
+	EXPECT_TRUE(jam->Fx.Controls.empty());
+	jam->Fx.FollowDepth = true;
+	std::stringstream empty;
+	ASSERT_TRUE(JamFile::ToStream(*jam, empty));
+	EXPECT_EQ(empty.str().find("\"bindings\""), std::string::npos);
+	ASSERT_TRUE(JamFile::FromStream(std::stringstream(empty.str())));
+	auto& controls = jam->Fx.Controls;
+	for (int i = 0; i < 32; ++i)
+		controls[std::to_string(i)] = {JamFile::KnobJob::Kind::FixedSend, 1, 0, 0, {}, {}, {}, "loop", "station", "take", "loop"};
+	auto& group = controls["band"];
+	group.Type = JamFile::KnobJob::Kind::StationGroup;
+	group.StationIds = {"drums", "keys"};
+	std::stringstream bytes;
+	ASSERT_TRUE(JamFile::ToStream(*jam, bytes));
+	const auto parsed = JamFile::FromStream(std::stringstream(bytes.str()));
+	ASSERT_TRUE(parsed);
+	EXPECT_EQ(parsed->Fx.Controls, controls);
+	group.StationIds = {"keys", "keys"};
+	EXPECT_FALSE(JamFile::ToStream(*jam, bytes));
+	group.StationIds = {"keys"};
+	EXPECT_FALSE(JamFile::ToStream(*jam, bytes));
+	controls.erase("band");
+	auto bad = bytes.str();
+	const auto binding = bad.find(R"("id":"1")", bad.find("\"bindings\""));
+	ASSERT_NE(binding, std::string::npos);
+	bad[binding + 6] = '0';
+	EXPECT_FALSE(JamFile::FromStream(std::stringstream(bad)));
+	controls["1"].TakeId.clear();
+	EXPECT_FALSE(JamFile::ToStream(*jam, bytes));
 }
