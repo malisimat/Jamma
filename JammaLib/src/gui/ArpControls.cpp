@@ -901,7 +901,7 @@ void ArpControls::Init(resources::ResourceLib& lib, bool force)
 		_learning = std::make_shared<Shortcut>(p);
 		_learning->Init();
 		GuiButtonParams close;
-		close.Size = close.MinSize = {CloseSize, CloseSize};
+		close.Size = close.MinSize = {ToolHeight, ToolHeight};
 		close.Texture = "trigger_close";
 		close.OverTexture = "trigger_close_over";
 		_close = std::make_shared<Shortcut>(close);
@@ -970,8 +970,8 @@ utils::Rect2d ArpControls::LessonBounds(utils::Size2d viewport)
 utils::Rect2d ArpControls::LessonCloseBounds(utils::Size2d viewport)
 {
 	const auto grid = LessonBounds(viewport);
-	const int top = std::min(static_cast<int>(viewport.Height), grid.Top + CloseSize + 4);
-	return {grid.Right - CloseSize, top - CloseSize, grid.Right, top};
+	const int top = std::min(static_cast<int>(viewport.Height), grid.Top + ToolHeight + ToolGap);
+	return {grid.Right - ToolHeight, top - ToolHeight, grid.Right, top};
 }
 
 void ArpControls::DrawLesson(base::DrawContext& ctx, utils::Size2d size)
@@ -1029,10 +1029,13 @@ void ArpControls::DrawLesson(base::DrawContext& ctx, utils::Size2d size)
 			const float gate = static_cast<float>(step.GateAt(r, phrase.Gate));
 			shown = !shown || pending ? gate : std::lerp(shown, gate, blend);
 			const float stretch = pending ? 0.f : std::clamp((shown-25.f)/75.f, 0.f, 1.f);
-			// Velocity controls height. Leave space for length even at 32 columns.
-			const float diameter = std::min(cell, span*.65f) * (.4f + .5f*(velocity-1)/126);
+			// At full size the velocity presets are 5, 8 and 11 px tall. Reserve width for gate length.
+			// Keep at least 2, 3 and 4 px for the presets on narrow 32-step grids.
+			const float scale = std::min(cell, std::max(4.5f, span*.65f));
+			const float diameter = scale * (.18f + .72f*(velocity-1)/126);
 			const int d = std::max(1, int(std::round(diameter)));
-			const int width = int(std::round(std::lerp(float(d), float(span), stretch)));
+			const float shortWidth = std::min(float(d), span*.65f);
+			const int width = int(std::round(std::lerp(shortWidth, float(span), stretch)));
 			const float radius = std::lerp(d*.5f, std::min(2.5f, d*.25f), stretch);
 			const int cy = y + h*(2*int(r)+3)/24;
 			_art[pending ? 1 : 0]->Paint(ctx, left+(right-left-width+1)/2, cy-d/2,
@@ -1061,7 +1064,7 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 		// Keep Finish clickable when the pinned rack moves under the lesson.
 		if (!_gridBounds.IsEmpty())
 		{
-			const utils::Rect2d panel{_gridBounds.Left, _gridBounds.Bottom - KeyStripHeight - DivisionHeight,
+			const utils::Rect2d panel{_gridBounds.Left, _gridBounds.Bottom - KeyStripHeight - ToolGap - ToolHeight,
 				_gridBounds.Right, _closeBounds.Top};
 			if (!panel.Intersected({x, y, x + w, y + h}).IsEmpty())
 			{
@@ -1179,27 +1182,27 @@ void ArpControls::LayoutTools()
 	if (!bus) return;
 	const int left = _gridBounds.Left, width = _gridBounds.Right - left;
 	int x = left;
-	const int slot = std::min(32, (width - CloseSize - 40) / 4);
+	const int slot = std::min(32, (width - ToolHeight - 40) / 4);
 	const auto add = [&](Command command, unsigned value = 0) {
 		if (slot >= 16)
-			_tools.push_back({x, _closeBounds.Bottom, slot - 2, CloseSize, command, value});
+			_tools.push_back({x, _closeBounds.Bottom, slot - 2, ToolHeight, command, value});
 		x += slot;
 	};
-	const int bottom = _gridBounds.Bottom - KeyStripHeight - DivisionHeight;
+	const int bottom = _gridBounds.Bottom - KeyStripHeight - ToolGap - ToolHeight;
 	const int divisionWidth = std::min(100, width);
 	const int presetWidth = std::min(32, (width - divisionWidth - 4) / 3);
 	if (presetWidth >= 16)
 	{
 		int presetX = left;
-		for (unsigned velocity : {48u, 100u, 127u})
+		for (unsigned velocity : {48u, midi::ArpStep::MediumVelocity, 127u})
 		{
-			_tools.push_back({presetX, bottom, presetWidth, DivisionHeight, Command::Velocity, velocity});
+			_tools.push_back({presetX, bottom, presetWidth - 2, ToolHeight, Command::Velocity, velocity});
 			presetX += presetWidth;
 		}
 	}
-	_tools.push_back({_gridBounds.Right - divisionWidth, bottom, divisionWidth, DivisionHeight, Command::Division, 0});
+	_tools.push_back({_gridBounds.Right - divisionWidth, bottom, divisionWidth, ToolHeight, Command::Division, 0});
 	if (Input(row)) add(Command::Learn, _input != nullptr);
-	if (width >= 64) _tools.push_back({_closeBounds.Left - 38, _closeBounds.Bottom, 34, CloseSize, Command::Length, GridPattern().Count});
+	if (width >= 64) _tools.push_back({_closeBounds.Left - 38, _closeBounds.Bottom, 34, ToolHeight, Command::Length, GridPattern().Count});
 	if (!Viewing()) return;
 	const auto pattern = row.Current();
 	if (pattern)
@@ -1262,8 +1265,8 @@ void ArpControls::DrawTools(base::DrawContext& ctx, utils::Position2d cursor)
 		const int x = t.X + t.W/2, y = t.Y + t.H/2;
 		const bool over = utils::Rect2d{t.X,t.Y,t.X+t.W,t.Y+t.H}.Contains(cursor);
 		const auto ink = over ? glm::vec3(1.f) : pale;
-		if (t.Action != Command::Division)
-			flat.Paint(ctx,t.X,t.Y,t.W-1,t.H,dark,over ? 1.f : .89f,4);
+		const bool dragging = t.Action == Command::Division && _drag && _drag->StartDivision;
+		flat.Paint(ctx,t.X,t.Y,t.W-1,t.H,dark,over || dragging ? 1.f : .89f,4);
 		switch (t.Action)
 		{
 		case Command::Learn:
@@ -1307,14 +1310,9 @@ void ArpControls::DrawTools(base::DrawContext& ctx, utils::Position2d cursor)
 		}
 		case Command::Division:
 		{
-			// Match the local DIV handle in the Ctrl overlay.
-			const bool active = over || (_drag && _drag->StartDivision);
-			if (t.W < 5) break;
-			flat.Paint(ctx,t.X,t.Y,t.W,t.H,coral,active ? 1.f : .88f,6);
-			flat.Paint(ctx,t.X+2,t.Y+2,t.W-4,t.H-4,coral * (active ? .46f : .3f),1,4);
-			_divisionLabel->SetPosition({t.X, y - 12});
-			_divisionLabel->SetSize({static_cast<unsigned>(t.W), 24});
-			_divisionLabel->SetTextColor(glm::vec3(1.f));
+			_divisionLabel->SetPosition({t.X, t.Y});
+			_divisionLabel->SetSize({static_cast<unsigned>(t.W), ToolHeight});
+			_divisionLabel->SetTextColor(over || dragging ? glm::vec3(1.f) : mint);
 			_divisionLabel->SetString(std::string("DIV ") + MidiQuantisation::FractionLabel(fraction));
 			_divisionLabel->Draw(ctx);
 			break;
@@ -1364,7 +1362,7 @@ void ArpControls::LayoutLiveButtons(utils::Size2d size, utils::Rect2d sourceStri
 				y + h > int(size.Height) - gap || !bounds.Intersected(sourceStrip).IsEmpty() ||
 				!bounds.Intersected(selection).IsEmpty()) return false;
 			if (!_gridBounds.IsEmpty() && !bounds.Intersected({_gridBounds.Left,
-				_gridBounds.Bottom - KeyStripHeight - DivisionHeight, _gridBounds.Right, _closeBounds.Top}).IsEmpty()) return false;
+				_gridBounds.Bottom - KeyStripHeight - ToolGap - ToolHeight, _gridBounds.Right, _closeBounds.Top}).IsEmpty()) return false;
 			if (_button && !bounds.Intersected({_button->X, _button->Y,
 				_button->X + _button->W, _button->Y + _button->H}).IsEmpty()) return false;
 			return std::ranges::none_of(_hits, [&](const Hit& hit) {

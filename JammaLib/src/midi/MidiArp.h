@@ -8,6 +8,7 @@ namespace midi
 {
 	struct ArpStep
 	{
+		static constexpr unsigned MediumVelocity = 80;
 		std::uint16_t Mask = 0;
 		std::array<std::uint8_t, 11> Velocity{};
 		// Zero follows the phrase gate. Overrides belong to a single rank.

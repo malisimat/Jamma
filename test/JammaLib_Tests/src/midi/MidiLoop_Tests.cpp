@@ -804,7 +804,7 @@ TEST(MidiLoop, ArpGridTogglesRanksWithoutMovingRestsOrHeldShapes) {
 	ASSERT_TRUE(lesson.Finish().Valid());
 	EXPECT_EQ(32u, lesson.Draft.Count);
 	EXPECT_EQ(0, lesson.Draft.Steps[30].Mask);
-	EXPECT_EQ(100, lesson.Draft.Steps[31].Velocity[1]);
+	EXPECT_EQ(80, lesson.Draft.Steps[31].Velocity[1]);
 	EXPECT_TRUE(lesson.ToggleCell(31, 0));
 	EXPECT_EQ(32u, lesson.Draft.Count);
 	EXPECT_EQ(0, lesson.Draft.Steps[31].Mask);
@@ -850,7 +850,7 @@ TEST(LiveArp, RetriggersOnTheGridAfterPedalUpAndMatchesRecordedPlayback)
 	test::MidiLoopCapturingOutputSink sink;
 	player.Begin({0, 400}, 0, 0xffff, sink);
 	std::vector<midi::ArpCompiler::Input> input{
-		{MidiEvent::MakeNoteOn(30, 2, 60, 80), 1}, {MidiEvent::MakeNoteOn(37, 2, 64, 80), 2},
+		{MidiEvent::MakeNoteOn(30, 2, 60, 127), 1}, {MidiEvent::MakeNoteOn(37, 2, 64, 48), 2},
 		{{55, 0xb2, 64, 127}, 0}, {MidiEvent::MakeNoteOff(160, 2, 60), 1},
 		{MidiEvent::MakeNoteOff(180, 2, 64), 2}, {{221, 0xb2, 64, 0}, 0},
 		{MidiEvent::MakeNoteOn(230, 2, 72, 80), 3}, {MidiEvent::MakeNoteOff(360, 2, 72), 3}
@@ -878,6 +878,8 @@ TEST(LiveArp, RetriggersOnTheGridAfterPedalUpAndMatchesRecordedPlayback)
 	{
 		EXPECT_EQ(voices[i].Attack.sampleOffset, sink.events[i*2].event.sampleOffset);
 		EXPECT_EQ(voices[i].Attack.data1, sink.events[i*2].event.data1);
+		EXPECT_EQ(80, sink.events[i*2].event.data2);
+		EXPECT_EQ(voices[i].Attack.data2, sink.events[i*2].event.data2);
 		EXPECT_EQ(voices[i].Attack.sampleOffset + voices[i].Duration, sink.events[i*2+1].event.sampleOffset);
 	}
 }
@@ -930,7 +932,7 @@ TEST(MidiLoop, ArpIndividualGateClickCreatesThenCyclesAndResets)
 	{
 		ASSERT_TRUE(lesson.ToggleCell(0, 2, true));
 		EXPECT_EQ(gate, step.Gate[1]);
-		EXPECT_EQ(100, step.Velocity[1]);
+		EXPECT_EQ(80, step.Velocity[1]);
 	}
 	lesson.Draft.CycleGate();
 	EXPECT_FALSE(lesson.Draft.HasOverrides());

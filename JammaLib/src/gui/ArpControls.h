@@ -148,10 +148,10 @@ namespace gui
 				Draw(ctx);
 			}
 		};
-		static constexpr int CloseSize = 24;
+		static constexpr int ToolHeight = 24;
 		std::shared_ptr<Shortcut> _shortcut, _learning, _close;
-		static constexpr int DivisionHeight = 28;
-		std::uint8_t _drawVelocity = 100;
+		static constexpr int ToolGap = 4;
+		std::uint8_t _drawVelocity = midi::ArpStep::MediumVelocity;
 		std::array<std::shared_ptr<Shape>, 2> _art;
 		std::shared_ptr<GuiLabel> _arpLabel, _liveLabel, _lengthLabel, _divisionLabel;
 		std::vector<Tool> _tools;

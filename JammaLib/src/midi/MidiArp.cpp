@@ -86,7 +86,7 @@ bool ArpLesson::ToggleCell(unsigned column, unsigned row, bool cycleGate) noexce
 	else
 	{
 		auto& velocity = step.Velocity[row - 1];
-		velocity = velocity ? 0 : 100;
+		velocity = velocity ? 0 : ArpStep::MediumVelocity;
 		step.Gate[row - 1] = 0;
 		step.Mask ^= static_cast<std::uint16_t>(1u << (row - 1));
 	}

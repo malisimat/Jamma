@@ -29,7 +29,7 @@ LiveArpSettings LiveArpSettings::Rising(const std::string& device)
 	for (unsigned i = 0; i < 3; ++i)
 	{
 		settings.Pattern.Steps[i].Mask = static_cast<std::uint16_t>(1u << i);
-		settings.Pattern.Steps[i].Velocity[i] = 100;
+		settings.Pattern.Steps[i].Velocity[i] = ArpStep::MediumVelocity;
 	}
 	return settings;
 }
