@@ -183,6 +183,11 @@ bool ArpControls::Active() const
 void ArpControls::Disarm()
 {
 	CancelDrag();
+	if (_target && _target->Live)
+	{
+		const auto pattern = _target->LiveSettings().Pattern;
+		if (!pattern.Count && pattern.Enabled) Change(*_target, std::nullopt);
+	}
 	if (Viewing())
 		for (const auto& [name, port] : _ports)
 			if (port->State() == Port::Choose) port->Cancel();
@@ -380,18 +385,25 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 	Refresh(stations);
 	RefreshLive(rig);
 	for (const auto& station : stations)
-		if (station && !station->IsRemote())
-			if (auto armed = station->LiveArpeggiator().Settings())
-			{
-				const auto route = std::ranges::find_if(_live, [&](const Target& t) { return t.Bus.lock() == station; });
-				if (route == _live.end()) station->LiveArpeggiator().Clear();
-				else if (route->Devices != armed->Devices)
-				{
-					auto updated = *armed;
-					updated.Devices = route->Devices;
-					station->LiveArpeggiator().Set(std::move(updated));
-				}
-			}
+	{
+		if (!station || station->IsRemote()) continue;
+		auto& arp = station->LiveArpeggiator();
+		const auto current = arp.Settings();
+		const auto route = std::ranges::find_if(_live, [&](const Target& t) { return t.Bus.lock() == station; });
+		if (route == _live.end())
+		{
+			if (current) arp.Clear();
+			continue;
+		}
+		// Track physical keys before the first click on Live ARP.
+		if (!current) arp.Set(route->LiveSettings());
+		else if (route->Devices != current->Devices)
+		{
+			auto updated = *current;
+			updated.Devices = route->Devices;
+			arp.Set(std::move(updated));
+		}
+	}
 	const auto& targets = _target && _target->Live ? _live : _rows;
 	// A visible grid need not own the keyboard. Keep the MIDI port free for
 	// playback until Learn is explicitly armed or a new stream needs a phrase.
@@ -763,6 +775,7 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 	{
 		if (action.State == actions::TouchAction::TOUCH_UP && action.Index == _drag->Button)
 		{
+			const bool cycle = right && !_drag->VelocityMoved;
 			if (Active() && _drag->VelocityMoved && _drag->Preview != _drag->Before)
 				_drawVelocity = _drag->Preview.Steps[_drag->Column].Velocity[_drag->Rank];
 			if (_drag->VelocityMoved && Viewing())
@@ -771,9 +784,10 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 				if (!_target->Live && _drag->Preview != _drag->Before && _target->Current() == _drag->Preview)
 					_edits.push_back(std::make_shared<Edit>(*_target, _drag->Before, _drag->Preview, *_mutex));
 			}
-			else if (Active() && _drag->Preview != _drag->Before)
+			else if (Active() && (cycle || _drag->Preview != _drag->Before))
 			{
 				_lesson.Draft = _drag->Preview;
+				if (cycle) _lesson.ToggleCell(_drag->Column, _drag->Rank + 1, true);
 				_source = Source::Grid;
 				ApplyCells();
 			}
@@ -827,18 +841,21 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 		{
 			const auto phrase = GridPattern();
 			if (row && col < phrase.Count && phrase.Steps[col].Velocity[row-1])
+			{
 				begin(col, row-1);
-			else if (Viewing() && !_target->Live && _source == Source::None && col < phrase.Count)
+				return true;
+			}
+			if (!row && Viewing() && !_target->Live && _source == Source::None && col < phrase.Count)
 			{
 				const auto row = *_target;
 				Start(row, false);
 				if (Active()) _replace = col;
 			}
-			return true;
+			if (!row) return true;
 		}
 		if (_source == Source::None) _lesson.Draft = GridPattern();
 		auto& draft = _lesson.Draft;
-		if ((action.Modifiers & base::Action::MODIFIER_ALT) && !_replace)
+		if (!right && (action.Modifiers & base::Action::MODIFIER_ALT) && !_replace)
 		{
 			if (col < draft.Count)
 			{
@@ -1139,7 +1156,7 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 			below -= static_cast<int>(vst->BottomExtension() + vst->BottomInset());
 		if (atStation)
 		{
-			// At Station depth the name occupies the spot just above the fader.
+			// Keep the recorded-stream shortcut above the station name.
 			const auto anchor = project(origin);
 			if (!anchor) return fit(width - w - gap, top - h - gap);
 			const auto offset = station->GlobalPosition();
@@ -1218,7 +1235,7 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 {
 	if (_drag && _drag->Button == 2) return "Velocity " +
 		std::to_string(_drag->Preview.Steps[_drag->Column].Velocity[_drag->Rank]);
-	if (_gridBounds.Contains(cursor)) return "Shift-click for length. Right-drag for velocity. Alt-click removes a column";
+	if (_gridBounds.Contains(cursor)) return "Right-click for length. Right-drag for velocity. Alt-click removes a column";
 	if (Active() && _closeBounds.Contains(cursor))
 		return Viewing() && !_replace ? "Close grid" : "Cancel edits (Esc)";
 	for (const auto& t : _tools)
@@ -1341,6 +1358,19 @@ void ArpControls::DrawShortcut(base::DrawContext& ctx, const Hit& hit, bool enab
 	label->Draw(ctx);
 }
 
+void ArpControls::LayoutStationLabel(const std::shared_ptr<Station>& station) const
+{
+	const auto rack = station->GetGuiRack();
+	const auto name = rack->StationLabel();
+	const auto fader = rack->GetMasterSlider();
+	if (!name || !fader) return;
+	const bool live = std::ranges::any_of(_live, [&](const Target& row) { return row.Bus.lock() == station; });
+	auto pos = name->Position();
+	pos.Y = fader->Position().Y + static_cast<int>(fader->GetSize().Height) + 6;
+	if (live) pos.Y += ButtonSize.Height + 6;
+	if (pos.Y != name->Position().Y) name->SetPosition(pos);
+}
+
 void ArpControls::LayoutLiveButtons(utils::Size2d size, utils::Rect2d sourceStrip, utils::Rect2d selection)
 {
 	_hits.clear();
@@ -1369,7 +1399,7 @@ void ArpControls::LayoutLiveButtons(utils::Size2d size, utils::Rect2d sourceStri
 				return !bounds.Intersected({hit.X, hit.Y, hit.X + w, hit.Y + h}).IsEmpty();
 			});
 		};
-		int y = name->GlobalPosition().Y + static_cast<int>(name->GetSize().Height) + gap;
+		int y = name->GlobalPosition().Y - h - gap;
 		if (!clear(y))
 		{
 			y = rack->GlobalPosition().Y - h - gap;

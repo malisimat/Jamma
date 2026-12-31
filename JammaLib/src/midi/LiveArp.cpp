@@ -9,11 +9,24 @@ struct LiveArpSettings::Keyboard
 {
 	struct Voice
 	{
-		std::bitset<128> Held, Sounding, Playing;
-		bool Pedal = false;
+		std::bitset<128> Held, Sounding, Playing, Direct;
+		bool Pedal = false, DirectPedal = false;
 		unsigned Step = 0, Column = 0;
 		std::array<std::uint8_t, 11> Pitch{};
 		std::uint32_t FirstAttack = 0;
+
+		// Retire dry ownership before the first gated attack. Keep the physical chord.
+		void ReleaseDirect(std::uint32_t start, std::uint8_t channel, IMidiOutputSink& sink) noexcept
+		{
+			if (Direct.any())
+			{
+				for (unsigned pitch = 0; pitch < 128; ++pitch)
+					if (Direct[pitch]) sink.OnEvent(0, MidiEvent::MakeNoteOff(start, channel, static_cast<std::uint8_t>(pitch)));
+				Direct.reset();
+			}
+			if (DirectPedal) sink.OnEvent(0, {start, static_cast<std::uint8_t>(0xb0 | channel), 64, 0});
+			DirectPedal = false;
+		}
 	};
 	std::array<Voice, 16> Channels{};
 	std::array<std::atomic<std::uint32_t>, 16> Attack{};
@@ -42,7 +55,7 @@ void LiveArp::Set(LiveArpSettings settings)
 	// Capture still needs a new revision for every change of phrase or grid.
 	const auto previous = Settings();
 	settings.Revision = ++_revision;
-	settings.InputRevision = previous && previous->Playing() && settings.Playing() &&
+	settings.InputRevision = previous &&
 		previous->Devices == settings.Devices && previous->Channel == settings.Channel
 		? previous->InputRevision : settings.Revision;
 	settings.TimingRevision = previous && settings.InputRevision == previous->InputRevision &&
@@ -63,7 +76,7 @@ void LiveArp::Clear()
 std::uint64_t LiveArp::InputRevision(std::string_view device, unsigned channel, unsigned* source) const noexcept
 {
 	const auto settings = _settings.borrow();
-	if (!settings || !settings->Playing() || (settings->Channel && settings->Channel != channel + 1)) return 0;
+	if (!settings || (settings->Channel && settings->Channel != channel + 1)) return 0;
 	const auto it = std::ranges::find(settings->Devices, device);
 	if (it == settings->Devices.end()) return 0;
 	if (source) *source = static_cast<unsigned>(it - settings->Devices.begin());
@@ -164,35 +177,45 @@ LiveArp::Clock LiveArp::Preview(std::uint32_t sample, unsigned rate) const noexc
 	return {beat ? MidiSampleDelta(sample, static_cast<std::uint32_t>(tap)) / beat : 0, beat};
 }
 
-void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMidiOutputSink& sink) noexcept
+void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMidiOutputSink& sink,
+	IMidiOutputSink* direct) noexcept
 {
 	_block = _settings.borrow();
 	const auto& settings = _block;
 	const auto epoch = _epoch.load();
-	const auto revision = settings && settings->Playing() && clock.SamplesPerBeat > 0
-		? (settings->InputRevision << 32) | epoch : 0;
+	const auto revision = settings ? (settings->InputRevision << 32) | epoch : 0;
 	const bool reset = revision != _active;
 	if (!revision && !_active) return;
+	const bool running = settings && settings->Playing() && clock.SamplesPerBeat > 0;
+	const bool restart = reset || running != _running;
+	_running = running;
 	for (unsigned ch = 0; ch < 16; ++ch)
-		if (reset || !(enabled & (1u << ch))) Release(ch, start, sink, true);
-	if (reset) { _offs = {}; _phaseRevision.store(0); }
+		if (restart || !(enabled & (1u << ch))) Release(ch, start, sink, true);
+	if (restart) { _offs = {}; _phaseRevision.store(0); }
 	_active = revision;
 	if (!_active) return;
 	const auto playing = (settings->Revision << 32) | epoch;
-	const bool edited = reset || playing != _playingRevision;
+	const bool edited = restart || playing != _playingRevision;
 	if (edited)
 	{
 		_playingRevision = playing;
 		_pattern = settings->Pattern;
-		if (!reset) ScheduleGates(start);
+		if (!restart && running) ScheduleGates(start);
 	}
 	for (auto& keyboard : *settings->_keyboards)
 		for (unsigned ch = 0; ch < 16; ++ch)
 		{
 			auto& channel = keyboard.Channels[ch];
 			if (reset || !(enabled & (1u << ch))) channel = {};
-			else if (edited) channel.Step = channel.Sounding.none() && _pattern.Retrigger ? 0 : channel.Step % _pattern.Count;
+			else if (restart)
+			{
+				channel.Playing.reset();
+				channel.Step = 0;
+				if (running && direct) channel.ReleaseDirect(start, static_cast<std::uint8_t>(ch), *direct);
+			}
+			else if (edited && running) channel.Step = channel.Sounding.none() && _pattern.Retrigger ? 0 : channel.Step % _pattern.Count;
 		}
+	if (!running) return;
 	const auto divisor = MidiQuantisation::Divisor(settings->Fraction);
 	_start = start;
 	_period = std::max(1.0, clock.SamplesPerBeat / divisor);
@@ -210,12 +233,13 @@ bool LiveArp::Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutput
 	if (!pedal && !event.IsNoteOn() && !event.IsNoteOff()) return false;
 	if (revision != _active || !_block || source >= _block->_keyboards->size()) return event.IsNoteOn() || (pedal && event.data2 >= 64);
 	auto& channel = (*_block->_keyboards)[source].Channels[event.Channel()];
-	// A key or pedal pressed before arming still belongs to direct delivery.
+	// Untracked releases still belong to direct delivery.
 	if ((pedal && event.data2 < 64 && !channel.Pedal) ||
 		(event.IsNoteOff() && !channel.Held[event.data1 & 127])) return false;
 	if (pedal)
 	{
 		channel.Pedal = event.data2 >= 64;
+		channel.DirectPedal = !_running && channel.Pedal;
 		if (!channel.Pedal) channel.Sounding = channel.Held;
 	}
 	else
@@ -223,8 +247,10 @@ bool LiveArp::Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutput
 		const auto pitch = event.data1 & 127;
 		if (channel.Sounding.none() && event.IsNoteOn()) channel.FirstAttack = event.sampleOffset;
 		channel.Held[pitch] = event.IsNoteOn();
+		channel.Direct[pitch] = !_running && event.IsNoteOn();
 		if (!channel.Pedal || event.IsNoteOn()) channel.Sounding[pitch] = event.IsNoteOn();
 	}
+	if (!_running) return false;
 	channel.Playing &= channel.Sounding;
 	Release(event.Channel(), event.sampleOffset, sink, false);
 	if (channel.Sounding.none() && _pattern.Retrigger) channel.Step = 0;
@@ -233,7 +259,7 @@ bool LiveArp::Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutput
 
 void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 {
-	if (!_active || !_block) return;
+	if (!_running || !_block) return;
 	while (_budget)
 	{
 		const auto at = _start + static_cast<std::uint32_t>(std::floor(_next + .5));
@@ -283,7 +309,7 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 
 void LiveArp::End(std::uint32_t until, IMidiOutputSink& sink) noexcept
 {
-	if (!_active || !_block) { _block.reset(); return; }
+	if (!_running || !_block) { _block.reset(); return; }
 	Advance(until, sink);
 	_sequence.fetch_add(1);
 	// Coherent capture receipt: next device frame, sub-frame fraction and next

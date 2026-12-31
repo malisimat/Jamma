@@ -928,9 +928,10 @@ TEST(MidiLoop, ArpIndividualGateClickCreatesThenCyclesAndResets)
 	EXPECT_EQ(2u, step.Mask);
 	EXPECT_EQ(75u, step.GateAt(1, lesson.Draft.Gate));
 	EXPECT_FALSE(step.HasOverrides());
-	for (unsigned gate : {25, 50, 100, 25})
+	for (unsigned gate : {100, 25, 50, 75, 100})
 	{
 		ASSERT_TRUE(lesson.ToggleCell(0, 2, true));
+		EXPECT_TRUE(lesson.Draft.Valid());
 		EXPECT_EQ(gate, step.Gate[1]);
 		EXPECT_EQ(80, step.Velocity[1]);
 	}
@@ -1019,6 +1020,50 @@ TEST(LiveArp, GateEditsKeepHeldChordsAndSeparateKeyboardReleases)
 	EXPECT_EQ(67, sink.events[6].event.data1);
 }
 
+TEST(LiveArp, FirstPlayableCellRepeatsHeldRankAfterRestOrBypass)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Pattern.Enabled = false;
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink, direct;
+	const auto revision = player.InputRevision("Keys", 0);
+	ASSERT_NE(0u, revision);
+	player.Begin({0, 400}, 0, 1, sink, &direct);
+	for (int pitch : {60, 64, 67})
+		EXPECT_FALSE(player.Accept(MidiEvent::MakeNoteOn(0, 0, pitch, 90), revision, sink));
+	player.End(50, sink);
+	settings.Pattern.Enabled = true;
+	player.Set(settings);
+	player.Begin({.125, 400}, 50, 1, sink, &direct);
+	player.End(120, sink);
+	ASSERT_EQ(3u, direct.events.size());
+	for (const auto& e : direct.events) EXPECT_TRUE(e.event.IsNoteOff());
+	ASSERT_EQ(1u, sink.events.size());
+	EXPECT_EQ(60, sink.events.front().event.data1);
+	EXPECT_EQ(100u, sink.events.front().event.sampleOffset);
+
+	// The editor publishes an all-rest grid as an empty live pattern.
+	settings.Pattern = {};
+	player.Set(settings);
+	player.Begin({.3, 400}, 120, 1, sink, &direct);
+	player.End(250, sink);
+	ASSERT_EQ(2u, sink.events.size());
+	EXPECT_TRUE(sink.events.back().event.IsNoteOff());
+	settings.Pattern.Count = 1;
+	settings.Pattern.Steps[0] = midi::LiveArpSettings::Rising("Keys").Pattern.Steps[1];
+	player.Set(settings);
+	player.Begin({.625, 400}, 250, 1, sink, &direct);
+	player.End(410, sink);
+	ASSERT_EQ(5u, sink.events.size());
+	EXPECT_EQ(3u, direct.events.size());
+	EXPECT_EQ(64, sink.events[2].event.data1);
+	EXPECT_EQ(300u, sink.events[2].event.sampleOffset);
+	EXPECT_TRUE(sink.events[3].event.IsNoteOff());
+	EXPECT_EQ(64, sink.events[4].event.data1);
+	EXPECT_EQ(400u, sink.events[4].event.sampleOffset);
+}
+
 TEST(LiveArp, IndependentKeyboardsCaptureTheirOwnPhaseDuringGateEdit)
 {
 	midi::LiveArp player;
@@ -1042,7 +1087,7 @@ TEST(LiveArp, IndependentKeyboardsCaptureTheirOwnPhaseDuringGateEdit)
 	EXPECT_EQ(1u, player.Capture(*armed, 0, 120, "Pads").StartStep);
 	settings.Pattern = {};
 	player.Set(settings);
-	EXPECT_EQ(0u, player.InputRevision("Keys", 0));
+	EXPECT_EQ(revision, player.InputRevision("Keys", 0));
 	player.Begin({.3, 400}, 120, 1, sink);
 	player.End(400, sink);
 	ASSERT_EQ(4u, sink.events.size());

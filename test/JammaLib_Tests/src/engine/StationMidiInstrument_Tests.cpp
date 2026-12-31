@@ -62,6 +62,35 @@ TEST(StationMidiInstrument, LiveArpArmingRetainsDirectReleasesAndFiltersByKeyboa
 	EXPECT_EQ(67, plugin->Events.back().data1);
 }
 
+TEST(StationMidiInstrument, LiveArpTakesOverDirectChordAndSustain)
+{
+	auto station = MakeStation("arp");
+	auto plugin = AddPlugin(station, L"fake-live.dll");
+	auto& arp = station->LiveArpeggiator();
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Pattern.Enabled = false;
+	arp.Set(settings);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(0, 0, 60, 70), "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi({1, 0xb0, 64, 127}, "Keys"));
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(2, 0, 64, 70), "Keys"));
+	RenderStationBlock(station, 0);
+	ASSERT_EQ(3u, plugin->Events.size());
+	settings.Pattern.Enabled = true;
+	arp.Set(settings);
+	arp.Tap(128, 400);
+	RenderStationBlock(station, 128);
+	ASSERT_EQ(9u, plugin->Events.size());
+	EXPECT_TRUE(plugin->Events[3].IsNoteOff());
+	EXPECT_TRUE(plugin->Events[4].IsNoteOff());
+	EXPECT_EQ(64, plugin->Events[5].data1);
+	EXPECT_EQ(0, plugin->Events[5].data2);
+	EXPECT_TRUE(plugin->Events[6].IsNoteOn());
+	EXPECT_EQ(60, plugin->Events[6].data1);
+	EXPECT_TRUE(plugin->Events[7].IsNoteOff());
+	EXPECT_TRUE(plugin->Events[8].IsNoteOn());
+	EXPECT_EQ(64, plugin->Events[8].data1);
+}
+
 TEST(CaptureHistory, LiveArpReplaysPedalHeldKeysWithoutChangingOrdinaryCapture)
 {
 	midi::CaptureHistory history;

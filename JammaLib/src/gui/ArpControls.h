@@ -64,6 +64,7 @@ namespace gui
 		void Draw(base::DrawContext&, utils::Size2d, utils::Position2d, const std::shared_ptr<midi::MidiLoop>& editor,
 			int top, base::SelectDepth, const glm::mat4& view, bool suppressed,
 			utils::Rect2d sourceStrip = {}, utils::Rect2d selection = {});
+		void LayoutStationLabel(const std::shared_ptr<engine::Station>& station) const;
 		void LayoutLiveButtons(utils::Size2d, utils::Rect2d sourceStrip, utils::Rect2d selection);
 		std::string Feedback(utils::Position2d cursor) const;
 		void Init(resources::ResourceLib&, bool force);

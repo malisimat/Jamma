@@ -260,11 +260,12 @@ namespace midi
 		class LiveArpSink final : public IMidiOutputSink
 		{
 		public:
-			explicit LiveArpSink(const PreparedState& state) : _state(state) {}
+			explicit LiveArpSink(const PreparedState& state, bool arp = true) : _state(state), _arp(arp) {}
 			void OnEvent(unsigned, const MidiEvent& event) noexcept override
-			{ _DispatchLiveMidi(_state, event, false, 0, true); }
+			{ _DispatchLiveMidi(_state, event, false, 0, _arp); }
 		private:
 			const PreparedState& _state;
+			bool _arp;
 		};
 		class MidiPlaybackSink final : public midi::IMidiOutputSink
 		{

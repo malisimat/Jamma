@@ -1249,9 +1249,9 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 					static_cast<std::uint8_t>(slot / 128u), static_cast<std::uint8_t>(slot % 128u)), true);
 		}
 	}
-	LiveArpSink arpSink(state);
+	LiveArpSink arpSink(state), directSink(state, false);
 	if (membershipRemoving.load(std::memory_order_acquire)) Arp.Silence();
-	Arp.Begin(clock, blockStartSample, state.EnabledChannels, arpSink);
+	Arp.Begin(clock, blockStartSample, state.EnabledChannels, arpSink, &directSink);
 	auto releaseSlotBudget = static_cast<unsigned int>(midi::MidiNote::TotalNoteSlots);
 	for (auto dispatched = 0u; dispatched < MaxLiveMidiEventsPerBlock; ++dispatched)
 	{

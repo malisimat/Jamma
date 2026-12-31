@@ -4,6 +4,12 @@
 
 using namespace midi;
 
+struct ArpGate
+{
+	static bool Valid(unsigned gate) noexcept { return gate && gate <= 100 && gate % 25 == 0; }
+	static std::uint8_t Next(unsigned gate) noexcept { return static_cast<std::uint8_t>(gate % 100 + 25); }
+};
+
 bool ArpStep::HasOverrides() const noexcept
 {
 	return std::ranges::any_of(Gate, [](auto gate) { return gate != 0; });
@@ -18,7 +24,7 @@ bool ArpPattern::HasOverrides() const noexcept
 
 void ArpPattern::CycleGate() noexcept
 {
-	Gate = Gate % 100 + 25;
+	Gate = ArpGate::Next(Gate);
 	for (auto& step : Steps) step.Gate.fill(0);
 }
 
@@ -28,14 +34,14 @@ bool ArpStep::Valid() const noexcept
 	for (unsigned i = 0; i < Velocity.size(); ++i)
 	{
 		if (Velocity[i] > 127 || (Velocity[i] != 0) != ((Mask & (1u << i)) != 0)) return false;
-		if (Gate[i] && (!Velocity[i] || (Gate[i] != 25 && Gate[i] != 50 && Gate[i] != 100))) return false;
+		if (Gate[i] && (!Velocity[i] || !ArpGate::Valid(Gate[i]))) return false;
 	}
 	return true;
 }
 
 bool ArpPattern::Valid() const noexcept
 {
-	if (StartStep >= Count || FirstCellDelay > 1000000 || Count > Steps.size() || !Gate || Gate > 100 || Gate % 25) return false;
+	if (StartStep >= Count || FirstCellDelay > 1000000 || Count > Steps.size() || !ArpGate::Valid(Gate)) return false;
 	bool audible = false;
 	for (unsigned i = 0; i < Count; ++i)
 	{
@@ -81,7 +87,7 @@ bool ArpLesson::ToggleCell(unsigned column, unsigned row, bool cycleGate) noexce
 	else if (cycleGate && step.Velocity[row - 1])
 	{
 		const auto gate = step.GateAt(row - 1, Draft.Gate);
-		step.Gate[row - 1] = gate == 25 ? 50 : gate == 50 ? 100 : 25;
+		step.Gate[row - 1] = ArpGate::Next(gate);
 	}
 	else
 	{

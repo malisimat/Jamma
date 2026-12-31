@@ -51,7 +51,8 @@ namespace midi
 
 		void Tap(std::uint32_t sample, unsigned beat) noexcept;
 		Clock Preview(std::uint32_t sample, unsigned rate) const noexcept;
-		void Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMidiOutputSink& sink) noexcept;
+		void Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMidiOutputSink& sink,
+			IMidiOutputSink* direct = nullptr) noexcept;
 		bool Accept(const MidiEvent& event, std::uint64_t revision, IMidiOutputSink& sink, unsigned source = 0) noexcept;
 		void Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept;
 		void End(std::uint32_t until, IMidiOutputSink& sink) noexcept;
@@ -73,6 +74,7 @@ namespace midi
 		std::array<std::bitset<128>, 16> _playing{};
 		ArpPattern _pattern;
 		std::uint64_t _active = 0, _playingRevision = 0;
+		bool _running = false;
 		double _next = 0, _period = 0;
 		std::uint32_t _start = 0, _cellStart = 0, _cellLength = 0;
 		std::array<std::optional<std::uint32_t>, 4> _offs{};

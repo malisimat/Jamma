@@ -598,6 +598,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	for (const auto& station : stations)
 		if (auto label = station->GetGuiRack()->StationLabel())
 		{
+			_arp.LayoutStationLabel(station);
 			if (_popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting) label->Cancel();
 			label->Update(station->Name(), presentation.RigRevision, presentation.CtrlHeld,
 				!station->IsRemote() && !_popupManager.IsOpen() && !_editor->IsEngaged() && !presentation.StationChangePending && !presentation.RigSaveInProgress,

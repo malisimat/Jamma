@@ -875,6 +875,7 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	const auto slider = rack->GetMasterSlider();
 	const auto name = rack->StationLabel();
 	ASSERT_TRUE(slider && name);
+	arp.LayoutStationLabel(right);
 	auto click = [&](utils::Position2d position, int button = 0) {
 		arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {1600, 1200}, 1150);
 		arp.LayoutLiveButtons({1600, 1200}, {}, {});
@@ -888,11 +889,13 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 		return handled;
 	};
 	const utils::Position2d centre{slider->GlobalPosition().X + int(slider->GetSize().Width)/2,
-		name->GlobalPosition().Y + int(name->GetSize().Height) + 24};
+		name->GlobalPosition().Y - 24};
+	EXPECT_GT(centre.Y - 18, slider->GlobalPosition().Y + int(slider->GetSize().Height));
 	ASSERT_TRUE(click(centre));
 	ASSERT_TRUE(right->LiveArpeggiator().Settings());
 	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
-	EXPECT_FALSE(left->LiveArpeggiator().Settings());
+	ASSERT_TRUE(left->LiveArpeggiator().Settings());
+	EXPECT_FALSE(left->LiveArpeggiator().Settings()->Pattern.Enabled);
 	ASSERT_TRUE(keys->Divert({0, 0xb0, 81, 127}, 7));
 	ASSERT_TRUE(keys->Divert({0, 0xb0, 81, 0}, 7));
 	pump();
@@ -905,8 +908,9 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	const auto close = gui::ArpControls::LessonCloseBounds({1600, 1200});
 	const utils::Position2d learn{grid.Left + 5, close.Bottom + 5};
 	// The fourth quarter of the grid is the spare column for a three-step phrase.
-	ASSERT_TRUE(click({grid.Left + 260, grid.Top - 3}));
+	ASSERT_TRUE(click({grid.Left + 260, grid.Top - 3}, 2));
 	EXPECT_EQ(4u, right->LiveArpeggiator().Settings()->Pattern.Count);
+	EXPECT_FALSE(right->LiveArpeggiator().Settings()->Pattern.HasOverrides());
 	EXPECT_EQ(1024u, right->LiveArpeggiator().Settings()->Pattern.Steps[3].Mask);
 	actions::TouchAction remove;
 	remove.Position = {grid.Left+90, grid.Top-3};
@@ -960,6 +964,8 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	ASSERT_TRUE(arp.Touch(edit));
 	edit.State = actions::TouchAction::TOUCH_UP;
 	ASSERT_TRUE(arp.Touch(edit));
+	EXPECT_EQ(100, right->LiveArpeggiator().Settings()->Pattern.Steps[0].Gate[10]);
+	ASSERT_TRUE(click(edit.Position, 2));
 	EXPECT_EQ(25, right->LiveArpeggiator().Settings()->Pattern.Steps[0].Gate[10]);
 	EXPECT_EQ(0, right->LiveArpeggiator().Settings()->Pattern.Steps[0].Gate[0]);
 	ASSERT_TRUE(click({grid.Left + 36, close.Bottom + 5}));
@@ -1005,6 +1011,21 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	EXPECT_TRUE(click(moved));
 	EXPECT_FALSE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
 	EXPECT_TRUE(click(moved, 2));
+	EXPECT_FALSE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
+	ASSERT_TRUE(click(moved));
+	arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {1600, 1200}, 1150);
+	actions::TouchAction length;
+	length.Position = {close.Left - 20, close.Bottom + 8};
+	ASSERT_TRUE(arp.Touch(length));
+	actions::TouchMoveAction move;
+	move.IsRelative = true;
+	move.RelativeDelta.Y = -40;
+	ASSERT_TRUE(arp.Move(move));
+	length.State = actions::TouchAction::TOUCH_UP;
+	ASSERT_TRUE(arp.Touch(length));
+	EXPECT_EQ(0u, right->LiveArpeggiator().Settings()->Pattern.Count);
+	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
+	ASSERT_TRUE(click({close.Left + 2, close.Bottom + 2}));
 	EXPECT_FALSE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
 }
 
