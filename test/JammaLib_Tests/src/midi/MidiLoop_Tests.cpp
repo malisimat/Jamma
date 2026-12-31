@@ -1000,16 +1000,21 @@ TEST(LiveArp, GateEditsKeepHeldChordsAndSeparateKeyboardReleases)
 	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOff(10, 0, 60), revision, sink));
 	ASSERT_TRUE(player.Accept(MidiEvent::MakeNoteOn(10, 0, 60, 90), revision, sink));
 	player.End(110, sink);
-	ASSERT_EQ(3u, sink.events.size());
-	EXPECT_EQ(25u, sink.events[1].event.sampleOffset);
-	EXPECT_EQ(64, sink.events[2].event.data1);
+	ASSERT_EQ(5u, sink.events.size());
+	EXPECT_TRUE(sink.events[0].event.IsNoteOn());
+	EXPECT_TRUE(sink.events[1].event.IsNoteOn());
+	EXPECT_TRUE(sink.events[2].event.IsNoteOff());
+	EXPECT_EQ(25u, sink.events[2].event.sampleOffset);
+	EXPECT_EQ(64, sink.events[3].event.data1);
+	EXPECT_EQ(64, sink.events[4].event.data1);
 	settings.Pattern.Gate = 100;
 	player.Set(settings);
 	player.Begin({.275, 400}, 110, 1, sink);
 	player.End(205, sink);
-	ASSERT_EQ(5u, sink.events.size());
-	EXPECT_EQ(200u, sink.events[3].event.sampleOffset);
-	EXPECT_EQ(67, sink.events[4].event.data1);
+	ASSERT_EQ(7u, sink.events.size());
+	EXPECT_TRUE(sink.events[5].event.IsNoteOff());
+	EXPECT_EQ(200u, sink.events[5].event.sampleOffset);
+	EXPECT_EQ(67, sink.events[6].event.data1);
 }
 
 TEST(LiveArp, IndependentKeyboardsCaptureTheirOwnPhaseDuringGateEdit)

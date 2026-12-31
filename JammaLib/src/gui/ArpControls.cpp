@@ -150,6 +150,9 @@ bool ArpControls::Active() const
 
 void ArpControls::Disarm()
 {
+	if (Viewing())
+		for (const auto& [name, port] : _ports)
+			if (port->State() == Port::Choose) port->Cancel();
 	if (_input) _input->Cancel();
 	for (auto& teacher : _teachers) teacher.Input->Cancel();
 	_teachers.clear();
@@ -158,6 +161,7 @@ void ArpControls::Disarm()
 	_input.reset();
 	_target.reset();
 	_drag.reset();
+	_displayGate = {};
 	_tools.clear();
 	_stayOpen = false;
 	_replace.reset();
@@ -924,6 +928,11 @@ void ArpControls::DrawLesson(base::DrawContext& ctx, utils::Size2d size)
 	const int x = grid.Left, y = grid.Bottom, w = grid.Right - x, h = grid.Top - y;
 	const auto phrase = GridPattern();
 	const int cols = _columns;
+	const auto now = std::chrono::steady_clock::now();
+	const auto elapsed = std::chrono::duration<float>(now - _lastGridFrame).count();
+	_lastGridFrame = now;
+	// Ease the gate itself so an interrupted change resumes from the visible shape.
+	const float blend = 1.f - std::exp(-elapsed / .045f);
 	const glm::vec3 pale{.88f,.91f,1.f};
 	const std::array<glm::vec3, 12> colors{{
 		{.36f,1,.76f},{.23f,.94f,.9f},{.24f,.82f,1},{.32f,.66f,1},{.5f,.53f,1},
@@ -958,21 +967,25 @@ void ArpControls::DrawLesson(base::DrawContext& ctx, utils::Size2d size)
 			const int width = std::max(2, int(cell*.58f));
 			flat.Paint(ctx, cx-width/2, y+h/24-1, width, 3, pale, alpha, 1);
 		}
-		for (unsigned r = 0; r < 11; ++r)
-			if (const auto velocity = step.Velocity[r])
-			{
-				const int d = std::max(1, int(std::round(cell * (.4f + .5f*(velocity-1)/126))));
-				const int cy = y + h*(2*int(r)+3)/24;
-				_art[pending ? 1 : 0]->Paint(ctx, cx-d/2, cy-d/2, d, d, colors[r], alpha, d*.5f);
-				if (step.Gate[r])
-				{
-					// Dot size still shows velocity. A short underline marks a local gate.
-					const int span = std::clamp(w/cols - 2, 4, 28);
-					const int length = std::max(1, span*step.Gate[r]/100);
-					flat.Paint(ctx, cx-span/2, cy-h/24, span, 2, colors[r], .2f, 1);
-					flat.Paint(ctx, cx-span/2, cy-h/24, length, 2, colors[r], .95f, 1);
-				}
-			}
+		const int left = x + w*col/cols, right = x + w*(col+1)/cols;
+		const int span = std::max(1, right - left - (right-left >= 20 ? 6 : 2));
+		for (unsigned r = 0; r < step.Velocity.size(); ++r)
+		{
+			auto& shown = _displayGate[col][r];
+			const auto velocity = step.Velocity[r];
+			if (!velocity) { shown = 0; continue; }
+			const float gate = static_cast<float>(step.GateAt(r, phrase.Gate));
+			shown = !shown || pending ? gate : std::lerp(shown, gate, blend);
+			const float stretch = pending ? 0.f : std::clamp((shown-25.f)/75.f, 0.f, 1.f);
+			// Velocity controls height. Leave space for length even at 32 columns.
+			const float diameter = std::min(cell, span*.65f) * (.4f + .5f*(velocity-1)/126);
+			const int d = std::max(1, int(std::round(diameter)));
+			const int width = int(std::round(std::lerp(float(d), float(span), stretch)));
+			const float radius = std::lerp(d*.5f, std::min(2.5f, d*.25f), stretch);
+			const int cy = y + h*(2*int(r)+3)/24;
+			_art[pending ? 1 : 0]->Paint(ctx, left+(right-left-width+1)/2, cy-d/2,
+				width, d, colors[r], alpha, radius);
+		}
 	}
 }
 

@@ -269,7 +269,8 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 					{
 						channel.Pitch[rank - 1] = static_cast<std::uint8_t>(pitch);
 						channel.Playing.set(pitch);
-						if (_playing[ch][pitch]) continue;
+						// Match recorded stream delivery. Each device owns its attack
+						// velocity, and the last sounding owner sends the release.
 						_playing[ch].set(pitch);
 						sink.OnEvent(0, MidiEvent::MakeNoteOn(at, static_cast<std::uint8_t>(ch),
 							static_cast<std::uint8_t>(pitch), velocity));

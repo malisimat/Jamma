@@ -116,6 +116,8 @@ namespace gui
 		}
 		// Hit-test the last displayed cells even if queued notes extend the draft.
 		int _columns = 1;
+		std::array<std::array<float, 11>, 32> _displayGate{};
+		std::chrono::steady_clock::time_point _lastGridFrame{};
 		void Change(const Target&, const Pattern&);
 		bool _modal = false, _editor = false;
 		std::shared_ptr<Port> Input(const Target&) const;

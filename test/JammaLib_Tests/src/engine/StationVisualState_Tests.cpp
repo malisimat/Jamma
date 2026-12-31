@@ -913,7 +913,10 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	ASSERT_TRUE(click({close.Left + 2, close.Bottom + 2}));
 	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
 	EXPECT_TRUE(click(centre, 2));
+	ASSERT_TRUE(keys->Divert({0, 0xb0, 81, 127}, 7));
+	ASSERT_TRUE(keys->Divert({0, 0xb0, 81, 0}, 7));
 	EXPECT_TRUE(click({close.Left + 2, close.Bottom + 2}));
+	EXPECT_EQ(midi::ArpInput::Idle, keys->State());
 	rack->SetPosition({1150, 350});
 	EXPECT_FALSE(click(centre));
 	const auto moved = centre + utils::Position2d{200, 0};
