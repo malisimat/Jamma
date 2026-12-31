@@ -116,7 +116,7 @@ namespace engine
 			io::IoSessionLoader::SkipCounts* skipped = nullptr,
 			const io::IoSessionLoader::AssetResolver& resolveAsset = {},
 			io::IoSessionLoader::SkipCounts* recovered = nullptr,
-			unsigned int runtimeSampleRate = 0u);
+			const audio::AudioStreamParams& runtime = {});
 		
 		virtual void Draw(base::DrawContext& ctx) override;
 		virtual void Draw3d(base::DrawContext& ctx, unsigned int numInstances, base::DrawPass pass) override;

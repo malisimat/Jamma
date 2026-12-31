@@ -297,7 +297,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	std::function<bool(const io::RigFile&)> saveRig,
 	io::IoSessionLoader::PreparedMedia* preparedMedia,
 	io::IoSessionLoader::SkipCounts* skipped, const io::IoSessionLoader::AssetResolver& resolveAsset,
-	io::IoSessionLoader::SkipCounts* recovered, unsigned int runtimeSampleRate)
+	io::IoSessionLoader::SkipCounts* recovered, const audio::AudioStreamParams& runtime)
 {
 	std::cout << "[LOAD] Constructing scene for JAM '" << jamStruct.Name << "' with "
 		<< jamStruct.Stations.size() << " station descriptor(s) and " << rigStruct.Triggers.size()
@@ -315,7 +315,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	std::unique_lock candidateLifecycle(scene->_operation.LifecycleMutex());
 	scene->_operation.SetHardwarePreferenceSaver(std::move(saveRig));
 
-	const auto restoreRate = runtimeSampleRate ? runtimeSampleRate : scene->_CurrentSampleRate();
+	const auto restoreRate = runtime.SampleRate ? runtime.SampleRate : scene->_CurrentSampleRate();
 	auto loaded = IoSessionLoader::Reconstruct(jamStruct, rigStruct, dir, preparedMedia, resolveAsset, restoreRate);
 	if (skipped) *skipped = loaded.Skipped;
 	if (recovered) *recovered = loaded.Recovered;
@@ -418,14 +418,14 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 		for (const auto& take : station->GetLoopTakes())
 			if (!take->FinishMidiRestore()) return std::nullopt;
 	scene->_audioEngine->RestoreOutputGain(jamStruct.MasterOutputGain);
-	const auto restoreProgramRack = [&](auto& bus, auto& settings, const char* owner, unsigned otherDelay) {
-		const auto issue = bus.Restore(std::move(settings), restoreRate, rigStruct.User.Audio.BufSize,
-			rigStruct.User.Audio.NumChannelsOut, otherDelay);
-		if (!issue.empty()) scene->ReportRuntimeNotice(std::string(owner) + " rack unavailable", issue +
-			" The saved rack is retained. Open Global FX / Master with stereo audio available and click a slot to relink it, or Alt-click to remove it.");
-	};
-	restoreProgramRack(scene->_audioEngine->Fx, jamStruct.Fx, "Global FX (FX A)", 0);
-	restoreProgramRack(scene->_audioEngine->Master, jamStruct.Master, "Master", scene->_audioEngine->Fx.Latency());
+	// Give the final output rack priority if the saved pair exceeds the delay budget.
+	const auto block = runtime.SampleRate ? runtime.BufSize : rigStruct.User.Audio.BufSize;
+	// At cold start ASIO can select a different rate and channel count.
+	// Reserve the pair's history only once the actual geometry is known.
+	const auto outputs = runtime.SampleRate ? runtime.NumOutputChannels : 0u;
+	scene->_audioEngine->Master.Restore(std::move(jamStruct.Master), restoreRate, block, outputs);
+	scene->_audioEngine->Fx.Restore(std::move(jamStruct.Fx), restoreRate, block, outputs,
+		scene->_audioEngine->Master.Latency());
 	scene->_inputSubsystem->Knobs().BeginSession();
 	if (loaded.HasFrozenRacks) scene->CommitChanges(false);
 	scene->_PublishAudioStations();
@@ -2743,6 +2743,22 @@ void Scene::_InitAudioWithLifecycle(bool generatedRig, const audio::AsioInventor
 {
 	const bool applied = _operation.InitAudio(_networkService->GetController(), _quantisation.Clock(), generatedRig,
 		inventory, exactSelection, {_sceneMutex, _stations}, _ControlEffects(), playback);
+	// Report both saved-state and negotiated-format failures once, even offline.
+	const auto& fxIssue = _audioEngine->Fx.ParkedReason;
+	const auto& masterIssue = _audioEngine->Master.ParkedReason;
+	if (!fxIssue.empty() || !masterIssue.empty())
+	{
+		{
+			std::scoped_lock lock(_sceneMutex);
+			_inputSubsystem->Knobs().RackChanged();
+		}
+		if (!fxIssue.empty())
+			std::cout << "[LOAD][FX A] Saved rack bypassed and retained. " << fxIssue << std::endl;
+		if (!masterIssue.empty())
+			std::cout << "[LOAD][Master] Saved rack bypassed and retained. " << masterIssue << std::endl;
+		_workspace->SetSessionLoadStatus(fxIssue.empty() ? "Master rack bypassed" :
+			masterIssue.empty() ? "FX A rack bypassed" : "FX A and Master bypassed");
+	}
 	if (loadedSession && !_audioEngine->GetStreamParams().SampleRate) _operation.RequireExplicitAudioRecovery();
 	if (!applied) return;
 	CommitChanges(false); // Group SDK calls run at the next UI commit after lifecycle release.

@@ -120,6 +120,7 @@ void ProgramFx::ClearAfterDrain()
 	_rack.collect();
 	Automation.Reset();
 	Configuration = {};
+	ParkedReason.clear();
 	MonitorSend.SeedAfterDrain(0.f);
 	Trim.SeedAfterDrain(0.25118864f);
 	InputPeak = ReturnPeak = 0.f;
@@ -260,6 +261,7 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 
 void ProgramFx::_Install(std::shared_ptr<Rack> next, bool drained, bool pairing)
 {
+	ParkedReason.clear();
 	const auto latency = next->Latency;
 	if (auto prior = _rack.exchange(std::move(next)))
 		for (std::size_t i = 0; i < prior->Chain->NumPlugins(); ++i)
@@ -294,28 +296,74 @@ bool ProgramFx::_Configure(const std::shared_ptr<Rack>& current, unsigned rate, 
 	return true;
 }
 
-bool ProgramFx::ReconfigurePairAfterDrain(unsigned rate, unsigned block, unsigned channels)
+std::string ProgramFx::ReconfigurePairAfterDrain(unsigned rate, unsigned block, unsigned channels, bool loading)
 {
-	if (!_partner) return false;
+	if (!_partner) return "FX A and Master are not linked.";
+	// Only a fresh JAM has the original slot state to fall back on. A live
+	// Settings change must roll back without losing unsaved processor edits.
+	auto fx = Current();
+	auto insert = _partner->Current();
+	for (;;)
+	{
+		const auto [rejected, error] = _PreparePair(rate, block, channels, fx, insert);
+		if (!rejected) return {};
+		auto& candidate = rejected == this ? fx : insert;
+		if (!loading || !candidate || rejected->Configuration.Slots.empty()) return error;
+		rejected->ParkedReason = error;
+		// Each retry omits one more graph from this candidate only. A later
+		// ASIO candidate can still accept both graphs if this driver fails.
+		candidate.reset();
+	}
+}
+
+void ProgramFx::FinishLoadAfterDrain(bool accepted)
+{
+	if (!accepted)
+	{
+		// No candidate won. Keep the original graph available for a later
+		// Settings retry. Initial missing-slot diagnostics still apply.
+		if (Current()) ParkedReason.clear();
+		_programDelay->store(Latency() + _partner->Latency());
+		return;
+	}
+	if (ParkedReason.empty()) return;
+	if (auto prior = _rack.exchange(nullptr))
+	{
+		_active.reset();
+		_latency = 0;
+		vst::RackState::RetireChain(prior->Chain);
+		_rack.collect();
+	}
+}
+
+ProgramFx::FormatFailure ProgramFx::_PreparePair(unsigned rate, unsigned block, unsigned channels,
+	const std::shared_ptr<Rack>& fx, const std::shared_ptr<Rack>& insert)
+{
 	auto& master = *_partner;
-	const auto fx = Current();
-	const auto insert = master.Current();
 	// Either SDK can change its delay during a format change. Plan the
 	// final pair before publishing either graph or resizing any history.
-	if (!_Configure(fx, rate, block) || !master._Configure(insert, rate, block)) return false;
+	if (!_Configure(fx, rate, block)) return {this, "FX A rejected the device sample rate or buffer size."};
+	if (!master._Configure(insert, rate, block)) return {&master, "Master rejected the device sample rate or buffer size."};
 	const auto f = fx && channels >= 2 ? fx->Chain->ProgramLatency() : std::optional<unsigned>{0};
 	const auto m = insert && channels >= 2 ? insert->Chain->ProgramLatency() : std::optional<unsigned>{0};
-	if (!f || !m || !_DelayFits(*f, rate, {channels, true, *m})) return false;
+	if (!f) return {this, "FX A has an unsupported processor or delay."};
+	if (!_DelayFits(*f, rate, {channels, true, 0})) return {this, "FX A exceeds the device delay budget."};
+	if (!m) return {&master, "Master has an unsupported processor or delay."};
+	if (!_DelayFits(*m, rate, {channels, true, 0})) return {&master, "Master exceeds the device delay budget."};
+	// If each fits alone, keep the final output processor (possibly a limiter).
+	if (!_DelayFits(*f, rate, {channels, true, *m}))
+		return {this, "The combined FX A and Master delay exceeds the budget for this device format."};
 	std::shared_ptr<Rack> sendNext, masterNext;
 	if (fx && (!_Prepare(fx->Chain, rate, block, {channels, true, *m}, sendNext, true) || sendNext->Latency != *f))
-		return false;
+		return {this, "FX A could not prepare its delay history for this device format."};
 	if (insert && (!master._Prepare(insert->Chain, rate, block, {channels, true, *f}, masterNext, true) || masterNext->Latency != *m))
-		return false;
+		return {&master, "Master could not prepare its delay history for this device format."};
 	if (sendNext) _Install(std::move(sendNext), true, true);
 	if (masterNext) master._Install(std::move(masterNext), true, true);
-	_formatDirty = master._formatDirty = false;
+	if (fx) _formatDirty = false;
+	if (insert) master._formatDirty = false;
 	_programDelay->store(*f + *m);
-	return true;
+	return {};
 }
 
 bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay)
@@ -562,6 +610,12 @@ bool ProgramFx::Capture(io::JamFile::Performance& out) const
 std::string ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay)
 {
 	Configuration = std::move(settings);
+	ParkedReason = _Restore(rate, block, channels, otherDelay);
+	return ParkedReason;
+}
+
+std::string ProgramFx::_Restore(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay)
+{
 	_SetRackSettings(Configuration, Configuration.Enabled);
 	Trim.SeedAfterDrain(Configuration.Trim);
 	MonitorSend.SeedAfterDrain(Configuration.MonitorSend);

@@ -1031,6 +1031,7 @@ TEST_F(FxPanelPersistenceTest, UnavailableRackRepairsOneSlotAndPublishesSavedByp
 		}
 		auto& bus = Bus(master);
 		const auto unavailable = bus.Restore(settings, 48000, 256, 2);
+		EXPECT_EQ(unavailable, bus.ParkedReason);
 		EXPECT_NE(std::string::npos, unavailable.find("Slot 1 (missing-first.vst3)"));
 		EXPECT_NE(std::string::npos, unavailable.find("missing or could not be opened"));
 		ASSERT_FALSE(bus.Current());
@@ -1060,6 +1061,7 @@ TEST_F(FxPanelPersistenceTest, UnavailableRackRepairsOneSlotAndPublishesSavedByp
 		PickedPath = L"replacement.vst3";
 		Click(View(master)->SlotButton(0));
 		ASSERT_TRUE(bus.Current());
+		EXPECT_TRUE(bus.ParkedReason.empty());
 		EXPECT_FALSE(bus.Current()->Enabled);
 		std::array<float, 512> output;
 		output.fill(1.f);

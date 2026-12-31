@@ -87,6 +87,8 @@ namespace gui
 		gui::RuntimeDialogs& Notices() noexcept { return _runtimeDialogs; }
 		const gui::RuntimeDialogs& Notices() const noexcept { return _runtimeDialogs; }
 		void SetFeedback(std::string text) { _quantisationFeedback = std::move(text); }
+		void SetSessionLoadStatus(std::string text)
+		{ _sessionLoadStatus = std::move(text); _sessionLoadStatusUntil.reset(); }
 
 		struct StationAccess
 		{
@@ -293,6 +295,8 @@ namespace gui
 		std::string _RoutingFeedback() const;
 		std::chrono::steady_clock::time_point _rejectedRouteUntil{};
 		std::string _quantisationFeedback;
+		std::string _sessionLoadStatus;
+		std::optional<std::chrono::steady_clock::time_point> _sessionLoadStatusUntil;
 		std::shared_ptr<gui::GuiPopup> _stationDeleteDialog;
 		std::shared_ptr<gui::GuiPopup> _takeDitchDialog;
 		const std::uint64_t _sceneIdentity;

@@ -137,8 +137,14 @@ latency, bounded by the existing half-second, sample and memory budgets. Dry
 stems and click crossfade between delay taps over 5 ms; wet audio is primed and
 faded back in. A latency notification during processing discards that wet block
 and retries at the next boundary without changing the user's bypass setting.
-Invalid formats and out-of-budget delays still quarantine the rack. Only a
-drained writer may reclaim the processing history or rebuild stream geometry.
+Invalid formats and out-of-budget delays still quarantine the live rack.
+Only a drained writer may reclaim history or rebuild stream geometry.
+The shared 32 MiB history budget covers both dry and click rings, including
+their extra frames. Live delay changes must fit the capacity reserved for
+each rack. A drained edit can repartition the budget. During JAM load a
+rack rejected by the negotiated device format keeps its saved slots for
+repair and playback can proceed without it. Later Settings changes retain
+the existing rollback path to preserve unsaved edits.
 JAM 1.2 stores the optional `performanceFx.master` object with `enabled`
 and ordered `slots`. The MIDI sidecar preserves a distinct `master` scope.
 The JAM's `masterOutputGain` stores the final output fader (linear 0–1),

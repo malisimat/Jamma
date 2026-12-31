@@ -4483,19 +4483,95 @@ TEST(AudioCallbackRealtime, DrainedProgramReopenUsesTheFinalPairAtUnchangedGeome
 	ASSERT_TRUE(host.Master.Publish(master, 48000, 64, {2, true}));
 	wet->Reported = 18000;
 	insert->Reported = 3000;
-	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2));
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2).empty());
 	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 21000u);
 	EXPECT_EQ(host.Fx.Latency(), 18000u);
 	EXPECT_EQ(host.Master.Latency(), 3000u);
 	wet->Reported = 3000;
 	insert->Reported = 20000;
-	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2));
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2).empty());
 	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 23000u);
 	const auto previous = host.Fx.Current();
 	wet->Reported = 4001;
-	EXPECT_FALSE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2));
+	EXPECT_NE(std::string::npos, host.Fx.ReconfigurePairAfterDrain(48000, 64, 2).find("combined"));
+	wet->Reported = 3000;
+	insert->RejectFormat = true;
+	EXPECT_NE(std::string::npos, host.Fx.ReconfigurePairAfterDrain(48000, 128, 2).find("Master rejected"));
+	insert->RejectFormat = false;
+	wet->RejectFormat = true;
+	EXPECT_NE(std::string::npos, host.Fx.ReconfigurePairAfterDrain(48000, 128, 2).find("FX A rejected"));
 	EXPECT_EQ(previous, host.Fx.Current());
 	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 23000u);
+	wet->RejectFormat = false;
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2).empty());
+	EXPECT_EQ(64u, wet->Block);
+	EXPECT_EQ(64u, insert->Block);
+}
+
+TEST(AudioCallbackRealtime, InitialDeviceMismatchParksOnlyRejectedSavedRacks)
+{
+	for (unsigned scenario = 0; scenario < 4; ++scenario)
+	{
+		SCOPED_TRACE(scenario);
+		audio::AudioHost host(io::UserConfig{});
+		const bool combined = scenario == 3u;
+		for (auto* bus : {&host.Fx, &host.Master})
+		{
+			const bool master = bus == &host.Master;
+			auto processor = std::make_shared<ProgramLatencyProbe>(32);
+			auto chain = std::make_shared<vst::VstChain>();
+			chain->AddSlot(processor);
+			ASSERT_TRUE(bus->Publish(chain, 48000, 64, {2, true}));
+			io::JamFile::VstEntry slot;
+			slot.Id = utils::GetGuid();
+			slot.Path = master ? "master.vst3" : "return.vst3";
+			slot.State = "AQI=";
+			bus->SetSlots({slot});
+			processor->RejectFormat = scenario == 2u || scenario == static_cast<unsigned>(master);
+			if (combined) processor->Reported = 13000;
+		}
+		if (combined)
+		{
+			// A failed ASIO start may be followed by a format that fits both.
+			ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 128, 2, true).empty());
+			EXPECT_FALSE(host.Fx.ParkedReason.empty());
+			host.Fx.FinishLoadAfterDrain(false);
+			host.Master.FinishLoadAfterDrain(false);
+			ASSERT_TRUE(host.Fx.Current());
+			EXPECT_TRUE(host.Fx.ParkedReason.empty());
+			ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 128, 2, true).empty());
+			EXPECT_FALSE(host.Fx.ParkedReason.empty());
+			ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(96000, 128, 2, true).empty());
+			EXPECT_TRUE(host.Fx.ParkedReason.empty());
+			EXPECT_EQ(host.GetStreamParams().ProgramDelay, 26000u);
+		}
+		ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 128, 2, true).empty());
+		host.Fx.FinishLoadAfterDrain(true);
+		host.Master.FinishLoadAfterDrain(true);
+		for (auto* bus : {&host.Fx, &host.Master})
+		{
+			const bool master = bus == &host.Master;
+			if (scenario == 2u || (master ? scenario == 1u : scenario == 0u || combined))
+			{
+				ASSERT_FALSE(bus->Current());
+				EXPECT_FALSE(bus->ParkedReason.empty());
+				io::JamFile::Performance saved;
+				ASSERT_TRUE(bus->Capture(saved));
+				ASSERT_EQ(1u, saved.Slots.size());
+				EXPECT_TRUE(saved.Enabled);
+				EXPECT_EQ(saved.Slots.front().State, "AQI=");
+				EXPECT_EQ(saved.Slots.front().Path, master ? "master.vst3" : "return.vst3");
+			}
+			else
+			{
+				ASSERT_TRUE(bus->Current());
+				EXPECT_TRUE(bus->Current()->Enabled);
+				EXPECT_TRUE(bus->ParkedReason.empty());
+				EXPECT_EQ(bus->Current()->Block, 128u);
+			}
+		}
+		EXPECT_EQ(host.GetStreamParams().ProgramDelay, combined ? 13000u : scenario == 2u ? 0u : 32u);
+	}
 }
 
 TEST(AudioCallbackRealtime, WideProgramHistorySharesBudgetIncludingBothRingFrames)

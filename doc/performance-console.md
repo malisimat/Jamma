@@ -161,9 +161,14 @@ either rack to toggle the whole rack on/off; bypassed slots turn grey and show
 **Alt-click** removes the slot. Bypass remains in effect when editing a rack or
 restoring a saved JAM. A plugin's meters can keep moving while its rack is
 bypassed because it continues processing input for a smooth return to wet audio.
-If a saved rack cannot load, its slots and state stay in the JAM. With stereo
-output available, click a missing slot to relink it or Alt-click to remove that
-slot. Repair all missing slots before adding another effect.
+
+If a saved rack cannot load or the device rejects its format, Jamma keeps
+the slots and saved state and tries to play without that rack. Check the
+status bar and console. **A parked Master provides no limiting or other
+processing.** If both racks fit separately but exceed the combined delay
+budget, Jamma keeps Master and parks FX A. With stereo output available,
+click a missing slot to relink it or Alt-click to remove that slot. Repair
+all missing slots before adding another effect.
 
 Rack arrow/router toggles reveal channel faders and routing. In a rack router,
 drag between an input and output to toggle their connection. Rack MIDI channel

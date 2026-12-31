@@ -134,6 +134,7 @@ namespace audio
 		// Configuration is Scene-owned. SDK state capture and initial load run
 		// under the session writer, without a Scene lock or active audio.
 		io::JamFile::Performance Configuration;
+		std::string ParkedReason;
 		void SetSlots(std::vector<io::JamFile::VstEntry> slots);
 		bool Capture(io::JamFile::Performance& out) const;
 		// Returns a diagnostic for a retained but unavailable rack.
@@ -146,7 +147,10 @@ namespace audio
 		explicit ProgramFx(bool serial = false);
 		// Host-owned racks share storage admission and one published delay.
 		void Link(ProgramFx& master, std::atomic<unsigned>& programDelay) noexcept;
-		bool ReconfigurePairAfterDrain(unsigned rate, unsigned block, unsigned channels);
+		// During initial negotiation retain rejected graphs until the driver
+		// choice is final. Admission remains closed through FinishLoadAfterDrain.
+		void FinishLoadAfterDrain(bool accepted);
+		std::string ReconfigurePairAfterDrain(unsigned rate, unsigned block, unsigned channels, bool loading = false);
 		bool BeginPair(unsigned channels, unsigned frames, unsigned rate, unsigned block, std::uint32_t start) noexcept;
 		// One audio reader. BeginSource reuses the same envelope across all buses.
 		bool Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start = 0, unsigned otherDelay = 0) noexcept;
@@ -168,6 +172,10 @@ namespace audio
 		bool _Completed(vst::VstChain::ProgramResult result) noexcept;
 		static unsigned _HistoryFrames(unsigned channels) noexcept;
 		static bool _DelayFits(unsigned latency, unsigned rate, Geometry format) noexcept;
+		std::string _Restore(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay);
+		struct FormatFailure { ProgramFx* Bus; const char* Reason; };
+		FormatFailure _PreparePair(unsigned rate, unsigned block, unsigned channels,
+			const std::shared_ptr<Rack>& fx, const std::shared_ptr<Rack>& insert);
 		bool _Configure(const std::shared_ptr<Rack>& current, unsigned rate, unsigned block);
 		bool _Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, unsigned block, Geometry format, std::shared_ptr<Rack>& next, bool pairing = false);
 		void _Install(std::shared_ptr<Rack> next, bool drained, bool pairing = false);

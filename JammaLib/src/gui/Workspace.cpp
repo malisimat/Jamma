@@ -179,14 +179,24 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	}
 	if (_hudPanel) _hudPanel->Draw(ctx);
 	_compositor.DrawStatus(ctx, _size, presentation.Tempo);
-	_editor->DrawFeedback(ctx, _RoutingFeedback());
-	if (!_popupManager.HasDialog()) _editor->Draw(ctx);
+	const bool hasDialog = _popupManager.HasDialog();
+	if (hasDialog) _sessionLoadStatusUntil.reset();
+	else if (!_sessionLoadStatus.empty())
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if (!_sessionLoadStatusUntil) _sessionLoadStatusUntil = now + std::chrono::seconds(8);
+		if (now >= *_sessionLoadStatusUntil) _sessionLoadStatus.clear();
+	}
+	const bool showLoadStatus = !hasDialog && !_sessionLoadStatus.empty();
+	if (!showLoadStatus) _editor->DrawFeedback(ctx, _RoutingFeedback());
+	if (!hasDialog) _editor->Draw(ctx);
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		_mainPanel->Draw(ctx);
 		_selectionPanel->Draw(ctx);
 		if (_fx && !loopEditorEngaged) _fx->Draw(ctx);
 	}
+	if (showLoadStatus) _editor->DrawFeedback(ctx, _sessionLoadStatus);
 	_popupManager.Draw(ctx);
 
 	_compositor.EndOverlay(glCtx);

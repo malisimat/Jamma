@@ -254,7 +254,7 @@ namespace audio
 			InitialPlayback playback = InitialPlayback::Playing);
 		friend class LocalMasterPromotionSafetyTestAccess;
 		bool TryEnterCallback() noexcept;
-		void PrepareStream(const AudioStreamParams& params);
+		void PrepareStream(const AudioStreamParams& params, bool loading = false);
 		void PrepareCaptureCompensation(const AudioStreamParams& params);
 		bool CaptureBusyAtBoundary();
 		bool ApplyObservedLatencies(const io::UserConfig::AudioSettings& settings,

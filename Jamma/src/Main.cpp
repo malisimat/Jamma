@@ -1402,7 +1402,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 				auto loaded = Scene::FromFile(sceneParams, std::move(*files.Jam), accepted->Rig,
 					utils::GetParentDirectory(files.Path), saveRig, &*files.Media, &skipped,
 					[&](const auto& issue) { return Dialog::Resolve(window, issue, prompt); },
-					&recovered, scene.value()->GetAudioStreamParams().SampleRate);
+					&recovered, scene.value()->GetAudioStreamParams());
 				if (!loaded) throw std::runtime_error("The session could not be reconstructed");
 				replacement = std::move(*loaded);
 				if (!window.CloseRequested() && scene.value()->AdmitPreparedSessionLoad(std::move(files.Path), accepted))

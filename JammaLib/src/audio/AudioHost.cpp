@@ -417,13 +417,20 @@ namespace audio
 		_audioCallbackHeartbeat.store(0u, std::memory_order_release);
 		if (playback == InitialPlayback::Offline) return false;
 		const bool startImmediately = playback == InitialPlayback::Playing;
-		const auto prepareForStart = [this](const AudioStreamParams& params) { PrepareStream(params); };
+		const bool loading = !_preparedStreamParams;
+		const auto prepareForStart = [this, loading](const AudioStreamParams& params) { PrepareStream(params, loading); };
 		if (inventory) _asioInventory = *inventory;
 		else _asioInventory = AudioDevice::DiscoverAsio();
 		auto dev = audio::AudioDevice::Open(AudioHost::BackendAudioCallback,
 			[](RtAudioError::Type type, const std::string& err) { std::cout << "[" << type << " RtAudio Error] " << err << std::endl; },
 			_userConfig.Audio, _callbackContext.get(), generatedRig, &_asioInventory, &_asioOpenReport, prepareForStart,
 			exactSelection, 0u, "open", startImmediately);
+		if (loading)
+		{
+			const bool accepted = dev && !_asioOpenReport.TeardownUncertain;
+			Fx.FinishLoadAfterDrain(accepted);
+			Master.FinishLoadAfterDrain(accepted);
+		}
 		_backendLifetimeUncertain = _asioOpenReport.TeardownUncertain;
 		if (_backendLifetimeUncertain) _callbackRecoveryBlocked.store(true, std::memory_order_release);
 		if (!dev)
@@ -471,11 +478,11 @@ namespace audio
 		if (const auto clock = _timingClock.load()) clock->BeginRecordingSeedEpoch();
 	}
 
-	void AudioHost::PrepareStream(const AudioStreamParams& params)
+	void AudioHost::PrepareStream(const AudioStreamParams& params, bool loading)
 	{
 		// AudioDevice has checked the negotiated geometry and the effective pair.
-		if (!Fx.ReconfigurePairAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels))
-			throw std::runtime_error("FX A or Master format or latency outside program limits");
+		const auto error = Fx.ReconfigurePairAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels, loading);
+		if (!error.empty()) throw std::runtime_error(error + " Retry with a compatible audio format in Settings.");
 		PrepareCaptureCompensation(params);
 		_preparedStreamParams = params;
 		_preparedStreamParams->ProgramDelay = _programDelay.load();
@@ -949,8 +956,10 @@ namespace audio
 			{
 				_backendLifetimeUncertain = _asioOpenReport.TeardownUncertain;
 				_callbackRecoveryBlocked.store(true, std::memory_order_release);
-			error = candidateError + "; restoration failed: " +
-					(!_asioOpenReport.Attempts.empty() ? _asioOpenReport.Attempts.back().Error : "no previous stream");
+				error = candidateError;
+				if (previousParams.SampleRate)
+					error += "; restoration failed: " + (!_asioOpenReport.Attempts.empty()
+						? _asioOpenReport.Attempts.back().Error : std::string("device unavailable"));
 				return false;
 			}
 			const auto restoredParams = _audioDevice->GetAudioStreamParams();
