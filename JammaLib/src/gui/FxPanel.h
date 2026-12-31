@@ -29,6 +29,7 @@ namespace gui
 		void _InitReceivers() override;
 		void _SetExpanded(bool open);
 		void _UpdateView(bool master, utils::Size2d viewport);
+		static std::string _LevelText(float gain);
 		void _Notify(std::string message);
 		class SendBinding;
 		void _BindSend(const std::shared_ptr<GuiSlider>& knob, const std::shared_ptr<audio::SendGain>& gain,
@@ -52,6 +53,7 @@ namespace gui
 		std::optional<Intent> _intent;
 		std::array<std::optional<std::vector<io::JamFile::VstEntry>>, 2> _repair;
 		std::uint64_t _revision = 1, _feedbackRevision = 0;
+		std::chrono::steady_clock::time_point _initialLevelUntil{};
 		std::string _message, _lastStatus;
 		std::chrono::steady_clock::time_point _until{};
 	};

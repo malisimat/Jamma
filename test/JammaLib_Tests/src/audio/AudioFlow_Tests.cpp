@@ -14,6 +14,7 @@
 #include "utils/StringUtils.h"
 #include "engine/Station.h"
 #include "engine/Scene.h"
+#include "graphics/Window.h"
 #include "gui/FxPanel.h"
 #include "engine/LoopTake.h"
 #include "engine/Loop.h"
@@ -4845,6 +4846,7 @@ TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShiftClickTogglesEachRack)
 	const auto update = [&] { panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false); };
 	update();
 	EXPECT_FALSE(panel->Expanded());
+	EXPECT_EQ("Master out 0.0 dB", panel->Feedback(nullptr));
 	EXPECT_FALSE(audio.Fx.Current()->Enabled);
 	EXPECT_FALSE(audio.Master.Current()->Enabled);
 	EXPECT_FALSE(panel->RouteHitTest({-100, 40}));
@@ -4940,6 +4942,80 @@ TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShiftClickTogglesEachRack)
 	EXPECT_TRUE(audio.Fx.Current()->Enabled);
 	EXPECT_TRUE(audio.Master.Current()->Enabled);
 	EXPECT_FALSE(panel->RouteHitTest({-100, 40}));
+	panel->DetachGuiOwnershipForRetirement();
+}
+
+TEST(FxPanel, MinimumClientRoutesBothAddButtonsAndFirstRows)
+{
+	const auto viewport = graphics::Window::MinimumClientSize;
+	const utils::Rect2d client{0, 0, static_cast<int>(viewport.Width), static_cast<int>(viewport.Height)};
+	audio::AudioHost audio(io::UserConfig{});
+	audio::AudioHostRealtimeTestAccess::PresentStream(audio, {"FX", 48000, 2, 256, 0, 0, 0, 2});
+	std::mutex mutex;
+	const std::vector<std::shared_ptr<Station>> stations;
+	vst::VstEditorWindowManager editors;
+	midi::PerformanceKnobs knobs;
+	knobs.Bind(audio.Fx, &stations, &audio.Master);
+	auto panel = std::make_shared<gui::FxPanel>(gui::VstRackControls::Host{mutex, stations, editors, [] { return true; }},
+		audio, knobs);
+	panel->Init();
+	const auto update = [&] { panel->UpdateLocked(base::DEPTH_STATION, viewport, true, false, client.Right - 16, 32); };
+	update();
+	const auto handle = std::dynamic_pointer_cast<gui::GuiToggle>(panel->FindTopmostDescendant({32, 10}));
+	ASSERT_TRUE(handle);
+	handle->Toggle();
+	update();
+	ASSERT_TRUE(panel->Expanded());
+	const auto frame = panel->TryGetChild(0);
+	ASSERT_TRUE(frame);
+	const auto centre = [](const base::GuiElement& element) {
+		const auto size = element.GetSize();
+		return element.GlobalPosition() + utils::Position2d{static_cast<int>(size.Width / 2u), static_cast<int>(size.Height / 2u)};
+	};
+	for (unsigned slots : {0u, audio::ProgramFx::MaxSlots - 1u, audio::ProgramFx::MaxSlots})
+	{
+		SCOPED_TRACE(slots);
+		for (auto* bus : {&audio.Fx, &audio.Master})
+		{
+			auto chain = std::make_shared<vst::VstChain>();
+			bus->Configuration.Slots.clear();
+			for (unsigned slot = 0u; slot < slots; ++slot)
+			{
+				chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+				bus->Configuration.Slots.emplace_back().Id = utils::GetGuid();
+			}
+			if (slots) ASSERT_TRUE(bus->Publish(chain, 48000, 256));
+		}
+		update();
+		for (unsigned char index = 0; index < 2; ++index)
+		{
+			SCOPED_TRACE(index);
+			const auto rack = std::dynamic_pointer_cast<gui::GuiVstRack>(frame->TryGetChild(index));
+			ASSERT_TRUE(rack);
+			const auto append = rack->AppendButton();
+			ASSERT_TRUE(append->IsVisible());
+			ASSERT_TRUE(client.Contains(centre(*append)));
+			EXPECT_EQ(slots < audio::ProgramFx::MaxSlots, append->IsEnabled());
+			if (append->IsEnabled())
+			{
+				actions::TouchAction click;
+				click.Position = panel->GlobalToLocal(centre(*append));
+				EXPECT_EQ(append, panel->FindTopmostDescendant(click.Position));
+				ASSERT_EQ(append, panel->OnAction(click).ActiveElement.lock());
+				click.State = actions::TouchAction::TOUCH_UP;
+				click.Position = append->GlobalToLocal(centre(*append));
+				EXPECT_TRUE(append->OnAction(click).IsEaten);
+			}
+			if (slots)
+			{
+				const auto first = rack->SlotButton(0);
+				ASSERT_TRUE(first);
+				EXPECT_FALSE(first->Text().empty());
+				ASSERT_TRUE(client.Contains(centre(*first)));
+				EXPECT_EQ(rack, panel->FindTopmostDescendant(panel->GlobalToLocal(centre(*first))));
+			}
+		}
+	}
 	panel->DetachGuiOwnershipForRetirement();
 }
 

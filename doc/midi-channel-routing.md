@@ -84,9 +84,12 @@ Double-click to zero it and let repeats decay. A knob always controls
 its own source. An active parent blocks its children and vice versa.
 
 Station sends tap final playback on DAC 1/2. Child sends tap before parent
-FX, with parent routing and faders applied once. Other DACs, direct ADC
-monitoring, the click, NINJAM export and loop capture bypass the return.
-Performance recording includes it.
+FX, with parent routing and faders applied once. Monitored inputs on DAC 1/2
+share one live send. Their dry mix and the return pass through Master. With
+`monitorFallback` enabled, a selection send controls the monitor send when
+nothing is selected. An unavailable selection keeps the control inactive.
+Other DACs, the click, NINJAM export and loop capture bypass the return.
+Performance recording includes the processed program pair.
 
 When [wiring a Station send](midi-trigger-mapping.md#performance-controls),
 press **Ctrl+W** with no Stations selected to follow future selections.

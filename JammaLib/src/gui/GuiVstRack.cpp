@@ -23,8 +23,42 @@ public:
 
 class GuiVstRack::Button : public GuiButton
 {
+	class StreamIcon final : public GuiToggle
+	{
+	public:
+		explicit StreamIcon(const std::string& texture) : GuiToggle(_Params(texture)) {}
+		void SetButtonState(GuiElementState state) { _state = state; }
+	private:
+		static GuiToggleParams _Params(const std::string& texture)
+		{
+			GuiToggleParams params;
+			params.Position = {3, 2};
+			params.Size = params.MinSize = {18u, 18u};
+			params.GuiPassThrough = true;
+			params.Texture = texture;
+			params.OverTexture = texture + "_over";
+			params.DownTexture = texture + "_down";
+			params.ToggledTexture = texture + "_toggled";
+			params.ToggledOverTexture = texture + "_toggled_over";
+			params.ToggledDownTexture = texture + "_toggled_down";
+			return params;
+		}
+	};
 public:
 	Button(GuiButtonParams params) : GuiButton(params) {}
+	void AddStreamIcon(const std::string& texture)
+	{
+		_streamIcon = std::make_shared<StreamIcon>(texture);
+		AddChild(_streamIcon);
+	}
+	void PresentStream(bool active, const char* name, const char* abbreviation)
+	{
+		const auto width = GetSize().Width;
+		_streamIcon->SetVisible(width >= 52u);
+		_streamIcon->SetToggleState(active ? GuiToggleParams::TOGGLE_ON : GuiToggleParams::TOGGLE_OFF, true);
+		SetTextLeadingInset(_streamIcon->IsVisible() ? 20u : 0u);
+		SetText(std::string(width >= 72u ? name : abbreviation) + (active ? " on" : " off"));
+	}
 	void SetSize(Size2d size) override
 	{
 		// Layout runs each frame; unchanged sizes must not dirty nine-patch buffers.
@@ -69,6 +103,7 @@ public:
 	void Draw(base::DrawContext& context) override
 	{
 		if (CustomDraw) return;
+		if (_streamIcon) _streamIcon->SetButtonState(IsEnabled() ? GetState() : STATE_NORMAL);
 		auto opacity = context.WithOpacity(MutedAppearance ? 0.55f : IsEnabled() || KeepReadableWhenDisabled ? 1.0f : 0.40f);
 		auto& gl = static_cast<graphics::GlDrawContext&>(context);
 		const auto grayscale = gl.GetUniform("Grayscale");
@@ -77,6 +112,7 @@ public:
 		gl.SetUniform("Grayscale", grayscale.value_or(0.f));
 	}
 private:
+	std::shared_ptr<StreamIcon> _streamIcon;
 	std::optional<Command> _press;
 	int _indexDown = 0;
 	TouchAction::TouchType _sourceDown = TouchAction::TOUCH_MOUSE;
@@ -124,11 +160,11 @@ private:
 
 std::shared_ptr<GuiVstRack::Button> GuiVstRack::_MakeButton(
 	std::string text, std::string texture, std::function<Command()> capture,
-	graphics::FontOptions::FontSize fontSize)
+	graphics::FontOptions::FontSize fontSize, unsigned textPadding)
 {
 	auto params = GuiButtonParams::PanelButton();
 	params.Text = std::move(text); params.TextFontSize = fontSize;
-	params.TextPadding = 4u; params.TextEllipsize = true;
+	params.TextPadding = textPadding; params.TextEllipsize = true;
 	if (!texture.empty())
 	{
 		params.TextureShader = "texture"; params.Texture = texture;
@@ -472,10 +508,14 @@ void GuiVstRack::_RebuildRows()
 			static constexpr std::array operations{Command::Kind::WriteTemplate, Command::Kind::ToggleAudio, Command::Kind::ToggleMidi};
 			const auto operation = operations[stream];
 			auto& button = row.StreamButtons[stream];
-			button = _MakeButton("", {}, [this, id = row.Id, operation, ordinal = row.Ordinal] {
+			// Parent and initialise the labels with the row, before the first Ctrl-hover.
+			static constexpr std::array labels{"Template", "Audio", "MIDI"};
+			button = _MakeButton(labels[stream], {}, [this, id = row.Id, operation, ordinal = row.Ordinal] {
 				Command command; command.Operation = operation; command.Identity = id; command.Ordinal = ordinal;
 				command.Revision = _model.Revision; return command;
-			}, graphics::FontOptions::FONT_COMPACT);
+			}, graphics::FontOptions::FONT_COMPACT, stream ? 0u : 4u);
+			if (operation == Command::Kind::ToggleAudio) button->AddStreamIcon("vst_audio");
+			if (operation == Command::Kind::ToggleMidi) button->AddStreamIcon("vst_midi");
 			button->SetVisible(false);
 			_content->AddChild(button);
 		}
@@ -924,10 +964,8 @@ void GuiVstRack::RefreshStreamLabels()
 	const bool compact = _width < 180u;
 	buttons[0]->SetText(compact ? "Template" : "Save template");
 	buttons[0]->SetEnabled(_model.Editable && !_model.Suspended);
-	buttons[1]->SetText(compact ? (plugin->AudioEnabled() ? "A on" : "A off") :
-		(plugin->AudioEnabled() ? "Audio on" : "Audio off"));
-	buttons[2]->SetText(compact ? (plugin->MidiEnabled() ? "M on" : "M off") :
-		(plugin->MidiEnabled() ? "MIDI on" : "MIDI off"));
+	buttons[1]->PresentStream(plugin->AudioEnabled(), "Audio", "A");
+	buttons[2]->PresentStream(plugin->MidiEnabled(), "MIDI", "M");
 	for (auto index = 1u; index < buttons.size(); ++index)
 		buttons[index]->SetEnabled(_model.Editable && !_model.Suspended && plugin->HasMidiOutput());
 }

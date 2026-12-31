@@ -71,7 +71,8 @@ namespace graphics
 		// Optional large/small icon resources belong to the application instance; Window owns presentation.
 		int Create(HINSTANCE hInstance, int nCmdShow, unsigned int largeIconResourceId = 0u, unsigned int smallIconResourceId = 0u);
 		Config GetConfig() const;
-		utils::Size2d GetMinSize() const;
+		// Fits the expanded compact FX panel with its output fader, first row and Add controls.
+		static constexpr utils::Size2d MinimumClientSize{240u, 300u};
 		bool IsFullscreen() const;
 		bool IsResizing() const;
 		void SetResizing(bool resizing);
@@ -107,7 +108,7 @@ namespace graphics
 		virtual actions::ActionResult OnAction(actions::TouchMoveAction touchAction) override;
 		virtual actions::ActionResult OnAction(actions::KeyAction touchAction) override;
 
-		static utils::Size2d AdjustSize(utils::Size2d size, DWORD style);
+		static utils::Size2d AdjustSize(utils::Size2d size, DWORD style, UINT dpi = 0u, DWORD exStyle = 0u);
 		static utils::Position2d Center(utils::Size2d size);
 		static bool GetMonitorWorkArea(HMONITOR monitor, RECT& workArea) noexcept;
 		static bool GetMonitorWorkAreaForRect(const RECT& rect, RECT& workArea) noexcept;

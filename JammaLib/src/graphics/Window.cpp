@@ -257,10 +257,12 @@ int Window::Create(HINSTANCE hInstance, int nCmdShow, unsigned int largeIconReso
 	if (!_windowClass) return fail(L"Could not register the OpenGL window class.");
 	_windowInstance = hInstance;
 
-	auto size = (WINDOWED == _config.State) ? AdjustSize(_config.Size, _style) : _config.Size;
+	auto size = _config.Size;
 	auto pos = _config.Position;
 	if (WINDOWED == _config.State)
 	{
+		size = AdjustSize({std::max(size.Width, MinimumClientSize.Width),
+			std::max(size.Height, MinimumClientSize.Height)}, _style);
 		RECT desiredRect = {
 			pos.X,
 			pos.Y,
@@ -324,11 +326,6 @@ void Window::SetWindowHandle(HWND wnd)
 Window::Config Window::GetConfig() const
 {
 	return _config;
-}
-
-Size2d Window::GetMinSize() const
-{
-	return { 200, 200 };
 }
 
 bool Window::IsFullscreen() const
@@ -1070,10 +1067,11 @@ void APIENTRY Window::MessageCallback(GLenum source,
 	}
 }
 
-Size2d Window::AdjustSize(Size2d size, DWORD style)
+Size2d Window::AdjustSize(Size2d size, DWORD style, UINT dpi, DWORD exStyle)
 {
 	RECT rect = { 0, 0, (LONG)size.Width, (LONG)size.Height };
-	AdjustWindowRect(&rect, style, false);
+	if (!AdjustWindowRectExForDpi(&rect, style, FALSE, exStyle, dpi ? dpi : GetDpiForSystem()))
+		AdjustWindowRectEx(&rect, style, FALSE, exStyle);
 
 	long w = rect.right - rect.left;
 	long h = rect.bottom - rect.top;
@@ -1347,14 +1345,12 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 		return TRUE;
 	case WM_GETMINMAXINFO:
 	{
-		// Window size/position is going to change
-		// Intercept lParam pointer to MINMAXINFO structure and apply custom dimensions
-		MINMAXINFO* MinMaxInfo = (MINMAXINFO*)lParam;
-
-		auto min = window->GetMinSize();
-
-		MinMaxInfo->ptMinTrackSize.x = (long)min.Width;
-		MinMaxInfo->ptMinTrackSize.y = (long)min.Height;
+		auto* MinMaxInfo = reinterpret_cast<MINMAXINFO*>(lParam);
+		// Layout uses client pixels. Only the surrounding Win32 frame depends on DPI.
+		const auto minimum = AdjustSize(MinimumClientSize, static_cast<DWORD>(GetWindowLongPtr(hWindow, GWL_STYLE)),
+			GetDpiForWindow(hWindow), static_cast<DWORD>(GetWindowLongPtr(hWindow, GWL_EXSTYLE)));
+		MinMaxInfo->ptMinTrackSize.x = static_cast<LONG>(minimum.Width);
+		MinMaxInfo->ptMinTrackSize.y = static_cast<LONG>(minimum.Height);
 
 		RECT workArea{};
 		const auto monitor = MonitorFromWindow(hWindow, MONITOR_DEFAULTTONEAREST);
@@ -1372,6 +1368,8 @@ LRESULT CALLBACK Window::WindowProcedure(HWND hWindow, UINT message, WPARAM wPar
 				MinMaxInfo->ptMaxSize.y = workHeight;
 				MinMaxInfo->ptMaxTrackSize.x = workWidth;
 				MinMaxInfo->ptMaxTrackSize.y = workHeight;
+				MinMaxInfo->ptMinTrackSize.x = std::min(MinMaxInfo->ptMinTrackSize.x, workWidth);
+				MinMaxInfo->ptMinTrackSize.y = std::min(MinMaxInfo->ptMinTrackSize.y, workHeight);
 			}
 		}
 		return 0;

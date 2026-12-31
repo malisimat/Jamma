@@ -100,6 +100,20 @@ protected:
 	}
 };
 
+TEST(Window, MinimumClientAccountsForTheFrameAtEachDpi)
+{
+	const auto client = Window::MinimumClientSize;
+	const auto at96 = Window::AdjustSize(client, WS_OVERLAPPEDWINDOW, 96u);
+	const auto at144 = Window::AdjustSize(client, WS_OVERLAPPEDWINDOW, 144u);
+	const auto at192 = Window::AdjustSize(client, WS_OVERLAPPEDWINDOW, 192u);
+	EXPECT_GT(at96.Width, client.Width);
+	EXPECT_GT(at96.Height, client.Height);
+	EXPECT_GT(at144.Width, at96.Width);
+	EXPECT_GT(at144.Height, at96.Height);
+	EXPECT_GT(at192.Width, at144.Width);
+	EXPECT_GT(at192.Height, at144.Height);
+}
+
 TEST(CameraIdle, PerformanceKeysAndNativeRepeatsPreserveDeadlineAndActiveWander)
 {
 	CameraActivityScene scene;

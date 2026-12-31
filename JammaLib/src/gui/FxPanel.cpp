@@ -249,6 +249,11 @@ void FxPanel::SelectLocked(base::SelectDepth depth)
 	_knobs.SelectSources(selection.Sources, available && !selection.Incomplete);
 }
 
+std::string FxPanel::_LevelText(float gain)
+{
+	return gain > 0.f ? std::format("{:.1f} dB", 20.f * std::log10(gain)) : "Mute";
+}
+
 void FxPanel::_Notify(std::string message)
 {
 	_message = std::move(message);
@@ -259,7 +264,9 @@ std::string FxPanel::Feedback(base::GuiElement* target) const
 {
 	if (!IsVisible()) return {};
 	if (!_message.empty() && std::chrono::steady_clock::now() < _until) return _message;
-	if (target == _handle.get() && !Expanded()) return "Global FX / Master";
+	if (!target && !Expanded() && std::chrono::steady_clock::now() < _initialLevelUntil)
+		return "Master out " + _LevelText(_audio.OutputGain());
+	if (target == _handle.get() && !Expanded()) return "Global FX / Master out " + _LevelText(_audio.OutputGain());
 	if (target == _output.get()) return "All outputs   DAC 1/2 meters   Double-click for 0 dB";
 	if (const auto slider = dynamic_cast<GuiSlider*>(target))
 		if (const auto binding = std::dynamic_pointer_cast<SendBinding>(slider->GetReceiver()))
@@ -314,6 +321,8 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	if (!visible && IsVisible()) ClearPointerState();
 	SetVisible(visible);
 	if (!visible) return;
+	if (_initialLevelUntil == std::chrono::steady_clock::time_point{})
+		_initialLevelUntil = std::chrono::steady_clock::now() + std::chrono::seconds(3);
 	const int floor = std::max(GuiStyle::StatusBarHeight, GuiStyle::StatusMessageBounds(viewport).Top);
 	const int screen = static_cast<int>(viewport.Width);
 	// Keep both add buttons in the window even if the side panels fill it.
@@ -361,7 +370,7 @@ void FxPanel::UpdateLocked(base::SelectDepth depth, utils::Size2d viewport, bool
 	if (_output->GetSize().Width != sliderWidth) _output->SetSize({sliderWidth, sliderHeight});
 	const auto gain = _audio.OutputGain();
 	if (static_cast<float>(_output->Value()) != gain) _output->SetValue(gain, true);
-	_outputLevel->SetString(gain > 0.f ? std::format("{:.1f} dB", 20.f * std::log10(gain)) : "Mute");
+	_outputLevel->SetString(_LevelText(gain));
 	for (unsigned i = 0; i < _views.size(); ++i)
 	{
 		auto& view = _views[i];

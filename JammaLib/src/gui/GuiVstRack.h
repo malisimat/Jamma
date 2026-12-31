@@ -187,7 +187,7 @@ namespace gui
 		static constexpr unsigned int _PageSize = 32u;
 		std::shared_ptr<Button> _MakeButton(std::string text, std::string texture,
 			std::function<Command()> capture,
-			graphics::FontOptions::FontSize fontSize = graphics::FontOptions::FONT_COMPACT);
+			graphics::FontOptions::FontSize fontSize = graphics::FontOptions::FONT_COMPACT, unsigned textPadding = 4u);
 		void _RebuildRows();
 		void _LayoutRows();
 		void _LayoutChannelPanel();

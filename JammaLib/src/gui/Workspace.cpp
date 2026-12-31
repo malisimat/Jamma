@@ -62,7 +62,6 @@ void Workspace::InitializeRacks(VstRackControls::Host host, audio::AudioHost* au
 	if (audio && knobs) _fx = std::make_shared<FxPanel>(host, *audio, *knobs);
 	_racks = std::make_unique<VstRackControls>(std::move(host));
 	AddChild(_racks->StationViews());
-	if (_fx) AddChild(_fx);
 }
 
 void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset,
@@ -97,6 +96,8 @@ void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset
 	_selectionPanel = std::make_shared<GuiMainPanel>(panel);
 	AddChild(_selectionPanel);
 	_selectionPanel->SetPerformanceGroupHandler(std::move(groupCommand));
+	// Its narrow layout can overlap the side panels, so FX is the topmost panel.
+	if (_fx) AddChild(_fx);
 }
 
 std::string Workspace::_RoutingFeedback() const
@@ -182,9 +183,9 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	if (!_popupManager.HasDialog()) _editor->Draw(ctx);
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
-		if (_fx && !loopEditorEngaged) _fx->Draw(ctx);
 		_mainPanel->Draw(ctx);
 		_selectionPanel->Draw(ctx);
+		if (_fx && !loopEditorEngaged) _fx->Draw(ctx);
 	}
 	_popupManager.Draw(ctx);
 
@@ -1209,7 +1210,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 		_editor->CancelInput();
 		return _popupManager.OnAction(action);
 	}
-	const std::array<std::shared_ptr<GuiElement>, 3> panels{ _selectionPanel, _mainPanel, _fx };
+	const std::array<std::shared_ptr<GuiElement>, 3> panels{ _fx, _selectionPanel, _mainPanel };
 	if (auto panelResult = _pointer.RoutePanels(action, panels,
 		EditControlsSuppressed() || _camera.IsBackgroundDragging() || _isSceneTouching
 			|| _editor->OwnsPointer() || _editor->IsOrbitDragging() || _interaction.OwnsPointer()))
@@ -1269,7 +1270,7 @@ void Workspace::OnSettingsHidden(const std::shared_ptr<base::GuiElement>& subtre
 
 std::optional<actions::ActionResult> Workspace::_RouteSettingsTouch(actions::TouchAction action)
 {
-	const std::array<std::shared_ptr<GuiElement>, 3> panels{ _selectionPanel, _mainPanel, _fx };
+	const std::array<std::shared_ptr<GuiElement>, 3> panels{ _fx, _selectionPanel, _mainPanel };
 	return _pointer.RoutePanels(action, panels, _focusManager,
 		_camera.IsBackgroundDragging() || _isSceneTouching || _editor->OwnsPointer()
 			|| _editor->IsOrbitDragging() || _interaction.OwnsPointer());

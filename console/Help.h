@@ -103,13 +103,13 @@ TIMING AND MIDI CHANNELS
     globally outside the console; the E editor consumes its contextual key input.
   Hold Insert               Record MIDI/plugin automation while held.
   Bottom arrow              Show or hide Global FX and Master on DAC 1/2.
-  With the FX panel open, Left/Right choose an action and Enter applies it.
-    Global FX requires 100% wet. Up/Down adjust trim or the chosen K1-K4.
-    Enter on a knob edits its assignment or saves temporary wiring.
-    Timing suspends/resumes both racks while paused. Kill FX clears sends and tail.
-    Follow depth targets a Take or audio Loop. Whole Station includes instruments.
-  Expanded channel faders   Drag a send knob vertically. Double-click to zero.
-  Ctrl+W                    Wire last editor touch to the next performance knob.
+  Set the first Global FX effect to 100% wet. Master processes the program pair.
+  Shift-click a slot        Toggle its rack. Alt-click removes the slot.
+  Expanded channel faders   Drag a send vertically. Double-click to zero and let tails decay.
+  Master out                A JAM load restores its saved level (older files start at 0 dB).
+  Ctrl+W                    Touch a strip send or editor parameter first, then move a CC.
+                            Repeat Ctrl+W to cancel while waiting for input.
+  Ctrl+Alt+W                Restore wiring from the last JAM load or successful save.
   Ctrl+Shift+X              Clear the targeted MIDI loop's selected automation lane.
   Ctrl+Shift+[ / Ctrl+Shift+]  Select the previous/next automation lane (wraps).
 

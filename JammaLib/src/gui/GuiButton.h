@@ -77,12 +77,17 @@ namespace gui
 		void SetTextHighlight(std::optional<glm::vec3> color) { _textHighlight = color; }
 		const std::string& Text() const noexcept { return _buttonParams.Text; }
 
+	protected:
+		void SetTextLeadingInset(unsigned int inset);
+
 	private:
 		static GuiLabelParams _MakeLabelParams(const GuiButtonParams& params);
+		void _LayoutLabel();
 
 		bool _pressed = false;
 		base::Action::Modifiers _pressModifiers = base::Action::MODIFIER_NONE;
 		GuiButtonParams _buttonParams;
+		unsigned int _textLeadingInset = 0u;
 		std::optional<glm::vec3> _textHighlight;
 		std::shared_ptr<GuiLabel> _label;
 	};
