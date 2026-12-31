@@ -2458,7 +2458,7 @@ bool MidiLoop::BuildArpView(PlaybackSnapshot& dry)
 
 	std::vector<ArpCompiler::Voice> voices;
 	if (!ArpCompiler::Compile(*dry.Pattern, dry.TakeGrid, length, dry.PlaybackQuantisation.PhaseOffsetSamps,
-		std::move(input), voices) || voices.size() > DefaultCapacity ||
+		std::move(input), voices, dry.QuantisationTransportStartSamps) || voices.size() > DefaultCapacity ||
 		2 * voices.size() + view.PlaybackEventCount > view.Quantised.size() ||
 		_nextVoiceToken > std::numeric_limits<VoiceToken>::max() - voices.size()) return false;
 

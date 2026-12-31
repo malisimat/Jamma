@@ -104,8 +104,8 @@ ArpPattern LiveArp::Capture(const LiveArpSettings& settings, unsigned channel, s
 	// short and long cells, and a recording can start exactly on either.
 	const auto fraction = (int((phase >> 32) & 65535) - 32768) / 65536.0;
 	const auto cells = static_cast<int>(std::ceil((delta - fraction - .5) / period));
-	const auto delay = std::max(0LL, static_cast<long long>(std::floor(fraction + cells * period + .5)) - delta);
-	result.FirstCellDelay = static_cast<unsigned>(std::min(1000000.0, delay * 1000000 / period));
+	// Capture the phrase step only. Preview time may precede the master clock.
+	result.FirstCellDelay = 0;
 	const int count = static_cast<int>(result.Count);
 	const auto step = static_cast<int>(phase >> 56);
 	result.StartStep = step == 255 || (settings.Pattern.Retrigger && MidiSampleDelta(start, attack) < 0)

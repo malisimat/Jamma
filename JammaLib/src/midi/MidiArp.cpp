@@ -1,6 +1,7 @@
 #include "MidiArp.h"
 #include <cmath>
 #include <algorithm>
+#include <limits>
 
 using namespace midi;
 
@@ -125,10 +126,12 @@ ArpPattern ArpLesson::Finish() const noexcept
 }
 
 bool ArpCompiler::Compile(const ArpPattern& pattern, const MidiQuantisationSettings& grid,
-	std::uint32_t length, std::int32_t shift, std::vector<Input> source, std::vector<Voice>& output)
+	std::uint32_t length, std::int32_t shift, std::vector<Input> source, std::vector<Voice>& output, std::uint64_t transportStart)
 {
 	const auto interval = grid.GridInterval(), divisions = grid.GridDivisions();
+	// Leave room for two interval remainders and the lap in BoundarySampleAt.
 	if (!length || !pattern.Valid() || !divisions || interval < divisions ||
+		divisions > (std::numeric_limits<std::int64_t>::max)() / 4u / interval ||
 		MidiQuantisation::BoundarySampleAt(MaxCells, interval, divisions) < length) return false;
 
 	// Work in logical coordinates, rotating both ends together only on output.
@@ -178,15 +181,20 @@ bool ArpCompiler::Compile(const ArpPattern& pattern, const MidiQuantisationSetti
 		for (auto item : source) apply(item);
 
 	priming = false;
-	const auto delay = static_cast<std::int64_t>(std::llround(
-		double(interval) * pattern.FirstCellDelay / (1000000.0 * divisions)));
+	// The first recording establishes transport zero. Later takes can begin
+	// between ticks. Round each master boundary before mapping it into the lap.
+	const auto origin = grid.HasRemoteGrid() ? grid.RemoteOriginSamps : 0;
+	const auto relative = static_cast<std::int64_t>(transportStart % interval)
+		- origin % static_cast<std::int64_t>(interval);
+	auto firstCell = MidiQuantisation::NearestBoundaryIndex(relative, interval, divisions);
+	if (MidiQuantisation::BoundarySampleAt(firstCell, interval, divisions) < relative) ++firstCell;
 	std::vector<Voice> voices;
 	std::size_t cursor = 0;
 	for (unsigned k = 0; k < MaxCells; ++k)
 	{
-		const auto start = delay + MidiQuantisation::BoundarySampleAt(k, interval, divisions);
+		const auto start = MidiQuantisation::BoundarySampleAt(firstCell + k, interval, divisions) - relative;
 		if (start >= length) break;
-		const auto next = delay + MidiQuantisation::BoundarySampleAt(k + 1, interval, divisions);
+		const auto next = MidiQuantisation::BoundarySampleAt(firstCell + k + 1, interval, divisions) - relative;
 		const auto end = std::min<std::int64_t>(length, next);
 		while (cursor < source.size() && source[cursor].Event.sampleOffset <= start) apply(source[cursor++]);
 		if (pattern.Retrigger && sounding.none()) { phrase = 0; continue; }

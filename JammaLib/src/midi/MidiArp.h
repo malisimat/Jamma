@@ -28,7 +28,7 @@ namespace midi
 		bool Retrigger = false;
 		unsigned StartStep = 0;
 		// Fraction of a cell until the first boundary at capture (millionths).
-		unsigned FirstCellDelay = 0;
+		unsigned FirstCellDelay = 0; // Legacy file field. Playback follows the take's transport grid.
 		bool Valid() const noexcept;
 		bool operator==(const ArpPattern&) const = default;
 		bool HasOverrides() const noexcept;
@@ -62,6 +62,6 @@ namespace midi
 		static constexpr unsigned MaxCells = 8192;
 		static bool Compile(const ArpPattern& pattern, const MidiQuantisationSettings& grid,
 			std::uint32_t length, std::int32_t shift, std::vector<Input> source,
-			std::vector<Voice>& output);
+			std::vector<Voice>& output, std::uint64_t transportStart = 0);
 	};
 }

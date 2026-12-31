@@ -884,7 +884,7 @@ TEST(LiveArp, RetriggersOnTheGridAfterPedalUpAndMatchesRecordedPlayback)
 	}
 }
 
-TEST(LiveArp, CapturePreservesMidCellPositionAndDisarmReleasesAcrossBlocks)
+TEST(LiveArp, CapturePreservesPhraseWhileTransportSetsGridAndDisarmReleasesAcrossBlocks)
 {
 	midi::LiveArp player;
 	auto settings = midi::LiveArpSettings::Rising("Keys");
@@ -898,13 +898,13 @@ TEST(LiveArp, CapturePreservesMidCellPositionAndDisarmReleasesAcrossBlocks)
 	player.End(45, sink);
 	auto copy = player.Capture(*player.Settings(), 0, 45);
 	EXPECT_EQ(1u, copy.StartStep);
-	EXPECT_EQ(550000u, copy.FirstCellDelay);
+	EXPECT_EQ(0u, copy.FirstCellDelay);
 	MidiQuantisationSettings grid;
 	grid.GrainSamps = 400;
 	std::vector<midi::ArpCompiler::Voice> voices;
 	ASSERT_TRUE(midi::ArpCompiler::Compile(copy, grid, 140, 0, {
 		{MidiEvent::MakeNoteOn(0, 0, 60, 90), 1}, {MidiEvent::MakeNoteOn(0, 0, 64, 90), 2}
-	}, voices));
+	}, voices, 45));
 	ASSERT_EQ(1u, voices.size());
 	EXPECT_EQ(64, voices.front().Attack.data1);
 	EXPECT_EQ(55u, voices.front().Attack.sampleOffset);
@@ -1120,18 +1120,37 @@ TEST(LiveArp, FractionalGridCaptureRejectsStaleSettingsAndQueuedAttacks)
 	EXPECT_TRUE(sink.events.empty());
 }
 
+TEST(MidiLoop, ArpRoundsMasterThirdsBeforeTranslatingIntoALaterTake)
+{
+	auto loop = std::make_unique<MidiLoop>(44100.f, 0);
+	const MidiEvent notes[]{MidiEvent::MakeNoteOn(0, 0, 60, 90), MidiEvent::MakeNoteOff(9999, 0, 60)};
+	loop->ReplaceRecordedEvents(notes, 2, 10000);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 10000;
+	grid.Fraction = MidiQuantisationFraction::Third;
+	grid.PhaseOffsetSamps = -5;
+	ASSERT_TRUE(loop->SetQuantisation(grid, 100010));
+	auto phrase = midi::LiveArpSettings::Rising("Keys").Pattern;
+	phrase.Count = 1;
+	ASSERT_TRUE(loop->SetArp(phrase));
+	std::vector<unsigned> ticks;
+	for (const auto& event : loop->ProjectPlaybackEvents())
+		if (event.IsNoteOn()) ticks.push_back(event.sampleOffset);
+	// Master ticks 103333, 106667, 110000 minus the take start and five samples of SHFT.
+	EXPECT_EQ((std::vector<unsigned>{3318, 6652, 9985}), ticks);
+}
+
 TEST(MidiLoop, ArpChordChangeBeforeFirstCellResetsAnInheritedStep)
 {
 	auto phrase = midi::LiveArpSettings::Rising("Keys").Pattern;
 	phrase.StartStep = 2;
-	phrase.FirstCellDelay = 500000;
 	MidiQuantisationSettings grid;
 	grid.GrainSamps = 400;
 	std::vector<midi::ArpCompiler::Voice> voices;
 	ASSERT_TRUE(midi::ArpCompiler::Compile(phrase, grid, 100, 0, {
 		{MidiEvent::MakeNoteOn(0, 0, 60, 90), 1}, {MidiEvent::MakeNoteOff(15, 0, 60), 1},
 		{MidiEvent::MakeNoteOn(30, 0, 65, 90), 2}, {MidiEvent::MakeNoteOff(90, 0, 65), 2}
-	}, voices));
+	}, voices, 50));
 	ASSERT_EQ(1u, voices.size());
 	EXPECT_EQ(65, voices.front().Attack.data1);
 	EXPECT_EQ(50u, voices.front().Attack.sampleOffset);

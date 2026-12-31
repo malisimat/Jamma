@@ -16,6 +16,7 @@
 #include "midi/LoopGridEditor.h"
 #include "midi/MidiLoop.h"
 #include "utils/StringUtils.h"
+#include "utils/Timer.h"
 
 using actions::TriggerAction;
 using namespace test::station_midi;
@@ -60,6 +61,51 @@ TEST(StationMidiInstrument, LiveArpArmingRetainsDirectReleasesAndFiltersByKeyboa
 	EXPECT_EQ(64, plugin->Events[before+1].data1);
 	EXPECT_EQ(0, plugin->Events[before+1].data2);
 	EXPECT_EQ(67, plugin->Events.back().data1);
+}
+
+TEST(StationMidiInstrument, FirstLoopAndLiveArpShareShiftedMasterTicksAfterOffGridPreview)
+{
+	for (bool retrigger : {false, true})
+	{
+		auto station = MakeStation("arp");
+		auto plugin = AddPlugin(station, L"fake-live.dll");
+		auto clock = std::make_shared<utils::Timer>();
+		station->SetClock(clock);
+		auto& arp = station->LiveArpeggiator();
+		auto settings = midi::LiveArpSettings::Rising("Keys");
+		settings.Pattern.Count = 1;
+		settings.Pattern.Retrigger = retrigger;
+		arp.Set(settings);
+		arp.Tap(45, 400);
+		RenderStationBlock(station, 0);
+		auto captured = arp.Capture(*arp.Settings(), 0, 128);
+		EXPECT_EQ(0u, captured.FirstCellDelay);
+
+		// The first take defines beat zero at device frame 128, between preview ticks.
+		clock->SetQuantisation(400, utils::Timer::QUANTISE_MULTIPLE);
+		clock->SetSeedSourceLength(400);
+		station->SetGlobalPhaseOffsetSamps(19);
+		ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(MidiEvent::MakeNoteOn(128, 0, 60, 90), "Keys"));
+		RenderStationBlock(station, 128);
+		std::vector<unsigned> live, recorded;
+		for (const auto& event : plugin->Events)
+			if (event.IsNoteOn()) live.push_back(event.sampleOffset - 128);
+		EXPECT_EQ((std::vector<unsigned>{19, 119}), live);
+
+		auto loop = std::make_unique<midi::MidiLoop>(44100.f, 0);
+		const MidiEvent notes[]{MidiEvent::MakeNoteOn(0, 0, 60, 90), MidiEvent::MakeNoteOff(350, 0, 60)};
+		loop->ReplaceRecordedEvents(notes, 2, 400);
+		midi::MidiQuantisationSettings grid;
+		grid.GrainSamps = 400;
+		grid.Fraction = settings.Fraction;
+		grid.PhaseOffsetSamps = 19;
+		ASSERT_TRUE(loop->SetQuantisation(grid));
+		captured.FirstCellDelay = 170000; // Legacy preview delay must not shift playback.
+		ASSERT_TRUE(loop->SetArp(captured));
+		for (const auto& event : loop->ProjectPlaybackEvents())
+			if (event.IsNoteOn() && event.sampleOffset < 128) recorded.push_back(event.sampleOffset);
+		EXPECT_EQ(live, recorded);
+	}
 }
 
 TEST(StationMidiInstrument, LiveArpTakesOverDirectChordAndSustain)

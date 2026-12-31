@@ -644,6 +644,7 @@ namespace engine
 		midi::MidiQuantisationFraction _defaultMidiQuantisationFraction = midi::MidiQuantisationFraction::Quarter;
 		std::int32_t _globalPhaseOffsetSamps = 0;
 		std::int32_t _stationPhaseOffsetSamps = 0;
+		std::atomic<std::int32_t> _liveArpPhaseOffsetSamps{ 0 };
 
 	private:
 		class TriggerOperation;

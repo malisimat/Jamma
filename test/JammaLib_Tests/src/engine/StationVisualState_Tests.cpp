@@ -7,6 +7,7 @@
 #include "engine/Station.h"
 #include "engine/Trigger.h"
 #include "midi/MidiLoop.h"
+#include "../midi/MidiTestSinks.h"
 #include "gui/ArpControls.h"
 #include "utils/Timer.h"
 
@@ -1027,6 +1028,44 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
 	ASSERT_TRUE(click({close.Left + 2, close.Bottom + 2}));
 	EXPECT_FALSE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
+}
+
+TEST(StationVisualState, FirstRecordedArpReplacesPreviewPhaseWithMasterZero)
+{
+	auto station = MakeStation("synth");
+	auto clock = std::make_shared<utils::Timer>();
+	station->SetClock(clock);
+	auto& live = station->LiveArpeggiator();
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Pattern.Count = 1;
+	live.Set(settings);
+	live.Tap(0, 4000);
+	test::MidiLoopCapturingOutputSink sink;
+	live.Begin(live.Preview(0, 44100), 0, 1, sink);
+	live.End(450, sink);
+
+	auto start = MakeTriggerAction(TriggerAction::TRIGGER_REC_START);
+	start.MidiInputDevices = {"Keys"};
+	start.MidiSample = 450;
+	const auto result = station->OnAction(start);
+	ASSERT_TRUE(result.IsEaten);
+	station->CommitChanges();
+	const auto take = station->GetLoopTakes().front();
+	auto stop = MakeTriggerAction(TriggerAction::TRIGGER_REC_END, 8000);
+	stop.MidiSample = 8450;
+	stop.TargetId = result.TargetId;
+	ASSERT_TRUE(station->OnAction(stop).IsEaten);
+	ASSERT_TRUE(take->RecordMidiEvent(midi::MidiEvent::MakeNoteOn(550, 0, 60, 81), "Keys", 8450));
+	ASSERT_TRUE(take->RecordMidiEvent(midi::MidiEvent::MakeNoteOff(2950, 0, 60), "Keys", 8450));
+	station->CompleteMidiIngressPump(14000);
+	ASSERT_TRUE(clock->PendingRecordingSeedOnOwner());
+	EXPECT_EQ(4000u, clock->PendingRecordingSeedOnOwner()->GrainSamps);
+	const auto& loop = take->GetMidiLoops().front();
+	ASSERT_TRUE(loop->Arp());
+	std::vector<unsigned> ticks;
+	for (const auto& event : loop->ProjectPlaybackEvents())
+		if (event.IsNoteOn()) ticks.push_back(event.sampleOffset);
+	EXPECT_EQ((std::vector<unsigned>{1000, 2000}), ticks);
 }
 
 TEST(StationVisualState, LiveArpCopiesOnlyTheArmedStreamAtRecordStart)

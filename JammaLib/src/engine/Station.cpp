@@ -724,9 +724,14 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 			rack.Chain->UpdateHostTime(hostTime);
 			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead, _midiBlockDiscontinuity);
 		}
-	const auto arpClock = hostTime.hasPpqPos && hostTime.tempo > 0
+	auto arpClock = hostTime.hasPpqPos && hostTime.tempo > 0
 		? midi::LiveArp::Clock{hostTime.ppqPos, hostTime.sampleRate * 60.0 / hostTime.tempo}
 		: _midiDelivery.Arp.Preview(blockStartSample, static_cast<unsigned>(_sampleRate));
+	// SHFT delays the station's grid in master samples. Keep plugin PPQ unchanged.
+	const auto masterLength = _clock ? _clock->SeedSourceLength() : 0ul;
+	if (hostTime.hasPpqPos && masterLength)
+		arpClock.Beats -= static_cast<double>(_liveArpPhaseOffsetSamps.load(std::memory_order_relaxed))
+			* _clock->MasterBeatsPerInterval() / masterLength;
 	_midiDelivery.ProcessBlock(state.Midi, state.InstrumentPtrs,
 		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity, arpClock);
 	// Dispatch wins even on the block that would have adopted a checked lap.
@@ -1472,6 +1477,7 @@ void Station::_ApplyMidiQuantisationPhaseOffset() noexcept
 		combined = static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::min());
 
 	const auto inherited = static_cast<std::int32_t>(combined);
+	_liveArpPhaseOffsetSamps.store(inherited, std::memory_order_relaxed);
 	for (auto& take : _loopTakes)
 	{
 		if (take)
