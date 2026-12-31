@@ -1535,7 +1535,9 @@ void SessionControl::ReportFileStatus(const std::string& status)
 void SessionControl::PumpOnJob(StationAccess access, const Effects& effects, bool quitting)
 {
 	_ReconcileMidiDeviceRequestOnJob(access, effects, quitting);
-	if (!AdmissionPending()) _RefreshMidiIfNeeded(access, effects, quitting);
+	// Don't open replacement ports against the previous reservations
+	// between submission and acknowledgement of a routing edit.
+	if (!AdmissionPending() && (!_rig || _rig->EditsEnabled())) _RefreshMidiIfNeeded(access, effects, quitting);
 }
 
 bool SessionControl::_InitInputs(bool generatedRig, bool refreshMidiOnly)

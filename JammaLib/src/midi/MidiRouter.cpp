@@ -1245,17 +1245,18 @@ void MidiRouter::_PublishKnobLookup()
 	const auto routing = _rigInputDispatch.load();
 	const auto* rig = routing && routing->Snapshot ? &routing->Snapshot->Rig : nullptr;
 	_capturingControl = Knobs.Wiring();
-	const auto capture = _capturingControl ? std::make_shared<std::atomic<unsigned>>(0) : nullptr;
+	const auto capture = _capturingControl && !Knobs.Registration() ? std::make_shared<std::atomic<unsigned>>(0) : nullptr;
 	if (const auto inputs = _midiInputs.load())
 		for (const auto& input : *inputs) if (input)
-			input->Controls.Configure(profile, input->ConfiguredName, rig, capture, input->DeviceSlot);
+			input->Controls.Configure(profile, input->ConfiguredName, rig, capture, input->DeviceSlot,
+				Knobs.Registration() ? &*Knobs.Registration() : nullptr);
 }
 
 void MidiRouter::WiringShortcut(bool restore, const vst::IVstPlugin* editor)
 {
 	if (restore) Knobs.RestoreJobs();
 	else Knobs.Wire(editor);
-	_PublishKnobLookup();
+	if (!Knobs.RegistrationSubmitted()) _PublishKnobLookup();
 }
 
 void MidiRouter::_PumpKnobs()

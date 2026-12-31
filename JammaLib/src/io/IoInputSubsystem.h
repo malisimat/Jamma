@@ -23,7 +23,7 @@ namespace io
 		void EndTriggerLearn() { _midiRouter.EndTriggerLearn(); }
 		std::shared_ptr<const TriggerBindingLearn::Observation> TriggerLearnObservation() const { return _midiRouter.TriggerLearnObservation(); }
 		void ObserveTriggerLearnKey(unsigned int key) { _midiRouter.ObserveTriggerLearnKey(key); }
-		void RestoreKnobs(const midi::KnobProfile& profile) { _midiRouter.RestoreKnobs(profile); }
+		void RestoreKnobs(const midi::KnobProfile& profile, std::uint64_t rigRevision = 0) { _midiRouter.RestoreKnobs(profile, rigRevision); }
 		IoInputSubsystem(io::UserConfig userConfig, io::LoggingConfig loggingConfig);
 		~IoInputSubsystem();
 		midi::MidiInputInventory InventoryMidiInputs();
@@ -77,6 +77,7 @@ namespace io
 		std::optional<std::uint8_t> ForcedLiveCaptureChannel() const noexcept;
 
 	private:
+		friend class engine::SourceLossIntegrationTestAccess;
 		static LRESULT CALLBACK _LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) noexcept;
 		static HHOOK _globalKeyHook;
 		bool _ownsGlobalKeyHook = false;

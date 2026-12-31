@@ -10,9 +10,11 @@ bool KnobInput::Matches(std::string_view device, const MidiEvent& event) const n
 }
 
 void KnobPort::Configure(const KnobProfile& profile, std::string_view device, const io::RigFile* rig,
-	std::shared_ptr<std::atomic<unsigned>> capture, unsigned port)
+	std::shared_ptr<std::atomic<unsigned>> capture, unsigned port, const KnobInput* suppressed)
 {
 	auto routes = std::make_shared<Routes>();
+	if (suppressed && suppressed->Device == device)
+		routes->Suppressed = suppressed->Channel * 128 + suppressed->CC;
 	if (rig && capture)
 	{
 		routes->Capture = std::move(capture);
@@ -36,6 +38,7 @@ bool KnobPort::Route(const MidiEvent& event, std::atomic<std::uint64_t>& sequenc
 	const auto lookup = Lookup.borrow();
 	if (!lookup) return false;
 	const unsigned key = event.Channel() * 128u + event.data1;
+	if (lookup->Suppressed == key) return true;
 	if (!lookup->Reserved[key])
 	{
 		if (!lookup->Capture || !lookup->Eligible[key]) return false;
@@ -112,10 +115,8 @@ std::vector<engine::SendSource> PerformanceKnobs::_Fixed(const Assignment& job) 
 		for (const auto& id : job.StationIds)
 		{
 			const auto member = std::ranges::find_if(*_stations, [&](const auto& s) { return s && s->Id() == id; });
-			if (member == _stations->end()) return {};
-			const auto resolved = engine::SendSelection::Resolve({*member}, base::DEPTH_STATION, false, nullptr, &(*member)->FxSend);
-			if (!resolved.Reason.empty() || resolved.Sources.size() != 1) return {};
-			group.push_back(resolved.Sources.front());
+			if (member == _stations->end() || (*member)->IsRemote() || (*member)->MembershipRemoving()) return {};
+			group.push_back(engine::SendSource::Whole(*member));
 		}
 		return group;
 	}
@@ -123,24 +124,38 @@ std::vector<engine::SendSource> PerformanceKnobs::_Fixed(const Assignment& job) 
 	for (const auto& station : *_stations)
 	{
 		if (!station || station->IsRemote() || station->MembershipRemoving() || station->Id() != job.StationId) continue;
-		if (job.Scope == "station") gain = &station->FxSend;
+		if (job.Scope == "station") return {engine::SendSource::Whole(station)};
 		else for (const auto& take : station->GetLoopTakes()) if (take->Id() == job.TakeId)
 		{
 			if (job.Scope == "take") gain = &take->FxSend;
 			else for (const auto& loop : take->GetLoops()) if (loop->Id() == job.LoopId) gain = &loop->FxSend;
 		}
+		if (gain) return engine::SendSelection::Resolve({station}, base::DEPTH_STATION, true, nullptr, gain).Sources;
 		break;
 	}
-	if (!gain) return {};
-	const auto selection = engine::SendSelection::Resolve(*_stations, base::DEPTH_STATION, true, nullptr, gain);
-	if (!selection.Reason.empty() || selection.Sources.size() != 1) return {};
-	return selection.Sources;
+	return {};
+}
+
+engine::SendSelection PerformanceKnobs::_ResolveSend(const engine::SendSource& source) const
+{
+	const auto owner = source.Owner.lock();
+	const auto gain = source.Gain.lock();
+	if (owner && gain && (!_stations || std::ranges::find(*_stations, owner) != _stations->end()))
+	{
+		auto current = engine::SendSelection::Resolve({owner}, base::DEPTH_STATION, true, nullptr, gain.get());
+		if (current.Sources.size() == 1 && current.Sources.front() == source) return current;
+	}
+	return {{}, "Send target unavailable"};
 }
 
 bool PerformanceKnobs::_Valid(const Assignment& job) const
 {
 	if (job.Kind == Job::Send) return true;
-	if (job.Kind == Job::FixedSend || job.Kind == Job::StationGroup) return !_Fixed(job).empty();
+	if (job.Kind == Job::FixedSend || job.Kind == Job::StationGroup)
+	{
+		const auto sources = _Fixed(job);
+		return !sources.empty() && std::ranges::all_of(sources, [&](const auto& source) { return _ResolveSend(source).Reason.empty(); });
+	}
 	const auto plugin = job.Plugin.lock();
 	if (!plugin || !plugin->IsLoaded() || plugin->IsBypassed() || plugin->StateId() != job.PluginId) return false;
 	const auto descriptor = plugin->Describe(job.Index);
@@ -168,12 +183,12 @@ bool PerformanceKnobs::_Valid(const Assignment& job) const
 	return false;
 }
 
-void PerformanceKnobs::RestoreProfile(const KnobProfile& profile)
+void PerformanceKnobs::RestoreProfile(const KnobProfile& profile, std::uint64_t rigRevision)
 {
 	// Appending a newly acknowledged input must leave the pickup state
 	// and recording destinations of every other control intact.
-	if (_registration && profile.size() == _profile.size() + 1 && profile.back() == *_registration &&
-		std::equal(_profile.begin(), _profile.end(), profile.begin()) && _pending && _Valid(*_pending))
+	if (RegistrationSubmitted() && rigRevision == _registrationRevision && profile.size() == _profile.size() + 1 &&
+		profile.back() == *_registration && std::equal(_profile.begin(), _profile.end(), profile.begin()))
 	{
 		Drain();
 		_profile.push_back(profile.back());
@@ -222,6 +237,7 @@ void PerformanceKnobs::Saved(std::uint64_t session, io::JamFile::Bindings bindin
 void PerformanceKnobs::RestoreJobs()
 {
 	++FeedbackRevision;
+	if (RegistrationSubmitted()) { Status = "Wire submitted - waiting for routing to apply"; return; }
 	if (!_fx || TriggerLearning) { Status = "Finish MIDI learn first"; return; }
 	_fx->Configuration.Controls = _saved;
 	_ResolveJobs();
@@ -231,7 +247,7 @@ void PerformanceKnobs::RestoreJobs()
 void PerformanceKnobs::_ResolveJobs()
 {
 	Drain();
-	_CancelWire();
+	if (!RegistrationSubmitted()) _CancelWire();
 	_jobs.assign(_profile.size(), {});
 	if (_fx) for (size_t i = 0; i < _profile.size(); ++i)
 	{
@@ -261,6 +277,7 @@ void PerformanceKnobs::RackChanged()
 void PerformanceKnobs::Wire(const vst::IVstPlugin* editor)
 {
 	++FeedbackRevision;
+	if (RegistrationSubmitted()) { Status = "Wire submitted - waiting for routing to apply"; return; }
 	if (TriggerLearning) { Status = "Finish trigger learn first"; return; }
 	if (_pending) { _CancelWire(); Status = "Wire cancelled"; return; }
 	auto job = _Find();
@@ -303,7 +320,7 @@ void PerformanceKnobs::Poll()
 {
 	Drain();
 	_RefreshAutomation();
-	if (_pending && (Clock::now() >= _deadline || !_Valid(*_pending)))
+	if (_pending && !RegistrationSubmitted() && (Clock::now() >= _deadline || !_Valid(*_pending)))
 	{
 		_CancelWire();
 		ResetPickup();
@@ -322,8 +339,11 @@ void PerformanceKnobs::ResetPickup()
 
 void PerformanceKnobs::ChangedPorts()
 {
-	if (_pending) Status = "Devices changed - wiring cancelled";
-	_CancelWire();
+	if (!RegistrationSubmitted())
+	{
+		if (_pending) Status = "Devices changed - wiring cancelled";
+		_CancelWire();
+	}
 	_positions.assign(_profile.size(), {});
 	ResetPickup();
 }
@@ -332,12 +352,19 @@ void PerformanceKnobs::_CancelWire()
 {
 	_pending.reset();
 	_registration.reset();
+	_registrationRevision = 0;
 	_fence = Fence();
 }
 
-void PerformanceKnobs::RejectRegistration()
+void PerformanceKnobs::SubmitRegistration(std::uint64_t rigRevision)
 {
-	if (!_registration) return;
+	_registrationRevision = rigRevision;
+	Status = "Wire submitted - waiting for routing to apply";
+}
+
+void PerformanceKnobs::RejectRegistration(std::uint64_t rigRevision)
+{
+	if (!_registration || rigRevision != _registrationRevision) return;
 	_CancelWire();
 	Status = "Rig busy or CC unavailable - retry Ctrl+W";
 }
@@ -370,16 +397,21 @@ void PerformanceKnobs::_Assign(size_t index)
 		job.PluginId, job.Scope, job.StationId, job.TakeId, job.LoopId, job.StationIds};
 	Status = "Wired " + input.Device + " CC " + std::to_string(input.CC) + " / " +
 		(job.Kind == Job::Parameter ? job.Name : job.Kind == Job::Send ? "follow selection" : "send");
-	if (_registration) Status += " - save rig and JAM";
+	if (RegistrationSubmitted())
+	{
+		if (!_Valid(job)) Status += " - target unavailable";
+		Status += " - save rig and JAM";
+	}
 	_pending.reset();
 	_registration.reset();
+	_registrationRevision = 0;
 }
 
 void PerformanceKnobs::SelectSources(const std::vector<engine::SendSource>& sources, bool routed)
 {
-	if (routed == _routed && sources == _sources) return;
+	if (routed == _selectionAvailable && sources == _sources) return;
 	_sources = sources;
-	_routed = routed;
+	_selectionAvailable = routed;
 	for (size_t i = 0; i < _jobs.size(); ++i)
 	{
 		const auto& job = _jobs[i];
@@ -404,8 +436,8 @@ std::optional<float> PerformanceKnobs::Value(unsigned int knob) const
 			if (const auto gain = sources.front().Gain.lock()) return normalize(std::sqrt(gain->Value()));
 		break;
 	case Job::Send:
-		if (_routed && _sources.empty() && job.MonitorFallback) return normalize(std::sqrt(_fx->MonitorSend.Value()));
-		if (_routed && !_sources.empty()) if (auto gain = _sources.front().Gain.lock()) return normalize(std::sqrt(gain->Value()));
+		if (_selectionAvailable && _sources.empty() && job.MonitorFallback) return normalize(std::sqrt(_fx->MonitorSend.Value()));
+		if (!_sources.empty()) if (auto gain = _sources.front().Gain.lock()) return normalize(std::sqrt(gain->Value()));
 		break;
 	case Job::Trim: return normalize(_fx->Trim.Value());
 	case Job::Parameter:
@@ -423,8 +455,10 @@ std::optional<float> PerformanceKnobs::Value(unsigned int knob) const
 
 void PerformanceKnobs::MoveSend(const engine::SendSource& source, float value, bool insert)
 {
-	if (auto gain = source.Gain.lock())
-		gain->Schedule(value, _now, insert, _Record(_strip, {Job::Send}, value, insert, &source));
+	const auto current = _ResolveSend(source);
+	if (current.Sources.empty() || (value != 0.f && !current.Reason.empty())) return;
+	if (const auto gain = source.Gain.lock())
+		gain->Schedule(value, _now, insert, _Record(_strip, {Job::Send}, value, insert && current.Reason.empty(), &source));
 }
 
 void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std::uint32_t sample, bool insert)
@@ -471,15 +505,34 @@ void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std:
 		const bool fixed = job.Kind != Job::Send;
 		const auto resolved = fixed ? _Fixed(job) : std::vector<engine::SendSource>{};
 		const auto& sources = fixed ? resolved : _sources;
-		const auto ticket = fixed ? 0 : _Record(destination, job, value * value, insert);
-		for (size_t i = 0; i < sources.size(); ++i) if (auto gain = sources[i].Gain.lock())
+		struct SendEdit { std::shared_ptr<audio::SendGain> Gain; float Level; bool Available; };
+		std::vector<SendEdit> edits;
+		edits.reserve(sources.size());
+		for (const auto& source : sources)
 		{
+			const auto gain = source.Gain.lock();
+			if (!gain) return;
 			const auto next = relative ? std::clamp(std::sqrt(gain->Value()) + travel * (job.High - job.Low),
 				std::min(job.Low, job.High), std::max(job.Low, job.High)) : value;
+			const auto current = _ResolveSend(source);
+			if (!fixed && !_selectionAvailable && next != 0.f) return;
+			if (current.Sources.empty() || (next != 0.f && !current.Reason.empty()))
+			{
+				Status = current.Reason;
+				return;
+			}
+			edits.push_back({gain, next * next, current.Reason.empty()});
+		}
+		// Excluded sources can close live. A grouped Insert needs a receipt from every member.
+		const auto ticket = !fixed && _selectionAvailable && std::ranges::all_of(edits, &SendEdit::Available)
+			? _Record(destination, job, value * value, insert) : 0;
+		for (size_t i = 0; i < edits.size(); ++i)
+		{
+			const auto& edit = edits[i];
 			// Each fixed Station has its own recording timeline and applied receipt.
-			if (ticket && sources.size() > 1) _movements[ticket % _movements.size()].Values[i] = next * next;
-			gain->Schedule(next * next, when, insert,
-				fixed ? _Record(destinations[i], job, next * next, insert, &sources[i]) : ticket);
+			if (ticket && edits.size() > 1) _movements[ticket % _movements.size()].Values[i] = edit.Level;
+			edit.Gain->Schedule(edit.Level, when, insert,
+				fixed ? _Record(destinations[i], job, edit.Level, insert && edit.Available, &sources[i]) : ticket);
 		}
 	}
 	_positions[knob].Expected = mapped;

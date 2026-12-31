@@ -2510,7 +2510,8 @@ TEST(PerformanceKnobs, FirstEligibleCcWiresAcrossPortsAndPreservesAdvancedContro
 			EXPECT_EQ(controls.Profile(), rig.Controls);
 			EXPECT_FALSE(fx.Configuration.Controls.contains(controls.Registration()->Id));
 			rig.Controls.push_back(*controls.Registration());
-			controls.RestoreProfile(rig.Controls);
+			controls.SubmitRegistration(rig.Controls.size());
+			controls.RestoreProfile(rig.Controls, rig.Controls.size());
 			EXPECT_FALSE(controls.Wiring());
 			EXPECT_FALSE(controls.Registration());
 			EXPECT_EQ(controls.Jobs().back().Kind, midi::PerformanceKnobs::Job::Parameter);

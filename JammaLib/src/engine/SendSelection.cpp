@@ -95,7 +95,11 @@ SendSelection SendSelection::Resolve(const std::vector<std::shared_ptr<Station>>
 				for (const auto& midi : take->GetMidiLoops()) if (auto model = midi->Model(); model && model->IsSelected())
 				{
 					selected = true;
-					if (follow) result.Reason = "MIDI has no isolated audio";
+					if (follow)
+					{
+						result.Incomplete = true;
+						result.Reason = "MIDI has no isolated audio";
+					}
 				}
 		}
 		if (direct ? direct == &station->FxSend : selected && (!follow || depth == base::DEPTH_STATION))

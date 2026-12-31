@@ -172,7 +172,9 @@ the JAM.
    Global FX and Master are supported.
 2. Press **Ctrl+W** in Jamma or a hosted editor. At **Waiting for MIDI CC
    input**, move a 7-bit CC knob or fader. The first movement assigns it
-   silently. Press **Ctrl+W** again or wait ten seconds to cancel. Check
+   silently. While waiting, press **Ctrl+W** again or wait ten seconds to
+   cancel. Once **Wire submitted** appears, the new routing will finish
+   applying. Its CC stays reserved until acknowledgement or rejection. Check
    the target name in the waiting message before moving the control.
    From a plug-in editor, the last recognized touch must belong to that editor.
    A successful wire replaces the incoming control’s previous assignment and

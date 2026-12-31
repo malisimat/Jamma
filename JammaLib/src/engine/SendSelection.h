@@ -28,6 +28,7 @@ namespace engine
 	{
 		std::vector<SendSource> Sources;
 		std::string Reason;
+		bool Incomplete = false;
 		static SendSelection Resolve(const std::vector<std::shared_ptr<Station>>& stations, unsigned depth,
 			bool follow, const base::GuiElement* reference = nullptr,
 			const audio::SendGain* direct = nullptr);

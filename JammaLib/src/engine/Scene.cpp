@@ -532,12 +532,15 @@ bool Scene::AdvanceUiAnimations()
 	// The UI owns the trigger-input close barrier. Retry a busy lifecycle
 	// on the next frame, and bind only after the new profile is acknowledged.
 	auto& knobs = _inputSubsystem->Knobs();
-	if (accepted && knobs.Registration() && _rigCoordinator.EditsEnabled())
+	if (knobs.Registration() && !knobs.RegistrationSubmitted()) knobs.Poll();
+	if (accepted && knobs.Registration() && !knobs.RegistrationSubmitted() && _rigCoordinator.EditsEnabled())
 	{
 		auto candidate = accepted->Rig;
 		candidate.Controls.push_back(*knobs.Registration());
 		const auto result = _RequestRigEditLocked(candidate);
-		if (result != RigCoordinator::EditResult::Pending && result != RigCoordinator::EditResult::EditsDisabled)
+		if (result == RigCoordinator::EditResult::Pending)
+			knobs.SubmitRegistration(_rigCoordinator.Staged()->Revision);
+		else if (result != RigCoordinator::EditResult::EditsDisabled)
 			knobs.RejectRegistration();
 	}
 	return _workspace->AdvancePresentationLocked(_stations, _performanceGroups.Groups(),
@@ -1012,7 +1015,7 @@ void Scene::_AdvanceRigPublication()
 		if (_audioEngine->CallbackAdmissionIsQuiescent()) _audioEngine->ApplyPendingRigWhileQuiescent();
 		if (_audioEngine->RejectedRigRevision() == revision)
 		{
-			_inputSubsystem->Knobs().RejectRegistration();
+			_inputSubsystem->Knobs().RejectRegistration(revision);
 			_rigCoordinator.CompleteTransition(revision, false, {});
 			if (_stationManagement.Busy()) _stationManagement.Failed = true;
 			_audioEngine->ClearRigTriggerTransition();
@@ -1028,7 +1031,7 @@ void Scene::_AdvanceRigPublication()
 		_rigTransitionRequestedRevision = 0u;
 		if (result != RigCoordinator::EditResult::Pending)
 		{
-			_inputSubsystem->Knobs().RejectRegistration();
+			_inputSubsystem->Knobs().RejectRegistration(revision);
 			if (const auto accepted = _rigCoordinator.Accepted())
 				_inputSubsystem->OpenRigTriggerInput(accepted->Revision);
 			return;
@@ -1048,7 +1051,7 @@ void Scene::_AdvanceRigPublication()
 	if (_rigCoordinator.InputAcknowledgement() != pending->Revision)
 	{
 		if (_inputSubsystem->Knobs().Profile() != pending->Rig.Controls)
-			_inputSubsystem->RestoreKnobs(pending->Rig.Controls);
+			_inputSubsystem->RestoreKnobs(pending->Rig.Controls, pending->Revision);
 		_inputSubsystem->PublishRigInputDispatch(pending);
 		if (!_rigCoordinator.AcknowledgeInput(pending->Revision))
 			return;

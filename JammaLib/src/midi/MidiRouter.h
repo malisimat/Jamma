@@ -60,7 +60,7 @@ namespace midi
 		void EndTriggerLearn();
 		std::shared_ptr<const io::TriggerBindingLearn::Observation> TriggerLearnObservation() const;
 		void ObserveTriggerLearnKey(unsigned int key);
-		void RestoreKnobs(const KnobProfile& profile) { Knobs.RestoreProfile(profile); _PublishKnobLookup(); }
+		void RestoreKnobs(const KnobProfile& profile, std::uint64_t rigRevision = 0) { Knobs.RestoreProfile(profile, rigRevision); _PublishKnobLookup(); }
 	private:
 		void _ArmTriggerLearn();
 		void _PublishKnobLookup();
@@ -194,6 +194,7 @@ namespace midi
 
 	private:
         friend class MidiRouterCaptureTestAccess;
+		friend class engine::SourceLossIntegrationTestAccess;
 		static constexpr std::uint8_t UnresolvedMidiDeviceSlot = 0xffu;
 		static constexpr std::size_t MaxLiveMidiEventsPerDispatchPass = 1024u;
 		static constexpr std::uint64_t LiveInputConfigChannelMask = 0xffu;

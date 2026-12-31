@@ -1637,7 +1637,8 @@ TEST(PerformanceKnobRouting, ShortcutReservesOnlyWinnerAndExcludesTriggerLearn)
     ASSERT_TRUE(router.Knobs.Registration());
     EXPECT_EQ(router.Knobs.Registration()->Device, "Keys B");
     EXPECT_EQ(router.Knobs.Registration()->Channel, 2u);
-    router.RestoreKnobs({*router.Knobs.Registration()});
+    router.Knobs.SubmitRegistration(2u);
+    router.RestoreKnobs({*router.Knobs.Registration()}, 2u);
     ASSERT_FALSE(router.Knobs.Wiring());
     EXPECT_TRUE(Access::RouteCc(router, 1, 22));
     EXPECT_FALSE(Access::RouteCc(router, 0, 22));

@@ -7,7 +7,7 @@
 #include <chrono>
 #include <bitset>
 
-namespace engine { class Station; }
+namespace engine { class Station; class SourceLossIntegrationTestAccess; }
 
 namespace midi
 {
@@ -27,13 +27,15 @@ namespace midi
 			std::bitset<16 * 128> Eligible;
 			std::shared_ptr<std::atomic<unsigned>> Capture;
 			unsigned Port;
+			unsigned Suppressed = 16 * 128;
 			std::uint64_t Revision;
 		};
 		base::PublishedAudioSnapshot<const Routes> Lookup;
 		MidiQueue<256, Tick> Events;
 		std::uint64_t Revision = 0;
 		void Configure(const KnobProfile& profile, std::string_view device,
-			const io::RigFile* rig = nullptr, std::shared_ptr<std::atomic<unsigned>> capture = {}, unsigned port = 0);
+			const io::RigFile* rig = nullptr, std::shared_ptr<std::atomic<unsigned>> capture = {}, unsigned port = 0,
+			const KnobInput* suppressed = nullptr);
 		bool Route(const MidiEvent& event, std::atomic<std::uint64_t>& sequence, bool insert) noexcept;
 	};
 
@@ -61,7 +63,7 @@ namespace midi
 		using Stations = std::vector<std::shared_ptr<engine::Station>>;
 		void Bind(audio::ProgramFx& fx, const Stations* stations = nullptr, audio::ProgramFx* master = nullptr)
 		{ _fx = &fx; _stations = stations; _master = master; }
-		void RestoreProfile(const KnobProfile& profile);
+		void RestoreProfile(const KnobProfile& profile, std::uint64_t rigRevision = 0);
 		void BeginSession();
 		void ResetSessionAfterDrain(bool removeVsts);
 		std::uint64_t Session() const { return _session; }
@@ -83,7 +85,9 @@ namespace midi
 		void RackChanged();
 		void ChangedPorts();
 		const auto& Registration() const noexcept { return _registration; }
-		void RejectRegistration();
+		bool RegistrationSubmitted() const noexcept { return _registrationRevision != 0; }
+		void SubmitRegistration(std::uint64_t rigRevision);
+		void RejectRegistration(std::uint64_t rigRevision = 0);
 		std::uint64_t Fence() const noexcept { return _sequence->load(); }
 		auto Sequence() const { return _sequence; }
 		const auto& Profile() const noexcept { return _profile; }
@@ -91,6 +95,7 @@ namespace midi
 		std::string Status;
 		std::uint64_t Drops = 0, FeedbackRevision = 0;
 	private:
+		friend class engine::SourceLossIntegrationTestAccess;
 		struct Destination
 		{
 			std::weak_ptr<engine::Station> Owner;
@@ -132,6 +137,7 @@ namespace midi
 		std::optional<float> Value(unsigned int knob) const;
 		void _ResolveJobs();
 		std::vector<engine::SendSource> _Fixed(const Assignment& job) const;
+		engine::SendSelection _ResolveSend(const engine::SendSource& source) const;
 		void _Assign(size_t index);
 		void _CancelWire();
 		io::JamFile::Bindings _saved;
@@ -140,12 +146,13 @@ namespace midi
 		audio::ProgramFx* _fx = nullptr;
 		audio::ProgramFx* _master = nullptr;
 		std::vector<engine::SendSource> _sources;
-		bool _routed = true;
+		bool _selectionAvailable = true;
 		std::vector<Assignment> _jobs;
 		std::vector<Position> _positions;
 		const std::shared_ptr<std::atomic<std::uint64_t>> _sequence = std::make_shared<std::atomic<std::uint64_t>>(0);
 		std::uint64_t _fence = 0;
 		KnobProfile _profile;
 		std::optional<KnobInput> _registration;
+		std::uint64_t _registrationRevision = 0;
 	};
 }

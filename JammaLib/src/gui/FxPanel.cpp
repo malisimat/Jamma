@@ -241,7 +241,7 @@ void FxPanel::SelectLocked(base::SelectDepth depth)
 	// An excluded or unavailable selection must never redirect a CC to live mics.
 	const bool available = !selection.Sources.empty() ||
 		!engine::HierarchySelection::HasSelection(engine::HierarchySelection::BorrowLocked(_host.Stations));
-	_knobs.SelectSources(selection.Sources, available && selection.Reason.empty());
+	_knobs.SelectSources(selection.Sources, available && !selection.Incomplete);
 }
 
 void FxPanel::_Notify(std::string message)
