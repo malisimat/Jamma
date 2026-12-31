@@ -120,7 +120,7 @@ void AutomationLane::PointSet::Insert(float frac, float value,
 	++PointCount;
 }
 
-MidiLoop::MidiLoop(float sampleRate, unsigned int midiSeamMergeWindowMs) noexcept
+MidiLoop::MidiLoop(float sampleRate, unsigned int midiSeamMergeWindowMs)
 	: _eventCount(0),
 	  _sampleRate(sampleRate),
 	  _midiSeamMergeWindowMs(midiSeamMergeWindowMs),

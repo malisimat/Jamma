@@ -327,7 +327,7 @@ namespace midi
 
 	public:
 		explicit MidiLoop(float sampleRate = static_cast<float>(constants::DefaultSampleRate),
-			unsigned int midiSeamMergeWindowMs = constants::DefaultMidiSeamMergeWindowMs) noexcept;
+			unsigned int midiSeamMergeWindowMs = constants::DefaultMidiSeamMergeWindowMs);
 		// Job owner assigns once before stream publication; audio never accesses it.
 		const std::string& Id() const noexcept { return _groupId; }
 		void SetGroupId(std::string id) { _groupId = std::move(id); }
