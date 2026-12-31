@@ -1886,7 +1886,8 @@ TEST(IoSessionExporter, FrozenLocalRacksParkAndRecoverNativeAutomationAndPhysica
 		chain->AddSlot(source);
 		const bool busRack = scope != "loop";
 		vst::RackFreeze::Format layout{period, busRack ? bus->NumBusChannels() : 1u, 0u, 0, 0, false, busRack, 0u, 0u};
-		auto print = chain->Freeze().Prepare(layout, 1, 8192);
+		const auto bytes = sizeof(float) * layout.Channels * (layout.CaptureFrames() + 2u * vst::RackFreeze::Pass::Window);
+		auto print = chain->Freeze().Prepare(layout, 1, bytes);
 		ASSERT_TRUE(print);
 		print->Status.store(vst::RackFreeze::State::Frozen);
 		std::vector<io::FreezeFile::Asset> assets;
