@@ -497,7 +497,8 @@ namespace engine
 		bool RecordMidiEvent(const midi::MidiEvent& ev, std::uint32_t globalSampleNow) noexcept;
 		bool RecordMidiEvent(const midi::MidiEvent& ev,
 			const std::string& device,
-			std::uint32_t globalSampleNow) noexcept;
+			std::uint32_t globalSampleNow, bool seed = false) noexcept;
+		bool OverdubAcceptsPedal(const std::string& device, unsigned channel) const;
 		std::vector<midi::MidiEvent> BuildMidiPunchOutLiveReleases(std::uint32_t deviceSample) const;
 		float RecordedMidiVelocityScale() const noexcept { return _masterMixer->UnmutedVelocityScale(); }
 		unsigned int ReadPreparedMidiBlock(std::span<const std::shared_ptr<midi::MidiLoop>> sources,

@@ -101,6 +101,8 @@ namespace midi
 			struct Attack { std::uint32_t Index, Sample; };
 			std::vector<Attack> Attacks;
 			MidiNoteSnapshot LiveHeld{};
+			std::bitset<16> LivePedal;
+			std::array<std::bitset<16>, _MaxPunchWindows> PedalAtStart{};
 		};
 
 		static MidiNoteSnapshot _SnapshotSource(const LoopState& state, std::uint32_t targetSample) noexcept;

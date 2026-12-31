@@ -91,9 +91,10 @@ void CaptureHistory::Observe(const MidiEvent& event, const std::string& deviceNa
 	for (auto& target : _midiCaptureTargets)
 	{
 		if (!target.ReceiveLiveMidi) continue;
-		if (pedal && (!target.Arp || !target.Arp->Matches(deviceName, event.Channel()))) continue;
 		auto take = target.Take.lock();
 		if (!take || take->IsCaptureCancelled()) continue;
+		if (pedal && (!target.Arp || !target.Arp->Matches(deviceName, event.Channel()))
+			&& !take->OverdubAcceptsPedal(deviceName, event.Channel())) continue;
 		if (!take->IsIndependentRecording() && take->MidiTriggerCapturePending())
 		{
 			const auto& devices = take->MidiLoopDevices();
@@ -164,8 +165,8 @@ std::optional<CaptureHistory::Replay> CaptureHistory::PrepareReplay(std::uint32_
 				for (std::uint8_t pitch = 0; pitch < 128; ++pitch)
 					if (const auto velocity = pedal.Tails.Velocity[MidiNote::NoteSlot(ch, pitch)])
 					{
-						result.Events.push_back({MidiEvent::MakeNoteOn(earliest, ch, pitch, velocity), device});
-						result.Events.push_back({MidiEvent::MakeNoteOff(earliest + 1, ch, pitch), device});
+						result.Events.push_back({MidiEvent::MakeNoteOn(earliest, ch, pitch, velocity), device, 0, 0, 0, true});
+						result.Events.push_back({MidiEvent::MakeNoteOff(earliest + 1, ch, pitch), device, 0, 0, 0, true});
 					}
 			}
 		}

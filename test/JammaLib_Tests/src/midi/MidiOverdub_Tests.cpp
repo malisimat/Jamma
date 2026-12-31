@@ -223,3 +223,27 @@ TEST(MidiOverdub, PunchFragmentsRetainExactTimingAndIndependentRecordedPairing)
 	}
 	EXPECT_EQ(4u, exact); EXPECT_EQ(2u, recorded);
 }
+
+TEST(MidiOverdub, PairedArpPunchRestoresSourcePedalWhenOriginalUpIsInsidePunch)
+{
+	auto source = std::make_unique<midi::MidiLoop>(48000.f, 0);
+	const std::array<MidiEvent, 4> events{{
+		MidiEvent::MakeNoteOn(0, 0, 60, 90), {10, 0xb0, 64, 127},
+		MidiEvent::MakeNoteOff(20, 0, 60), {50, 0xb0, 64, 0}}};
+	source->ReplaceRecordedEvents(events.data(), events.size(), 100);
+	ASSERT_TRUE(source->SetArp(midi::ArpPattern::Rising(1)));
+	midi::MidiOverdubSession session;
+	session.Begin(1);
+	session.SetSource(0, *source, 100, 0, true);
+	session.OpenPunch(40);
+	const MidiEvent down{42, 0xb0, 64, 127};
+	session.TrackLiveNote(0, down);
+	ASSERT_TRUE(session.AppendLiveEvent(0, down, false, {}));
+	session.ClosePunch(60);
+	const auto merged = session.Merge(0, 100, false);
+	std::vector<unsigned> transitions;
+	for (const auto& event : merged)
+		if (event.data1 == 64 && event.MessageType() == 0xb0)
+			transitions.push_back(event.sampleOffset * 2 + (event.data2 >= 64));
+	EXPECT_EQ((std::vector<unsigned>{21, 80, 85, 120}), transitions);
+}

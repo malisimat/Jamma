@@ -32,6 +32,7 @@ namespace midi
 			std::uint8_t PriorDeviceVelocity = 0u;
 			std::uint8_t PriorAnyVelocity = 0u;
 			std::uint64_t Sequence = 0u;
+			bool Seed = false;
 		};
 		struct Replay
 		{

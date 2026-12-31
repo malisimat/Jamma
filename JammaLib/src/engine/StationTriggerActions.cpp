@@ -275,7 +275,7 @@ ActionResult Station::TriggerOperation::StartCapture()
 		}
 		take->StageCaptureLinks(_action.StereoLinks);
 		for (const auto& entry : replay.Events)
-			take->RecordMidiEvent(entry.Event, entry.Device, *timing->TriggerSample);
+			take->RecordMidiEvent(entry.Event, entry.Device, *timing->TriggerSample, entry.Seed);
 	}
 	if (hasMidi)
 	{

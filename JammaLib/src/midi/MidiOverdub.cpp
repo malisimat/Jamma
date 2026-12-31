@@ -393,6 +393,8 @@ void MidiOverdubSession::TrackLiveNote(std::size_t index, const MidiEvent& event
 {
 	if (!HasLoop(index)) return;
 	auto& held = _loops[index].LiveHeld;
+	if (event.MessageType() == 0xb0 && event.data1 == 64)
+		_loops[index].LivePedal.set(event.Channel(), event.data2 >= 64);
 	if (event.IsNoteOn()) held.Set(event.Channel(), event.data1, event.data2);
 	else if (event.IsNoteOff()) held.Clear(event.Channel(), event.data1);
 }
@@ -472,6 +474,7 @@ void MidiOverdubSession::OpenPunch(std::uint32_t punchSample) noexcept
 		{
 			state.PunchWindows[state.PunchWindowCount] = MidiPunchWindow{ punchSample, punchSample };
 			state.SharedHeldAtPunchStart[state.PunchWindowCount] = sourceSnapshot.Held & state.LiveHeld.Held;
+			state.PedalAtStart[state.PunchWindowCount] = state.LivePedal;
 			state.PunchWindowCount++;
 		}
 
@@ -681,6 +684,52 @@ std::span<const MidiEvent> MidiOverdubSession::Merge(std::size_t index, std::uin
 	auto mergedCount = BuildMidiOverdubBaseEvents(renderParams, _mergeScratch.data(), _mergeScratch.size());
 	mergedCount = _PruneSharedTransitions(state, std::span(localWindows).first(localWindowCount),
 		targetLoopLength, _mergeScratch.data(), mergedCount);
+
+	// A punch changes pedal ownership for [start,end). Reconstruct the
+	// source in its rotated circular lap, even when the up was punched out.
+	if (state.Pattern && state.SourceLoopLengthSamps)
+	{
+		auto channels = state.LivePedal;
+		const auto pedal = [](const MidiEvent& e) { return e.MessageType() == 0xb0 && e.data1 == 64; };
+		for (std::size_t i = 0; i < rebasedSourceCount; ++i)
+			if (pedal(rebasedSourceEvents[i])) channels.set(rebasedSourceEvents[i].Channel());
+		for (std::size_t i = 0; i < state.LiveEventCount; ++i)
+			if (pedal(state.LiveEvents[i])) channels.set(state.LiveEvents[i].Channel());
+		for (std::size_t w = 0; w < localWindowCount; ++w)
+		{
+			const auto first = localWindows[w].StartSample;
+			const auto end = (std::min)(localWindows[w].EndSample, targetLoopLength);
+			if (first >= end) continue;
+			channels |= state.PedalAtStart[w];
+			const auto exit = end == targetLoopLength ? 0u : end;
+			const auto phase = exit % state.SourceLoopLengthSamps;
+			std::bitset<16> restored, exact;
+			// Seed with the previous lap's final value, then play to the exit.
+			for (std::size_t i = 0; i < rebasedSourceCount; ++i)
+			{
+				const auto& e = rebasedSourceEvents[i];
+				if (pedal(e)) restored.set(e.Channel(), e.data2 >= 64);
+			}
+			for (std::size_t i = 0; i < rebasedSourceCount && rebasedSourceEvents[i].sampleOffset <= phase; ++i)
+			{
+				const auto& e = rebasedSourceEvents[i];
+				if (!pedal(e)) continue;
+				restored.set(e.Channel(), e.data2 >= 64);
+				if (e.sampleOffset == phase) exact.set(e.Channel());
+			}
+			const auto appendPedal = [&](unsigned ch, unsigned at, bool down) {
+				AppendEvent({at, static_cast<std::uint8_t>(0xb0 | ch), 64, static_cast<std::uint8_t>(down ? 127 : 0)},
+					_mergeScratch.data(), _mergeScratch.size(), mergedCount);
+			};
+			for (unsigned ch = 0; ch < 16; ++ch)
+			{
+				if (!channels[ch]) continue;
+				appendPedal(ch, first, state.PedalAtStart[w][ch]);
+				if (!exact[ch] && (exit || localWindows[0].StartSample != 0))
+					appendPedal(ch, exit, restored[ch]);
+			}
+		}
+	}
 
 	std::size_t liveIndex = 0;
 	for (; liveIndex < state.LiveEventCount; ++liveIndex)

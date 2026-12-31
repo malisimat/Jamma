@@ -2636,10 +2636,19 @@ bool LoopTake::RecordMidiEvent(const midi::MidiEvent& ev, std::uint32_t globalSa
 
 bool LoopTake::RecordMidiEvent(const midi::MidiEvent& ev,
 	const std::string& device,
-	std::uint32_t globalSampleNow) noexcept
+	std::uint32_t globalSampleNow, bool seed) noexcept
 {
 	std::scoped_lock midiLock(_midiCaptureMutex);
-	return _RecordMidiEventUnlocked(ev, device, globalSampleNow);
+	return _RecordMidiEventUnlocked(ev, device, globalSampleNow, seed);
+}
+
+bool LoopTake::OverdubAcceptsPedal(const std::string& device, unsigned channel) const
+{
+	std::scoped_lock lock(_midiCaptureMutex);
+	for (std::size_t i = 0; i < _midiLoops.size(); ++i)
+		if (_midiLoopChannels[i] == channel && (_midiLoopDevices[i].empty() || _midiLoopDevices[i] == device)
+			&& _midiOverdubSession.SourceArp(i)) return true;
+	return false;
 }
 
 bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
@@ -2678,6 +2687,7 @@ bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
 
 		if (isOverdubCapture)
 		{
+			if (ev.MessageType() == 0xb0 && ev.data1 == 64 && !_midiOverdubSession.SourceArp(i)) continue;
 			_midiOverdubSession.TrackLiveNote(i, ev);
 			if (punchActive)
 			{
@@ -4639,6 +4649,13 @@ void LoopTake::_InitMidiOverdubSession(std::shared_ptr<LoopTake> sourceTake)
 		const bool inherit = !inherited[*sourceIndex] && (exact || unique);
 		if (inherit) inherited[*sourceIndex] = true;
 		_midiOverdubSession.SetSource(targetIndex, *sourceLoop, length, static_cast<std::uint32_t>(*start), inherit);
+		if (_midiOverdubSession.SourceArp(targetIndex))
+		{
+			// Carry the musical subdivision only. The replacement owns its anchors.
+			auto grid = MidiQuantisation();
+			grid.Fraction = sourceTake->MidiQuantisation().Fraction;
+			SetMidiQuantisation(grid);
+		}
 	}
 }
 
