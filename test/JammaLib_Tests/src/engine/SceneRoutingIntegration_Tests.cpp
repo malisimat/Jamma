@@ -2580,6 +2580,7 @@ TEST_F(SceneRoutingIntegrationTest, GroupMoveUndoPrecedesLinkedGainUndoAfterRese
 	using Access = engine::SourceLossIntegrationTestAccess;
 	auto scene = FreshScene({Station("A"), Station("B"), Station("C")}, {});
 	ASSERT_TRUE(scene);
+	Access::AudioBoundary(*scene); // Apply the initial rig before requesting a Station move.
 	scene->SetSize({1200, 800});
 	const auto original = scene->SnapshotStations();
 	auto a = original.at(0), b = original.at(1), c = original.at(2);
@@ -2641,6 +2642,7 @@ TEST_F(SceneRoutingIntegrationTest, StationGripCommitsOncePreservesRoutesRoundTr
 	auto scene = FreshScene({Station("A"), Station("B"), Station("C")},
 		{Trigger("record", "A"), Trigger("missing", "Gone"), Trigger("unbound", "")});
 	ASSERT_TRUE(scene);
+	Access::AudioBoundary(*scene); // Apply the initial rig before requesting a Station move.
 	scene->SetSize({1200, 800});
 	engine::StationParams remoteParams;
 	remoteParams.Name = "A"; // Must not make the local rig target ambiguous.
