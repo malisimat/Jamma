@@ -1246,7 +1246,8 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 	}
 	// SourceGroups are admission-bounded. No early exits until EndDeliveryBlock.
 	for (const auto& group : state.SourceGroups)
-		for (const auto& source : group.Sources)
+		if (group.Take) group.Take->PinMidiDelivery(group.Sources);
+		else for (const auto& source : group.Sources)
 			if (source) source->BeginDeliveryBlock();
 	_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, discontinuity);
 	_DrainPendingMidiReleases(state, blockStartSample);

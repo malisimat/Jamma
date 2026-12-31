@@ -2749,7 +2749,30 @@ unsigned int LoopTake::ReadMidiBlock(std::uint32_t globalSample,
 {
 	auto sources = _BorrowMidiLoopSnapshot();
 	if (!sources) return 0u;
-	return ReadPreparedMidiBlock(*sources, globalSample, numSamples, sink, firstOutputIndex, false);
+	PinMidiDelivery(*sources);
+	const auto count = ReadPreparedMidiBlock(*sources, globalSample, numSamples, sink, firstOutputIndex, false);
+	for (const auto& source : *sources)
+		if (source) source->EndDeliveryBlock();
+	return count;
+}
+
+void LoopTake::PinMidiDelivery(std::span<const std::shared_ptr<midi::MidiLoop>> sources) const noexcept
+{
+	using Grid = midi::MidiLoop::GridRead;
+	// An odd version commits every prepared sibling, even if the owner is
+	// preempted halfway through moving the pointers. Never wait for it.
+	for (unsigned attempt = 0; attempt < 3; ++attempt)
+	{
+		const auto version = _gridHandoff.load();
+		for (const auto& source : sources)
+			if (source) source->BeginDeliveryBlock(version & 1 ? Grid::Committing : Grid::Active);
+		if (version == _gridHandoff.load()) return;
+		for (const auto& source : sources)
+			if (source) source->EndDeliveryBlock();
+	}
+	// Repeated concurrent edits may defer attacks but never releases.
+	for (const auto& source : sources)
+		if (source) source->BeginDeliveryBlock(Grid::ReleaseOnly);
 }
 
 unsigned int LoopTake::ReadPreparedMidiBlock(std::span<const std::shared_ptr<midi::MidiLoop>> sources,
@@ -4398,12 +4421,14 @@ bool LoopTake::TryEditMidiGrid(const midi::MidiQuantisationSettings& settings,
 	}
 	// No fallible work after admission. The capture mutex also serializes
 	// save, source replacement, and preparation of a new master.
+	_gridHandoff.fetch_add(1);
 	for (const auto& loop : _midiLoops)
 		if (loop)
 		{
 			loop->ActivatePreparedQuantisationAtAudioBoundary();
 			loop->CompletePreparedQuantisationOnOwner();
 		}
+	_gridHandoff.fetch_add(1);
 	SetMidiQuantisation(settings);
 	return true;
 }

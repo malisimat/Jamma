@@ -278,7 +278,15 @@ TEST(LoopTakeArp, RejectsDenseSiblingBeforeSavingAndAllowsRetryAfterBypass)
 	auto bypass = *reopened[1]->Arp();
 	bypass.Enabled = false;
 	ASSERT_TRUE(reopened[1]->SetArp(bypass));
-	ASSERT_TRUE(restored->TryEditMidiGrid(fine));
+	const auto oldFirst = reopened[0]->Revision(), oldSecond = reopened[1]->Revision();
+	restored->PinMidiDelivery(reopened);
+	const bool published = restored->TryEditMidiGrid(fine);
+	EXPECT_EQ(oldFirst, reopened[0]->DeliveryState()->Revision);
+	EXPECT_EQ(oldSecond, reopened[1]->DeliveryState()->Revision);
+	for (const auto& loop : reopened) loop->EndDeliveryBlock();
+	ASSERT_TRUE(published);
+	EXPECT_GT(reopened[0]->DeliveryState()->Revision, oldFirst);
+	EXPECT_GT(reopened[1]->DeliveryState()->Revision, oldSecond);
 	EXPECT_GT(reopened[0]->ProjectPlaybackEvents().size(), before);
 	EXPECT_EQ(22u, reopened[1]->ProjectPlaybackEvents().size());
 }

@@ -417,7 +417,8 @@ namespace midi
 		struct PlaybackPublication { std::uint64_t Revision, RecoveryEpoch; };
 		// Single audio reader. Keep queued-event invalidation and emission on one image.
 		std::uint32_t DeliveryLength() const noexcept;
-		void BeginDeliveryBlock() noexcept;
+		enum class GridRead { Active, Committing, ReleaseOnly };
+		void BeginDeliveryBlock(GridRead grid = GridRead::Active) noexcept;
 		void EndDeliveryBlock() noexcept;
 		std::optional<PlaybackPublication> DeliveryState() const noexcept;
 		std::optional<PlaybackPublication> PublishedStateAtAudioBoundary() const noexcept;

@@ -501,6 +501,7 @@ namespace engine
 		bool OverdubAcceptsPedal(const std::string& device, unsigned channel) const;
 		std::vector<midi::MidiEvent> BuildMidiPunchOutLiveReleases(std::uint32_t deviceSample) const;
 		float RecordedMidiVelocityScale() const noexcept { return _masterMixer->UnmutedVelocityScale(); }
+		void PinMidiDelivery(std::span<const std::shared_ptr<midi::MidiLoop>> sources) const noexcept;
 		unsigned int ReadPreparedMidiBlock(std::span<const std::shared_ptr<midi::MidiLoop>> sources,
 			std::uint32_t globalSample, std::uint32_t numSamples,
 			midi::IMidiOutputSink& sink, unsigned int firstOutputIndex, bool rawVelocity = true, const AudioState* preparedAudio = nullptr) noexcept;
@@ -905,6 +906,7 @@ namespace engine
 		std::atomic<std::uint8_t> _promotionTopologyGate{ 0u }; // 1 callback, 2 owner.
 		base::PublishedAudioSnapshot<const AudioState>::Lease _promotionAudioLoopLease; // Callback only.
 		base::PublishedAudioSnapshot<const MidiLoopSnapshot>::Lease _promotionMidiLoopLease; // Callback only.
+		std::atomic<unsigned> _gridHandoff{0};
 		std::atomic<std::uint64_t> _midiQuantisationPacked;
 		std::atomic<std::uint8_t> _globalMidiQuantStatePacked{
 			static_cast<std::uint8_t>(io::JamFile::GlobalMidiQuantState::Off)

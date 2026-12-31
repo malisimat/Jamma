@@ -1416,10 +1416,13 @@ void MidiLoop::ActivatePreparedQuantisationAtAudioBoundary() noexcept
 {
 	// This version brackets the two-pointer handoff for owner-side pool reclamation.
 	_playbackActivationVersion.fetch_add(1u, std::memory_order_seq_cst);
-	const auto* prepared = _preparedPlaybackSnapshot.exchange(nullptr, std::memory_order_seq_cst);
+	// A take-wide reader may already be selecting the accepted candidates.
+	// Keep one of the two pointers valid throughout the handoff.
+	const auto* prepared = _preparedPlaybackSnapshot.load(std::memory_order_seq_cst);
 	if (prepared)
 	{
 		_playbackSnapshot.store(prepared, std::memory_order_seq_cst);
+		_preparedPlaybackSnapshot.store(nullptr, std::memory_order_seq_cst);
 		_preparedGridActivated.store(true, std::memory_order_seq_cst);
 	}
 	_playbackActivationVersion.fetch_add(1u, std::memory_order_seq_cst);
@@ -2570,9 +2573,14 @@ bool MidiLoop::BuildArpView(PlaybackSnapshot& dry, const PlaybackSnapshot* previ
 	return true;
 }
 
-void MidiLoop::BeginDeliveryBlock() noexcept
+void MidiLoop::BeginDeliveryBlock(GridRead grid) noexcept
 {
-	if (!_deliveryDepth++) _deliveryImage = AcquireEffectiveSnapshot();
+	if (_deliveryDepth++ || grid == GridRead::ReleaseOnly) return;
+	_playbackReaders.fetch_add(1u, std::memory_order_seq_cst);
+	const auto* dry = grid == GridRead::Committing ? _preparedPlaybackSnapshot.load() : nullptr;
+	if (!dry) dry = _playbackSnapshot.load();
+	_deliveryImage = dry && dry->Generated ? dry->Generated.get() : dry;
+	if (!_deliveryImage) ReleasePlaybackSnapshot();
 }
 
 void MidiLoop::EndDeliveryBlock() noexcept
