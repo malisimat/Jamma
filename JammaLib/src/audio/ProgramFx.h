@@ -144,6 +144,10 @@ namespace audio
 		std::atomic<bool> Fault{false};
 
 		explicit ProgramFx(bool serial = false);
+		// Host-owned racks share storage admission and one published delay.
+		void Link(ProgramFx& master, std::atomic<unsigned>& programDelay) noexcept;
+		bool ReconfigurePairAfterDrain(unsigned rate, unsigned block, unsigned channels);
+		bool BeginPair(unsigned channels, unsigned frames, unsigned rate, unsigned block, std::uint32_t start) noexcept;
 		// One audio reader. BeginSource reuses the same envelope across all buses.
 		bool Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start = 0, unsigned otherDelay = 0) noexcept;
 		bool BeginSource(SendGain& send) noexcept;
@@ -156,14 +160,23 @@ namespace audio
 		void Finish(float* output, const vst::HostTimeState& time) noexcept;
 		void FinishMaster(float* output, const vst::HostTimeState& time, const midi::PerformanceAutomation& controls) noexcept;
 	private:
+		std::optional<unsigned> _Inspect(unsigned channels, unsigned frames, unsigned rate, unsigned block) noexcept;
+		bool _HasHistoryFor(unsigned delay) const noexcept;
+		void _AdoptDelay(unsigned delay, unsigned rate) noexcept;
+		bool _Begin(std::optional<unsigned> reported, unsigned frames, unsigned rate, std::uint32_t start) noexcept;
+		void _PrimeReturn(unsigned delay) noexcept;
 		bool _Completed(vst::VstChain::ProgramResult result) noexcept;
+		static unsigned _HistoryFrames(unsigned channels) noexcept;
 		static bool _DelayFits(unsigned latency, unsigned rate, Geometry format) noexcept;
-		bool _Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, unsigned block, Geometry format, std::shared_ptr<Rack>& next);
-		void _Install(std::shared_ptr<Rack> next, bool drained);
+		bool _Configure(const std::shared_ptr<Rack>& current, unsigned rate, unsigned block);
+		bool _Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, unsigned block, Geometry format, std::shared_ptr<Rack>& next, bool pairing = false);
+		void _Install(std::shared_ptr<Rack> next, bool drained, bool pairing = false);
 		void _SetRackSettings(io::JamFile::Performance& settings, bool enabled) const;
 		const bool _serial;
 		std::atomic<unsigned> _latency{0};
-		unsigned _alignFrames = 0, _prime = 0;
+		ProgramFx* _partner = nullptr;
+		std::atomic<unsigned>* _programDelay = nullptr;
+		unsigned _alignFrames = 0, _prime = 0, _returnFade = 0;
 		base::PublishedAudioSnapshot<Rack> _rack;
 		base::PublishedAudioSnapshot<Rack>::Lease _active;
 		std::vector<float> _left, _right, _envelope;

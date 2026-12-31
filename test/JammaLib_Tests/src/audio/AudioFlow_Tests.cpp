@@ -4374,6 +4374,260 @@ TEST(AudioCallbackRealtime, MasterLatencyChangeReachesStreamTimingOnTheAdoptingB
 	}
 }
 
+TEST(AudioCallbackRealtime, ProgramLatencyTransfersBeforeStreamTimingAndKeepsProgramStemsAndClickAligned)
+{
+	constexpr unsigned frames = 256;
+	audio::AudioHost host(io::UserConfig{});
+	const auto owners = std::make_shared<const std::vector<std::shared_ptr<Station>>>();
+	const audio::AudioStreamParams params{"program-transfer", 48000, 2, frames, 0, 0, 0, 3};
+	audio::AudioHostRealtimeTestAccess::Prepare(host, owners, params);
+	auto wet = std::make_shared<ProgramLatencyProbe>(12000);
+	auto insert = std::make_shared<ProgramLatencyProbe>(10000);
+	auto fxChain = std::make_shared<vst::VstChain>();
+	fxChain->AddSlot(wet);
+	auto masterChain = std::make_shared<vst::VstChain>();
+	masterChain->AddSlot(insert);
+	ASSERT_TRUE(host.Fx.Publish(fxChain, 48000, frames, {3, true}));
+	ASSERT_TRUE(host.Master.Publish(masterChain, 48000, frames, {3, true}));
+	host.Fx.Trim.Set(1.f);
+	ASSERT_EQ(host.GetStreamParams().ProgramDelay, 22000u);
+	unsigned observedDelay = 0;
+	audio::AudioHostRealtimeTestAccess::SetTickCallback(host, [&](auto, unsigned,
+		const std::optional<io::UserConfig>&, const std::optional<audio::AudioStreamParams>& stream) {
+		observedDelay = stream ? stream->ProgramDelay : 0;
+	});
+
+	std::array<float, frames * 3> output{};
+	std::array<float, frames> impulse{}, click{};
+	const std::array<unsigned, 1> left{0};
+	audio::SendGain send;
+	send.Set(1.f);
+	for (const auto& [f, m] : {std::pair{18000u, 3000u}, std::pair{3000u, 18000u}, std::pair{20000u, 0u}, std::pair{0u, 20000u}})
+	{
+		wet->Reported = f;
+		wet->History.assign(2 * f, 0.f);
+		wet->Cursor = 0;
+		insert->Reported = m;
+		insert->History.assign(2 * m, 0.f);
+		insert->Cursor = 0;
+		const bool bypass = f == 0;
+		host.Master.Current()->Enabled = !bypass;
+		AudioCallbackAllocationProbe::Counts counts;
+		int result;
+		{
+			AudioCallbackAllocationProbe::Scope scope;
+			result = audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, frames);
+			counts = scope.GetCounts();
+		}
+		EXPECT_EQ(result, 0);
+		EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+		EXPECT_EQ(observedDelay, f + m);
+		EXPECT_EQ(host.GetStreamParams().ProgramDelay, f + m);
+		EXPECT_EQ(host.Fx.Latency(), f);
+		EXPECT_EQ(host.Master.Latency(), m);
+		EXPECT_FALSE(host.Fx.Fault.load());
+		EXPECT_FALSE(host.Master.Fault.load());
+		EXPECT_TRUE(host.Fx.Current()->Enabled.load());
+		EXPECT_EQ(host.Master.Current()->Enabled.load(), !bypass);
+
+		const auto render = [&](bool fire) {
+			output.fill(0.f);
+			click.fill(0.f);
+			impulse.fill(0.f);
+			if (fire) { output[0] = impulse[0] = 1.f; output[2] = 3.f; click[0] = 4.f; }
+			if (host.Fx.BeginPair(3, frames, 48000, frames, 0) && host.Fx.BeginSource(send))
+				host.Fx.Tap(left, impulse.data(), 1.f, frames, 0);
+			host.Fx.Finish(output.data(), {});
+			host.Master.FinishMaster(output.data(), {}, host.Fx.Automation);
+			host.Fx.DelayClick(click.data(), frames);
+			host.Master.DelayClick(click.data(), frames);
+		};
+		for (unsigned offset = 0; offset < f + m + 512; offset += frames) render(false);
+		for (unsigned offset = 0; offset <= f + m; offset += frames)
+		{
+			render(!offset);
+			for (unsigned i = 0; i < frames; ++i)
+			{
+				const auto pulse = offset + i == f + m ? 1.f : 0.f;
+				EXPECT_FLOAT_EQ(output[i * 3], 2.f * pulse);
+				EXPECT_FLOAT_EQ(output[i * 3 + 1], 0.f);
+				EXPECT_FLOAT_EQ(output[i * 3 + 2], 3.f * pulse);
+				EXPECT_FLOAT_EQ(click[i], 4.f * pulse);
+			}
+		}
+	}
+	wet->Reported = 21000;
+	insert->Reported = 5000;
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, frames), 0);
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 20000u);
+	EXPECT_EQ(observedDelay, 20000u);
+	EXPECT_TRUE(host.Fx.Fault.load());
+	EXPECT_TRUE(host.Master.Fault.load());
+	EXPECT_FALSE(host.Fx.Current()->Enabled.load());
+	EXPECT_FALSE(host.Master.Current()->Enabled.load());
+}
+
+TEST(AudioCallbackRealtime, DrainedProgramReopenUsesTheFinalPairAtUnchangedGeometry)
+{
+	audio::AudioHost host(io::UserConfig{});
+	auto wet = std::make_shared<ProgramLatencyProbe>(12000);
+	auto insert = std::make_shared<ProgramLatencyProbe>(10000);
+	auto send = std::make_shared<vst::VstChain>();
+	auto master = std::make_shared<vst::VstChain>();
+	send->AddSlot(wet);
+	master->AddSlot(insert);
+	ASSERT_TRUE(host.Fx.Publish(send, 48000, 64, {2, true}));
+	ASSERT_TRUE(host.Master.Publish(master, 48000, 64, {2, true}));
+	wet->Reported = 18000;
+	insert->Reported = 3000;
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2));
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 21000u);
+	EXPECT_EQ(host.Fx.Latency(), 18000u);
+	EXPECT_EQ(host.Master.Latency(), 3000u);
+	wet->Reported = 3000;
+	insert->Reported = 20000;
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2));
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 23000u);
+	const auto previous = host.Fx.Current();
+	wet->Reported = 4001;
+	EXPECT_FALSE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2));
+	EXPECT_EQ(previous, host.Fx.Current());
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 23000u);
+}
+
+TEST(AudioCallbackRealtime, WideProgramHistorySharesBudgetIncludingBothRingFrames)
+{
+	constexpr unsigned channels = 256, frames = 32, rate = 96000;
+	constexpr unsigned available = 32u * 1024u * 1024u / sizeof(float) / (channels + 1) - 2;
+	audio::AudioHost host(io::UserConfig{});
+	auto wet = std::make_shared<ProgramLatencyProbe>(0);
+	auto insert = std::make_shared<ProgramLatencyProbe>(0);
+	auto fxChain = std::make_shared<vst::VstChain>();
+	fxChain->AddSlot(wet);
+	auto masterChain = std::make_shared<vst::VstChain>();
+	masterChain->AddSlot(insert);
+	ASSERT_TRUE(host.Fx.Publish(fxChain, rate, frames, {channels, true}));
+	ASSERT_TRUE(host.Master.Publish(masterChain, rate, frames, {channels, true}));
+	const auto stored = [&] {
+		const auto fx = host.Fx.Current()->Delay;
+		const auto master = host.Master.Current()->Delay;
+		return sizeof(float) * (fx->Dry.size() + fx->Click.size() + master->Dry.size() + master->Click.size());
+	};
+	EXPECT_LE(stored(), 32u * 1024u * 1024u);
+
+	wet->Reported = available / 2;
+	insert->Reported = available - wet->Reported;
+	AudioCallbackAllocationProbe::Counts counts;
+	bool begin;
+	{
+		AudioCallbackAllocationProbe::Scope scope;
+		begin = host.Fx.BeginPair(channels, frames, rate, frames, 0);
+		counts = scope.GetCounts();
+	}
+	EXPECT_TRUE(begin);
+	EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, available);
+	++insert->Reported;
+	host.Fx.BeginPair(channels, frames, rate, frames, frames);
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, available);
+	EXPECT_TRUE(host.Master.Fault.load());
+	EXPECT_FALSE(host.Fx.Fault.load());
+	EXPECT_FALSE(host.Master.Publish(masterChain, rate, frames, {channels, true}));
+
+	// A drained edit can make room for an asymmetric pair.
+	insert->Reported = 1000;
+	ASSERT_TRUE(host.Master.Publish(masterChain, rate, frames, {channels, true}));
+	wet->Reported = available - 1000;
+	ASSERT_TRUE(host.Fx.Publish(fxChain, rate, frames, {channels, true}));
+	EXPECT_LE(stored(), 32u * 1024u * 1024u);
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, available);
+}
+
+TEST(AudioCallbackRealtime, FxReturnFadesAudiblyAfterPrimeEndsMidBlock)
+{
+	constexpr unsigned frames = 128, delay = 513, ramp = 240;
+	audio::ProgramFx fx;
+	auto plugin = std::make_shared<ProgramLatencyProbe>(0);
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(fx.Publish(chain, 48000, frames, {2, true}));
+	audio::SendGain send;
+	send.Set(1.f);
+	fx.Trim.Set(1.f);
+	const std::array<unsigned, 1> left{0};
+	std::array<float, frames> signal;
+	signal.fill(1.f);
+	std::array<float, frames * 2> output{};
+	const auto render = [&] {
+		output.fill(0.f);
+		if (fx.Begin(2, frames, 48000, frames) && fx.BeginSource(send))
+			fx.Tap(left, signal.data(), 1.f, frames, 0);
+		fx.Finish(output.data(), {});
+	};
+	for (unsigned offset = 0; offset < 4 * frames; offset += frames) render();
+	plugin->Reported = delay;
+	plugin->History.assign(2 * delay, 0.f);
+	plugin->Cursor = 0;
+	for (unsigned offset = 0; offset < delay + ramp + frames; offset += frames)
+	{
+		render();
+		for (unsigned i = 0; i < frames; ++i)
+		{
+			const auto age = static_cast<int>(offset + i) - static_cast<int>(delay);
+			const auto expected = static_cast<float>(std::clamp(age + 1, 0, static_cast<int>(ramp))) / ramp;
+			EXPECT_NEAR(output[i * 2], expected, 1.e-6f);
+		}
+	}
+}
+
+TEST(AudioCallbackRealtime, ParentAndIsolatedChildExchangeWetSendWithoutAUnityJump)
+{
+	constexpr unsigned ramp = 240, maxFrames = 256;
+	for (const unsigned frames : {64u, maxFrames})
+		for (const float childLevel : {1.f, 0.4f})
+		{
+			audio::ProgramFx fx;
+			auto chain = std::make_shared<vst::VstChain>();
+			chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+			ASSERT_TRUE(fx.Publish(chain, 48000, frames, {2, true}));
+			audio::ChildSend isolated;
+			isolated.Prepare(1, 0, 0);
+			audio::SendGain parent, child;
+			parent.Set(1.f);
+			std::array<float, maxFrames> parentPcm, childPcm;
+			parentPcm.fill(1.f);
+			childPcm.fill(childLevel);
+			const auto render = [&] {
+				fx.Begin(2, frames, 48000, frames);
+				auto input = isolated.Begin(&fx, frames, 0);
+				const audio::SendTap childTap{&fx, input.get(), nullptr, 1.f, fx.BeginSource(child)};
+				if (childTap.Own) childTap.Write(0, childPcm.data(), 1.f, frames, 0, nullptr);
+				const audio::SendTap parentTap{&fx, nullptr, input->Output(0), 1.f, fx.BeginSource(parent)};
+				parentTap.Write(0, parentPcm.data(), 1.f, frames, 0, nullptr);
+			};
+			for (unsigned offset = 0; offset < ramp; offset += frames) render();
+			float last = fx.ProgramChannel(0)[frames - 1];
+			EXPECT_FLOAT_EQ(last, 1.f);
+			for (bool toChild : {true, false})
+			{
+				parent.Set(toChild ? 0.f : 1.f);
+				child.Set(toChild ? 1.f : 0.f);
+				for (unsigned offset = 0; offset < ramp + frames; offset += frames)
+				{
+					render();
+					for (unsigned i = 0; i < frames; ++i)
+					{
+						const auto level = fx.ProgramChannel(0)[i];
+						EXPECT_LE(level, 1.f);
+						EXPECT_NEAR(level, last, 2.f / ramp);
+						last = level;
+					}
+				}
+				EXPECT_FLOAT_EQ(last, toChild ? childLevel : 1.f);
+			}
+		}
+}
+
 TEST(AudioCallbackRealtime, ProgramAlignmentCrossfadesBothTimelinesAndSettlesAtExactDelay)
 {
 	audio::ProgramFx::Alignment alignment(0, 3, 256);

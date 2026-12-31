@@ -95,8 +95,11 @@ void SendTap::Write(unsigned bus, const float* samples, float gain, unsigned fra
 	for (unsigned i = 0; i < frames; ++i)
 	{
 		const auto frame = i + offset;
-		const float direct = Own ? samples[i] * gain * Fx->SourceGain(frame) : 0.f;
-		const float child = Children && (!Own || Fx->SourceGain(frame) == 0.f) ? Children[frame] * Master * (fades ? fades[i] : gain) : 0.f;
+		const float parentGain = Own ? Fx->SourceGain(frame) : 0.f;
+		const float direct = Own ? samples[i] * gain * parentGain : 0.f;
+		// Give the isolated mix the share of the handoff the parent has released.
+		// Identical material can never receive more than one full send.
+		const float child = Children ? Children[frame] * (1.f - parentGain) * Master * (fades ? fades[i] : gain) : 0.f;
 		output[frame] += (direct + child) * route;
 	}
 }

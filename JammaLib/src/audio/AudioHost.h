@@ -52,6 +52,7 @@ namespace audio
 		friend class RigAudioBoundaryTestAccess;
 		friend class AudioHostRealtimeTestAccess;
 		friend class engine::SourceLossIntegrationTestAccess;
+		std::atomic<unsigned> _programDelay{0};
 	public:
 		using TickCallback = std::function<void(Time streamTime, unsigned int numSamps,
 			const std::optional<io::UserConfig>& cfg,
@@ -158,7 +159,7 @@ namespace audio
 		{ 
 			const auto params = _publishedStreamParams.load(std::memory_order_acquire);
 			auto result = params ? *params : AudioStreamParams{};
-			result.ProgramDelay = Fx.Latency() + Master.Latency();
+			result.ProgramDelay = _programDelay.load();
 			return result;
 		}
 		

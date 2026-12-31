@@ -103,10 +103,18 @@ ProgramFx::ProgramFx(bool serial) : _serial(serial),
 
 ProgramFx::~ProgramFx() { ClearAfterDrain(); }
 
+void ProgramFx::Link(ProgramFx& master, std::atomic<unsigned>& programDelay) noexcept
+{
+	_partner = &master;
+	master._partner = this;
+	_programDelay = master._programDelay = &programDelay;
+}
+
 void ProgramFx::ClearAfterDrain()
 {
 	_active.reset();
-	_latency = 0;
+	const auto previous = _latency.exchange(0);
+	if (_programDelay) _programDelay->fetch_sub(previous);
 	_formatDirty = false;
 	if (auto prior = _rack.exchange(nullptr)) vst::RackState::RetireChain(prior->Chain);
 	_rack.collect();
@@ -176,20 +184,30 @@ bool ProgramFx::Publish(std::shared_ptr<vst::VstChain> chain, unsigned int rate,
 	return true;
 }
 
+unsigned ProgramFx::_HistoryFrames(unsigned channels) noexcept
+{
+	return static_cast<unsigned>((32u * 1024u * 1024u / sizeof(float)) /
+		(static_cast<std::uint64_t>(channels) + 1));
+}
+
 bool ProgramFx::_DelayFits(unsigned latency, unsigned rate, Geometry format) noexcept
 {
 	const auto total = static_cast<std::uint64_t>(format.Channels < 2 ? 0u : latency) + format.OtherDelay;
-	// Bound storage and leave headroom in each Take's two-second rate history.
+	// Both rings need one extra frame, including at zero processing delay.
 	return total <= PlaybackDelay::MaxDelaySamps && total <= rate / 2 &&
-		total * (static_cast<std::uint64_t>(format.Channels) + 1) <= 32u * 1024u * 1024u / sizeof(float);
+		total + 2 <= _HistoryFrames(format.Channels);
 }
 
-bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, unsigned block, Geometry format, std::shared_ptr<Rack>& next)
+bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, unsigned block, Geometry format, std::shared_ptr<Rack>& next, bool pairing)
 {
 	if (!chain || !rate || !block || block > constants::MaxBlockSize || chain->NumPlugins() > MaxSlots) return false;
 	const auto reported = chain->ProgramLatency();
 	if (!reported || (*reported && !format.Channels && !format.Drained)) return false;
 	const auto latency = format.Channels < 2 ? 0u : *reported;
+	const auto partner = !pairing && _partner && format.Drained ? _partner->Current() : nullptr;
+	const bool matchingPartner = partner && partner->Rate == rate && partner->Block == block &&
+		partner->Delay && partner->Delay->Channels == format.Channels;
+	if (matchingPartner) format.OtherDelay = _partner->Latency();
 	if ((latency != Latency() && !format.Drained) || !_DelayFits(latency, rate, format)) return false;
 	// A structural edit may reuse processors only in their prepared format.
 	const auto old = _rack.load();
@@ -207,26 +225,36 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 	next->Latency = latency;
 	if (format.Channels >= 2)
 	{
-		const auto current = _rack.load();
-		if (!format.Drained && current && current->Delay && Latency() == latency &&
-			current->Delay->Channels == format.Channels) next->Delay = current->Delay;
+		if (!format.Drained && old && old->Delay && old->Delay->Channels == format.Channels)
+			next->Delay = old->Delay;
 		else
 		{
-			// Reserve bounded history off audio, including at zero latency. Editor
-			// changes only move read taps; no SDK restart or callback allocation.
-			const auto storageFrames = 32u * 1024u * 1024u / sizeof(float) /
-				(static_cast<std::uint64_t>(format.Channels) + 1);
-			if (!storageFrames || latency >= storageFrames) return false;
-			const auto capacity = std::min({PlaybackDelay::MaxDelaySamps, rate / 2,
-				static_cast<unsigned>(storageFrames - 1)});
-			try { next->Delay = std::make_shared<Alignment>(latency, format.Channels, capacity); }
+			const auto available = _HistoryFrames(format.Channels) - 2u;
+			const auto limit = std::min(PlaybackDelay::MaxDelaySamps, rate / 2);
+			const auto reserve = _partner
+				? std::clamp(_serial ? available - available / 2 : available / 2, latency, available - format.OtherDelay)
+				: available;
+			try
+			{
+				next->Delay = std::make_shared<Alignment>(latency, format.Channels, std::min(limit, reserve));
+				// A drained structural edit can repartition a wide device's shared reserve.
+				// Live edits with an existing history always reuse it.
+				const auto partnerCapacity = std::min(limit, available - reserve);
+				if (matchingPartner && partner->Delay->Capacity != partnerCapacity)
+				{
+					Alignment resized(format.OtherDelay, format.Channels, partnerCapacity);
+					*partner->Delay = std::move(resized);
+					_partner->_PrimeReturn(format.OtherDelay);
+					if (_partner->_serial) _partner->Trim.ResetRamp();
+				}
+			}
 			catch (const std::bad_alloc&) { return false; }
 		}
 	}
 	return true;
 }
 
-void ProgramFx::_Install(std::shared_ptr<Rack> next, bool drained)
+void ProgramFx::_Install(std::shared_ptr<Rack> next, bool drained, bool pairing)
 {
 	const auto latency = next->Latency;
 	if (auto prior = _rack.exchange(std::move(next)))
@@ -241,15 +269,16 @@ void ProgramFx::_Install(std::shared_ptr<Rack> next, bool drained)
 		_quarantined = false;
 		++_sendEpoch;
 		Trim.ResetRamp();
-		_prime = latency;
+		_PrimeReturn(latency);
 		_latency = latency;
+		if (!pairing && _programDelay) _programDelay->store(latency + _partner->Latency());
+		_rack.collect();
 	}
 	Fault = false;
 }
 
-bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay)
+bool ProgramFx::_Configure(const std::shared_ptr<Rack>& current, unsigned rate, unsigned block)
 {
-	const auto current = Current();
 	if (!current) return true;
 	if (_formatDirty || current->Rate != rate || current->Block != block)
 	{
@@ -258,16 +287,44 @@ bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned ch
 		_formatDirty = true;
 		if (!current->Chain->ReconfigureAudioFormat(static_cast<float>(rate), block)) return false;
 	}
-	if (!Publish(current->Chain, rate, block, {channels, true, otherDelay})) return false;
+	return true;
+}
+
+bool ProgramFx::ReconfigurePairAfterDrain(unsigned rate, unsigned block, unsigned channels)
+{
+	if (!_partner) return false;
+	auto& master = *_partner;
+	const auto fx = Current();
+	const auto insert = master.Current();
+	// Either SDK can change its delay during a format change. Plan the
+	// final pair before publishing either graph or resizing any history.
+	if (!_Configure(fx, rate, block) || !master._Configure(insert, rate, block)) return false;
+	const auto f = fx && channels >= 2 ? fx->Chain->ProgramLatency() : std::optional<unsigned>{0};
+	const auto m = insert && channels >= 2 ? insert->Chain->ProgramLatency() : std::optional<unsigned>{0};
+	if (!f || !m || !_DelayFits(*f, rate, {channels, true, *m})) return false;
+	std::shared_ptr<Rack> sendNext, masterNext;
+	if (fx && (!_Prepare(fx->Chain, rate, block, {channels, true, *m}, sendNext, true) || sendNext->Latency != *f))
+		return false;
+	if (insert && (!master._Prepare(insert->Chain, rate, block, {channels, true, *f}, masterNext, true) || masterNext->Latency != *m))
+		return false;
+	if (sendNext) _Install(std::move(sendNext), true, true);
+	if (masterNext) master._Install(std::move(masterNext), true, true);
+	_formatDirty = master._formatDirty = false;
+	_programDelay->store(*f + *m);
+	return true;
+}
+
+bool ProgramFx::ReconfigureAfterDrain(unsigned rate, unsigned block, unsigned channels, unsigned otherDelay)
+{
+	const auto current = Current();
+	if (!current) return true;
+	if (!_Configure(current, rate, block) || !Publish(current->Chain, rate, block, {channels, true, otherDelay})) return false;
 	_formatDirty = false;
 	return true;
 }
 
-bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int rate, unsigned int block, std::uint32_t start, unsigned otherDelay) noexcept
+std::optional<unsigned> ProgramFx::_Inspect(unsigned channels, unsigned frames, unsigned rate, unsigned block) noexcept
 {
-	++_blockSerial;
-	_start = start;
-	Automation.Begin();
 	auto lease = _rack.borrow();
 	if (lease.ReadSucceeded() && lease.get() != _active.get())
 	{
@@ -278,34 +335,74 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 	}
 	_frames = _alignFrames = 0;
 	_channels = channels;
-	if (_active && _active->Delay && _active->Delay->Channels == channels && _active->Block == block &&
-		_active->Rate == rate && frames <= block) _alignFrames = frames;
+	const bool compatible = _active && _active->Block == block && _active->Rate == rate && frames <= block;
+	if (compatible && _active->Delay && _active->Delay->Channels == channels) _alignFrames = frames;
+	if (!_active || !_active->Chain->NumPlugins() || channels < 2) return 0u;
+	if (_quarantined || !compatible || !frames || frames > _left.size()) return {};
+	return _active->Chain->ProgramLatency();
+}
+
+bool ProgramFx::_HasHistoryFor(unsigned delay) const noexcept
+{
+	return !delay || (_alignFrames && delay <= _active->Delay->Capacity);
+}
+
+void ProgramFx::_AdoptDelay(unsigned delay, unsigned rate) noexcept
+{
+	if (delay == Latency()) return;
+	if (_alignFrames) _active->Delay->SetDelay(delay, std::max(1u, rate / 200u));
+	_latency = delay;
+	_PrimeReturn(delay);
+	if (_serial) Trim.ResetRamp();
+}
+
+bool ProgramFx::Begin(unsigned channels, unsigned frames, unsigned rate, unsigned block, std::uint32_t start, unsigned otherDelay) noexcept
+{
+	const auto reported = _Inspect(channels, frames, rate, block);
+	if (reported && _HasHistoryFor(*reported) && _DelayFits(*reported, rate, {channels, false, otherDelay}))
+		_AdoptDelay(*reported, rate);
+	return _Begin(reported, frames, rate, start);
+}
+
+bool ProgramFx::BeginPair(unsigned channels, unsigned frames, unsigned rate, unsigned block, std::uint32_t start) noexcept
+{
+	auto& master = *_partner;
+	const auto send = _Inspect(channels, frames, rate, block);
+	const auto insert = master._Inspect(channels, frames, rate, block);
+	// Invalid reports retain the accepted timing. Finite reports can move
+	// both taps only when the full proposed pair fits this block.
+	const auto fxDelay = send.value_or(Latency());
+	const auto masterDelay = insert.value_or(master.Latency());
+	if ((!send || _HasHistoryFor(fxDelay)) && (!insert || master._HasHistoryFor(masterDelay)) &&
+		_DelayFits(fxDelay, rate, {channels, false, masterDelay}))
+	{
+		if (send) _AdoptDelay(fxDelay, rate);
+		if (insert) master._AdoptDelay(masterDelay, rate);
+		_programDelay->store(fxDelay + masterDelay);
+	}
+	master._Begin(insert, frames, rate, start);
+	return _Begin(send, frames, rate, start);
+}
+
+bool ProgramFx::_Begin(std::optional<unsigned> reported, unsigned frames, unsigned rate, std::uint32_t start) noexcept
+{
+	++_blockSerial;
+	_start = start;
+	Automation.Begin();
 	if (!_active || !_active->Chain->NumPlugins())
 	{
 		if (Fault.load() || InputPeak.load() || ReturnPeak.load()) { Fault = false; InputPeak = ReturnPeak = 0.f; }
 		return false;
 	}
-	if (channels < 2)
+	if (_channels < 2)
 	{
 		InputPeak = ReturnPeak = 0.f;
 		return false;
 	}
-	const auto reported = _active->Chain->ProgramLatency();
-	if (!_quarantined && reported && *reported != Latency() && _alignFrames &&
-		*reported <= _active->Delay->Capacity &&
-		static_cast<std::uint64_t>(*reported) + otherDelay <= std::min(rate / 2, PlaybackDelay::MaxDelaySamps))
-	{
-		_active->Delay->SetDelay(*reported, std::max(1u, rate / 200u));
-		_latency = *reported;
-		_prime = *reported;
-		Trim.ResetRamp();
-	}
 	const bool wasEnabled = _enabled;
 	_enabled = _active->Enabled.load();
 	if (!_enabled && wasEnabled) ++_sendEpoch;
-	const bool ready = !_quarantined && channels >= 2 && frames && frames <= block && frames <= _left.size() &&
-		_active->Rate == rate && _active->Block == block && reported == Latency() &&
-		(!Latency() || _alignFrames);
+	const bool ready = !_quarantined && reported == Latency() && _HasHistoryFor(*reported);
 	Fault.store(!ready);
 	if (!ready) { _quarantined = true; _active->Enabled.store(false); Trim.ResetRamp(); }
 	// VST3 needs process() to deliver editor edits even during wet setup.
@@ -314,7 +411,6 @@ bool ProgramFx::Begin(unsigned int channels, unsigned int frames, unsigned int r
 		InputPeak = ReturnPeak = 0.f;
 		return false;
 	}
-	_channels = channels;
 	_frames = frames;
 	_ramp = std::max(1u, rate / 200u);
 	std::fill_n(_left.data(), frames, 0.f);
@@ -345,6 +441,12 @@ void ProgramFx::Tap(std::span<const unsigned int> outputs, const float* samples,
 	}
 }
 
+void ProgramFx::_PrimeReturn(unsigned delay) noexcept
+{
+	_prime = delay;
+	_returnFade = 0;
+}
+
 bool ProgramFx::_Completed(vst::VstChain::ProgramResult result) noexcept
 {
 	using Result = vst::VstChain::ProgramResult;
@@ -354,7 +456,7 @@ bool ProgramFx::_Completed(vst::VstChain::ProgramResult result) noexcept
 		_quarantined = true;
 		_active->Enabled = false;
 	}
-	_prime = Latency();
+	_PrimeReturn(Latency());
 	Fault = true;
 	Trim.ResetRamp();
 	ReturnPeak = 0.f;
@@ -378,7 +480,10 @@ void ProgramFx::Finish(float* output, const vst::HostTimeState& time) noexcept
 	if (_enabled && !Trim.Replay(Automation.For(Trim), _envelope.data(), _frames, _ramp, _start)) Trim.Render(_envelope.data(), _frames, _ramp, _start);
 	for (unsigned int i = 0; i < _frames; ++i)
 	{
-		const float gain = _enabled ? _envelope[i] : Trim.Next(0.f, _ramp);
+		const float trim = _enabled ? _envelope[i] : Trim.Next(0.f, _ramp);
+		// Trim keeps its musical timeline while the delayed return primes.
+		if (i >= _prime && _returnFade < _ramp) ++_returnFade;
+		const auto gain = trim * (static_cast<float>(_returnFade) / _ramp);
 		for (auto channel = 0u; channel < 2; ++channel)
 		{
 			const auto sample = i < _prime ? 0.f : wet[channel][i] * gain;

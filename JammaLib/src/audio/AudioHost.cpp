@@ -332,6 +332,7 @@ namespace audio
 		_tickUserConfig(_userConfig),
 		_channelMixer(std::make_shared<audio::ChannelMixer>(audio::ChannelMixerParams{}))
 	{
+		Fx.Link(Master, _programDelay);
 		_callbackContext = std::make_unique<CallbackContext>();
 		_callbackContext->Host.store(this, std::memory_order_release);
 	}
@@ -473,11 +474,11 @@ namespace audio
 	void AudioHost::PrepareStream(const AudioStreamParams& params)
 	{
 		// AudioDevice has checked the negotiated geometry and the effective pair.
-		if (!Fx.ReconfigureAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels) ||
-			!Master.ReconfigureAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels, Fx.Latency()))
+		if (!Fx.ReconfigurePairAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels))
 			throw std::runtime_error("FX A or Master format or latency outside program limits");
 		PrepareCaptureCompensation(params);
 		_preparedStreamParams = params;
+		_preparedStreamParams->ProgramDelay = _programDelay.load();
 		_callbackOutputChannels.store(params.NumOutputChannels, std::memory_order_release);
 		_callbackContext->OutputChannels.store(params.NumOutputChannels, std::memory_order_release);
 		_ninjamMetronome.Configure(params.SampleRate);
@@ -1704,11 +1705,9 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		ApplyPendingRigSnapshotAtAudioBoundary();
 		// Adopt effect timing before capture/playback consumers read this block's delay.
 		const auto& programFormat = *_preparedStreamParams;
-		const bool programSend = outBuf && Fx.Begin(programFormat.NumOutputChannels, numSamps,
-			programFormat.SampleRate, programFormat.BufSize, static_cast<std::uint32_t>(blockStartSample), Master.Latency());
-		if (outBuf) Master.Begin(programFormat.NumOutputChannels, numSamps,
-			programFormat.SampleRate, programFormat.BufSize, static_cast<std::uint32_t>(blockStartSample), Fx.Latency());
-		_preparedStreamParams->ProgramDelay = Fx.Latency() + Master.Latency();
+		const bool programSend = outBuf && Fx.BeginPair(programFormat.NumOutputChannels, numSamps,
+			programFormat.SampleRate, programFormat.BufSize, static_cast<std::uint32_t>(blockStartSample));
+		_preparedStreamParams->ProgramDelay = _programDelay.load();
 		const auto& audioStreamParams = *_preparedStreamParams;
 		const auto* stationsSnapshotValue = _SelectStationsForCallback();
 		ApplyPendingGroupMuteAtAudioBoundary();

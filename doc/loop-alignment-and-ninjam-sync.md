@@ -349,12 +349,21 @@ Export reads the original DAC block. The recorder receives the processed
 block and still aligns raw ADC against the physical device. Direct input
 monitoring follows program processing.
 
-A valid reported delay change takes effect before playback and capture
-read the next block's timing. A notification during processing discards
-that wet block and retries at the next boundary. Structural edits that
-change latency still require a drained writer. The total delay must
-fit PlaybackDelay, half a second of rate-history headroom and 32 MiB across
-all output and click lines. Recheck physical loopback on the target rig.
+The callback checks both racks' reported delays together before publishing the
+accepted total for playback, capture and control readers. A notification during
+processing discards that wet block and retries at the next boundary. After an
+FX A prime, a 5 ms fade brings in the wet signal while trim automation follows
+its existing timeline.
+
+The total delay must fit PlaybackDelay and half a second of rate-history
+headroom. The two preallocated histories share 32 MiB across all output and
+click lines, including one extra ring frame for each rack. Each rack can reserve
+the full time-limited delay on typical narrow devices. Wide devices split the
+reserve and can repartition it during a drained structural edit that requires a
+larger share. Live changes must fit each rack's current reserve so the callback
+can crossfade existing taps. A drained swap can prepare a new pair alongside
+the old pair, using up to 64 MiB of ring storage across the two generations.
+Recheck physical loopback on the target rig.
 
 The optional Master adds M frames after the dry and wet sum. ProgramDelay
 is F + M. The other DACs and click traverse both delays. The program pair
