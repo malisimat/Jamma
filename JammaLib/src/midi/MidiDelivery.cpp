@@ -1076,7 +1076,10 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 				MidiDelivery::_CancelScheduledMidiForOwner(destination, binding.get()));
 		// A newly connected route never accepted the press. A fanout
 		// sibling may already have its release queued for later delivery.
-		if (voice.PairedPedalRelease && !binding->AcceptedSustain.test(channel) &&
+		// A returning route also needs the physical value at its cursor.
+		// Chase deliberately leaves an exact-boundary lift to normal playback.
+		const bool returning = _chasedThisBlock.test(outputIndex) && binding->ChaseRoute;
+		if (voice.PairedPedalRelease && !returning && !binding->AcceptedSustain.test(channel) &&
 			!(suppressSource && binding->AudibleSustain.test(channel))) continue;
 		if (event.IsNoteOff() && !binding->Held.test(slot))
 			continue;
