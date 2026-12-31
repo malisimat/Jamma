@@ -309,7 +309,8 @@ TEST(StationMidiInstrument, AuditionRetiresOnlyTheExcludedRouteAndChasesStillHel
 	const std::array first{MidiEvent{0u, 0xb0u, 64u, 127u}, MidiEvent::MakeNoteOn(8u, 0u, 60u, 100u),
 		MidiEvent::MakeNoteOn(16u, 0u, 65u, 100u), MidiEvent::MakeNoteOn(320u, 0u, 67u, 100u),
 		MidiEvent::MakeNoteOff(336u, 0u, 67u), MidiEvent{430u, 0xb0u, 64u, 0u},
-		MidiEvent::MakeNoteOff(470u, 0u, 65u), MidiEvent::MakeNoteOff(840u, 0u, 60u)};
+		MidiEvent::MakeNoteOn(440u, 0u, 68u, 100u), MidiEvent::MakeNoteOff(470u, 0u, 65u),
+		MidiEvent::MakeNoteOff(512u, 0u, 68u), MidiEvent::MakeNoteOff(840u, 0u, 60u)};
 	const std::array second{MidiEvent::MakeNoteOn(16u, 0u, 65u, 100u), MidiEvent::MakeNoteOn(320u, 0u, 62u, 100u),
 		MidiEvent{400u, 0x90u, 62u, 0u}, MidiEvent::MakeNoteOff(480u, 0u, 65u)};
 	streams[0]->ReplaceRecordedEvents(first.data(), first.size(), 1600u);

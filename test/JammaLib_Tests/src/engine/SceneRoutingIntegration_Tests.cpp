@@ -2317,6 +2317,15 @@ TEST_F(SceneRoutingIntegrationTest, PeekOverridesLiveSoloUntilReleaseWithoutChan
     EXPECT_FALSE(second->AuditionExcludedAudio);
     EXPECT_TRUE(second->IsMuted());
     key(VK_F11, false);
+
+    Access::OpenKeyboardModal(*scene);
+    key(VK_F12, true);
+    EXPECT_FALSE(scene->PeekHeld());
+    Access::CloseKeyboardModal(*scene);
+    scene->OnInputFocusLost(); // The blocked press is released outside Jamma.
+    key(VK_F12, true);
+    EXPECT_TRUE(scene->PeekHeld());
+    key(VK_F12, false);
 }
 
 TEST_F(SceneRoutingIntegrationTest, InWindowItemMiddlePaintUsesSelectionThresholdWithoutGlobalCapture)

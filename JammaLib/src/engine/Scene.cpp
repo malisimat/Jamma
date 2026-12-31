@@ -1963,6 +1963,13 @@ void Scene::OnInputFocusLost()
 
 	if (!_inputSubsystem->HasGlobalKeyCapture())
 	{
+		// A contextual press may receive its physical key-up in another window.
+		for (const auto key : {VK_F11, VK_F12})
+			if (!IsCameraTriggerKey(key) && _contextualKeyboard.Suppresses(key))
+			{
+				actions::KeyAction release; release.KeyChar = key; release.KeyActionType = KeyAction::KEY_UP;
+				_contextualKeyboard.Observe(release, false);
+			}
 		_soloHeld = _peekHeld = false;
 		_RefreshAuditionLocked();
 	}
