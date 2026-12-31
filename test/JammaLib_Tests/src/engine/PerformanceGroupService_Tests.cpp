@@ -227,6 +227,25 @@ TEST_F(PerformanceGroupServiceTest, AudioLeafMuteAndSelectionPreserveSiblingChoi
     EXPECT_TRUE(newLeaf->IsMuted());
     EXPECT_TRUE(newLeaf->IsSelected());
     EXPECT_TRUE(take->IsSelected());
+
+    engine::PerformanceGroups groups;
+    groups.Selection.Store(1, selection); // Only second selected.
+    groups.Selection.Store(2, engine::PerformanceGroupService::CaptureSelectionConfiguration(stations,
+        engine::GroupTargetKind::AudioLoop)); // Also newLeaf.
+    auto byTake = selection;
+    byTake.Depth = engine::GroupTargetKind::Take;
+    groups.Selection.Store(3, byTake);
+    groups.Forget([&](const auto& id) { return id.Kind == engine::GroupTargetKind::AudioLoop && id.EntityId == second->Id(); });
+    second->DeSelect();
+    newLeaf->DeSelect();
+    engine::PerformanceGroupService::RestoreSelection(*groups.Selection.Get(1), stations);
+    EXPECT_FALSE(take->IsSelected());
+    engine::PerformanceGroupService::RestoreSelection(*groups.Selection.Get(2), stations);
+    EXPECT_TRUE(take->IsSelected());
+    EXPECT_TRUE(newLeaf->IsSelected());
+    take->SetGroupSelected(false);
+    engine::PerformanceGroupService::RestoreSelection(*groups.Selection.Get(3), stations);
+    EXPECT_TRUE(take->IsSelected());
 }
 
 TEST_F(PerformanceGroupServiceTest, MidiSelectionUsesStreamIdentityAfterReorderAndSkipsReplacement)

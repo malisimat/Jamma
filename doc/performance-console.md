@@ -114,8 +114,10 @@ into the first empty slot. Selection groups use mouse controls.
 
 Choose station, take or loop depth in the Selection panel. Left-click selects;
 Shift-left-click adds/removes. Left-drag across items paints add/remove based on
-the first item's selection state. Middle-click toggles mute and middle-drag
-paints that mute/unmute state. Shift-left-click a completed local take/loop sets
+the first item's selection state. Middle-click a selected item to set the selected
+local items at that depth to its next mute state. At Loop depth this affects
+only audio Loops. A MIDI stream toggles its own take. Middle-drag paints the
+first item's next mute state on just the items you cross. Shift-left-click a completed local take/loop sets
 it as master when available.
 
 On empty background, left-click clears selection, Alt-left-click selects all
@@ -132,13 +134,31 @@ around the pointer, or changes field of view in station-interior view. Primary
 touch taps/drags use the corresponding pointer controls supplied by Windows;
 there is no separate pinch binding. Loop-editor gestures require a mouse.
 
+Mixer selection follows the grabbed owner at the current depth. A selected
+parent does not link a different depth. Collapsed local racks participate.
+Remote racks, hover previews and stored groups awaiting recall do not.
+
 Drag mixer faders to change gain. Double-left-click an input/output/overdub,
 station/take/loop or monitor fader to reset to **unity (0 dB)**; Ctrl+Z undoes the
 reset. A deliberate drag on the second press continues normal dragging.
 
-Rack arrow/router toggles reveal channel faders and routing. In a rack router,
-drag between an input and output to toggle their connection. Rack MIDI channel
-buttons choose allowed channels independently of the global channel override.
+Selected Station and take masters and selected audio Loop gains move together
+in dB at their own depth. Each stops at its own limit. Reverse the drag to
+recover the original mix. A stereo pair moves once and keeps its balance.
+MIDI streams have no gain handle. Double-click sets the linked gains to unity.
+Escape cancels the drag. Ctrl+Z restores the original owners together, even
+after you change the selection. If a target was deleted or rebound, Ctrl+Z
+skips that edit and tells you. Press Ctrl+Z again to reach the previous edit.
+
+Use the arrow to the right of a master fader to show channel faders. Expanding
+a Station hides the other Stations' controls, including their VST template
+arrows. At LoopTake and Loop depth you can still adjust the other takes in
+the same Station. Opening a router or the MIDI grid to the left of the master
+temporarily hides the other takes' controls too.
+
+In a rack router, drag between an input and output to toggle their connection.
+Rack MIDI channel buttons choose allowed channels independently of the global
+channel override.
 
 Click panel handles to expand/collapse and Audio/MIDI/Timing/File to switch
 settings. Wheel and scroll bars browse overflowing panels. Numeric fields accept
@@ -153,8 +173,32 @@ offers **Apply**, **Revert**, or **Stay**. Escape keeps the edits on the Audio t
 When Manual latency needs a sample count, enter it before applying.
 MIDI refresh and Save rig as default are explicit actions.
 
-Station **+** buttons add at either end. Hold Ctrl to reveal station bins, then
-click a bin and confirm Delete to remove a local station; at least one remains.
+Station **+** buttons add at either end. At Station depth, Ctrl-click the bin
+on a selected Station to review all selected local Stations together. Keep
+at least one local Station. An unselected Station's bin acts on it alone.
+A single empty Station is removed immediately. Otherwise review the names
+and take counts before confirming. Removing Stations loses their settings,
+cancels active recordings and leaves their triggers unbound. Surviving
+bindings follow their Stations. There is no undo.
+At take depth a Ctrl bin on a selected take asks once before ditching all
+selected local takes across Stations, including their recordings and racks.
+A bin on an unselected take affects only that take. Changing the selection
+while confirming keeps the original targets. A changed recording or membership
+can require fresh confirmation. At Loop depth use a numbered
+audio bin or **M** for MIDI. Choose the device and channel when streams share
+a ring. Clicking a selected Loop lists the selected audio and MIDI Loops
+across Stations. Only the listed Loops are deleted, even in a stereo pair.
+The dialog flags each take that loses its last Loop and disappears too.
+Cancel or press Escape to keep it. Deletion cannot be undone. Finish recording
+before editing part of a take. Disconnect custom feeds into a lane before
+deleting it. Finish pending rack transfers first. If deletion would change
+the width of a frozen print, unfreeze it first. A take effect that needs more
+channels than would remain also blocks the edit. Audio lanes shared with
+surviving take or stream instruments cannot be removed safely. Finish other recordings,
+including Record Output, before deleting Loops or takes. During playback,
+the change takes effect at an audio block boundary. If the audio engine is
+busy, the whole request can be declined. Review the targets and retry.
+
 Trigger **+** adds a trigger and **x** asks to delete it. Click input cards to
 inspect full identities; Esc closes popups.
 

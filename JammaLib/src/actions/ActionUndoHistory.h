@@ -21,7 +21,8 @@ namespace actions
 		void Clear();
 		void Remove(const std::shared_ptr<base::ActionUndo>& action);
 
-		bool Undo();
+		using Dispatch = std::function<bool(const std::shared_ptr<base::ActionUndo>&)>;
+		bool Undo(const Dispatch& dispatch = {});
 		bool Redo();
 
 	protected:

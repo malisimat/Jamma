@@ -51,13 +51,17 @@ namespace midi
 		std::optional<std::pair<std::uint8_t, std::string>> LatestNoteOn(
 			const std::vector<std::string>& devices, std::uint32_t through) const;
 		void TrackTarget(const std::shared_ptr<engine::LoopTake>& take) { _midiCaptureTargets.push_back({take, {}}); }
-		MidiNoteSnapshot ClearSources() noexcept;
+		std::unique_lock<std::mutex> ReserveSources() { return std::unique_lock(_liveHeldMidiMutex, std::try_to_lock); }
+		std::unique_lock<std::mutex> LockSources() { return std::unique_lock(_liveHeldMidiMutex); }
+		void ClearSources(MidiDelivery& delivery) noexcept { ClearSources(delivery, LockSources()); }
+		void ClearSources(MidiDelivery& delivery, const std::unique_lock<std::mutex>& reservation) noexcept;
 		void LoseDevice(const std::string& deviceName) noexcept;
 		void FlushPendingReleases(MidiDelivery& delivery) noexcept;
 		void Reset();
 		void ClearRecent();
 
 	private:
+		void _FlushPendingReleasesLocked(MidiDelivery& delivery) noexcept;
 		static constexpr std::size_t MaxHistoryEvents = 4096u;
 		mutable std::mutex _liveHeldMidiMutex;
 		std::vector<std::pair<std::string, midi::MidiNoteSnapshot>> _liveHeldMidi;

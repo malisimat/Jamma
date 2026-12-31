@@ -134,15 +134,16 @@ void AudioMixer::SetUnmutedLevel(double level)
 void AudioMixer::WriteBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	const float* srcBuf,
 	unsigned int numSamps, const std::span<const unsigned int>* stationOutputs,
-	LiveInputMonitor* monitor, const double* target)
+	LiveInputMonitor* monitor, const double* target, const MixBehaviour* preparedBehaviour)
 {
 	_ApplyFadeTargetAtAudioBoundary(target);
-	if (!_behaviour)
+	const auto* behaviour = preparedBehaviour ? preparedBehaviour : _behaviour.get();
+	if (!behaviour)
 		return;
 	const auto applyBlock = [&](const float* samples, float gain, unsigned int frames, unsigned int offset)
 	{
 		if (stationOutputs) MergeMixBehaviour::ApplyToChannels(dest, *stationOutputs, samples, gain, frames, offset);
-		else _behaviour->ApplyBlock(dest, samples, gain, frames, offset);
+		else behaviour->ApplyBlock(dest, samples, gain, frames, offset);
 	};
 
 	float peak = 0.0f;
@@ -154,14 +155,14 @@ void AudioMixer::WriteBlock(const std::shared_ptr<MultiAudioSink>& dest,
 		applyBlock(srcBuf, level, numSamps, 0u);
 		if (monitor) monitor->MixBus(nullptr, level, numSamps, 0u);
 	}
-	else if (dynamic_cast<const BounceMixBehaviour*>(_behaviour.get()))
+	else if (dynamic_cast<const BounceMixBehaviour*>(behaviour))
 	{
 		// Bounce crossfades existing destination content with the source; scaling
 		// only the source would discard its complementary destination envelope.
 		for (auto i = 0u; i < numSamps; ++i)
 		{
 			const auto level = static_cast<float>(_fade->Current());
-			_behaviour->ApplyBlock(dest, srcBuf + i, level, 1u, i);
+			behaviour->ApplyBlock(dest, srcBuf + i, level, 1u, i);
 			_fade->Next();
 			peak = std::max(peak, std::abs(srcBuf[i] * level));
 		}
@@ -347,6 +348,13 @@ void WireMixBehaviour::ApplyBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	_ApplyBlockToChannels(dest, _mixParams.Channels, srcBuf, 0.0f, fadeLevel, numSamps, startIndex);
 }
 
+std::unique_ptr<const MixBehaviour> PanMixBehaviour::Clone(unsigned inputChannels) const
+{
+	auto prepared = std::make_unique<PanMixBehaviour>(*this);
+	prepared->_preparedInputChannels = inputChannels;
+	return prepared;
+}
+
 void PanMixBehaviour::ApplyBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	const float* srcBuf,
 	float fadeLevel,
@@ -356,7 +364,8 @@ void PanMixBehaviour::ApplyBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	if (nullptr == dest)
 		return;
 
-	auto numChans = dest->NumInputChannels(base::Audible::AUDIOSOURCE_MIXER);
+	const auto numChans = _preparedInputChannels ? *_preparedInputChannels
+		: dest->NumInputChannels(base::Audible::AUDIOSOURCE_MIXER);
 
 	for (auto chan = 0u; chan < numChans; chan++)
 	{

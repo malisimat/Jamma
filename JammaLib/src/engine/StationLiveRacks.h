@@ -53,6 +53,8 @@ namespace engine
 		std::shared_ptr<vst::RackGroupLoadResult> EditActiveRackTemplate(std::vector<io::JamFile::VstEntry> entries);
 		// Window or job owner under the Scene lock.
 		bool HasPendingRackWorkForSave() const;
+		bool KeepsCaptureOwners(const LoopTake& take, const std::vector<std::shared_ptr<Loop>>& audio,
+			const std::vector<std::shared_ptr<midi::MidiLoop>>& streams) const;
 		bool CaptureActiveRackAfterReadersStopped(const vst::SavedStateLookup* savedState,
 			std::optional<io::JamFile::VstRackGroup>& output) const;
 	private:

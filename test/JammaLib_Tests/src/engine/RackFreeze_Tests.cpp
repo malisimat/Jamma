@@ -1,5 +1,6 @@
 #include "StationMidiInstrumentTestSupport.h"
 #include "engine/FreezeOperation.h"
+#include "engine/PerformanceGroupController.h"
 #include "io/NativeMidiSidecar.h"
 #include "../../TestPaths.h"
 #include <fstream>
@@ -21,7 +22,7 @@ namespace test::freeze
 			std::array<std::shared_ptr<StationMidiInstrumentFakePlugin>, 3> Instruments;
 			unsigned int Position = 0u;
 
-			void Prepare(bool grouped = false)
+			void Prepare(bool grouped = false, bool extraStream = false)
 			{
 				Bus->SetupBuffers(Frames);
 				// One live Station instrument and two recorded-only instruments. Use
@@ -41,12 +42,13 @@ namespace test::freeze
 					if (i == 2u) continue;
 					const auto& take = Takes[i];
 					const auto channel = grouped ? i : 0u;
-					take->Record({}, Bus->Name(), {channel}, {"Keys"});
+					take->Record({}, Bus->Name(), extraStream && !i ? std::vector<unsigned>{channel, 3u} :
+						std::vector<unsigned>{channel}, {"Keys"});
 					take->CommitChanges();
 					const auto onset = 8u + i * Frames;
 					ASSERT_TRUE(take->RecordMidiEvent(MidiEvent::MakeNoteOn(0, channel, 60, 100), "Keys", 0u));
 					take->Play(0u, Period, 0u);
-					ASSERT_EQ(1u, take->GetMidiLoops().size());
+					ASSERT_EQ(extraStream && !i ? 2u : 1u, take->GetMidiLoops().size());
 					const auto stream = take->GetMidiLoops().front();
 					const std::array notes{MidiEvent::MakeNoteOn(onset, channel, 60, 100).WithFlags(MidiEvent::ExactTiming),
 						MidiEvent::MakeNoteOff(onset + 16u, channel, 60).WithFlags(MidiEvent::ExactTiming)};
@@ -77,6 +79,14 @@ namespace test::freeze
 				Instruments[2]->OutputValue = 2.0f;
 				Instruments[2]->RenderMidiImpulses = false;
 				rack->AddSlot(Instruments[2]);
+				if (extraStream)
+				{
+					// Child edits republish from the structural owner, not the
+					// one-shot test image. Keep the same chain and routes installed.
+					Bus->RestoreSavedRack({}, routes, false);
+					Bus->RestoreFrozen({}, rack);
+					Bus->SetAllowedMidiChannels({1, 2});
+				}
 				ASSERT_TRUE(Bus->PublishTestRack(rack, routes, 3));
 			}
 
@@ -275,6 +285,60 @@ namespace test::freeze
 		EXPECT_EQ(Operation::SessionBytes, Operation::Available(stations));
 	}
 
+	TEST_F(RackFreeze, RemovingContributingStreamWakesStationPrint)
+	{
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare(true, true));
+		const auto& take = replay.Takes[0];
+		// The extra stream has no note route. Its automation alone contributes.
+		const auto stream = take->GetMidiLoops().back();
+		auto& effect = replay.Instruments[2];
+		ASSERT_TRUE(stream->WireEditorAutomationLane(0, effect.get(), 0, "effect"));
+		stream->GetLane(0).ResolveTarget(effect);
+		replay.Lap();
+		auto rack = engine::FreezeOperation::StationChain(*replay.Bus);
+		std::string reason;
+		ASSERT_TRUE(engine::FreezeOperation::PrepareEffects(*replay.Bus, *rack, 1, 65536, reason)) << reason;
+		for (unsigned i = 0; i < 3; ++i) replay.Lap(false);
+		ASSERT_TRUE(rack->Freeze().Validate(1));
+		replay.Lap(false);
+		replay.Lap(false);
+		ASSERT_TRUE(rack->Freeze().Frozen());
+		auto peer = MakeStation("peer");
+		engine::PerformanceGroupController controller;
+		std::array targets{engine::GroupTargetId{engine::GroupTargetKind::Station, peer->Id()},
+			engine::GroupTargetId{engine::GroupTargetKind::Station, replay.Bus->Id()}};
+		std::shared_ptr<const engine::GroupMuteApplication> pending;
+		unsigned publications = 0;
+		auto publish = [&](auto image) { pending = image; ++publications; };
+		ASSERT_TRUE(controller.SetTargetsMuted(targets, true, {peer, replay.Bus}, publish));
+		ASSERT_EQ(1u, publications);
+		pending->ApplyAudio();
+		EXPECT_TRUE(replay.Bus->RetainedMuted());
+		EXPECT_FALSE(replay.Takes[0]->GetTweakState() & base::Tweakable::TWEAKSTATE_MUTED);
+		ASSERT_TRUE(controller.SetTargetsMuted(targets, false, {peer, replay.Bus}, publish));
+		pending->ApplyAudio();
+		EXPECT_FALSE(replay.Bus->RetainedMuted());
+		// Before adoption, a mixed peer unmute must not overwrite a pending
+		// child flag on a frozen Station whose gate is already open.
+		ASSERT_TRUE(controller.SetTargetMuted(targets.front(), true, {peer, replay.Bus}, publish));
+		ASSERT_TRUE(controller.SetTargetMuted({engine::GroupTargetKind::Take, replay.Bus->Id(), replay.Takes[1]->Id()},
+			true, {peer, replay.Bus}, publish));
+		ASSERT_TRUE(controller.SetTargetsMuted(targets, false, {peer, replay.Bus}, publish));
+		ASSERT_EQ(2u, pending->Takes.size());
+		EXPECT_TRUE(pending->Takes[1].Muted);
+		EXPECT_FALSE(controller.DesiredMuted(targets.front(), {peer, replay.Bus}));
+		EXPECT_TRUE(rack->Freeze().Frozen());
+		const auto before = effect->EditRevision();
+		auto edit = take->PrepareChildRemoval({}, {stream});
+		ASSERT_TRUE(edit);
+		EXPECT_EQ(before, effect->EditRevision());
+		ASSERT_TRUE(replay.Bus->RemoveChildren(take, *edit));
+		EXPECT_GT(effect->EditRevision(), before);
+		replay.Lap(false);
+		EXPECT_FALSE(rack->Freeze().Frozen());
+	}
+
 	TEST_F(RackFreeze, GroupedInstrumentsMixLiveNotesWithOneCompensatedPrint)
 	{
 		Replay replay;
@@ -391,6 +455,38 @@ namespace test::freeze
 		EXPECT_EQ((std::vector<int>{14, 18, 11}), pass->Audio.SuffixLatency);
 		ASSERT_TRUE(replay.Bus->PublishTestRack(rack, {}, 0));
 		EXPECT_EQ(pass, engine::FreezeOperation::StationChain(*replay.Bus)->Freeze().Current());
+	}
+
+	TEST_F(RackFreeze, RemovingAudioCannotSilenceAWiderSurvivingPrintOrStrandATakeEffect)
+	{
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
+		replay.Bus->SetNumBusChannels(8u);
+		for (const auto& take : replay.Takes)
+		{
+			take->AddLoop(0, replay.Bus->Id());
+			take->AddLoop(1, replay.Bus->Id());
+		}
+		replay.Bus->CommitChanges();
+		const auto& streamTake = replay.Takes[0];
+		const auto& takeRack = replay.Takes[1];
+		ASSERT_TRUE(streamTake->RestoreAudioRoutes({{2}, {1}}));
+		EXPECT_FALSE(takeRack->PrepareChildRemoval({takeRack->GetLoops().back()}, {}));
+		EXPECT_FALSE(streamTake->PrepareChildRemoval({streamTake->GetLoops().front()}, {}));
+		const auto reference = replay.Lap(false);
+		ASSERT_GT(reference[8], 0.f);
+		const auto& chain = streamTake->MidiStreamRacks().front().Chain;
+		std::string reason;
+		ASSERT_TRUE(engine::FreezeOperation::PreparePrivate(*replay.Bus, *chain, 1, 65536u, reason)) << reason;
+		for (unsigned i = 0; i < 3; ++i) replay.Lap(false);
+		ASSERT_TRUE(chain->Freeze().Validate(1));
+		replay.Lap(false);
+		replay.Lap(false);
+		ASSERT_TRUE(chain->Freeze().Frozen());
+		EXPECT_FALSE(streamTake->PrepareChildRemoval({streamTake->GetLoops().front()}, {}));
+		EXPECT_FALSE(streamTake->PrepareChildRemoval(streamTake->GetLoops(), {}));
+		EXPECT_EQ((audio::StereoRows{{2}, {1}}), streamTake->SnapshotAudioRoutesForExport());
+		EXPECT_EQ(reference, replay.Lap(false));
 	}
 
 	TEST_F(RackFreeze, WakeIgnoresHeadroomAndPreservesPrintOnFailedProcessing)

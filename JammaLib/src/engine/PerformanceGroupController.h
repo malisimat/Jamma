@@ -38,7 +38,9 @@ namespace engine
 		void CommitMuteMarquee() { _marqueeBaseline.reset(); }
 		bool CancelMuteMarquee(const PerformanceGroupService::Stations& stations, const Publish& publish);
 		bool MuteMarqueeActive() const noexcept { return _marqueeBaseline != nullptr; }
-		bool SetTargetMuted(const GroupTargetId& target, bool muted, const PerformanceGroupService::Stations& stations, const Publish& publish);
+		bool SetTargetsMuted(std::span<const GroupTargetId> targets, bool muted,
+            const PerformanceGroupService::Stations& stations, const Publish& publish);
+        bool SetTargetMuted(const GroupTargetId& target, bool muted, const PerformanceGroupService::Stations& stations, const Publish& publish);
 		bool DesiredMuted(const GroupTargetId& target, const PerformanceGroupService::Stations& stations) const;
 		void PrepareForTopology(const PerformanceGroupService::Stations& stations) { CancelMuteMarquee(stations, {}); }
 		void RepublishForTopology(const PerformanceGroupService::Stations& stations, const Publish& publish);

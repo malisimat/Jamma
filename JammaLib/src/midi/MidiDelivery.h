@@ -113,6 +113,7 @@ namespace midi
 			bool ReleaseStarted = false; // Callback only. Older snapshots can still borrow this binding.
 			std::size_t ReleaseSlot = 0u; // Audio only; preserves the per-block ingress budget.
 			bool ReleaseQueued = false; // Job producer only.
+			bool BoundaryRelease = false; // Structural owner only. Audio uses the prepared release list.
 			bool EmitSourceLossRelease = true; // Frozen before queue publication.
 			bool WaitForLiveRelease = false; // Callback-owned after construction.
 			bool ChaseRoute = false;
@@ -216,13 +217,27 @@ namespace midi
 			std::vector<std::shared_ptr<MidiDestination>> RetiredMidiDestinations;
 			mutable std::atomic<bool> RetiredMidiQueueCancelled{ false };
 			std::vector<std::vector<std::shared_ptr<MidiPlaybackBinding>>> MidiPlaybackRoutes;
+			// Audio drains these releases from the adopted graph, even before the owner commits.
+			std::vector<std::shared_ptr<MidiPlaybackBinding>> BoundaryReleases;
+			mutable std::size_t BoundaryReleaseCursor = 0u; // Callback only.
+			mutable std::atomic<bool> BoundaryReleasesConsumed{ false };
+			// Writer-only, except that adoption reads InactiveBindings before signalling the owner.
+			struct Retirement
+			{
+				std::shared_ptr<MidiPlaybackBinding> Binding;
+				bool QueueRelease;
+			};
+			std::vector<std::shared_ptr<MidiPlaybackBinding>> NewBindings;
+			std::vector<Retirement> InactiveBindings;
 		};
 
 		bool Prepare(PreparedState& state, const PreparedState* previous,
 			std::shared_ptr<vst::VstChain> chain, const std::vector<std::shared_ptr<engine::LoopTake>>& takes,
 			std::uint16_t enabledChannels, const std::array<MidiChannelRoute, 16>& channelRoutes,
 			unsigned int renderChannels, std::span<const PreparedRack> childRacks = {},
-			std::span<const SourceGroup> sources = {});
+			std::span<const SourceGroup> sources = {}, bool deferCommit = false);
+		void CommitPrepared(PreparedState& state);
+		void AdoptPreparedAtAudioBoundary(const PreparedState& state) noexcept;
 		static bool LatencyPathsChanged(const PreparedState& state) noexcept; // Structural owner only.
 		static bool LiveInputAvailabilityChanged(const PreparedState& state) noexcept; // Structural owner only.
 		static bool CanConfigureCompensation(const PreparedState& state, unsigned int referenceLatencySamps) noexcept;

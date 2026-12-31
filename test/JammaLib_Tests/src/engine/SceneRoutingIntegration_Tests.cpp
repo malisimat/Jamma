@@ -11,9 +11,11 @@
 #include "../../TestPaths.h"
 #include <algorithm>
 #include <bitset>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <thread>
 #include <tuple>
 #include <glm/gtc/matrix_transform.hpp>
 #include <cmath>
@@ -351,7 +353,7 @@ namespace engine
 		{ scene._operation._submittedAudio = {std::move(draft), 123u}; }
         static void AudioChannels(Scene& scene, unsigned int input, double value) { scene._workspace->Settings().AudioInput(input)->SetValue(value, true); }
         static std::shared_ptr<Station> RemovalTarget(Scene& scene)
-        { std::scoped_lock lock(scene._sceneMutex); return scene._stationManagement.Target; }
+        { std::scoped_lock lock(scene._sceneMutex); return scene._stationManagement.Targets.empty() ? nullptr : scene._stationManagement.Targets.front(); }
         static std::shared_ptr<gui::GuiButton> RemovalButton(Scene& scene, unsigned int ordinal)
         {
             if (!scene._workspace->StationRemovalConfirmation()) return {};
@@ -587,8 +589,26 @@ namespace engine
 		static bool ControlsAvailable(Scene& scene)
 		{ std::scoped_lock lock(scene._sceneMutex); return scene._StationManagementAvailableLocked(); }
 		static bool ConfirmationOpen(const Scene& scene) { return scene._workspace->PopupOpen(); }
+		static auto MaterialSnapshot(Scene& scene)
+		{
+			std::scoped_lock lock(scene._sceneMutex);
+			return scene._audioEngine->PinMaterialLocked();
+		}
 		static void RequestTakeDitch(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take)
 		{ scene._RequestTakeDitch({ false, {}, station, take }); }
+		static void RequestLoop(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take,
+			const std::shared_ptr<Loop>& loop)
+		{ scene._RequestTakeDitch({false, {}, station, take, loop}); }
+		static void RequestStream(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take,
+			const std::shared_ptr<midi::MidiLoop>& stream)
+		{ scene._RequestTakeDitch({false, {}, station, take, {}, stream}); }
+		static void AnswerDitch(Scene& scene, bool yes)
+		{
+			actions::GuiAction action;
+			action.ElementType = actions::GuiAction::ACTIONELEMENT_BUTTON;
+			action.Index = yes ? gui::GuiStationControls::ConfirmTakeDitchControlIndex : gui::GuiStationControls::CancelTakeDitchControlIndex;
+			scene.OnAction(action);
+		}
 		static void AdvanceAcceptedRevision(Scene& scene)
 		{
 			std::scoped_lock lock(scene._sceneMutex);
@@ -709,6 +729,41 @@ namespace engine
 		}
 		static gui::RoutingEditAvailability RoutingAvailability(Scene& scene)
 		{ std::scoped_lock lock(scene._sceneMutex); return scene._RoutingEditAvailability(); }
+		static void PumpMembership(Scene& scene) { scene._AdvanceRigPublication(); }
+		static auto HoldAudioReader(Scene& scene)
+		{
+			auto& host = *scene._audioEngine;
+			return host.ReopenCallbackAdmission() && host.TryEnterCallback() ?
+				std::make_unique<audio::AudioHost::CallbackLease>(host) : nullptr;
+		}
+		static bool ConfirmAtNextBlock(Scene& scene)
+		{
+			auto& host = *scene._audioEngine;
+			host.CloseCallbackAdmission();
+			auto reader = HoldAudioReader(scene);
+			if (!reader) return false;
+			std::promise<void> started;
+			auto ready = started.get_future();
+			auto boundary = std::async(std::launch::async, [&, prior = std::move(reader)]() mutable {
+				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+				started.set_value();
+				while (!host._pendingBlockEdit.load(std::memory_order_acquire))
+				{
+					if (std::chrono::steady_clock::now() >= deadline) return false;
+					std::this_thread::yield();
+				}
+				prior.reset();
+				if (!host.TryEnterCallback()) return false;
+				audio::AudioHost::CallbackLease lease(host);
+				host.AdoptPreparedEditAtAudioBoundary();
+				return true;
+			});
+			ready.wait();
+			AnswerDitch(scene, true);
+			const auto claimed = boundary.get();
+			host.CloseCallbackAdmission();
+			return claimed;
+		}
 		static void AudioBoundary(Scene& scene)
 		{
 			std::scoped_lock lock(scene._sceneMutex);
@@ -1346,29 +1401,113 @@ TEST_F(SceneRoutingIntegrationTest, ExpandedRackSuppressesOtherStationsAndRestor
 	const auto otherRack = stations[1]->GetGuiRack();
 	rack->SetPosition({ 100, 100 });
 	otherRack->SetPosition({ 300, 100 });
+	scene->AdvanceUiAnimations();
+	auto& controls = engine::SourceLossIntegrationTestAccess::Workspace(*scene).Racks();
+	const auto ownView = controls.LiveView(stations[0]);
+	const auto otherView = controls.LiveView(stations[1]);
+	ASSERT_TRUE(ownView && otherView);
+	const auto otherPanel = otherView->Parent();
+	ASSERT_TRUE(otherPanel && otherPanel->IsVisible());
+	const auto arrow = otherPanel->TryGetChild(1u);
+	ASSERT_TRUE(arrow);
+	const auto arrowPoint = arrow->Position() + utils::Position2d{16, 10};
+	ASSERT_EQ(arrow, otherPanel->FindTopmostDescendant(arrowPoint));
 	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
 	scene->AdvanceUiAnimations();
 	ASSERT_EQ(gui::GuiRackParams::RACK_CHANNELS, rack->GetRackState());
 	EXPECT_TRUE(rack->GetMasterSlider()->Parent()->IsVisible());
 	EXPECT_FALSE(otherRack->GetMasterSlider()->Parent()->IsVisible());
+	EXPECT_TRUE(ownView->Parent()->IsVisible());
+	EXPECT_FALSE(otherPanel->IsVisible());
+	EXPECT_FALSE(otherPanel->FindTopmostDescendant(arrowPoint));
 
 	// Closing just the router still leaves an expanded channel rack.
 	rack->SetRackState(gui::GuiRackParams::RACK_ROUTER, true);
+	scene->AdvanceUiAnimations();
+	EXPECT_FALSE(otherPanel->IsVisible());
 	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
 	scene->AdvanceUiAnimations();
 	EXPECT_FALSE(otherRack->GetMasterSlider()->Parent()->IsVisible());
+	EXPECT_FALSE(otherPanel->IsVisible());
 	rack->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
 	scene->AdvanceUiAnimations();
 	EXPECT_TRUE(otherRack->GetMasterSlider()->Parent()->IsVisible());
+	EXPECT_EQ(arrow, otherPanel->FindTopmostDescendant(arrowPoint));
+
+	const auto grid = rack->VstRack();
+	grid->SetChannelsCollapsed(false);
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(grid->IsPresented());
+	EXPECT_TRUE(ownView->Parent()->IsVisible());
+	EXPECT_FALSE(otherRack->MasterControlsVisible());
+	EXPECT_FALSE(otherPanel->IsVisible());
+	grid->SetChannelsCollapsed(true);
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(otherRack->MasterControlsVisible());
+	EXPECT_TRUE(otherPanel->IsVisible());
 
 	rack->SetRackState(gui::GuiRackParams::RACK_ROUTER, true);
 	rack->SetPosition({ -10000, 100 });
 	scene->AdvanceUiAnimations();
 	EXPECT_EQ(gui::GuiRackParams::RACK_MASTER, rack->GetRackState());
 	EXPECT_TRUE(otherRack->GetMasterSlider()->Parent()->IsVisible());
+	EXPECT_TRUE(otherPanel->IsVisible());
 	rack->SetPosition({ 100, 100 });
 	scene->AdvanceUiAnimations();
 	EXPECT_EQ(gui::GuiRackParams::RACK_MASTER, rack->GetRackState());
+	scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, TakeFadersShareTheirStationButRouterAndMidiGridNeedTheWholeStack)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({ Station("Keys"), Station("Bass") }, {});
+	ASSERT_TRUE(scene);
+	scene->SetSize({ 1280, 900 });
+	const auto stations = scene->SnapshotStations();
+	const auto first = stations[0]->AddTake();
+	const auto second = stations[0]->AddTake();
+	const auto other = stations[1]->AddTake();
+	scene->CommitChanges();
+	Access::SelectTakeDepth(*scene);
+	scene->AdvanceUiAnimations();
+	const auto rack = first->GetGuiRack();
+	const auto sibling = second->GetGuiRack();
+	const auto peer = other->GetGuiRack();
+	const auto view = Access::Workspace(*scene).Racks().LiveView(stations[1]);
+	ASSERT_TRUE(view && view->Parent()->IsVisible());
+	const auto slider = sibling->GetMasterSlider();
+	const auto point = slider->Position() + utils::Position2d{10, 10};
+	ASSERT_EQ(slider, sibling->FindTopmostDescendant(point));
+
+	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	scene->AdvanceUiAnimations();
+	ASSERT_TRUE(rack->MasterControlsVisible());
+	EXPECT_EQ(slider, sibling->FindTopmostDescendant(point));
+	EXPECT_FALSE(peer->MasterControlsVisible());
+	EXPECT_FALSE(view->Parent()->IsVisible());
+
+	rack->SetRackState(gui::GuiRackParams::RACK_ROUTER, true);
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(rack->MasterControlsVisible());
+	EXPECT_FALSE(sibling->FindTopmostDescendant(point));
+	EXPECT_FALSE(peer->MasterControlsVisible());
+	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	scene->AdvanceUiAnimations();
+	EXPECT_EQ(slider, sibling->FindTopmostDescendant(point));
+
+	// A grid opened on another row must win even with an expanded fader strip.
+	sibling->VstRack()->SetChannelsCollapsed(false);
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(sibling->VstRack()->IsPresented());
+	EXPECT_FALSE(sibling->VstRack()->ChannelsCollapsed());
+	EXPECT_FALSE(rack->MasterControlsVisible());
+	EXPECT_FALSE(peer->MasterControlsVisible());
+	sibling->VstRack()->SetChannelsCollapsed(true);
+	scene->AdvanceUiAnimations();
+	EXPECT_TRUE(rack->MasterControlsVisible());
+	EXPECT_TRUE(peer->MasterControlsVisible());
+	EXPECT_TRUE(view->Parent()->IsVisible());
 	scene->Shutdown();
 }
 
@@ -1514,6 +1653,69 @@ TEST_F(SceneRoutingIntegrationTest, SelectingAnotherTakeCollapsesRackButHoverAnd
 	stationGrid->SetChannelsCollapsed(false);
 	EXPECT_FALSE(stationGrid->ChannelsCollapsed()); // Explicit collapse does not disable reopening.
 	scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, SuppressedRackFinishesSingleAndLinkedFaderDrags)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	for (const bool linked : {false, true})
+	{
+		SCOPED_TRACE(linked);
+		auto scene = FreshScene({Station("Keys"), Station("Bass")}, {});
+		ASSERT_TRUE(scene);
+		auto exclusion = Access::ExcludeJob(*scene);
+		scene->SetSize({1280, 900});
+		Access::SetDepth(*scene, engine::Scene::VIEW_STATION);
+		const auto stations = scene->SnapshotStations();
+		stations[0]->Select();
+		if (linked) stations[1]->Select();
+		else stations[1]->DeSelect();
+		const auto rack = stations[0]->GetGuiRack();
+		const auto otherRack = stations[1]->GetGuiRack();
+		rack->SetPosition({500, 350});
+		otherRack->SetPosition({800, 350});
+		Access::RefreshRackVisibility(*scene);
+		const auto slider = rack->GetMasterSlider();
+		const double start = stations[0]->MasterLevelForExport();
+		const double peerStart = stations[1]->MasterLevelForExport();
+		actions::TouchAction press;
+		press.State = actions::TouchAction::TOUCH_DOWN;
+		press.Position = slider->GlobalPosition() + utils::Position2d{10, 10};
+		Access::ExpectUncoveredRackPoint(*scene, press.Position);
+		const auto down = scene->OnAction(press);
+		ASSERT_TRUE(down.IsEaten);
+		ASSERT_EQ(slider, down.ActiveElement.lock());
+		actions::TouchMoveAction move;
+		move.MouseButtonsDown = 1u;
+		move.Position = press.Position + utils::Position2d{0, -20};
+		scene->OnAction(move);
+		const double published = stations[0]->MasterLevelForExport();
+		const double peerPublished = stations[1]->MasterLevelForExport();
+		ASSERT_NE(start, published);
+		EXPECT_EQ(linked, peerPublished != peerStart);
+
+		otherRack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+		Access::RefreshRackVisibility(*scene);
+		EXPECT_FALSE(rack->MasterControlsVisible());
+		EXPECT_FALSE(slider->Dragging());
+		EXPECT_FALSE(Access::Workspace(*scene).HasPointerCapture());
+		press.State = actions::TouchAction::TOUCH_UP;
+		EXPECT_TRUE(scene->OnAction(press).IsEaten);
+		EXPECT_DOUBLE_EQ(published, stations[0]->MasterLevelForExport());
+		EXPECT_DOUBLE_EQ(peerPublished, stations[1]->MasterLevelForExport());
+
+		otherRack->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+		Access::RefreshRackVisibility(*scene);
+		actions::KeyAction undo;
+		undo.KeyChar = 'Z';
+		undo.KeyActionType = actions::KeyAction::KEY_UP;
+		undo.Modifiers = base::Action::MODIFIER_CTRL;
+		EXPECT_TRUE(scene->OnAction(undo).IsEaten);
+		EXPECT_DOUBLE_EQ(start, stations[0]->MasterLevelForExport());
+		EXPECT_DOUBLE_EQ(peerStart, stations[1]->MasterLevelForExport());
+		exclusion.unlock();
+		scene->Shutdown();
+	}
 }
 
 TEST_F(SceneRoutingIntegrationTest, SharedRackCollapseCancelsChannelOwnerCableAndFooterCapture)
@@ -1807,6 +2009,146 @@ TEST_F(SceneRoutingIntegrationTest, StoppedStreamMembershipPreservesSelectionAnd
  EXPECT_EQ(2u, scene->SnapshotStations().size());
  EXPECT_TRUE(before[1]->IsSelected());
  scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, StationBatchPinsConsentAndDrainsSharedHistoryBeforeOnePromotion)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B"), Station("C")}, {Trigger("keep", "B"), Trigger("remove", "C")});
+	ASSERT_TRUE(scene);
+	auto job = Access::ExcludeJob(*scene);
+	const auto stations = scene->SnapshotStations();
+	const auto original = scene->AcceptedRigSnapshot();
+	const auto shared = original->Triggers[0].Instance;
+	ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+	Access::SetDepth(*scene, engine::Scene::VIEW_STATION);
+	for (const auto& station : stations) station->Select();
+	Access::Manage(*scene, false, stations[0]);
+	EXPECT_FALSE(Access::ConfirmationOpen(*scene));
+	EXPECT_FALSE(Access::Busy(*scene));
+
+	stations[1]->DeSelect();
+	Access::Manage(*scene, false, stations[2]);
+	ASSERT_TRUE(Access::ConfirmationOpen(*scene)); // Both empty, still needs consent.
+	stations[2]->DeSelect();
+	stations[1]->Select();
+	io::UserConfig cfg{};
+	cfg.Audio.NumChannelsIn = 1u;
+	Access::StartRecording(*scene, original->Triggers[1].Instance, cfg);
+	ASSERT_EQ(1u, stations[2]->NumTakes());
+	Access::ConfirmRemoval(*scene);
+	ASSERT_TRUE(Access::ConfirmationOpen(*scene)); // A new recording changes scope.
+	ASSERT_FALSE(Access::Busy(*scene));
+	EXPECT_FALSE(stations[2]->MembershipRemoving());
+	Access::ConfirmRemoval(*scene);
+	ASSERT_TRUE(Access::Busy(*scene));
+	const auto first = stations[0]->AddTake(); // Late growth before input drains.
+	job.unlock();
+	Settle(scene);
+	job.lock();
+	ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+	EXPECT_FALSE(stations[0]->MembershipRemoving());
+	EXPECT_FALSE(stations[2]->MembershipRemoving());
+	const auto survivor = stations[1]->AddTake();
+	ASSERT_EQ(1u, stations[2]->GetLoopTakeSnapshot().size());
+	shared->RestoreTakes({
+		{engine::TriggerTake::SOURCE_ADC, "", first->Id(), stations[0]},
+		{engine::TriggerTake::SOURCE_ADC, "", survivor->Id(), stations[1]},
+		{engine::TriggerTake::SOURCE_ADC, "", stations[2]->GetLoopTakeSnapshot().front()->Id(), stations[2]}});
+	Access::ConfirmRemoval(*scene);
+	ASSERT_TRUE(Access::Busy(*scene));
+	job.unlock();
+	Settle(scene);
+	job.lock();
+	ASSERT_FALSE(Access::Busy(*scene));
+	ASSERT_EQ(1u, scene->SnapshotStations().size());
+	EXPECT_EQ(stations[1], scene->SnapshotStations().front());
+	const auto accepted = scene->AcceptedRigSnapshot();
+	EXPECT_EQ(stations[1], accepted->Triggers[0].BoundReceiver);
+	EXPECT_FALSE(accepted->Triggers[1].BoundReceiver);
+	ASSERT_EQ(1u, shared->GetTakes().size());
+	EXPECT_EQ(stations[1], shared->GetTakes().front().Receiver);
+	EXPECT_TRUE(original->Triggers[1].Instance->GetTakes().empty());
+	job.unlock();
+	scene->Shutdown();
+}
+
+static std::shared_ptr<engine::LoopTake> AddCompletedSourceChoiceTake(
+	const std::shared_ptr<engine::Station>& station, bool includeMidi, bool includeAudio, bool siblingMidi);
+
+TEST_F(SceneRoutingIntegrationTest, RejectedStationBatchReopensAllOwnersAfterSeparateAudioAcknowledgements)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B"), Station("C")}, {Trigger("record", "A")});
+	ASSERT_TRUE(scene);
+	auto job = Access::ExcludeJob(*scene);
+	const auto stations = scene->SnapshotStations();
+	const auto rig = scene->AcceptedRigSnapshot();
+	const auto trigger = rig->Triggers.front().Instance;
+	const auto chosen = AddCompletedSourceChoiceTake(stations[0], false, true, false);
+	scene->CommitChanges();
+	ASSERT_EQ(engine::Quantiser::MasterOutcome::Applying, Access::AssignMaster(*scene, chosen).Outcome);
+	Access::ActivateMaster(*scene);
+	ASSERT_TRUE(Access::ChosenMaster(*scene));
+	ASSERT_TRUE(trigger->BindNextOverdubSource(stations[0], chosen));
+	Access::SetDepth(*scene, engine::Scene::VIEW_STATION);
+	stations[0]->Select();
+	stations[1]->Select();
+	const auto take = stations[1]->AddTake();
+	const auto recording = stations[0]->AddTake();
+	recording->Record({0u}, stations[0]->Name(), {}, {});
+	ASSERT_TRUE(recording->IsArmed());
+	trigger->RestoreTakes({{engine::TriggerTake::SOURCE_ADC, "", take->Id(), stations[1]}});
+	Access::Manage(*scene, false, stations[1]);
+	Access::ConfirmRemoval(*scene);
+	ASSERT_TRUE(Access::Busy(*scene));
+	ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+	auto reader = Access::HoldAudioReader(*scene);
+	ASSERT_TRUE(reader);
+	// Only the job producer may acknowledge input closure. Its stopped-driver
+	// recovery cannot borrow the trigger while this callback lease is held.
+	job.unlock();
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+	while (!trigger->ReceiverRemovalPending() && std::chrono::steady_clock::now() < deadline)
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	job.lock();
+	io::UserConfig cfg{};
+	for (unsigned owner = 0; owner < 2; ++owner)
+	{
+		Access::PumpMembership(*scene);
+		ASSERT_TRUE(trigger->ReceiverRemovalPending());
+		EXPECT_TRUE(stations[0]->MembershipRemoving());
+		EXPECT_TRUE(stations[1]->MembershipRemoving());
+		EXPECT_TRUE(trigger->NextOverdubSourceInvalid());
+		EXPECT_EQ(nullptr, trigger->NextOverdubSource());
+		EXPECT_EQ(stations, scene->SnapshotStations());
+		trigger->ProcessStructuralActionsOnJob(cfg, std::nullopt);
+		trigger->OnTick(utils::Timer::GetTime(), 0u, cfg, std::nullopt, rig->Revision);
+		ASSERT_TRUE(trigger->ReceiverRemovalReady());
+	}
+	Access::PumpMembership(*scene);
+	// A late edge makes CanApplyCaptureRouting reject the actual audio transition.
+	trigger->QueueExternalControlAction(true, true, base::Action{}, rig->Revision);
+	reader.reset();
+	Access::AudioBoundary(*scene);
+	Access::PumpMembership(*scene);
+	scene->CommitChanges();
+	EXPECT_FALSE(Access::Busy(*scene));
+	EXPECT_EQ(stations, scene->SnapshotStations());
+	EXPECT_EQ(rig, scene->AcceptedRigSnapshot());
+	EXPECT_FALSE(stations[0]->MembershipRemoving());
+	EXPECT_FALSE(stations[1]->MembershipRemoving());
+	EXPECT_FALSE(take->IsCaptureCancelled());
+	EXPECT_TRUE(recording->IsCaptureCancelled());
+	ASSERT_EQ(1u, stations[0]->NumTakes());
+	ASSERT_TRUE(Access::ChosenMaster(*scene));
+	EXPECT_EQ(chosen->Id(), Access::ChosenMaster(*scene)->TakeId);
+	EXPECT_EQ(chosen, trigger->NextOverdubSource());
+	EXPECT_EQ(1u, stations[1]->NumTakes());
+	ASSERT_EQ(1u, trigger->GetTakes().size());
+	EXPECT_EQ(take->Id(), trigger->GetTakes().front().TargetTakeId);
+	job.unlock();
+	scene->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, ActiveStationDeletionCancelsAndUnbindsWithoutSelectingNeighbour)
@@ -2247,6 +2589,8 @@ TEST_F(SceneRoutingIntegrationTest, InWindowItemMiddlePaintUsesSelectionThreshol
         audioLoop->SetGroupMutedAudio(initiallyMuted);
         midiTake->SetGroupMutedAudio(initiallyMuted);
         untouched->SetGroupMutedAudio(initiallyMuted);
+        audioTake->Select();
+        untouched->Select(); // Crossing the paint threshold must never expand this selection.
         const auto pickPath = [](const auto& item) {
             std::vector<unsigned char> path;
             for (const auto index : item->GlobalId()) path.push_back(static_cast<unsigned char>(index + 1u));
@@ -2655,6 +2999,8 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllUsesCurrentDepthAndPreser
     {
         auto scene = FreshScene({ Station("Local"), Station("Second") }, {});
         ASSERT_TRUE(scene);
+        // The UI commit may skip a frame when the job owns the Scene mutex.
+        auto setup = engine::SourceLossIntegrationTestAccess::ExcludeJob(*scene);
         scene->SetSize({ 800, 600 });
         auto station = scene->SnapshotStations().front();
         auto audioTake = station->AddTake();
@@ -2663,6 +3009,8 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllUsesCurrentDepthAndPreser
         midiTake->Record({}, station->Name(), { 0u }, { "Keys" });
         auto emptyTake = station->AddTake();
         scene->CommitChanges();
+        ASSERT_EQ(1u, audioTake->GetLoops().size());
+        ASSERT_EQ(1u, midiTake->GetMidiLoops().size());
         auto audioLoop = audioTake->GetLoops().front();
         const auto midiModel = midiTake->GetMidiLoops().front()->Model();
         ASSERT_TRUE(audioLoop->Model());
@@ -2684,6 +3032,7 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundSelectAllUsesCurrentDepthAndPreser
         remoteUnselected->DeSelect();
         remoteSelected->SetGroupMutedAudio(true);
         engine::SourceLossIntegrationTestAccess::AddStation(*scene, remote);
+        setup.unlock();
         engine::SourceLossIntegrationTestAccess::SetDepth(*scene, depth);
         const auto rack = station->GetGuiRack();
         rack->SetPosition({ -1000, -1000 });
@@ -2938,6 +3287,196 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundMuteStopsUnownedCameraCoastButPres
     right.Value = 4;
     scene->OnAction(right);
     scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, TakeBinPublishesAllStationsTogetherOnlyAfterCompleteConsent)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B")}, {});
+	ASSERT_TRUE(scene);
+	auto excludeJob = Access::ExcludeJob(*scene);
+	auto stations = scene->SnapshotStations();
+	auto a = stations[0], b = stations[1];
+	auto recording = a->AddTake(), second = a->AddTake(), untouched = a->AddTake(), third = b->AddTake();
+	recording->Record({0u}, a->Name(), {}, {});
+	second->AddLoop(0, a->Id());
+	untouched->AddLoop(0, a->Id());
+	third->AddLoop(0, b->Id());
+	scene->CommitChanges();
+	{
+		Access::SelectTakeDepth(*scene);
+		for (const auto& take : {recording, second, third}) take->Select();
+		Access::RequestTakeDitch(*scene, a, second);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		Access::AnswerDitch(*scene, false);
+		ASSERT_EQ(3u, a->NumTakes());
+		Access::RequestTakeDitch(*scene, a, second);
+		third->AddLoop(1, b->Id()); // Only the final member goes stale.
+		Access::AnswerDitch(*scene, true);
+		EXPECT_FALSE(recording->IsCaptureCancelled());
+		ASSERT_EQ(3u, a->NumTakes());
+		ASSERT_EQ(1u, b->NumTakes());
+		auto cancelled = b->AddTake();
+		b->CommitChanges();
+		cancelled->CancelCapture();
+
+		auto before = Access::MaterialSnapshot(*scene);
+		ASSERT_TRUE(before);
+		recording->DeSelect(); // A different recording must never lose input to a batch.
+		Access::RequestTakeDitch(*scene, b, third);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		Access::AnswerDitch(*scene, true);
+		EXPECT_TRUE(recording->IsArmed());
+		ASSERT_EQ(3u, a->NumTakes());
+		ASSERT_EQ(2u, b->NumTakes());
+		recording->Select();
+		ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+		{
+			auto reader = Access::HoldAudioReader(*scene);
+			ASSERT_TRUE(reader);
+			Access::RequestTakeDitch(*scene, b, third);
+			Access::AnswerDitch(*scene, true);
+			EXPECT_FALSE(recording->IsCaptureCancelled());
+			EXPECT_EQ(3u, a->NumTakes());
+			EXPECT_EQ(2u, b->NumTakes());
+		}
+		Access::RequestTakeDitch(*scene, b, third);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		second->DeSelect();
+		untouched->Select(); // Changing selection cannot redirect consent.
+		ASSERT_TRUE(Access::GlobalMuteCommand(*scene, true));
+		EXPECT_FALSE(untouched->IsMuted());
+		Access::AnswerDitch(*scene, true);
+		EXPECT_TRUE(untouched->IsMuted()); // Already effective for the first new block.
+		auto after = Access::MaterialSnapshot(*scene);
+		ASSERT_TRUE(after);
+		for (const auto& station : stations)
+		{
+			station->AcknowledgeAudioBoundary();
+			station->ReleaseRetiredAudioStates();
+		}
+		auto oldA = before->Materials.at(0), oldB = before->Materials.at(1);
+		auto newA = after->Materials.at(0), newB = after->Materials.at(1);
+		EXPECT_NE(before->Inventory, after->Inventory);
+		ASSERT_TRUE(newA && newB);
+		EXPECT_TRUE(recording->IsCaptureCancelled());
+		ASSERT_EQ(1u, newA->OwnedLoopTakes.size());
+		EXPECT_EQ(untouched, newA->OwnedLoopTakes.front());
+		EXPECT_TRUE(newB->OwnedLoopTakes.empty());
+		ASSERT_EQ(1u, b->NumTakes());
+		EXPECT_EQ(cancelled, b->GetLoopTakes().front());
+		EXPECT_EQ(3u, oldA->OwnedLoopTakes.size());
+		ASSERT_FALSE(oldB->OwnedLoopTakes.empty());
+		EXPECT_EQ(2u, oldB->TakeRenders.at(0)->Audio->Loops.size());
+		EXPECT_EQ(2u, scene->SnapshotStations().size());
+	}
+	excludeJob.unlock();
+	scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, SelectedLoopBinExhaustsOnlyTheFullySelectedTake)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B")}, {});
+	ASSERT_TRUE(scene);
+	auto excludeJob = Access::ExcludeJob(*scene);
+	scene->SetSize({1200u, 900u}); // Keep the supplied pick point clear of the trigger rail.
+	auto stations = scene->SnapshotStations();
+	auto a = stations[0]->AddTake(), b = stations[1]->AddTake();
+	auto left = a->AddLoop(0, stations[0]->Id());
+	auto right = a->AddLoop(1, stations[0]->Id());
+	auto audio = b->AddLoop(0, stations[1]->Id());
+	engine::LoopTake::MidiExportState midiState;
+	midiState.LoopLengthSamps = 128;
+	auto& stream = midiState.Streams.emplace_back();
+	stream.Device = "keys";
+	stream.Loop.LoopLengthSamps = 128;
+	stream.Loop.EventCount = 1;
+	stream.Loop.Events[0] = midi::MidiEvent::MakeNoteOn(1, 0, 64, 100);
+	stream.Id = "keep";
+	midiState.Streams.push_back(stream);
+	midiState.Streams.back().Id = "remove";
+	ASSERT_TRUE(b->RestoreMidiFromExport(midiState));
+	scene->CommitChanges();
+	{
+		Access::SetDepth(*scene, engine::Scene::VIEW_LOOP);
+		auto midi = b->GetMidiLoops().front();
+		left->Select();
+		right->Select();
+		audio->Select();
+		Access::RequestLoop(*scene, stations[0], a, left);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		Access::AnswerDitch(*scene, false);
+		EXPECT_EQ(2u, a->GetLoops().size());
+		Access::RequestLoop(*scene, stations[0], a, right);
+		auto staged = b->AddLoop(1, stations[1]->Id());
+		Access::AnswerDitch(*scene, true);
+		EXPECT_FALSE(a->IsCaptureCancelled());
+		EXPECT_EQ(1u, stations[0]->NumTakes());
+		stations[1]->CommitChanges();
+		auto restore = b->PrepareChildRemoval({staged}, {});
+		ASSERT_TRUE(restore && stations[1]->RemoveChildren(b, *restore));
+		auto removedStream = b->GetMidiLoops().back();
+		removedStream->Model()->Select();
+		std::vector<unsigned char> path;
+		for (auto index : left->GlobalId()) path.push_back(static_cast<unsigned char>(index + 1u));
+		scene->SetHover3d(path, base::Action::MODIFIER_NONE, Access::CanvasPoint(*scene));
+		ASSERT_FALSE(Access::CurrentHover(*scene).empty());
+		Access::RequestStream(*scene, stations[1], b, removedStream);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		left->DeSelect();
+		ASSERT_TRUE(Access::ConfirmAtNextBlock(*scene));
+		EXPECT_TRUE(Access::CurrentHover(*scene).empty());
+		EXPECT_EQ(0u, stations[0]->NumTakes());
+		EXPECT_EQ(1u, stations[1]->NumTakes());
+		EXPECT_TRUE(b->GetLoops().empty());
+		ASSERT_EQ(1u, b->GetMidiLoops().size());
+		EXPECT_EQ(midi, b->GetMidiLoops().front());
+		EXPECT_EQ(2u, scene->SnapshotStations().size());
+	}
+	excludeJob.unlock();
+	scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, LoopBinPinsSiblingsAndRequiresConsentForLastChild)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({ Station("A") }, {});
+	ASSERT_TRUE(scene);
+	auto excludeJob = Access::ExcludeJob(*scene);
+	auto station = scene->SnapshotStations().front();
+	auto take = station->AddTake();
+	auto first = take->AddLoop(0u, station->Id());
+	auto second = take->AddLoop(1u, station->Id());
+	scene->CommitChanges();
+	{
+		Access::RequestLoop(*scene, station, take, first);
+		ASSERT_TRUE(Access::ConfirmationOpen(*scene));
+		Access::AnswerDitch(*scene, false);
+		ASSERT_EQ(2u, take->GetLoops().size());
+		Access::RequestLoop(*scene, station, take, first);
+		auto edit = take->PrepareChildRemoval({second}, {});
+		ASSERT_TRUE(edit);
+		ASSERT_TRUE(station->RemoveChildren(take, *edit));
+		Access::AnswerDitch(*scene, true);
+		ASSERT_EQ(1u, station->NumTakes());
+		ASSERT_EQ(1u, take->GetLoops().size());
+		EXPECT_EQ(first, take->GetLoops().front());
+		Access::RequestLoop(*scene, station, take, first);
+		auto staged = take->AddLoop(1u, station->Id());
+		Access::AnswerDitch(*scene, true);
+		ASSERT_EQ(1u, station->NumTakes());
+		station->CommitChanges();
+		auto restore = take->PrepareChildRemoval({staged}, {});
+		ASSERT_TRUE(restore);
+		ASSERT_TRUE(station->RemoveChildren(take, *restore));
+		Access::RequestLoop(*scene, station, take, first);
+		Access::AnswerDitch(*scene, true);
+		EXPECT_EQ(0u, station->NumTakes());
+		EXPECT_EQ(1u, scene->SnapshotStations().size());
+	}
+	excludeJob.unlock();
+	scene->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, MembershipConfirmationRejectsChangedAcceptedRevision)
@@ -3573,7 +4112,7 @@ TEST_F(SceneRoutingIntegrationTest, TemplateCableCapturesTheWindowPointerInStati
 {
 	using Access = engine::SourceLossIntegrationTestAccess;
 	using Endpoint = gui::CableInteraction::EndpointKind;
-	auto scene = FreshScene({Station("Keys")}, {Trigger("source", "Keys")});
+	auto scene = FreshScene({Station("Keys"), Station("Bass")}, {Trigger("source", "Keys")});
 	ASSERT_TRUE(scene);
 	resources::ResourceLib resources;
 	engine::PressPickWindow window(*scene, resources);
@@ -3700,6 +4239,20 @@ TEST_F(SceneRoutingIntegrationTest, TemplateCableCapturesTheWindowPointerInStati
 		drag(11u);
 		EXPECT_EQ(requested, station->LiveRacks().ActiveRackTemplate()->Configuration.Channel);
 		EXPECT_NE(std::string::npos, station->LiveRacks().RackTemplateDiagnostic().find("MIDI ch 11"));
+		if (!mirror)
+		{
+			// Returning from another station must not steal focus by reopening this grid.
+			rack->SetChannelsCollapsed(true);
+			scene->AdvanceUiAnimations();
+			const auto other = scene->SnapshotStations().back()->GetGuiRack();
+			other->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+			scene->AdvanceUiAnimations();
+			EXPECT_FALSE(panel->IsVisible());
+			other->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+			scene->AdvanceUiAnimations();
+			EXPECT_TRUE(panel->IsVisible());
+			EXPECT_TRUE(rack->ChannelsCollapsed());
+		}
 		++requested;
 	}
 	const auto assignedChannel = station->LiveRacks().ActiveRackTemplate()->Configuration.Channel;

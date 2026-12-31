@@ -377,8 +377,8 @@ namespace engine
 		void ClearNextOverdubSource();
 		std::shared_ptr<LoopTake> NextOverdubSource();
 		bool HasExplicitNextOverdubSource() const noexcept { return _nextSourceVersion != 0u; }
-		bool NextOverdubSourceInvalid() { _RefreshNextOverdubSource(); return _nextSourceInvalid; }
-		const std::string& NextOverdubSourceStatus() { _RefreshNextOverdubSource(); return _nextSourceStatus; }
+		bool NextOverdubSourceInvalid();
+		std::string NextOverdubSourceStatus();
 		// Hold the Scene mutex while processing commands so they cannot race Station edits.
 		void ProcessStructuralActionsOnJob(
 			const std::optional<io::UserConfig>& cfg,
@@ -391,6 +391,11 @@ namespace engine
 		void ConfirmAudioAvailabilityOnJob(std::uint64_t streamEpoch,
 			const std::string& deviceName, unsigned int availableChannels);
 		bool HasPendingSourceLoss() const noexcept;
+		bool WouldCancelOtherCapture(const std::vector<std::shared_ptr<LoopTake>>& removed) const;
+		// Keep the Scene owner lock through boundary validation so these session slots stay assigned.
+		std::vector<std::size_t> PrepareCaptureRemovalCheck(const std::vector<std::shared_ptr<LoopTake>>& removed,
+			std::vector<const base::TriggerPunchTarget*>* punchTargets = nullptr) const;
+		bool WouldCancelOtherCaptureAtAudioBoundary(const std::vector<std::size_t>& sessions) const noexcept;
 
 		bool AddBinding(DualBinding activate, DualBinding ditch);
 		void RemoveBinding(DualBinding activate, DualBinding ditch);
@@ -423,7 +428,9 @@ namespace engine
 		void Reset();
 		// Job owner requests removal after input producers acknowledge closure.
 		// Target stays pinned by the membership candidate until audio/job receipts.
-		void RequestReceiverRemoval(base::ActionReceiver* receiver) noexcept;
+		void RequestReceiverRemoval(base::ActionReceiver* receiver, std::uint64_t revision = 0u) noexcept;
+		void AdoptReceiverRemovalsAtAudioBoundary(std::uint64_t revision) noexcept;
+		void ForgetRemovedReceiverOnJob(base::ActionReceiver* removed, bool cancelledOnly = false);
 		bool ReceiverRemovalPending() const noexcept { return _removingReceiver.load(std::memory_order_acquire) != nullptr; }
 		bool ReceiverRemovalReady() const noexcept { return _receiverRemovalReady.load(std::memory_order_acquire); }
 		void CompleteReceiverRemovalOnJob();
@@ -564,6 +571,7 @@ namespace engine
 			base::TriggerPunchTarget* SourceTake = nullptr;
 			base::TriggerPunchTarget* TargetTake = nullptr;
 			std::optional<std::uint32_t> StartSample;
+			std::uint64_t RemoveAtRevision = 0u;
 		};
 		struct DelayedMixerAction
 		{
@@ -626,6 +634,8 @@ namespace engine
 		std::atomic<bool> _publishedCanApplyCaptureRouting{ true };
 		// Job writes target; audio reads it and publishes readiness after draining results.
 		// Cleared by job only after readiness, while both input producer gates are closed.
+		// Written before the request release and held until the matching audio acknowledgement.
+		std::uint64_t _receiverRemovalRevision = 0u;
 		std::atomic<base::ActionReceiver*> _removingReceiver{ nullptr };
 		std::atomic<bool> _receiverRemovalReady{ false };
 		void _ApplyReceiverRemovalAtAudioBoundary() noexcept;
@@ -644,7 +654,6 @@ namespace engine
 		std::uint64_t _nextSourceVersionAllocator = 0u;
 		std::uint64_t _nextSourceRouteRevision = 0u;
 		bool _nextSourceInvalid = false;
-		void _RefreshNextOverdubSource();
 		// Written by audio thread (OnTick) and read by event-handler threads
 		// (key/MIDI/serial pumps) during state transitions. Atomic load/store
 		// (relaxed) gives a coherent snapshot without locks on the RT path.

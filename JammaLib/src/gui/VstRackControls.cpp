@@ -785,7 +785,8 @@ bool VstRackControls::_PresentStationPanelLocked(const std::shared_ptr<engine::S
 	if (station->IsRemote() || station->MembershipRemoving()) return false;
 	const auto position = station->PresentationModelPosition();
 	const auto anchor = CableInteraction::ProjectAnchor(projection * glm::vec4(position.X, position.Y, position.Z, 1.0f), viewport);
-	const bool presented = visible && station->IsVisible() && anchor;
+	// These controls live outside the rack tree, but share its suppression at every depth.
+	const bool presented = visible && station->IsVisible() && station->GetGuiRack()->MasterControlsVisible() && anchor;
 	auto found = std::find_if(_stationPanels.begin(), _stationPanels.end(), [&](const auto& panel) {
 		return panel->Station.lock() == station;
 	});
@@ -807,9 +808,10 @@ bool VstRackControls::_PresentStationPanelLocked(const std::shared_ptr<engine::S
 	{
 		if (!presented)
 		{
+			panel.Mode->Close();
 			panel.ClearPointerState();
+			// Remember the source so restoring the panel won't reopen a manually closed grid.
 			if (const auto grid = panel.ChannelSource.lock()) grid->SetTemplateCable({});
-			panel.ChannelSource.reset();
 		}
 		panel.SetVisible(presented);
 	}

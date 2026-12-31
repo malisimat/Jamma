@@ -985,6 +985,19 @@ namespace audio
 		return true;
 	}
 
+	std::optional<AudioHost::MaterialLease> AudioHost::PinMaterialLocked() const
+	{
+		MaterialLease lease{_audioStations.load()};
+		if (!lease.Inventory) return {};
+		for (const auto& station : *lease.Inventory)
+		{
+			auto graph = station ? station->PublishedMaterial() : nullptr;
+			if (!graph || graph->Generation < lease.Inventory->MaterialGenerations[lease.Materials.size()]) return {};
+			lease.Materials.push_back(std::move(graph));
+		}
+		return lease;
+	}
+
 	void AudioHost::SetStations(std::shared_ptr<const std::vector<std::shared_ptr<Station>>> stations, std::uint64_t revision)
 	{
 		std::scoped_lock lock(_retainedRigSnapshotsMutex);
@@ -992,6 +1005,11 @@ namespace audio
 		auto inventory = std::make_shared<StationInventory>();
 		if (stations) inventory->assign(stations->begin(), stations->end());
 		inventory->TopologyRevision = revision;
+		for (const auto& station : *inventory)
+		{
+			const auto graph = station ? station->PublishedMaterial() : nullptr;
+			inventory->MaterialGenerations.push_back(graph ? graph->Generation : 0u);
+		}
 		_audioStations.store(std::move(inventory));
 	}
 
@@ -1079,6 +1097,9 @@ namespace audio
 			}
 		}
 
+		if (!snapshot->RemovedStations.empty())
+			for (const auto& trigger : snapshot->Triggers)
+				trigger.Instance->AdoptReceiverRemovalsAtAudioBoundary(snapshot->Revision);
 		_audioRigRevision = snapshot->Graph.Revision;
 		_audioAppliedRigSnapshot = std::move(snapshot);
 		_appliedRigRevision.store(_audioRigRevision, std::memory_order_release);
@@ -1485,6 +1506,87 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
                         _retainedNinjamSourceLengthSamps);
 	}
 
+	bool AudioHost::EditBetweenBlocks(std::shared_ptr<const StationInventory> inventory,
+		const std::function<bool()>& validate, const std::function<void()>& adopt,
+		const std::function<void()>& commit)
+	{
+		std::unique_lock lock(_audioMutex, std::try_to_lock);
+		std::unique_lock publications(_retainedRigSnapshotsMutex, std::try_to_lock);
+		if (!lock || !publications || !inventory || IsCallbackRecoveryBlocked() ||
+			_outputRecorder->Current() != OutputRecorder::State::Idle) return false;
+
+		base::PreparedAudioAdoptions adoptions;
+		adoptions.Prepare(_audioStations, inventory);
+		const auto groupMute = _groupMuteApplication.load();
+		PreparedBlockEdit edit{inventory.get(), groupMute.get(), validate, adopt};
+		struct RestoreAdmission
+		{
+			AudioHost& Host;
+			bool Reopen = false;
+			~RestoreAdmission() { if (Reopen) Host.ReopenCallbackAdmission(); }
+		} restoreAdmission{*this};
+		const auto admission = _callbackAdmission.load(std::memory_order_acquire);
+		if ((_audioDevice && _audioDevice->IsRunning()) || admission == 1u)
+		{
+			if ((admission & _CallbackAdmissionClosed) != 0u) return false;
+			const auto blockSeconds = _preparedStreamParams && _preparedStreamParams->SampleRate
+				? static_cast<double>(_preparedStreamParams->BufSize) / _preparedStreamParams->SampleRate : 0.0;
+			const auto deadline = std::chrono::steady_clock::now() +
+				std::chrono::duration<double>(0.01 + 2.0 * blockSeconds);
+			_pendingBlockEdit.store(&edit, std::memory_order_release);
+			while (edit.Receipt.load(std::memory_order_acquire) == PreparedBlockEdit::Result::Pending)
+			{
+				auto* pending = &edit;
+				if (std::chrono::steady_clock::now() >= deadline &&
+					_pendingBlockEdit.compare_exchange_strong(pending, nullptr, std::memory_order_acq_rel))
+					return false;
+				// Once the callback claims the ticket it owns this bounded
+				// action. Keep the prepared state pinned through its receipt.
+				std::this_thread::sleep_for(std::chrono::microseconds(50));
+			}
+		}
+		else
+		{
+			// A stopped device has no boundary to claim the edit. Reserve
+			// the callback-owned state against manual/quiescent pumps.
+			std::uint32_t admission = 0u;
+			restoreAdmission.Reopen = _callbackAdmission.compare_exchange_strong(admission, _CallbackAdmissionClosed,
+				std::memory_order_acq_rel);
+			if (!restoreAdmission.Reopen && admission != _CallbackAdmissionClosed) return false;
+			ApplyPreparedEditAtAudioBoundary(edit);
+		}
+		if (edit.Receipt.load(std::memory_order_acquire) != PreparedBlockEdit::Result::Adopted) return false;
+		commit();
+		_groupLatestVersion = 0u;
+		_groupMuteApplication.store(nullptr);
+		_audioStations.store(std::move(inventory));
+		return true;
+	}
+
+	void AudioHost::AdoptPreparedEditAtAudioBoundary() noexcept
+	{
+		if (!_pendingBlockEdit.load(std::memory_order_relaxed)) return;
+		if (auto* edit = _pendingBlockEdit.exchange(nullptr, std::memory_order_acq_rel))
+			ApplyPreparedEditAtAudioBoundary(*edit);
+	}
+
+	void AudioHost::ApplyPreparedEditAtAudioBoundary(PreparedBlockEdit& edit) noexcept
+	{
+		if (!edit.Validate())
+		{
+			edit.Receipt.store(PreparedBlockEdit::Result::Rejected, std::memory_order_release);
+			return;
+		}
+		// Honor the pending mix before detaching its owners. The first block
+		// after the edit must preserve survivors' mix while the UI rebuilds.
+		ApplyBorrowedGroupMuteAtAudioBoundary(edit.GroupMute);
+		edit.Adopt();
+		_audioStations.AdoptPreparedAtAudioBoundary(edit.Inventory);
+		auto stations = _audioStations.borrow();
+		if (stations.ReadSucceeded()) _lastAudioStations = std::move(stations);
+		edit.Receipt.store(PreparedBlockEdit::Result::Adopted, std::memory_order_release);
+	}
+
 	void AudioHost::CloseCallbackAdmission() noexcept
 	{
 		_callbackAdmission.fetch_or(_CallbackAdmissionClosed, std::memory_order_acq_rel);
@@ -1639,6 +1741,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		}
 
 		ApplyPendingRigSnapshotAtAudioBoundary();
+		AdoptPreparedEditAtAudioBoundary();
 		const auto& audioStreamParams = *_preparedStreamParams;
 		const auto* stationsSnapshotValue = _SelectStationsForCallback();
 		ApplyPendingGroupMuteAtAudioBoundary();

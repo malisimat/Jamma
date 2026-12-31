@@ -4,6 +4,7 @@
 #include <map>
 #include "SceneSelector.h"
 #include "MuteMarquee.h"
+#include "LinkedGain.h"
 #include "QuantiserController.h"
 #include "../io/IoInputSubsystem.h"
 #include "../engine/HierarchySelection.h"
@@ -15,6 +16,7 @@
 #include "GuiFocusManager.h"
 #include "GuiPopupManager.h"
 #include "GuiStationControls.h"
+#include "../engine/TakeRemovalRequest.h"
 #include "NinjamTempoPrompt.h"
 #include "RuntimeDialogs.h"
 #include "../graphics/Compositor.h"
@@ -121,13 +123,13 @@ namespace gui
 			bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard);
 		void InitializeRacks(VstRackControls::Host host);
 		VstRackControls& Racks() noexcept { return *_racks; }
-		struct TakeDitchTarget { std::shared_ptr<engine::Station> Station; std::shared_ptr<engine::LoopTake> Take; std::uint64_t Revision = 0u; };
+		struct TakeDitchTarget { std::vector<engine::TakeRemovalRequest> Requests; std::uint64_t Revision = 0u; bool Choosing = false; };
 		TakeDitchTarget TakeDitchTargetLocked() { return std::exchange(_takeDitchTarget, {}); }
 		void AttachStationLabel(const std::shared_ptr<engine::Station>& station, std::function<std::string(const std::string&, std::uint64_t)> submit);
-		void OpenTakeDitch(std::shared_ptr<engine::Station> station, std::shared_ptr<engine::LoopTake> take, std::uint64_t revision, const std::shared_ptr<base::ActionReceiver>& receiver);
-		void OpenStationRemoval(const std::string& name, const std::shared_ptr<base::ActionReceiver>& receiver);
+		void OpenTakeDitch(TakeDitchTarget target, bool chooseMidi, const std::shared_ptr<base::ActionReceiver>& receiver);
+		void OpenStationRemoval(const std::vector<std::string>& labels, size_t takes, const std::shared_ptr<base::ActionReceiver>& receiver);
 		void CompleteMembershipPresentationLocked(const std::vector<std::shared_ptr<engine::Station>>& stations,
-			const std::shared_ptr<engine::Station>& removed, const std::shared_ptr<engine::Station>& added, std::size_t affectedBindings);
+			const std::vector<std::shared_ptr<engine::Station>>& outgoing, const std::shared_ptr<engine::Station>& added, std::size_t affectedBindings);
 		static utils::Position3d StationCentre(const std::vector<std::shared_ptr<engine::Station>>& stations);
 		void AdvanceCamera(Time now, float deltaSeconds, const graphics::Camera::Presentation& presentation,
 			const engine::CameraRecordingObservation& recordings, bool controlsAvailable, StationAccess access, const InputPresentation& input);
@@ -199,6 +201,7 @@ namespace gui
 		bool EditControlsSuppressed() const;
 
 		void InvalidateHover2d();
+		void InvalidateHierarchyPicksLocked(const std::vector<std::shared_ptr<engine::Station>>& stations);
 
 		void ApplyHoverPath2d(const std::vector<std::weak_ptr<base::GuiElement>>& nextPath);
 
@@ -253,6 +256,12 @@ namespace gui
 		static bool _HasSelectionLocked(StationAccess access);
 
 		actions::ActionUndoHistory _undoHistory;
+		void _CancelGainLocked(const LinkedGain::Stations& stations);
+		template<class Pointer>
+		actions::ActionResult _DispatchGain(Pointer action, StationAccess access, const InputPresentation& presentation);
+		std::optional<LinkedGain> _linkedGain;
+		std::weak_ptr<base::GuiElement> _mutePress;
+		base::SelectDepth _muteDepth = base::DEPTH_STATION;
 		InputCommands _inputCommands;
 		TakeDitchTarget _takeDitchTarget;
 		gui::PointerInteraction _pointer;

@@ -18,9 +18,22 @@ namespace gui
 	class GuiSliderUndo : public GuiActionUndo
 	{
 	public:
-		GuiSliderUndo(double value, std::weak_ptr<ActionSender> sender, std::uint64_t epoch)
-			: GuiActionUndo(value, std::move(sender)), Epoch(epoch) {}
-		std::uint64_t Epoch;
+		GuiSliderUndo(double value, const std::shared_ptr<GuiSlider>& slider)
+			: GuiActionUndo(value, slider), Slider(slider), Receiver(slider->GetReceiver()), Epoch(slider->UndoEpoch()) {}
+
+		bool Matches(GuiSlider& slider) const
+		{
+			if (Slider.lock().get() != &slider || Epoch != slider.UndoEpoch()) return false;
+			const auto receiver = slider.GetReceiver();
+			// An expired receiver still has an identity distinct from a standalone slider's empty receiver.
+			return !Receiver.owner_before(receiver) && !receiver.owner_before(Receiver);
+		}
+
+		const std::weak_ptr<GuiSlider> Slider;
+
+	private:
+		const std::weak_ptr<ActionReceiver> Receiver;
+		const std::uint64_t Epoch;
 	};
 }
 
@@ -293,6 +306,7 @@ void GuiSlider::Draw(DrawContext & ctx)
 
 ActionResult GuiSlider::OnAction(TouchAction action)
 {
+	_gesture = Gesture::None;
 	// Wheel events have no matching release and cannot own a drag gesture.
 	if (action.Touch == TouchAction::TOUCH_MOUSE && action.Index == 4)
 		return ActionResult::NoAction();
@@ -300,21 +314,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 	// ancestor disappeared. Cancel a pending reset, but retain drag values that
 	// were already published: a hidden receiver cannot accept a rollback.
 	if (!_InteractionAvailable())
-	{
-		auto cancelled = ActionResult::NoAction();
-		cancelled.IsEaten = _isDragging;
-		if (_isDragging)
-		{
-			const auto previous = _initValue;
-			_initValue += _valueOffset;
-			_valueOffset = 0.0;
-			_isDragging = false;
-			if (_initValue != previous)
-				cancelled.Undo = std::make_shared<GuiSliderUndo>(previous, GuiElement::shared_from_this(), _undoEpoch);
-		}
-		ClearPointerState();
-		return cancelled;
-	}
+		return InterruptDrag();
 
 	if (_isDragging && (action.Touch != _dragTouch || action.Index != _dragIndex ||
 		action.State != TouchAction::TOUCH_UP))
@@ -354,6 +354,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 			_initValue = _resetOnRelease ? *_sliderParams.DefaultValue : oldValue + _valueOffset;
 			_valueOffset = 0.0;
 			if (_resetOnRelease && _initValue != oldValue) OnValueChange(false);
+			_gesture = _resetOnRelease ? Gesture::Reset : Gesture::Commit;
 			_resetOnRelease = false;
 			ApplyHoverPoint(action.Position);
 
@@ -361,7 +362,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 			res.IsEaten = true;
 			res.ResultType = ACTIONRESULT_DEFAULT;
 			if (_initValue != oldValue)
-				res.Undo = std::make_shared<GuiSliderUndo>(oldValue, GuiElement::shared_from_this(), _undoEpoch);
+				res.Undo = std::make_shared<GuiSliderUndo>(oldValue, std::static_pointer_cast<GuiSlider>(shared_from_this()));
 
 			return res;
 		}
@@ -407,6 +408,7 @@ ActionResult GuiSlider::OnAction(TouchAction action)
 
 ActionResult GuiSlider::OnAction(TouchMoveAction action)
 {
+	_gesture = Gesture::None;
 	ActionResult res = ActionResult::NoAction();
 	if (action.Origin == TouchMoveAction::Provenance::CaptureCancellation ||
 		(_isDragging && (action.Touch != _dragTouch || action.Index != _dragIndex)))
@@ -422,6 +424,7 @@ ActionResult GuiSlider::OnAction(TouchMoveAction action)
 		_hasLastClick = false;
 		_resetOnRelease = false;
 		_clickMoved = true;
+		_gesture = Gesture::Interrupted;
 		return res;
 	}
 
@@ -471,6 +474,7 @@ ActionResult GuiSlider::OnAction(TouchMoveAction action)
 		std::abs(dPos.X) > GetSystemMetrics(SM_CXDOUBLECLK) / 2 ||
 		std::abs(dPos.Y) > GetSystemMetrics(SM_CYDOUBLECLK) / 2;
 
+	_gesture = Gesture::Move;
 	OnValueChange(false);
 
 	res.IsEaten = true;
@@ -525,8 +529,28 @@ void GuiSlider::ApplyHoverState(bool inside)
 		_dragElement.ApplyHoverState(false);
 }
 
+void GuiSlider::AbandonDrag()
+{
+	_initValue += _valueOffset;
+	_valueOffset = 0.;
+	_isDragging = false;
+	ClearPointerState();
+}
+
+ActionResult GuiSlider::InterruptDrag()
+{
+	auto result = ActionResult::NoAction();
+	result.IsEaten = _isDragging;
+	if (_isDragging && Value() != _initValue)
+		result.Undo = std::make_shared<GuiSliderUndo>(_initValue, std::static_pointer_cast<GuiSlider>(shared_from_this()));
+	AbandonDrag();
+	_gesture = Gesture::Interrupted;
+	return result;
+}
+
 void GuiSlider::ClearPointerState()
 {
+	_gesture = Gesture::Cancel;
 	_hasLastClick = false;
 	_resetOnRelease = false;
 	GuiElement::ClearPointerState();
@@ -540,6 +564,14 @@ void GuiSlider::ClearPointerState()
 	}
 }
 
+bool GuiSlider::IsStaleUndo(const std::shared_ptr<ActionUndo>& undo)
+{
+	const auto sliderUndo = std::dynamic_pointer_cast<GuiSliderUndo>(undo);
+	if (!sliderUndo) return false;
+	const auto slider = sliderUndo->Slider.lock();
+	return !slider || !sliderUndo->Matches(*slider);
+}
+
 bool GuiSlider::Undo(std::shared_ptr<ActionUndo> undo)
 {
 	if (!IsEnabled() || _isDragging)
@@ -547,7 +579,7 @@ bool GuiSlider::Undo(std::shared_ptr<ActionUndo> undo)
 
 	auto doubleUndo = std::dynamic_pointer_cast<GuiSliderUndo>(undo);
 
-	if (doubleUndo && doubleUndo->Epoch == _undoEpoch)
+	if (doubleUndo && doubleUndo->Matches(*this))
 	{
 		SetValue(doubleUndo->Value());
 		return true;
@@ -563,7 +595,7 @@ bool GuiSlider::Redo(std::shared_ptr<ActionUndo> undo)
 
 	auto doubleUndo = std::dynamic_pointer_cast<GuiSliderUndo>(undo);
 
-	if (doubleUndo && doubleUndo->Epoch == _undoEpoch)
+	if (doubleUndo && doubleUndo->Matches(*this))
 	{
 		SetValue(doubleUndo->Value());
 		return true;

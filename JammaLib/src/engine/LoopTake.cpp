@@ -1167,7 +1167,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
                 provisional ? state->RecordInputChannels[i] : 0u,
 				prepared ? prepared->LoopChains[i].get() : nullptr, prepared != nullptr, nullptr,
 				prepared && prepared->LoopOutputDelays[i] && !prepared->LoopOutputDelays[i]->empty()
-					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered, mix.Target(i));
+					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered, mix.Target(i), &state->LoopRoutes[i]);
 	if (IsMuted())
 		for (const auto& loop : state->Loops)
 			if (loop) loop->ClearRecordedPlaybackDelay();
@@ -1417,7 +1417,7 @@ void LoopTake::ProcessActiveBounce(int sourceOffset, unsigned int numSamps)
 					source->FractionalBodyPlayIndex() - progress };
 				destinationState->Loops[i]->SetCaptureSourceAtAudioBoundary(source.get(), trajectory.BodyOrigin);
 				source->WriteBlock(target, _activeBounceWriter, 0, numSamps, nullptr, 0u, 0, 0u,
-					nullptr, false, &trajectory);
+					nullptr, false, &trajectory, nullptr, false, nullptr, &sourceState->LoopRoutes[i]);
 			}
 	}
 	else sourceTake->WriteBlock(target, _activeBounceWriter, sourceOffset, numSamps);
@@ -1951,9 +1951,7 @@ ActionResult LoopTake::OnAction(GuiAction action)
 	{
 		if (0 == action.Index)
 		{
-			GuiAction mixerAction = action;
-			mixerAction.ElementType = GuiAction::ACTIONELEMENT_SLIDER;
-			_masterMixer->OnAction(mixerAction);
+			SetMasterGain(d->Value, false);
 		}
 		else if ((action.Index > 0) && ((action.Index - 1) < _loops.size()))
 		{
@@ -3376,21 +3374,48 @@ void LoopTake::RestoreMuteAfterClaims(const io::JamFile::LoopTake& saved)
 		}
 }
 
+void LoopTake::_CancelCaptureState() noexcept
+{
+	_captureCancelled.store(true, std::memory_order_release);
+	_state.store(STATE_INACTIVE, std::memory_order_release);
+	_isPunchInActive.store(false, std::memory_order_release);
+	_isMidiPunchInActive.store(false, std::memory_order_release);
+	_InvalidateRecordingCompletion();
+	_loopsNeedUpdating.store(false, std::memory_order_release);
+}
+
+void LoopTake::_RequestCancelledHeldFlush() noexcept
+{
+	const auto midiSnapshot = _BorrowMidiLoopSnapshot();
+	if (midiSnapshot)
+		for (const auto& loop : *midiSnapshot)
+			if (loop) loop->RequestHeldFlush();
+}
+
+void LoopTake::AdoptCancellationAtAudioBoundary() noexcept
+{
+	_CancelCaptureState();
+	if (_replacementSourceMuteControl) _replacementSourceMuteControl->ReleaseReplacement();
+	_RequestCancelledHeldFlush();
+}
+
+void LoopTake::FinishAdoptedCancellation() noexcept
+{
+	_replacementSourceMuteControl.reset();
+	_replacementSource.reset();
+	_SetPresentationMode(PresentationMode::Inactive);
+}
+
 void LoopTake::CancelCapture(bool sourceLoss) noexcept
 {
 	if (sourceLoss) _sourceLossCancelled.store(true, std::memory_order_release);
-	_captureCancelled.store(true, std::memory_order_release);
-	_state.store(STATE_INACTIVE, std::memory_order_release);
+	_CancelCaptureState();
 	_ReleaseReplacementSourceMute();
-	_isPunchInActive.store(false, std::memory_order_release);
-	_isMidiPunchInActive.store(false, std::memory_order_release);
 	const auto midiSnapshot = _MidiLoopSnapshotState();
 	if (midiSnapshot)
 		for (const auto& loop : *midiSnapshot)
 			if (loop) loop->RequestHeldFlush();
 	_SetPresentationMode(PresentationMode::Inactive);
-	_InvalidateRecordingCompletion();
-	_loopsNeedUpdating.store(false, std::memory_order_release);
 }
 
 void LoopTake::Ditch()
@@ -3907,6 +3932,12 @@ audio::StereoRows LoopTake::PlaybackRoutesForExport() const
 	return AudioMixer::SaveOutputRoutes(state ? state->OutputMixers : _audioMixers);
 }
 
+void LoopTake::SetMasterGain(double value, bool reflect)
+{
+	_masterMixer->SetUnmutedLevel(value);
+	if (reflect) _guiRack->GetMasterSlider()->SetValue(value, true);
+}
+
 double LoopTake::MasterLevelForExport() const
 {
 	return _masterMixer ? _masterMixer->UnmutedLevel() : AudioMixer::DefaultLevel;
@@ -4209,9 +4240,12 @@ void LoopTake::_PublishMidiLoopSnapshot()
 void LoopTake::_PublishAudioState()
 {
 	auto state = std::make_shared<AudioState>();
-	state->Loops.reserve(_loops.size());
-	for (const auto& loop : _loops)
-		state->Loops.push_back(loop);
+	state->Loops.assign(_loops.begin(), _loops.end());
+	state->LoopRoutes.reserve(state->Loops.size());
+	const auto leafCount = static_cast<unsigned>(state->Loops.size());
+	for (const auto& loop : state->Loops)
+		state->LoopRoutes.push_back(loop ? Loop::RenderRoute{loop->LoopChannel(), loop->Mixer()->CopyBehaviour(leafCount)}
+			: Loop::RenderRoute{});
 	state->RecordInputChannels = _recordInputChannels;
     state->OrdinaryAudioCapture = _ordinaryAudioCapture && _triggerCaptureConfigured && _midiLoops.empty();
 	state->AudioBuffers = _audioBuffers;
@@ -4239,15 +4273,19 @@ void LoopTake::_PublishAudioState()
 		_guiRack->SetStereoLinks(_stereoLinks, _ChannelLevels());
 	}
 	state->Mix = _mix;
+	_PrepareScratch(*state, width);
+	_audioState.store(state, std::memory_order_release);
+	if (_automationTopologyChanged) _automationTopologyChanged();
+}
+
+void LoopTake::_PrepareScratch(AudioState& state, unsigned width) const
+{
 	auto renderWidth = width;
 	if (const auto chain = _vstRack.ActiveChain())
 		for (std::size_t index=0u;index<chain->NumPlugins();++index)
 			if (const auto plugin=chain->GetPlugin(index)) renderWidth=std::max(renderWidth,plugin->HostedChannelCount());
-	vst::PreparePlanarScratch(state->VstBlockScratch, state->VstBlockPtrs, renderWidth);
-	vst::PreparePlanarScratch(state->InstrumentScratch, state->InstrumentPtrs, renderWidth);
-
-	_audioState.store(state, std::memory_order_release);
-	if (_automationTopologyChanged) _automationTopologyChanged();
+	vst::PreparePlanarScratch(state.VstBlockScratch, state.VstBlockPtrs, renderWidth);
+	vst::PreparePlanarScratch(state.InstrumentScratch, state.InstrumentPtrs, renderWidth);
 }
 
 void LoopTake::_ArrangeChildren()
@@ -4964,10 +5002,10 @@ bool LoopTake::RestoreMidiRouting(const std::vector<int>& channels, std::array<m
 	return _MidiRoutingChanged(_vstRack.RestoreMidiRouting(channels, std::move(routes)));
 }
 
-std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::span<const RackOutputDelay> outputDelays) const
+std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::span<const RackOutputDelay> outputDelays, const ChildEdit* edit) const
 {
 	auto state = std::make_shared<RenderState>();
-	state->Audio = _AudioStateSnapshot();
+	state->Audio = edit ? edit->Audio : _AudioStateSnapshot();
 	state->Chain = _vstRack.ActiveChain();
 	const auto delayFor = [&](const auto& chain) -> const RackOutputDelay* {
 		const auto delay = std::ranges::find(outputDelays, chain, &RackOutputDelay::Chain);
@@ -4998,7 +5036,7 @@ std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::s
 			state->LoopOutputPathLatencySamps.push_back(outputPath(leafDelay));
 			if (takeDelay && state->LoopChains.back()) includeChildPath(*state->LoopChains.back());
 		}
-	state->MidiSources = GetMidiLoopSnapshot();
+	state->MidiSources = edit ? edit->Streams : GetMidiLoopSnapshot();
 	if (state->Audio)
 		for (const auto& rack : _midiStreamRacks)
 		{
@@ -5088,6 +5126,17 @@ bool LoopTake::RestoreStereoLinks(StereoLinks links)
 	_RefreshMix(false);
 	if (auto owner = _routingStation.lock()) owner->RefreshStereoAvailability();
 	return true;
+}
+
+void LoopTake::RestoreStereoGain(unsigned left, double l, double r)
+{
+	// A newly linked pair can have more precision than its float balance.
+	if (PendingChildMembership() || left >= _loops.size() || left + 1 >= _loops.size() ||
+		std::ranges::find(_stereoLinks, left, &StereoLink::Left) == _stereoLinks.end()) return;
+	_loops[left]->Mixer()->SetUnmutedLevel(l);
+	_loops[left + 1]->Mixer()->SetUnmutedLevel(r);
+	_guiRack->GetChannelSlider(left)->SynchronizeValueFromOwner((std::max)(l, r));
+	if (_mix) _mix->Publish(_ChannelLevels());
 }
 
 bool LoopTake::SetChannelControl(unsigned channel, double value)

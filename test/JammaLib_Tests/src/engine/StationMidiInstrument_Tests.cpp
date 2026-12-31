@@ -451,8 +451,10 @@ TEST(StationMidiInstrument, LostDeviceReleasePreservesHealthyAndAnonymousHeldNot
 
 TEST(StationMidiInstrument, LostDeviceReleaseRetriesAfterSyntheticQueueSaturation)
 {
+    for (const bool allSources : { false, true })
     for (const bool acceptHealthy : { false, true })
     {
+        SCOPED_TRACE(allSources ? "station flush" : "device loss");
         SCOPED_TRACE(acceptHealthy ? "accepted live owner" : "dropped live owner");
         auto station = MakeStation("saturated-source-loss");
         auto plugin = AddPlugin(station, L"fake-saturated-loss.dll");
@@ -468,7 +470,8 @@ TEST(StationMidiInstrument, LostDeviceReleaseRetriesAfterSyntheticQueueSaturatio
             MidiEvent::MakeNoteOn(1u, 0u, 30u, 100u))) ++queued;
         ASSERT_GT(queued, 0u);
         ASSERT_LT(queued, 10000u);
-        station->FlushLiveHeldMidiNotesForDevice("lost");
+        if (allSources) station->FlushLiveHeldMidiNotes();
+        else station->FlushLiveHeldMidiNotesForDevice("lost");
         RenderStationBlock(station, 0u);
         station->FlushPendingLostLiveMidiNotes();
         unsigned int immediateQueued = 0u;

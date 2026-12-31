@@ -1541,7 +1541,7 @@ TEST_F(RigSnapshotTest, RemovalExplicitlyUnbindsAndNeverRedirectsToIndexOccupant
  engine::RigCoordinator coordinator;
  ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("A"), StationDescriptor("B")}, {a, b}, 0u, {}, {}, {}));
  const auto original = coordinator.Accepted();
- ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({b}, a));
+ ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({b}, {a}));
  const auto candidate = coordinator.Staged();
  EXPECT_FALSE(candidate->Rig.Triggers[0].StationTarget);
  EXPECT_FALSE(candidate->Triggers[0].StationIndex);
@@ -1560,7 +1560,7 @@ TEST_F(RigSnapshotTest, SameIndexWithNewStationIsAReceiverChange)
  engine::RigCoordinator coordinator;
  ASSERT_TRUE(coordinator.BuildInitial(rig, {StationDescriptor("A")}, {a}, 0u, {}, {}, {}));
  // Same display name is not the original receiver identity.
- ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({replacement}, a));
+ ASSERT_EQ(engine::RigCoordinator::EditResult::Pending, coordinator.SubmitInventory({replacement}, {a}));
  const auto candidate = coordinator.Staged();
  EXPECT_FALSE(candidate->Triggers[0].StationIndex);
  ASSERT_EQ(1u, candidate->TriggerRouteUpdates.size());
@@ -1571,7 +1571,7 @@ TEST_F(RigSnapshotTest, RemovalValidationUsesIdentityRevisionAndTakePresence)
 {
  auto a = RuntimeStation("A"), b = RuntimeStation("B");
  engine::StationManagement management;
- management.Target = a; management.Revision = 7u;
+ management.Capture({a}, 7u);
  using Result = engine::StationManagement::Validation;
  EXPECT_EQ(Result::Ready, management.Validate({a, b}, 7u, false));
  EXPECT_EQ(Result::FinalStation, management.Validate({a}, 7u, true));
@@ -1579,6 +1579,8 @@ TEST_F(RigSnapshotTest, RemovalValidationUsesIdentityRevisionAndTakePresence)
  EXPECT_EQ(Result::Stale, management.Validate({RuntimeStation("A"), b}, 7u, true));
  a->AddTake();
  EXPECT_EQ(Result::Confirm, management.Validate({a, b}, 7u, false));
+ EXPECT_EQ(Result::Confirm, management.Validate({a, b}, 7u, true));
+ management.Capture({a}, 7u);
  EXPECT_EQ(Result::Ready, management.Validate({a, b}, 7u, true));
  management.Cancel();
  EXPECT_EQ(Result::Stale, management.Validate({a, b}, 7u, true));
@@ -1709,8 +1711,42 @@ TEST_F(RigSnapshotTest, DisabledFinalBinConsumesPressAndRelease)
  unsigned activations = 0u;
  EXPECT_TRUE(controls.Touch(action, [&](auto) { ++activations; }));
  action.State = actions::TouchAction::TOUCH_UP;
- EXPECT_TRUE(controls.Touch(action, [&](auto) { ++activations; }));
+ bool warned = false;
+ EXPECT_TRUE(controls.Touch(action, [&](auto) { ++activations; }, [&] { warned = true; }));
+ EXPECT_TRUE(warned);
  EXPECT_EQ(0u, activations);
+}
+
+TEST_F(RigSnapshotTest, OverlappingLoopBinsPickTheLastDrawnOwnerUntilCtrlIsReleased)
+{
+ auto a = RuntimeStation("A"), b = RuntimeStation("B");
+ a->AddTake()->AddLoop(0u, a->Id());
+ const auto top = b->AddTake()->AddLoop(0u, b->Id());
+ a->CommitChanges();
+ b->CommitChanges();
+ gui::GuiStationControls controls;
+ const auto view = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f, 0.000001f, 0.000001f));
+ controls.Update({a, b}, view, {800u, 600u}, true, false, false, true, true);
+ const auto x = b->PresentationModelPosition().X + b->GetLoopTakes().front()->ModelPosition().X * b->ModelScale();
+ const auto point = gui::CableInteraction::ProjectAnchor(view * glm::vec4(x, 0.f, 0.f, 1.f), {800u, 600u});
+ ASSERT_TRUE(point);
+ std::shared_ptr<engine::Loop> picked;
+ const auto click = [&] {
+  actions::TouchAction action;
+  action.Position = {static_cast<int>(point->x), 300};
+  action.Index = 0;
+  for (auto state : {actions::TouchAction::TOUCH_DOWN, actions::TouchAction::TOUCH_UP})
+  {
+   action.State = state;
+   controls.Touch(action, [&](auto intent) { picked = intent.Audio; });
+  }
+ };
+ click();
+ EXPECT_EQ(top, picked);
+ picked.reset();
+ controls.CancelBinPress();
+ click(); // The presentation has not refreshed yet.
+ EXPECT_FALSE(picked);
 }
 
 TEST_F(RigSnapshotTest, ReleasingCtrlCancelsBinAndConsumesItsRelease)

@@ -73,6 +73,7 @@ namespace gui
 		bool IsClickPressed() const;
 		bool IsMutePressed() const;
 		bool IsPaintingMute() const;
+		bool PastDragThreshold(utils::Position2d position) const;
 		bool UpdateCurrentHover(std::vector<unsigned char> path,
 			base::Action::Modifiers modifiers,
 			bool isSelected,

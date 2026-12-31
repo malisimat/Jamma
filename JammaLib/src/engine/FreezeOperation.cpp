@@ -491,9 +491,6 @@ void FreezeOperation::PrepareInputs(Station::AudioState& state)
 				inputs.Streams.push_back(binding->Loop.get());
 				inputs.Routes = inputs.Routes * 1099511628211ull + reinterpret_cast<std::uintptr_t>(plugin) + accepted.Channels;
 			}
-		// Establish the reopened graph before the first editor gesture.
-		if (const auto pass = chain->Freeze().Current(); pass && pass->SampleRate && !pass->ReopenedInputs.load())
-			chain->Freeze().CheckInputs(inputs.Revision());
 	};
 	append(state.StationRack.get(), nullptr, nullptr, false);
 	for (const auto& rack : midi.Racks)

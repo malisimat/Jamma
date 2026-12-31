@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 #include "MidiBlockTiming.h"
 #include "MidiLoop.h"
 #include "../engine/LoopTake.h"
@@ -40,7 +41,7 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 	std::shared_ptr<vst::VstChain> chain, const std::vector<std::shared_ptr<engine::LoopTake>>& takes,
 	std::uint16_t enabledChannels, const std::array<MidiChannelRoute,16>& channelRoutes,
 	unsigned int renderChannels, std::span<const PreparedRack> childRacks,
-	std::span<const SourceGroup> sources)
+	std::span<const SourceGroup> sources, bool deferCommit)
 {
 	state.MidiChain = chain;
 	state.Racks.push_back({chain, nullptr, nullptr, renderChannels, enabledChannels, channelRoutes});
@@ -267,7 +268,7 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 						[&](const auto& candidate) { return rack.AdmittedMonitor && candidate->Plugin == rack.AdmittedMonitor; });
 					if (monitor != state.MidiDestinations.end()) binding->AdmittedMonitor = *monitor;
 					binding->MonitorChannel = rack.MonitorChannel;
-					_midiPlaybackBindings.push_back(binding);
+					state.NewBindings.push_back(binding);
 				}
 				PreparedPlaybackDestination prepared{index, 0u};
 				prepared.AudioLoop = state.Racks[destinationRacks[index]].Loop.get();
@@ -291,19 +292,6 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 			state.MidiPlaybackRoutes.push_back(std::move(bindings));
 			state.PlaybackDestinations.push_back(std::move(destinations));
 		}
-	for (const auto& binding : _midiPlaybackBindings)
-	{
-		bool active = false;
-		for (const auto& routes : state.MidiPlaybackRoutes)
-			for (const auto& route : routes) active |= route == binding;
-		binding->RoutingActive.store(active, std::memory_order_release);
-		if (!active && !binding->ReleaseQueued && !binding->ReleaseConsumed.load(std::memory_order_acquire)
-			&& std::find(_pendingLostPlaybackMidi.begin(), _pendingLostPlaybackMidi.end(), binding) == _pendingLostPlaybackMidi.end())
-		{
-			binding->EmitSourceLossRelease = true;
-			_pendingLostPlaybackMidi.push_back(binding);
-		}
-	}
 	auto retain = [&](const std::shared_ptr<MidiDestination>& candidate) {
 		if (candidate && std::find(state.MidiDestinations.begin(), state.MidiDestinations.end(), candidate) == state.MidiDestinations.end()
 			&& std::find(state.RetiredMidiDestinations.begin(), state.RetiredMidiDestinations.end(), candidate) == state.RetiredMidiDestinations.end())
@@ -317,8 +305,60 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 	}
 	for (const auto& binding : _midiPlaybackBindings)
 		if (binding->QueuedEvents.load(std::memory_order_acquire) > 0u) retain(binding->Destination);
-	FlushPendingLostPlaybackMidi();
+	// Reused bindings must already be active and new ones start active.
+	// Compute the retirement set before the cross-Station publication window.
+	std::unordered_set<const MidiPlaybackBinding*> active;
+	for (const auto& routes : state.MidiPlaybackRoutes)
+		for (const auto& route : routes) active.insert(route.get());
+	std::unordered_set<const MidiPlaybackBinding*> pending;
+	for (const auto& binding : _pendingLostPlaybackMidi) pending.insert(binding.get());
+	if (previous)
+		for (const auto& binding : previous->BoundaryReleases)
+			if (!binding->ReleaseConsumed.load(std::memory_order_acquire))
+				state.BoundaryReleases.push_back(binding);
+	for (const auto& binding : _midiPlaybackBindings)
+	{
+		if (active.contains(binding.get())) continue;
+		bool queueRelease = !binding->BoundaryRelease && !pending.contains(binding.get());
+		if (deferCommit && queueRelease && !binding->ReleaseQueued &&
+			!binding->ReleaseConsumed.load(std::memory_order_acquire))
+		{
+			state.BoundaryReleases.push_back(binding);
+			queueRelease = false;
+		}
+		state.InactiveBindings.push_back({binding, queueRelease});
+	}
+	if (deferCommit)
+	{
+		_midiPlaybackBindings.reserve(_midiPlaybackBindings.size() + state.NewBindings.size());
+		_pendingLostPlaybackMidi.reserve(_pendingLostPlaybackMidi.size() + state.InactiveBindings.size());
+	}
+	else CommitPrepared(state);
 	return true;
+}
+
+void MidiDelivery::AdoptPreparedAtAudioBoundary(const PreparedState& state) noexcept
+{
+	for (const auto& retirement : state.InactiveBindings)
+		retirement.Binding->RoutingActive.store(false, std::memory_order_release);
+}
+
+void MidiDelivery::CommitPrepared(PreparedState& state)
+{
+	for (const auto& binding : state.BoundaryReleases) binding->BoundaryRelease = true;
+	_midiPlaybackBindings.insert(_midiPlaybackBindings.end(), state.NewBindings.begin(), state.NewBindings.end());
+	state.NewBindings.clear();
+	for (const auto& [binding, queueRelease] : state.InactiveBindings)
+	{
+		binding->RoutingActive.store(false, std::memory_order_release);
+		if (queueRelease && !binding->ReleaseQueued && !binding->ReleaseConsumed.load(std::memory_order_acquire))
+		{
+			binding->EmitSourceLossRelease = true;
+			_pendingLostPlaybackMidi.push_back(binding);
+		}
+	}
+	state.InactiveBindings.clear();
+	FlushPendingLostPlaybackMidi();
 }
 
 bool MidiDelivery::_ScheduledBefore(const MidiDestination::ScheduledMidi& left,
@@ -1087,8 +1127,9 @@ bool MidiDelivery::_ReleaseLostPlaybackMidi(MidiPlaybackBinding& binding, std::u
 			_TryDeliverMidi(destination, MidiEvent::MakeNoteOff(sample,
 				static_cast<std::uint8_t>(slot / 128u), static_cast<std::uint8_t>(slot % 128u)), true);
 		}
+		if (binding.Held.none()) break;
 	}
-	if (binding.ReleaseSlot < midi::MidiNote::TotalNoteSlots) return false;
+	if (binding.Held.any()) return false;
 	binding.HasHeld.store(false, std::memory_order_release);
 	return true;
 }
@@ -1097,7 +1138,7 @@ void MidiDelivery::QueueLostPlaybackMidi(const std::shared_ptr<LoopTake>& take, 
 {
 	for (const auto& binding : _midiPlaybackBindings)
 		if (binding->Take == take &&
-			!binding->ReleaseQueued && !binding->ReleaseConsumed.load(std::memory_order_acquire) &&
+			!binding->BoundaryRelease && !binding->ReleaseQueued && !binding->ReleaseConsumed.load(std::memory_order_acquire) &&
 			std::find(_pendingLostPlaybackMidi.begin(), _pendingLostPlaybackMidi.end(), binding) == _pendingLostPlaybackMidi.end())
 		{
 			binding->EmitSourceLossRelease = emitRelease;
@@ -1224,13 +1265,36 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 		destination->BlockTouched.reset();
 	}
 	_InvalidateScheduledMidiAtBlockStart(state, blockStartSample, discontinuity);
+	constexpr auto MaxLiveMidiEventsPerBlock = 64u;
+	// Reserve work for ingress even when many removed bindings need releases.
+	constexpr auto MaxBoundaryReleaseWork = MaxLiveMidiEventsPerBlock / 2u;
+	constexpr auto MaxReleaseSlots = static_cast<unsigned int>(midi::MidiNote::TotalNoteSlots);
+	auto boundaryVisits = MaxBoundaryReleaseWork;
+	auto boundaryReleaseBudget = MaxBoundaryReleaseWork;
+	auto boundarySlotBudget = MaxReleaseSlots / 2u;
+	auto& cursor = state.BoundaryReleaseCursor;
+	while (cursor < state.BoundaryReleases.size() && boundaryVisits > 0u &&
+		boundaryReleaseBudget > 0u && boundarySlotBudget > 0u)
+	{
+		--boundaryVisits;
+		const auto& binding = state.BoundaryReleases[cursor];
+		if (!binding->ReleaseConsumed.load(std::memory_order_relaxed))
+		{
+			const auto initialBudget = boundaryReleaseBudget;
+			if (!_ReleaseLostPlaybackMidi(*binding, blockStartSample, boundaryReleaseBudget, boundarySlotBudget)) break;
+			if (boundaryReleaseBudget == initialBudget) --boundaryReleaseBudget;
+			binding->ReleaseConsumed.store(true, std::memory_order_release);
+		}
+		++cursor;
+		if (cursor == state.BoundaryReleases.size())
+			state.BoundaryReleasesConsumed.store(true, std::memory_order_release);
+	}
 	_DrainPendingMidiReleases(state, blockStartSample);
 	for (const auto& destination : state.MidiDestinations)
 		if (destination->Plugin && destination->Plugin->PrintGate)
 			destination->Plugin->PrintReleasePending = destination->PendingReleases.any()
 				|| destination->PendingSustainRelease.any();
 
-	constexpr auto MaxLiveMidiEventsPerBlock = 64u;
 	// Reset releases are staged while quiescent, then delivered after the plugin
 	// begins its block. Sending them on the UI thread would be cleared by Begin.
 	unsigned int resetReleaseBudget = MaxLiveMidiEventsPerBlock;
@@ -1251,8 +1315,8 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 					static_cast<std::uint8_t>(slot / 128u), static_cast<std::uint8_t>(slot % 128u)), true);
 		}
 	}
-	auto releaseSlotBudget = static_cast<unsigned int>(midi::MidiNote::TotalNoteSlots);
-	for (auto dispatched = 0u; dispatched < MaxLiveMidiEventsPerBlock; ++dispatched)
+	auto releaseSlotBudget = MaxReleaseSlots / 2u + boundarySlotBudget;
+	for (auto dispatched = MaxBoundaryReleaseWork - boundaryReleaseBudget; dispatched < MaxLiveMidiEventsPerBlock; ++dispatched)
 	{
 		ImmediateMidi immediateEntry{};
 		const auto& immediate = immediateEntry.Event;
@@ -1483,7 +1547,7 @@ void MidiDelivery::FinalReleaseWhileQuiescent(const PreparedState& state) noexce
         destination->PendingSustainRelease |= destination->PluginSustain;
         destination->PendingReleases |= destination->PluginHeld;
         for(auto channel=0u;channel<16u;++channel) if(destination->PendingSustainRelease.test(channel))
-            _TryDeliverMidiNow(*destination,{0u,static_cast<std::uint8_t>(0xb0u|channel),64u,0u},true);
+            _TryDeliverMidiNow(*destination,{0u,static_cast<std::uint8_t>(0xb0u|channel),64u,destination->PendingPedalValue[channel]},true);
         for(std::size_t slot=0u;slot<MidiNote::TotalNoteSlots;++slot) if(destination->PendingReleases.test(slot))
             _TryDeliverMidiNow(*destination,MidiEvent::MakeNoteOff(0u,static_cast<std::uint8_t>(slot/128u),static_cast<std::uint8_t>(slot%128u)),true);
     };

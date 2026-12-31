@@ -926,6 +926,103 @@ TEST(LoopTakeCompletionHandoff, CancelledTakeFlushesHeldMidiWithoutReplayingOldS
 	EXPECT_EQ(1u, sink.NoteOffs);
 }
 
+TEST(LoopTakeFlipBuffer, MixedRemovalKeepsOtherKindAndOldReader)
+{
+	for (bool removeMidi : {false, true})
+	{
+		auto station = MakeStation();
+		auto take = station->AddTake();
+		auto audioLoop = take->AddLoop(0u, "mixed");
+		LoopTake::MidiExportState midi;
+		midi.LoopLengthSamps = 128;
+		auto& stream = midi.Streams.emplace_back();
+		stream.Channel = 7;
+		stream.Device = "keys";
+		stream.Loop.LoopLengthSamps = 128;
+		stream.Loop.EventCount = 1;
+		stream.Loop.Events[0] = midi::MidiEvent::MakeNoteOn(0, 7, 64, 100);
+		ASSERT_TRUE(take->RestoreMidiFromExport(midi));
+		station->CommitChanges();
+		auto old = take->PrepareRenderState();
+		auto source = take->GetMidiLoops().front();
+		auto edit = removeMidi ? take->PrepareChildRemoval({}, {source}) : take->PrepareChildRemoval({audioLoop}, {});
+		ASSERT_TRUE(edit);
+		ASSERT_TRUE(station->RemoveChildren(take, *edit));
+		ASSERT_EQ(1u, station->NumTakes());
+		EXPECT_EQ(1u, old->Audio->Loops.size());
+		EXPECT_EQ(1u, old->MidiSources.size());
+		auto now = take->PrepareRenderState();
+		if (removeMidi)
+		{
+			ASSERT_EQ(1u, now->Audio->Loops.size());
+			EXPECT_EQ(audioLoop, now->Audio->Loops.front());
+			EXPECT_TRUE(now->MidiSources.empty());
+		}
+		else
+		{
+			EXPECT_TRUE(now->Audio->Loops.empty());
+			ASSERT_EQ(1u, now->MidiSources.size());
+			EXPECT_EQ(source, now->MidiSources.front());
+			ASSERT_TRUE(take->SnapshotMidiForExport(midi));
+			ASSERT_EQ(1u, midi.Streams.size());
+			EXPECT_EQ("keys", midi.Streams.front().Device);
+			EXPECT_EQ(7u, midi.Streams.front().Channel);
+			CancelledTakeMidiSink sink;
+			EXPECT_EQ(1u, take->ReadMidiBlock(0u, 32u, sink));
+		}
+	}
+}
+
+TEST(StationFlipBuffer, RetainedMaterialRendersOriginalLaneAfterPartialRemoval)
+{
+	auto station = MakeStation();
+	station->SetNumBusChannels(2u);
+	CommitInitial(station);
+	auto take = station->AddTake();
+	auto left = take->AddLoop(0u, "left");
+	auto right = take->AddLoop(1u, "right");
+	audio::PanMixBehaviourParams pan;
+	pan.ChannelLevels = {0.f, 1.f};
+	right->Mixer()->SetBehaviour(std::make_unique<audio::PanMixBehaviour>(pan));
+	right->Record();
+	std::vector<float> samples(constants::MaxLoopFadeSamps + 128u, 0.75f);
+	AudioWriteRequest request;
+	request.samples = samples.data();
+	request.numSamps = static_cast<unsigned int>(samples.size());
+	request.stride = 1u;
+	request.fadeNew = 1.f;
+	request.source = Audible::AUDIOSOURCE_ADC;
+	right->OnBlockWrite(request, 0);
+	right->EndWrite(request.numSamps, true);
+	right->Play(constants::MaxLoopFadeSamps, 128u, false);
+	station->CommitChanges();
+
+	const auto old = station->PublishedMaterial();
+	ASSERT_TRUE(old);
+	ASSERT_EQ(1u, old->TakeRenders.size());
+	auto edit = take->PrepareChildRemoval({left}, {});
+	ASSERT_TRUE(edit && station->RemoveChildren(take, *edit));
+	const auto current = station->PublishedMaterial();
+	ASSERT_TRUE(current);
+	ASSERT_EQ(1u, current->TakeRenders.size());
+	EXPECT_GT(current->Generation, old->Generation);
+
+	const auto& prior = *old->TakeRenders.front();
+	const auto& next = *current->TakeRenders.front();
+	EXPECT_EQ((std::vector{left, right}), prior.Audio->Loops);
+	EXPECT_EQ((std::vector{right}), next.Audio->Loops);
+	for (const auto* graph : {&prior, &next})
+	{
+		// Offline and sequential. The retained graph owns the routing, while
+		// the surviving Loop's processor and faders still require one reader.
+		auto sink = std::make_shared<CaptureMultiSink>(2u);
+		take->ZeroPrepared(1u, Audible::AUDIOSOURCE_LOOPS, graph);
+		take->WriteBlock(sink, nullptr, 0, 1u, nullptr, graph);
+		EXPECT_FLOAT_EQ(0.f, sink->Sample(0u));
+		EXPECT_FLOAT_EQ(0.75f, sink->Sample(1u));
+	}
+}
+
 TEST(LoopTakeCompletionHandoff, RestoredContentsPlayBeforeTakeCaptureLifecycle)
 {
 	auto take = MakeLoopTake("restored-contents");

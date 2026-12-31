@@ -70,6 +70,7 @@ namespace engine
 	public:
 		struct AudioState;
 		struct RenderState;
+		struct ChildEdit;
 		enum LoopTakeState
 		{
 			STATE_INACTIVE,
@@ -149,7 +150,8 @@ namespace engine
 			unsigned int PathLatencySamps = 0u;
 			std::size_t IngressIndex = 0u;
 		};
-		std::shared_ptr<const RenderState> PrepareRenderState(std::span<const RackOutputDelay> outputDelays = {}) const;
+		std::shared_ptr<const RenderState> PrepareRenderState(std::span<const RackOutputDelay> outputDelays = {},
+			const ChildEdit* edit = nullptr) const;
 		void ZeroPrepared(unsigned int numSamps, base::Audible::AudioSourceType source, const RenderState* prepared);
 		void WriteBlock(const std::shared_ptr<base::MultiAudioSink> dest,
 			const std::shared_ptr<base::BounceWriter> bounceWriter,
@@ -207,10 +209,13 @@ namespace engine
 		std::string_view PendingProjectChangeAfterReadersStopped() const noexcept;
 		double MidiPhaseAfterReadersStopped(unsigned long length) const noexcept;
 		// Owner/job-side restoration admission, before staged audio publication.
+		const std::vector<std::shared_ptr<Loop>>& StagedLoops() const { return _backLoops; }
+		bool PendingChildMembership() const noexcept { return _flipLoopBuffer || _loops != _backLoops; }
 		bool HasRestorableLoopMaterial() const noexcept { return !_backLoops.empty() || !_midiLoops.empty(); }
 		std::vector<std::vector<unsigned long>> SnapshotAudioRoutesForExport() const;
 		audio::StereoRows PlaybackRoutesForExport() const;
 		double MasterLevelForExport() const;
+		void SetMasterGain(double value, bool reflect = true);
 		std::vector<double> BusLevelsForExport() const;
 		bool RestoreMixerLevels(double masterLevel, const std::vector<double>& busLevels);
 		bool RestoreStereoLinks(audio::StereoLinks links);
@@ -221,6 +226,7 @@ namespace engine
 		const audio::StereoLinks& GetStereoLinks() const { return _stereoLinks; }
 		bool ToggleStereoLink(unsigned left);
 		bool SetChannelControl(unsigned channel, double value);
+		void RestoreStereoGain(unsigned left, double l, double r);
 		bool RestoreAudioRoutes(const std::vector<std::vector<unsigned long>>& routes);
 		LoopTakeState TakeState() const;
 		unsigned int FrozenAudioSourceAgeSamps() const noexcept override { return _triggerCaptureConfigured ? _triggerCaptureTiming.SourceAgeSamps : 0u; }
@@ -476,6 +482,8 @@ namespace engine
 
 		// Atomic logical cancellation; destructive Ditch requires stopped/retired readers.
 		void CancelCapture(bool sourceLoss = false) noexcept;
+		void AdoptCancellationAtAudioBoundary() noexcept;
+		void FinishAdoptedCancellation() noexcept;
 		bool IsSourceLossCancelled() const noexcept
 			{ return _sourceLossCancelled.load(std::memory_order_acquire); }
 		void Ditch();
@@ -611,6 +619,8 @@ namespace engine
 		{
 			// Snapshot pins keep retired loops alive until the job thread reclaims the state.
 			std::vector<std::shared_ptr<Loop>> Loops;
+			// Wiring and bounce channels belong to the published leaf order.
+			std::vector<Loop::RenderRoute> LoopRoutes;
 			std::vector<unsigned int> RecordInputChannels;
             bool OrdinaryAudioCapture = false;
 			std::vector<std::shared_ptr<audio::AudioBuffer>> AudioBuffers;
@@ -621,6 +631,32 @@ namespace engine
 			std::vector<float> InstrumentScratch;
 			std::vector<float*> InstrumentPtrs;
 		};
+
+		// Structural owner only. Lane numbers belong to this prepared view, never to consent.
+		struct ChildEdit
+		{
+			std::vector<std::shared_ptr<Loop>> RemovedAudio;
+			std::vector<std::shared_ptr<midi::MidiLoop>> RemovedMidi;
+			std::shared_ptr<const std::vector<std::shared_ptr<midi::MidiLoop>>> MidiSnapshot;
+			std::shared_ptr<AudioState> Audio = std::make_shared<AudioState>();
+			std::vector<std::unique_ptr<audio::MixBehaviour>> Wiring;
+			std::vector<std::shared_ptr<vst::IVstPlugin>> InvalidatedAutomationTargets;
+			audio::StereoLinks Links;
+			std::vector<unsigned> CapturePairs;
+			std::vector<std::shared_ptr<midi::MidiLoop>> Streams;
+			std::vector<unsigned> Channels;
+			std::vector<std::string> Devices;
+			std::vector<MidiStreamRack> Racks;
+			std::vector<std::shared_ptr<vst::VstChain>> Retired;
+		};
+		std::optional<ChildEdit> PrepareChildRemoval(const std::vector<std::shared_ptr<Loop>>& audio,
+			const std::vector<std::shared_ptr<midi::MidiLoop>>& midi) const;
+		// Hold through CommitChildRemoval. Audio uses only the published snapshots.
+		std::unique_lock<std::mutex> ReserveChildRemoval() { return std::unique_lock(_midiCaptureMutex, std::try_to_lock); }
+		void PrepareChildRemovalAdoption(base::PreparedAudioAdoptions& adoptions, const ChildEdit& edit);
+		void AdoptChildRemovalAtAudioBoundary(ChildEdit& edit) noexcept;
+		void CommitChildRemoval(ChildEdit& edit);
+		void FinishChildRemoval(const ChildEdit& edit);
 
 		// Captured off callback together with the Station delivery topology. Audio
 		// never independently borrows a newer chain or MIDI source membership.
@@ -678,6 +714,7 @@ namespace engine
 		std::shared_ptr<const MidiLoopSnapshot> _MidiLoopSnapshotState() const;
 		base::PublishedAudioSnapshot<const MidiLoopSnapshot>::Lease _BorrowMidiLoopSnapshot() const noexcept;
 		void _PublishAudioState();
+		void _PrepareScratch(AudioState& state, unsigned width) const;
 		std::shared_ptr<const AudioState> _AudioStateSnapshot() const;
 		base::PublishedAudioSnapshot<const AudioState>::Lease _BorrowAudioState() const noexcept;
 		const std::shared_ptr<base::AudioSink> _InputChannelFromState(const AudioState& state,
@@ -860,6 +897,8 @@ namespace engine
 		std::shared_ptr<audio::CaptureSourceMuteControl> _replacementSourceMuteControl;
 		std::weak_ptr<LoopTake> _replacementSource;
 		void _ReleaseReplacementSourceMute() noexcept;
+		void _CancelCaptureState() noexcept;
+		void _RequestCancelledHeldFlush() noexcept;
 		std::vector<std::shared_ptr<Loop>> _loops;
 		std::vector<std::shared_ptr<Loop>> _backLoops;
         bool _restoredCompletedMaterial=false; // Serialized file construction; never admits a fresh inactive take.

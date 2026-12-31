@@ -354,33 +354,63 @@ void Workspace::UpdateRackVisibilityLocked(const std::vector<std::shared_ptr<Sta
 			const auto clip = _viewProj * glm::vec4(position.X, position.Y, position.Z, 1.0f);
 			const bool stationInView = station->IsVisible() && !editorEngaged &&
 				clip.w > 0.0f && clip.z >= -clip.w && clip.z <= clip.w;
-			visit(station->GetGuiRack(), stationInView);
+			visit(nullptr, station->GetGuiRack(), stationInView);
 			for (const auto& take : station->GetLoopTakes())
-			{
-				const auto rack = take->GetGuiRack();
-				visit(rack, stationInView && take->IsVisible());
-			}
+				visit(station.get(), take->GetGuiRack(), stationInView && take->IsVisible());
 		}
 	};
 
-	std::shared_ptr<GuiRack> expanded;
-	forEachRack([&](const std::shared_ptr<GuiRack>& rack, bool ownerInView) {
-		if (!rack || rack->GetRackState() == GuiRackParams::RACK_MASTER) return;
-		if (!ownerInView || !rack->IsInView(_size) || expanded)
+	// Take faders share a vertical stack. Routers and MIDI grids extend into neighbouring rows.
+	const Station* expandedTakeStack = nullptr;
+	const GuiRack* exclusiveRack = nullptr;
+	forEachRack([&](const Station* takeOwner, const std::shared_ptr<GuiRack>& rack, bool ownerInView) {
+		if (!rack) return;
+		const auto state = rack->GetRackState();
+		const auto vst = rack->VstRack();
+		const bool gridOpen = rack->IsVisible() && vst && !vst->ChannelsCollapsed();
+		if (state == GuiRackParams::RACK_MASTER && !gridOpen) return;
+		if (!ownerInView || !rack->IsInView(_size) || exclusiveRack || (expandedTakeStack && takeOwner != expandedTakeStack))
 		{
-			rack->SetRackState(GuiRackParams::RACK_MASTER, true);
+			if (state != GuiRackParams::RACK_MASTER) rack->SetRackState(GuiRackParams::RACK_MASTER, true);
+			if (gridOpen) vst->SetChannelsCollapsed(true);
 			_pointer.InvalidateHover();
 		}
+		else if (takeOwner && state == GuiRackParams::RACK_CHANNELS && !gridOpen)
+			expandedTakeStack = takeOwner;
 		else
-			expanded = rack;
+			exclusiveRack = rack.get();
 	});
-	forEachRack([&](const std::shared_ptr<GuiRack>& rack, bool ownerInView) {
+	forEachRack([&](const Station* takeOwner, const std::shared_ptr<GuiRack>& rack, bool ownerInView) {
 		if (!rack) return;
-		const bool visible = ownerInView && (!expanded || rack == expanded);
-		if (rack->GetMasterSlider()->Parent()->IsVisible() != visible)
+		const bool visible = ownerInView && (exclusiveRack ? rack.get() == exclusiveRack
+			: !expandedTakeStack || takeOwner == expandedTakeStack);
+		// A later take may have opened its MIDI grid while this row had its faders out.
+		if (!visible && rack->GetRackState() != GuiRackParams::RACK_MASTER)
+			rack->SetRackState(GuiRackParams::RACK_MASTER, true);
+		if (rack->MasterControlsVisible() != visible)
 		{
+			if (!visible)
+			{
+				if (const auto slider = std::dynamic_pointer_cast<GuiSlider>(_pointer.Captured()))
+				{
+					for (auto parent = slider->Parent(); parent; parent = parent->Parent())
+					{
+						if (parent != rack) continue;
+						if (_linkedGain && _linkedGain->Leader() == slider)
+						{
+							slider->AbandonDrag();
+							if (_linkedGain->Current(stations)) _undoHistory.Add(_linkedGain->Finish());
+							_linkedGain.reset();
+							_quantisationFeedback = "Gain interrupted. Published values kept.";
+						}
+						else _undoHistory.Add(slider->InterruptDrag().Undo);
+						break;
+					}
+				}
+				_pointer.OnSubtreeHidden(rack, _focusManager);
+			}
+			else _pointer.InvalidateHover();
 			rack->SetMasterControlsVisible(visible);
-			_pointer.InvalidateHover();
 		}
 	});
 }
@@ -537,9 +567,9 @@ void Workspace::InitDynamicResourcesLocked(ResourceLib& resourceLib, const std::
 	UpdateViewProjectionLocked(stations);
 	const auto depth = _selector->CurrentSelectDepth();
 	const bool stationDitchVisible = depth == base::DEPTH_STATION;
-	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE || depth == base::DEPTH_LOOP;
+	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE;
 	_stationControls.Update(stations, _viewProj, _size, ctrlHeld, stationDitchVisible, takeDitchVisible,
-		controlsAvailable);
+		controlsAvailable, depth == base::DEPTH_LOOP);
 	_stationControls.InitResources(resourceLib);
 	// Confirmation dialogs are created in response to input, after the initial
 	// resource pass. Initialise them on the render thread before drawing.
@@ -554,6 +584,9 @@ void Workspace::InitDynamicResourcesLocked(ResourceLib& resourceLib, const std::
 bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Station>>& stations,
 	const PerformanceGroups& groups, const AnimationPresentation& presentation)
 {
+	if (_linkedGain && (!_linkedGain->Current(stations) || _linkedGain->Leader() != _pointer.Captured() ||
+		!_linkedGain->Leader()->Dragging() || _popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting))
+		_CancelGainLocked(stations);
 	if (_overdubSourceDrag && (_popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting ||
 		presentation.RigSaveInProgress || !_OverdubSourceDragCurrentLocked(stations))) _CancelOverdubSourceDrag();
     if (_hudPanel && (_popupManager.IsOpen() || presentation.Quitting || presentation.RigSaveInProgress))
@@ -576,7 +609,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	UpdateHudStationAnchorsLocked(stations);
 	const auto depth = _selector->CurrentSelectDepth();
 	const bool stationDitchVisible = depth == base::DEPTH_STATION;
-	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE || depth == base::DEPTH_LOOP;
+	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE;
 	if (_hudPanel && (_popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting))
 		_hudPanel->CancelTriggerRenames();
 	for (const auto& station : stations)
@@ -587,13 +620,13 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 				!station->IsRemote() && !_popupManager.IsOpen() && !_editor->IsEngaged() && !presentation.StationChangePending && !presentation.RigSaveInProgress,
 				!presentation.RigEditsEnabled);
 		}
+	UpdateRackVisibilityLocked(stations, _editor->IsEngaged());
 	_stationControls.Update(stations, _viewProj, _size, presentation.CtrlHeld, stationDitchVisible, takeDitchVisible,
-		presentation.StationControlsAvailable);
+		presentation.StationControlsAvailable, depth == base::DEPTH_LOOP);
 	if (stationsMoved || cameraMoved)
 	{
 		_pointer.InvalidateHover();
 	}
-	UpdateRackVisibilityLocked(stations, _editor->IsEngaged());
 	const bool hideRackControls = _popupManager.HasDialog() || _editor->IsEngaged() || _focusManager.IsEditingText()
 		|| presentation.Quitting || presentation.RigSaveInProgress;
 	if (_racks->UpdateLocked(static_cast<base::SelectDepth>(depth), _viewProj, _size, !hideRackControls)) _pointer.InvalidateHover();
@@ -743,8 +776,76 @@ std::optional<ActionResult> Workspace::_RouteOverdubSourceTouch(TouchAction acti
 	return ActionResult{true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, _hudPanel};
 }
 
+void Workspace::_CancelGainLocked(const LinkedGain::Stations& stations)
+{
+	if (!_linkedGain) return;
+	const bool stale = !_linkedGain->Current(stations);
+	_linkedGain->Cancel(stations);
+	_linkedGain.reset();
+	_quantisationFeedback = stale ? "Gain interrupted. Targets changed." : "";
+	_pointer.ReleaseCapture();
+	_pointer.ConsumeNextRelease();
+}
+
+template<class Pointer>
+actions::ActionResult Workspace::_DispatchGain(Pointer action, StationAccess access, const InputPresentation& presentation)
+{
+	std::scoped_lock lock(access.Mutex);
+	_cursorPos = action.Position;
+	_camera.HumanActivity(Timer::GetTime());
+	const auto slider = _linkedGain->Leader();
+	if (!slider || !slider->Dragging() || _pointer.Captured() != slider || !_linkedGain->Current(access.Stations) ||
+		presentation.Quitting || presentation.WriterHeld || presentation.RigSaveDialogOpen || _popupManager.IsOpen())
+	{
+		_CancelGainLocked(access.Stations);
+		if constexpr (std::is_same_v<Pointer, TouchAction>)
+			if (action.State == TouchAction::TOUCH_UP) _pointer.ClearConsumedRelease();
+		return {true};
+	}
+
+	action.SetActionTime(Timer::GetTime());
+	action.SetUserConfig(presentation.Config);
+	if constexpr (std::is_same_v<Pointer, TouchAction>)
+		_pointer.DispatchCapture(action, PointerInteraction::Release::Explicit, false);
+	else
+		_pointer.DispatchCapture(action, PointerInteraction::CaptureLoss::MouseZeroButtons, false);
+
+	switch (slider->LastGesture())
+	{
+	case GuiSlider::Gesture::Move:
+		_quantisationFeedback = _linkedGain->Apply(access.Stations, false);
+		break;
+	case GuiSlider::Gesture::Cancel:
+		_CancelGainLocked(access.Stations);
+		break;
+	case GuiSlider::Gesture::Interrupted:
+		slider->AbandonDrag();
+		// An ancestor can hide the rack mid-drag. Keep the published edit
+		// undoable as long as the captured owners are still current.
+		if (_linkedGain->Current(access.Stations)) _undoHistory.Add(_linkedGain->Finish());
+		if constexpr (std::is_same_v<Pointer, TouchMoveAction>) _pointer.ConsumeNextRelease();
+		_quantisationFeedback = "Gain interrupted. Published values kept.";
+		_linkedGain.reset();
+		_pointer.ReleaseCapture();
+		break;
+	case GuiSlider::Gesture::Reset:
+		_linkedGain->Apply(access.Stations, true);
+		[[fallthrough]];
+	case GuiSlider::Gesture::Commit:
+		_undoHistory.Add(_linkedGain->Finish());
+		_linkedGain.reset();
+		_pointer.ReleaseCapture();
+		_quantisationFeedback.clear();
+		break;
+	default: break;
+	}
+	return {true};
+}
+
 actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
 {
+	if (_linkedGain) return _DispatchGain(action, access, presentation);
+	if (PointerInteraction::IsPress(action) && !_pointer.HasCapture()) _pointer.ClearConsumedRelease();
 	if (_muteMarquee.HandlesInput())
 	{
 		std::scoped_lock lock(access.Mutex);
@@ -764,7 +865,16 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
 	if (action.State == TouchAction::TOUCH_DOWN) _cameraPointerPreservesIdle = false;
+	const bool press = action.State == TouchAction::TOUCH_DOWN && !_pointer.HasCapture();
 	const auto result = _OnPointerAction(action, access, presentation);
+	if (press)
+	{
+		if (auto slider = std::dynamic_pointer_cast<GuiSlider>(_pointer.Captured()); slider && slider->Dragging())
+		{
+			std::scoped_lock lock(access.Mutex);
+			_linkedGain = LinkedGain::Capture(access.Stations, SelectionDepth(), slider);
+		}
+	}
 	if (std::dynamic_pointer_cast<gui::GuiPerformanceGroupButton>(_pointer.Captured()))
 		_cameraPointerPreservesIdle = true;
 	if (!_cameraPointerPreservesIdle) _camera.HumanActivity(Timer::GetTime());
@@ -773,6 +883,7 @@ actions::ActionResult Workspace::OnTouch(actions::TouchAction action, StationAcc
 
 actions::ActionResult Workspace::OnMove(actions::TouchMoveAction action, StationAccess access, const InputPresentation& presentation)
 {
+	if (_linkedGain) return _DispatchGain(action, access, presentation);
 	if (_muteMarquee.HandlesInput())
 	{
 		if (action.Touch != TouchAction::TOUCH_MOUSE) return {true};
@@ -944,9 +1055,8 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 				if (label->Touch(label->GlobalToLocal(action))) return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
 	if (!_editor->IsEngaged() && !_interaction.OwnsPointer() &&
-		_stationControls.Touch(action, [this, &access, &presentation](auto intent) {
-			_inputCommands.StationControl = std::move(intent);
-		}))
+		_stationControls.Touch(action, [this](auto intent) { _inputCommands.StationControl = std::move(intent); },
+			[this] { SetFeedback("Keep at least one local Station"); }))
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	if (_interaction.OwnsPointer() || (EditControlsSuppressed() && !_editor->IsEngaged()))
 	{
@@ -1463,6 +1573,24 @@ void Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 	_pointer.CommitHover(std::move(nextPath));
 }
 
+void Workspace::InvalidateHierarchyPicksLocked(const std::vector<std::shared_ptr<Station>>& stations)
+{
+	// Never replay an old index path after a sibling takes its slot.
+	_pointer.ReleaseCapture();
+	ApplyHoverPath2d({});
+	_pointer.ClearHoverPath();
+	_hoverElement3d.reset();
+	_hoverPath3d.clear();
+	_mutePress.reset();
+	_selector->ClearPointerState();
+	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);
+	for (const auto& station : stations) station->SetPicking3d(false);
+	_editor->SelectionCommittedLocked({});
+	_interaction.CancelInteraction(true);
+	_stationControls.Cancel();
+	_pointer.InvalidateHover();
+}
+
 void Workspace::InvalidateHover2d()
 {
 	_pointer.InvalidateHover();
@@ -1495,7 +1623,21 @@ void Workspace::UpdateSelection(actions::ActionResultType res, StationAccess acc
 {
 	std::scoped_lock lock(access.Mutex);
 	const auto view = HierarchySelection::BorrowLocked(access.Stations);
-	const auto update = _selector->SelectionChanges(res);
+	auto update = _selector->SelectionChanges(res);
+	if (res == ACTIONRESULT_INITSELECT && _selector->IsPaintingMute() && update.ChangeCount)
+	{
+		const auto first = HierarchySelection::Resolve(view, update.Changes[0].Path);
+		if (!first || first != _mutePress.lock() || _muteDepth != SelectionDepth())
+		{
+			_selector->ClearPointerState();
+			update = _selector->SelectionChanges(ACTIONRESULT_DEFAULT);
+		}
+	}
+	if (res == ACTIONRESULT_INITSELECT && update.MutePressed)
+	{
+		_mutePress = HierarchySelection::Resolve(view, update.HoverPath);
+		_muteDepth = SelectionDepth();
+	}
 	HierarchySelection::EditBatch batch{ update.ClearSelection, _selector->CurrentSelectDepth(), {}, 0u,
 		{ update.HoverPath, update.ClearPicking, update.HighlightHover, update.HighlightMidiSiblings, update.ClickPressed, update.MutePressed } };
 	for (std::size_t index = 0u; index < update.ChangeCount; ++index)
@@ -1507,8 +1649,24 @@ void Workspace::UpdateSelection(actions::ActionResultType res, StationAccess acc
 			change.Edit == Edit::Mute ? HierarchySelection::Edit::Mute : HierarchySelection::Edit::Unmute;
 		if (_muteController && (operation == HierarchySelection::Edit::Mute || operation == HierarchySelection::Edit::Unmute))
 		{
-			if (const auto target = HierarchySelection::MuteTarget(view,change.Path))
-				_muteController->SetTargetMuted(*target,operation == HierarchySelection::Edit::Mute,access.Stations,_publishMute);
+			const auto target = HierarchySelection::MuteTarget(view, change.Path);
+			if (!target) continue;
+			std::vector<GroupTargetId> targets;
+			// Only a completed click can expand. Painting retains its original
+			// direction, first hit and individual destinations.
+			if (res == ACTIONRESULT_MUTE || res == ACTIONRESULT_UNMUTE)
+			{
+				const auto grabbed = HierarchySelection::Resolve(view, change.Path);
+				if (!grabbed || grabbed != _mutePress.lock() || _muteDepth != SelectionDepth()) continue;
+				if (_muteDepth != DEPTH_LOOP || target->Kind == GroupTargetKind::AudioLoop)
+					for (const auto& item : HierarchySelection::SelectedFor(view, _muteDepth, grabbed))
+						if (!item.Midi) targets.push_back(item.Id);
+				// Without a move event the original single-item click still
+				// commits its press target. Never expand a distant release.
+				if (targets.size() > 1 && _selector->PastDragThreshold(_selector->ParentToLocal(_cursorPos))) continue;
+			}
+			if (targets.empty()) targets.push_back(*target);
+			_muteController->SetTargetsMuted(targets, operation == HierarchySelection::Edit::Mute, access.Stations, _publishMute);
 		}
 		else batch.Changes[batch.ChangeCount++] = { operation, change.Path };
 	}
@@ -1693,6 +1851,12 @@ QuantisationInteractionContext Workspace::InteractionContextLocked(unsigned int 
 actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess access, const InputPresentation& presentation,
 	bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard)
 {
+	if (_linkedGain && action.KeyActionType == KeyAction::KEY_DOWN && (action.KeyChar == 27u || action.KeyChar == 17u))
+	{
+		std::scoped_lock lock(access.Mutex);
+		_CancelGainLocked(access.Stations);
+		if (action.KeyChar == 27u) return {true};
+	}
 	if (_racks->ConsumeTemplateRelease(action)) return {true};
 	if (_overdubSourceDrag)
 	{
@@ -1870,7 +2034,33 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 
 	if ((90 == action.KeyChar) && (actions::KeyAction::KEY_UP == action.KeyActionType) && (Action::MODIFIER_CTRL & action.Modifiers))
 	{
-		return { _undoHistory.Undo() };
+		std::shared_ptr<base::ActionUndo> stale;
+		const bool restored = _undoHistory.Undo([&](const auto& entry) {
+			const auto group = std::dynamic_pointer_cast<LinkedGainUndo>(entry);
+			if (!group)
+			{
+				if (entry->Undo()) return true;
+				std::scoped_lock lock(access.Mutex);
+				if (GuiSlider::IsStaleUndo(entry))
+				{
+					stale = entry;
+					_quantisationFeedback = "Skipped slider undo. Target changed.";
+				}
+				return false;
+			}
+			std::scoped_lock lock(access.Mutex);
+			const auto result = group->Edit.Restore(access.Stations);
+			if (result == LinkedGain::RestoreResult::Restored) return true;
+			if (result == LinkedGain::RestoreResult::Stale)
+			{
+				stale = entry;
+				_quantisationFeedback = "Skipped gain undo. Targets changed.";
+			}
+			else _quantisationFeedback = "Gain undo blocked. Targets are busy or stereo balance changed.";
+			return false;
+		});
+		if (stale) _undoHistory.Remove(stale);
+		return { restored || static_cast<bool>(stale) };
 	}
 
 	if (!contextual && _racks->HandleTemplateShortcut(action)) return {true};
@@ -1931,11 +2121,13 @@ void Workspace::ReleaseQuantisationInput(StationAccess access, const InputPresen
 
 void Workspace::ReleaseQuantisationInputLocked(StationAccess access, const InputPresentation& presentation)
 {
+	_CancelGainLocked(access.Stations);
     if (_hudPanel) _hudPanel->SetOverdubSourceFeedback({});
 	_muteMarquee.CancelLocked(_MarqueeContext(access.Stations));
 	_CancelOverdubSourceDrag();
 	_selector->ClearBackgroundClick();
 	_spaceHeld = _ctrlHeld = false;
+	_stationControls.CancelBinPress();
 	_UpdateVstCtrlHoverLocked(access.Stations, false);
 	_quantiser.SetOverlayHeld(false);
 	_interaction.CancelInteraction(true);
@@ -2031,43 +2223,115 @@ void Workspace::AttachStationLabel(const std::shared_ptr<Station>& station,
 	}
 }
 
-void Workspace::OpenTakeDitch(std::shared_ptr<Station> station, std::shared_ptr<LoopTake> take, std::uint64_t revision,
+void Workspace::OpenTakeDitch(TakeDitchTarget target, bool chooseMidi,
 	const std::shared_ptr<base::ActionReceiver>& receiver)
 {
-	_takeDitchTarget = { std::move(station), std::move(take), revision };
-	if (_takeDitchDialog) _takeDitchDialog->ReleaseResources();
-	_takeDitchDialog = std::make_shared<GuiPopup>();
-	_takeDitchDialog->SetTitle("Ditch this take?");
-	_takeDitchDialog->SetBodyLines({"The whole LoopTake and all its loops will be removed.", "Active recording will be cancelled.", "This cannot be undone."});
-	_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex}, {"Ditch take", GuiStationControls::ConfirmTakeDitchControlIndex}}});
+	_takeDitchTarget = std::move(target);
+	_takeDitchTarget.Choosing = chooseMidi;
+	const auto& request = _takeDitchTarget.Requests.front();
+	if (_takeDitchDialog) _takeDitchDialog->Retire();
+	auto params = GuiPopupParams::PanelDefault();
+	const auto& requests = _takeDitchTarget.Requests;
+	const bool multiple = requests.size() > 1 || request.LoopCount() > 1;
+	if (chooseMidi || multiple) params.Size = {640, 384};
+	_takeDitchDialog = std::make_shared<GuiPopup>(params);
+	_takeDitchDialog->FitToViewport(_size);
+	if (chooseMidi)
+	{
+		_takeDitchDialog->SetTitle("Choose MIDI stream");
+		std::vector<GuiPopupRow> rows;
+		for (const auto& child : request.Children)
+			if (child.Midi) rows.push_back({child.Label, "Choose", false, false, true, false});
+		_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex}}});
+		_takeDitchDialog->SetRows(rows, [this](size_t index) {
+			const auto& request = _takeDitchTarget.Requests.front();
+			for (const auto& child : request.Children)
+				if (child.Midi && index-- == 0)
+				{
+					_inputCommands.StationControl = GuiStationControls::Intent{false, {}, request.Owner, request.Take, {}, child.Midi};
+					_popupManager.Close();
+					return;
+				}
+		}, {});
+		_takeDitchDialog->SetRowText(request.Label + " / " + request.Owner->Name(), "Choose a stream to review deletion");
+	}
+	else if (multiple)
+	{
+		const bool loops = request.LoopCount() != 0;
+		std::vector<GuiPopupRow> rows;
+		size_t exhausted = 0;
+		for (const auto& item : requests)
+		{
+			if (!loops) rows.push_back({item.Label + " / " + item.Owner->Name(), {}, false, false, false, false});
+			else
+			{
+				if (item.Whole()) ++exhausted;
+				for (const auto& child : item.Children)
+					if (item.Includes(child))
+						rows.push_back({(item.Whole() ? "Ditch take | " : "") + item.Label + " / " + child.Label + " / " + item.Owner->Name(),
+							{}, false, false, false, false});
+			}
+		}
+		const auto count = std::to_string(rows.size()) + (loops ? " Loops" : " takes");
+		auto detail = loops ? (exhausted ? std::to_string(exhausted) + " take(s) also removed with their racks" :
+			"Unlisted Loops and their takes will be kept") : "Includes all their Loops and rack settings";
+		_takeDitchDialog->SetTitle("Delete " + count + "?");
+		_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex},
+			{"Delete " + count, GuiStationControls::ConfirmTakeDitchControlIndex}}, true});
+		_takeDitchDialog->SetRows(rows, {}, {});
+		_takeDitchDialog->SetRowText(detail, "Active recordings in deleted takes will be cancelled. Cannot undo.");
+	}
+	else
+	{
+		const bool leaf = request.LoopCount() != 0;
+		auto label = request.Label;
+		for (const auto& child : request.Children)
+			if (request.Includes(child)) label += " / " + child.Label;
+		_takeDitchDialog->SetTitle(leaf ? "Delete this Loop?" : "Ditch this take?");
+		_takeDitchDialog->SetBodyLines({label + " / " + request.Owner->Name(), !leaf ? "All Loops and rack settings will be lost." :
+			request.Whole() ? "Last Loop. Its take and rack will also be removed." : "Other Loops in the take will be kept.",
+			request.Whole() ? "Recording cancelled. Cannot undo." : "This cannot be undone."});
+		_takeDitchDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelTakeDitchControlIndex},
+			{leaf ? "Delete Loop" : "Ditch take", GuiStationControls::ConfirmTakeDitchControlIndex}}, true});
+	}
 	_takeDitchDialog->SetButtonReceiver(receiver);
 	_takeDitchDialog->FitToViewport(_size);
 	_popupManager.Open(_takeDitchDialog);
 }
 
-void Workspace::OpenStationRemoval(const std::string& name, const std::shared_ptr<base::ActionReceiver>& receiver)
+void Workspace::OpenStationRemoval(const std::vector<std::string>& labels, size_t takes, const std::shared_ptr<base::ActionReceiver>& receiver)
 {
-	_stationDeleteDialog = std::make_shared<GuiPopup>();
-	_stationDeleteDialog->SetTitle("Delete " + name + "?");
-	_stationDeleteDialog->SetBodyLines({"All takes and station configuration will be removed.", "Active recordings will be cancelled.", "This cannot be undone."});
-	_stationDeleteDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelRemovalControlIndex}, {"Delete station", GuiStationControls::DeleteRemovalControlIndex}}});
+	if (_stationDeleteDialog) _stationDeleteDialog->Retire();
+	auto params = GuiPopupParams::PanelDefault();
+	params.Size = {640, 384};
+	_stationDeleteDialog = std::make_shared<GuiPopup>(params);
+	_stationDeleteDialog->FitToViewport(_size);
+	const auto count = std::to_string(labels.size()) + (labels.size() == 1 ? " Station" : " Stations");
+	_stationDeleteDialog->SetTitle("Delete " + count + " and " + std::to_string(takes) + (takes == 1 ? " take?" : " takes?"));
+	_stationDeleteDialog->ConfigureButtons({{{"Cancel", GuiStationControls::CancelRemovalControlIndex},
+		{"Delete " + count, GuiStationControls::DeleteRemovalControlIndex}}, true});
+	std::vector<GuiPopupRow> rows;
+	for (const auto& label : labels) rows.push_back({label, {}, false, false, false, false});
+	_stationDeleteDialog->SetRows(rows, {}, {});
+	_stationDeleteDialog->SetRowText("All listed takes and Station settings will be lost.",
+		"Active recordings will be cancelled. This cannot be undone.");
 	_stationDeleteDialog->SetButtonReceiver(receiver);
 	_stationDeleteDialog->FitToViewport(_size);
 	_popupManager.Open(_stationDeleteDialog);
 }
 
 void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shared_ptr<Station>>& stations,
-	const std::shared_ptr<Station>& removed, const std::shared_ptr<Station>& added, std::size_t affectedBindings)
+	const std::vector<std::shared_ptr<engine::Station>>& outgoing, const std::shared_ptr<Station>& added, std::size_t affectedBindings)
 {
 	_muteMarquee.CancelLocked(_MarqueeContext(stations));
 	_CancelOverdubSourceDrag();
 	_selector->ClearBackgroundClick();
-	if (removed)
+	for (const auto& removed : outgoing)
 	{
 		_camera.ForgetStation(removed);
 		_popupManager.CloseOwnedBy(removed);
-		_undoHistory.Clear(); // Retained undo cannot resurrect outgoing hierarchy.
 	}
+	if (!outgoing.empty()) _undoHistory.Clear();
 	for (size_t i = 0u; i < stations.size(); ++i)
 	{
 		const auto& station = stations[i];
@@ -2079,14 +2343,10 @@ void Workspace::CompleteMembershipPresentationLocked(const std::vector<std::shar
 		station->BeginPresentationMove(startX);
 		_camera.RegisterStation(i, station, station->LoopTakeRevision());
 	}
-	_pointer.ReleaseCapture(); _hoverElement3d.reset();
-	_hoverPath3d.clear(); _pointer.ClearHoverPath();
-	_selector->ClearPointerState();
-	_selector->UpdateCurrentHover({}, Action::MODIFIER_NONE, false, Tweakable::TWEAKSTATE_NONE);
-	_interaction.CancelInteraction(true);
-	_stationControls.Cancel();
+	InvalidateHierarchyPicksLocked(stations);
 	if (added) _camera.RevealPosition(added->ModelPosition(), _size, StationCentre(stations), 80);
-	_quantisationFeedback = removed ? "Station deleted; " + std::to_string(affectedBindings) + " binding(s) unbound." : "Station added.";
+	_quantisationFeedback = outgoing.empty() ? "Station added." : std::to_string(outgoing.size()) +
+		(outgoing.size() == 1 ? " Station deleted. " : " Stations deleted. ") + std::to_string(affectedBindings) + " binding(s) unbound.";
 	_pointer.InvalidateHover();
 }
 
@@ -2166,8 +2426,8 @@ void Workspace::ClearReceivers()
 		_racks->StationViews()->DetachGuiOwnershipForRetirement();
 	}
 	_selector->SetReceiver({});
-	if (_stationDeleteDialog) _stationDeleteDialog->SetButtonReceiver({});
-	if (_takeDitchDialog) _takeDitchDialog->SetButtonReceiver({});
+	if (_stationDeleteDialog) _stationDeleteDialog->Retire();
+	if (_takeDitchDialog) _takeDitchDialog->Retire();
 	_takeDitchTarget = {};
 }
 

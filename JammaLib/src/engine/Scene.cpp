@@ -4,6 +4,7 @@
 #include "Scene.h"
 #include "../io/ProjectCapture.h"
 #include "../audio/PlaybackDelay.h"
+#include "../graphics/MidiModel.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -581,7 +582,7 @@ ActionResult Scene::OnAction(GuiAction action)
 	{
 		_workspace->CloseStationRemoval();
 		if (action.Index == GuiStationControls::DeleteRemovalControlIndex) _AcceptStationRemoval(true);
-		else { std::scoped_lock lock(_sceneMutex); _stationManagement.Cancel(); }
+		else { std::scoped_lock lock(_sceneMutex); if (!_stationManagement.Busy()) _stationManagement.Cancel(); }
 		return ActionResult::NoAction();
 	}
 	if (deviceChange)
@@ -938,39 +939,59 @@ void Scene::_AdvanceRigPublication()
 			if (!accepted || !_inputSubsystem->RigTriggerInputReadyForAudioBoundary(accepted->Revision) ||
 				!_manualRouting.PrepareRigChange(revision))
 				return;
-			if (staged->RemovedStation && !_stationManagement.Confirmed &&
-				!staged->RemovedStation->GetLoopTakeSnapshot().empty() && !_stationManagement.CancellationStarted)
+			if (!staged->RemovedStations.empty() && !_stationManagement.CancellationStarted)
 			{
-				_rigCoordinator.CompleteTransition(revision, false, {});
-				_stationManagement.Candidate.reset();
-				_stationManagement.NeedsConfirmation = true;
-				_inputSubsystem->OpenRigTriggerInput(accepted->Revision);
-				return;
-			}
-			if (staged->RemovedStation && !_stationManagement.CancellationStarted)
-			{
-				_quantisation.DetachStationMaster(_stationManagement.Target);
-				staged->RemovedStation->BeginMembershipRemoval();
-				staged->RemovedStation->FlushLiveHeldMidiNotes();
-				for (const auto& trigger : accepted->Triggers)
+				const auto status = _stationManagement.Validate(_stations, accepted->Revision, true);
+				std::vector<std::shared_ptr<LoopTake>> removed;
+				for (const auto& station : _stationManagement.Scope)
+					for (const auto& item : station) removed.push_back(item.Take);
+				if (_quantisation.LocalMasterTimingPending() || status != StationManagement::Validation::Ready ||
+					std::ranges::any_of(accepted->Triggers, [&](const auto& trigger) {
+						return trigger.Instance->WouldCancelOtherCapture(removed);
+					}))
 				{
-					const auto history = trigger.Instance->GetTakes();
-					if (trigger.BoundReceiver.get() == staged->RemovedStation || std::any_of(history.begin(), history.end(),
-						[&](const auto& take) { return take.Receiver.get() == staged->RemovedStation; }))
-						trigger.Instance->RequestReceiverRemoval(staged->RemovedStation);
+					_rigCoordinator.CompleteTransition(revision, false, {});
+					if (status == StationManagement::Validation::Confirm)
+					{
+						_stationManagement.Candidate.reset();
+						_stationManagement.NeedsConfirmation = true;
+					}
+					else _stationManagement.Failed = true;
+					_inputSubsystem->OpenRigTriggerInput(accepted->Revision);
+					return;
+				}
+				_quantisation.SuspendStationMasters(_stationManagement.Targets);
+				for (const auto& station : _stationManagement.Targets)
+				{
+					station->FlushLiveHeldMidiNotes();
+					station->BeginMembershipRemoval();
 				}
 				_stationManagement.CancellationStarted = true;
 			}
-			if (_audioEngine->CallbackAdmissionIsQuiescent())
+			// A trigger has one receiver slot, even when its history spans
+			// multiple outgoing Stations. Keep every owner blocked until promotion.
+			do
 			{
-				for (const auto& trigger : accepted->Triggers)
-					trigger.Instance->OnTick(Timer::GetTime(), 0u, _userConfig, _audioEngine->GetStreamParams(), accepted->Revision);
-			}
-			if (staged->RemovedStation)
+				if (_stationManagement.ReceiverIndex < staged->RemovedStations.size() && !_stationManagement.ReceiverRequested)
+				{
+					const auto removed = staged->RemovedStations[_stationManagement.ReceiverIndex];
+					for (const auto& trigger : accepted->Triggers)
+						if (trigger.BoundReceiver.get() == removed || std::ranges::any_of(trigger.Instance->GetTakes(),
+							[&](const auto& take) { return take.Receiver.get() == removed; }))
+							trigger.Instance->RequestReceiverRemoval(removed, revision);
+					_stationManagement.ReceiverRequested = true;
+				}
+				if (_audioEngine->CallbackAdmissionIsQuiescent())
+					for (const auto& trigger : accepted->Triggers)
+						trigger.Instance->OnTick(Timer::GetTime(), 0u, _userConfig, _audioEngine->GetStreamParams(), accepted->Revision);
+				if (!_stationManagement.ReceiverRequested) break;
 				for (const auto& trigger : accepted->Triggers)
 					if (trigger.Instance->ReceiverRemovalPending() && !trigger.Instance->ReceiverRemovalReady()) return;
-			for (const auto& trigger : accepted->Triggers)
-				if (trigger.Instance->ReceiverRemovalReady()) trigger.Instance->CompleteReceiverRemovalOnJob();
+				for (const auto& trigger : accepted->Triggers)
+					if (trigger.Instance->ReceiverRemovalReady()) trigger.Instance->CompleteReceiverRemovalOnJob();
+				_stationManagement.ReceiverRequested = false;
+				++_stationManagement.ReceiverIndex;
+			} while (_stationManagement.ReceiverIndex < staged->RemovedStations.size());
 			_audioEngine->RequestRigTriggerTransition(revision, accepted, staged);
 			_rigTransitionRequestedRevision = revision;
 		}
@@ -978,7 +999,7 @@ void Scene::_AdvanceRigPublication()
 		if (_audioEngine->RejectedRigRevision() == revision)
 		{
 			_rigCoordinator.CompleteTransition(revision, false, {});
-			if (_stationManagement.Busy()) _stationManagement.Failed = true;
+			_RejectStationMembershipLocked();
 			_audioEngine->ClearRigTriggerTransition();
 			_rigTransitionRequestedRevision = 0u;
 			if (const auto accepted = _rigCoordinator.Accepted())
@@ -992,6 +1013,7 @@ void Scene::_AdvanceRigPublication()
 		_rigTransitionRequestedRevision = 0u;
 		if (result != RigCoordinator::EditResult::Pending)
 		{
+			_RejectStationMembershipLocked();
 			if (const auto accepted = _rigCoordinator.Accepted())
 				_inputSubsystem->OpenRigTriggerInput(accepted->Revision);
 			return;
@@ -1014,6 +1036,8 @@ void Scene::_AdvanceRigPublication()
 		if (!_rigCoordinator.AcknowledgeInput(pending->Revision))
 			return;
 	}
+	for (const auto& removed : pending->RemovedStations)
+		for (const auto& trigger : pending->Triggers) trigger.Instance->ForgetRemovedReceiverOnJob(removed);
 	for (const auto& update : pending->TriggerRouteUpdates)
 		if (update.CandidateIndex < pending->Triggers.size()) pending->Triggers[update.CandidateIndex].Receiver.reset();
 	if (!_rigCoordinator.PromoteAcknowledged())
@@ -1024,7 +1048,11 @@ void Scene::_AdvanceRigPublication()
 		if (station) station->SetSampleRate(station->GetSampleRate(), _userConfig.Loop.MidiSeamMergeWindowMs);
 	if (pending->RenamedStation)
 		_workspace->SetFeedback("Station renamed. Save both JAM session and rig explicitly for consistent reload.");
-	if (pending->MembershipChange) _stationManagement.Committed = true;
+	if (pending->MembershipChange)
+	{
+		_quantisation.FinishStationRemoval(true);
+		_stationManagement.Committed = true;
+	}
 	_audioEngine->ReleaseRigSnapshotsBefore(pending->Revision);
 	_rigCoordinator.ReleaseRetired();
 	if (_workspace->Hud())
@@ -1395,7 +1423,8 @@ void Scene::CommitChanges(bool prepareRackGroups)
 	} reset{_committingUiChanges};
 	std::vector<JobAction> syncJobs = {};
 	std::vector<JobAction> jobList = {};
-	std::shared_ptr<Station> closeStationEditors;
+	StationManagement::Inventory closeStationEditors;
+	std::vector<std::shared_ptr<LoopTake>> cancelledRecordings;
 	std::vector<std::shared_ptr<Station>> reclaimStations;
 	bool hoverChanged = false;
 
@@ -1407,7 +1436,8 @@ void Scene::CommitChanges(bool prepareRackGroups)
 
 		std::lock_guard<std::mutex> lock(_sceneMutex, std::adopt_lock);
 
-		if (_stationManagement.Committed) closeStationEditors = _stationManagement.Target;
+		if (_stationManagement.Committed) closeStationEditors = _stationManagement.Targets;
+		if (_stationManagement.Failed) cancelledRecordings = std::move(_stationManagement.Cancelled);
 		_CommitStationMembershipLocked();
 		for (auto it = _retiredStations.begin(); it != _retiredStations.end();)
 		{
@@ -1509,7 +1539,12 @@ void Scene::CommitChanges(bool prepareRackGroups)
 
 	// Native/plugin teardown may synchronously dispatch focus messages. Keep strong
 	// pins, but hold neither the scene nor editor registry mutex across that call.
-	if (closeStationEditors) _windowSubsystem->CloseVstEditorsForStation(closeStationEditors);
+	for (const auto& take : cancelledRecordings) _windowSubsystem->CloseVstEditorsForTake(take);
+	for (const auto& station : closeStationEditors)
+	{
+		station->ReleaseMidiAfterAudioRemoval();
+		_windowSubsystem->CloseVstEditorsForStation(station);
+	}
 	for (const auto& station : reclaimStations)
 	{ station->ReleaseResources(); station->ForceUnloadAllVstPlugins(); }
 	bool needsConfirmation;
@@ -2007,8 +2042,12 @@ void Scene::_RequestStationControl(gui::GuiStationControls::Intent intent)
 	{
 		{ std::scoped_lock lock(_sceneMutex);
 			if (!_StationManagementAvailableLocked()) return;
-			_stationManagement.Target = intent.Remove;
-			_stationManagement.Revision = _rigCoordinator.Accepted()->Revision;
+			StationManagement::Inventory targets;
+			if (_workspace->SelectionDepth() == DEPTH_STATION)
+				for (const auto& item : HierarchySelection::SelectedFor(HierarchySelection::BorrowLocked(_stations),
+					DEPTH_STATION, intent.Remove)) targets.push_back(item.Owner);
+			if (targets.empty()) targets.push_back(intent.Remove);
+			_stationManagement.Capture(std::move(targets), _rigCoordinator.Accepted()->Revision);
 		}
 		_AcceptStationRemoval(false);
 		return;
@@ -2048,8 +2087,35 @@ void Scene::_RequestTakeDitch(gui::GuiStationControls::Intent intent)
 	const auto& takes = intent.TakeStation->GetLoopTakes();
 	if (std::find(takes.begin(), takes.end(), intent.Take) == takes.end()) return;
 	const auto accepted = _rigCoordinator.Accepted();
-	_workspace->OpenTakeDitch(std::move(intent.TakeStation), std::move(intent.Take), accepted ? accepted->Revision : 0u,
-		ActionReceiver::shared_from_this());
+	if (!accepted || intent.TakeStation->IsRemote() || intent.Take->IsCaptureCancelled()) return;
+	std::vector<TakeRemovalRequest> requests;
+	if (!intent.Audio && !intent.Midi && !intent.ChooseMidi && _workspace->SelectionDepth() == DEPTH_LOOPTAKE)
+		for (const auto& item : HierarchySelection::SelectedFor(HierarchySelection::BorrowLocked(_stations),
+			DEPTH_LOOPTAKE, intent.Take))
+			requests.push_back(TakeRemovalRequest::Capture(item.Owner, item.Take, _stations));
+	const bool leaf = intent.Audio || intent.Midi;
+	if (!leaf && !intent.ChooseMidi && _workspace->SelectionDepth() == DEPTH_LOOP) return;
+	if (leaf && _workspace->SelectionDepth() == DEPTH_LOOP)
+	{
+		if ((intent.Audio && std::ranges::find(intent.Take->GetLoops(), intent.Audio) == intent.Take->GetLoops().end()) ||
+			(intent.Midi && std::ranges::find(intent.Take->GetMidiLoops(), intent.Midi) == intent.Take->GetMidiLoops().end())) return;
+		std::shared_ptr<GuiElement> grabbed = intent.Audio;
+		if (intent.Midi) grabbed = intent.Midi->Model();
+		// Selection traversal is already in Station, take, then child order.
+		for (const auto& item : HierarchySelection::SelectedFor(HierarchySelection::BorrowLocked(_stations),
+			DEPTH_LOOP, grabbed))
+		{
+			if (requests.empty() || requests.back().Take != item.Take)
+				requests.push_back(TakeRemovalRequest::Capture(item.Owner, item.Take, _stations));
+			if (!requests.back().Include(item.Audio, item.Midi)) return;
+		}
+	}
+	if (requests.empty())
+	{
+		requests.push_back(TakeRemovalRequest::Capture(intent.TakeStation, intent.Take, _stations));
+		if (leaf && !requests.front().Include(intent.Audio, intent.Midi)) return;
+	}
+	_workspace->OpenTakeDitch({std::move(requests), accepted->Revision}, intent.ChooseMidi, ActionReceiver::shared_from_this());
 }
 
 void Scene::_CancelTakeDitch()
@@ -2060,28 +2126,135 @@ void Scene::_CancelTakeDitch()
 
 void Scene::_ConfirmTakeDitch()
 {
-	std::shared_ptr<LoopTake> ditched;
+	std::vector<std::shared_ptr<LoopTake>> ditched;
+	std::vector<std::shared_ptr<vst::VstChain>> retired;
 	{
 		std::scoped_lock lock(_sceneMutex);
 		auto target = _workspace->TakeDitchTargetLocked();
-		auto station = std::move(target.Station);
-		auto take = std::move(target.Take);
 		const auto accepted = _rigCoordinator.Accepted();
-		if (!accepted || accepted->Revision != target.Revision) return;
-		if (!station || !take || std::find(_stations.begin(), _stations.end(), station) == _stations.end()) return;
-		if (station->DitchTake(take))
+		const auto current = [&] {
+			return !target.Choosing && !target.Requests.empty() && !_quantisation.LocalMasterTimingPending() &&
+				std::ranges::all_of(target.Requests, [&](const auto& request) { return request.Current(_stations); });
+		};
+		if (!_StationManagementAvailableLocked() || !accepted || accepted->Revision != target.Revision || !current())
 		{
-            _quantisation.DetachTakeMaster(take);
-			take->DeSelect();
-			_workspace->CollapseRacksLocked(_stations);
-			_workspace->InvalidateHover2d();
-			ditched = std::move(take);
+			_workspace->SetFeedback("Take changed or busy. Review deletion again.");
+			return;
 		}
+
+		std::map<std::shared_ptr<Station>, Station::Removal> batches;
+		std::vector<LoopTake::ChildEdit> edits;
+		edits.reserve(target.Requests.size());
+		for (const auto& request : target.Requests)
+		{
+			auto& batch = batches[request.Owner];
+			if (request.Whole())
+			{
+				batch.Whole.push_back(request.Take);
+				ditched.push_back(request.Take);
+				continue;
+			}
+			auto edit = request.Take->PrepareChildRemoval(request.Audio, request.Midi);
+			if (!edit || _CaptureIsBusyLocked())
+			{
+				_workspace->SetFeedback("Check recording, routing and plug-in outputs. A surviving instrument may need these lanes.");
+				return;
+			}
+			auto& prepared = edits.emplace_back(std::move(*edit));
+			batch.Partial.emplace(request.Take, &prepared);
+			retired.insert(retired.end(), prepared.Retired.begin(), prepared.Retired.end());
+		}
+
+		// All potentially rejecting render and MIDI work precedes cancellation.
+		for (auto& [owner, batch] : batches)
+			if (!owner->PrepareRemoval(batch))
+			{
+				_workspace->SetFeedback("Check recording, routing or pending rack transfers. Review deletion again.");
+				return;
+			}
+		auto inventory = std::make_shared<audio::StationInventory>();
+		inventory->assign(_stations.begin(), _stations.end());
+		inventory->TopologyRevision = accepted->TopologyRevision;
+		for (const auto& owner : _stations)
+		{
+			const auto batch = batches.find(owner);
+			if (batch != batches.end()) inventory->MaterialGenerations.push_back(batch->second.Generation());
+			else
+			{
+				const auto material = owner->PublishedMaterial();
+				inventory->MaterialGenerations.push_back(material ? material->Generation : 0u);
+			}
+		}
+		std::vector<const base::TriggerPunchTarget*> captureCandidates;
+		std::vector<std::pair<const Trigger*, std::vector<std::size_t>>> dependentCaptures;
+		for (const auto& runtime : accepted->Triggers)
+			if (runtime.Instance)
+			{
+				auto sessions = runtime.Instance->PrepareCaptureRemovalCheck(ditched, &captureCandidates);
+				if (!sessions.empty()) dependentCaptures.emplace_back(runtime.Instance.get(), std::move(sessions));
+			}
+		if (!edits.empty())
+			for (const auto& request : target.Requests) captureCandidates.push_back(request.Take.get());
+		std::ranges::sort(captureCandidates);
+
+		std::vector<const LoopTake*> protectedCaptures;
+		for (const auto& owner : _stations)
+			if (!owner->IsRemote()) for (const auto& take : owner->GetLoopTakes())
+				if (take && (!edits.empty() || std::ranges::find(ditched, take) == ditched.end()) &&
+					(take->IsArmed() || take->HasPendingTriggerCapture() ||
+						std::ranges::binary_search(captureCandidates, static_cast<const base::TriggerPunchTarget*>(take.get()))))
+					protectedCaptures.push_back(take.get());
+		// New captures need the Scene owner lock. An existing Trigger can
+		// still punch in its prepared target before the requested boundary.
+		// The Scene lock pins structural identity. Recheck capture at the
+		// audio boundary before the first cancellation.
+		if (!current() || !_audioEngine->EditBetweenBlocks(std::move(inventory), [&] {
+			if (_quantisation.LocalMasterTimingPending()) return false;
+			// Other UI busy flags are pinned by the Scene lock. Check the
+			// trigger and take flags directly without copying each snapshot.
+			if (!edits.empty()) for (const auto& runtime : accepted->Triggers)
+				if (runtime.Instance && !runtime.Instance->CanApplyCaptureRouting()) return false;
+			for (const auto* take : protectedCaptures)
+				if (take->IsArmed() || take->HasPendingTriggerCapture()) return false;
+			// A trigger losing a live source would also ditch its dependent
+			// recording on the next block, outside the confirmed scope.
+			for (const auto& [trigger, sessions] : dependentCaptures)
+				if (trigger->WouldCancelOtherCaptureAtAudioBoundary(sessions)) return false;
+			for (const auto& request : target.Requests)
+				if (!request.CaptureStillCovered()) return false;
+			return true;
+		}, [&] {
+			for (auto& [owner, batch] : batches) owner->AdoptRemovalAtAudioBoundary(batch);
+		}, [&] {
+			for (auto& [owner, batch] : batches) owner->CommitRemoval(batch);
+		}))
+		{
+			_workspace->SetFeedback("Audio busy or material changed. Finish other recordings and review deletion again.");
+			return;
+		}
+		_performanceGroups.Acknowledge(_audioEngine->GroupMuteReceipt());
+		// Master identity is Scene-owned. The callback retains its accepted clock geometry.
+		for (const auto& take : ditched)
+		{
+			_quantisation.DetachTakeMaster(take);
+			take->DeSelect();
+		}
+		if (!edits.empty()) _quantisation.ReconcileMasterMembership(_stations);
+		for (auto& [owner, batch] : batches) owner->FinishRemoval(batch);
+		for (const auto& request : target.Requests) request.Forget(_performanceGroups.Groups());
+		_performanceGroups.PrepareForTopology(_stations);
+		_performanceGroups.RepublishForTopology(_stations,
+			[this](auto application) { _PublishGroupMuteApplication(std::move(application)); });
+		_workspace->CollapseRacksLocked(_stations);
+		_workspace->InvalidateHierarchyPicksLocked(_stations);
 	}
-	if (ditched)
+	// Native window teardown may synchronously reenter scene focus handling.
+	for (const auto& take : ditched) _windowSubsystem->CloseVstEditorsForTake(take);
+	for (auto& chain : retired)
 	{
-		// Native window teardown may synchronously reenter scene focus handling.
-		_windowSubsystem->CloseVstEditorsForTake(ditched);
+		for (size_t i = 0; i < chain->NumPlugins(); ++i)
+			_windowSubsystem->CloseVstEditorForPlugin(chain->GetPlugin(i));
+		vst::RackState::RetireChain(std::move(chain));
 	}
 }
 
@@ -2089,23 +2262,73 @@ void Scene::_AcceptStationRemoval(bool consent)
 {
 	std::scoped_lock lock(_sceneMutex);
 	const auto accepted = _rigCoordinator.Accepted();
-	if (!accepted || _operation.Current() != SessionControl::None || _operation.HoldsWriter() || !_rigCoordinator.EditsEnabled() || _operation.RigSaveDialogOpen() || _operation.RigSaveInProgress()) return;
+	if (_stationManagement.Busy()) return;
+	if (!accepted || !_StationManagementAvailableLocked())
+	{
+		_stationManagement.Cancel();
+		_workspace->SetFeedback("Station change busy. Review deletion again.");
+		return;
+	}
 	const auto validation = _stationManagement.Validate(_stations, accepted->Revision, consent);
 	if (validation == StationManagement::Validation::Confirm)
 	{
-		_workspace->OpenStationRemoval(_stationManagement.Target->Name(), ActionReceiver::shared_from_this());
+		_stationManagement.Scope = _stationManagement.CurrentScope();
+		std::vector<std::string> labels;
+		size_t count = 0;
+		for (size_t i = 0; i < _stationManagement.Targets.size(); ++i)
+		{
+			const auto& station = _stationManagement.Targets[i];
+			const auto index = std::ranges::find(_stations, station) - _stations.begin();
+			const auto takes = _stationManagement.Scope[i].size();
+			count += takes;
+			labels.push_back("Station " + std::to_string(index + 1) + " / " + std::to_string(takes) +
+				(takes == 1 ? " take / " : " takes / ") + station->Name());
+		}
+		_workspace->OpenStationRemoval(labels, count, ActionReceiver::shared_from_this());
 		return;
 	}
-	if (validation != StationManagement::Validation::Ready) { _stationManagement.Cancel(); return; }
+	if (validation != StationManagement::Validation::Ready)
+	{
+		_stationManagement.Cancel();
+		_workspace->SetFeedback(validation == StationManagement::Validation::FinalStation ?
+			"Keep at least one local Station" : validation == StationManagement::Validation::RackBusy ?
+			"Station racks are busy. Retry after loading finishes." : "Stations changed. Review deletion again.");
+		return;
+	}
 	auto candidate = _stations;
-	std::erase(candidate, _stationManagement.Target);
-	if (_rigCoordinator.SubmitInventory(candidate, _stationManagement.Target) != RigCoordinator::EditResult::Pending)
-	{ _stationManagement.Cancel(); return; }
-	if (!_inputSubsystem->RequestCloseRigTriggerInputFromUi(accepted->Revision))
-	{ _rigCoordinator.CompleteTransition(_rigCoordinator.Staged()->Revision, false, {}); _stationManagement.Cancel(); return; }
+	std::erase_if(candidate, [&](const auto& station) { return _stationManagement.Includes(station); });
+	if (_rigCoordinator.SubmitInventory(candidate, _stationManagement.Targets) != RigCoordinator::EditResult::Pending ||
+		!_inputSubsystem->RequestCloseRigTriggerInputFromUi(accepted->Revision))
+	{
+		if (const auto staged = _rigCoordinator.Staged()) _rigCoordinator.CompleteTransition(staged->Revision, false, {});
+		_stationManagement.Cancel();
+		_workspace->SetFeedback("Station change rejected. Please try again.");
+		return;
+	}
 	_stationManagement.Candidate = _rigCoordinator.Staged();
-	_stationManagement.Confirmed = consent;
 	_rigTransitionRequestedRevision = 0u;
+}
+
+void Scene::_RejectStationMembershipLocked()
+{
+	if (!_stationManagement.Busy()) return;
+	// A rejected rig keeps its completed takes. A cancelled recording has
+	// already lost its trigger session, so retire it before reopening input.
+	for (size_t i = 0; i < _stationManagement.Targets.size(); ++i)
+	{
+		const auto& station = _stationManagement.Targets[i];
+		if (_stationManagement.CancellationStarted)
+			for (const auto& item : _stationManagement.Scope[i])
+				if (item.Recording && item.Take->IsCaptureCancelled())
+				{
+					station->RetireCancelledRecording(item.Take);
+					_stationManagement.Cancelled.push_back(item.Take);
+				}
+		station->SetMembershipRemoving(false);
+	}
+	_quantisation.FinishStationRemoval(false);
+	_quantisation.ReconcileMasterMembership(_stations);
+	_stationManagement.Failed = true;
 }
 
 void Scene::_CommitStationMembershipLocked()
@@ -2114,20 +2337,20 @@ void Scene::_CommitStationMembershipLocked()
 	{
 		if (_stationManagement.Added)
 		{ _stationManagement.Added->ReleaseResources(); _stationManagement.Added->DetachGuiOwnershipForRetirement(); }
-		if (_stationManagement.Target) _stationManagement.Target->SetMembershipRemoving(false);
 		_stationManagement.Finish();
-		_workspace->SetFeedback("Station change failed. Please try again.");
+		_workspace->InvalidateHierarchyPicksLocked(_stations);
+		_workspace->SetFeedback("Station change failed. Cancelled recordings cannot be recovered.");
 		return;
 	}
 	if (!_stationManagement.Committed || !_stationManagement.Candidate) return;
 	_performanceGroups.Acknowledge(_audioEngine->GroupMuteReceipt());
 	_performanceGroups.PrepareForTopology(_stations);
 	_audioEngine->PublishGroupMuteApplication(nullptr);
-	const auto removed = _stationManagement.Target;
+	const auto& outgoing = _stationManagement.Targets;
 	const auto affectedBindings = _stationManagement.Candidate->TriggerRouteUpdates.size();
-	if (removed)
+	for (const auto& removed : outgoing)
 	{
-		_quantisation.DetachStationMaster(removed);
+		_performanceGroups.Groups().Forget([&](const GroupTargetId& id) { return id.StationId == removed->Id(); });
 		removed->ClearPointerState();
 		removed->DeSelect();
 		for (const auto& take : removed->GetLoopTakeSnapshot()) { take->DeSelect(); take->DetachGuiOwnershipForRetirement(); }
@@ -2136,7 +2359,7 @@ void Scene::_CommitStationMembershipLocked()
 	}
 	_stations = *_stationManagement.Candidate->Stations;
 	for (size_t i = 0u; i < _stations.size(); ++i) _stations[i]->SetIndex(static_cast<unsigned int>(i));
-	_workspace->CompleteMembershipPresentationLocked(_stations, removed, _stationManagement.Added, affectedBindings);
+	_workspace->CompleteMembershipPresentationLocked(_stations, outgoing, _stationManagement.Added, affectedBindings);
 	_PublishAudioStations();
 	_inputSubsystem->OpenRigTriggerInput(_rigCoordinator.Accepted()->Revision);
 	_stationManagement.Finish();

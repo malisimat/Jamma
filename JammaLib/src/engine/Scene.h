@@ -319,6 +319,7 @@ namespace engine
 		void _ConfirmTakeDitch();
 		void _AcceptStationRemoval(bool consent);
 		void _CommitStationMembershipLocked();
+		void _RejectStationMembershipLocked();
 		RigCoordinator::EditResult _RequestRigEditLocked(const io::RigFile& candidateRig,
 			RigCoordinator::EditReceiptPtr* receipt = nullptr);
 		std::string _RequestStationRenameLocked(const std::shared_ptr<Station>& station,
