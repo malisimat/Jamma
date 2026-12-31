@@ -1384,9 +1384,14 @@ std::optional<midi::ArpPattern> JamFile::Reader::ReadArp(const Json::JsonValue& 
 	if (!enabled || !gate || !steps || steps->size() > pattern.Steps.size()) return {};
 	pattern.Enabled = *enabled;
 	pattern.Gate = *gate;
-	if (const auto retrigger = Json::Get<bool>(*object, "retrigger")) pattern.Retrigger = *retrigger;
-	pattern.StartStep = Json::GetUnsigned(*object, "startStep").value_or(0);
-	pattern.FirstCellDelay = Json::GetUnsigned(*object, "firstCellDelay").value_or(0);
+	const auto retrigger = Json::Get<bool>(*object, "retrigger");
+	const auto start = Json::GetUnsigned(*object, "startStep");
+	const auto delay = Json::GetUnsigned(*object, "firstCellDelay");
+	if ((!retrigger && Json::Field(*object, "retrigger")) || (!start && Json::Field(*object, "startStep"))
+		|| (!delay && Json::Field(*object, "firstCellDelay"))) return {};
+	pattern.Retrigger = retrigger.value_or(false);
+	pattern.StartStep = start.value_or(0);
+	pattern.FirstCellDelay = delay.value_or(0);
 	for (const auto& column : *steps)
 	{
 		const auto mask = Json::GetUnsigned(column, "mask");
@@ -1394,7 +1399,9 @@ std::optional<midi::ArpPattern> JamFile::Reader::ReadArp(const Json::JsonValue& 
 		auto& step = pattern.Steps[pattern.Count++];
 		if (!mask || *mask >= 2048 || !velocities || velocities->size() != step.Velocity.size()) return {};
 		step.Mask = static_cast<std::uint16_t>(*mask);
-		const auto offset = Json::GetUnsigned(column, "rankOffset").value_or(0);
+		const auto rank = Json::GetUnsigned(column, "rankOffset");
+		if (!rank && Json::Field(column, "rankOffset")) return {};
+		const auto offset = rank.value_or(0);
 		if (offset > 22) return {};
 		step.RankOffset = static_cast<std::uint8_t>(offset);
 		for (unsigned i = 0; i < velocities->size(); ++i)

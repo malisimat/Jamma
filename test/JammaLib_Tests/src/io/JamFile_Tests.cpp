@@ -1008,6 +1008,21 @@ TEST(JamFile, MidiStreamOverridesRoundTripAndAbsentFieldsInherit)
 		ASSERT_TRUE(loaded);
 		EXPECT_FALSE(loaded->Stations.at(0).LoopTakes.at(0).MidiStreams.at(0).Arp);
 	}
+	for (const std::string key : {"rankOffset", "retrigger", "startStep", "firstCellDelay"})
+	{
+		auto invalid = saved;
+		const auto at = invalid.find("\"" + key + "\"", invalid.find("\"arp\""));
+		ASSERT_NE(at, std::string::npos);
+		const auto start = invalid.find(':', at) + 1;
+		invalid.replace(start, invalid.find_first_of(",}", start) - start, "\"invalid\"");
+		const auto loaded = JamFile::FromStream(std::stringstream(invalid));
+		ASSERT_TRUE(loaded);
+		const auto& restoredStreams = loaded->Stations.at(0).LoopTakes.at(0).MidiStreams;
+		ASSERT_EQ(2u, restoredStreams.size());
+		EXPECT_FALSE(restoredStreams.front().Arp);
+		EXPECT_EQ("first.jmid", restoredStreams.front().SidecarPath);
+		EXPECT_EQ("second.jmid", restoredStreams.back().SidecarPath);
+	}
 	EXPECT_EQ(first.MidiQuantEnabled, streams[0].MidiQuantEnabled);
 	EXPECT_EQ(first.MidiQuantFraction, streams[0].MidiQuantFraction);
 	EXPECT_EQ(first.PhaseOffsetSamps, streams[0].PhaseOffsetSamps);
