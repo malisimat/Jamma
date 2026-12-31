@@ -399,7 +399,6 @@ namespace engine
         }
         static bool SelectionPreviewActive(const Scene& scene)
         { return BackgroundPreview(scene) == gui::SceneSelector::BackgroundCommand::SelectAll; }
-        static void ApplyAudition(Scene& scene) { scene._audioEngine->ApplyAuditionAtAudioBoundary(); }
         static void SelectionSlot(Scene& scene, GroupCommand command)
         {
             std::scoped_lock lock(scene._sceneMutex);
@@ -2257,7 +2256,7 @@ TEST_F(SceneRoutingIntegrationTest, PeekOverridesLiveSoloUntilReleaseWithoutChan
         action.KeyChar = code;
         action.KeyActionType = down ? actions::KeyAction::KEY_DOWN : actions::KeyAction::KEY_UP;
         scene->OnAction(action);
-        Access::ApplyAudition(*scene);
+        Access::AudioBoundary(*scene);
     };
     station->Select();
     take->SetGroupSelected(true);
@@ -2269,20 +2268,20 @@ TEST_F(SceneRoutingIntegrationTest, PeekOverridesLiveSoloUntilReleaseWithoutChan
     EXPECT_FALSE(stream->AuditionExcludedAudio);
     Access::SetDepth(*scene, base::DEPTH_LOOPTAKE);
     scene->CommitChanges();
-    Access::ApplyAudition(*scene);
+    Access::AudioBoundary(*scene);
     EXPECT_TRUE(stream->AuditionExcludedAudio);
     EXPECT_FALSE(second->AuditionExcludedAudio);
     Access::SetDepth(*scene, base::DEPTH_LOOP);
     Access::SelectionSlot(*scene, engine::GroupCommand::Store);
     scene->CommitChanges();
-    Access::ApplyAudition(*scene);
+    Access::AudioBoundary(*scene);
     EXPECT_FALSE(first->AuditionExcludedAudio);
     EXPECT_TRUE(second->AuditionExcludedAudio);
     const auto hover = [&](const auto& item) {
         std::vector<unsigned char> path;
         for (auto index : item->GlobalId()) path.push_back(static_cast<unsigned char>(index + 1u));
         scene->SetHover3d(path, base::Action::MODIFIER_NONE);
-        Access::ApplyAudition(*scene);
+        Access::AudioBoundary(*scene);
     };
     hover(stream->Model());
     key(VK_F12, true);
@@ -2297,21 +2296,24 @@ TEST_F(SceneRoutingIntegrationTest, PeekOverridesLiveSoloUntilReleaseWithoutChan
     {
         Access::SetDepth(*scene, depth);
         scene->CommitChanges();
-        Access::ApplyAudition(*scene);
+        Access::AudioBoundary(*scene);
         EXPECT_FALSE(first->AuditionExcludedAudio);
         EXPECT_EQ(stream->AuditionExcludedAudio, depth == base::DEPTH_LOOPTAKE);
     }
     scene->OnPointerLeave();
-    Access::ApplyAudition(*scene);
+    Access::AudioBoundary(*scene);
     EXPECT_TRUE(station->AuditionExcludedAudio);
     first->DeSelect();
     Access::SelectionSlot(*scene, engine::GroupCommand::RecallOrStore);
     second->Mute();
+    Access::OpenKeyboardModal(*scene);
     key(VK_F12, false);
+    EXPECT_FALSE(scene->PeekHeld());
+    Access::CloseKeyboardModal(*scene);
     EXPECT_FALSE(first->AuditionExcludedAudio);
     EXPECT_TRUE(second->AuditionExcludedAudio);
     scene->OnInputFocusLost(); // Focused fallback without a hook.
-    Access::ApplyAudition(*scene);
+    Access::AudioBoundary(*scene);
     EXPECT_FALSE(second->AuditionExcludedAudio);
     EXPECT_TRUE(second->IsMuted());
     key(VK_F11, false);

@@ -418,6 +418,11 @@ void Window::Resize(Size2d size)
 	SceneDispatchScope dispatch(*this);
 	if (HasRelativePointer() || size.Width == 0 || size.Height == 0) CancelMouseCapture();
 
+	if (!size.Width || !size.Height)
+	{
+		_cachedCursorPosition.reset();
+		_scene->OnPointerLeave();
+	}
 	_config.Size = size;
 	_UpdateCameraEligibility();
 	if (_config.State == WINDOWED && size.Width > 0 && size.Height > 0)

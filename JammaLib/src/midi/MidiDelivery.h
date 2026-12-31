@@ -116,6 +116,7 @@ namespace midi
 			bool WaitForLiveRelease = false; // Callback-owned after construction.
 			bool ChaseRoute = false;
 			bool RetryRouteChase = false;
+			bool AuditionBlocked = false;
 			std::bitset<16> AcceptedSustain;
 			std::shared_ptr<const MidiDestination> AdmittedMonitor;
 			unsigned int MonitorChannel = 0u;
@@ -190,6 +191,8 @@ namespace midi
 			std::uint16_t Channels = 0xffffu;
 			std::array<std::uint64_t, 16> Retirements{};
 			const engine::Loop* AudioLoop = nullptr; // Pinned by PreparedState::Racks.
+			bool TakeOutput = false;
+			bool StreamOutput = false;
 		};
 		struct PreparedState
 		{
@@ -231,7 +234,7 @@ namespace midi
 		void ProcessBlock(const PreparedState& state,
 			std::span<float* const> instrumentPtrs, const std::atomic<bool>& membershipRemoving,
 			unsigned int numSamps,
-			std::uint32_t blockStartSample, bool discontinuity = false) noexcept;
+			std::uint32_t blockStartSample, bool discontinuity = false, bool stationExcluded = false) noexcept;
 		static void RecoverSkippedBlocks(const PreparedState& state) noexcept { _RecoverSkippedMidiBlocks(state); }
 		bool TryEnqueueImmediateLiveMidi(const MidiEvent& event, const PreparedState* state = nullptr,
 			std::uint64_t fallbackGeneration = 0u) noexcept;
@@ -257,6 +260,7 @@ namespace midi
 		public:
 			explicit MidiPlaybackSink(const PreparedState& state) noexcept : _state(state) {}
 			void OnEvent(unsigned int outputIndex, const midi::MidiEvent& event) noexcept override;
+			bool HandlesAudition() const noexcept override { return true; }
 			bool BeginRouteChase(unsigned int outputIndex) noexcept override;
 			void FinishRouteChase() noexcept override { _chasingRoute = false; }
 			bool TryOnEvent(unsigned int outputIndex, const midi::MidiEvent& event) noexcept override;
@@ -278,7 +282,7 @@ namespace midi
 			MidiDestination& destination, MidiPlaybackBinding* owner) noexcept;
 		static void _RecoverCancelledScheduledMidi(MidiDestination& destination,
 			const std::bitset<midi::MidiNote::TotalNoteSlots>& affected) noexcept;
-		static void _InvalidateScheduledMidiAtBlockStart(const PreparedState& state, std::uint32_t blockStartSample, bool forceCancel = false) noexcept;
+		static void _InvalidateScheduledMidiAtBlockStart(const PreparedState& state, std::uint32_t blockStartSample, bool forceCancel = false, bool stationExcluded = false) noexcept;
 		static void _DrainPendingMidiReleases(const PreparedState& state, std::uint32_t sample) noexcept;
 		static void _RecoverSkippedMidiBlocks(const PreparedState& state) noexcept;
 		static void _DispatchLiveMidi(const PreparedState& state, const midi::MidiEvent& event,

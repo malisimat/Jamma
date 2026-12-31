@@ -226,6 +226,27 @@ namespace test::freeze
 		EXPECT_EQ(Freeze::State::Changed, freeze.AudioState());
 	}
 
+	TEST_F(RackFreeze, AuditionFadesPrivateOutputWithoutInterruptingItsInstrument)
+	{
+		Replay replay;
+		ASSERT_NO_FATAL_FAILURE(replay.Prepare());
+		const auto stream = replay.Takes[0]->GetMidiLoops().front();
+		const auto& plugin = replay.Instruments[0];
+		plugin->ReplaceOutput = true;
+		plugin->OutputValue = 0.25f;
+		plugin->RenderMidiImpulses = false;
+		stream->AuditionExcludedAudio = true;
+		auto faded = replay.Lap(false);
+		EXPECT_GT(faded.front(), 0.f);
+		EXPECT_FLOAT_EQ(0.f, faded[Frames - 1u]);
+		EXPECT_FLOAT_EQ(0.2f, faded[Frames + 8u]);
+		ASSERT_EQ(2u, plugin->ProcessedEvents.size());
+		EXPECT_TRUE(plugin->ProcessedEvents.front().IsNoteOn());
+		EXPECT_TRUE(plugin->ProcessedEvents.back().IsNoteOff());
+		stream->AuditionExcludedAudio = false;
+		EXPECT_FLOAT_EQ(0.25f, replay.Lap(false)[Frames - 1u]);
+	}
+
 	TEST_F(RackFreeze, TargetsOneStreamAndLeavesSharedSynthPlaying)
 	{
 		using Operation = engine::FreezeOperation;

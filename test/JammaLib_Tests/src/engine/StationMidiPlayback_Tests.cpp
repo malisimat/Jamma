@@ -297,6 +297,55 @@ TEST(StationMidiInstrument, RecordedMidiIsDelayedWhileLiveInputIsImmediate)
 	EXPECT_FALSE(plugin->RealtimeFlags[2]);
 }
 
+TEST(StationMidiInstrument, AuditionRetiresOnlyTheExcludedRouteAndChasesStillHeldNotesOnReturn)
+{
+	auto station = MakeStation("audition");
+	auto plugin = AddPlugin(station, L"fake-audition.dll");
+	auto take = MakeMidiTake("siblings");
+	take->Record({}, station->Name(), {0u}, {"first", "second"});
+	take->Play(0u, 1600u, 0u);
+	const auto& streams = take->GetMidiLoops();
+	ASSERT_EQ(2u, streams.size());
+	const std::array first{MidiEvent{0u, 0xb0u, 64u, 127u}, MidiEvent::MakeNoteOn(8u, 0u, 60u, 100u),
+		MidiEvent::MakeNoteOn(16u, 0u, 65u, 100u), MidiEvent::MakeNoteOn(320u, 0u, 67u, 100u),
+		MidiEvent::MakeNoteOff(336u, 0u, 67u), MidiEvent{430u, 0xb0u, 64u, 0u},
+		MidiEvent::MakeNoteOff(470u, 0u, 65u), MidiEvent::MakeNoteOff(840u, 0u, 60u)};
+	const std::array second{MidiEvent::MakeNoteOn(16u, 0u, 65u, 100u), MidiEvent::MakeNoteOn(320u, 0u, 62u, 100u),
+		MidiEvent{400u, 0x90u, 62u, 0u}, MidiEvent::MakeNoteOff(480u, 0u, 65u)};
+	streams[0]->ReplaceRecordedEvents(first.data(), first.size(), 1600u);
+	streams[1]->ReplaceRecordedEvents(second.data(), second.size(), 1600u);
+	station->AddTake(take);
+	station->CommitChanges();
+	ASSERT_TRUE(station->ConfigureRecordedMidiCompensation(256u));
+	for (auto sample : {0u, 128u, 256u}) RenderStationBlock(station, sample);
+	auto& events = plugin->ProcessedEvents;
+	ASSERT_EQ(4u, events.size());
+	events.clear();
+	streams[0]->AuditionExcludedAudio = true;
+	plugin->MaxAcceptedPerBlock = 1u; // Pedal up accepted, note-off needs retry.
+	RenderStationBlock(station, 384u);
+	ASSERT_EQ(1u, events.size());
+	EXPECT_EQ(0xb0u, events[0].MessageType());
+	EXPECT_EQ(64u, events[0].data1);
+	EXPECT_EQ(0u, events[0].data2);
+	streams[0]->AuditionExcludedAudio = false;
+	plugin->MaxAcceptedPerBlock = 100u;
+	for (auto sample : {512u, 640u, 768u, 896u, 1024u}) RenderStationBlock(station, sample);
+	// 67 was fully buffered and cancelled. 65 still had a sibling owner.
+	ASSERT_EQ(7u, events.size());
+	const auto check = [&](unsigned index, unsigned sample, unsigned pitch, bool attack) {
+		EXPECT_EQ(sample, events[index].sampleOffset);
+		EXPECT_EQ(pitch, events[index].data1);
+		EXPECT_TRUE(attack ? events[index].IsNoteOn() : events[index].IsNoteOff());
+	};
+	check(1, 512, 60, false);
+	check(2, 576, 62, true);
+	check(3, 656, 62, false);
+	check(4, 736, 65, false);
+	check(5, 768, 60, true);
+	check(6, 1096, 60, false);
+}
+
 TEST(StationMidiInstrument, DisconnectingChannelCableCancelsDelayedMidiAndPreservesOtherOwners)
 {
 	for (const auto disconnectSample : {128u, 384u})

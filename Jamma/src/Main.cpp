@@ -1148,6 +1148,13 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		if (HandleSlashCommand(text, scene.value().get())) return "Command handled";
 		return scene.value()->SendNinjamChat(text) ? "Chat sent" : "Chat not sent";
 	};
+	const auto pumpGlobalKeys = [&] {
+		actions::KeyAction globalKeyAction;
+		for (unsigned tracked = 0; tracked < console::GlobalKeyGate::KeyCount && scene.value()->PumpGlobalKeyCapture(globalKeyAction); ++tracked)
+			if (globalConsoleKeys.Forward(globalKeyAction.KeyChar,
+				globalKeyAction.KeyActionType == actions::KeyAction::KEY_DOWN, consoleWindow.Foreground()))
+				window.OnAction(globalKeyAction);
+	};
 	const auto pumpMessages = [&] {
 		// Dispatch one message before checking the budget so queued work always progresses.
 		constexpr auto messagePumpBudget = std::chrono::milliseconds(2);
@@ -1199,6 +1206,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 			if (decision->has_value()) break;
 			MsgWaitForMultipleObjectsEx(0, nullptr, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 			pumpMessages();
+			if (canPresent()) pumpGlobalKeys();
 		}
 		if (canPresent()) return static_cast<Dialog::Choice>(decision->value());
 		*decision = Dialog::Cancel;
@@ -1228,11 +1236,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPWSTR lpCmd
 		consoleWindow.PumpFrame(*consoleLines, executeConsoleCommand);
 		consoleWindow.UpdateStatus(scene.value()->NinjamConnected());
 
-		actions::KeyAction globalKeyAction;
-		for (unsigned tracked = 0; tracked < console::GlobalKeyGate::KeyCount && scene.value()->PumpGlobalKeyCapture(globalKeyAction); ++tracked)
-			if (globalConsoleKeys.Forward(globalKeyAction.KeyChar,
-				globalKeyAction.KeyActionType == actions::KeyAction::KEY_DOWN, consoleWindow.Foreground()))
-				window.OnAction(globalKeyAction);
+		pumpGlobalKeys();
 
 		if (window.ConsumeConsoleToggleRequest())
 		{

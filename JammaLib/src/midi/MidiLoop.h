@@ -57,6 +57,7 @@ namespace midi
 	{
 	public:
 		virtual ~IMidiOutputSink() = default;
+		virtual bool HandlesAudition() const noexcept { return false; }
 		virtual bool BeginRouteChase(unsigned int) noexcept { return false; }
 		virtual void FinishRouteChase() noexcept {}
 		virtual void OnEvent(unsigned int outputIndex, const MidiEvent& ev) noexcept = 0;
@@ -321,6 +322,7 @@ namespace midi
 		void SetGroupId(std::string id) { _groupId = std::move(id); }
 
 		bool AuditionExcludedAudio = false; // Audio thread only.
+		float AuditionGainAudio = 1.0f; // Shared by all channels of this stream across render publications.
 		// State transitions
 		void StartRecord() noexcept;
 		// Append an event during recording. `ev.sampleOffset` is the offset (in samples)

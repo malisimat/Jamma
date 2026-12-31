@@ -1285,12 +1285,21 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 			if (covered) lane.Chain->ProcessRack(lane.Channels.data(), lane.InstrumentChannels.data(),
 				static_cast<int>(lane.Channels.size()), sampsToRead);
 			else process(*lane.Chain, lane.Channels, lane.InstrumentChannels, lane.Stream.get());
+			// Fade after compensation, including buffered tails and frozen stream audio.
+			const float target = lane.Stream->AuditionExcludedAudio ? 0.0f : 1.0f;
+			const float start = lane.Stream->AuditionGainAudio;
+			const auto ramp = start == target ? 0u : std::min(64u, sampsToRead);
+			const float step = ramp ? (target - start) / ramp : 0.0f;
 			for (std::size_t i = 0u; i < std::min(channelCount, lane.Channels.size()); ++i)
 			{
 				if (lane.OutputDelay && i < lane.OutputDelay->size()) (*lane.OutputDelay)[i]->Process(lane.Channels[i], sampsToRead);
-				for (auto sample = 0u; sample < sampsToRead; ++sample)
-					state->VstBlockPtrs[i][sample] += lane.Channels[i][sample];
+				for (auto sample = 0u; sample < ramp; ++sample)
+					state->VstBlockPtrs[i][sample] += lane.Channels[i][sample] * (start + step * (sample + 1u));
+				if (target != 0.0f)
+					for (auto sample = ramp; sample < sampsToRead; ++sample)
+						state->VstBlockPtrs[i][sample] += lane.Channels[i][sample];
 			}
+			lane.Stream->AuditionGainAudio = target;
 		}
 
 	if (!separate) processBus();
@@ -2739,20 +2748,21 @@ unsigned int LoopTake::ReadPreparedMidiBlock(std::span<const std::shared_ptr<mid
 
 	const bool cancelled = _captureCancelled.load(std::memory_order_acquire);
 	const bool flushOnly = cancelled || IsMuted();
+	const bool directOutput = !sink.HandlesAudition();
 
 	const auto midiBlockStart = static_cast<std::uint32_t>(
 		_midiVisualPlayIndex.load(std::memory_order_relaxed));
-    if (!flushOnly && (MidiTriggerCapturePending() ||
-        (_triggerCaptureConfigured && !_capturePlaybackPrepared.load(std::memory_order_acquire)) || !AudioCaptureReady(numSamples, 0, preparedAudio)))
-        return static_cast<unsigned int>(sources.size());
-	if (_firstMasterActivationPending.load(std::memory_order_acquire) && !flushOnly)
-		return static_cast<unsigned int>(sources.size());
+	// Readiness gates new playback, never the release of an excluded stream.
+	const bool deferPlayback = !flushOnly && (MidiTriggerCapturePending() ||
+		(_triggerCaptureConfigured && !_capturePlaybackPrepared.load(std::memory_order_acquire)) ||
+		!AudioCaptureReady(numSamples, 0, preparedAudio) || FirstMasterActivationPending());
 
 	for (auto i = 0u; i < sources.size(); ++i)
 	{
 		const auto& midiLoop = sources[i];
-		if (!midiLoop)
-			continue;
+		if (!midiLoop) continue;
+		const bool flushStream = flushOnly || (directOutput && midiLoop->AuditionExcludedAudio);
+		if (deferPlayback && !flushStream) continue;
 
 		const auto masterVelocityScale = rawVelocity ? 1.0f : RecordedMidiVelocityScale();
 		const auto streamStart = midiLoop->LoopLengthSamps()
@@ -2763,7 +2773,7 @@ unsigned int LoopTake::ReadPreparedMidiBlock(std::span<const std::shared_ptr<mid
 			streamStart,
 			globalSample,
 			masterVelocityScale);
-		if (flushOnly || midiLoop->AuditionExcludedAudio)
+		if (flushStream)
 			midiLoop->FlushPlaybackHeldNotes(streamStart, indexedSink);
 		else if (_hasPlaybackRateBlock)
 		{

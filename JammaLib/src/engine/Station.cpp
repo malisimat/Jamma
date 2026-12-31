@@ -698,7 +698,7 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 			rack.Chain->BeginMidiBlock(blockStartSample, sampsToRead, _midiBlockDiscontinuity);
 		}
 	_midiDelivery.ProcessBlock(state.Midi, state.InstrumentPtrs,
-		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity);
+		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity, AuditionExcludedAudio);
 	// Dispatch wins even on the block that would have adopted a checked lap.
 	std::bitset<midi::MidiDelivery::MaxRacks + 1> live;
 	bool stationLive = false;
