@@ -850,6 +850,52 @@ public:
 		}
 	}
 
+	static void CheckControllerRetry(unsigned delay)
+	{
+		PreparedState state;
+		auto healthy = std::make_shared<StationMidiInstrumentFakePlugin>();
+		auto refused = std::make_shared<StationMidiInstrumentFakePlugin>();
+		auto loop = std::make_shared<midi::MidiLoop>();
+		auto take = MakeMidiTake("controller-retry");
+		state.MidiPlaybackRoutes.resize(1);
+		for (const auto& plugin : {healthy, refused})
+		{
+			plugin->Load(L"", 48000.f, 256u, 2u);
+			auto binding = std::make_shared<MidiPlaybackBinding>();
+			binding->Take = take;
+			binding->Loop = loop;
+			binding->Destination = std::make_shared<MidiDestination>();
+			binding->Destination->Plugin = plugin;
+			binding->Destination->ActiveCompensationDelaySamps = delay;
+			state.MidiDestinations.push_back(binding->Destination);
+			state.MidiPlaybackRoutes[0].push_back(binding);
+		}
+		CompleteFixtureTopology(state);
+		refused->MaxAcceptedPerBlock = 0;
+		for (unsigned start : {0u, 256u})
+		{
+			MidiPlaybackSink output(state);
+			if (start)
+			{
+				ASSERT_TRUE(refused->Events.empty());
+				refused->MaxAcceptedPerBlock = 16;
+				ASSERT_TRUE(output.BeginRouteChase(0));
+			}
+			midi::MidiVoiceEvent restore;
+			restore.RestoringController = true;
+			EXPECT_TRUE(output.TryOnVoiceEvent(0, {start, 0xe0, 0, 72}, restore));
+			EXPECT_TRUE(output.TryOnEvent(0, MidiEvent::MakeNoteOn(start, 0, 60, 90)));
+			output.FinishRouteChase();
+			_DrainScheduledMidi(state, start, 256);
+		}
+		for (const auto& plugin : {healthy, refused})
+		{
+			ASSERT_EQ(2u, plugin->Events.size());
+			EXPECT_EQ(0xe0, plugin->Events.front().status);
+			EXPECT_TRUE(plugin->Events.back().IsNoteOn());
+		}
+	}
+
 	static void CheckSharedInstrumentBudget(unsigned delay)
 	{
 		PreparedState state;
@@ -2000,6 +2046,12 @@ TEST(StationMidiInstrument, CapturedMidiRackOnlyBindsItsStreamAndWaitsForLiveRel
 	EXPECT_EQ(60u, instrument->Events[0].data1);
 	EXPECT_EQ(62u, instrument->Events[1].data1);
 	delivery.ClearAfterReadersStopped();
+}
+
+TEST(StationMidiInstrument, OnlyRouteRejectingControllerRetriesBeforeItsAttack)
+{
+	PlaybackReviewDelivery::CheckControllerRetry(0);
+	PlaybackReviewDelivery::CheckControllerRetry(50);
 }
 
 TEST(StationMidiInstrument, SharedMidiBudgetReservesReleasesForTwoStreamsIncludingDelayedEvents)

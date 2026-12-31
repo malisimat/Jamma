@@ -35,8 +35,8 @@ namespace midi
 		std::uint64_t Token = 0u;
 		std::uint32_t Start = 0u, Duration = 0u, LoopLength = 0u;
         double SourceFrameResidual = 0.0;
-		bool RestoringController = false;
 		bool OrderedRelease = false; // Keep after its attack if both map to one device frame.
+		bool RestoringController = false;
 	};
 
 	// Sink for MIDI playback. Implementations should not allocate or block.

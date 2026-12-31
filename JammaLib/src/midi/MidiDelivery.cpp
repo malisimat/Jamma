@@ -409,9 +409,35 @@ void MidiDelivery::_DrainScheduledMidi(const PreparedState& state,
 			if (midi::ClassifyMidiSampleInBlock(entry.Event.sampleOffset,
 				blockStartSample, numSamps) == midi::MidiBlockSamplePosition::Late)
 				entry.Event.sampleOffset = blockStartSample;
+			if (entry.Owner && entry.Event.IsNoteOn() && entry.Sequence <= entry.Owner->SuppressAttacksThrough)
+			{
+				entry.Owner->QueuedEvents.fetch_sub(1u, std::memory_order_release);
+				continue;
+			}
 			const bool delivered = entry.Owner
 				? _TryDeliverRecordedMidiNow(*destination, entry.Event, *entry.Owner, entry.IsRealtime)
 				: _TryDeliverMidiNow(*destination, entry.Event, entry.IsRealtime);
+			if (!delivered && entry.Owner && entry.Voice.RestoringController)
+			{
+				auto& owner = *entry.Owner;
+				owner.RetryRouteChase = true;
+				// Leave all queued releases in place. Relinquish logical claims
+				// for unheard attacks so only this route can retry next block.
+				if (owner.SuppressAttacksThrough < entry.Sequence)
+				{
+					owner.SuppressAttacksThrough = destination->ScheduleSequence;
+					for (std::size_t i = 0; i < destination->ScheduledCount; ++i)
+					{
+						const auto& queued = destination->Scheduled[i];
+						if (queued.Owner != &owner || !queued.Event.IsNoteOn()) continue;
+						const auto slot = MidiNote::NoteSlot(queued.Event.Channel(), queued.Event.data1);
+						if (!owner.Held.test(slot) || owner.AudibleHeld.test(slot)) continue;
+						owner.Held.reset(slot);
+						--destination->PlaybackOwners[slot];
+					}
+					owner.HasHeld.store(owner.Held.any(), std::memory_order_release);
+				}
+			}
 			// A full block must not cancel the owner's other queued releases.
 			if (!delivered && entry.Event.IsNoteOn() && entry.Owner
 				&& destination->BlockEvents < vst::MidiBlockCapacity::Ordinary)

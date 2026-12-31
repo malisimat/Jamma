@@ -1068,7 +1068,7 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
 		// Reconstruct the transferred route at its first available cursor.
 		if (remaining == numSamples && sink.BeginRouteChase())
 		{
-			if (!restoreControllers && snapshot->IsArpView) ChaseControllers(cursor, *snapshot, sink);
+			if (!restoreControllers && (snapshot->IsArpView || _chaseArpTransition)) ChaseControllers(cursor, *snapshot, sink);
 			ChaseAtCursor(cursor, *snapshot, sink, true);
 			sink.FinishRouteChase();
 		}
