@@ -129,7 +129,8 @@ void CaptureHistory::CompletePump(std::uint32_t deviceSample, bool overflow)
 	});
 }
 
-std::optional<std::uint8_t> CaptureHistory::Replay::PedalFor(const std::string& device, std::uint8_t channel) const
+std::optional<std::uint8_t> CaptureHistory::Replay::PedalFor(const std::string& device, std::uint8_t channel,
+	std::optional<std::uint8_t> ifUnseen) const
 {
 	// Wildcards admit all subsequent events, but multiple independent pedals
 	// have no single unambiguous initial value.
@@ -141,7 +142,7 @@ std::optional<std::uint8_t> CaptureHistory::Replay::PedalFor(const std::string& 
 		if (result) return std::nullopt;
 		result = pedals.Values[channel];
 	}
-	return result;
+	return result ? result : ifUnseen;
 }
 
 std::optional<CaptureHistory::Replay> CaptureHistory::PrepareReplay(std::uint32_t earliest) const

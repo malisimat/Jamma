@@ -250,9 +250,11 @@ ActionResult Station::TriggerOperation::StartCapture()
 	}
 	if (captureMidi)
 	{
+		// An unseen pedal starts up in a new recording. Overdub retains the source state.
+		const auto unseen = overdub ? std::nullopt : std::optional<std::uint8_t>{0u};
 		for (std::size_t i = 0; i < take->MidiLoopDevices().size(); ++i)
 			if (const auto value = replay.PedalFor(take->MidiLoopDevices()[i],
-				static_cast<std::uint8_t>(take->MidiLoopChannels()[i])))
+				static_cast<std::uint8_t>(take->MidiLoopChannels()[i]), unseen))
 				take->SeedMidiPedal(i, *value);
 		for (const auto& entry : replay.Events)
 			if (!overdub || entry.Event.IsControlChange())

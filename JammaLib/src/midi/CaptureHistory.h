@@ -43,7 +43,8 @@ namespace midi
 			std::vector<std::pair<std::string, MidiNoteSnapshot>> Held;
 			std::vector<RecentPhysicalMidi> Events;
 			std::vector<std::pair<std::string, Pedals>> Sustain;
-			std::optional<std::uint8_t> PedalFor(const std::string& device, std::uint8_t channel) const;
+			std::optional<std::uint8_t> PedalFor(const std::string& device, std::uint8_t channel,
+				std::optional<std::uint8_t> ifUnseen = std::nullopt) const;
 		};
 		void Observe(const MidiEvent& event, const std::string& deviceName, float sampleRate, bool channelAllowed);
 		void CompletePump(std::uint32_t deviceSample, bool overflow);

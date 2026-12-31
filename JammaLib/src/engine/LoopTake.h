@@ -917,7 +917,7 @@ namespace engine
 		std::vector<unsigned int> _midiLoopChannels;
 		std::vector<std::string> _midiLoopDevices;
 		// Capture owner only, under _midiCaptureMutex; reset with recording state.
-		std::vector<midi::MidiLoop::SeededCaptureNotes> _midiRecordSeededHeld;
+		std::vector<midi::MidiLoop::CaptureSeed> _midiRecordSeeds;
 		// Job-thread-owned sample origin for an unseeded first MIDI take.
 		std::optional<std::uint32_t> _midiRecordStartSample;
         // Capture mutex/job owner owns provisional events and close intent. Callback

@@ -1,5 +1,6 @@
 #include "engine/FreezeOperation.h"
 #include "StationMidiInstrumentTestSupport.h"
+#include "../midi/MidiTestSinks.h"
 
 #include "../../TestPaths.h"
 #include <filesystem>
@@ -1283,6 +1284,7 @@ TEST(CaptureHistory, RewindsPedalsPerSourceWithoutRewindingControllerNumbersAsNo
 	EXPECT_EQ(86u, replay->PedalFor("A", 2u));
 	EXPECT_EQ(19u, replay->PedalFor("B", 2u));
 	EXPECT_FALSE(replay->PedalFor("", 2u));
+	EXPECT_FALSE(replay->PedalFor("", 2u, 0u));
 	EXPECT_FALSE(replay->PedalFor("A", 1u));
 	ASSERT_EQ(2u, replay->Events.size());
 	EXPECT_EQ("B", replay->Events.front().Device);
@@ -1312,6 +1314,7 @@ TEST(StationMidiInstrument, ControllerHistoryAndIngressShareStreamWindowAndPrese
 	ASSERT_FALSE(station->GetLoopTakes().empty());
 	auto take = station->GetLoopTakes().back();
 	station->ObservePhysicalMidiForRecording({120u, 0xb2u, 64u, 22u}, "Keys");
+	station->ObservePhysicalMidiForRecording({120u, 0xb1u, 64u, 127u}, "Keys");
 	station->ObservePhysicalMidiForRecording({121u, 0xb3u, 123u, 0u}, "Keys");
 	take->Play(0u, 128u, 0u);
 	station->ObservePhysicalMidiForRecording({228u, 0xb2u, 64u, 127u}, "Keys");
@@ -1329,6 +1332,18 @@ TEST(StationMidiInstrument, ControllerHistoryAndIngressShareStreamWindowAndPrese
 		EXPECT_EQ(i == 0 ? 92u : i == 5 ? 22u : 33u, events[i].data2);
 	}
 	EXPECT_EQ(1u, take->GetMidiLoops().at(3u)->EventCount());
+	EXPECT_EQ(0u, take->GetMidiLoops().at(0u)->EventCount());
+	// The first observed press stays down through the end, but not across the recorded start.
+	test::MidiLoopCapturingSink playback;
+	take->GetMidiLoops().at(1u)->ReadBlock(0u, 129u, playback);
+	ASSERT_EQ(3u, playback.events.size());
+	for (const auto& event : playback.events) EXPECT_TRUE(event.IsSustain());
+	EXPECT_EQ(0u, playback.events[0].sampleOffset);
+	EXPECT_EQ(0u, playback.events[0].data2);
+	EXPECT_EQ(20u, playback.events[1].sampleOffset);
+	EXPECT_EQ(127u, playback.events[1].data2);
+	EXPECT_EQ(128u, playback.events[2].sampleOffset);
+	EXPECT_EQ(0u, playback.events[2].data2);
 	midi::MidiLoop::ExportState saved;
 	ASSERT_TRUE(loop->SnapshotForExport(saved));
 	for (const auto& lane : saved.AutomationLanes) EXPECT_EQ(0u, lane.PointCount);

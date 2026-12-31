@@ -310,10 +310,26 @@ bool MidiLoop::MapRecordedCaptureSamples(const audio::PlaybackRateHistory& histo
 }
 
 void MidiLoop::PrepareRecordedCapture(std::uint32_t length, std::uint8_t channel,
-	const SeededCaptureNotes& seeded, std::optional<std::int64_t> rotation, bool preserveSeededRetriggers)
+	const CaptureSeed& seed, std::optional<std::int64_t> rotation, bool preserveSeededRetriggers)
 {
 	if (_state != MidiLoopState::Recording)
 		return;
+
+	// Circular chase would otherwise carry the final pedal down into the
+	// recorded start. Leave unused channels and real sample-zero events alone.
+	if (seed.PedalUp)
+	{
+		auto firstPedal = length;
+		for (std::size_t i = 0u; i < _eventCount; ++i)
+		{
+			const auto& event = _events[i];
+			if (event.IsSustain() && event.Channel() == channel)
+				firstPedal = (std::min)(firstPedal, event.sampleOffset);
+		}
+		if (firstPedal > 0u && firstPedal < length
+			&& RecordEvent({0u, static_cast<std::uint8_t>(0xb0u | channel), 64u, 0u}))
+			std::rotate(_events.begin(), _events.begin() + _eventCount - 1u, _events.begin() + _eventCount);
+	}
 
 	const auto end = std::copy_if(_events.begin(), _events.begin() + _eventCount, _completionScratch.begin(),
 		[length, channel](const MidiEvent& event) {
@@ -322,8 +338,8 @@ void MidiLoop::PrepareRecordedCapture(std::uint32_t length, std::uint8_t channel
 		});
 	MidiNote::SortMidiEvents(_completionScratch.data(), static_cast<std::size_t>(end - _completionScratch.begin()));
 
-	std::array<std::uint8_t, SeededCaptureNotes{}.size()> heldVelocity{};
-	auto heldThroughout = seeded;
+	std::array<std::uint8_t, CaptureSeed{}.Notes.size()> heldVelocity{};
+	auto heldThroughout = seed.Notes;
 	for (auto event = _completionScratch.begin(); event != end; ++event)
 	{
 		const auto note = event->data1 & 0x7fu;
@@ -340,7 +356,7 @@ void MidiLoop::PrepareRecordedCapture(std::uint32_t length, std::uint8_t channel
 	{
 		if (!heldVelocity[note])
 			heldThroughout.reset(note);
-		else if (!heldThroughout.test(note) && !(preserveSeededRetriggers && seeded.test(note)))
+		else if (!heldThroughout.test(note) && !(preserveSeededRetriggers && seed.Notes.test(note)))
 			RecordEvent(MidiEvent::MakeNoteOff(length - 1u, channel, note).WithFlags(MidiEvent::BoundaryHeld));
 	}
 

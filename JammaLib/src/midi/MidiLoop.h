@@ -346,10 +346,14 @@ namespace midi
 		// MIDI owner only, before EndRecord: select physical [0,L), then rotate
 		// complete note endpoints into content coordinates. No publication occurs.
 		bool NormalizeTriggerCapture(std::uint32_t loopLengthSamps, std::int64_t rotation);
-		using SeededCaptureNotes = std::bitset<128u>;
-		// Capture owner only. Complete the raw note boundaries before publishing playback.
+		struct CaptureSeed
+		{
+			std::bitset<128u> Notes;
+			bool PedalUp = false;
+		};
+		// Capture owner only. Complete the raw boundaries before publishing playback.
 		void PrepareRecordedCapture(std::uint32_t length, std::uint8_t channel,
-			const SeededCaptureNotes& seeded, std::optional<std::int64_t> rotation, bool preserveSeededRetriggers);
+			const CaptureSeed& seed, std::optional<std::int64_t> rotation, bool preserveSeededRetriggers);
 		// Finalize the recording with an explicit loop length in samples and transition
 		// to Playing. Events whose offset >= loopLengthSamps are kept in storage but will
 		// not be emitted (they are outside the playable window).

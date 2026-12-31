@@ -209,7 +209,7 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 		_midiLoopChannels = std::move(edit.Channels);
 		_midiLoopDevices = std::move(edit.Devices);
 		_midiStreamRacks = std::move(edit.Racks);
-		_midiRecordSeededHeld.clear();
+		_midiRecordSeeds.clear();
 		_midiOverdubSession.Reset();
 		_midiLoopSnapshot.store(std::move(edit.MidiSnapshot));
 	}
