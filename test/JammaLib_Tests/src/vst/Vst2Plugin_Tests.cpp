@@ -22,6 +22,7 @@
 #include "vst/IVstPlugin.h"
 #include "vst/VstChain.h"
 #include <string_view>
+#include <thread>
 
 namespace vst
 {
@@ -71,6 +72,7 @@ protected:
 		int MidiCalls = 0;
 		std::array<bool, 4> Connected{};
 		bool EmitsMidi = false;
+		bool GrowOnMidi = false;
 		float Audio = 0.0f;
 		std::array<VstMidiEvent, 16> Received{};
 		std::size_t ReceivedCount = 0;
@@ -98,6 +100,11 @@ protected:
 			if (opcode == effProcessEvents)
 			{
 				++self.MidiCalls;
+				if (self.GrowOnMidi)
+				{
+					api->numInputs = 4;
+					vst::Vst2PluginTestAccess::IoChanged(api);
+				}
 				const auto* events = static_cast<const VstEvents*>(data);
 				const auto* entries = reinterpret_cast<VstEvent* const*>(
 					static_cast<const char*>(data) + offsetof(VstEvents, events));
@@ -268,18 +275,89 @@ TEST_F(Vst2PluginCompatibility, PreservesAudioEffectsAndZeroInputInstruments)
 TEST_F(Vst2PluginCompatibility, AcceptsLatencyNotificationButRejectsUnpreparedPinGrowth)
 {
 	Effect effect;
+	effect.Api.initialDelay = 32;
 	vst::Vst2Plugin plugin;
 	ASSERT_TRUE(vst::Vst2PluginTestAccess::Open(plugin, effect.Api));
 	ASSERT_TRUE(vst::Vst2PluginTestAccess::LoadPrepared(plugin));
-	for (auto delay : {512, 64, 0})
+	EXPECT_EQ(plugin.GetLatencySamples(), 32);
+	for (auto delay : {512, 64, -1, 0})
 	{
+		const auto previous = plugin.GetLatencySamples();
 		effect.Api.initialDelay = delay;
-		EXPECT_TRUE(vst::Vst2PluginTestAccess::IoChanged(&effect.Api));
+		EXPECT_EQ(plugin.GetLatencySamples(), previous);
+		std::thread notifier([&] { EXPECT_TRUE(vst::Vst2PluginTestAccess::IoChanged(&effect.Api)); });
+		notifier.join();
 		EXPECT_EQ(plugin.GetLatencySamples(), delay);
 	}
 	effect.Api.numInputs = 4;
 	EXPECT_FALSE(vst::Vst2PluginTestAccess::IoChanged(&effect.Api));
 	effect.Api.numInputs = 2;
+}
+
+TEST_F(Vst2PluginCompatibility, RejectsPinGrowthDuringMidiDispatchBeforeCallingDsp)
+{
+	Effect effect;
+	effect.GrowOnMidi = true;
+	effect.Api.initialDelay = 64;
+	vst::Vst2Plugin plugin;
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::Open(plugin, effect.Api));
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::LoadPrepared(plugin));
+	plugin.BeginMidiBlock(0, 2);
+	ASSERT_TRUE(plugin.TrySendMidiEvent(midi::MidiEvent::MakeNoteOn(0u, 0u, 60u, 100u), false));
+	float left[]{1.f, 2.f}, right[]{3.f, 4.f};
+	float* pair[]{left, right};
+	plugin.ProcessBlockMulti(pair, 2, 2);
+	EXPECT_EQ(effect.MidiCalls, 1);
+	EXPECT_EQ(effect.ProcessCalls, 0);
+	EXPECT_FALSE(plugin.MidiBlockWasProcessed());
+	EXPECT_FALSE(plugin.IsBypassed()); // Parking does not change the saved bypass preference.
+	EXPECT_EQ(plugin.GetLatencySamples(), 0);
+	EXPECT_EQ(left[0], 1.f);
+	EXPECT_EQ(right[1], 4.f);
+	effect.Api.numInputs = 2;
+	ASSERT_TRUE(vst::Vst2PluginTestAccess::IoChanged(&effect.Api));
+	EXPECT_FALSE(plugin.IsBypassed());
+	EXPECT_EQ(plugin.GetLatencySamples(), 64);
+}
+
+TEST_F(Vst2PluginCompatibility, ProgramRackRequiresTwoDeclaredInputsAndRevalidatesOnShrink)
+{
+	for (const auto width : {0, 1, 2})
+	{
+		SCOPED_TRACE(width);
+		Effect effect;
+		effect.Api.numInputs = width;
+		effect.Api.processReplacing = [](AEffect* api, float** inputs, float** outputs, VstInt32 frames)
+		{
+			++static_cast<Effect*>(api->user)->ProcessCalls;
+			for (VstInt32 pin = 0; pin < api->numInputs; ++pin)
+				for (VstInt32 frame = 0; frame < frames; ++frame)
+					outputs[pin][frame] = 2.f * inputs[pin][frame];
+		};
+		auto plugin = std::make_shared<vst::Vst2Plugin>();
+		ASSERT_TRUE(vst::Vst2PluginTestAccess::Open(*plugin, effect.Api));
+		ASSERT_TRUE(vst::Vst2PluginTestAccess::LoadPrepared(*plugin));
+		vst::VstChain chain;
+		chain.AddPlugin(plugin);
+		float left[] = {0.f}, right[] = {0.25f};
+		float* pair[] = {left, right};
+		if (width == 2)
+		{
+			ASSERT_EQ(chain.ProgramLatency(), 0u);
+			ASSERT_EQ(chain.ProcessProgram(pair, 1u, {}, 0u), vst::VstChain::ProgramResult::Complete);
+			EXPECT_FLOAT_EQ(left[0], 0.f);
+			EXPECT_FLOAT_EQ(right[0], 0.5f);
+			effect.Api.numInputs = 1;
+			ASSERT_TRUE(vst::Vst2PluginTestAccess::IoChanged(&effect.Api));
+		}
+		EXPECT_FALSE(plugin->StereoEffect());
+		EXPECT_FALSE(chain.ProgramLatency());
+		right[0] = 0.25f;
+		EXPECT_EQ(chain.ProcessProgram(pair, 1u, {}, 0u), vst::VstChain::ProgramResult::Invalid);
+		EXPECT_FLOAT_EQ(left[0], 0.f);
+		EXPECT_FLOAT_EQ(right[0], 0.25f);
+		EXPECT_EQ(effect.ProcessCalls, width == 2 ? 1 : 0);
+	}
 }
 
 TEST_F(Vst2PluginCompatibility, StereoEffectWithAuxiliaryInputsUsesSilentDisconnectedSidechain)

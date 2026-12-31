@@ -137,17 +137,9 @@ namespace vst
 #endif
 		}
 
-		// AEffect::initialDelay is only meaningful once the plugin is loaded;
-		// _effect is set up on the non-RT thread during Load() and never
-		// reassigned afterwards, so a plain read here is safe from the audio
-		// thread (matches the existing GetParameter/IsLoaded pattern).
 		int GetLatencySamples() const noexcept override
 		{
-#ifdef JAMMA_VST2_ENABLED
-			return (_isLoaded && _effect && _audioProcessingSupported && !_midiOnly) ? static_cast<int>(_effect->initialDelay) : 0;
-#else
-			return 0;
-#endif
+			return _declaredInputs.load(std::memory_order_acquire) < 0 ? 0 : _latencySamples.load(std::memory_order_acquire);
 		}
 
 		// Capture or restore the plugin's full state as an opaque byte blob.
@@ -201,7 +193,7 @@ namespace vst
 		static VstIntPtr __cdecl HostCallback(AEffect* effect, VstInt32 opcode,
 			VstInt32 index, VstIntPtr value, void* ptr, float opt);
 		void DispatchPendingMidiEvents() noexcept;
-		void ProcessReplacing(int32_t numSamples) noexcept;
+		bool ProcessReplacing(int32_t numSamples, int32_t inputs) noexcept;
 		VstIntPtr CapturePluginMidi(const VstEvents* events) noexcept;
 		int32_t _captureMidiSamples = 0;
 
@@ -213,6 +205,7 @@ namespace vst
 		// it as a fallback when PreInit() was skipped.
 		bool _InstantiateEffect(const std::wstring& path);
 		bool _OpenEffect(const std::wstring& path);
+		bool _PublishAudioConfiguration(const AEffect& effect) noexcept;
 
 		AEffect* _effect;
 			ReservedMidiEvents<VstMidiEvent, MaxMidiEventsPerBlock> _midiEvents;
@@ -253,5 +246,10 @@ namespace vst
 		int32_t _inputChannels;
 		int32_t _outputChannels;
 		int32_t _requestedChannels;
+		int32_t _preparedInputs = 0;
+		// SDK pin counts exclude scratch padding. A negative value parks an
+		// unprepared layout until a valid configuration is reported again.
+		std::atomic<int32_t> _declaredInputs{-1};
+		std::atomic<int> _latencySamples{0};
 	};
 }
