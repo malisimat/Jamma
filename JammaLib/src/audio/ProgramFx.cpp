@@ -204,7 +204,7 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 	const auto reported = chain->ProgramLatency();
 	if (!reported || (*reported && !format.Channels && !format.Drained)) return false;
 	const auto latency = format.Channels < 2 ? 0u : *reported;
-	const auto partner = !pairing && _partner && format.Drained ? _partner->Current() : nullptr;
+	const auto partner = !pairing && _partner ? _partner->Current() : nullptr;
 	const bool matchingPartner = partner && partner->Rate == rate && partner->Block == block &&
 		partner->Delay && partner->Delay->Channels == format.Channels;
 	if (matchingPartner) format.OtherDelay = _partner->Latency();
@@ -231,8 +231,12 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 		{
 			const auto available = _HistoryFrames(format.Channels) - 2u;
 			const auto limit = std::min(PlaybackDelay::MaxDelaySamps, rate / 2);
+			// A first live installation cannot reclaim its peer's spare history,
+			// even when the peer has since reported a much shorter delay.
+			const auto occupied = matchingPartner && !format.Drained ? partner->Delay->Capacity : format.OtherDelay;
+			if (occupied > available || latency > available - occupied) return false;
 			const auto reserve = _partner
-				? std::clamp(_serial ? available - available / 2 : available / 2, latency, available - format.OtherDelay)
+				? std::clamp(_serial ? available - available / 2 : available / 2, latency, available - occupied)
 				: available;
 			try
 			{
@@ -240,7 +244,7 @@ bool ProgramFx::_Prepare(std::shared_ptr<vst::VstChain> chain, unsigned rate, un
 				// A drained structural edit can repartition a wide device's shared reserve.
 				// Live edits with an existing history always reuse it.
 				const auto partnerCapacity = std::min(limit, available - reserve);
-				if (matchingPartner && partner->Delay->Capacity != partnerCapacity)
+				if (matchingPartner && format.Drained && partner->Delay->Capacity != partnerCapacity)
 				{
 					Alignment resized(format.OtherDelay, format.Channels, partnerCapacity);
 					*partner->Delay = std::move(resized);

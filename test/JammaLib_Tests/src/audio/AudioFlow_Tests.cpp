@@ -4543,6 +4543,17 @@ TEST(AudioCallbackRealtime, WideProgramHistorySharesBudgetIncludingBothRingFrame
 	ASSERT_TRUE(host.Fx.Publish(fxChain, rate, frames, {channels, true}));
 	EXPECT_LE(stored(), 32u * 1024u * 1024u);
 	EXPECT_EQ(host.GetStreamParams().ProgramDelay, available);
+
+	// The first live Master edit cannot borrow the unused portion of the
+	// send history after an asymmetric send shrinks its reported delay.
+	host.Master.ClearAfterDrain();
+	wet->Reported = 0;
+	ASSERT_TRUE(host.Fx.BeginPair(channels, frames, rate, frames, 2u * frames));
+	ASSERT_EQ(host.Fx.Latency(), 0u);
+	auto firstLiveMaster = std::make_shared<vst::VstChain>();
+	firstLiveMaster->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+	ASSERT_TRUE(host.Master.Publish(firstLiveMaster, rate, frames, {channels, false}));
+	EXPECT_LE(stored(), 32u * 1024u * 1024u);
 }
 
 TEST(AudioCallbackRealtime, FxReturnFadesAudiblyAfterPrimeEndsMidBlock)
