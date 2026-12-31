@@ -4142,6 +4142,13 @@ static std::shared_ptr<engine::LoopTake> AddCompletedSourceChoiceTake(const std:
 	return take;
 }
 
+class RoutingStereoEffect final : public test::InertVstPlugin
+{
+public:
+	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+	unsigned int HostedChannelCount() const noexcept override { return 2; }
+};
+
 TEST_F(SceneRoutingIntegrationTest, OrderedStationAndSelectionSendsAdmitOneHierarchyPath)
 {
 	using Access = engine::SourceLossIntegrationTestAccess;
@@ -4173,7 +4180,7 @@ TEST_F(SceneRoutingIntegrationTest, OrderedStationAndSelectionSendsAdmitOneHiera
 		else take->Select();
 		auto& fx = Access::Program(*scene).Fx;
 		auto chain = std::make_shared<vst::VstChain>();
-		chain->AddSlot(std::make_shared<test::InertVstPlugin>());
+		chain->AddSlot(std::make_shared<RoutingStereoEffect>());
 		ASSERT_TRUE(fx.Publish(chain, 48000u, 128u));
 		fx.Configuration.FollowDepth = true;
 		fx.Configuration.Controls["parent"] = {Job::FixedSend, 0.f, 1.f, 0u, {}, {}, {}, "station", station->Id()};
