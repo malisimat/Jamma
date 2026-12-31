@@ -36,6 +36,9 @@ namespace midi
 		struct MidiDestination
 		{
 			std::shared_ptr<vst::IVstPlugin> Plugin;
+			unsigned int BlockEvents = 0; // Callback-only, shared by every binding and PDC drain.
+			std::atomic<bool> Overloaded{false};
+			bool Send(const MidiEvent& event, bool realtime) noexcept;
 			unsigned int RenderChannels = 0u; // Immutable captured hosted width.
 			std::bitset<midi::MidiNote::TotalNoteSlots> LiveHeld;
 			std::bitset<midi::MidiNote::TotalNoteSlots> ArpHeld, DirectHeld;

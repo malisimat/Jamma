@@ -850,6 +850,41 @@ public:
 		}
 	}
 
+	static void CheckSharedInstrumentBudget(unsigned delay)
+	{
+		PreparedState state;
+		auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+		plugin->Load(L"", 48000.f, 4096u, 2u);
+		auto dest = std::make_shared<MidiDestination>();
+		dest->Plugin = plugin;
+		dest->ActiveCompensationDelaySamps = delay;
+		state.MidiDestinations.push_back(dest);
+		for (unsigned i = 0; i < 2; ++i)
+		{
+			auto binding = std::make_shared<MidiPlaybackBinding>();
+			binding->Take = MakeMidiTake(std::to_string(i));
+			binding->Loop = std::make_shared<midi::MidiLoop>();
+			binding->Destination = dest;
+			state.MidiPlaybackRoutes.push_back({binding});
+		}
+		CompleteFixtureTopology(state);
+		MidiPlaybackSink output(state);
+		for (unsigned tick = 0; tick < 11; ++tick)
+			for (unsigned i = 0; i < 2; ++i)
+				for (unsigned rank = 0; rank < 11; ++rank)
+				{
+					const auto pitch = static_cast<std::uint8_t>(36 + i * 11 + rank);
+					output.TryOnEvent(i, tick % 2 ? MidiEvent::MakeNoteOff(tick * 300, 0, pitch)
+						: MidiEvent::MakeNoteOn(tick * 300, 0, pitch, 90));
+				}
+		_DrainScheduledMidi(state, 0, 4096);
+		EXPECT_TRUE(dest->Overloaded.load());
+		EXPECT_EQ(104, std::count_if(plugin->Events.begin(), plugin->Events.end(),
+			[](const auto& e) { return e.IsNoteOn(); }));
+		EXPECT_LE(plugin->Events.size(), 256u);
+		EXPECT_FALSE(dest->PluginHeld.any());
+	}
+
 	static void CheckArpBypassWithDelayedPedalTail()
 	{
 		PreparedState state;
@@ -1965,4 +2000,10 @@ TEST(StationMidiInstrument, CapturedMidiRackOnlyBindsItsStreamAndWaitsForLiveRel
 	EXPECT_EQ(60u, instrument->Events[0].data1);
 	EXPECT_EQ(62u, instrument->Events[1].data1);
 	delivery.ClearAfterReadersStopped();
+}
+
+TEST(StationMidiInstrument, SharedMidiBudgetReservesReleasesForTwoStreamsIncludingDelayedEvents)
+{
+	PlaybackReviewDelivery::CheckSharedInstrumentBudget(0);
+	PlaybackReviewDelivery::CheckSharedInstrumentBudget(50);
 }

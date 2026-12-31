@@ -117,7 +117,7 @@ namespace engine
 		bool HasFrozenRack() const;
 		void SetArpReservation(const std::shared_ptr<midi::ArpReservation>& reservation) { _arpReservation = reservation; }
 		bool FrozenMidiInput(const midi::MidiLoop& stream) const;
-		std::string MidiDestinationNames(const midi::MidiLoop& stream, unsigned channel) const;
+		bool ConsumeMidiOverload() const;
 		bool IsMuted() const override { return RetainedMuted(); }
 		bool RetainedMuted() const noexcept { return _retainedMute->load(std::memory_order_acquire); }
 		void SetRetainedMuted(bool muted) noexcept { _retainedMute->store(muted, std::memory_order_release); }

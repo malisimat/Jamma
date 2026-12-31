@@ -182,7 +182,7 @@ namespace vst
 		// Immutable while published, reset only after audio retirement in Unload.
 		bool _audioProcessingSupported = true;
 #ifdef JAMMA_VST2_ENABLED
-			static constexpr size_t MaxMidiEventsPerBlock = 256u;
+			static constexpr size_t MaxMidiEventsPerBlock = MidiBlockCapacity::Total;
 			struct MidiEventBlock
 			{
 				VstInt32 numEvents;

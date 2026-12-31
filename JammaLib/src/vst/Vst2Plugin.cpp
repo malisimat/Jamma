@@ -549,10 +549,7 @@ bool Vst2Plugin::TrySendMidiEvent(const midi::MidiEvent& event,
 	const bool inWindow = position == midi::MidiBlockSamplePosition::Due;
 	if (!inWindow && !isRealtime) return false;
 	// Keep capacity for releases without evicting an already accepted attack.
-	constexpr auto ReservedReleases = 64u;
-	if (_midiEvents.NormalCount() >= MaxMidiEventsPerBlock
-		|| (!event.IsNoteOff() && _midiEvents.NormalCount() >= MaxMidiEventsPerBlock - ReservedReleases))
-		return false;
+	if (!vst::MidiBlockCapacity::Accepts(_midiEvents.NormalCount(), event)) return false;
 
 	VstMidiEvent midiEvent{};
 	midiEvent.type = kVstMidiType;

@@ -1,4 +1,5 @@
 #include "../vst/IVstPlugin.h"
+#include "../vst/ReservedMidiEvents.h"
 #include "MidiLoop.h"
 #include <stdexcept>
 #include <limits>
@@ -2601,7 +2602,7 @@ bool MidiLoop::FitsDeliveryBudget(const PlaybackSnapshot& view, std::uint32_t wi
 	const auto count = times.size();
 	// VST queues have 256 events, 64 reserved releases. Leave headroom
 	// for an eleven-note chase and retirement before accepting a new image.
-	constexpr unsigned available = 256 - 64 - 22;
+	constexpr unsigned available = vst::MidiBlockCapacity::Ordinary - 22;
 	if (controllers.count() > available) return false;
 	const auto limit = available - controllers.count();
 	const auto whole = window / length * count;

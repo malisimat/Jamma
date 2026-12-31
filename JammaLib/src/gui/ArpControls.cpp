@@ -427,6 +427,8 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 	for (const auto& station : stations)
 	{
 		if (!station || station->IsRemote()) continue;
+		if (station->ConsumeMidiOverload())
+			Notify(station->Name() + " MIDI overload - reduce notes or use a coarser DIV");
 		auto& arp = station->LiveArpeggiator();
 		const auto current = arp.Settings();
 		const auto route = std::ranges::find_if(_live, [&](const Target& t) { return t.Bus.lock() == station; });

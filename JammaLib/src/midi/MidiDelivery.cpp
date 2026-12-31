@@ -1,4 +1,5 @@
 #include "MidiDelivery.h"
+#include "../vst/ReservedMidiEvents.h"
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -351,7 +352,11 @@ bool MidiDelivery::_TryDeliverMidi(MidiDestination& destination, const MidiEvent
 	const bool release = event.IsNoteOff() || (event.MessageType() == 0xb0u && event.data1 == 64u && event.data2 < 64u);
 	if (count >= MidiDestination::ScheduledCapacity
 		|| (!release && count >= MidiDestination::ScheduledCapacity
-			- MidiDestination::ScheduledReleaseReserve)) return false;
+			- MidiDestination::ScheduledReleaseReserve))
+	{
+		destination.Overloaded.store(true, std::memory_order_relaxed);
+		return false;
+	}
 	MidiDestination::ScheduledMidi entry;
 	entry.Event = event;
 	entry.Voice = voice;
@@ -763,6 +768,18 @@ bool MidiDelivery::_TryDeliverRecordedMidiNow(MidiDestination& destination, cons
 	return true;
 }
 
+bool MidiDelivery::MidiDestination::Send(const MidiEvent& event, bool realtime) noexcept
+{
+	if (!vst::MidiBlockCapacity::Accepts(BlockEvents, event))
+	{
+		Overloaded.store(true, std::memory_order_relaxed);
+		return false;
+	}
+	if (!Plugin->TrySendDirectMidiEvent(event, realtime)) return false;
+	++BlockEvents;
+	return true;
+}
+
 bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEvent& event,
 	bool isRealtime) noexcept
 {
@@ -774,7 +791,7 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 	// order. Reject its attack if the old release still cannot be accepted.
 	if (sustain && event.data2 >= 64u && destination.PendingSustainRelease.test(event.Channel()))
 	{
-		if (!destination.Plugin->TrySendDirectMidiEvent({event.sampleOffset, event.status, 64u, 0u}, true)) return false;
+		if (!destination.Send({event.sampleOffset, event.status, 64u, 0u}, true)) return false;
 		destination.PendingSustainRelease.reset(event.Channel());
 		destination.PluginSustain.reset(event.Channel());
 	}
@@ -782,13 +799,13 @@ bool MidiDelivery::_TryDeliverMidiNow(MidiDestination& destination, const MidiEv
 	{
 		const auto release = MidiEvent::MakeNoteOff(event.sampleOffset, event.Channel(), event.data1,
 			destination.PendingReleaseVelocity[slot]);
-		if (!destination.Plugin->TrySendDirectMidiEvent(release, true)) return false;
+		if (!destination.Send(release, true)) return false;
 		destination.PendingReleaseVelocity[slot] = 0u;
 		destination.PendingReleases.reset(slot);
 		destination.PluginHeld.reset(slot);
 		destination.BlockTouched.set(slot);
 	}
-	if (!destination.Plugin->TrySendDirectMidiEvent(event, isRealtime))
+	if (!destination.Send(event, isRealtime))
 	{
 		if (sustain && event.data2 < 64u)
 		{
@@ -840,7 +857,7 @@ void MidiDelivery::_DrainPendingMidiReleases(const PreparedState& state, std::ui
 				const auto release = MidiEvent::MakeNoteOff(sample,
 					static_cast<std::uint8_t>(slot / 128u), static_cast<std::uint8_t>(slot % 128u),
 					destination->PendingReleaseVelocity[slot]);
-				if (!destination->Plugin->TrySendDirectMidiEvent(release, true)) break;
+				if (!destination->Send(release, true)) break;
 				destination->PendingReleaseVelocity[slot] = 0u;
 				destination->PendingReleases.reset(slot);
 				destination->PluginHeld.reset(slot);
@@ -1155,6 +1172,7 @@ void MidiDelivery::ProcessBlock(const PreparedState& state,
 	for (auto index = 0u; index < state.MidiDestinations.size(); ++index)
 	{
 		const auto& destination = state.MidiDestinations[index];
+		destination->BlockEvents = 0;
 		// A preceding callback can finish retiring a processor after its
 		// revival has already been prepared. Re-arm retirement on adoption.
 		if (destination->RetirementReleased.load(std::memory_order_relaxed))
