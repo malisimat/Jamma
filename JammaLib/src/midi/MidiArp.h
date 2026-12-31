@@ -10,6 +10,10 @@ namespace midi
 	{
 		std::uint16_t Mask = 0;
 		std::array<std::uint8_t, 11> Velocity{};
+		// Zero follows the phrase gate. Overrides belong to a single rank.
+		std::array<std::uint8_t, 11> Gate{};
+		unsigned GateAt(unsigned rank, unsigned fallback) const noexcept { return Gate[rank] ? Gate[rank] : fallback; }
+		bool HasOverrides() const noexcept;
 		bool Valid() const noexcept;
 		bool operator==(const ArpStep&) const = default;
 	};
@@ -26,6 +30,8 @@ namespace midi
 		unsigned FirstCellDelay = 0;
 		bool Valid() const noexcept;
 		bool operator==(const ArpPattern&) const = default;
+		bool HasOverrides() const noexcept;
+		void CycleGate() noexcept;
 	};
 
 	struct ArpLesson
@@ -36,7 +42,7 @@ namespace midi
 		bool Rest = false;
 		bool Invalid() const noexcept { return Rest && Pending.Mask; }
 		void Accept(MidiEvent event) noexcept;
-		bool ToggleCell(unsigned column, unsigned row) noexcept;
+		bool ToggleCell(unsigned column, unsigned row, bool cycleGate = false) noexcept;
 		void Undo() noexcept;
 		ArpPattern Finish() const noexcept;
 

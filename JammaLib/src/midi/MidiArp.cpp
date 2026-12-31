@@ -1,13 +1,35 @@
 #include "MidiArp.h"
 #include <cmath>
+#include <algorithm>
 
 using namespace midi;
+
+bool ArpStep::HasOverrides() const noexcept
+{
+	return std::ranges::any_of(Gate, [](auto gate) { return gate != 0; });
+}
+
+bool ArpPattern::HasOverrides() const noexcept
+{
+	for (unsigned i = 0; i < Count && i < Steps.size(); ++i)
+		if (Steps[i].HasOverrides()) return true;
+	return false;
+}
+
+void ArpPattern::CycleGate() noexcept
+{
+	Gate = Gate % 100 + 25;
+	for (auto& step : Steps) step.Gate.fill(0);
+}
 
 bool ArpStep::Valid() const noexcept
 {
 	if (Mask >= 2048) return false;
 	for (unsigned i = 0; i < Velocity.size(); ++i)
+	{
 		if (Velocity[i] > 127 || (Velocity[i] != 0) != ((Mask & (1u << i)) != 0)) return false;
+		if (Gate[i] && (!Velocity[i] || (Gate[i] != 25 && Gate[i] != 50 && Gate[i] != 100))) return false;
+	}
 	return true;
 }
 
@@ -48,7 +70,7 @@ void ArpLesson::Accept(MidiEvent event) noexcept
 	}
 }
 
-bool ArpLesson::ToggleCell(unsigned column, unsigned row) noexcept
+bool ArpLesson::ToggleCell(unsigned column, unsigned row, bool cycleGate) noexcept
 {
 	// Row zero writes a rest. Never move a shape still held on the keyboard.
 	if (column >= Draft.Steps.size() || row > Pending.Velocity.size() ||
@@ -56,10 +78,16 @@ bool ArpLesson::ToggleCell(unsigned column, unsigned row) noexcept
 	Draft.Count = std::max(Draft.Count, column + 1);
 	auto& step = Draft.Steps[column];
 	if (!row) step = {};
+	else if (cycleGate && step.Velocity[row - 1])
+	{
+		const auto gate = step.GateAt(row - 1, Draft.Gate);
+		step.Gate[row - 1] = gate == 25 ? 50 : gate == 50 ? 100 : 25;
+	}
 	else
 	{
 		auto& velocity = step.Velocity[row - 1];
 		velocity = velocity ? 0 : 100;
+		step.Gate[row - 1] = 0;
 		step.Mask ^= static_cast<std::uint16_t>(1u << (row - 1));
 	}
 	return true;
@@ -153,8 +181,7 @@ bool ArpCompiler::Compile(const ArpPattern& pattern, const MidiQuantisationSetti
 		const auto start = delay + MidiQuantisation::BoundarySampleAt(k, interval, divisions);
 		if (start >= length) break;
 		const auto next = delay + MidiQuantisation::BoundarySampleAt(k + 1, interval, divisions);
-		const auto gate = std::max<std::int64_t>(1, ((next - start) * pattern.Gate + 50) / 100);
-		const auto end = std::min<std::int64_t>(length, start + gate);
+		const auto end = std::min<std::int64_t>(length, next);
 		while (cursor < source.size() && source[cursor].Event.sampleOffset <= start) apply(source[cursor++]);
 		if (pattern.Retrigger && sounding.none()) { phrase = 0; continue; }
 		const auto& step = pattern.Steps[phrase];
@@ -169,9 +196,11 @@ bool ArpCompiler::Compile(const ArpPattern& pattern, const MidiQuantisationSetti
 				if (const auto velocity = step.Velocity[rank++])
 				{
 					if (voices.size() == 4096) return false;
+					const auto gate = step.GateAt(rank - 1, pattern.Gate);
+					const auto duration = std::max<std::int64_t>(1, ((next - start) * gate + 50) / 100);
 					voices.push_back({MidiEvent::MakeNoteOn(rotate(start + shift),
 						static_cast<std::uint8_t>(ch), static_cast<std::uint8_t>(pitch), velocity),
-						static_cast<std::uint32_t>(end - start), keys[slot].Owner});
+						static_cast<std::uint32_t>(std::min<std::int64_t>(duration, end - start)), keys[slot].Owner});
 				}
 				break;
 			}

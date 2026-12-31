@@ -597,7 +597,7 @@ void ArpControls::GridAction(Tool hit)
 	if (!pattern) return;
 	if (hit.Action == Command::Power) pattern->Enabled = !pattern->Enabled;
 	else if (hit.Action == Command::Retrigger) pattern->Retrigger = !pattern->Retrigger;
-	else if (hit.Action == Command::Gate) pattern->Gate = pattern->Gate % 100 + 25;
+	else if (hit.Action == Command::Gate) pattern->CycleGate();
 	else return;
 	Change(row, pattern);
 }
@@ -785,7 +785,7 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 		}
 		if (_source == Source::None) _lesson.Draft = GridPattern();
 		auto& draft = _lesson.Draft;
-		if ((action.Modifiers & base::Action::MODIFIER_SHIFT) && !_replace)
+		if ((action.Modifiers & base::Action::MODIFIER_ALT) && !_replace)
 		{
 			if (col < draft.Count)
 			{
@@ -796,7 +796,7 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 			}
 			return true;
 		}
-		if (_lesson.ToggleCell(col, row))
+		if (_lesson.ToggleCell(col, row, (action.Modifiers & base::Action::MODIFIER_SHIFT) != 0))
 		{
 			_source = Source::Grid;
 			ApplyCells();
@@ -964,6 +964,14 @@ void ArpControls::DrawLesson(base::DrawContext& ctx, utils::Size2d size)
 				const int d = std::max(1, int(std::round(cell * (.4f + .5f*(velocity-1)/126))));
 				const int cy = y + h*(2*int(r)+3)/24;
 				_art[pending ? 1 : 0]->Paint(ctx, cx-d/2, cy-d/2, d, d, colors[r], alpha, d*.5f);
+				if (step.Gate[r])
+				{
+					// Dot size still shows velocity. A short underline marks a local gate.
+					const int span = std::clamp(w/cols - 2, 4, 28);
+					const int length = std::max(1, span*step.Gate[r]/100);
+					flat.Paint(ctx, cx-span/2, cy-h/24, span, 2, colors[r], .2f, 1);
+					flat.Paint(ctx, cx-span/2, cy-h/24, length, 2, colors[r], .95f, 1);
+				}
 			}
 	}
 }
@@ -1136,7 +1144,7 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 {
 	if (_drag && _drag->Button == 2) return "Velocity " +
 		std::to_string(_drag->Preview.Steps[_drag->Column].Velocity[_drag->Rank]);
-	if (_gridBounds.Contains(cursor)) return "Right-drag a dot for velocity. Shift-click to remove a column";
+	if (_gridBounds.Contains(cursor)) return "Shift-click for length. Right-drag for velocity. Alt-click removes a column";
 	if (Active() && _closeBounds.Contains(cursor))
 		return Viewing() && !_replace ? "Close grid" : "Cancel edits (Esc)";
 	for (const auto& t : _tools)
@@ -1146,7 +1154,8 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 			{
 			case Command::Learn: return t.Step ? "Finish Learn" : "Learn from keyboard";
 			case Command::Power: return t.Step ? "Bypass ARP" : "Enable ARP";
-			case Command::Gate: return "Gate " + std::to_string(t.Step) + "%";
+			case Command::Gate: return (GridPattern().HasOverrides() ? "Mixed gates. Set all to " : "Set all gates to ") +
+				std::to_string(t.Step % 100 + 25) + "%";
 			case Command::Retrigger: return t.Step ? "Restart after release. Click to continue through gaps" :
 				"Continue through gaps. Click to restart after release";
 			case Command::Channel: return t.Step ? "Live MIDI channel " + std::to_string(t.Step) + ". Click for next" :
@@ -1194,9 +1203,12 @@ void ArpControls::DrawTools(base::DrawContext& ctx, utils::Position2d cursor)
 			flat.Paint(ctx,x-1,y,2,8,t.Step ? mint : ink,1);
 			break;
 		case Command::Gate:
+		{
+			const float alpha = GridPattern().HasOverrides() ? .42f : 1.f;
 			for (unsigned i = 0; i < 4; ++i)
-				flat.Paint(ctx,x-8+4*int(i),y-5,3,10,ink,i*25 < t.Step ? 1.f : .2f,1);
+				flat.Paint(ctx,x-8+4*int(i),y-5,3,10,ink,i*25 < t.Step ? alpha : .15f,1);
 			break;
+		}
 		case Command::Retrigger:
 			flat.Paint(ctx,x-7,y-6,2,13,t.Step ? mint : ink,t.Step ? 1.f : .25f);
 			flat.Paint(ctx,x-5,y-1,11,2,ink,1);

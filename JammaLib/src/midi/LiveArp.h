@@ -57,6 +57,8 @@ namespace midi
 		void End(std::uint32_t until, IMidiOutputSink& sink) noexcept;
 
 	private:
+		void ScheduleGates(std::uint32_t start) noexcept;
+		void ReleaseGate(unsigned gate, std::uint32_t sample, IMidiOutputSink& sink) noexcept;
 		void Release(unsigned channel, std::uint32_t sample, IMidiOutputSink& sink, bool all) noexcept;
 		base::PublishedAudioSnapshot<const LiveArpSettings> _settings;
 		decltype(_settings)::Lease _block;
@@ -73,7 +75,7 @@ namespace midi
 		std::uint64_t _active = 0, _playingRevision = 0;
 		double _next = 0, _period = 0;
 		std::uint32_t _start = 0, _cellStart = 0, _cellLength = 0;
-		std::optional<std::uint32_t> _off;
+		std::array<std::optional<std::uint32_t>, 4> _offs{};
 		unsigned _budget = 0;
 	};
 }

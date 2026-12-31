@@ -918,6 +918,65 @@ TEST(LiveArp, CapturePreservesMidCellPositionAndDisarmReleasesAcrossBlocks)
 	EXPECT_EQ(110u, sink.events[3].event.sampleOffset);
 }
 
+TEST(MidiLoop, ArpIndividualGateClickCreatesThenCyclesAndResets)
+{
+	midi::ArpLesson lesson;
+	ASSERT_TRUE(lesson.ToggleCell(0, 2, true));
+	auto& step = lesson.Draft.Steps[0];
+	EXPECT_EQ(2u, step.Mask);
+	EXPECT_EQ(75u, step.GateAt(1, lesson.Draft.Gate));
+	EXPECT_FALSE(step.HasOverrides());
+	for (unsigned gate : {25, 50, 100, 25})
+	{
+		ASSERT_TRUE(lesson.ToggleCell(0, 2, true));
+		EXPECT_EQ(gate, step.Gate[1]);
+		EXPECT_EQ(100, step.Velocity[1]);
+	}
+	lesson.Draft.CycleGate();
+	EXPECT_FALSE(lesson.Draft.HasOverrides());
+	EXPECT_EQ(100u, step.GateAt(1, lesson.Draft.Gate));
+	ASSERT_TRUE(lesson.ToggleCell(0, 2, true));
+	ASSERT_TRUE(lesson.ToggleCell(0, 2));
+	EXPECT_FALSE(step.HasOverrides());
+	EXPECT_EQ(0u, step.Mask);
+}
+
+TEST(LiveArp, StackedStrikesReleaseSeparatelyAndMatchCompiledPlayback)
+{
+	midi::LiveArp player;
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.Pattern.Count = 1;
+	settings.Pattern.Steps[0] = {15, {80, 90, 100, 110}, {25, 50, 0, 100}};
+	ASSERT_TRUE(settings.Pattern.Valid());
+	player.Set(settings);
+	test::MidiLoopCapturingOutputSink sink;
+	player.Begin({0, 400}, 0, 1, sink);
+	std::vector<midi::ArpCompiler::Input> source;
+	for (std::uint8_t pitch : {60, 62, 64, 67})
+	{
+		const auto on = MidiEvent::MakeNoteOn(0, 0, pitch, 90);
+		source.push_back({on, pitch});
+		ASSERT_TRUE(player.Accept(on, player.InputRevision("Keys", 0), sink));
+	}
+	player.End(60, sink);
+	player.Begin({.15, 400}, 60, 1, sink);
+	player.End(101, sink);
+	ASSERT_GE(sink.events.size(), 8u);
+	MidiQuantisationSettings grid;
+	grid.GrainSamps = 400;
+	std::vector<midi::ArpCompiler::Voice> voices;
+	ASSERT_TRUE(midi::ArpCompiler::Compile(settings.Pattern, grid, 100, 0, source, voices));
+	ASSERT_EQ(4u, voices.size());
+	for (unsigned i = 0; i < 4; ++i)
+	{
+		const auto& off = sink.events[4+i].event;
+		ASSERT_TRUE(off.IsNoteOff());
+		EXPECT_EQ(voices[i].Attack.data1, off.data1);
+		EXPECT_EQ((i+1)*25, off.sampleOffset);
+		EXPECT_EQ(voices[i].Duration, off.sampleOffset);
+	}
+}
+
 TEST(LiveArp, GateEditsKeepHeldChordsAndSeparateKeyboardReleases)
 {
 	midi::LiveArp player;

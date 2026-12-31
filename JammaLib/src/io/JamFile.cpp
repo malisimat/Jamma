@@ -949,6 +949,15 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 						if (rank) out += ",";
 						out += std::to_string(step.Velocity[rank]);
 					}
+					if (step.HasOverrides())
+					{
+						out += "]," + quoted("gates") + ":[";
+						for (unsigned rank = 0; rank < step.Gate.size(); ++rank)
+						{
+							if (rank) out += ",";
+							out += std::to_string(step.Gate[rank]);
+						}
+					}
 					out += "]}";
 				}
 				out += "]}";
@@ -1387,6 +1396,16 @@ std::optional<midi::ArpPattern> JamFile::Reader::ReadArp(const Json::JsonValue& 
 		{
 			if ((*velocities)[i] > 127) return {};
 			step.Velocity[i] = static_cast<std::uint8_t>((*velocities)[i]);
+		}
+		if (const auto* gatesField = Json::Field(column, "gates"))
+		{
+			const auto* gates = Json::Array<unsigned long>(gatesField);
+			if (!gates || gates->size() != step.Gate.size()) return {};
+			for (unsigned i = 0; i < gates->size(); ++i)
+			{
+				if ((*gates)[i] > 100) return {};
+				step.Gate[i] = static_cast<std::uint8_t>((*gates)[i]);
+			}
 		}
 	}
 	if (!pattern.Valid()) return {};

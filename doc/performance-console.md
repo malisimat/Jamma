@@ -142,7 +142,13 @@ to shorten the phrase. Zero clears it. The grid always has one spare column
 until the 32-step limit. A three-step phrase shows four columns and an
 empty phrase shows just one. The spare column adds no time.
 
-**Shift-click** any column to remove it and slide later steps left.
+**Shift-click** a dot to cycle just that strike through short, medium and
+long gates (25%, 50% and 100% of a step). Shift-click an empty note cell
+to add a normal strike at the current gate. Underlines show custom lengths.
+The four gate bars dim while overrides exist. Click them to advance the
+gate and apply it to all strikes, clearing every override.
+
+**Alt-click** a column to remove it and slide later steps left.
 **Right-drag** a dot up or down to adjust its velocity. A larger dot
 means a stronger attack. Drag edits apply on release.
 

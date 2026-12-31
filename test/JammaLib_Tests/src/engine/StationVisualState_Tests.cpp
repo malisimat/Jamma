@@ -875,7 +875,7 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	EXPECT_EQ(1024u, right->LiveArpeggiator().Settings()->Pattern.Steps[3].Mask);
 	actions::TouchAction remove;
 	remove.Position = {grid.Left+90, grid.Top-3};
-	remove.Modifiers = base::Action::MODIFIER_SHIFT;
+	remove.Modifiers = base::Action::MODIFIER_ALT;
 	arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {1600, 1200}, 1150);
 	ASSERT_TRUE(arp.Touch(remove));
 	remove.State = actions::TouchAction::TOUCH_UP;
@@ -884,6 +884,17 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	EXPECT_EQ(4u, right->LiveArpeggiator().Settings()->Pattern.Steps[1].Mask);
 	ASSERT_TRUE(click({grid.Left + 3, grid.Top - 3}));
 	EXPECT_EQ(1025u, right->LiveArpeggiator().Settings()->Pattern.Steps[0].Mask);
+	actions::TouchAction edit;
+	edit.Modifiers = base::Action::MODIFIER_SHIFT;
+	edit.Position = {grid.Left + 3, grid.Top - 3};
+	ASSERT_TRUE(arp.Touch(edit));
+	edit.State = actions::TouchAction::TOUCH_UP;
+	ASSERT_TRUE(arp.Touch(edit));
+	EXPECT_EQ(25, right->LiveArpeggiator().Settings()->Pattern.Steps[0].Gate[10]);
+	EXPECT_EQ(0, right->LiveArpeggiator().Settings()->Pattern.Steps[0].Gate[0]);
+	ASSERT_TRUE(click({grid.Left + 36, close.Bottom + 5}));
+	EXPECT_FALSE(right->LiveArpeggiator().Settings()->Pattern.HasOverrides());
+	EXPECT_EQ(100u, right->LiveArpeggiator().Settings()->Pattern.Gate);
 	ASSERT_TRUE(click({grid.Left + 3, grid.Bottom - 32}));
 	EXPECT_EQ(midi::MidiQuantisationFraction::Whole, right->LiveArpeggiator().Settings()->Fraction);
 	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Matches("Pads", 0));

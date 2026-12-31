@@ -11,7 +11,8 @@ struct LiveArpSettings::Keyboard
 	{
 		std::bitset<128> Held, Sounding, Playing;
 		bool Pedal = false;
-		unsigned Step = 0;
+		unsigned Step = 0, Column = 0;
+		std::array<std::uint8_t, 11> Pitch{};
 		std::uint32_t FirstAttack = 0;
 	};
 	std::array<Voice, 16> Channels{};
@@ -114,6 +115,43 @@ void LiveArp::Release(unsigned channel, std::uint32_t sample, IMidiOutputSink& s
 			static_cast<std::uint8_t>(pitch)));
 }
 
+// Four shared deadlines bound the work regardless of chord size. Remember
+// the rank of each sounding attack so gate edits can retime it mid-cell.
+void LiveArp::ScheduleGates(std::uint32_t start) noexcept
+{
+	_offs = {};
+	for (const auto& keyboard : *_block->_keyboards)
+		for (const auto& voice : keyboard.Channels)
+		{
+			if (voice.Playing.none()) continue;
+			const auto& step = _pattern.Steps[voice.Column];
+			for (unsigned rank = 0; rank < voice.Pitch.size(); ++rank)
+			{
+				const auto pitch = voice.Pitch[rank];
+				if (pitch >= 128 || !voice.Playing[pitch]) continue;
+				const auto gate = voice.Column < _pattern.Count ? step.GateAt(rank, _pattern.Gate) : _pattern.Gate;
+				const auto end = _cellStart + std::max(1u, (_cellLength * gate + 50) / 100);
+				_offs[gate / 25 - 1] = MidiSampleDelta(end, start) < 0 ? start : end;
+			}
+		}
+}
+
+void LiveArp::ReleaseGate(unsigned gate, std::uint32_t sample, IMidiOutputSink& sink) noexcept
+{
+	for (auto& keyboard : *_block->_keyboards)
+		for (auto& voice : keyboard.Channels)
+		{
+			if (voice.Playing.none()) continue;
+			const auto& step = _pattern.Steps[voice.Column];
+			for (unsigned rank = 0; rank < voice.Pitch.size(); ++rank)
+			{
+				const auto length = voice.Column < _pattern.Count ? step.GateAt(rank, _pattern.Gate) : _pattern.Gate;
+				if (voice.Pitch[rank] < 128 && length == gate) voice.Playing.reset(voice.Pitch[rank]);
+			}
+		}
+	for (unsigned ch = 0; ch < 16; ++ch) Release(ch, sample, sink, false);
+}
+
 void LiveArp::Tap(std::uint32_t sample, unsigned beat) noexcept
 {
 	_tap.store((std::uint64_t(beat) << 32) | sample);
@@ -137,7 +175,7 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 	if (!revision && !_active) return;
 	for (unsigned ch = 0; ch < 16; ++ch)
 		if (reset || !(enabled & (1u << ch))) Release(ch, start, sink, true);
-	if (reset) { _off.reset(); _phaseRevision.store(0); }
+	if (reset) { _offs = {}; _phaseRevision.store(0); }
 	_active = revision;
 	if (!_active) return;
 	const auto playing = (settings->Revision << 32) | epoch;
@@ -146,11 +184,7 @@ void LiveArp::Begin(Clock clock, std::uint32_t start, std::uint16_t enabled, IMi
 	{
 		_playingRevision = playing;
 		_pattern = settings->Pattern;
-		if (_off)
-		{
-			const auto end = _cellStart + std::max(1u, (_cellLength * _pattern.Gate + 50) / 100);
-			_off = MidiSampleDelta(end, start) < 0 ? start : end;
-		}
+		if (!reset) ScheduleGates(start);
 	}
 	for (auto& keyboard : *settings->_keyboards)
 		for (unsigned ch = 0; ch < 16; ++ch)
@@ -203,11 +237,12 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 	while (_budget)
 	{
 		const auto at = _start + static_cast<std::uint32_t>(std::floor(_next + .5));
-		if (_off && MidiSampleDelta(*_off, until) < 0 && MidiSampleDelta(*_off, at) <= 0)
+		for (unsigned i = 0; i < _offs.size(); ++i)
 		{
-			for (unsigned ch = 0; ch < 16; ++ch)
-				Release(ch, *_off, sink, true);
-			_off.reset();
+			auto& off = _offs[i];
+			if (!off || MidiSampleDelta(*off, until) >= 0 || MidiSampleDelta(*off, at) > 0) continue;
+			ReleaseGate((i + 1) * 25, *off, sink);
+			off.reset();
 		}
 		if (MidiSampleDelta(at, until) >= 0) break;
 		--_budget;
@@ -215,22 +250,24 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 		const auto next = _start + static_cast<std::uint32_t>(std::floor(_next + .5));
 		_cellStart = at;
 		_cellLength = next - at;
-		_off = at + std::max(1u, (_cellLength * _pattern.Gate + 50) / 100);
 		for (unsigned ch = 0; ch < 16; ++ch) Release(ch, at, sink, true);
 		for (auto& keyboard : *_block->_keyboards)
 			for (unsigned ch = 0; ch < 16; ++ch)
 			{
 				auto& channel = keyboard.Channels[ch];
 				channel.Playing.reset();
-				const auto& step = _pattern.Steps[channel.Step];
+				channel.Column = channel.Step;
+				const auto& step = _pattern.Steps[channel.Column];
 				if (channel.Sounding.none() && _pattern.Retrigger) continue;
 				channel.Step = (channel.Step + 1) % _pattern.Count;
+				channel.Pitch.fill(255);
 				unsigned rank = 0;
 				for (unsigned pitch = 0; pitch < 128 && rank < 11 && step.Mask; ++pitch)
 				{
 					if (!channel.Sounding[pitch]) continue;
 					if (const auto velocity = step.Velocity[rank++])
 					{
+						channel.Pitch[rank - 1] = static_cast<std::uint8_t>(pitch);
 						channel.Playing.set(pitch);
 						if (_playing[ch][pitch]) continue;
 						_playing[ch].set(pitch);
@@ -239,6 +276,7 @@ void LiveArp::Advance(std::uint32_t until, IMidiOutputSink& sink) noexcept
 					}
 				}
 			}
+		ScheduleGates(at);
 	}
 }
 
