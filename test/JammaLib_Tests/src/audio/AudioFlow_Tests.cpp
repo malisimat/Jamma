@@ -3794,7 +3794,9 @@ TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShi
             }
             {
                 ASSERT_TRUE(target->GetLoops().front()->TriggerCaptureComplete());
-                target->Play(constants::MaxLoopFadeSamps, 128u, 0u, 0, false, outputLatency);
+                // The shorter partition drops all output delay before Play.
+                // Both captures must retain the same heard origin from admission.
+                target->Play(constants::MaxLoopFadeSamps, 128u, 0u, 0, false, blockSize == 32u ? 0u : outputLatency);
                 target->BeginCaptureAudioBoundary(768u, 768u, 768u);
                 const auto expectedPhase = std::fmod(positions[768] - positions[trigger - outputLatency], 128.0);
                 EXPECT_NEAR(expectedPhase, target->GetLoops().front()->FractionalBodyPlayIndex(), 1e-6);

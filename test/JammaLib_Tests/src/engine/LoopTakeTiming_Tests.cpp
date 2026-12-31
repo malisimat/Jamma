@@ -1344,6 +1344,41 @@ TEST(TriggerPredelayStation, ZeroEffectiveHardwareLatencyUsesCaptureAlignment)
         station->GetLoopTakes().back()->CaptureTiming().SourceAgeSamps);
 }
 
+TEST(TriggerPredelayStation, OnlyReturningCaptureNeedsTheHeardOutputHistory)
+{
+    for (unsigned mode = 0; mode < 4; ++mode)
+    {
+        SCOPED_TRACE(mode);
+        const auto station = TriggerPredelayStationTest::MakeStation();
+        auto action = TriggerPredelayStationTest::Start(100000u, 0.0);
+        if (mode % 2u == 0u)
+        {
+            action.InputChannels = {0u};
+            action.MidiInputDevices.clear();
+        }
+        if (mode >= 2u)
+        {
+            auto source = station->AddTake();
+            source->Record(action.InputChannels, station->Name(), {0u}, {"Keys A"});
+            source->CommitChanges();
+            source->Play(0u, 128u, 0u);
+            station->CommitChanges();
+            source->BeginCaptureAudioBoundary(100000u, 100000u, 100000u);
+            EXPECT_EQ(source->GetLoops().empty(), mode == 3u);
+            action.ActionType = actions::TriggerAction::TRIGGER_OVERDUB_START;
+            auto mixer = std::make_shared<audio::AudioMixer>(engine::Trigger::GetOverdubMixerParams(action.InputChannels));
+            action.OverdubWriter = engine::Trigger::CreateBounceWriter(mixer);
+        }
+        audio::AudioStreamParams params{};
+        params.SampleRate = 48000u;
+        params.OutputLatency = 70000u;
+        params.ProgramDelay = 24000u;
+        action.SetAudioParams(params);
+        EXPECT_EQ(station->OnAction(action).IsEaten, mode != 2u);
+        EXPECT_EQ(station->GetLoopTakes().size(), mode == 3u ? 2u : 1u);
+    }
+}
+
 TEST(TriggerPredelayStation, FirstAudioAndMixedMasterReserveCompensatedOrigin)
 {
     for (const auto delay : {0.0, 80.0, -80.0})
@@ -2083,6 +2118,8 @@ TEST(LoopTakePlaybackRate, RepeatedAutomationQueriesPreserveChildWrapsAndInvalid
     {
         take->BeginPlaybackRateBlock(block, pass * block.Frames, nullptr, false);
         const auto origin = take->MidiSourcePositionAtFrame(0u);
+        for (unsigned frame = 0; frame <= block.Frames; ++frame)
+            EXPECT_NEAR(origin + block.Advance(frame), take->MidiSourcePositionAtFrame(frame), 1e-12);
         for (const auto frame : {255u, 255u, 127u, 255u, 0u, 256u, 300u})
             for (const auto length : {97ul, 113ul, 7ul})
                 EXPECT_NEAR(std::fmod(origin + block.Advance(frame), static_cast<double>(length)),

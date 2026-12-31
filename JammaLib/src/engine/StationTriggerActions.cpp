@@ -33,7 +33,7 @@ private:
 
 	std::uint32_t CaptureDeviceSample() const noexcept;
 	std::uint64_t CaptureTransportStart() const noexcept;
-	std::optional<TriggerCaptureTiming> ResolveCaptureTiming() const;
+	std::optional<TriggerCaptureTiming> ResolveCaptureTiming(bool returningAudio) const;
 	bool AdmitCaptureLength(unsigned long length);
 	utils::Timer::RecordingSeed InferRecordingSeed(unsigned long length,
 		const std::optional<io::UserConfig>& config, const std::optional<audio::AudioStreamParams>& params) const;
@@ -119,7 +119,7 @@ std::uint64_t Station::TriggerOperation::CaptureTransportStart() const noexcept
 	return start < 0 ? 0ull : static_cast<std::uint64_t>(start);
 }
 
-std::optional<TriggerCaptureTiming> Station::TriggerOperation::ResolveCaptureTiming() const
+std::optional<TriggerCaptureTiming> Station::TriggerOperation::ResolveCaptureTiming(bool returningAudio) const
 {
 	const auto config = _action.GetUserConfig();
 	const auto params = _action.GetAudioParams();
@@ -161,8 +161,13 @@ std::optional<TriggerCaptureTiming> Station::TriggerOperation::ResolveCaptureTim
 	timing.SeamSamps = *delay > 0 ? (std::min)(*capacity, static_cast<unsigned int>(*delay) + guard) : 0u;
 	const auto sourceHistoryWindow = static_cast<std::uint64_t>(rate) * 2u + constants::MaxLoopFadeSamps + 128u;
 	const auto program = params ? params->ProgramDelay : 0u;
-	if (program && static_cast<std::uint64_t>(timing.SourceAgeSamps) + params->OutputLatency + program + 128u >
-		(std::min)(sourceHistoryWindow, static_cast<std::uint64_t>((std::numeric_limits<long>::max)()))) return std::nullopt;
+	if (returningAudio && program &&
+		static_cast<std::uint64_t>(timing.SourceAgeSamps) + params->OutputLatency + program + 128u >
+		(std::min)(sourceHistoryWindow, static_cast<std::uint64_t>((std::numeric_limits<long>::max)())))
+	{
+		std::cout << "[Audio] Overdub rejected: heard output exceeds available source history\n";
+		return std::nullopt;
+	}
 	if (static_cast<std::uint64_t>(timing.SourceAgeSamps) + timing.SeamSamps + 128u > sourceHistoryWindow)
 		return std::nullopt; // Reject before creating material; the callback cannot grow history.
 
@@ -219,7 +224,7 @@ ActionResult Station::TriggerOperation::StartCapture()
 		}
 	}
 	const auto sourceId = source ? source->Id() : "";
-	const auto timing = ResolveCaptureTiming();
+	const auto timing = ResolveCaptureTiming(source && !source->GetLoops().empty() && _action.OverdubWriter);
 	if (!timing) return ActionResult::NoAction();
 
 	midi::CaptureHistory::Replay replay;

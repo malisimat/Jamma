@@ -763,10 +763,19 @@ double LoopTake::_MidiSourceProgressAtFrame(unsigned int frame) const noexcept
 {
 	if (!_hasPlaybackRateBlock) return frame;
 	frame = (std::min)(frame, _playbackRateBlock.Frames);
-	if (!_midiProgressFrame || *_midiProgressFrame != frame)
+	if (_playbackRateBlock.IsConstant()) return _playbackRateBlock.Advance(frame);
+	// Continue the same recurrence for successive automation edges. A
+	// different reader may rewind within this block, so restart on demand.
+	if (!_midiProgressFrame || frame < *_midiProgressFrame)
 	{
-		_midiProgress = _playbackRateBlock.Advance(frame);
-		_midiProgressFrame = frame;
+		_midiProgressCursor.emplace(_playbackRateBlock.Cursor());
+		_midiProgressFrame = 0;
+		_midiProgress = 0.0;
+	}
+	while (*_midiProgressFrame < frame)
+	{
+		_midiProgress += _midiProgressCursor->Next();
+		++*_midiProgressFrame;
 	}
 	return _midiProgress;
 }
@@ -968,7 +977,7 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
 				const auto advance = _captureOutputAdvance.load(std::memory_order_relaxed);
 				// Bounce measured the heard interval on the source ruler at
 				// admission. Preserve that anchor through rate changes and ramps.
-				if (advance && _captureUsesRateMapping && _captureOutputLatencyProgress && sourcePosition)
+				if (_captureUsesRateMapping && _captureOutputLatencyProgress && sourcePosition)
 				{
 					const auto position = *sourcePosition + *_captureOutputLatencyProgress;
 					const auto whole = std::floor(position);
@@ -1390,7 +1399,7 @@ void LoopTake::ProcessActiveBounce(int sourceOffset, unsigned int numSamps)
 	auto target = MultiAudioSink::shared_from_this();
 	auto destinationState = _BorrowAudioState();
 	auto sourceState = sourceTake->_BorrowAudioState();
-	if (!destinationState || !sourceState) return;
+	if (!destinationState || !sourceState || destinationState->Loops.empty() || sourceState->Loops.empty()) return;
 	std::array<double, constants::MaxBlockSize> sourcePositions;
 	double progress = 0.0;
 	if (_captureUsesRateMapping)

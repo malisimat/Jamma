@@ -805,6 +805,7 @@ namespace engine
 		audio::PlaybackRateBlock _playbackRateBlock;
 		// Callback-only readers share the exact recurrence result for their query edge.
 		mutable std::optional<unsigned int> _midiProgressFrame;
+		mutable std::optional<audio::PlaybackRateCursor> _midiProgressCursor;
 		mutable double _midiProgress = 0.0;
 		double _MidiSourceProgressAtFrame(unsigned int frame) const noexcept;
 		double _midiSourceFraction = 0.0;
