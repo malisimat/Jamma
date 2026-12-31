@@ -2871,7 +2871,45 @@ public:
 	size_t Cursor = 0;
 };
 
-TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecordingModes)
+TEST(PerformanceKnobs, MonitorFallbackUsesPickupOnlyForEmptyValidSelection)
+{
+	midi::PerformanceKnobs controls;
+	audio::ProgramFx fx;
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	const auto station = MakeStation(2);
+	midi::PerformanceKnobs::Stations stations{station};
+	controls.Bind(fx, &stations);
+	auto& job = fx.Configuration.Controls["dial"];
+	job.Type = midi::PerformanceKnobs::Job::Send;
+	controls.BeginSession();
+	controls.RestoreProfile({{"keys", 0, 7, {}, false, 1, "dial"}});
+	const auto turn = [&](std::uint8_t value) {
+		controls.Receive("keys", {{0, 0xb0, 7, value}, ++*controls.Sequence()}, nullptr);
+	};
+	turn(0); turn(127);
+	EXPECT_EQ(0.f, fx.MonitorSend.Value());
+	job.MonitorFallback = true;
+	controls.BeginSession();
+	turn(0); turn(127);
+	EXPECT_EQ(1.f, fx.MonitorSend.Value());
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	turn(64);
+	EXPECT_EQ(0.f, station->FxSend.Value());
+	turn(0); turn(64);
+	EXPECT_GT(station->FxSend.Value(), 0.f);
+	controls.SelectSources({}, false);
+	turn(127); turn(0);
+	EXPECT_EQ(1.f, fx.MonitorSend.Value());
+	controls.SelectSources({}, true);
+	turn(32);
+	EXPECT_EQ(1.f, fx.MonitorSend.Value());
+	turn(127); turn(0);
+	EXPECT_EQ(0.f, fx.MonitorSend.Value());
+}
+
+TEST(AudioHostOutputRecording, MonitorFeedsSharedReturnAndMasterOnceInBothRecordingModes)
 {
 	constexpr auto blockFrames = 64u;
 	constexpr auto deviceChannels = 3u;
@@ -2899,7 +2937,7 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 	auto rig = std::make_shared<engine::RigSnapshot>();
 	rig->Revision = rig->Graph.Revision = 1u;
 	rig->Stations = stations;
-	rig->LiveInputRoutes = {{monitor.get(), 0u, 0u}, {monitor.get(), 1u, 1u}};
+	rig->LiveInputRoutes = {{monitor.get(), 0u, 0u}, {monitor.get(), 2u, 0u}, {monitor.get(), 1u, 1u}};
 	host.PublishPendingRigSnapshot(rig);
 
 	std::array<float, blockFrames * deviceChannels> input{};
@@ -2909,6 +2947,12 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 		ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
 	ASSERT_FLOAT_EQ(output.front(), 0.25f);
 	auto chain = std::make_shared<vst::VstChain>();
+	auto returnChain = std::make_shared<vst::VstChain>();
+	returnChain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+	ASSERT_TRUE(host.Fx.Publish(returnChain, 48000, blockFrames, {deviceChannels, true}));
+	host.Fx.Current()->Enabled = true;
+	host.Fx.Trim.SeedAfterDrain(1.f);
+	host.Fx.MonitorSend.SeedAfterDrain(0.5f);
 	auto limiter = std::make_shared<ProgramLatencyProbe>(65);
 	limiter->Gain = 2.f;
 	chain->AddSlot(limiter);
@@ -2920,22 +2964,26 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 	const auto playbackOnly = output;
 
 	constexpr auto micFrame = 6u;
-	input[micFrame * deviceChannels] = 0.5f;
+	// Two ADCs share the same stereo send. The third goes directly to DAC 3.
+	input[micFrame * deviceChannels] = 0.125f;
 	input[micFrame * deviceChannels + 1u] = 0.75f;
 	input[micFrame * deviceChannels + 2u] = 0.375f;
 	auto expectedDac = playbackOnly;
-	expectedDac[micFrame * deviceChannels] += 0.125f;
-	expectedDac[micFrame * deviceChannels + 1u] += 0.125f;
+	// 65 samples of Master latency shifts the previous block's pulse by one.
+	const auto processed = micFrame + 1u;
+	expectedDac[processed * deviceChannels] += 0.375f;
+	expectedDac[processed * deviceChannels + 1u] += 0.375f;
 	expectedDac[micFrame * deviceChannels + 2u] += 0.375f;
 
 	auto& recorder = host.Recording();
-	// The global fader follows the insert and dry monitor, outside both capture modes.
+	// The global fader follows the insert and auxiliary monitors, outside both capture modes.
 	host.ConsumeOutputPeaks();
 	host.SetOutputGain(0.5f);
 	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
 	EXPECT_GT(output.front(), 0.5f * playbackOnly.front());
 	EXPECT_LT(output.front(), playbackOnly.front());
-	EXPECT_FLOAT_EQ(host.ConsumeOutputPeaks()[0], output[micFrame * deviceChannels]);
+	EXPECT_FLOAT_EQ(host.ConsumeOutputPeaks()[0], output.front());
+	EXPECT_FLOAT_EQ(output[micFrame * deviceChannels + 1u], 0.f);
 	for (auto& sample : expectedDac) sample *= 0.5f;
 	for (const bool stereo : {true, false})
 	{
@@ -2958,8 +3006,8 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 		// Left carries the processed loop and monitor, right only the monitor.
 		// The louder third monitor channel must not leak into the right meter.
 		const auto peaks = host.ConsumeOutputPeaks();
-		EXPECT_FLOAT_EQ(peaks[0], 0.3125f);
-		EXPECT_FLOAT_EQ(peaks[1], 0.0625f);
+		EXPECT_FLOAT_EQ(peaks[0], 0.4375f);
+		EXPECT_FLOAT_EQ(peaks[1], 0.1875f);
 		EXPECT_EQ(host.ConsumeOutputPeaks(), (std::array<float, 2>{}));
 		EXPECT_EQ(counts.Allocations, 0u);
 		EXPECT_EQ(counts.Reallocations, 0u);
@@ -2967,20 +3015,15 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 		recorder.Join();
 		ASSERT_TRUE(recorder.Result().Error.empty()) << recorder.Result().Error;
 
-		std::vector<float> expected((blockFrames + roundTrip) * fileChannels, 0.0f);
+		const unsigned delay = stereo ? 0u : roundTrip;
+		std::vector<float> expected((blockFrames + delay) * fileChannels, 0.0f);
 		for (auto frame = 0u; frame < blockFrames; ++frame)
 			std::copy_n(playbackOnly.data() + frame * deviceChannels, fileChannels,
-				expected.data() + (frame + roundTrip) * fileChannels);
-		if (stereo)
-		{
-			expected[micFrame * fileChannels] += 0.125f;
-			expected[micFrame * fileChannels + 1u] += 0.125f;
-		}
-		else
-		{
-			for (auto channel = 0u; channel < deviceChannels; ++channel)
-				expected[micFrame * fileChannels + channel] += input[micFrame * deviceChannels + channel];
-		}
+				expected.data() + (frame + delay) * fileChannels);
+		expected[(processed + delay) * fileChannels] += 0.375f;
+		expected[(processed + delay) * fileChannels + 1u] += 0.375f;
+		if (!stereo)
+			expected[micFrame * fileChannels + 1u] += input[micFrame * deviceChannels + 1u];
 		EXPECT_EQ(captured, expected);
 	}
 	host.SetOutputGain(0.f);

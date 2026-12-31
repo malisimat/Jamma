@@ -50,6 +50,7 @@ namespace midi
 			unsigned int Index = 0;
 			std::string Name, Class, PluginId, Scope, StationId, TakeId, LoopId;
 			std::vector<std::string> StationIds;
+			bool MonitorFallback = false;
 		};
 		struct Position
 		{
@@ -62,6 +63,7 @@ namespace midi
 		{ _fx = &fx; _stations = stations; _master = master; }
 		void RestoreProfile(const KnobProfile& profile);
 		void BeginSession();
+		void ResetSessionAfterDrain(bool removeVsts);
 		std::uint64_t Session() const { return _session; }
 		void Saved(std::uint64_t session, io::JamFile::Bindings bindings);
 		void RestoreJobs();

@@ -539,6 +539,7 @@ namespace engine
         static void RemoteGrid(Scene& scene, const engine::RemoteTransportGeometry& geometry, std::int64_t origin)
         { std::scoped_lock lock(scene._sceneMutex); scene._quantisation.SetRemoteMidiGrid(geometry, origin, scene._stations); }
         static auto& Performance(Scene& scene) { return scene._inputSubsystem->Knobs(); }
+        static auto& Program(Scene& scene) { return *scene._audioEngine; }
         static auto& Wiring(Scene& scene) { return scene._audioEngine->Fx.Configuration.Controls; }
         static void RestoreWiring(Scene& scene) { scene._inputSubsystem->Knobs().RestoreJobs(); }
         static io::IoSessionExporter::ExportResult SaveOffline(Scene& scene, const std::wstring& directory,
@@ -4982,6 +4983,43 @@ TEST_F(SceneRoutingIntegrationTest, RestoredChosenMasterAndOtherCompletedSourceR
             const auto unknown=io::JamFile::FromStream(std::move(contents)); ASSERT_TRUE(unknown); EXPECT_FALSE(unknown->ChosenMaster); EXPECT_TRUE(unknown->MasterAudioLoopId.empty());
         }
         job.unlock(); restored->Shutdown();
+    }
+}
+
+TEST_F(SceneRoutingIntegrationTest, ResetRestoresSavedSendsAndOnlyRemovesGlobalRacksWithVsts)
+{
+    using Access = engine::SourceLossIntegrationTestAccess;
+    for (const bool removeVsts : {false, true})
+    {
+        auto scene = FreshScene({Station("Keys")}, {});
+        ASSERT_TRUE(scene);
+        Settle(scene);
+        auto job = Access::ExcludeJob(*scene);
+        const auto station = scene->SnapshotStations().front();
+        auto& host = Access::Program(*scene);
+        auto& fx = host.Fx;
+        auto& controls = Access::Performance(*scene);
+        auto& binding = fx.Configuration.Controls["aux"];
+        binding.Type = io::JamFile::KnobJob::Kind::Send;
+        binding.MonitorFallback = true;
+        controls.BeginSession();
+        fx.Configuration.Controls.clear();
+        station->FxSend.SeedAfterDrain(0.25f);
+        fx.MonitorSend.SeedAfterDrain(0.5f);
+        station->FxSend.Set(1.f);
+        fx.MonitorSend.Set(0.f);
+        fx.Configuration.Slots.resize(1);
+        host.Master.Configuration.Slots.resize(1);
+        AddCompletedSourceChoiceTake(station);
+        scene->CommitChanges();
+        ExecuteReset(scene, removeVsts, job);
+        EXPECT_EQ(station->FxSend.Value(), 0.25f);
+        EXPECT_EQ(fx.MonitorSend.Value(), 0.5f);
+        EXPECT_TRUE(fx.Configuration.Controls.at("aux").MonitorFallback);
+        EXPECT_EQ(fx.Configuration.Slots.empty(), removeVsts);
+        EXPECT_EQ(host.Master.Configuration.Slots.empty(), removeVsts);
+        job.unlock();
+        scene->Shutdown();
     }
 }
 

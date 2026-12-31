@@ -38,7 +38,9 @@ bool LiveInputMonitor::BeginBlock(const float* input, unsigned int inputChannels
 		_rigRevision = rigRevision;
 		_hasRigRevision = true;
 	}
-	for (unsigned int i = 0u; i < _routeCount; ++i) _routes[i].Seen = false;
+	_programCount = 0;
+	for (unsigned int i = 0u; i < _routeCount; ++i)
+		_routes[i].Seen = _routes[i].InProgram = false;
 	return _routeCount != 0u;
 }
 
@@ -154,6 +156,12 @@ void LiveInputMonitor::MixBus(const float* busGains, float busGain, unsigned int
 		{
 			auto& dac = route.Dacs[dacIndex];
 			if (dac.Silent()) continue;
+			// At most one entry per route, including routes fading out.
+			if (dac.Channel < 2 && !route.InProgram)
+			{
+				route.InProgram = true;
+				_programInputs[_programCount++] = route.Key.AdcChannel;
+			}
 			auto* output = _TouchOutput(dac.Channel) + offset;
 			const auto* input = _input + static_cast<std::size_t>(offset) * _inputChannels + route.Key.AdcChannel;
 			const auto steadyGain = _masterGain * busGain;
@@ -199,11 +207,11 @@ const float* LiveInputMonitor::OutputChannel(unsigned int channel) const noexcep
 		? _output.data() + static_cast<std::size_t>(channel) * _frameCapacity : nullptr;
 }
 
-void LiveInputMonitor::EndBlock(float* output, unsigned int outputChannels) noexcept
+void LiveInputMonitor::EndBlock(float* output, unsigned int outputChannels, unsigned int firstChannel) noexcept
 {
 	for (const auto channel : _touchedChannels)
 	{
-		if (channel >= outputChannels) continue;
+		if (channel < firstChannel || channel >= outputChannels) continue;
 		const auto* monitor = OutputChannel(channel);
 		for (auto frame = 0u; frame < _frames; ++frame)
 			output[static_cast<std::size_t>(frame) * outputChannels + channel] += monitor[frame];

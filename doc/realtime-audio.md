@@ -75,7 +75,7 @@ whose leases ended can be reclaimed even when no further publication occurs.
 ### Session reset and rack retirement
 
 Both session reset modes share SessionControl's existing lifecycle writer and
-callback drain. Reset Session retains Station VST instances and exact pending
+callback drain. Reset Session retains Global FX, Master and Station VST instances and exact pending
 requests. Reset Session + VSTs closes native editors outside the Scene lock,
 invalidates all original rack requests, clears every slot and its plugin routes,
 and publishes operational empty audio, MIDI delivery and automation state.
@@ -124,7 +124,8 @@ still dispatch independently of connected controllers.
 ### Master and shared return
 
 AudioHost starts both rack snapshots before rendering Stations. After export
-it finishes FX A, then processes Master on the combined pair. Each rack owns
+it taps the combined DAC 1/2 monitor pair once with a shared send envelope,
+adds that pair to the dry program, finishes FX A, then processes Master on the combined pair. Each rack owns
 a fixed planar scratch pair and a bounded, preallocated alignment history.
 Master uses the shared performance automation snapshot even with FX A empty.
 An ordinary bypass keeps the insert running with its matched dry line ready.

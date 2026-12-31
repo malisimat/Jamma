@@ -212,6 +212,9 @@ TEST(JamFile, RoundTripsFileWithIntegerValuedDoubles) {
 	take.Name = "take";
 	take.TakePhaseOffsetSamps = 45;
 	jam.Fx.FollowDepth = true;
+	jam.Fx.MonitorSend = 0.25f;
+	jam.Fx.Controls["aux"] = {JamFile::KnobJob::Kind::Send};
+	jam.Fx.Controls["aux"].MonitorFallback = true;
 	loop.FxSend = 0.375f;
 	take.Loops.push_back(loop);
 
@@ -260,6 +263,8 @@ TEST(JamFile, RoundTripsFileWithIntegerValuedDoubles) {
 	ASSERT_EQ(1, parsed->Stations[0].LoopTakes.size());
 	ASSERT_EQ(45, parsed->Stations[0].LoopTakes[0].TakePhaseOffsetSamps);
 	EXPECT_TRUE(parsed->Fx.FollowDepth);
+	EXPECT_EQ(parsed->Fx.MonitorSend, 0.25f);
+	EXPECT_EQ(parsed->Fx.Controls, jam.Fx.Controls);
 	auto& recording = jam.Stations.front().LoopTakes.front();
 	recording.FxSend = 0.5f;
 	std::stringstream jamBytes;

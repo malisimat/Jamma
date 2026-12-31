@@ -18,7 +18,7 @@ namespace gui
 			int left = 0, int right = 0);
 		void FlushLocked();
 		void Pump();
-		void Reset();
+		void Reset(bool removeVsts = true);
 		void SelectLocked(base::SelectDepth depth);
 		void Prefer(const std::shared_ptr<base::GuiElement>& source);
 		std::string Feedback(base::GuiElement* target) const;

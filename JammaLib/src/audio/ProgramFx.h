@@ -35,8 +35,11 @@ namespace audio
 		}
 		bool Replay(const midi::PerformanceAutomation::Route* route, float* out, unsigned frames, unsigned ramp,
 			std::uint32_t start) noexcept;
+		// Scene-owned reset point changes only on load or successful save.
+		float SavedValue = 0.f;
 		void SeedAfterDrain(float value) noexcept
 		{
+			SavedValue = value;
 			ClearAfterDrain();
 			_applied = value;
 			_consumed = _latest = std::bit_cast<std::uint32_t>(value);
@@ -122,7 +125,7 @@ namespace audio
 		bool Capture(io::JamFile::Performance& out) const;
 		bool Restore(io::JamFile::Performance settings, unsigned int rate, unsigned int block, unsigned channels, unsigned otherDelay = 0);
 		midi::PerformanceAutomation Automation;
-		SendGain Trim;
+		SendGain Trim, MonitorSend;
 		std::atomic<float> InputPeak{0.f}, ReturnPeak{0.f};
 		std::atomic<bool> Fault{false};
 

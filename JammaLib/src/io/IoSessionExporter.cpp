@@ -1229,6 +1229,9 @@ namespace io
             if (!files.Rename(index, finalPaths[index]))
             { appendError("Failed publishing session asset"); return result; }
         }
+        for (const auto& station : jam.Stations) result.StationSends.emplace(station.Id, station.FxSend);
+        result.MonitorSend = jam.Fx.MonitorSend;
+        result.ReturnTrim = jam.Fx.Trim;
         // Publish the manifest last via the same no-replace same-directory rename.
         if (!files.Rename(finalPaths.size(), jamPath))
         { appendError("Manifest commit failed (possible version collision); retry Save"); return result; }

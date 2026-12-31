@@ -1600,9 +1600,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		const auto outputChannels = engine->_callbackOutputChannels.load(std::memory_order_relaxed);
 		engine->_outputRecorder->Capture(static_cast<const float*>(outBuffer), numSamps,
 			static_cast<const float*>(inBuffer), outputChannels,
-			monitor ? engine->_liveInputMonitor.OutputChannel(0u) : nullptr,
-			monitor ? engine->_liveInputMonitor.OutputChannel(1u) : nullptr);
-		if (monitor) engine->_liveInputMonitor.EndBlock(static_cast<float*>(outBuffer), outputChannels);
+			monitor ? engine->_liveInputMonitor.ProgramInputs() : std::span<const unsigned>{});
+		if (monitor) engine->_liveInputMonitor.EndBlock(static_cast<float*>(outBuffer), outputChannels, 2u);
 		// DAC only, after Master, click, the recording tap and direct monitoring.
 		engine->ApplyOutputGain(static_cast<float*>(outBuffer), outputChannels, numSamps);
 		// Meter the final interleaved DAC pair, including any in-block gain ramp.
@@ -1969,6 +1968,19 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 					time.tempo = position.Tempo;
 					time.bpi = position.BeatsPerInterval;
 					time.musicalPositionChanged = position.PositionChanged;
+				}
+			}
+			// Export has already run. Only the program pair joins the shared return and Master.
+			if (monitor)
+			{
+				const bool send = programSend && Fx.BeginSource(Fx.MonitorSend);
+				for (unsigned channel = 0; channel < 2; ++channel)
+				{
+					const auto* samples = _liveInputMonitor.OutputChannel(channel);
+					if (!samples) continue;
+					if (send) Fx.Tap({&channel, 1}, samples, 1.f, numSamps, 0);
+					for (unsigned frame = 0; frame < numSamps; ++frame)
+						outBuf[frame * audioStreamParams.NumOutputChannels + channel] += samples[frame];
 				}
 			}
 			Fx.Finish(outBuf, time);

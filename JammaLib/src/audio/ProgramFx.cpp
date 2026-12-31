@@ -91,7 +91,7 @@ void ProgramFx::ClearAfterDrain()
 	_rack.collect();
 	Automation.Reset();
 	Configuration = {};
-	Trim.ClearAfterDrain();
+	MonitorSend.SeedAfterDrain(0.f);
 	Trim.SeedAfterDrain(0.25118864f);
 	InputPeak = ReturnPeak = 0.f;
 	Fault = false;
@@ -403,6 +403,7 @@ bool ProgramFx::Capture(io::JamFile::Performance& out) const
 {
 	out = Configuration;
 	out.Trim = Trim.Value();
+	out.MonitorSend = MonitorSend.Value();
 	const auto rack = Current();
 	if (!rack) return true; // retain the original unavailable chain
 	out.Enabled = rack->Enabled.load();
@@ -415,6 +416,7 @@ bool ProgramFx::Restore(io::JamFile::Performance settings, unsigned int rate, un
 {
 	Configuration = std::move(settings);
 	Trim.SeedAfterDrain(Configuration.Trim);
+	MonitorSend.SeedAfterDrain(Configuration.MonitorSend);
 	if (Configuration.Slots.empty()) return true;
 	vst::RackGroupLoad load;
 	load.Configuration.Entries = Configuration.Slots;

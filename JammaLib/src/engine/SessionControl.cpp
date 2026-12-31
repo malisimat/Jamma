@@ -1426,7 +1426,17 @@ void SessionControl::_FinishSave(SavePublicationResult publication, StationAcces
 	if (publication.File.Success && !publication.File.Cancelled && !IsReplacing())
 	{
 		std::scoped_lock lock(access.Mutex);
-		_input->Knobs().Saved(_saveSession, std::move(publication.File.Controls));
+		if (_input->Knobs().Session() == _saveSession)
+		{
+			auto& file = publication.File;
+			_input->Knobs().Saved(_saveSession, std::move(file.Controls));
+			_audio->Fx.MonitorSend.SavedValue = file.MonitorSend;
+			_audio->Fx.Trim.SavedValue = file.ReturnTrim;
+			for (const auto& station : access.Stations)
+				if (station)
+					if (const auto it = file.StationSends.find(station->Id()); it != file.StationSends.end())
+						station->FxSend.SavedValue = it->second;
+		}
 	}
 	_RecordSaveOutcome(publication);
 	const auto restartStarted = Clock::now();

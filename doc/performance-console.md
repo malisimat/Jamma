@@ -62,8 +62,8 @@ clears this in-memory history.
 
 In **Timing** settings, choose a **Recording mode**, then click **Record Output**.
 
-- **Stereo performance** records DAC 1 and 2 with the routed live monitor mix.
-- **All device channels** records every active DAC and mixes in the raw ADC channels with latency alignment. Extra ADC channels wrap across the available DAC channels.
+- **Stereo performance** records DAC 1 and 2 after Master and click, including the processed monitor mix once.
+- **All device channels** records every active DAC before direct monitoring on higher channels. It mixes in raw ADCs with latency alignment, skipping inputs already monitored on DAC 1 or 2. Extra ADC channels wrap across the available DAC channels.
 
 Click **Stop Recording** and wait for the saved path in the recording status.
 Recordings are floating-point WAV files in the Windows Music folder under

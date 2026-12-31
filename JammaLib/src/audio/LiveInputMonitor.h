@@ -35,9 +35,12 @@ namespace audio
 			std::span<const unsigned int> outputs, float masterGain, bool muted) noexcept;
 		void MixBus(const float* busGains, float busGain, unsigned int frames, unsigned int offset) noexcept;
 		const float* OutputChannel(unsigned int channel) const noexcept;
-		void EndBlock(float* output, unsigned int outputChannels) noexcept;
+		std::span<const unsigned> ProgramInputs() const noexcept { return {_programInputs.data(), _programCount}; }
+		void EndBlock(float* output, unsigned int outputChannels, unsigned int firstChannel = 0) noexcept;
 
 	private:
+		std::array<unsigned, MaxInputRoutes * 2u> _programInputs{};
+		unsigned _programCount = 0;
 		struct DacRoute
 		{
 			unsigned int Channel = 0u;
@@ -57,6 +60,7 @@ namespace audio
 			bool Desired = false;
 			bool WasAudible = false;
 			bool Seen = false;
+			bool InProgram = false;
 			unsigned int DacCount = 0u;
 			std::array<DacRoute, MaxDacDestinations * 2u> Dacs;
 		};

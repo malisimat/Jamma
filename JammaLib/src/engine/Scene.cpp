@@ -1224,14 +1224,27 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
     DisconnectNinjam();
     if(mode==SessionResetMode::RemoveStationVsts)
         for(const auto& station:SnapshotStations()) if(station && !station->IsRemote()) _windowSubsystem->CloseVstEditorsForStation(station);
-    for (auto* bus : {&_audioEngine->Fx, &_audioEngine->Master})
+    const bool removeVsts = mode == SessionResetMode::RemoveStationVsts;
+    auto& fx = _audioEngine->Fx;
+    const auto monitorSend = fx.MonitorSend.SavedValue;
+    const auto trim = fx.Trim.SavedValue;
+    const auto followDepth = fx.Configuration.FollowDepth;
+    for (auto* bus : {&fx, &_audioEngine->Master})
     {
+        if (!removeVsts)
+        {
+            bus->Automation.Reset();
+            continue;
+        }
         if (auto rack = bus->Current())
             for (std::size_t i = 0; i < rack->Chain->NumPlugins(); ++i)
                 _windowSubsystem->CloseVstEditorForPlugin(rack->Chain->GetPlugin(i));
         bus->ClearAfterDrain();
     }
-    _workspace->ResetRackControls();
+    fx.Configuration.FollowDepth = followDepth;
+    fx.MonitorSend.SeedAfterDrain(monitorSend);
+    fx.Trim.SeedAfterDrain(trim);
+    _workspace->ResetRackControls(removeVsts);
     _workspace->ResetSessionEditor();
 	_workspace->CancelBackgroundClick({ _sceneMutex, _stations });
 	// Slider cancellation can notify Scene; finish it before taking the scene lock.
@@ -1240,8 +1253,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
 	std::vector<JobAction> retainedJobs;
 	{
 		std::scoped_lock lock(_sceneMutex);
-		_inputSubsystem->Knobs().BeginSession();
-		for (const auto& station : _stations) station->FxSend.ClearAfterDrain();
+		for (const auto& station : _stations) station->FxSend.SeedAfterDrain(station->FxSend.SavedValue);
 		++_ninjamJoinGeneration;
 		++_ninjamTempoRequestId;
 		_deferredRemoteSnapshot.reset();
@@ -1277,6 +1289,8 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
             if(mode==SessionResetMode::RemoveStationVsts) station->ResetVstRackAfterReadersStopped();
 			retainedJobs.insert(retainedJobs.end(), std::make_move_iterator(jobs.begin()), std::make_move_iterator(jobs.end()));
 		}
+		// Resolving the saved jobs rebuilds automation from the surviving hierarchy.
+		_inputSubsystem->Knobs().ResetSessionAfterDrain(removeVsts);
 		_transportOffsetLoopFrac = 0.0;
 		for (const auto& station : _stations) if (station) station->SetTransportOffsetLoopFrac(0.0);
 		_audioEngine->PublishLocalTransportOffsetLoopFrac(0.0);

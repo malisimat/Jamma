@@ -176,7 +176,7 @@ TEST_F(OutputRecorderTest, ShortRecordingKeepsRoundTripDelayBeforeOutputTail)
 		0.25f, 0, -0.125f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.5f, 1, -0.25f, -1}));
 }
 
-TEST_F(OutputRecorderTest, StereoPerformanceAlignsRoutedInputsWithDacOneAndTwoAcrossWrap)
+TEST_F(OutputRecorderTest, StereoPerformanceCopiesOnlyProgramPairAcrossWrap)
 {
 	using Mode = audio::OutputRecordingMode;
 	recorder.Start({16, 2}, 4, [this] { return std::make_unique<RecordingSinkProbe>(data); },
@@ -187,22 +187,19 @@ TEST_F(OutputRecorderTest, StereoPerformanceAlignsRoutedInputsWithDacOneAndTwoAc
 		4, 40, 100, 1000, 5, 50, 100, 1000, 6, 60, 100, 1000,
 		7, 70, 100, 1000, 8, 80, 100, 1000, 9, 90, 100, 1000};
 	const std::array<float, 15> rawInput{500, 600, 700};
-	const std::array<float, 5> firstLeft{0, 0, 0, 0.25f, 0};
-	const std::array<float, 5> firstRight{0, 0, 0, 0, 0.5f};
-	const std::array<float, 4> lastRight{0.75f, 0, 0, 0.125f};
-	recorder.Capture(playback.data(), 5, rawInput.data(), 4, firstLeft.data(), firstRight.data());
+	recorder.Capture(playback.data(), 5, rawInput.data(), 4);
 	ASSERT_TRUE(PumpUntil([&] { return audio::OutputRecorderTestAccess::Empty(recorder); }));
-	recorder.Capture(playback.data() + 20, 4, rawInput.data(), 4, nullptr, lastRight.data());
+	recorder.Capture(playback.data() + 20, 4, rawInput.data(), 4);
 	recorder.Join();
 	EXPECT_EQ(data.Format.Channels, 2u);
 	EXPECT_EQ(data.Samples, (std::vector<float>{
-		0, 0, 0, 0, 0, 0, 1.25f, 10, 2, 20.5f, 3, 30.75f,
-		4, 40, 5, 50, 6, 60.125f, 7, 70, 8, 80, 9, 90}));
+		1, 10, 2, 20, 3, 30,
+		4, 40, 5, 50, 6, 60, 7, 70, 8, 80, 9, 90}));
 	EXPECT_TRUE(data.WasPublished);
 	EXPECT_FALSE(data.Incomplete);
 }
 
-TEST_F(OutputRecorderTest, StereoPerformanceWithNoMonitoredInputKeepsPlaybackAndTail)
+TEST_F(OutputRecorderTest, StereoPerformanceNeedsNoExtraAlignmentDelay)
 {
 	recorder.Start({16, 2}, 4, [this] { return std::make_unique<RecordingSinkProbe>(data); },
 		{0, 3, audio::OutputRecordingMode::StereoPerformance});
@@ -210,7 +207,7 @@ TEST_F(OutputRecorderTest, StereoPerformanceWithNoMonitoredInputKeepsPlaybackAnd
 	const std::array<float, 4> playback{0.5f, 1.0f, -0.25f, -1.0f};
 	recorder.Capture(playback.data(), 2);
 	recorder.Join();
-	EXPECT_EQ(data.Samples, (std::vector<float>{0, 0, 0, 0, 0, 0, 0.5f, 1, -0.25f, -1}));
+	EXPECT_EQ(data.Samples, (std::vector<float>{0.5f, 1, -0.25f, -1}));
 }
 
 TEST_F(OutputRecorderTest, ChangeToLatchedOutputChannelsKeepsIncompletePrefix)

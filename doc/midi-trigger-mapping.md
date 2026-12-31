@@ -223,7 +223,7 @@ These entries illustrate the alternatives for different IDs.
 ```json
 [
   {"id":"desk","kind":"fixedSend","scope":"take","stationId":"keys","takeId":"layer"},
-  {"id":"aux","kind":"selectionSend"},
+  {"id":"aux","kind":"selectionSend","monitorFallback":true},
   {"id":"pair","kind":"stationGroup","stationIds":["keys","drums"]},
   {"id":"wet","kind":"returnTrim","min":0.8,"max":0.2}
 ]
@@ -234,3 +234,16 @@ requires `loopId`. Only `selectionSend` follows selection. Set `targeting` to
 `wholeStation` (default) or `followDepth`. Set distinct `min` and `max` between
 0 and 1 to restrict or reverse travel. Keep generated plug-in identity fields
 intact. Delete a binding to clear it. Offline IDs survive saves.
+
+With no selection, the example aux knob controls one FX A send for the
+combined M-enabled inputs routed to DAC 1/2. An unavailable selection blocks
+the knob. Absolute knobs require pickup again when the target changes.
+Omit monitorFallback to leave the knob inactive with no selection.
+Set performanceFx.monitorSendA to the initial linear gain from 0 to 1
+(default 0). The monitor send is live only and creates no automation lanes.
+The dry monitor and wet return both go through Master, including rack latency.
+
+Reset Session restores the last loaded or successfully saved Station sends,
+monitor send, return trim and surviving bindings. Both global racks remain.
+Reset Session + VSTs also removes the racks. Both modes discard Takes and
+Loops and their fixed bindings.

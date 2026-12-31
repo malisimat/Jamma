@@ -118,7 +118,11 @@ AudioHost owns the session's ProgramFx render boundary. FX A is a shared
 stereo return. Each local Station owns its own send and taps only the audible
 post-master, post-bus-fade contribution to DAC 1/2.
 
+LiveInputMonitor merges monitored ADC routes after their existing gains and
+fades. Its DAC 1/2 pair has a single shared send to FX A and joins the dry
+program after network export. Higher monitor destinations stay direct.
+
 Master is the independent serial stereo rack on DAC 1/2. It follows the
-return sum, including any remote playback on that pair. Its input excludes
-the click and direct monitor. The JAM stores both racks and their parameters.
+return sum, including monitored inputs and remote playback on that pair.
+The click follows Master. The JAM stores both racks and their parameters.
 The rig owns only physical knob bindings.

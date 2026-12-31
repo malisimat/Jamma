@@ -201,6 +201,19 @@ void PerformanceKnobs::BeginSession()
 	_ResolveJobs();
 }
 
+void PerformanceKnobs::ResetSessionAfterDrain(bool removeVsts)
+{
+	// Takes and Loops are discarded in either mode. Keep only surviving targets.
+	std::erase_if(_saved, [removeVsts](const auto& entry) {
+		const auto& job = entry.second;
+		if (job.Type == Job::FixedSend) return job.Scope != "station";
+		return job.Type == Job::Parameter && (removeVsts || job.Scope == "take" || job.Scope == "loop");
+	});
+	_fx->Configuration.Controls = _saved;
+	SelectSources({}, true);
+	BeginSession();
+}
+
 void PerformanceKnobs::Saved(std::uint64_t session, io::JamFile::Bindings bindings)
 {
 	if (_session == session) _saved = std::move(bindings);
@@ -226,7 +239,7 @@ void PerformanceKnobs::_ResolveJobs()
 		const auto found = bindings.find(_profile[i].Id);
 		if (found == bindings.end()) continue;
 		const auto& j = found->second;
-		_jobs[i] = {j.Type, j.Low, j.High, {}, j.Index, j.Name, j.Class, j.PluginId, j.Scope, j.StationId, j.TakeId, j.LoopId, j.StationIds};
+		_jobs[i] = {j.Type, j.Low, j.High, {}, j.Index, j.Name, j.Class, j.PluginId, j.Scope, j.StationId, j.TakeId, j.LoopId, j.StationIds, j.MonitorFallback};
 	}
 	RackChanged();
 }
@@ -391,6 +404,7 @@ std::optional<float> PerformanceKnobs::Value(unsigned int knob) const
 			if (const auto gain = sources.front().Gain.lock()) return normalize(std::sqrt(gain->Value()));
 		break;
 	case Job::Send:
+		if (_routed && _sources.empty() && job.MonitorFallback) return normalize(std::sqrt(_fx->MonitorSend.Value()));
 		if (_routed && !_sources.empty()) if (auto gain = _sources.front().Gain.lock()) return normalize(std::sqrt(gain->Value()));
 		break;
 	case Job::Trim: return normalize(_fx->Trim.Value());
@@ -450,6 +464,8 @@ void PerformanceKnobs::Move(unsigned int knob, float travel, bool relative, std:
 	const auto when = sample ? sample : _now;
 	if (job.Kind == Job::Trim)
 		_fx->Trim.Schedule(value, when, insert, _Record(destination, job, value, insert));
+	else if (job.Kind == Job::Send && _sources.empty() && job.MonitorFallback)
+		_fx->MonitorSend.Schedule(value * value, when, insert);
 	else
 	{
 		const bool fixed = job.Kind != Job::Send;

@@ -1,4 +1,5 @@
 #include "FxPanel.h"
+#include "../engine/HierarchySelection.h"
 #include "GuiVu.h"
 #include "../midi/MidiRouter.h"
 #include "../utils/PathUtils.h"
@@ -151,11 +152,12 @@ void FxPanel::_SetExpanded(bool open)
 	++_revision;
 }
 
-void FxPanel::Reset()
+void FxPanel::Reset(bool removeVsts)
 {
 	_SetExpanded(false);
 	_pending.clear();
 	_reference.reset();
+	if (!removeVsts) return;
 	_entries.clear();
 	_repair = {};
 	for (auto& view : _views) view->Update({}, {});
@@ -236,7 +238,10 @@ void FxPanel::SelectLocked(base::SelectDepth depth)
 	FlushLocked();
 	const auto selection = engine::SendSelection::Resolve(_host.Stations, depth, _audio.Fx.Configuration.FollowDepth, _reference.lock().get());
 	_knobs.Depth = static_cast<unsigned>(depth);
-	_knobs.SelectSources(selection.Sources, selection.Reason.empty());
+	// An excluded or unavailable selection must never redirect a CC to live mics.
+	const bool available = !selection.Sources.empty() ||
+		!engine::HierarchySelection::HasSelection(engine::HierarchySelection::BorrowLocked(_host.Stations));
+	_knobs.SelectSources(selection.Sources, available && selection.Reason.empty());
 }
 
 void FxPanel::_Notify(std::string message)

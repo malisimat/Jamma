@@ -170,7 +170,7 @@ namespace gui
 		bool FreezeBusy() const { return _racks && _racks->FreezeBusy(); }
 		void PumpNativeControls() { _racks->Pump(); if (_fx) _fx->Pump(); _runtimeDialogs.Pump(_popupManager, _size, _runtimeRendererReady); }
         void ResetSessionEditor() { _editor->ResetSession(); _undoHistory.Clear(); }
-		void ResetRackControls() { if (_fx) _fx->Reset(); _racks->Reset(); }
+		void ResetRackControls(bool removeVsts = true) { if (_fx) _fx->Reset(removeVsts); _racks->Reset(); }
 		void FinishRenderer() { _runtimeRendererReady = false; _runtimeDialogs.Pump(_popupManager, _size, false); }
 		void InitNoticeResources(resources::ResourceLib& resources, bool forceInit)
 		{ _runtimeRendererReady = _runtimeDialogs.InitResources(resources, forceInit); if (!_runtimeRendererReady) _runtimeDialogs.Pump(_popupManager, _size, false); }

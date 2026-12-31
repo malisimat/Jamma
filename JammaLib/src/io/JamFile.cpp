@@ -76,6 +76,7 @@ public:
 	static bool ReadFx(const Json::JsonPart& json, Performance& fx, Performance& master)
 	{
 		const auto targeting = Json::Value<std::string>(json, "targeting");
+		if (Json::Field(json, "monitorSendA") && !Gain(json, "monitorSendA", fx.MonitorSend)) return false;
 		fx.FollowDepth = targeting == "followDepth";
 		if (Json::Value<unsigned long>(json, "version") != 2 || (!fx.FollowDepth && targeting != "wholeStation")) return false;
 		const auto rack = Json::Get<Json::JsonPart>(json, "returnA");
@@ -125,6 +126,12 @@ public:
 			else if (tag == "stationGroup") job.Type = Kind::StationGroup;
 			else if (tag == "parameter") job.Type = Kind::Parameter;
 			else return false;
+			if (Json::Field(part, "monitorFallback"))
+			{
+				const auto fallback = Json::Get<bool>(part, "monitorFallback");
+				if (job.Type != Kind::Send || !fallback) return false;
+				job.MonitorFallback = *fallback;
+			}
 			if ((Json::Field(part, "min") && !Gain(part, "min", job.Low)) ||
 				(Json::Field(part, "max") && !Gain(part, "max", job.High)) || job.Low == job.High) return false;
 			if (const auto ids = Json::Field(part, "stationIds"))
@@ -819,8 +826,9 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 	};
 	if (!PerformanceGroupPersistence::ValidateIdentities(jam)) return fail("Duplicate or invalid session identity");
 	for (const auto& [id, job] : jam.Fx.Controls)
-		if (!Reader::ValidBinding(id, job)) return fail("Invalid performance binding");
+		if ((job.MonitorFallback && job.Type != KnobJob::Kind::Send) || !Reader::ValidBinding(id, job)) return fail("Invalid performance binding");
 	const auto sendLevel = [](float value) { return std::isfinite(value) && value >= 0 && value <= 1; };
+	if (!sendLevel(jam.Fx.MonitorSend)) return fail("Invalid monitor send");
 	for (const auto& station : jam.Stations)
 	{
 		if (!sendLevel(station.FxSend)) return fail("Invalid Station send");
@@ -1177,7 +1185,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 
 	ss << "{";
 	const auto& fx = jam.Fx;
-	const bool performance = fx.FollowDepth || !jam.Master.Slots.empty() || fx.HasAutomation || !fx.Slots.empty() || fx.Trim != Performance::InitialTrim ||
+	const bool performance = fx.MonitorSend != 0.f || fx.FollowDepth || !jam.Master.Slots.empty() || fx.HasAutomation || !fx.Slots.empty() || fx.Trim != Performance::InitialTrim ||
 		!fx.Controls.empty() || std::any_of(jam.Stations.begin(), jam.Stations.end(), [](const auto& owner) {
 			if (owner.FxSend != 0) return true;
 			for (const auto& take : owner.LoopTakes)
@@ -1191,6 +1199,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 	if (performance)
 	{
 		ss << quoted("performanceFx") << ":{" << kvUlong("version",2) << "," << kvStr("targeting", fx.FollowDepth ? "followDepth" : "wholeStation")
+			<< (fx.MonitorSend ? "," + kvDouble("monitorSendA", fx.MonitorSend) : "")
 			<< "," << quoted("returnA") << ":{" << kvBool("muted", !fx.Enabled) << "," << kvDouble("trim",fx.Trim)
 			<< "," << kvStr("wetSlotId",fx.WetId) << "," << quoted("slots") << ":" << vstChainToJson(fx.Slots)
 			<< "}," << quoted("master") << ":{" << kvBool("enabled", jam.Master.Enabled)
@@ -1205,6 +1214,7 @@ bool JamFile::ToStream(const JamFile& jam, std::stringstream& ss, std::string* e
 			if (!first) ss << ",";
 			first = false;
 			ss << "{" << kvStr("id", id) << "," << kvStr("kind", tags[kind]);
+			if (job.MonitorFallback) ss << "," << kvBool("monitorFallback", true);
 			if (job.Type == KnobJob::Kind::StationGroup)
 			{
 				ss << "," << quoted("stationIds") << ":[";

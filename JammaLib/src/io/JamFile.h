@@ -129,6 +129,7 @@ namespace io
 			unsigned int Index = 0;
 			std::string Name, Class, PluginId, Scope, StationId, TakeId, LoopId;
 			std::vector<std::string> StationIds;
+			bool MonitorFallback = false;
 			bool operator==(const KnobJob&) const = default;
 		};
 		using Bindings = std::map<std::string, KnobJob>;
@@ -139,6 +140,7 @@ namespace io
 			std::string WetId;
 			bool Enabled = false;
 			float Trim = InitialTrim;
+			float MonitorSend = 0.f;
 			Bindings Controls;
 			bool HasAutomation = false;
 			bool FollowDepth = false;
