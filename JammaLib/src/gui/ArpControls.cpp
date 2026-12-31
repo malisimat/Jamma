@@ -28,8 +28,14 @@ MidiQuantisationFraction ArpControls::Target::Division() const
 
 bool ArpControls::Target::SetDivision(MidiQuantisationFraction fraction, std::string& refusal) const
 {
+	const auto owner = Bus.lock();
+	if (!owner || owner->MembershipRemoving() || owner->IsRemote() || Frozen()) return false;
+	if (!Live)
+	{
+		const auto take = Take.lock();
+		if (!take || take->IsReplacementMuted() || !std::ranges::count(owner->GetLoopTakes(), take)) return false;
+	}
 	if (fraction == Division()) return true;
-	if (Frozen()) return false;
 	if (auto take = Take.lock())
 	{
 		auto settings = take->MidiQuantisation();
