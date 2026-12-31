@@ -312,6 +312,40 @@ void PerformanceKnobs::_ResolveJobs()
 	RackChanged();
 }
 
+bool PerformanceKnobs::HasPendingSends() const
+{
+	return std::ranges::any_of(_movements, [](const auto& movement) {
+		return movement.To && movement.To->Target.Kind != Job::Parameter;
+	});
+}
+
+void PerformanceKnobs::RestartSendsAfterDrain()
+{
+	if (!_fx) return;
+	// Commit heard movements before cancelling edges which have lost their
+	// render path. Keep native parameter acknowledgements on their own clock.
+	Drain();
+	for (auto& movement : _movements)
+	{
+		if (!movement.To || movement.To->Target.Kind == Job::Parameter) continue;
+		_fx->Automation.Receipts.Release(movement.Ticket);
+		movement = {};
+		Status = "Live only - pending FX A automation cancelled";
+	}
+	const auto restart = [](audio::SendGain& gain) { gain.RestartAfterDrain(gain.Value()); };
+	restart(_fx->Trim);
+	restart(_fx->MonitorSend);
+	if (_stations) for (const auto& station : *_stations) if (station)
+	{
+		restart(station->FxSend);
+		for (const auto& take : station->GetLoopTakes()) if (take)
+		{
+			restart(take->FxSend);
+			for (const auto& loop : take->GetLoops()) if (loop) restart(loop->FxSend);
+		}
+	}
+}
+
 void PerformanceKnobs::RackChanged()
 {
 	_revision = 0;

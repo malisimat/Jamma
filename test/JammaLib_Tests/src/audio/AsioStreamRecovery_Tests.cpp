@@ -849,6 +849,7 @@ protected:
 		Stations.push_back(std::move(station));
 		Knobs.Bind(Audio.Fx, &Stations, &Audio.Master);
 		gui::VstRackControls::Host host{Mutex, Stations, Editors, [] { return true; }};
+		host.EditProgramFx = [](const auto& edit) { return edit(); };
 		host.PickPlugin = [&] { ++Picks; return PickedPath; };
 		host.ShowError = [&](const auto& message) { Errors.push_back(message); };
 		Panel = std::make_shared<gui::FxPanel>(host, Audio, Knobs, [](const std::wstring& path) -> std::shared_ptr<vst::IVstPlugin> {
@@ -963,6 +964,32 @@ TEST_F(FxPanelPersistenceTest, RemovingLastSlotSavesWithOppositeRackBindingOrNoP
 		}
 	}
 	EXPECT_TRUE(Errors.empty());
+}
+
+TEST_F(FxPanelPersistenceTest, RemovingLastReturnReleasesAnUnheardFirstInsertMovement)
+{
+	Grid.SetClock(std::make_shared<utils::Timer>());
+	Grid.ApplyTiming({128u, 1024ul, 8u, 120.f, 4u}, "pending FX send fixture");
+	Click(View(false)->AppendButton());
+	auto station = Stations.front();
+	station->SetClock(Grid.Clock());
+	auto take = station->AddTake();
+	take->Record({}, station->Name(), {0u}, {"keys"});
+	take->Play(0u, 1024u, 0u);
+	station->CommitChanges();
+	Knobs.Insert(true);
+	Knobs.MoveSend(engine::SendSource::Whole(station), 0.25f, true);
+	Knobs.Insert(false);
+	ASSERT_TRUE(Knobs.HasPendingSends());
+	Click(View(false)->SlotButton(0), base::Action::MODIFIER_ALT);
+	ASSERT_FALSE(Knobs.HasPendingSends());
+	EXPECT_FALSE(station->FxSend.Pending());
+	EXPECT_FLOAT_EQ(station->FxSend.Value(), 0.25f);
+	EXPECT_FLOAT_EQ(station->FxSend.SavedValue, 0.f);
+	EXPECT_FALSE(take->GetMidiLoops().at(0)->GetLane(0).Mapping.IsActive());
+	const auto saved = Save();
+	ASSERT_TRUE(saved);
+	EXPECT_FLOAT_EQ(saved->Stations.at(0).FxSend, 0.25f);
 }
 
 TEST_F(FxPanelPersistenceTest, SaveRejectsOnlyOutstandingRecordedEdges)

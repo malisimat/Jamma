@@ -280,18 +280,6 @@ bool SessionControl::InitAudio(const std::shared_ptr<ninjam::NinjamController>& 
 		// A replacement has a new sample origin. Preserve live levels and
 		// saved reset points, but discard edges stamped on the old clock.
 		_input->Knobs().RestartClockAfterDrain();
-		const auto restart = [](audio::SendGain& gain) { gain.RestartAfterDrain(gain.Value()); };
-		restart(_audio->Fx.Trim);
-		restart(_audio->Fx.MonitorSend);
-		for (const auto& station : access.Stations) if (station)
-		{
-			restart(station->FxSend);
-			for (const auto& take : station->GetLoopTakes()) if (take)
-			{
-				restart(take->FxSend);
-				for (const auto& loop : take->GetLoops()) if (loop) restart(loop->FxSend);
-			}
-		}
 		++_audioStreamEpoch;
 		if (const auto accepted = _rig->Accepted())
 			for (const auto& runtime : accepted->Triggers)

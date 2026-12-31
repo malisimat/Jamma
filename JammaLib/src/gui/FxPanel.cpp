@@ -521,11 +521,16 @@ void FxPanel::Pump()
 		entries.erase(entries.begin() + command->Ordinal);
 	}
 	else return;
+	const bool clearsReturn = !master && prior && entries.empty();
 	const auto install = [&](bool exclusive) {
 		std::scoped_lock lock(_host.Mutex);
 		if ((!exclusive && !_host.EditsEnabled()) || command->Revision != _revision || prior != fx.Current() ||
 			_audio.GetStreamParams().StreamRevision != stream.StreamRevision) return false;
 		const bool drained = exclusive || (_host.TimingEditable && _host.TimingEditable());
+		// A first Insert movement need not have a lane yet. With no return
+		// left it can never be acknowledged, even after resuming playback.
+		const bool cancelSends = clearsReturn && _knobs.HasPendingSends();
+		if (cancelSends && !drained) return false;
 		const auto& other = master ? _audio.Fx : _audio.Master;
 		if (!fx.Publish(chain, stream.SampleRate, stream.BufSize,
 			{stream.NumOutputChannels, drained, other.Latency()}))
@@ -534,6 +539,7 @@ void FxPanel::Pump()
 			return false;
 		}
 		load.Installed = true;
+		if (cancelSends) _knobs.RestartSendsAfterDrain();
 		_knobs.RackChanged();
 		for (std::size_t i = 0; i < entries.size(); ++i)
 			entries[i].ProgramClass = chain->GetPlugin(i)->ProgramClass();
@@ -543,20 +549,21 @@ void FxPanel::Pump()
 		++_revision;
 		return true;
 	};
-	bool timingChange;
+	bool needsDrain;
 	{
 		std::scoped_lock lock(_host.Mutex);
 		if (!_host.EditsEnabled()) return;
 		const auto latency = chain->ProgramLatency();
-		timingChange = latency && (stream.NumOutputChannels < 2 ? 0u : *latency) != fx.Latency() &&
+		needsDrain = ((latency && (stream.NumOutputChannels < 2 ? 0u : *latency) != fx.Latency()) ||
+			(clearsReturn && _knobs.HasPendingSends())) &&
 			!(_host.TimingEditable && _host.TimingEditable());
 	}
-	const bool installed = timingChange && _host.EditProgramFx
+	const bool installed = needsDrain && _host.EditProgramFx
 		? _host.EditProgramFx([&] { return install(true); }) : install(false);
 	if (!installed)
 	{
-		if (_host.ShowError) _host.ShowError(timingChange
-			? L"Could not change FX latency. Finish capture or recording, pause audio, then retry."
+		if (_host.ShowError) _host.ShowError(needsDrain
+			? L"Could not pause for the FX edit. Finish capture or recording, pause audio, then retry."
 			: L"Could not install the effect rack. Check the audio format and delay budget, then retry.");
 		return;
 	}

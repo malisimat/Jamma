@@ -88,9 +88,11 @@ namespace midi
 		void Insert(bool held);
 		void Drain();
 		bool ClearLane(MidiLoop& loop, std::size_t index);
+		bool HasPendingSends() const;
+		void RestartSendsAfterDrain();
 		void RestartClockAfterDrain()
 		{
-			Drain();
+			RestartSendsAfterDrain();
 			for (auto& movement : _movements) if (movement.To)
 			{
 				if (_fx) _fx->Automation.Receipts.Release(movement.Ticket);
