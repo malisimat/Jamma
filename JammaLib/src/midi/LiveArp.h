@@ -39,7 +39,7 @@ namespace midi
 		struct Starter;
 		bool _fresh = false;
 		std::shared_ptr<Starter> _starter;
-		std::shared_ptr<std::vector<Keyboard>> _keyboards;
+		std::vector<std::shared_ptr<Keyboard>> _keyboards;
 	};
 
 	// Live and recorded phrases both rank notes per keyboard and channel. The input thread
@@ -58,7 +58,9 @@ namespace midi
 		auto Settings() const { return _settings.load(); }
 		void Collect() { _settings.collect(); }
 		std::uint64_t InputRevision(std::string_view device, unsigned channel, unsigned* source = nullptr) const noexcept;
-		void Silence() noexcept { _epoch.fetch_add(1, std::memory_order_release); }
+		void LoseDevice(std::string_view device) noexcept;
+		bool ConsumeOverload() const noexcept { return _overloaded.exchange(false, std::memory_order_relaxed); }
+		void Silence() const noexcept { _epoch.fetch_add(1, std::memory_order_release); }
 		ArpPattern Capture(const LiveArpSettings& settings, unsigned channel, std::uint32_t start,
 			std::string_view device = {}) const noexcept;
 
@@ -80,7 +82,9 @@ namespace midi
 		base::PublishedAudioSnapshot<const LiveArpSettings> _settings;
 		decltype(_settings)::Lease _block;
 		std::uint64_t _revision = 0;
-		std::atomic<unsigned> _epoch{0};
+		unsigned _nextSource = 0;
+		mutable std::atomic<unsigned> _epoch{0};
+		mutable std::atomic<bool> _overloaded{false};
 		std::atomic<std::uint64_t> _tap{0};
 		// Single callback writer. A reader uses a phase only if the revision
 		// still matches after loading both the clock and channel position.

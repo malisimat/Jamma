@@ -436,7 +436,12 @@ void ArpControls::Pump(std::mutex& mutex, const Stations& stations, const RigSna
 		const auto route = std::ranges::find_if(_live, [&](const Target& t) { return t.Bus.lock() == station; });
 		if (route == _live.end())
 		{
-			if (current) arp.Clear();
+			if (current && !current->Devices.empty())
+			{
+				auto offline = *current;
+				offline.Devices.clear();
+				arp.Set(std::move(offline));
+			}
 			continue;
 		}
 		// Track physical keys before the first click on Live ARP.

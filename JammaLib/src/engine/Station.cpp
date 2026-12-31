@@ -223,7 +223,7 @@ bool Station::FrozenMidiInput(const midi::MidiLoop& stream) const
 
 bool Station::ConsumeMidiOverload() const
 {
-	bool overload = false;
+	bool overload = _midiDelivery.Arp.ConsumeOverload();
 	if (const auto state = _AudioStateSnapshot())
 		for (const auto& destination : state->Midi.MidiDestinations)
 			if (destination) overload |= destination->Overloaded.exchange(false, std::memory_order_relaxed);
@@ -1884,7 +1884,7 @@ void Station::FlushLiveHeldMidiNotes() noexcept
 void Station::FlushLiveHeldMidiNotesForDevice(const std::string& deviceName) noexcept
 {
 	if (deviceName.empty()) return;
-	if (auto arp = _midiDelivery.Arp.Settings(); arp && std::ranges::count(arp->Devices, deviceName)) _midiDelivery.Arp.Silence();
+	_midiDelivery.Arp.LoseDevice(deviceName);
 	_captureHistory.LoseDevice(deviceName);
 	FlushPendingLostLiveMidiNotes();
 }

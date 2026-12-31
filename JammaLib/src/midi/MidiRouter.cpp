@@ -671,7 +671,7 @@ MidiConnectionResult MidiRouter::InitMidi(const io::UserConfig& cfg,
 					notification->RigIngressGeneration.load(std::memory_order_acquire), liveEvent.Channel(), releaseOnly });
 				if (releaseOnly) return;
 				endpoint->LiveIngress.Push({ liveEvent, rigRevision,
-					_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++ });
+					_LiveMidiConfigGeneration(inputConfig), endpoint->NextLiveSequence++, endpoint->LiveIngress.DroppedCount() });
 				SetEvent(notification->WorkEvent);
 			},
 			openError);
@@ -1678,7 +1678,17 @@ void MidiRouter::_DispatchAvailableLiveMidi() noexcept
 		for (const auto& input : *midiInputs)
 		{
 			LiveMidiIngressEvent candidate{};
-			if (!input || !input->LiveIngress.Peek(candidate))
+			if (!input) continue;
+			const auto drops = input->LiveIngress.DroppedCount();
+			if (drops != input->LastLiveDrops)
+			{
+				input->LastLiveDrops = drops;
+				const auto routes = _rigInputDispatch.load(std::memory_order_acquire);
+				if (routes && input->DeviceSlot < routes->LiveMidi.RecipientsByDeviceSlot.size())
+					for (const auto& recipient : routes->LiveMidi.RecipientsByDeviceSlot[input->DeviceSlot])
+						if (recipient.Station) recipient.Station->LiveArpeggiator().LoseDevice(input->ConfiguredName);
+			}
+			if (!input->LiveIngress.Peek(candidate))
 				continue;
 
 			if (!selectedInput
@@ -1698,6 +1708,10 @@ void MidiRouter::_DispatchAvailableLiveMidi() noexcept
 		LiveMidiIngressEvent dispatchedEvent{};
 		if (!selectedInput->LiveIngress.Pop(dispatchedEvent))
 			continue;
+		// Quarantine attacks from before the loss. Dry releases must still drain.
+		if (dispatchedEvent.Drops != selectedInput->LastLiveDrops &&
+			(dispatchedEvent.Event.IsNoteOn() || (dispatchedEvent.Event.MessageType() == 0xb0 &&
+				dispatchedEvent.Event.data1 == 64 && dispatchedEvent.Event.data2 >= 64))) continue;
 
 		const auto routes = _rigInputDispatch.load(std::memory_order_acquire);
 		if (!routes || !IsCurrentRigIngressRevision(dispatchedEvent.RigRevision, routes->Revision)

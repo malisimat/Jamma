@@ -1555,7 +1555,7 @@ bool MidiDelivery::TryEnqueueImmediateLiveMidi(const MidiEvent& event, const Pre
 	const auto revision = Arp.InputRevision(device, event.Channel(), &source);
 	const bool queued = _TryEnqueueOrderedLiveMidi(_immediateLiveMidiIngress,
 		_hasLastImmediateLiveMidiSample, _lastImmediateLiveMidiSample, {event, release ? 0u : (state ? state->Generation : fallbackGeneration), revision, source});
-	if (!queued && release && revision) Arp.Silence();
+	if (!queued && release && revision) Arp.LoseDevice(device);
 	return queued;
 }
 

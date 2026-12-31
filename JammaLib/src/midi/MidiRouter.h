@@ -79,6 +79,7 @@ namespace midi
 			std::uint64_t RigRevision = 0u;
 			std::uint32_t RoutingGeneration = 0u;
 			std::uint32_t Sequence = 0u;
+			std::uint64_t Drops = 0;
 		};
 
 		struct LiveMidiRecipient
@@ -230,6 +231,7 @@ namespace midi
 			std::uint64_t LastMappedSample = 0u;
 			std::uint32_t NextLiveSequence = 0u;
 			std::uint64_t LastDroppedCount = 0u;
+			std::uint64_t LastLiveDrops = 0u; // Dispatcher only.
 			std::atomic<float> PendingActivityPeak{ 0.0f };
 		};
 

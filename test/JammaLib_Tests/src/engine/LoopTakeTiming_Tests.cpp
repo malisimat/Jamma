@@ -1179,6 +1179,7 @@ TEST(TriggerPredelayStation, TooShortSignedCaptureRejectedBeforePlayback)
 }
 
 #include "midi/MidiRouter.h"
+#include "../midi/MidiTestSinks.h"
 #include "engine/RigSnapshot.h"
 
 namespace midi
@@ -1215,6 +1216,13 @@ namespace midi
             ingress.RoutingGeneration = 1u;
             ASSERT_TRUE(router._midiInputs.load()->at(slot)->Ingress.Push(ingress));
         }
+        static void DropLiveRelease(MidiRouter& router)
+        {
+            auto& queue = router._midiInputs.load()->front()->LiveIngress;
+            while (queue.CanPush()) ASSERT_TRUE(queue.Push({MidiEvent::MakeNoteOn(0, 0, 60, 90), 1}));
+            ASSERT_FALSE(queue.Push({MidiEvent::MakeNoteOff(1, 0, 60), 1}));
+            router._DispatchAvailableLiveMidi();
+        }
         static std::int64_t ArmBoundary(const MidiRouter& router) { return router._triggerLearnStartMicros; }
         static void Serial(MidiRouter& router, const std::string& device, bool down)
         { ASSERT_TRUE(router._serialIngress.Push({{&device, 7u, down},1u,++router._serialEnqueueSequence})); }
@@ -1223,6 +1231,41 @@ namespace midi
         static void PublishLiveOverride(MidiRouter& router, std::uint8_t channel, bool affectsLive)
         { router._PublishLiveMidiInputConfig(1u, channel, affectsLive); }
     };
+}
+
+TEST(TriggerPredelayStation, LiveIngressOverflowRetiresOnlyTheLostKeyboard)
+{
+    auto station = TriggerPredelayStationTest::MakeStation();
+    midi::MidiRouter router;
+    midi::MidiRouterCaptureTestAccess::Setup(router, station);
+    auto& arp = station->LiveArpeggiator();
+    auto settings = midi::LiveArpSettings::Rising("Keys A");
+    settings.Devices.push_back("Keys B");
+    arp.Set(settings);
+    test::MidiLoopCapturingOutputSink sink;
+    unsigned a, b;
+    const auto first = arp.InputRevision("Keys A", 0, &a);
+    const auto other = arp.InputRevision("Keys B", 0, &b);
+    arp.Begin({0, 400}, 0, 1, sink);
+    ASSERT_TRUE(arp.Accept(midi::MidiEvent::MakeNoteOn(0, 0, 60, 90), first, sink, a));
+    ASSERT_TRUE(arp.Accept(midi::MidiEvent::MakeNoteOn(0, 0, 67, 90), other, sink, b));
+    arp.End(40, sink);
+    midi::MidiRouterCaptureTestAccess::DropLiveRelease(router);
+    EXPECT_NE(first, arp.InputRevision("Keys A", 0));
+    EXPECT_EQ(other, arp.InputRevision("Keys B", 0));
+    sink.events.clear();
+    arp.Begin({.1, 400}, 40, 1, sink);
+    arp.End(50, sink);
+    ASSERT_EQ(1u, sink.events.size());
+    EXPECT_TRUE(sink.events[0].event.IsNoteOff());
+    EXPECT_EQ(60, sink.events[0].event.data1);
+    settings.Devices = {"Keys B"};
+    arp.Set(settings);
+    arp.Begin({.125, 400}, 50, 1, sink);
+    arp.End(110, sink);
+    ASSERT_EQ(3u, sink.events.size());
+    EXPECT_TRUE(sink.events.back().event.IsNoteOn());
+    EXPECT_EQ(67, sink.events.back().event.data1);
 }
 
 TEST(TriggerPredelayStation, PunchKeepsMidiArrivingBetweenAudioCallbacks)

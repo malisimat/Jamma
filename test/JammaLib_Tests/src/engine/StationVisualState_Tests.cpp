@@ -1058,6 +1058,30 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 	EXPECT_FALSE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
 }
 
+TEST(StationVisualState, OfflineLiveArpRetainsSessionPhraseDivisionAndTap)
+{
+	auto station = MakeStation("synth");
+	engine::RigSnapshot rig;
+	gui::ArpControls controls;
+	std::mutex mutex;
+	auto& arp = station->LiveArpeggiator();
+	auto settings = midi::LiveArpSettings::Rising("Keys");
+	settings.ReplacePattern(midi::ArpPattern::Rising(5));
+	settings.Fraction = midi::MidiQuantisationFraction::Third;
+	arp.Set(settings);
+	arp.Tap(0, 10000);
+	controls.Pump(mutex, {station}, rig, {}, false);
+	ASSERT_TRUE(arp.Settings());
+	EXPECT_TRUE(arp.Settings()->Devices.empty());
+	rig.InputDispatch.LiveMidi.push_back({"Keys", {station}});
+	controls.Pump(mutex, {station}, rig, {}, false);
+	ASSERT_TRUE(arp.Settings());
+	EXPECT_TRUE(arp.Settings()->Matches("Keys", 0));
+	EXPECT_EQ(settings.Pattern, arp.Settings()->ResolvedPattern());
+	EXPECT_EQ(settings.Fraction, arp.Settings()->Fraction);
+	EXPECT_EQ(10000., arp.Preview(20000, 48000).SamplesPerBeat);
+}
+
 TEST(StationVisualState, FirstRecordedArpReplacesPreviewPhaseWithMasterZero)
 {
 	auto station = MakeStation("synth");
