@@ -614,8 +614,14 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 			const auto channels = static_cast<std::uint16_t>(printed || blocked ||
 				(route.AudioLoop && route.AudioLoop->IsMuted()) ? 0u : route.Channels);
 			if (blocked) binding->AcceptedSustain.reset();
+			if (printed || blocked || binding->WaitForLiveRelease ||
+				(!binding->RetryRouteChase && !binding->QueuedEvents.load(std::memory_order_relaxed)))
+				binding->RestoreAuditionTails = false;
 			if (binding->AuditionBlocked && channels && !binding->WaitForLiveRelease)
+			{
+				binding->RestoreAuditionTails = true;
 				binding->RetryRouteChase = true;
+			}
 			binding->AuditionBlocked = blocked;
 			auto removed = static_cast<std::uint16_t>(binding->AllowedChannels & ~channels);
 			for (auto channel = 0u; channel < 16u; ++channel)
@@ -628,7 +634,12 @@ void MidiDelivery::_InvalidateScheduledMidiAtBlockStart(const PreparedState& sta
 			// the actual playback cursor on this route so the recorded note-off
 			// still owns the release. A synthetic live attack would strand it.
 			if (channels && !binding->WaitForLiveRelease && binding->Take->IsPunchMuted())
+			{
+				// Punch-out restores only physical holds. Never replay a key
+				// released inside the replacement interval under the pedal.
+				binding->RestoreAuditionTails = false;
 				binding->RetryRouteChase = true;
+			}
 			if (removed && (binding->AudibleSlotCount || binding->AudibleSustain.any() ||
 				binding->AcceptedSustain.any() || binding->Held.any()))
 			{
@@ -1138,7 +1149,8 @@ bool MidiDelivery::MidiPlaybackSink::TryOnVoiceEvent(unsigned int outputIndex, c
 	for (auto routeIndex = std::size_t{0u}; routeIndex < _state.MidiPlaybackRoutes[outputIndex].size(); ++routeIndex)
 	{
 		const auto& binding = _state.MidiPlaybackRoutes[outputIndex][routeIndex];
-		if (binding->ReleaseStarted || binding->WaitForLiveRelease || (_chasingRoute && !binding->ChaseRoute) ||
+		if (binding->ReleaseStarted || binding->WaitForLiveRelease ||
+			(_chasingRoute && (!binding->ChaseRoute || (voice.PedalTail && !binding->RestoreAuditionTails))) ||
 			(binding->Take->IsSourceLossCancelled() && event.IsNoteOn())) continue;
 		auto& destination = *binding->Destination;
 		const auto channel = event.Channel();

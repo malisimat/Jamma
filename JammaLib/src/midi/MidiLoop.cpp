@@ -2250,12 +2250,14 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 				const auto& description = snapshot.Owners[state.Owner[slot]];
 				provenance = {snapshot.Tokens[description.SourceOn], description.Start, description.Duration, snapshot.LoopLengthSamps};
 			}
+			provenance.PedalTail = tail;
 			if (!sink.TryOnVoiceEvent(attack, provenance)) { accepted = false; continue; }
 			if (tail)
 			{
 				// Reconstruct pedal-only sound without leaving a physically held key.
 				if (!routeChase) _chasedTails.set(slot);
 				MidiVoiceEvent release;
+				release.PedalTail = true;
 				release.OrderedRelease = true;
 				if (sink.TryOnVoiceEvent(MidiEvent::MakeNoteOff(sample, channel, note), release)) continue;
 				_pendingReleaseVelocity[slot] = 0;

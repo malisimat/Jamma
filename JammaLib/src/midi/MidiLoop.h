@@ -39,6 +39,7 @@ namespace midi
 		bool PairedPedalRelease = false; // Release only routes which accepted the preceding down.
 		bool OrderedRelease = false; // Keep after its attack if both map to one device frame.
 		bool RestoringController = false;
+		bool PedalTail = false; // Synthetic on/off for a key already released under sustain.
 		bool RouteAttack = false; // Delayed refusal belongs to this binding only.
 		bool RestoredAtCursor = false; // Skip only routes that already chased this assignment.
 	};

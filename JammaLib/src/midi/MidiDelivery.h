@@ -124,6 +124,7 @@ namespace midi
 			bool ChaseRoute = false;
 			bool RetryRouteChase = false;
 			bool AuditionBlocked = false;
+			bool RestoreAuditionTails = false; // Preserve the chase reason across delayed retries.
 			std::uint64_t SuppressAttacksThrough = 0; // Scheduled before a refused controller restore.
 			std::bitset<16> AcceptedSustain;
 			std::shared_ptr<const MidiDestination> AdmittedMonitor;
