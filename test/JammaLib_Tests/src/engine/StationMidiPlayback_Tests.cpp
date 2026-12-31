@@ -1175,6 +1175,42 @@ public:
 		EXPECT_FALSE(slow.PluginSustain.test(0u));
 		EXPECT_FALSE(fast.PluginSustain.test(0u));
 	}
+	static void CheckSharedHalfPedal()
+	{
+		PreparedState state;
+		auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+		plugin->Load(L"", 44100.f, 128u, 2u);
+		auto destination = std::make_shared<MidiDestination>();
+		destination->Plugin = plugin;
+		state.MidiDestinations.push_back(destination);
+		state.LiveChannelDestinations[0].push_back(destination);
+		MidiPlaybackBinding first, second;
+		auto send = [&](MidiPlaybackBinding& owner, std::uint8_t value) {
+			return _TryDeliverRecordedMidiNow(*destination, {0u, 0xb0u, 64u, value}, owner, true);
+		};
+		ASSERT_TRUE(send(first, 17u));
+		ASSERT_TRUE(send(first, 17u));
+		ASSERT_TRUE(send(first, 79u));
+		ASSERT_TRUE(send(second, 91u));
+		ASSERT_TRUE(send(first, 39u));
+		ASSERT_TRUE(send(first, 21u));
+		ASSERT_EQ(4u, plugin->Events.size());
+		_DispatchLiveMidi(state, {0u, 0xb0u, 64u, 90u}, false, 1u);
+		ASSERT_TRUE(send(second, 22u));
+		ASSERT_EQ(5u, plugin->Events.size());
+		_DispatchLiveMidi(state, {0u, 0xb0u, 64u, 15u}, false, 2u);
+		ASSERT_EQ(6u, plugin->Events.size());
+		EXPECT_EQ(15u, plugin->Events.back().data2);
+		ASSERT_TRUE(send(first, 82u));
+		plugin->MaxAcceptedPerBlock = 0u;
+		ASSERT_TRUE(send(first, 41u));
+		EXPECT_TRUE(destination->PendingSustainRelease.test(0u));
+		plugin->MaxAcceptedPerBlock = 100u;
+		_DrainPendingMidiReleases(state, 128u);
+		EXPECT_EQ(41u, plugin->Events.back().data2);
+		EXPECT_FALSE(destination->PluginSustain.test(0u));
+	}
+
 	static void CheckReplacementPedalOrdering()
 	{
 		for (const bool live : {false, true})
@@ -1270,6 +1306,11 @@ TEST(StationMidiInstrument, OrdinaryEditReconcilesDelayedArticulationsInMappedDe
 	PlaybackReviewDelivery::CheckOrdinaryEditDelayedQueue();
 	PlaybackReviewDelivery::CheckOrdinaryEditPartialFanoutRetry();
 	PlaybackReviewDelivery::CheckCircularQueuedReleaseExtension();
+}
+
+TEST(StationMidiInstrument, RecordedHalfPedalRespectsLiveAndRecordedOwnersAndRetriesExactRelease)
+{
+	PlaybackReviewDelivery::CheckSharedHalfPedal();
 }
 
 TEST(StationMidiInstrument, FullDelayedDestinationRetainsReleaseUntilRetry)
@@ -1914,4 +1955,30 @@ TEST(StationMidiInstrument, CapturedMidiRackOnlyBindsItsStreamAndWaitsForLiveRel
 	EXPECT_EQ(60u, instrument->Events[0].data1);
 	EXPECT_EQ(62u, instrument->Events[1].data1);
 	delivery.ClearAfterReadersStopped();
+}
+
+TEST(StationMidiInstrument, CompensationPreservesPedalBeforeKeyReleaseAndRepeatedCommands)
+{
+	auto station = MakeStation("controller-compensation");
+	auto plugin = AddPlugin(station, L"controller-compensation.dll");
+	auto take = MakeMidiTake("cc-delay");
+	take->Record({}, station->Name(), {0u}, {"source"});
+	take->Play(0u, 1000u, 0u);
+	const std::array events{MidiEvent::MakeNoteOn(1u, 0u, 60u, 100u),
+		MidiEvent{20u, 0xb0u, 64u, 81u}, MidiEvent::MakeNoteOff(20u, 0u, 60u),
+		MidiEvent{20u, 0xb0u, 96u, 1u}, MidiEvent{20u, 0xb0u, 96u, 1u},
+		MidiEvent{90u, 0xb0u, 64u, 15u}};
+	take->GetMidiLoops().front()->ReplaceRecordedEvents(events.data(), events.size(), 1000u);
+	station->AddTake(take);
+	station->CommitChanges();
+	ASSERT_TRUE(station->ConfigureRecordedMidiCompensation(256u));
+	for (auto sample = 0u; sample <= 256u; sample += 128u) RenderStationBlock(station, sample);
+	ASSERT_EQ(events.size(), plugin->ProcessedEvents.size());
+	for (std::size_t i = 0; i < events.size(); ++i)
+	{
+		EXPECT_EQ(events[i].sampleOffset + 256u, plugin->ProcessedEvents[i].sampleOffset);
+		EXPECT_EQ(events[i].status, plugin->ProcessedEvents[i].status);
+		EXPECT_EQ(events[i].data1, plugin->ProcessedEvents[i].data1);
+		if (events[i].IsControlChange()) EXPECT_EQ(events[i].data2, plugin->ProcessedEvents[i].data2);
+	}
 }

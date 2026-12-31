@@ -101,15 +101,12 @@ namespace midi
 				candidate.Events[onIndex].flags &= static_cast<std::uint8_t>(~(MidiEvent::TriggerSeamEndpoint | MidiEvent::BoundaryHeld));
 				if (hasOff) { candidate.Events[offIndex].sampleOffset = static_cast<std::uint32_t>(raw + duration); candidate.Events[offIndex].data1 = pitch; }
 				if (hasOff) candidate.Events[offIndex].flags &= static_cast<std::uint8_t>(~(MidiEvent::TriggerSeamEndpoint | MidiEvent::BoundaryHeld));
-				std::vector<std::size_t> order(candidate.EventCount);
+				std::vector<std::uint64_t> order(candidate.EventCount);
 				std::iota(order.begin(), order.end(), 0u);
-				const auto priority = [](const MidiEvent& e) { return e.IsNoteOff() ? 0 : e.IsNoteOn() ? 2 : 1; };
-				std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
-					return candidate.Events[a].sampleOffset != candidate.Events[b].sampleOffset
-						? candidate.Events[a].sampleOffset < candidate.Events[b].sampleOffset : priority(candidate.Events[a]) < priority(candidate.Events[b]); });
 				auto sorted = candidate;
+				MidiNote::SortMidiEvents(sorted.Events.data(), sorted.EventCount, nullptr, nullptr, order.data());
 				std::size_t movedOn = 0;
-				for (std::size_t i = 0; i < order.size(); ++i) { sorted.Events[i] = candidate.Events[order[i]]; sorted.Tokens[i] = candidate.Tokens[order[i]]; if (order[i] == onIndex) movedOn = i; }
+				for (std::size_t i = 0; i < order.size(); ++i) { sorted.Tokens[i] = candidate.Tokens[order[i]]; if (order[i] == onIndex) movedOn = i; }
 				std::vector<MidiEvent> projected(sorted.EventCount);
 				MidiQuantisation::BuildPlaybackEvents(sorted.Events.data(), sorted.EventCount,
 					sorted.LoopLengthSamps, q, sorted.QuantisationTransportStartSamps, projected.data(), false);

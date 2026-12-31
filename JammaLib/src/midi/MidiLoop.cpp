@@ -680,9 +680,9 @@ bool MidiLoop::PublishEdit(const EditState& state, EditState* accepted, std::uin
 		if (event.sampleOffset >= state.LoopLengthSamps) break;
 		const int priority = event.IsNoteOff() ? 0 : (event.IsNoteOn() ? 2 : 1);
 		if (i > 0u && (event.sampleOffset < previousOffset
-			|| (event.sampleOffset == previousOffset && priority < previousPriority))) return false;
+			|| (event.sampleOffset == previousOffset && !event.IsControlChange() && priority < previousPriority))) return false;
 		previousOffset = event.sampleOffset;
-		previousPriority = priority;
+		previousPriority = event.IsControlChange() ? -1 : priority;
 		if (!event.IsNoteOn() && !event.IsNoteOff()) continue;
 		if (event.data1 >= 128u) return false;
 		const auto slot = event.PairingSlot();
@@ -1003,10 +1003,17 @@ void MidiLoop::ReadBlock(std::uint32_t globalSample,
 		_heldFlushRequested.exchange(false, std::memory_order_seq_cst);
 		_relocationChaseRetry = !ChaseAtCursor(globalSample, *snapshot, sink);
 		_relocationChaseRequested = false;
+		_pedalChaseNeeded = false;
 	}
 	else if (_relocationChaseRetry)
 	{
 		_relocationChaseRetry = !ChaseAtCursor(globalSample, *snapshot, sink);
+	}
+
+	if (_pedalChaseNeeded && _pendingSustainReleases.none())
+	{
+		const auto& head = snapshot->PlaybackViewActive ? snapshot->QuantisedChaseHead : snapshot->RawChaseHead;
+		_pedalChaseNeeded = head.HasPedal && !ChaseAtCursor(globalSample, *snapshot, sink, false, true);
 	}
 
 	std::uint32_t remaining = numSamples;
@@ -1149,10 +1156,17 @@ void MidiLoop::EmitEventsInRange(std::uint32_t lo,
 			const auto& description = snapshot.Owners[owner];
 			provenance = {snapshot.Tokens[description.SourceOn], description.Start, description.Duration, snapshot.LoopLengthSamps};
 		}
+		provenance.PreserveControllerOrder = snapshot.HasControllers;
+		// A standalone low CC64 is a value for the current route. A lift
+		// after a press is also a release for the original routes only.
+		provenance.PairedPedalRelease = src.IsSustain() && src.data2 < 64u && _sustainHeld.test(src.Channel());
 		if (!sink.TryOnVoiceEvent(out, provenance))
 		{
 			if (src.MessageType() == 0xb0u && src.data1 == 64u && src.data2 < 64u && _sustainHeld.test(src.Channel()))
+			{
+				_pendingPedalValue[src.Channel()] = src.data2;
 				_pendingSustainReleases.set(src.Channel());
+			}
 			if (src.IsNoteOff() && _held.test(slot))
 			{
 				_pendingReleaseVelocity[slot] = src.data2;
@@ -1191,7 +1205,9 @@ void MidiLoop::EmitEventsInRange(std::uint32_t lo,
 void MidiLoop::RetryPendingReleases(std::uint32_t atGlobalSample, IMidiSink& sink) noexcept
 {
 	for (auto channel = 0u; channel < 16u; ++channel)
-		if (_pendingSustainReleases.test(channel) && sink.TryOnEvent({atGlobalSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, 0u}))
+		if (_pendingSustainReleases.test(channel) && sink.TryOnVoiceEvent(
+			{atGlobalSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, _pendingPedalValue[channel]},
+			{ .PairedPedalRelease = true }))
 		{
 			_pendingSustainReleases.reset(channel);
 			_sustainHeld.reset(channel);
@@ -1216,16 +1232,21 @@ void MidiLoop::FlushHeldNotes(std::uint32_t atGlobalSample, IMidiSink& sink,
 	HeldFlushPolicy policy) noexcept
 {
 	// Circular seams preserve the pedal; lifecycle/relocation flushes release it.
+	if (policy == HeldFlushPolicy::All) _pedalChaseNeeded = true;
 	if (policy == HeldFlushPolicy::All)
 		for (auto channel = 0u; channel < 16u; ++channel)
 			if (_sustainHeld.test(channel))
 			{
-				if (sink.TryOnEvent({atGlobalSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, 0u}))
+				if (sink.TryOnVoiceEvent({atGlobalSample, static_cast<std::uint8_t>(0xb0u | channel), 64u, 0u}, { .PairedPedalRelease = true }))
 				{
 					_sustainHeld.reset(channel);
 					_pendingSustainReleases.reset(channel);
 				}
-				else _pendingSustainReleases.set(channel);
+				else
+				{
+					_pendingPedalValue[channel] = 0u;
+					_pendingSustainReleases.set(channel);
+				}
 			}
 	if (_held.none())
 	{
@@ -1865,6 +1886,8 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 	snapshot.PlaybackQuantisation = effectiveQuantisation;
 	if (_takePhaseTrajectory) snapshot.PlaybackQuantisation.PhaseOffsetSamps = _loopQuantisationOverride.PhaseOffsetSamps.value_or(0);
 	snapshot.QuantisationTransportStartSamps = effectiveTransportStart;
+	snapshot.HasControllers = std::any_of(snapshot.Raw.begin(), snapshot.Raw.begin() + count,
+		[](const auto& event) { return event.IsControlChange(); });
 	ClassifyUnmatchedStarts(snapshot);
 	snapshot.QuantisationActive = effectiveQuantisation.Enabled
 		&& effectiveQuantisation.GridInterval() > 0u && effectiveQuantisation.GridDivisions() > 0u && count > 0u;
@@ -1907,8 +1930,11 @@ bool MidiLoop::ShouldSuppressContinuedAttack(bool continuing, bool merged,
 void MidiLoop::AdvanceChaseState(ChaseState& state, const MidiEvent& event,
 	std::uint8_t startKind, std::uint16_t root, std::uint16_t owner) noexcept
 {
-	if (event.MessageType() == 0xb0u && event.data1 == 64u)
-		state.Sustain.set(event.Channel(), event.data2 >= 64u);
+	if (event.IsSustain())
+	{
+		state.HasPedal = true;
+		state.Sustain[event.Channel()] = event.data2;
+	}
 	if (!event.IsNoteOn() && !event.IsNoteOff()) return;
 	const auto slot = NoteSlot(event.Channel(), event.data1);
 	if (event.IsNoteOff())
@@ -1949,7 +1975,7 @@ void MidiLoop::BuildChaseHead(PlaybackSnapshot& snapshot, bool quantised) noexce
 }
 
 bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snapshot,
-	IMidiSink& sink, bool routeChase) noexcept
+	IMidiSink& sink, bool routeChase, bool pedalOnly) noexcept
 {
 	const bool quantised = snapshot.PlaybackViewActive;
 	auto state = quantised ? snapshot.QuantisedChaseHead : snapshot.RawChaseHead;
@@ -1962,15 +1988,27 @@ bool MidiLoop::ChaseAtCursor(std::uint32_t sample, const PlaybackSnapshot& snaps
 			AdvanceChaseState(state, events[i], unmatched[i],
 				quantised ? snapshot.QuantisedContinuationRoots[i] : 0u,
 			quantised ? snapshot.PlaybackOwners[i] : snapshot.RawOwners[i]);
-	if (routeChase)
-		for (std::uint8_t channel = 0u; channel < 16u; ++channel)
-			if (_sustainHeld.test(channel) || state.Sustain.test(channel))
-			{
-				MidiEvent pedal{sample, static_cast<std::uint8_t>(0xb0u | channel), 64u, 127u};
-				const bool delivered = sink.TryOnEvent(pedal);
-				if (delivered) _sustainHeld.set(channel);
-				accepted &= delivered;
-			}
+	// The circular head includes the tail pedal. Let an event exactly at
+	// the cursor speak for itself, without an extra transient or duplicate.
+	if (state.HasPedal)
+	{
+		for (std::size_t i = 0; i < (quantised ? snapshot.PlaybackEventCount : snapshot.EventCount); ++i)
+		{
+			if (events[i].sampleOffset > offset) break;
+			if (events[i].sampleOffset == offset && events[i].IsSustain())
+				state.Sustain[events[i].Channel()].reset();
+		}
+		for (std::uint8_t channel = 0; channel < 16u; ++channel)
+		{
+			const auto value = state.Sustain[channel];
+			if (!value || _pendingSustainReleases.test(channel) || (!routeChase && _sustainHeld.test(channel))) continue;
+			if (*value < 64u && !offset) continue;
+			const bool delivered = sink.TryOnEvent({sample, static_cast<std::uint8_t>(0xb0u | channel), 64u, *value});
+			if (delivered) _sustainHeld.set(channel, *value >= 64u);
+			accepted &= delivered;
+		}
+	}
+	if (pedalOnly) return accepted;
 	for (std::uint8_t channel = 0u; channel < 16u; ++channel)
 		for (std::uint8_t note = 0u; note < 128u; ++note)
 		{

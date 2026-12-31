@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <bitset>
 #include <cstdint>
 #include <memory>
@@ -23,6 +24,11 @@ namespace midi
 	class CaptureHistory
 	{
 	public:
+		struct Pedals
+		{
+			std::bitset<16> Down;
+			std::array<std::optional<std::uint8_t>, 16> Values{};
+		};
 		struct RecentPhysicalMidi
 		{
 			midi::MidiEvent Event;
@@ -30,11 +36,14 @@ namespace midi
 			std::uint8_t PriorDeviceVelocity = 0u;
 			std::uint8_t PriorAnyVelocity = 0u;
 			std::uint64_t Sequence = 0u;
+			std::optional<std::uint8_t> PriorPedal;
 		};
 		struct Replay
 		{
 			std::vector<std::pair<std::string, MidiNoteSnapshot>> Held;
 			std::vector<RecentPhysicalMidi> Events;
+			std::vector<std::pair<std::string, Pedals>> Sustain;
+			std::optional<std::uint8_t> PedalFor(const std::string& device, std::uint8_t channel) const;
 		};
 		void Observe(const MidiEvent& event, const std::string& deviceName, float sampleRate, bool channelAllowed);
 		void CompletePump(std::uint32_t deviceSample, bool overflow);
@@ -52,7 +61,7 @@ namespace midi
 		static constexpr std::size_t MaxHistoryEvents = 4096u;
 		mutable std::mutex _liveHeldMidiMutex;
 		std::vector<std::pair<std::string, midi::MidiNoteSnapshot>> _liveHeldMidi;
-		std::vector<std::pair<std::string, std::bitset<16>>> _liveSustainMidi; // Same non-RT held-state mutex/owner.
+		std::vector<std::pair<std::string, Pedals>> _liveSustainMidi; // Same non-RT held-state mutex/owner.
 		std::bitset<16> _pendingLostSustain; // Job retry, protected by held-state mutex.
 		// Structural/MIDI job owner; guarded with the existing held-state mutex.
 		std::vector<RecentPhysicalMidi> _recentPhysicalMidi;

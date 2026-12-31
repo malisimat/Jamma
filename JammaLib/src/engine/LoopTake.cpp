@@ -2619,6 +2619,15 @@ void LoopTake::Record(std::vector<unsigned int> channels,
 	_state.store(STATE_RECORDING, std::memory_order_release);
 }
 
+void LoopTake::SeedMidiPedal(std::size_t index, std::uint8_t value)
+{
+	std::scoped_lock lock(_midiCaptureMutex);
+	if (index >= _midiLoops.size()) return;
+	midi::MidiEvent pedal{0u, static_cast<std::uint8_t>(0xb0u | _midiLoopChannels[index]), 64u, value};
+	if (_midiOverdubSession.Active()) _midiOverdubSession.SeedPedal(index, pedal);
+	else if (!_midiLoops[index]->RecordEvent(pedal)) CancelCapture(true);
+}
+
 bool LoopTake::RecordMidiEvent(const midi::MidiEvent& ev, std::uint32_t globalSampleNow) noexcept
 {
 	return RecordMidiEvent(ev, "", globalSampleNow);
@@ -2636,64 +2645,62 @@ bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
 	const std::string& device,
 	std::uint32_t globalSampleNow) noexcept
 {
-    if (_midiLoops.empty()) return false;
+	if (_midiLoops.empty()) return false;
+	// Discard unrelated and pre-window messages before querying rate history.
+	// An old timestamp from a different input must not cancel this capture.
+	const auto midiChan = ev.Channel();
+	auto matches = [&](std::size_t i) {
+		return _midiLoopChannels[i] == midiChan &&
+			(_midiLoopDevices[i].empty() || _midiLoopDevices[i] == device) &&
+			_midiLoops[i]->State() == midi::MidiLoopState::Recording;
+	};
+	std::size_t first = 0;
+	while (first < _midiLoops.size() && !matches(first)) ++first;
+	if (first == _midiLoops.size()) return false;
+	const bool hasTrigger = _triggerCaptureConfigured && _midiRecordStartSample.has_value();
+	const auto physical = hasTrigger
+		? midi::MidiSampleDelta(ev.sampleOffset, *_midiRecordStartSample - _triggerCaptureTiming.SeamSamps)
+		: 0;
+	if (physical < 0) return false;
 	if (!_MapPendingMidiCaptureRate()) { CancelCapture(true); return false; }
-	const auto mappedCaptureSample = _midiCaptureRateMapped ? _MappedMidiCaptureOffset(ev.sampleOffset)
-		: std::optional<std::uint32_t>{};
-	if (_midiCaptureRateMapped && !mappedCaptureSample) { CancelCapture(true); return false; }
-    if (_triggerCaptureConfigured && _midiRecordStartSample)
-    {
-        const auto physical = static_cast<std::int64_t>(midi::MidiSampleDelta(ev.sampleOffset, *_midiRecordStartSample))
-            + _triggerCaptureTiming.SeamSamps;
-        if (physical < 0 || (_midiCaptureCloseRequested
-			&& (mappedCaptureSample ? *mappedCaptureSample : physical) >= _midiCaptureFinalLength)) return false;
-    }
-
-    const auto midiChan = ev.Channel();
-	bool recorded = false;
+	auto stamped = ev;
 	const auto recordedNow = static_cast<std::uint32_t>(_recordedSampCount.load(std::memory_order_relaxed));
+	if (hasTrigger)
+	{
+		if (_midiCaptureRateMapped)
+		{
+			const auto mapped = _MappedMidiCaptureOffset(ev.sampleOffset);
+			if (!mapped) { CancelCapture(true); return false; }
+			stamped.sampleOffset = *mapped;
+		}
+		else stamped.sampleOffset = static_cast<std::uint32_t>(physical);
+		if (_midiCaptureCloseRequested && stamped.sampleOffset >= _midiCaptureFinalLength) return false;
+	}
+	else if (_midiRecordStartSample && !_midiOverdubSession.Active())
+		stamped.sampleOffset = ResolveMidiRecordSampleFromTrigger(ev.sampleOffset, *_midiRecordStartSample);
+	else
+		stamped.sampleOffset = ResolveMidiRecordSample(ev.sampleOffset, globalSampleNow, recordedNow);
+
+	bool recorded = false;
 	const auto isOverdubCapture = _midiOverdubSession.Active();
 	const auto punchActive = _isMidiPunchInActive.load(std::memory_order_relaxed);
 
-	for (auto i = 0u; i < _midiLoops.size(); ++i)
+	for (auto i = first; i < _midiLoops.size(); ++i)
 	{
-		if (_midiLoopChannels[i] != midiChan)
-			continue;
-
-		if (!_midiLoopDevices[i].empty() && (_midiLoopDevices[i] != device))
-			continue;
-
-		if (_midiLoops[i]->State() != midi::MidiLoopState::Recording)
-			continue;
+		if (!matches(i)) continue;
 
 		if (isOverdubCapture)
 		{
 			_midiOverdubSession.TrackLiveNote(i, ev);
-			if (punchActive)
+			if (punchActive || ev.IsControlChange())
 			{
-				auto stamped = ev;
-				stamped.sampleOffset = _triggerCaptureConfigured && _midiRecordStartSample
-					? _MidiPhysicalCaptureOffset(ev.sampleOffset)
-					: ResolveMidiRecordSample(ev.sampleOffset, globalSampleNow, recordedNow);
-				recorded = _midiOverdubSession.AppendLiveEvent(i, stamped, _triggerCaptureConfigured) || recorded;
+				const bool appended = _midiOverdubSession.AppendLiveEvent(i, stamped, _triggerCaptureConfigured);
+				recorded |= punchActive && appended;
+				if (_midiOverdubSession.Overflowed()) CancelCapture(true);
 			}
 			continue;
 		}
 
-		midi::MidiEvent stamped = ev;
-        if (_triggerCaptureConfigured && _midiRecordStartSample)
-        {
-            const auto physical = static_cast<std::int64_t>(midi::MidiSampleDelta(ev.sampleOffset,
-                *_midiRecordStartSample)) + _triggerCaptureTiming.SeamSamps;
-            if (physical < 0 || physical > std::numeric_limits<std::int32_t>::max()) continue;
-            if (_midiCaptureCloseRequested
-				&& mappedCaptureSample.value_or(static_cast<std::uint32_t>(physical)) >= _midiCaptureFinalLength) continue;
-            stamped.sampleOffset = mappedCaptureSample.value_or(static_cast<std::uint32_t>(physical));
-        }
-        else
-            stamped.sampleOffset = _midiRecordStartSample
-                ? ResolveMidiRecordSampleFromTrigger(ev.sampleOffset, *_midiRecordStartSample)
-                : ResolveMidiRecordSample(ev.sampleOffset, globalSampleNow, recordedNow);
         if (!_midiLoops[i]->RecordEvent(stamped))
         {
             if (_triggerCaptureConfigured)
@@ -2704,6 +2711,7 @@ bool LoopTake::_RecordMidiEventUnlocked(const midi::MidiEvent& ev,
             continue;
         }
 
+		if (ev.IsControlChange()) { recorded = true; continue; }
 		// Drive visual updates directly from MIDI ingress so note rendering does
 		// not depend on audio-loop update cadence.
 		const auto displayLength = (stamped.sampleOffset < std::numeric_limits<std::uint32_t>::max())
@@ -2900,8 +2908,11 @@ void LoopTake::Play(unsigned long index,
         _midiCaptureFinalIndex = index;
         _midiCaptureFinalState = state;
     }
-    else
-        _FinalizeMidiCapture(loopLength, index, state);
+	else
+	{
+		_FinalizeMidiCapture(loopLength, index, state);
+		if (IsCaptureCancelled()) return;
+	}
 
 	auto isOverdubbing = (STATE_OVERDUBBING == state) || (STATE_PUNCHEDIN == state);
 	if (_isPunchInActive.load(std::memory_order_relaxed))
@@ -3079,7 +3090,10 @@ void LoopTake::_FinalizeMidiCapture(unsigned long loopLength, unsigned long inde
 		}
 
 		for (std::size_t i = 0u; i < _midiLoops.size(); ++i)
+		{
 			_FinalizeMidiOverdubLoop(i, midiLoopLength);
+			if (IsCaptureCancelled()) return;
+		}
 
 		_midiOverdubSession.Reset();
 	}
@@ -3119,6 +3133,7 @@ void LoopTake::_FinalizeMidiCapture(unsigned long loopLength, unsigned long inde
 			}
 			else if (rotation)
 				midiLoop->NormalizeTriggerCapture(midiLoopLength, *rotation);
+			if (_triggerCaptureConfigured && midiLoop->DroppedEventCount()) { CancelCapture(true); return; }
 			// Compute the global sample that corresponds to loop-relative position 0 so
 			// automation frac calculations stay in phase with _midiVisualPlayIndex.
 			// _midiVisualPlayIndex was just set to P0 = InitialMidiPlayIndex(...) above.
@@ -4601,6 +4616,7 @@ void LoopTake::_FinalizeMidiOverdubLoop(std::size_t loopIndex, std::uint32_t tar
 		return;
 
 	const auto events = _MergeMidiOverdub(loopIndex, targetLoopLength, false);
+	if (_midiOverdubSession.Overflowed()) { CancelCapture(true); return; }
 	if (_triggerCaptureConfigured)
     {
         midiLoop->StartRecord();

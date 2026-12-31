@@ -46,6 +46,7 @@ namespace midi
 			std::bitset<16> PluginSustain;
 			std::bitset<16> BlockSustainAtStart;
 			std::bitset<16> PendingSustainRelease;
+			std::array<std::uint8_t, 16> PendingPedalValue{};
 			std::array<unsigned int, 16> RecordedSustainOwners{};
 			// Audio owner consumes; quiescent lifecycle owner marks actual delivered
 			// live notes after all writers drain. Destination lifetime follows snapshots.
@@ -267,6 +268,8 @@ namespace midi
 			std::bitset<MaxSources> _chasedThisBlock;
 		};
 
+		static bool _ScheduledBefore(const MidiDestination::ScheduledMidi& left,
+			const MidiDestination::ScheduledMidi& right) noexcept;
 		static bool _TryDeliverMidi(MidiDestination& destination, const midi::MidiEvent& event, bool isRealtime, MidiPlaybackBinding* owner = nullptr, const midi::MidiVoiceEvent& voice = {}) noexcept;
 		static bool _TryDeliverMidiNow(MidiDestination& destination, const midi::MidiEvent& event, bool isRealtime) noexcept;
 		static bool _TryDeliverRecordedMidiNow(MidiDestination& destination, const midi::MidiEvent& event,

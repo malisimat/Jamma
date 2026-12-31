@@ -64,3 +64,13 @@ Punch-in releases the recorded source's notes and sustain pedal through their pl
 Each take and audio Loop saves its own performer mute in `muted`. A take gates its recorded MIDI. Older JAMs without a take flag load that take unmuted. A legacy audio Loop's combined flag remains a performer mute because the file cannot distinguish why it was silent.
 
 A completed replacement saves `replacementSourceTakeId`. The source saves `replacementMuted`, and an individually auditioned audio Loop saves `replacementAuditioned`. Loading restores all claims before applying auditions, even if the current Rig has different triggers. Trigger history alone never creates a claim. Ditch releases only the discarded replacement's claim and leaves performer mutes intact.
+
+## Recording controllers
+
+MIDI takes record physical control changes on the same configured input and effective channel as notes. Repeated values, controller pairs and channel-mode commands play through the instrument route. Commands such as All Notes Off can affect other music on that destination and channel. Trigger bindings, live monitoring and explicitly mapped parameter automation remain independent. Recording a controller creates no automation lane.
+
+A recording starts with the last known CC64 value for its input and channel. A wildcard accepts all devices and seeds only an unambiguous single pedal source. Sustain carries through the loop seam. Playback can start in the middle of a pedal gesture, and stopping or muting releases the recorded pedal. A punch uses the live pedal inside the window and restores the source pedal on exit. Other controllers change only when a recorded message occurs.
+
+Values of 64 and above hold sustain. Lower values reach the instrument unless another recorded stream or live input still holds that destination's pedal. The last owner to lift sends its actual release value. A physical release after the recording window affects live monitoring only.
+
+Trigger history retains up to 4,096 events across inputs for up to 1.2 seconds. Each MIDI stream holds 4,096 events including notes and controllers. At 100 controller messages per second that allows about 41 seconds before accounting for notes. Overdub also buffers incoming controllers while waiting for punch edges. Missing trigger history rejects the start. Capture overflow cancels the take. Reduce controller traffic or record a shorter loop if this occurs.
