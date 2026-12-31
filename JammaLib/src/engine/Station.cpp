@@ -2595,7 +2595,9 @@ void Station::_EstablishReopenedPrintBaselines(const AudioState& state)
 
 void Station::_CommitAudioState(const std::shared_ptr<AudioState>& state)
 {
-	_EstablishReopenedPrintBaselines(*state);
+	// Restoring a template can publish its reservation before the saved takes
+	// join this graph. Only the committed takes describe the print's inputs.
+	if (!_flipTakeBuffer) _EstablishReopenedPrintBaselines(*state);
 	std::uint8_t expected = 0u;
 	while (!_promotionTopologyGate.compare_exchange_weak(expected, 2u,
 		std::memory_order_seq_cst))

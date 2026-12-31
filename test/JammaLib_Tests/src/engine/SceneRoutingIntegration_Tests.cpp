@@ -5758,13 +5758,21 @@ TEST_F(SceneRoutingIntegrationTest, ReopenedStationPrintUsesFinalMidiGridBeforeF
 		// No UI commit or intervening block may absorb the first genuine edit.
 		if (mode == Mode::Mixed)
 		{
-			auto fresh = engine::Scene::FromFile(engine::SceneParams({""}, {}, {640u, 480u}), *jam,
+			// Restoring an active template publishes its reservation before the takes commit.
+			auto withTemplate = *jam;
+			withTemplate.Stations.front().ActiveRack = io::JamFile::VstRackGroup{
+				4u, {{"instrument.dll", false, {}, "active", true, true, "template"}}};
+			auto fresh = engine::Scene::FromFile(engine::SceneParams({""}, {}, {640u, 480u}), withTemplate,
 				*rig, directory.Path.wstring());
 			ASSERT_TRUE(fresh);
 			auto exclusive = Access::ExcludeJob(**fresh);
 			auto edited = (*fresh)->SnapshotStations().at(0);
 			const auto before = Freeze::StationChain(*edited);
 			ASSERT_TRUE(before && before->Freeze().Frozen());
+			ASSERT_TRUE(edited->LiveRacks().ActiveRackTemplate());
+			ASSERT_NE(0u, before->Freeze().Current()->ReopenedInputs.load());
+			Freeze::CheckBeforeSave(*edited);
+			ASSERT_FALSE(before->Freeze().Current()->Invalidated.load());
 			ASSERT_TRUE(edited->GetLoopTakes().front()->Mute());
 			Freeze::CheckBeforeSave(*edited);
 			EXPECT_TRUE(before->Freeze().Current()->Invalidated.load());
