@@ -25,6 +25,7 @@ namespace gui
 			std::shared_ptr<engine::Loop> Audio;
 			std::shared_ptr<midi::MidiLoop> Midi;
 			bool ChooseMidi = false;
+			std::shared_ptr<engine::Station> MoveHere;
 		};
 		struct Grip
 		{
@@ -99,12 +100,14 @@ namespace gui
 					return c.Bin == bin && c.Action.Remove == intent.Remove &&
 						c.Action.TakeStation == intent.TakeStation && c.Action.Take == intent.Take &&
 						c.Action.Audio == intent.Audio && c.Action.Midi == intent.Midi &&
-						c.Action.ChooseMidi == intent.ChooseMidi && c.Action.Prepend == intent.Prepend; });
-				auto button = old == _controls.end() ? MakeButton(bin) : old->Button;
+						c.Action.ChooseMidi == intent.ChooseMidi && c.Action.MoveHere == intent.MoveHere && c.Action.Prepend == intent.Prepend; });
+				auto button = old == _controls.end() ? (intent.MoveHere ?
+					std::make_shared<GuiButton>(GuiButtonParams::PanelButton(110u)) : MakeButton(bin)) : old->Button;
 				if (old == _controls.end() && _resources)
 					button->InitResources(*_resources, false);
 				const int half = bin ? 24 : 32;
 				button->SetPosition({x - half + offset, y - half});
+				if (intent.MoveHere) button->SetPosition({x - 55 + offset, y - 16});
 				if (!label.empty()) button->SetText(label);
 				button->SetEnabled(enabled && active);
 				next.push_back({button, intent, bin});
@@ -133,6 +136,14 @@ namespace gui
 						const auto stationPosition = station->PresentationModelPosition();
 						const auto stationScale = static_cast<float>(station->ModelScale());
 						const auto& takes = station->GetLoopTakesInDisplayOrder();
+						if (!moving && locals > 1 && station->GetGuiRack()->MasterControlsVisible())
+						{
+							auto destination = station->TopCapModelPosition();
+							destination.Y += 65.f;
+							Intent intent;
+							intent.MoveHere = station;
+							add(destination, intent, true, true, -120, "Move here");
+						}
 						const auto firstGrip = grips.size();
 						for (const auto& take : takes)
 						{

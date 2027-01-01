@@ -2181,8 +2181,96 @@ void Scene::_RequestMoveLocked(const gui::MoveGesture::Request& move)
 	_rigTransitionRequestedRevision = 0u;
 }
 
+void Scene::_MoveSelectionLocked(const std::shared_ptr<Station>& destination)
+{
+	const auto rig = _rigCoordinator.Accepted();
+	const auto depth = _workspace->SelectionDepth();
+	if (!rig || !_StationManagementAvailableLocked() || _CaptureIsBusyLocked() ||
+		!destination || destination->IsRemote() || !std::ranges::count(_stations, destination) ||
+		(depth != DEPTH_LOOPTAKE && depth != DEPTH_LOOP))
+		return _workspace->SetFeedback("Finish recording or editing before moving material.");
+	const auto view = HierarchySelection::BorrowLocked(_stations);
+	auto selected = HierarchySelection::SelectedLocal(view, depth);
+	std::vector<TakeRemovalRequest> requests;
+	for (const auto& item : selected)
+	{
+		if (item.Owner == destination) continue;
+		if (requests.empty() || requests.back().Take != item.Take)
+			requests.push_back(TakeRemovalRequest::Capture(item.Owner, item.Take, _stations));
+		if (depth == DEPTH_LOOP && !requests.back().Include(item.Audio, item.Midi)) return;
+	}
+	if (requests.empty()) return _workspace->SetFeedback("Select takes or loops on another Station first.");
+
+	std::map<std::shared_ptr<Station>, Station::Removal> batches;
+	auto& incoming = batches[destination];
+	std::vector<LoopTake::ChildEdit> edits;
+	edits.reserve(requests.size());
+	for (const auto& request : requests)
+	{
+		auto& outgoing = batches[request.Owner];
+		outgoing.Moving = true;
+		LoopTake::ChildEdit* remaining = nullptr;
+		if (request.Whole()) outgoing.Whole.push_back(request.Take);
+		else
+		{
+			auto edit = request.Take->PrepareChildRemoval(request.Audio, request.Midi);
+			if (!edit) return _workspace->SetFeedback("These loops share routing. Move the whole take instead.");
+			remaining = &edits.emplace_back(std::move(*edit));
+			outgoing.Partial.emplace(request.Take, remaining);
+		}
+		if (!destination->PrepareIncoming(incoming, request.Take, remaining))
+			return _workspace->SetFeedback("Check rack ownership, channel counts and take capacity before moving.");
+	}
+	for (auto& [owner, batch] : batches)
+		if (!owner->PrepareRemoval(batch))
+			return _workspace->SetFeedback("Routing or capture is busy. Move cancelled.");
+	auto inventory = std::make_shared<audio::StationInventory>();
+	inventory->assign(_stations.begin(), _stations.end());
+	inventory->TopologyRevision = rig->TopologyRevision;
+	inventory->RecordedMasterCandidates = Station::OrderLocalRecordedMasterCandidates(*inventory);
+	for (const auto& owner : _stations)
+	{
+		const auto batch = batches.find(owner);
+		const auto material = owner->PublishedMaterial();
+		inventory->MaterialGenerations.push_back(batch != batches.end() ? batch->second.Generation() :
+			material ? material->Generation : 0u);
+	}
+	if (!_audioEngine->EditBetweenBlocks(std::move(inventory), [&] {
+		if (_quantisation.LocalMasterTimingPending()) return false;
+		for (const auto& runtime : rig->Triggers)
+			if (runtime.Instance && !runtime.Instance->CanApplyCaptureRouting()) return false;
+		for (const auto& request : requests) if (!request.Take->HasSettledPlayback()) return false;
+		return true;
+	}, [&] {
+		// Copy the current playhead before removing the last stream from its source.
+		destination->AdoptRemovalAtAudioBoundary(incoming);
+		for (auto& [owner, batch] : batches) if (owner != destination) owner->AdoptRemovalAtAudioBoundary(batch);
+	}, [&] {
+		for (auto& [owner, batch] : batches) owner->CommitRemoval(batch);
+	})) return _workspace->SetFeedback("Audio busy. Move cancelled.");
+	for (auto& [owner, batch] : batches) if (owner != destination) owner->FinishRemoval(batch);
+	destination->FinishRemoval(incoming);
+	HierarchySelection::Clear(view);
+	for (const auto& item : selected) HierarchySelection::SetSelected(view, item.Element(), depth, true);
+	_quantisation.ReconcileMasterMembership(_stations);
+	_performanceGroups.Acknowledge(_audioEngine->GroupMuteReceipt());
+	_performanceGroups.PrepareForTopology(_stations);
+	_performanceGroups.RepublishForTopology(_stations,
+		[this](auto application) { _PublishGroupMuteApplication(std::move(application)); });
+	_workspace->CollapseRacksLocked(_stations);
+	_workspace->InvalidateHierarchyPicksLocked(_stations);
+	_RefreshAuditionLocked();
+	_workspace->SetFeedback("Moved selection to " + destination->Name());
+}
+
 void Scene::_RequestStationControl(gui::GuiStationControls::Intent intent)
 {
+	if (intent.MoveHere)
+	{
+		std::scoped_lock lock(_sceneMutex);
+		_MoveSelectionLocked(intent.MoveHere);
+		return;
+	}
 	if (intent.Remove)
 	{
 		{ std::scoped_lock lock(_sceneMutex);

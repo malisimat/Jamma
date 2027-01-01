@@ -238,6 +238,8 @@ namespace engine
 		// Window/job owner only while Scene::_sceneMutex serializes topology changes.
 		// Audio readers retain the published AudioState until its callback lease ends.
 		struct Removal;
+		bool PrepareIncoming(Removal& batch, const std::shared_ptr<LoopTake>& source,
+			const LoopTake::ChildEdit* remaining);
 		bool PrepareRemoval(Removal& batch);
 		void AdoptRemovalAtAudioBoundary(Removal& batch) noexcept;
 		void CommitRemoval(Removal& batch);
@@ -525,6 +527,17 @@ namespace engine
 		struct Removal
 		{
 			std::vector<std::shared_ptr<LoopTake>> Whole;
+			// Transfers use the same prepared graph transaction as removal,
+			// retaining the moved owners and their processing state.
+			bool Moving = false;
+			Takes Incoming;
+			struct Split
+			{
+				std::shared_ptr<LoopTake> Source, Target;
+				LoopTake::ChildEdit Part;
+			};
+			std::vector<Split> Splits;
+			std::vector<std::shared_ptr<midi::MidiDelivery::MidiDestination>> Departing;
 			std::map<std::shared_ptr<LoopTake>, LoopTake::ChildEdit*> Partial;
 			std::uint64_t Generation() const { return Next->Generation; }
 		private:
@@ -541,6 +554,7 @@ namespace engine
 		};
 
 	protected:
+		void _BindTake(const std::shared_ptr<LoopTake>& take);
 		void _ResetMixerControls();
 		void _ResetMixerGains();
 		static void _EstablishReopenedPrintBaselines(const AudioState& state);

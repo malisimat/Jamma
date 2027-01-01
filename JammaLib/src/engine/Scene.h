@@ -329,6 +329,7 @@ namespace engine
 		std::string _RequestStationRenameLocked(const std::shared_ptr<Station>& station,
 			std::uint64_t revision, const std::string& name);
 		bool _JobReceiverAvailableLocked(const std::shared_ptr<base::ActionReceiver>& receiver) const;
+		void _MoveSelectionLocked(const std::shared_ptr<Station>& destination);
 		void _RequestMoveLocked(const gui::MoveGesture::Request& move);
 		bool _StationManagementAvailableLocked() const;
 

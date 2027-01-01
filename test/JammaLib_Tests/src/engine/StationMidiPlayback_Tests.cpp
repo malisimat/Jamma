@@ -1774,6 +1774,46 @@ TEST(StationMidiInstrument, RemovingAudioInstrumentReleasesItsRecordedVoiceAndKe
 	EXPECT_EQ(source, take->GetMidiLoops().front());
 }
 
+TEST(StationMidiInstrument, MovingOneStreamKeepsItsIdentityAndLeavesSiblingPlaying)
+{
+	auto source = MakeStation("source");
+	auto destination = MakeStation("destination");
+	auto take = MakeMidiTake("split");
+	take->Record({}, source->Name(), {4u, 5u}, {"keys"});
+	take->Play(0, 10000, 0);
+	const auto streams = take->GetMidiLoopSnapshot();
+	ASSERT_EQ(2u, streams.size());
+	source->AddTake(take);
+	source->CommitChanges();
+	destination->CommitChanges();
+	RenderStationBlock(source, 0);
+	auto edit = take->PrepareChildRemoval({}, {streams[0]});
+	ASSERT_TRUE(edit);
+	engine::Station::Removal from, to;
+	from.Moving = true;
+	from.Partial.emplace(take, &*edit);
+	ASSERT_TRUE(destination->PrepareIncoming(to, take, &*edit));
+	ASSERT_TRUE(source->PrepareRemoval(from));
+	ASSERT_TRUE(destination->PrepareRemoval(to));
+	destination->AdoptRemovalAtAudioBoundary(to);
+	source->AdoptRemovalAtAudioBoundary(from);
+	source->CommitRemoval(from);
+	destination->CommitRemoval(to);
+	source->FinishRemoval(from);
+	destination->FinishRemoval(to);
+	ASSERT_EQ(1u, destination->GetLoopTakes().size());
+	const auto moved = destination->GetLoopTakes().front();
+	ASSERT_EQ(1u, moved->GetMidiLoops().size());
+	ASSERT_EQ(1u, take->GetMidiLoops().size());
+	EXPECT_EQ(streams[0], moved->GetMidiLoops().front());
+	EXPECT_EQ(streams[1], take->GetMidiLoops().front());
+	EXPECT_EQ(moved, streams[0]->Model()->Parent());
+	EXPECT_EQ(4u, moved->MidiLoopChannels().front());
+	EXPECT_EQ(take->MidiPlayIndex(), moved->MidiPlayIndex());
+	RenderStationBlock(source, 128);
+	RenderStationBlock(destination, 128);
+}
+
 TEST(StationMidiInstrument, RemovingStreamRetriesItsHeldNoteAndPedalThroughOldBinding)
 {
 	auto station = MakeStation("remove-stream");

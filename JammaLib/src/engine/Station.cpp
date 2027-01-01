@@ -1,4 +1,5 @@
 #include "Station.h"
+#include "../graphics/MidiModel.h"
 #include "RackAudioRoutes.h"
 #include "../vst/VstAudioBuffers.h"
 #include "../vst/RackFreeze.h"
@@ -1352,10 +1353,9 @@ void Station::SetCameraRecordingPublisher(const std::shared_ptr<CameraRecordingP
 	for (const auto& take : _backLoopTakes) take->SetCameraRecordingPublisher(publisher);
 }
 
-void Station::AddTake(std::shared_ptr<LoopTake> take)
+void Station::_BindTake(const std::shared_ptr<LoopTake>& take)
 {
-	FreezeOperation::WakeForMembership(*this);
-	take->SetStationMuteControl(_retainedMute); // Before any take/mixer membership publication.
+	take->SetReceiver(ActionReceiver::shared_from_this());
 	const std::weak_ptr<Station> weakStation = std::dynamic_pointer_cast<Station>(ActionReceiver::shared_from_this());
 	take->SetRoutingStation(weakStation);
 	take->SetAutomationTopologyChangedCallback([weakStation] {
@@ -1366,12 +1366,18 @@ void Station::AddTake(std::shared_ptr<LoopTake> take)
 		}
 	});
 	take->SetCameraRecordingPublisher(_cameraRecordingPublisher);
+}
+
+void Station::AddTake(std::shared_ptr<LoopTake> take)
+{
+	FreezeOperation::WakeForMembership(*this);
+	take->SetStationMuteControl(_retainedMute);
+	_BindTake(take);
 	take->SetSampleRate(_sampleRate, _midiSeamMergeWindowMs);
 	take->SetupBuffers(_lastBufSize);
 	take->SetNumBusChannels(NumBusChannels());
 	take->SetSelectDepth(CurrentSelectDepth());
 	take->SetLogging(_loggingConfig);
-	take->SetReceiver(ActionReceiver::shared_from_this());
 	take->SetGlobalMidiQuantState(_globalMidiQuantState);
 	take->SetRemoteMidiQuantisationGrid(_remoteMidiGrid, _remoteMidiGridOriginSamps, _remoteMidiSourceLength);
 	take->SetInitialLocalTransportOffsetSamps(TransportOffsetSamps());
@@ -1394,10 +1400,70 @@ bool Station::RemoveChildren(const std::shared_ptr<LoopTake>& take, LoopTake::Ch
 	return true;
 }
 
+bool Station::PrepareIncoming(Removal& batch, const std::shared_ptr<LoopTake>& source,
+	const LoopTake::ChildEdit* remaining)
+{
+	if (!source->HasSettledPlayback() || source->PendingChildMembership() || source->PendingRackChanges() ||
+		source->NumBusChannels() != NumBusChannels() || source->IsSourceMuted() ||
+		_loopTakes.size() + batch.Incoming.size() >= io::JamFile::MaxTakesPerStation) return false;
+	if (!remaining)
+	{
+		batch.Incoming.push_back(source);
+		return true;
+	}
+	// Build both halves with the same lane compaction and crossfeed checks.
+	// Neither half may steal a stream from a dedicated instrument.
+	if (!source->MidiStreamRacks().empty()) return false;
+	for (const auto& stream : remaining->RemovedMidi)
+		if (source->CapturedMidiStreamId() == stream->Id()) return false;
+	auto part = source->PrepareChildRemoval(remaining->Audio->Loops, remaining->Streams);
+	if (!part) return false;
+	LoopTakeParams params;
+	params.Size = source->GetSize();
+	params.SampleRate = _sampleRate;
+	params.MidiSeamMergeWindowMs = _midiSeamMergeWindowMs;
+	params.FadeSamps = _fadeSamps;
+	auto take = std::make_shared<LoopTake>(params, LoopTake::GetMixerParams(params.Size, MergeMixBehaviourParams{}));
+	take->SetNumBusChannels(NumBusChannels());
+	take->_lastBufSize = _lastBufSize;
+	take->_state.store(LoopTake::STATE_PLAYING);
+	take->_recordedSampCount.store(source->NumRecordedSamps());
+	take->RestoreRecordingPlaybackRate(source->RecordingPlaybackRate());
+	take->_midiQuantisationPacked.store(source->_midiQuantisationPacked.load());
+	take->_globalMidiQuantStatePacked.store(source->_globalMidiQuantStatePacked.load());
+	take->_midiBaseGridPacked.store(source->_midiBaseGridPacked.load());
+	take->_midiBaseGridRecordingRate.store(source->_midiBaseGridRecordingRate.load());
+	take->_midiTransportStartSamps.store(source->_midiTransportStartSamps.load());
+	take->_midiInheritedPhaseOffsetSamps.store(source->_midiInheritedPhaseOffsetSamps.load());
+	take->_desiredSharedPlaybackOffset.store(source->_desiredSharedPlaybackOffset.load());
+	take->_masterMixer->SetUnmutedLevel(source->MasterLevelForExport());
+	take->_loops = take->_backLoops = part->Audio->Loops;
+	take->_audioBuffers = take->_backAudioBuffers = part->Audio->AudioBuffers;
+	if (!take->_loops.empty()) take->_audioMixers = take->_backAudioMixers = part->Audio->OutputMixers;
+	else
+	{
+		// A MIDI-only split needs independent generator mixers.
+		part->Audio->OutputMixers = take->_generatorMixers;
+		part->Audio->Mix = take->_mix;
+	}
+	take->_recordInputChannels = part->Audio->RecordInputChannels;
+	take->_stereoLinks = part->Links;
+	take->_capturePairs = part->CapturePairs;
+	take->_mix = part->Audio->Mix;
+	take->_audioState.store(part->Audio);
+	take->_midiLoops = part->Streams;
+	take->_midiLoopChannels = part->Channels;
+	take->_midiLoopDevices = part->Devices;
+	take->_PublishMidiLoopSnapshot();
+	batch.Incoming.push_back(take);
+	batch.Splits.push_back({source, take, std::move(*part)});
+	return true;
+}
+
 bool Station::PrepareRemoval(Removal& batch)
 {
 	if (IsRemote() || MembershipRemoving() || PendingProjectChanges() || _backLoopTakes != _loopTakes ||
-		_liveRacks.HasPendingRackWorkForSave() || (batch.Whole.empty() && batch.Partial.empty())) return false;
+		_liveRacks.HasPendingRackWorkForSave() || (batch.Whole.empty() && batch.Partial.empty() && batch.Incoming.empty())) return false;
 	for (const auto& take : batch.Whole)
 		if (!_HasCaptureTake(take) || batch.Partial.contains(take) ||
 			std::ranges::count(batch.Whole, take) != 1) return false;
@@ -1407,11 +1473,32 @@ bool Station::PrepareRemoval(Removal& batch)
 	// The render list also filters cancelled captures. Never use it to
 	// decide structural membership or to retire an unrequested sibling.
 	batch.Survivors = _backLoopTakes;
+	for (const auto& incoming : batch.Incoming)
+	{
+		if (std::ranges::any_of(batch.Survivors, [&](const auto& item) { return item->Id() == incoming->Id(); })) return false;
+		batch.Survivors.push_back(incoming);
+	}
 	for (const auto& take : batch.Whole) std::erase(batch.Survivors, take);
 	// MIDI device refresh can enqueue source-loss releases outside the Scene lock.
 	// Serialize its producer through routing preparation and the final queue append.
 	batch.HeldLock = _captureHistory.ReserveSources();
 	if (!batch.HeldLock || !_PublishAudioState(nullptr, nullptr, nullptr, &batch)) return false;
+	if (batch.Moving)
+	{
+		// A processor transferred to another Station must never also run in
+		// this Station's discarded-output retirement lane.
+		if (_midiDelivery.HasUnconsumedRemovedBinding()) return false;
+		const auto previous = _AudioStateSnapshot();
+		auto& midi = batch.Next->Midi;
+		for (const auto& retired : midi.RetiredMidiDestinations)
+			if (previous && std::ranges::count(previous->Midi.MidiDestinations, retired))
+				batch.Departing.push_back(retired);
+		for (const auto& destination : batch.Departing)
+			std::erase(midi.RetiredMidiDestinations, destination);
+		std::erase_if(midi.BoundaryReleases, [&](const auto& binding) {
+			return std::ranges::count(batch.Departing, binding->Destination) != 0;
+		});
+	}
 	// Even a partial edit advances membership. Publish matching chronology
 	// and generation so display reconciliation and export can read it.
 	auto snapshot = std::make_shared<LoopTakeSnapshot>();
@@ -1427,7 +1514,7 @@ bool Station::PrepareRemoval(Removal& batch)
 				if (rack.Chain && std::ranges::any_of(batch.Whole, [&](const auto& take) { return take.get() == rack.Take; }))
 					batch.RemovedRacks.push_back(rack.Chain);
 		}
-		if (batch.Survivors.empty())
+		if (!batch.Moving && batch.Survivors.empty())
 		{
 			batch.Next->Mix = std::make_shared<RackMix>();
 			batch.Next->Mix->Publish(std::vector<double>(_stereoLinks.empty() ? 0u : _backAudioMixers.size(), AudioMixer::DefaultLevel));
@@ -1457,9 +1544,43 @@ void Station::AdoptRemovalAtAudioBoundary(Removal& batch) noexcept
 {
 	if (batch.StationRackToWake)
 		batch.StationRackToWake->Freeze().Invalidate(true);
-	for (const auto& take : batch.Whole) take->AdoptCancellationAtAudioBoundary();
+	if (!batch.Moving)
+		for (const auto& take : batch.Whole) take->AdoptCancellationAtAudioBoundary();
+	for (const auto& destination : batch.Departing)
+	{
+		if (destination->Plugin) destination->Plugin->RequestMidiPanic();
+		destination->RetirementReleased.store(true);
+	}
+	for (const auto& retirement : batch.Next->Midi.InactiveBindings)
+		if (std::ranges::count(batch.Departing, retirement.Binding->Destination))
+		{
+			retirement.Binding->HasHeld.store(false);
+			retirement.Binding->QueuedEvents.store(0);
+			retirement.Binding->ReleaseConsumed.store(true);
+		}
+	for (const auto& split : batch.Splits)
+	{
+		auto& target = *split.Target;
+		const auto& source = *split.Source;
+		target._appliedSharedPlaybackOffset = source._appliedSharedPlaybackOffset;
+		target._sharedPlaybackTrajectoryActive.store(source._sharedPlaybackTrajectoryActive.load());
+		if (!target._midiLoops.empty())
+		{
+			target._midiVisualLoopLength.store(source._midiVisualLoopLength.load());
+			target._midiVisualPlayIndex.store(source._midiVisualPlayIndex.load());
+			target._midiSourceWhole = source._midiSourceWhole;
+			target._midiSourceFraction = source._midiSourceFraction;
+			target._midiSourceOriginInitialised = source._midiSourceOriginInitialised;
+		}
+		for (const auto& loop : target._loops) loop->SetCaptureSourceMuteControl(target._captureSourceMuteControl);
+	}
+	for (const auto& take : batch.Incoming)
+	{
+		take->SetStationMuteControl(_retainedMute);
+		for (const auto& stream : take->GetMidiLoops()) stream->RequestHeldFlush();
+	}
 	for (const auto& [take, edit] : batch.Partial) take->AdoptChildRemovalAtAudioBoundary(*edit);
-	if (!batch.Whole.empty() && batch.Survivors.empty())
+	if (!batch.Moving && !batch.Whole.empty() && batch.Survivors.empty())
 	{
 		if (_masterMixer) _masterMixer->ResetGainAtAudioBoundary();
 		for (const auto& mixer : batch.Next->AudioMixers)
@@ -1478,17 +1599,17 @@ void Station::CommitRemoval(Removal& batch)
 	if (auto retired = _audioState.exchange(batch.Next))
 		_retiredAudioStates.push_back({batch.Next->Generation, std::move(retired)});
 	_automationPlayback.PublishRemoval(std::move(batch.Automation));
-	if (!batch.Whole.empty())
+	if (!batch.Whole.empty() || !batch.Incoming.empty())
 	{
 		// Deleting material does not disconnect physical inputs. The prepared
 		// graph retires obsolete bindings while surviving live owners keep playing.
-		for (const auto& take : batch.Whole)
+		if (!batch.Moving) for (const auto& take : batch.Whole)
 		{
 			_CancelMasterRecordingSeedOnOwner(take.get());
 			take->FinishAdoptedCancellation();
 		}
 		_backLoopTakes = std::move(batch.Survivors);
-		if (_backLoopTakes.empty())
+		if (!batch.Moving && _backLoopTakes.empty())
 		{
 			for (auto& link : _stereoLinks) link.Balance = 0.f;
 			_mix = batch.Next->Mix;
@@ -1496,6 +1617,13 @@ void Station::CommitRemoval(Removal& batch)
 		_loopTakes = _backLoopTakes;
 	}
 	for (const auto& [take, edit] : batch.Partial) take->CommitChildRemoval(*edit);
+	for (auto& split : batch.Splits)
+		for (unsigned i = 0; i < split.Part.Wiring.size(); ++i)
+		{
+			auto& loop = split.Target->_loops[i];
+			loop->SetLoopChannel(i);
+			loop->Mixer()->ExchangeBehaviour(split.Part.Wiring[i]);
+		}
 	batch.CaptureLocks.clear();
 	_midiDelivery.CommitPrepared(batch.Next->Midi);
 	batch.HeldLock.unlock();
@@ -1511,19 +1639,44 @@ void Station::FinishRemoval(const Removal& batch)
 	if (!batch.Whole.empty())
 	{
 		// Discarding the last print can free a large sample buffer.
-		for (const auto& rack : batch.RemovedRacks) rack->Freeze().Discard();
+		if (!batch.Moving) for (const auto& rack : batch.RemovedRacks) rack->Freeze().Discard();
 		_RemoveStagedChildren(batch.Whole);
 		for (const auto& take : batch.Whole)
 		{
 			_liveRacks.RemoveTake(take, false);
-			take->DetachGuiOwnershipForRetirement();
+			if (!batch.Moving) take->DetachGuiOwnershipForRetirement();
 		}
-		if (_backLoopTakes.empty())
+		if (!batch.Moving && _backLoopTakes.empty())
 		{
 			_ResetMixerControls();
 			_guiRack->SetStereoLinks(_stereoLinks, _ChannelLevels());
 		}
 		_ArrangeChildren();
+	}
+	for (const auto& split : batch.Splits)
+	{
+		const auto& take = split.Target;
+		for (const auto& loop : take->_loops) take->AddChild(loop);
+		for (const auto& stream : take->_midiLoops)
+			if (const auto model = stream->Model()) take->AddChild(model);
+		take->_guiRack->SetNumInputChannels(static_cast<unsigned>(take->_loops.size()));
+		take->_guiRack->ClearRoutes();
+		for (unsigned i = 0; i < take->_audioMixers.size(); ++i)
+			for (auto bus : take->_audioMixers[i]->RoutedOutputs()) take->_guiRack->AddRoute(i, bus);
+		take->_WireVuSliders();
+		take->_guiRack->SetStereoLinks(take->_stereoLinks, take->_ChannelLevels());
+	}
+	for (const auto& take : batch.Incoming)
+	{
+		_BindTake(take);
+		AddChild(take);
+		take->SetSelectDepth(CurrentSelectDepth());
+		take->SetRemoteMidiQuantisationGrid(_remoteMidiGrid, _remoteMidiGridOriginSamps, _remoteMidiSourceLength);
+	}
+	if (!batch.Incoming.empty())
+	{
+		_ArrangeChildren();
+		_ApplyMidiQuantisationPhaseOffset();
 	}
 	RebuildAutomationDispatch();
 	_PruneSharedTemplateRoutes();
@@ -2348,7 +2501,7 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 	const auto stationMask = rack ? rack->AllowedChannels : _allowedMidiChannelMask.load(std::memory_order_acquire);
 	auto state = std::make_shared<AudioState>();
 	state->Generation = _nextAudioStateGeneration++;
-	state->OwnedLoopTakes = _loopTakes;
+	state->OwnedLoopTakes = batch ? batch->Survivors : _loopTakes;
 	std::erase_if(state->OwnedLoopTakes, [&](const auto& take) {
 		return take.get() == removedTake || take->IsCaptureCancelled() ||
 			(batch && std::ranges::find(batch->Whole, take) != batch->Whole.end());
