@@ -961,6 +961,61 @@ TEST(StationMidiInstrument, RemovingLastChannelCableRestoresBroadcast)
 	EXPECT_EQ(41u, pluginB->Events[0].data1);
 }
 
+TEST(StationMidiInstrument, OverdubMonitorsAndMovesTheCapturedTakeRack)
+{
+	auto station = MakeStation("overdub-rack");
+	auto source = MakeMidiTake("original");
+	station->AddTake(source);
+	station->CommitChanges();
+	source->Record({}, station->Name(), {4u}, {"Keys"});
+	source->EndMultiWrite(100u, true, base::Audible::AUDIOSOURCE_ADC);
+	ASSERT_TRUE(source->RecordMidiEvent(MidiEvent::MakeNoteOn(10, 4, 60, 96), "Keys", 100));
+	ASSERT_TRUE(source->RecordMidiEvent(MidiEvent::MakeNoteOff(90, 4, 60), "Keys", 100));
+	source->Play(0, 100, 0);
+	source->BeginCaptureAudioBoundary(0, 0, 0);
+	const auto original = source->GetMidiLoops().front();
+	auto plugin = std::make_shared<StationMidiInstrumentFakePlugin>();
+	ASSERT_TRUE(plugin->Load(L"", 44100.f, 128u, 2u));
+	plugin->RenderRole = vst::RenderRole::Instrument;
+	plugin->SetStateId("keys");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(source->InstallCapturedRack({{{"keys.dll", false, {}, "keys"}}, "keys"},
+		4u, original->Id(), chain, [] { return true; }));
+	station->CommitChanges();
+
+	TriggerAction start;
+	start.ActionType = TriggerAction::TRIGGER_OVERDUB_START;
+	start.MidiSample = 0;
+	start.MidiInputDevices = {"Keys"};
+	const auto result = station->OnAction(start);
+	ASSERT_TRUE(result.IsEaten);
+	station->CommitChanges();
+	const auto target = station->GetLoopTakes().back();
+	const auto monitored = station->ResolveLiveRack(4);
+	ASSERT_TRUE(monitored);
+	EXPECT_EQ(chain, monitored->Chain);
+	EXPECT_FALSE(station->ResolveLiveRack(5));
+	target->BeginCaptureAudioBoundary(0, 0, 0);
+	target->EndMultiWrite(100u, true, base::Audible::AUDIOSOURCE_ADC);
+	TriggerAction end;
+	end.ActionType = TriggerAction::TRIGGER_OVERDUB_END;
+	end.SourceId = source->Id();
+	end.TargetId = target->Id();
+	end.SampleCount = 100;
+	end.MidiSample = 100;
+	ASSERT_TRUE(station->OnAction(end).IsEaten);
+	station->CompleteMidiIngressPump(4510);
+	station->CommitChanges();
+	EXPECT_FALSE(source->PreparedVstChain());
+	EXPECT_EQ(chain, target->PreparedVstChain());
+	EXPECT_EQ(target->GetMidiLoops().at(4)->Id(), target->CapturedMidiStreamId());
+	EXPECT_FALSE(station->ResolveLiveRack(4));
+	ASSERT_TRUE(station->DitchTake(target));
+	EXPECT_EQ(chain, source->PreparedVstChain());
+	EXPECT_EQ(original->Id(), source->CapturedMidiStreamId());
+}
+
 TEST(StationMidiInstrument, OverdubStartPassesSourceMidiToTargetTake)
 {
 	auto station = MakeStation("station-overdub-source");
