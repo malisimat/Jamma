@@ -113,10 +113,12 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 						const auto& ids = rack.ChannelRoutes[channel].PluginIds;
 						if (!ids.empty() && std::find(ids.begin(), ids.end(), plugin->StateId()) == ids.end()) continue;
 						mask |= static_cast<std::uint16_t>(1u << channel);
-						if (!liveReady || rack.RecordedOnly || (!rack.ActiveTemplate && (templateChannels & (1u << channel)))) continue;
+						const bool monitoring = rack.OverdubChannel == channel;
+						if (!liveReady || (!monitoring && (rack.RecordedOnly ||
+							(!rack.ActiveTemplate && (templateChannels & (1u << channel)))))) continue;
 						// A transient group wins ties with recorded racks. At the same
 						// depth an explicit route takes precedence over a wildcard.
-						const auto priority = rack.ActiveTemplate ? 16 : 3 * static_cast<int>(rack.LiveDepth()) + (rack.TransientDepth ? 2 : !ids.empty());
+						const auto priority = monitoring ? 17 : rack.ActiveTemplate ? 16 : 3 * static_cast<int>(rack.LiveDepth()) + (rack.TransientDepth ? 2 : !ids.empty());
 						if (priority > livePriorities[channel])
 						{
 							livePriorities[channel] = priority;

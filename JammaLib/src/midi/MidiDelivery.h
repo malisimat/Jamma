@@ -170,6 +170,7 @@ namespace midi
 			std::shared_ptr<vst::IVstPlugin> AdmittedMonitor;
 			unsigned int MonitorChannel = 0u;
 			bool RecordedOnly = false;
+			unsigned OverdubChannel = 16;
 			bool ActiveTemplate = false;
 			bool FeedsStationFx = false;
 			std::optional<std::uint64_t> AudioCompensationPath;

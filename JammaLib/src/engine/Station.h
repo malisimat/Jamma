@@ -673,6 +673,7 @@ namespace engine
 		bool _HasCaptureTake(const std::shared_ptr<LoopTake>& take) const;
 		bool _KeepCaptureForTake(const std::shared_ptr<LoopTake>& take, const std::weak_ptr<midi::MidiLoop>& sharedStream);
 		bool _CanRearmReturnedRack(const vst::VstChain& chain, std::uint64_t generation) const;
+		void _FinishRackOverdub(const std::shared_ptr<LoopTake>& target, bool ditch);
 		void _AdmitCapturedRack(const actions::TriggerAction& action, const std::shared_ptr<LoopTake>& take,
 			std::optional<std::uint32_t> triggerSample);
 		void _PruneSharedTemplateRoutes();

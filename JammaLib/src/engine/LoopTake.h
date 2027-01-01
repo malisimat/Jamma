@@ -181,6 +181,7 @@ namespace engine
 		virtual bool Select() override;
 		virtual bool DeSelect() override;
 		friend class FreezeOperation;
+		friend class Station;
 		virtual bool Mute() override;
 		virtual bool UnMute() override;
 		// UI admission only: audition replacement source without changing raw flags.
@@ -702,6 +703,7 @@ namespace engine
 
 		struct RenderState
 		{
+			unsigned OverdubChannel = 16;
 			std::shared_ptr<const AudioState> Audio;
 			std::shared_ptr<vst::VstChain> Chain;
 			std::vector<std::shared_ptr<vst::VstChain>> LoopChains;
@@ -910,6 +912,11 @@ namespace engine
 		std::atomic<bool> _isPunchInActive;
 		std::atomic<bool> _isMidiPunchInActive;
 		std::weak_ptr<class Station> _routingStation;
+		// Structural owner only. The callback receives the selected channel in RenderState.
+		std::weak_ptr<LoopTake> _rackOverdubSource;
+		std::weak_ptr<midi::MidiLoop> _rackOverdubStream, _rackOriginalStream;
+		std::weak_ptr<LoopTake> _rackOverdubTarget;
+		unsigned _rackOverdubChannel = 16;
 		std::vector<unsigned> _capturePairs;
 		audio::StereoLinks _stereoLinks;
 		std::shared_ptr<audio::RackMix> _mix;

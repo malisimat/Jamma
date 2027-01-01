@@ -290,7 +290,8 @@ ActionResult Station::TriggerOperation::StartCapture()
 	if (hasMidi)
 	{
 		_station._captureHistory.TrackTarget(take, captureMidi);
-		_station._AdmitCapturedRack(_action, take, timing->TriggerSample);
+		if (take->_rackOverdubSource.expired())
+			_station._AdmitCapturedRack(_action, take, timing->TriggerSample);
 	}
 	if (!overdub && _pendingSeed && !_station.IsRemote())
 		take->SetTransportMidiBaseGrid(static_cast<std::uint32_t>(_pendingSeed->LengthSamps),
@@ -479,6 +480,7 @@ ActionResult Station::TriggerOperation::FinishCapture()
 	if (overdub)
 	{
 		const auto source = _station._TryGetTake(_action.SourceId);
+		if (_target) _station._FinishRackOverdub(_target, false);
 		if (source && _target) _target->AcquireReplacementSourceMute(*source);
 	}
 	return Handled(actions::ACTIONRESULT_ACTIVATE);

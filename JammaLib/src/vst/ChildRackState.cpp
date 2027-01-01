@@ -195,6 +195,23 @@ bool ChildRackState::RestoreMidiRouting(const std::vector<int>& channels, MidiRo
 	return true;
 }
 
+bool ChildRackState::TransferCapturedRack(ChildRackState& target, std::string streamId)
+{
+	if (&target == this || streamId.empty()) return false;
+	std::scoped_lock lock(_slotsMutex, target._slotsMutex);
+	if (_PendingChangesLocked() || target._PendingChangesLocked() || _midiRouting.CapturedStream.empty() ||
+		!_vstChain.load() || target._vstChain.load() || !target._vstSavedEntries.empty()) return false;
+	// The preceding Station render keeps its chain lease until the whole graph switches.
+	target._vstChain.store(_vstChain.exchange(nullptr));
+	target._backVstChain = std::move(_backVstChain);
+	target._vstSavedEntries.swap(_vstSavedEntries);
+	std::swap(target._midiRouting, _midiRouting);
+	target._midiRouting.CapturedStream = std::move(streamId);
+	++_rackRevision;
+	++target._rackRevision;
+	return true;
+}
+
 bool ChildRackState::InstallCapturedRack(const io::JamFile::MidiStreamRack& rack, unsigned int channel,
 	std::string streamId, const std::shared_ptr<VstChain>& chain, const std::function<bool()>& publish)
 {

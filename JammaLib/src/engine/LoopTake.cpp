@@ -1187,7 +1187,10 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	auto sampsToRead = (numSamps <= constants::MaxBlockSize) ? numSamps : constants::MaxBlockSize;
 	// Generated audio can persist without a material leaf. Apply Take-local mute
 	// and replacement/source intent to its existing master fade at this boundary.
-	const bool muted = IsUserOrSourceMuted();
+	// Recorded leaves and MIDI bindings still honour the punch mute. Keep
+	// the monitored instrument audible through the same take output.
+	const bool monitoring = prepared && prepared->OverdubChannel < 16 && IsPunchMuted();
+	const bool muted = Tweakable::IsMuted() || IsReplacementMuted() || (IsPunchMuted() && !monitoring);
 	const bool mixerMuted = (_masterMixer->GetTweakState() & TWEAKSTATE_MUTED) != 0;
 	if (muted != mixerMuted)
 	{
@@ -4743,6 +4746,15 @@ void LoopTake::_InitMidiOverdubSession(std::shared_ptr<LoopTake> sourceTake)
 			&& std::ranges::count(sourceChannels, targetChannel) == 1;
 		const bool inherit = !inherited[*sourceIndex] && (exact || unique);
 		if (inherit) inherited[*sourceIndex] = true;
+		if (inherit && !sourceLoop->Id().empty() && sourceLoop->Id() == sourceTake->CapturedMidiStreamId()
+			&& sourceTake->PreparedVstChain() && sourceTake->_rackOverdubTarget.expired())
+		{
+			_rackOverdubSource = sourceTake;
+			_rackOriginalStream = sourceLoop;
+			_rackOverdubStream = _midiLoops[targetIndex];
+			sourceTake->_rackOverdubChannel = targetChannel;
+			sourceTake->_rackOverdubTarget = std::dynamic_pointer_cast<LoopTake>(Sharable::shared_from_this());
+		}
 		_midiOverdubSession.SetSource(targetIndex, *sourceLoop, length, static_cast<std::uint32_t>(*start), inherit);
 		if (_midiOverdubSession.SourceArp(targetIndex))
 		{
@@ -5164,6 +5176,7 @@ std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::s
 	auto state = std::make_shared<RenderState>();
 	state->Audio = edit ? edit->Audio : _AudioStateSnapshot();
 	state->Chain = _vstRack.ActiveChain();
+	if (!_rackOverdubTarget.expired()) state->OverdubChannel = _rackOverdubChannel;
 	const auto delayFor = [&](const auto& chain) -> const RackOutputDelay* {
 		const auto delay = std::ranges::find(outputDelays, chain, &RackOutputDelay::Chain);
 		return delay != outputDelays.end() ? &*delay : nullptr;

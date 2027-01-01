@@ -2525,6 +2525,7 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 				take->AllowedMidiChannelMask(), take->MidiChannelRoutes()});
 			childRacks.back().AudioCompensationPath = takeAlignment;
 			assignCapturedMidiSource(childRacks.back(), take->CapturedMidiStreamId());
+			childRacks.back().OverdubChannel = render->OverdubChannel;
 			qualifyRecordedRack(childRacks.back());
 		}
 		for (const auto& lane : render->MidiStreamLanes)
@@ -2824,6 +2825,39 @@ bool Station::_CanRearmReturnedRack(const vst::VstChain& chain, std::uint64_t ge
 	});
 }
 
+void Station::_FinishRackOverdub(const std::shared_ptr<LoopTake>& target, bool ditch)
+{
+	const auto source = target->_rackOverdubSource.lock();
+	if (!source || !_HasCaptureTake(source)) return;
+	const auto original = target->_rackOriginalStream.lock();
+	const auto replacement = target->_rackOverdubStream.lock();
+	const bool monitoring = source->_rackOverdubTarget.lock() == target;
+	if (monitoring) source->_rackOverdubTarget.reset();
+	_automationDispatchDirty = _changesMade = true;
+	if (!original || !replacement || (ditch && monitoring)) return;
+
+	// Ditch before completion leaves ownership alone. Ditch after completion
+	// returns the same rack to its surviving original, including any edits.
+	const auto& from = ditch ? target : source;
+	const auto& to = ditch ? source : target;
+	const auto& stream = ditch ? original : replacement;
+	if (from->CapturedMidiStreamId() != (ditch ? replacement : original)->Id() ||
+		!std::ranges::count(to->GetMidiLoops(), stream) ||
+		!from->_vstRack.TransferCapturedRack(to->_vstRack, stream->Id())) return;
+	for (auto& capture : _liveRacks._capturedRacks)
+		if (capture.Take.lock() == from && capture.Installed.lock() == to->PreparedVstChain())
+		{
+			capture.Take = to;
+			capture.Stream = stream;
+			capture.OwnerRevision = to->RackRevision();
+		}
+	if (auto& pending = _liveRacks._takeRackReturn; pending && pending->Take.lock() == from)
+	{
+		pending->Take = to;
+		pending->TakeRackRevision = to->RackRevision();
+	}
+}
+
 void Station::_AdmitCapturedRack(const TriggerAction& action, const std::shared_ptr<LoopTake>& take,
 	std::optional<std::uint32_t> triggerSample)
 {
@@ -2877,6 +2911,7 @@ void Station::_RetireTake(const std::shared_ptr<LoopTake>& take, TakeRemoval rea
 {
 	_CancelMasterRecordingSeedOnOwner(take.get());
 	FreezeOperation::WakeForMembership(*this, take.get());
+	_FinishRackOverdub(take, true);
 	const bool returnedRack = _liveRacks.RemoveTake(take, reason == TakeRemoval::PerformanceDitch);
 	const bool flushLiveHeld = reason != TakeRemoval::SourceLoss && !returnedRack;
 	if (flushLiveHeld)

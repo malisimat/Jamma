@@ -44,6 +44,7 @@ namespace vst
 		void RetireChains() const;
 		void UnloadAll();
 		bool ReconfigureVstFormat(float sampleRate, unsigned int blockSize);
+		bool TransferCapturedRack(ChildRackState& target, std::string streamId);
 		void ReleaseReturnedRack(const std::shared_ptr<VstChain>& chain);
 
 		std::string LoadVstPlugin(std::wstring path, std::vector<std::uint8_t> initialState);
