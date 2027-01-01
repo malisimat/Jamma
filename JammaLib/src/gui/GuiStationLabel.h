@@ -114,24 +114,22 @@ namespace gui
 		}
 		// Scene renders this overlay at full opacity while Ctrl fades the rack.
 		void Draw(base::DrawContext&) override {}
-		void DrawOverlay(base::DrawContext& ctx, std::optional<utils::Position2d> caption = {})
+		void DrawOverlay(base::DrawContext& ctx, bool caption = false)
 		{
-			if (caption)
-			{
-				auto& gl = dynamic_cast<graphics::GlDrawContext&>(ctx);
-				gl.PushMvp(glm::translate(glm::mat4(1.f), glm::vec3(
-					caption->X - static_cast<int>(LabelWidth / 2), caption->Y, 0.f)));
-				_background->Draw(ctx);
-				_label->Draw(ctx);
-				gl.PopMvp();
-				return;
-			}
-			for (auto ancestor = Parent(); ancestor; ancestor = ancestor->Parent())
-				if (!ancestor->IsVisible()) return;
+			if (!caption)
+				for (auto ancestor = Parent(); ancestor; ancestor = ancestor->Parent())
+					if (!ancestor->IsVisible()) return;
 			auto& gl = dynamic_cast<graphics::GlDrawContext&>(ctx);
 			const auto global = GlobalPosition(), local = Position();
 			gl.PushMvp(glm::translate(glm::mat4(1.0f), glm::vec3(global.X - local.X, global.Y - local.Y, 0.0f)));
-			base::GuiElement::Draw(ctx);
+			if (caption)
+			{
+				gl.PushMvp(glm::translate(glm::mat4(1.f), glm::vec3(local.X, local.Y, 0.f)));
+				_background->Draw(ctx);
+				_label->Draw(ctx);
+				gl.PopMvp();
+			}
+			else base::GuiElement::Draw(ctx);
 			gl.PopMvp();
 		}
 		bool Move(actions::TouchMoveAction action)

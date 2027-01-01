@@ -1484,9 +1484,10 @@ void ArpControls::LayoutStationLabel(const std::shared_ptr<Station>& station) co
 	if (!name || !fader) return;
 	const bool live = std::ranges::any_of(_live, [&](const Target& row) { return row.Bus.lock() == station; });
 	auto pos = name->Position();
+	pos.X = fader->Position().X + (static_cast<int>(fader->GetSize().Width) - static_cast<int>(GuiStationLabel::LabelWidth)) / 2;
 	pos.Y = fader->Position().Y + static_cast<int>(fader->GetSize().Height) + 6;
 	if (live) pos.Y += ButtonSize.Height + 6;
-	if (pos.Y != name->Position().Y) name->SetPosition(pos);
+	if (pos.X != name->Position().X || pos.Y != name->Position().Y) name->SetPosition(pos);
 }
 
 void ArpControls::LayoutLiveButtons(utils::Size2d size)

@@ -195,19 +195,9 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 		for (const auto& station : stations)
 			if (auto label = station->GetGuiRack()->StationLabel())
 			{
-				if (_selector->CurrentSelectDepth() == base::DEPTH_STATION) label->DrawOverlay(ctx);
-				else if (station->IsVisible() && station->GetGuiRack()->MasterControlsVisible())
-				{
-					auto anchor = station->GlobalPosition();
-					for (const auto& take : station->GetLoopTakesInDisplayOrder())
-						if (take->IsVisible())
-						{
-							const auto rack = take->GetGuiRack();
-							anchor.Y = std::max(anchor.Y, rack->GlobalPosition().Y + static_cast<int>(rack->GetSize().Height));
-						}
-					anchor.Y += 6;
-					label->DrawOverlay(ctx, anchor);
-				}
+				const bool caption = _selector->CurrentSelectDepth() != base::DEPTH_STATION;
+				if (station->IsVisible() && station->GetGuiRack()->MasterControlsVisible())
+					label->DrawOverlay(ctx, caption);
 			}
 		if (!_vstCtrlHover) _stationControls.Draw(ctx);
 	}
@@ -374,6 +364,7 @@ void Workspace::UpdateHudStationAnchorsLocked(const std::vector<std::shared_ptr<
 	for (size_t stationIndex = 0u; stationIndex < stations.size(); ++stationIndex)
 	{
 		const auto& station = stations[stationIndex];
+		if (!station->GetGuiRack()->MasterControlsVisible()) continue;
 		const auto modelPos = station->TopCapModelPosition();
 		auto clip = _viewProj * glm::vec4(modelPos.X, modelPos.Y, 0.0f, 1.0f);
 		anchors.push_back({ stationIndex, station->Name(),
@@ -411,7 +402,7 @@ void Workspace::UpdateRackVisibilityLocked(const std::vector<std::shared_ptr<Sta
 		}
 	};
 
-	const auto expanded = _racks->ExpandedStation();
+	const auto expanded = depth == base::DEPTH_STATION ? nullptr : _racks->ExpandedStation();
 	const GuiRack* exclusiveRack = expanded ? expanded->GetGuiRack().get() : nullptr;
 	forEachRack([&](const Station* takeOwner, const std::shared_ptr<GuiRack>& rack, bool ownerInView) {
 		if (!rack) return;
@@ -670,7 +661,6 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	const auto previousViewProjection = _viewProj;
 	UpdateViewProjectionLocked(stations);
 	const bool cameraMoved = previousViewProjection != _viewProj;
-	UpdateHudStationAnchorsLocked(stations);
 	const auto depth = _selector->CurrentSelectDepth();
 	const bool stationDitchVisible = depth == base::DEPTH_STATION;
 	const bool takeDitchVisible = depth == base::DEPTH_LOOPTAKE;
@@ -679,13 +669,26 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	for (const auto& station : stations)
 		if (auto label = station->GetGuiRack()->StationLabel())
 		{
-			_arp.LayoutStationLabel(station);
+			if (depth == base::DEPTH_STATION) _arp.LayoutStationLabel(station);
+			else
+			{
+				// Keep the label's real bounds aligned with its text scissor.
+				int top = 0;
+				for (const auto& take : station->GetLoopTakesInDisplayOrder())
+					if (take->IsVisible())
+					{
+						const auto rack = take->GetGuiRack();
+						top = std::max(top, take->Position().Y + rack->Position().Y + static_cast<int>(rack->GetSize().Height));
+					}
+				label->SetPosition({-static_cast<int>(GuiStationLabel::LabelWidth / 2), top + 6});
+			}
 			if (_popupManager.IsOpen() || _editor->IsEngaged() || presentation.Quitting) label->Cancel();
 			label->Update(station->Name(), presentation.RigRevision, presentation.CtrlHeld,
 				!station->IsRemote() && !_popupManager.IsOpen() && !_editor->IsEngaged() && !presentation.StationChangePending && !presentation.RigSaveInProgress,
 				!presentation.RigEditsEnabled);
 		}
 	UpdateRackVisibilityLocked(stations, _editor->IsEngaged());
+	UpdateHudStationAnchorsLocked(stations);
 	_stationControls.Update(stations, _viewProj, _size, presentation.CtrlHeld || _MovingStationOrTake(), stationDitchVisible, takeDitchVisible,
 		presentation.StationControlsAvailable, depth == base::DEPTH_LOOP, _MovingStationOrTake());
 	if (stationsMoved || cameraMoved)

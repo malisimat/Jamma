@@ -1522,7 +1522,7 @@ TEST_F(SceneRoutingIntegrationTest, ExpandedRackSuppressesOtherStationsAndRestor
 	scene->Shutdown();
 }
 
-TEST_F(SceneRoutingIntegrationTest, TakeFadersShareTheirStationButRouterAndMidiGridNeedTheWholeStack)
+TEST_F(SceneRoutingIntegrationTest, TakeFadersRouterAndMidiGridEachNeedTheWholeStack)
 {
 	using Access = engine::SourceLossIntegrationTestAccess;
 	auto scene = FreshScene({ Station("Keys"), Station("Bass") }, {});
@@ -1547,7 +1547,7 @@ TEST_F(SceneRoutingIntegrationTest, TakeFadersShareTheirStationButRouterAndMidiG
 	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
 	scene->AdvanceUiAnimations();
 	ASSERT_TRUE(rack->MasterControlsVisible());
-	EXPECT_EQ(slider, sibling->FindTopmostDescendant(point));
+	EXPECT_FALSE(sibling->FindTopmostDescendant(point));
 	EXPECT_FALSE(peer->MasterControlsVisible());
 	EXPECT_FALSE(view->Parent()->IsVisible());
 
@@ -1558,9 +1558,12 @@ TEST_F(SceneRoutingIntegrationTest, TakeFadersShareTheirStationButRouterAndMidiG
 	EXPECT_FALSE(peer->MasterControlsVisible());
 	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
 	scene->AdvanceUiAnimations();
+	EXPECT_FALSE(sibling->FindTopmostDescendant(point));
+	rack->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+	scene->AdvanceUiAnimations();
 	EXPECT_EQ(slider, sibling->FindTopmostDescendant(point));
 
-	// A grid opened on another row must win even with an expanded fader strip.
+	// The restored row can now open its MIDI grid.
 	sibling->VstRack()->SetChannelsCollapsed(false);
 	scene->AdvanceUiAnimations();
 	EXPECT_TRUE(sibling->VstRack()->IsPresented());
