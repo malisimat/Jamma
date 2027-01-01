@@ -1403,8 +1403,9 @@ bool Station::RemoveChildren(const std::shared_ptr<LoopTake>& take, LoopTake::Ch
 bool Station::PrepareIncoming(Removal& batch, const std::shared_ptr<LoopTake>& source,
 	const LoopTake::ChildEdit* remaining)
 {
-	if (!source->HasSettledPlayback() || source->PendingChildMembership() || source->PendingRackChanges() ||
-		source->NumBusChannels() != NumBusChannels() || source->IsSourceMuted() ||
+	if (!source || !source->HasSettledPlayback() || source->PendingChildMembership() || source->PendingRackChanges() ||
+		source->NumBusChannels() != NumBusChannels() || source->IsPunchMuted() ||
+		std::ranges::any_of(source->GetLoops(), [](const auto& loop) { return loop->PendingRackChanges(); }) ||
 		_loopTakes.size() + batch.Incoming.size() >= io::JamFile::MaxTakesPerStation) return false;
 	if (!remaining)
 	{
@@ -1454,7 +1455,14 @@ bool Station::PrepareIncoming(Removal& batch, const std::shared_ptr<LoopTake>& s
 	take->_midiLoops = part->Streams;
 	take->_midiLoopChannels = part->Channels;
 	take->_midiLoopDevices = part->Devices;
-	take->_PublishMidiLoopSnapshot();
+	// Do not republish quantisation on a source still playing in the old
+	// graph. A failed move must leave the source's current image intact.
+	take->_midiLoopSnapshot.store(std::make_shared<const LoopTake::MidiLoopSnapshot>(part->Streams));
+	take->_arpClose = source->_arpClose;
+	for (size_t i = 0; i < source->_midiLoops.size(); ++i)
+		if (std::ranges::count(part->Streams, source->_midiLoops[i]) && i < source->_arpAttacks.size())
+			take->_arpAttacks.push_back(source->_arpAttacks[i]);
+	take->SetGroupMutedAudio(source->Tweakable::IsMuted());
 	batch.Incoming.push_back(take);
 	batch.Splits.push_back({source, take, std::move(*part)});
 	return true;
@@ -1505,6 +1513,8 @@ bool Station::PrepareRemoval(Removal& batch)
 	snapshot->Generation = LoopTakeRevision() + 1u;
 	snapshot->Members.assign(batch.Survivors.begin(), batch.Survivors.end());
 	batch.Snapshot = std::move(snapshot);
+	if (!batch.Incoming.empty())
+		if (const auto prior = _AudioStateSnapshot()) batch.StationRackToWake = prior->StationRack.get();
 	if (!batch.Whole.empty())
 	{
 		if (const auto prior = _AudioStateSnapshot())
@@ -1653,12 +1663,26 @@ void Station::FinishRemoval(const Removal& batch)
 		}
 		_ArrangeChildren();
 	}
+	if (batch.Moving)
+	{
+		// Replacement links are Station-local in a JAM. Preserve the audible
+		// mute as a normal mute when only one endpoint leaves.
+		const auto detach = [&](const auto& take) {
+			const auto source = take->_replacementSource.lock();
+			if (!source || std::ranges::count(batch.Whole, take) == std::ranges::count(batch.Whole, source)) return;
+			if (source->IsReplacementMuted()) source->SetGroupMutedAudio(true);
+			take->_ReleaseReplacementSourceMute();
+			take->_rackOverdubSource.reset();
+		};
+		for (const auto& take : batch.Whole) detach(take);
+		for (const auto& take : _loopTakes) detach(take);
+	}
 	for (const auto& split : batch.Splits)
 	{
 		const auto& take = split.Target;
-		for (const auto& loop : take->_loops) take->AddChild(loop);
+		for (const auto& loop : take->_loops) take->_children.push_back(loop);
 		for (const auto& stream : take->_midiLoops)
-			if (const auto model = stream->Model()) take->AddChild(model);
+			if (const auto model = stream->Model()) take->_children.push_back(model);
 		take->_guiRack->SetNumInputChannels(static_cast<unsigned>(take->_loops.size()));
 		take->_guiRack->ClearRoutes();
 		for (unsigned i = 0; i < take->_audioMixers.size(); ++i)
@@ -1669,7 +1693,10 @@ void Station::FinishRemoval(const Removal& batch)
 	for (const auto& take : batch.Incoming)
 	{
 		_BindTake(take);
-		AddChild(take);
+		take->SetParent(GuiElement::shared_from_this());
+		take->SetIndex(static_cast<unsigned>(_children.size()));
+		_children.push_back(take);
+		take->Init();
 		take->SetSelectDepth(CurrentSelectDepth());
 		take->SetRemoteMidiQuantisationGrid(_remoteMidiGrid, _remoteMidiGridOriginSamps, _remoteMidiSourceLength);
 	}

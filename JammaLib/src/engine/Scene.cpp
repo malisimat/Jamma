@@ -2250,6 +2250,17 @@ void Scene::_MoveSelectionLocked(const std::shared_ptr<Station>& destination)
 	})) return _workspace->SetFeedback("Audio busy. Move cancelled.");
 	for (auto& [owner, batch] : batches) if (owner != destination) owner->FinishRemoval(batch);
 	destination->FinishRemoval(incoming);
+	const auto relocate = [&](GroupTargetId& id) {
+		for (size_t i = 0; i < requests.size(); ++i)
+			if (requests[i].Contains(id))
+			{
+				id.StationId = destination->Id();
+				id.TakeId = incoming.Incoming[i]->Id();
+				break;
+			}
+	};
+	_performanceGroups.Groups().Mute.Relocate(relocate);
+	_performanceGroups.Groups().Selection.Relocate(relocate);
 	HierarchySelection::Clear(view);
 	for (const auto& item : selected) HierarchySelection::SetSelected(view, item.Element(), depth, true);
 	_quantisation.ReconcileMasterMembership(_stations);

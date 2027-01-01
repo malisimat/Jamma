@@ -80,18 +80,19 @@ namespace engine
 			const auto& takes = Owner->GetLoopTakes();
 			return std::ranges::find(takes, Take) != takes.end() && Children == Inventory(*Take);
 		}
+		bool Contains(const GroupTargetId& id) const
+		{
+			if (id.StationId != StationId || id.TakeId != TakeId || id.Kind == GroupTargetKind::Station) return false;
+			if (Whole()) return true;
+			return std::ranges::any_of(Children, [&](const auto& child) {
+				return child.Id == id.EntityId &&
+					((id.Kind == GroupTargetKind::AudioLoop && std::ranges::find(Audio, child.Audio) != Audio.end()) ||
+					(id.Kind == GroupTargetKind::MidiLoop && std::ranges::find(Midi, child.Midi) != Midi.end()));
+			});
+		}
 		void Forget(PerformanceGroups& groups) const
 		{
-			const auto removed = [&](const GroupTargetId& id) {
-				if (id.StationId != StationId || id.TakeId != TakeId || id.Kind == GroupTargetKind::Station) return false;
-				if (Whole()) return true;
-				return std::ranges::any_of(Children, [&](const auto& child) {
-					return child.Id == id.EntityId &&
-						((id.Kind == GroupTargetKind::AudioLoop && std::ranges::find(Audio, child.Audio) != Audio.end()) ||
-						(id.Kind == GroupTargetKind::MidiLoop && std::ranges::find(Midi, child.Midi) != Midi.end()));
-				});
-			};
-			groups.Forget(removed);
+			groups.Forget([&](const GroupTargetId& id) { return Contains(id); });
 		}
 	};
 }

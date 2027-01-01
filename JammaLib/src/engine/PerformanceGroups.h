@@ -175,6 +175,16 @@ namespace engine
             _active = active && Get(*active) ? active : std::nullopt;
         }
 
+        void Relocate(const std::function<void(GroupTargetId&)>& move)
+        {
+            for (auto& slot : _slots) if (slot)
+            {
+                for (auto& state : slot->Targets) move(state.Target);
+                if constexpr (requires { slot->Plugins; })
+                    for (auto& plugin : slot->Plugins) move(plugin.Owner);
+            }
+        }
+
         void Forget(const std::function<bool(const GroupTargetId&)>& removed)
         {
             for (auto& slot : _slots) if (slot)
