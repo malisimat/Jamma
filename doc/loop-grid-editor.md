@@ -29,7 +29,7 @@ with or without a MIDI keyboard. Click a cell to add a note or click the same
 cell again to remove it. Changes apply immediately outside Learn. **×**
 closes the grid. **Ctrl+Z** undoes a phrase edit.
 
-Right-drag a strike vertically to audition and set velocity. Right-click or Shift-click it to cycle its
+Right-drag a strike vertically to set velocity for its next note-on. Right-click or Shift-click it to cycle its
 length. Alt-click a column to delete it. Drag the length beside **×** down to shorten or clear the phrase.
 The red circle toggles Learn on the Station's connected keyboards.
 **ARP** finishes a lesson and **Esc** cancels it. The power icon bypasses

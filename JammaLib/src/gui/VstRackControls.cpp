@@ -858,11 +858,12 @@ bool VstRackControls::_PresentStationPanelLocked(const std::shared_ptr<engine::S
 	}
 	else if (depth != base::DEPTH_STATION)
 	{
-		// Keep the template beneath the recorded racks.
+		// Keep the template anchored to the stack even when opening it
+		// suppresses the master panels and their hit targets.
 		for (const auto& take : station->GetLoopTakesInDisplayOrder())
 		{
 			const auto& rack = take->GetGuiRack()->VstRack();
-			if (rack && rack->IsPresented())
+			if (take->IsVisible() && rack && rack->IsVisible())
 				top = std::min(top, rack->GlobalPosition().Y - static_cast<int>(rack->BottomExtension()) - gap);
 		}
 	}

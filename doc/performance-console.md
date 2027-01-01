@@ -164,7 +164,7 @@ gate and apply it to all strikes, clearing every override.
 
 **Alt-click** a column to remove it and slide later steps left.
 **Right-drag** a strike up or down to adjust its velocity. A taller strike
-means a stronger attack. Outside Learn you hear changes as you drag.
+means a stronger attack. A sounding strike keeps its velocity until the next note-on.
 Releasing sets the velocity for new strikes.
 
 The grid shows the saved phrase. Click a cell to add a note at the current velocity (initially 80),
@@ -239,7 +239,15 @@ input. It copies the live phrase and its starting position when recording
 begins. DIV belongs to the new take and is shared by its streams. Subsequent
 edits are independent. Live ARP stays on for the next part. Overdubs retain
 their source phrase. Saved takes keep their patterns. Live arming lasts for
-the current session.
+the current session. Resetting the session switches Live off and restores
+the three-step rising pattern at DIV 1/4.
+
+With **New rack per take**, keep playing on the original take's channel
+when overdubbing. The captured rack monitors that channel while the next
+template stays on its own channel. Finishing the overdub moves the instrument
+to the replacement take. The original keeps its recorded events. Ditching
+the replacement returns the rack if the original is still available and
+its rack is empty.
 
 ### Selection and mouse/touch gestures
 
@@ -353,7 +361,16 @@ Hover sockets/cables or hold **`** to reveal routing. Left-drag a socket or cabl
 end to a compatible socket to wire/move it. Drop an existing end on empty space
 to disconnect. Esc or right-click cancels the cable drag.
 
-### Move Stations, takes and Triggers
+### Move takes and loops to another Station
+
+Select material at LoopTake or Loop depth, hold **Ctrl**, then click **Move here**
+at the destination Station. Finish recording first. Whole takes carry their racks.
+Selected loops from each partially selected take form a new take at the destination.
+For a stream tied to a dedicated take rack, move the whole take to keep the instrument.
+The destination needs the same bus count. To move material back, select it and
+use **Move here** on the original Station. A split take stays separate.
+
+### Reorder Stations, takes and Triggers
 
 Hold **Ctrl** for Stations and takes or **Alt** for Triggers. Drag the **:::**
 grip with the left mouse button. Neighbours slide aside as you pass the halfway point. Hold at the viewport edge to scroll
