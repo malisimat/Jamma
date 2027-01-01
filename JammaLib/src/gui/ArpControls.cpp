@@ -16,6 +16,7 @@ LiveArpSettings ArpControls::Target::LiveSettings() const
 			return *current;
 	auto initial = LiveArpSettings::Rising(Device);
 	initial.Devices = Devices;
+	initial.ReplacePattern(ArpPattern::Rising(3));
 	initial.Pattern.Enabled = false;
 	return initial;
 }
@@ -846,7 +847,7 @@ bool ArpControls::Move(const actions::TouchMoveAction& action)
 		const auto next = static_cast<std::uint8_t>(std::clamp(initial + drag.Delta / 4, 1, 127));
 		auto& velocity = pattern.Steps[drag.Column].Velocity[drag.Rank];
 		if (velocity == next) return true;
-		// Audition saved phrases immediately. Learn and replacement drafts stay private.
+		// Publish for the next attack. Learn and replacement drafts stay private.
 		if (Viewing() && _target->Current() != pattern) return true;
 		const auto previous = std::exchange(velocity, next);
 		if (Viewing() && !_target->Apply(pattern))

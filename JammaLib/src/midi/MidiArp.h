@@ -33,6 +33,12 @@ namespace midi
 		unsigned FirstCellDelay = 0; // Legacy file field. Playback follows the take's transport grid.
 		bool Valid() const noexcept;
 		static ArpPattern Rising(unsigned count) noexcept;
+		bool SameArticulations(ArpPattern other) const noexcept
+		{
+			// The mask identifies hits. Velocity only affects their next attack.
+			for (unsigned i = 0; i < Steps.size(); ++i) other.Steps[i].Velocity = Steps[i].Velocity;
+			return *this == other;
+		}
 		bool operator==(const ArpPattern&) const = default;
 		bool HasOverrides() const noexcept;
 		void CycleGate() noexcept;

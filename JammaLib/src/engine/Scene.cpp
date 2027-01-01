@@ -1290,6 +1290,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
             station->DeSelect();
             station->SetRetainedMuted(false);
             // Update only existing mixer values; rebuilding channels erases cables.
+			station->LiveArpeggiator().Clear();
 			station->ResetMixerLevels();
 			auto jobs = station->CommitChanges();
             if(mode==SessionResetMode::RemoveStationVsts) station->ResetVstRackAfterReadersStopped();

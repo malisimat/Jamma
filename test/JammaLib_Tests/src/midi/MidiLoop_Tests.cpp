@@ -1148,6 +1148,17 @@ TEST(MidiLoop, DryVelocityEditPreservesGeneratedPulse)
 	ASSERT_EQ(2u, sink.events.size());
 	EXPECT_TRUE(sink.events.back().IsNoteOff());
 	EXPECT_EQ(750u, sink.events.back().sampleOffset);
+
+	loop->ReadBlock(800, 300, sink);
+	ASSERT_TRUE(sink.events.back().IsNoteOn());
+	auto phrase = *loop->Arp();
+	phrase.Steps[0].Velocity[0] = 105;
+	ASSERT_TRUE(loop->SetArp(phrase));
+	loop->ReadBlock(1100, 950, sink);
+	ASSERT_EQ(5u, sink.events.size());
+	EXPECT_EQ(1750u, sink.events[3].sampleOffset);
+	EXPECT_TRUE(sink.events[3].IsNoteOff());
+	EXPECT_EQ(105, sink.events[4].data2);
 }
 
 TEST(LiveArp, StackedStrikesReleaseSeparatelyAndMatchCompiledPlayback)

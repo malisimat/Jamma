@@ -1979,7 +1979,8 @@ bool MidiLoop::PublishCompletedEvents(const MidiEvent* raw, std::size_t count,
 	snapshot.QuantisationTransportStartSamps = effectiveTransportStart;
 	snapshot.HasControllers = std::any_of(snapshot.Raw.begin(), snapshot.Raw.begin() + count,
 		[](const auto& event) { return event.IsControlChange(); });
-	const auto* prior = current && kind == PublicationKind::EditorEdit && current->Pattern == snapshot.Pattern
+	const auto* prior = current && kind == PublicationKind::EditorEdit && current->Pattern && snapshot.Pattern
+		&& current->Pattern->SameArticulations(*snapshot.Pattern)
 		&& current->LoopLengthSamps == length ? current->Generated.get() : nullptr;
 	try
 	{
@@ -2640,7 +2641,7 @@ bool MidiLoop::BuildArpView(PlaybackSnapshot& dry, const PlaybackSnapshot* previ
 			{
 				const auto& old = previous->Quantised[j];
 				if (old.sampleOffset != attack.sampleOffset) break;
-				if (old.status != attack.status || old.data1 != attack.data1 || old.data2 != attack.data2) continue;
+				if (old.status != attack.status || old.data1 != attack.data1) continue;
 				const auto& prior = previous->Owners[previous->PlaybackOwners[j]];
 				if (prior.Duration == next.Duration) view.Tokens[next.SourceOn] = previous->Tokens[prior.SourceOn];
 				break;
