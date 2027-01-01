@@ -36,6 +36,7 @@ namespace gui
 		~VstRackControls();
 		std::optional<actions::ActionResult> OnKeyboard(const actions::KeyAction& action, base::SelectDepth depth,
 			const std::shared_ptr<base::GuiElement>& hovering, const std::vector<std::shared_ptr<engine::Station>>& stations);
+		std::shared_ptr<engine::Station> ExpandedStation() const;
 		bool ConsumeTemplateRelease(const actions::KeyAction& action);
 		void ResetTemplateKeys() noexcept { _templateKeys.reset(); }
 		bool HandleTemplateShortcut(const actions::KeyAction& action);

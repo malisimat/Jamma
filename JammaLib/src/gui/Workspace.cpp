@@ -193,7 +193,22 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	if (!loopEditorEngaged)
 	{
 		for (const auto& station : stations)
-			if (auto label = station->GetGuiRack()->StationLabel()) label->DrawOverlay(ctx);
+			if (auto label = station->GetGuiRack()->StationLabel())
+			{
+				if (_selector->CurrentSelectDepth() == base::DEPTH_STATION) label->DrawOverlay(ctx);
+				else if (station->IsVisible() && station->GetGuiRack()->MasterControlsVisible())
+				{
+					auto anchor = station->GlobalPosition();
+					for (const auto& take : station->GetLoopTakesInDisplayOrder())
+						if (take->IsVisible())
+						{
+							const auto rack = take->GetGuiRack();
+							anchor.Y = std::max(anchor.Y, rack->GlobalPosition().Y + static_cast<int>(rack->GetSize().Height));
+						}
+					anchor.Y += 6;
+					label->DrawOverlay(ctx, anchor);
+				}
+			}
 		if (!_vstCtrlHover) _stationControls.Draw(ctx);
 	}
 	_selector->Draw(ctx);
@@ -396,30 +411,26 @@ void Workspace::UpdateRackVisibilityLocked(const std::vector<std::shared_ptr<Sta
 		}
 	};
 
-	// Take faders share a vertical stack. Routers and MIDI grids extend into neighbouring rows.
-	const Station* expandedTakeStack = nullptr;
-	const GuiRack* exclusiveRack = nullptr;
+	const auto expanded = _racks->ExpandedStation();
+	const GuiRack* exclusiveRack = expanded ? expanded->GetGuiRack().get() : nullptr;
 	forEachRack([&](const Station* takeOwner, const std::shared_ptr<GuiRack>& rack, bool ownerInView) {
 		if (!rack) return;
 		const auto state = rack->GetRackState();
 		const auto vst = rack->VstRack();
 		const bool gridOpen = rack->IsVisible() && vst && !vst->ChannelsCollapsed();
 		if (state == GuiRackParams::RACK_MASTER && !gridOpen) return;
-		if (!ownerInView || !rack->IsInView(_size) || exclusiveRack || (expandedTakeStack && takeOwner != expandedTakeStack))
+		if (!ownerInView || !rack->IsInView(_size) || (exclusiveRack && exclusiveRack != rack.get()))
 		{
 			if (state != GuiRackParams::RACK_MASTER) rack->SetRackState(GuiRackParams::RACK_MASTER, true);
 			if (gridOpen) vst->SetChannelsCollapsed(true);
 			_pointer.InvalidateHover();
 		}
-		else if (takeOwner && state == GuiRackParams::RACK_CHANNELS && !gridOpen)
-			expandedTakeStack = takeOwner;
 		else
 			exclusiveRack = rack.get();
 	});
 	forEachRack([&](const Station* takeOwner, const std::shared_ptr<GuiRack>& rack, bool ownerInView) {
 		if (!rack) return;
-		const bool visible = ownerInView && (exclusiveRack ? rack.get() == exclusiveRack
-			: !expandedTakeStack || takeOwner == expandedTakeStack);
+		const bool visible = ownerInView && (!exclusiveRack || rack.get() == exclusiveRack);
 		// A later take may have opened its MIDI grid while this row had its faders out.
 		if (!visible && rack->GetRackState() != GuiRackParams::RACK_MASTER)
 			rack->SetRackState(GuiRackParams::RACK_MASTER, true);

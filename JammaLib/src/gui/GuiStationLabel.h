@@ -114,8 +114,18 @@ namespace gui
 		}
 		// Scene renders this overlay at full opacity while Ctrl fades the rack.
 		void Draw(base::DrawContext&) override {}
-		void DrawOverlay(base::DrawContext& ctx)
+		void DrawOverlay(base::DrawContext& ctx, std::optional<utils::Position2d> caption = {})
 		{
+			if (caption)
+			{
+				auto& gl = dynamic_cast<graphics::GlDrawContext&>(ctx);
+				gl.PushMvp(glm::translate(glm::mat4(1.f), glm::vec3(
+					caption->X - static_cast<int>(LabelWidth / 2), caption->Y, 0.f)));
+				_background->Draw(ctx);
+				_label->Draw(ctx);
+				gl.PopMvp();
+				return;
+			}
 			for (auto ancestor = Parent(); ancestor; ancestor = ancestor->Parent())
 				if (!ancestor->IsVisible()) return;
 			auto& gl = dynamic_cast<graphics::GlDrawContext&>(ctx);

@@ -288,6 +288,15 @@ void VstRackControls::_PresentLocked(const std::shared_ptr<GuiRack>& rack, Targe
 	if (target.Take && rack->VstRack()) _PresentChildLocked(rack, target, label);
 }
 
+std::shared_ptr<engine::Station> VstRackControls::ExpandedStation() const
+{
+	for (const auto& panel : _stationPanels)
+		if (panel->Expanded)
+			if (auto owner = panel->Station.lock(); owner && owner->IsVisible() && !owner->MembershipRemoving())
+				return owner;
+	return {};
+}
+
 bool VstRackControls::UpdateLocked(base::SelectDepth depth, const glm::mat4& projection,
 	utils::Size2d viewport, bool visible)
 {
@@ -666,7 +675,10 @@ bool VstRackControls::HandleTemplateShortcut(const actions::KeyAction& action)
 		{
 			if (station->LiveRacks().RackMode() != io::JamFile::VstRackMode::SharedStation)
 				for (const auto& panel : _stationPanels)
-					if (panel->Station.lock() == station) panel->Expanded = true;
+					{
+						panel->Expanded = panel->Station.lock() == station;
+						if (!panel->Expanded) panel->Mode->Close();
+					}
 			if (auto result = station->LiveRacks().InstantiateRackTemplate())
 				_templateLoads.push_back({station, std::move(result), index + 1u});
 			else feedback = prefix + " | " + station->LiveRacks().RackTemplateDiagnostic();
@@ -1066,6 +1078,8 @@ void VstRackControls::_PumpTemplateEditor(const TemplateIntent& intent)
 		if (intent.Edit == TemplateEdit::Open)
 		{
 			panel->Expanded = !panel->Expanded;
+			for (const auto& other : _stationPanels)
+				if (other != panel && other->Expanded) { other->Expanded = false; other->Mode->Close(); }
 			if (!panel->Expanded) panel->Mode->Close();
 			return;
 		}

@@ -139,6 +139,15 @@ std::shared_ptr<GuiVstRack::Button> GuiVstRack::_MakeButton(
 	graphics::FontOptions::FontSize fontSize)
 {
 	auto params = GuiButtonParams::PanelButton();
+	if (text == "Template" || text == "Save template")
+	{
+		params.TextureShader = "colour";
+		params.Texture.clear();
+		params.OverTexture.clear();
+		params.DownTexture.clear();
+		params.TintColor = {.14f, .16f, .19f};
+		params.TextureOpacity = .82f;
+	}
 	params.Text = std::move(text); params.TextFontSize = fontSize;
 	params.TextPadding = 4u; params.TextEllipsize = true;
 	if (!texture.empty())

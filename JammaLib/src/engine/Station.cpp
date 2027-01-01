@@ -1998,7 +1998,9 @@ bool Station::LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d vie
 		previousTop = bottom + height;
 		auto position = rack->Position();
 		position.Y = bottom - stationY - take->Position().Y;
-		if (position.Y != rack->Position().Y)
+		const auto slider = rack->GetMasterSlider();
+		position.X = -take->Position().X - slider->Position().X - static_cast<int>(slider->GetSize().Width / 2u);
+		if (position.X != rack->Position().X || position.Y != rack->Position().Y)
 		{
 			rack->SetPosition(position);
 			changed = true;

@@ -187,6 +187,7 @@ namespace gui
 		utils::Size2d _requestedSize{};
 		unsigned int _arpSpace = 0;
 		std::shared_ptr<GuiStationLabel> _stationLabel;
+		std::shared_ptr<GuiLabel> _noAudio;
 		std::shared_ptr<GuiVstRack> _vstRack;
 	};
 }

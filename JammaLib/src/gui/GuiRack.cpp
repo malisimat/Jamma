@@ -190,6 +190,14 @@ GuiRack::GuiRack(GuiRackParams params) :
 		_vstRack = params.EnableVstRackMidiRouting ? std::make_shared<GuiVstRack>(_midiChannelPanel, _midiChannelToggles) : std::make_shared<GuiVstRack>();
 		_masterPanel->AddChild(_vstRack);
 	}
+	if (params.EnableVstRack && !params.EnableStationLabel)
+	{
+		auto label = GuiLabelParams::PanelHeader("No audio channels", 160);
+		label.CenterHorizontally = true;
+		label.UseDarkFlatBackground(.65f);
+		_noAudio = std::make_shared<GuiLabel>(label);
+		_channelPanel->AddChild(_noAudio);
+	}
 	_channelPanel->AddChild(_routerToggle);
 	_channelPanel->AddChild(_routerPanel);
 	_routerPanel->AddChild(_router);
@@ -255,6 +263,15 @@ void GuiRack::SetSize(utils::Size2d size)
 	auto channelPanelParams = _GetPanelParams(GuiRackParams::RACK_CHANNELS, size);
 	_channelPanel->SetPosition(channelPanelParams.Position);
 	_channelPanel->SetSize(channelPanelParams.Size);
+	if (_noAudio)
+	{
+		const bool empty = !_rackParams.NumInputChannels;
+		_noAudio->SetVisible(empty);
+		_routerToggle->SetVisible(!empty);
+		_noAudio->SetPosition({0, static_cast<int>(_SliderGap.Height)});
+		_noAudio->SetSize({160u, static_cast<unsigned>(channelToggleParams.Position.Y)
+			+ channelToggleParams.Size.Height - _SliderGap.Height});
+	}
 
 	auto routerToggleParams = _GetToggleParams(GuiRackParams::RACK_ROUTER, size);
 	_routerToggle->SetPosition(routerToggleParams.Position);
@@ -619,6 +636,7 @@ base::GuiElementParams GuiRack::_GetPanelParams(GuiRackParams::RackState state, 
 
 unsigned int GuiRack::_CalcChannelPannelWidth(utils::Size2d sliderSize)
 {
+	if (_noAudio && !_rackParams.NumInputChannels) return 160u;
 	return _rackParams.NumInputChannels * (sliderSize.Width + _SliderGap.Width);
 }
 
