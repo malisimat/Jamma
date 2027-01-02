@@ -139,6 +139,10 @@ namespace gui
 		std::shared_ptr<gui::GuiSlider> GetMasterSlider() const;
 		// Index zero follows this rack's master. Take channels follow their audio Loops.
 		const auto& SendKnobs() const { return _sendKnobs; }
+		int SendRowHeight() const
+		{
+			return !_sendKnobs.empty() && _channelPanel->IsVisible() ? static_cast<int>(_sendKnobs.front()->GetSize().Height) : 0;
+		}
 		std::shared_ptr<gui::GuiSlider> GetChannelSlider(unsigned int index) const;
 
 	protected:

@@ -102,12 +102,16 @@ void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset
 	if (_fx) AddChild(_fx);
 }
 
-bool Workspace::PanelAt(Position2d position) const
+bool Workspace::SettingsPanelAt(Position2d position) const
 {
 	return (_fx && _fx->RouteHitTest(_fx->GlobalToLocal(position))) ||
 		(_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(position))) ||
-		(_selectionPanel && _selectionPanel->RouteHitTest(_selectionPanel->GlobalToLocal(position))) ||
-		(_hudPanel && _hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(position)));
+		(_selectionPanel && _selectionPanel->RouteHitTest(_selectionPanel->GlobalToLocal(position)));
+}
+
+bool Workspace::PanelAt(Position2d position) const
+{
+	return SettingsPanelAt(position) || (_hudPanel && _hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(position)));
 }
 
 bool Workspace::TouchArp(const actions::TouchAction& action)
@@ -861,7 +865,7 @@ std::optional<ActionResult> Workspace::_RouteOverdubSourceTouch(TouchAction acti
 		_hudPanel->PrepareOverdubSourcesLocked({});
 		return ActionResult{true};
 	}
-	if (blocked || !mouse || !down || (action.Index != 0 && action.Index != 2) ||
+	if (blocked || !mouse || !down || SettingsPanelAt(action.Position) || (action.Index != 0 && action.Index != 2) ||
 		!(action.Modifiers & Action::MODIFIER_SHIFT) || (action.Modifiers & (Action::MODIFIER_CTRL | Action::MODIFIER_ALT)) ||
 		_pointer.Captured() || _camera.IsBackgroundDragging() || _isSceneTouching || _interaction.OwnsPointer() ||
 		!_hudPanel || _hudPanel->HasCableDrag()) return std::nullopt;
@@ -978,8 +982,7 @@ Workspace::MoveGripHit Workspace::_HitMoveGrip(utils::Position2d point) const
 	if (!EditControlsSuppressed())
 	{
 		// Settings panels are painted above the HUD and both are above projected grips.
-		if ((_selectionPanel && _selectionPanel->RouteHitTest(_selectionPanel->GlobalToLocal(point))) ||
-			(_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(point)))) return {};
+		if (SettingsPanelAt(point)) return {};
 		if (const auto trigger = _hudPanel->TriggerGripAt(point))
 			return { _hudPanel->TriggerGrip(*trigger), true };
 		if (_hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(point))) return {};
@@ -1444,7 +1447,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 		std::scoped_lock lock(access.Mutex);
 		return _pointer.DispatchCapture(action, PointerInteraction::CaptureLoss::MouseZeroButtons, true);
 	}
-	if (!_popupManager.IsOpen() && !EditControlsSuppressed() && !_pointer.Captured() &&
+	if (!_popupManager.IsOpen() && !EditControlsSuppressed() && !_pointer.Captured() && !SettingsPanelAt(action.Position) &&
         !_camera.IsBackgroundDragging() && !_isSceneTouching && !_editor->OwnsPointer() && !_editor->IsOrbitDragging() &&
         !_interaction.OwnsPointer() && _hudPanel)
     {
@@ -2371,6 +2374,7 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 GuiVstRack* Workspace::_UpdateVstCtrlHoverLocked(
 	const std::vector<std::shared_ptr<engine::Station>>& stations, bool enabled)
 {
+	if (enabled && !EditControlsSuppressed() && SettingsPanelAt(_cursorPos)) enabled = false;
 	GuiVstRack* hovered = nullptr;
 	GuiVstRack* retained = nullptr;
 	_VisitVstRacksLocked(stations, [&](GuiVstRack& rack) {

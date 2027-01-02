@@ -352,10 +352,7 @@ void GuiRack::_LayoutSends()
 	const auto master = _masterSlider->Position();
 	const int top = master.Y + static_cast<int>(_masterSlider->GetSize().Height) + 4;
 	if (_stationLabel)
-	{
-		const int extra = !_sendKnobs.empty() && _channelPanel->IsVisible() ? 40 : 0;
-		_stationLabel->Layout({master.X, top + extra + 2}, _masterSlider->GetSize().Width);
-	}
+		_stationLabel->Layout({master.X, top + SendRowHeight() + 2}, _masterSlider->GetSize().Width);
 	// Keep the original channel pitch even for independently sendable linked Loops.
 	const int width = static_cast<int>(_masterSlider->GetSize().Width);
 	for (unsigned i = 0; i < _sendKnobs.size(); ++i)

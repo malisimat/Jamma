@@ -346,6 +346,7 @@ namespace gui
 		engine::PerformanceGroupController* _muteController = nullptr; // Scene lifetime; only borrowed under its mutex.
 		engine::PerformanceGroupController::Publish _publishMute;
 		base::Tweakable::TweakState _DesiredTweakStateLocked(const std::vector<unsigned char>& path, const std::vector<std::shared_ptr<engine::Station>>& stations) const;
+		bool SettingsPanelAt(utils::Position2d position) const;
 		bool PanelAt(utils::Position2d position) const;
 		std::string _RoutingFeedback() const;
 		std::chrono::steady_clock::time_point _rejectedRouteUntil{};

@@ -2182,7 +2182,7 @@ bool Station::LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d vie
 		const auto extension = vstRack ? static_cast<int>(vstRack->BottomExtension()) : 0;
 		auto size = rack->GetSize();
 		const auto targetHeight = rack->ConstrainHeight(visibleTakes.size() > 1u
-			? static_cast<unsigned int>((std::max)(1, rackHeight - extension)) : take->GetSize().Height);
+			? static_cast<unsigned int>((std::max)(1, rackHeight - extension - rack->SendRowHeight())) : take->GetSize().Height);
 		if (size.Height != targetHeight)
 		{
 			size.Height = targetHeight;
@@ -2194,7 +2194,7 @@ bool Station::LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d vie
 		// predecessor at the padding limit, without switching layout modes.
 		auto bottom = visibleTakes.size() > 1u ? centreY - rackHeight / 2 + extension : centreY - height / 2;
 		if (!crossing && previousTop) bottom = (std::max)(bottom, *previousTop + padding + extension);
-		previousTop = bottom + height;
+		previousTop = bottom + height + rack->SendRowHeight();
 		auto position = rack->Position();
 		position.Y = bottom - stationY - take->Position().Y;
 		const auto slider = rack->GetMasterSlider();
