@@ -224,6 +224,61 @@ void LoopTake::CommitChildRemoval(ChildEdit& edit)
 	if (_automationTopologyChanged) _automationTopologyChanged();
 }
 
+// Copy the current trajectory before the source loses any streams. Capture
+// history stays with the original take and is never copied on audio.
+void LoopTake::_AdoptSplitPlaybackAtAudioBoundary(const LoopTake& source) noexcept
+{
+	// The pending group mute has just been applied. A split has no replacement
+	// link of its own, so retain any suppression as ordinary take mute.
+	if (source.IsUserOrSourceMuted())
+	{
+		SetGroupMutedAudio(true);
+		_masterMixer->Mute();
+		_masterMixer->InitialiseMuteBeforePlayback();
+	}
+	_recordingBaselinePacked.store(source._recordingBaselinePacked.load());
+	_recordingPhaseMap = source._recordingPhaseMap;
+	_audioTimingGeneration = source._audioTimingGeneration;
+	_desiredLocalTransportOffsetSamps.store(source._desiredLocalTransportOffsetSamps.load());
+	_appliedLocalTransportOffsetSamps = source._appliedLocalTransportOffsetSamps;
+	_appliedSharedPlaybackOffset = source._appliedSharedPlaybackOffset;
+	_sharedPlaybackTrajectoryActive.store(source._sharedPlaybackTrajectoryActive.load());
+	_sourceVelocity = source._sourceVelocity;
+	_sourcePhaseError = source._sourcePhaseError;
+	_pendingSourcePhaseCorrection = source._pendingSourcePhaseCorrection;
+	_sourceTransitionActive = source._sourceTransitionActive;
+	_sourceTrajectoryInitialised = source._sourceTrajectoryInitialised;
+	_sourceFollowingRemote = source._sourceFollowingRemote;
+	_previousRemoteSourceRate = source._previousRemoteSourceRate;
+	_settledSourceStep.store(source._settledSourceStep.load());
+	if (!_loops.empty())
+	{
+		_pendingTimingCorrectionSamps.store(source._pendingTimingCorrectionSamps.load());
+		_timingCorrectionGeneration.store(source._timingCorrectionGeneration.load());
+		for (const auto& loop : _loops) loop->SetCaptureSourceMuteControl(_captureSourceMuteControl);
+	}
+	if (_midiLoops.empty()) return;
+	_midiVisualLoopLength.store(source._midiVisualLoopLength.load());
+	_midiVisualPlayIndex.store(source._midiVisualPlayIndex.load());
+	_midiAnchorCorrection.store(source._midiAnchorCorrection.load());
+	_midiSceneAnchor.store(source._midiSceneAnchor.load());
+	_hasMidiSceneAnchor.store(source._hasMidiSceneAnchor.load());
+	_midiSourceWhole = source._midiSourceWhole;
+	_midiSourceFraction = source._midiSourceFraction;
+	_midiSourceOriginInitialised = source._midiSourceOriginInitialised;
+}
+
+void LoopTake::_RefreshMidiSelectionRing()
+{
+	if (_midiLoops.empty()) return;
+	const auto& first = _midiLoops.front();
+	if (auto model = first->Model())
+	{
+		model->SetSelectionRing(true);
+		first->QueueModelUpdateFromEvents(_midiVisualLoopLength.load(), true);
+	}
+}
+
 // Rebuild presentation only after the audio block gate has reopened.
 void LoopTake::FinishChildRemoval(const ChildEdit& edit)
 {
@@ -245,12 +300,7 @@ void LoopTake::FinishChildRemoval(const ChildEdit& edit)
 		for (unsigned i = 0; i < _audioMixers.size(); ++i)
 			for (auto bus : _audioMixers[i]->RoutedOutputs()) _guiRack->AddRoute(i, bus);
 	}
-	if (!edit.RemovedMidi.empty() && !_midiLoops.empty())
-		if (auto model = _midiLoops.front()->Model())
-		{
-			model->SetSelectionRing(true);
-			_midiLoops.front()->QueueModelUpdateFromEvents(_midiVisualLoopLength.load(), true);
-		}
+	if (!edit.RemovedMidi.empty()) _RefreshMidiSelectionRing();
 	_WireVuSliders();
 	_guiRack->SetStereoLinks(_stereoLinks, _ChannelLevels());
 	_ArrangeChildren();

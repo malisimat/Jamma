@@ -613,6 +613,30 @@ namespace engine
 			std::scoped_lock lock(scene._sceneMutex);
 			return scene._audioEngine->PinMaterialLocked();
 		}
+		static void DragMaterial(Scene& scene, const std::shared_ptr<Station>& destination, bool loops)
+		{
+			actions::KeyAction ctrl;
+			ctrl.KeyChar = VK_CONTROL;
+			ctrl.KeyActionType = actions::KeyAction::KEY_DOWN;
+			scene.OnAction(ctrl);
+			auto& controls = gui::WorkspaceTestAccess::StationControls(*scene._workspace);
+			const auto view = glm::scale(glm::mat4(1.f), glm::vec3(.0005f, .001f, .001f));
+			controls.Update(scene._stations, view, {1200, 800}, true, false, !loops, true, loops);
+			ASSERT_EQ(1u, controls.Grips().size());
+			const auto& grip = controls.Grips().front();
+			ASSERT_TRUE(grip.IsTake && grip.Button->IsVisible());
+			const auto owner = grip.Station.lock();
+			const auto start = grip.Centre();
+			const auto dx = *controls.StationX(*destination) - *controls.StationX(*owner);
+			const auto end = start + utils::Position2d{dx, 0};
+			ASSERT_TRUE(scene.OnAction(test::MakeSceneTouch(actions::TouchAction::TOUCH_DOWN, start, 0, 1)).IsEaten);
+			ASSERT_TRUE(scene.OnAction(test::MakeSceneTouchMove(end, 1)).IsEaten);
+			EXPECT_EQ(1u, owner->NumTakes());
+			EXPECT_EQ(0u, destination->NumTakes());
+			ASSERT_TRUE(scene.OnAction(test::MakeSceneTouch(actions::TouchAction::TOUCH_UP, end, 0, 0)).IsEaten);
+			ctrl.KeyActionType = actions::KeyAction::KEY_UP;
+			scene.OnAction(ctrl);
+		}
 		static void RequestTakeDitch(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take)
 		{ scene._RequestTakeDitch({ false, {}, station, take }); }
 		static void RequestLoop(Scene& scene, const std::shared_ptr<Station>& station, const std::shared_ptr<LoopTake>& take,
@@ -3828,6 +3852,65 @@ TEST_F(SceneRoutingIntegrationTest, BackgroundMuteStopsUnownedCameraCoastButPres
     right.Value = 4;
     scene->OnAction(right);
     scene->Shutdown();
+}
+
+TEST_F(SceneRoutingIntegrationTest, HorizontalDragPublishesBothStationsAndKeepsMovedMaterialSelected)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	auto scene = FreshScene({Station("A"), Station("B")}, {Trigger("record", "A")});
+	ASSERT_TRUE(scene);
+	auto excludeJob = Access::ExcludeJob(*scene);
+	const auto stations = scene->SnapshotStations();
+	scene->SetSize({1200, 800});
+	Access::AudioBoundary(*scene);
+	auto take = stations[0]->AddTake();
+	take->Record({}, stations[0]->Name(), {0u, 1u}, {"keys"});
+	take->Play(0u, 10000u, 0u);
+	scene->CommitChanges();
+	const auto trigger = scene->AcceptedRigSnapshot()->Triggers.front().Instance;
+	trigger->RestoreTakes({{engine::TriggerTake::SOURCE_ADC, "", take->Id(), stations[0]}}, {{nullptr, take}});
+	Access::SelectTakeDepth(*scene);
+	take->DeSelect(); // The sole take can be dragged without a prior selection.
+	{
+		auto before = Access::MaterialSnapshot(*scene);
+		ASSERT_TRUE(before);
+		Access::DragMaterial(*scene, stations[1], false);
+		auto after = Access::MaterialSnapshot(*scene);
+		ASSERT_TRUE(after);
+		ASSERT_EQ(1u, before->Materials[0]->OwnedLoopTakes.size());
+		EXPECT_TRUE(before->Materials[1]->OwnedLoopTakes.empty());
+		EXPECT_TRUE(after->Materials[0]->OwnedLoopTakes.empty());
+		ASSERT_EQ(1u, after->Materials[1]->OwnedLoopTakes.size());
+		EXPECT_EQ(take, after->Materials[1]->OwnedLoopTakes.front());
+		EXPECT_EQ(stations[1], take->Parent());
+		ASSERT_EQ(1u, trigger->GetTakes().size());
+		EXPECT_EQ(stations[1], trigger->GetTakes().front().Receiver);
+		EXPECT_EQ(stations[0], scene->AcceptedRigSnapshot()->Triggers.front().BoundReceiver);
+		EXPECT_TRUE(take->IsSelected());
+		EXPECT_FALSE(take->IsCaptureCancelled());
+	}
+
+	Access::SetDepth(*scene, engine::Scene::VIEW_LOOP);
+	auto stream = take->GetMidiLoops().back();
+	take->GetMidiLoops().front()->Model()->DeSelect();
+	stream->Model()->Select();
+	// Apply the rig first so its revision matches the pending group command.
+	ASSERT_TRUE(Access::ApplyMuteBoundary(*scene));
+	ASSERT_TRUE(Access::GlobalMuteCommand(*scene, true));
+	ASSERT_FALSE(take->IsUserOrSourceMuted());
+	Access::DragMaterial(*scene, stations[0], true);
+	ASSERT_EQ(1u, stations[0]->NumTakes());
+	ASSERT_EQ(1u, stations[1]->NumTakes());
+	auto split = stations[0]->GetLoopTakes().front();
+	EXPECT_EQ(split, stream->Model()->Parent());
+	EXPECT_TRUE(stream->Model()->IsSelected());
+	EXPECT_TRUE(split->IsSelected());
+	EXPECT_TRUE(take->IsUserOrSourceMuted());
+	EXPECT_TRUE(split->IsUserOrSourceMuted());
+	EXPECT_FALSE(take->IsSelected());
+	EXPECT_EQ(stations[1], trigger->GetTakes().front().Receiver);
+	excludeJob.unlock();
+	scene->Shutdown();
 }
 
 TEST_F(SceneRoutingIntegrationTest, TakeBinPublishesAllStationsTogetherOnlyAfterCompleteConsent)

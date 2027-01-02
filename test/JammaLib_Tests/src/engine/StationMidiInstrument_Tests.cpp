@@ -996,8 +996,23 @@ TEST(StationMidiInstrument, OverdubMonitorsAndMovesTheCapturedTakeRack)
 	ASSERT_TRUE(monitored);
 	EXPECT_EQ(chain, monitored->Chain);
 	EXPECT_FALSE(station->ResolveLiveRack(5));
+	// Exercise the audible path as well as the live route lookup. Punch mute
+	// suppresses the recorded C, while the live G still reaches the same rack.
+	plugin->RenderMidiImpulses = true;
 	target->BeginCaptureAudioBoundary(0, 0, 0);
+	target->PunchIn(false, true, 0u);
+	source->AcquireTriggerSourceMuteAudio();
+	for (const auto& event : {MidiEvent::MakeNoteOn(30, 4, 67, 96), MidiEvent::MakeNoteOff(40, 4, 67)})
+	{
+		station->ObservePhysicalMidiForRecording(event, "Keys");
+		ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(event, "Keys"));
+	}
+	const auto audio = RenderStationAudioBlock(station, 0, 100);
+	source->ReleaseTriggerSourceMuteAudio();
+	EXPECT_FLOAT_EQ(0.f, audio[10]);
+	EXPECT_GT(audio[30], 0.f);
 	target->EndMultiWrite(100u, true, base::Audible::AUDIOSOURCE_ADC);
+	target->PunchOut(false, true, 100u);
 	TriggerAction end;
 	end.ActionType = TriggerAction::TRIGGER_OVERDUB_END;
 	end.SourceId = source->Id();
@@ -1007,10 +1022,21 @@ TEST(StationMidiInstrument, OverdubMonitorsAndMovesTheCapturedTakeRack)
 	ASSERT_TRUE(station->OnAction(end).IsEaten);
 	station->CompleteMidiIngressPump(4510);
 	station->CommitChanges();
+	ASSERT_FALSE(target->MidiTriggerCapturePending());
+	ASSERT_FALSE(target->IsMuted());
+	ASSERT_FALSE(target->IsCaptureCancelled());
+	ASSERT_GT(target->GetMidiLoops().at(4)->EventCount(), 0u);
+	target->BeginCaptureAudioBoundary(100, 100, 100);
 	EXPECT_FALSE(source->PreparedVstChain());
 	EXPECT_EQ(chain, target->PreparedVstChain());
 	EXPECT_EQ(target->GetMidiLoops().at(4)->Id(), target->CapturedMidiStreamId());
 	EXPECT_FALSE(station->ResolveLiveRack(4));
+	plugin->ProcessedEvents.clear();
+	const auto playback = RenderStationAudioBlock(station, 100, 100);
+	EXPECT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const MidiEvent& event) {
+		return event.IsNoteOn() && event.data1 == 67;
+	}));
+	EXPECT_TRUE(std::ranges::any_of(playback, [](float sample) { return sample > 0.f; }));
 	ASSERT_TRUE(station->DitchTake(target));
 	EXPECT_EQ(chain, source->PreparedVstChain());
 	EXPECT_EQ(original->Id(), source->CapturedMidiStreamId());

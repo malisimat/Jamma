@@ -893,20 +893,23 @@ TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)
 		std::vector<gui::GuiVstRack::Command> commands;
 		const auto submit = [&](auto command) { commands.push_back(std::move(command)); };
 		rack->Update(model, submit);
-		rack->SetAvailableExtension(220u);
+		rack->SetStacked(true);
 		const auto extensionBeforeHover = rack->BottomExtension();
+		const auto footerBeforeHover = rack->AppendButton()->Position().Y;
 		const auto button = rack->SlotButton(1u);
 		const auto centre = [](const auto& control) {
 			const auto size = control->GetSize();
 			return control->GlobalPosition() + utils::Position2d{static_cast<int>(size.Width / 2u), static_cast<int>(size.Height / 2u)};
 		};
 		ASSERT_TRUE(button);
+		EXPECT_EQ(36u, button->GetSize().Height);
 		const auto centreBeforeHover = centre(button);
 		gui::GuiVstRack::TemplateCable cable{{"template", 1u, 4u}, {120, 200}};
 		rack->SetTemplateCable(cable);
 		ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(centre(button)), true));
 		EXPECT_EQ(centreBeforeHover, centre(button));
 		EXPECT_EQ(extensionBeforeHover, rack->BottomExtension());
+		EXPECT_GT(footerBeforeHover, rack->AppendButton()->Position().Y);
 		const auto save = rack->SlotControl(1u, Kind::WriteTemplate);
 		const auto audio = rack->SlotControl(1u, Kind::ToggleAudio);
 		const auto midi = rack->SlotControl(1u, Kind::ToggleMidi);
@@ -954,6 +957,7 @@ TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)
 		}
 		EXPECT_FALSE(audio->HitTest(audio->GlobalToLocal(centre(midi))));
 		ASSERT_TRUE(rack->UpdateStreamHover(rack->GlobalToLocal(centre(save)), true));
+		EXPECT_EQ(base::GuiElement::STATE_OVER, save->GetState());
 		actions::TouchAction click;
 		click.Index = 0;
 		click.Touch = actions::TouchAction::TOUCH_MOUSE;
@@ -962,6 +966,11 @@ TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)
 		click.Position = rack->GlobalToLocal(centre(save));
 		rack->OnAction(click);
 		ASSERT_TRUE(rack->StreamPressActive());
+		EXPECT_EQ(base::GuiElement::STATE_DOWN, save->GetState());
+		rack->UpdateStreamHover(rack->GlobalToLocal(centre(audio)), true);
+		EXPECT_EQ(base::GuiElement::STATE_OUT, save->GetState());
+		rack->UpdateStreamHover(click.Position, true);
+		EXPECT_EQ(base::GuiElement::STATE_DOWN, save->GetState());
 		// Expanding the control strip repositions the template socket during a press.
 		cable.Socket.Y -= 40;
 		rack->SetTemplateCable(cable);
@@ -969,6 +978,7 @@ TEST(VstStaging, RackTemplateStripKeepsSeparateHitsOnCompactAndWideLayouts)
 		click.State = actions::TouchAction::TOUCH_UP;
 		rack->OnAction(click);
 		ASSERT_EQ(1u, commands.size());
+		EXPECT_EQ(base::GuiElement::STATE_OVER, save->GetState());
 		EXPECT_EQ(Kind::WriteTemplate, commands.back().Operation);
 		EXPECT_EQ("effect", commands.back().Identity);
 		for (auto kind : {Kind::ToggleAudio, Kind::ToggleMidi})
@@ -2660,7 +2670,30 @@ TEST_F(VstRackControlsTest, ChildMidiGridRejectsStaleRevisionAndUnavailableOwner
 TEST_F(VstRackControlsTest, AmbiguousLoopTargetClearsMidiCallback)
 {
  Take->SetAllowedMidiChannels({2});
+ First->Select(); Second->DeSelect(); Update(base::DEPTH_LOOP);
+ const auto view = Take->GetGuiRack()->VstRack();
+ const auto arrow = view->ChannelsExpander();
+ ASSERT_TRUE(arrow->IsVisible());
+ const auto click = [&] {
+  actions::TouchAction touch;
+  touch.Touch = actions::TouchAction::TOUCH_MOUSE;
+  touch.Index = 0;
+  touch.Position = arrow->Position() + utils::Position2d{10, 10};
+  touch.State = actions::TouchAction::TOUCH_DOWN;
+  ASSERT_TRUE(view->OnAction(touch).IsEaten);
+  touch.State = actions::TouchAction::TOUCH_UP;
+  ASSERT_TRUE(view->OnAction(touch).IsEaten);
+  Update(base::DEPTH_LOOP);
+ };
+ click();
+ EXPECT_TRUE(view->ChannelsPanel()->IsVisible());
+ EXPECT_EQ(gui::GuiToggleParams::TOGGLE_ON, arrow->GetToggleState());
+ click();
+ EXPECT_TRUE(view->ChannelsCollapsed());
+ click();
  First->DeSelect(); Second->DeSelect(); Update(base::DEPTH_LOOP);
+ EXPECT_TRUE(view->ChannelsCollapsed());
+ EXPECT_FALSE(view->ChannelsExpander()->IsVisible());
  Take->GetGuiRack()->SetAllowedMidiChannels({3}, false); Controls->Pump();
  EXPECT_EQ((std::vector<int>{2}), Take->AllowedMidiChannels());
  EXPECT_EQ(0u, Commits);

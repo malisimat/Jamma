@@ -271,7 +271,7 @@ TEST(StationRack, TakeRacksUseProjectedSpacingAndKeepSingleTakeHeight)
 	second->SetModelPosition({ 0.0f, 0.02f, 0.0f });
 	third->SetModelPosition({ 0.0f, 0.04f, 0.0f });
 	station->LayoutTakeRacks(glm::mat4(1.0f), { 1000u, 1000u });
-	EXPECT_LT(second->Rack()->VstRack()->SlotButton(0)->GetSize().Height, 36u);
+	EXPECT_EQ(36u, second->Rack()->VstRack()->SlotButton(0)->GetSize().Height);
 	EXPECT_GE(bottom(second) - static_cast<int>(second->Rack()->VstRack()->BottomExtension()), bottom(first) + static_cast<int>(first->Rack()->GetSize().Height) + 8);
 	EXPECT_GE(bottom(third) - static_cast<int>(third->Rack()->VstRack()->BottomExtension()), bottom(second) + static_cast<int>(second->Rack()->GetSize().Height) + 8);
 	EXPECT_FALSE(station->LayoutTakeRacks(glm::mat4(1.0f), { 1000u, 1000u }));

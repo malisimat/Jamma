@@ -111,7 +111,7 @@ bool Workspace::TouchArp(const actions::TouchAction& action)
 	// A panel owns new presses over a shortcut. Preserve an existing drag or release.
 	if (action.State == TouchAction::TOUCH_DOWN && (_linkedGain || _vstCtrlHover ||
 		!_MoveGripPointerAvailable() || _HitMoveGrip(action.Position).Grip || _CtrlHandleAt(action.Position)
-		|| (_arp.ShortcutAt(action.Position) && (PanelAt(action.Position) || _stationControls.ControlAt(action.Position)))))
+		|| (_arp.ShortcutAt(action.Position) && (PanelAt(action.Position) || (!_arp.Active() && _stationControls.ControlAt(action.Position))))))
 		return false;
 	return _arp.Touch(action, _beginRelativePointer);
 }
@@ -119,6 +119,7 @@ bool Workspace::TouchArp(const actions::TouchAction& action)
 std::string Workspace::_RoutingFeedback() const
 {
 	if (_popupManager.IsOpen()) return {};
+	if (auto preview = _move.PreviewFeedback(); !preview.empty()) return preview;
 	if (!_arp.ShortcutAt(_cursorPos) || !PanelAt(_cursorPos))
 		if (auto hint = _arp.Feedback(_cursorPos); !hint.empty()) return hint;
 	const auto capture = _pointer.Captured();
@@ -187,19 +188,21 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		for (auto& station : stations)
 			station->Draw(ctx);
-		drawShortcuts();
+		if (!_arp.Active()) drawShortcuts();
 	}
+	if (!loopEditorEngaged && _arp.Active()) drawShortcuts();
 
 	if (!loopEditorEngaged)
 	{
 		for (const auto& station : stations)
 			if (auto label = station->GetGuiRack()->StationLabel())
 			{
-				const bool caption = _selector->CurrentSelectDepth() != base::DEPTH_STATION;
-				if (station->IsVisible() && station->GetGuiRack()->MasterControlsVisible())
+				const bool caption = _selector->CurrentSelectDepth() != base::DEPTH_STATION ||
+					!station->GetGuiRack()->MasterControlsVisible();
+				if (station->IsVisible())
 					label->DrawOverlay(ctx, caption);
 			}
-		if (!_vstCtrlHover) _stationControls.Draw(ctx);
+		if (!_arp.Active() && !_vstCtrlHover) _stationControls.Draw(ctx, _move.PreviewDestination());
 	}
 	_selector->Draw(ctx);
 	{
@@ -210,7 +213,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	}
 	if (_hudPanel) _hudPanel->Draw(ctx, _move.DraggedTrigger());
 	// Ctrl handles win overlapping hit tests, including above the move rail.
-	if (!loopEditorEngaged && !_vstCtrlHover)
+	if (!loopEditorEngaged && !_vstCtrlHover && !_arp.Active())
 		_ctrlHandleOverlay.Draw(ctx);
 	_compositor.DrawStatus(ctx, _size, presentation.Tempo);
 	_editor->DrawFeedback(ctx, _RoutingFeedback());
@@ -410,7 +413,7 @@ void Workspace::UpdateRackVisibilityLocked(const std::vector<std::shared_ptr<Sta
 		const auto vst = rack->VstRack();
 		const bool gridOpen = rack->IsVisible() && vst && !vst->ChannelsCollapsed();
 		if (state == GuiRackParams::RACK_MASTER && !gridOpen) return;
-		if (!ownerInView || !rack->IsInView(_size) || (exclusiveRack && exclusiveRack != rack.get()))
+		if (_arp.Active() || !ownerInView || !rack->IsInView(_size) || (exclusiveRack && exclusiveRack != rack.get()))
 		{
 			if (state != GuiRackParams::RACK_MASTER) rack->SetRackState(GuiRackParams::RACK_MASTER, true);
 			if (gridOpen) vst->SetChannelsCollapsed(true);
@@ -421,7 +424,7 @@ void Workspace::UpdateRackVisibilityLocked(const std::vector<std::shared_ptr<Sta
 	});
 	forEachRack([&](const Station* takeOwner, const std::shared_ptr<GuiRack>& rack, bool ownerInView) {
 		if (!rack) return;
-		const bool visible = ownerInView && (!exclusiveRack || rack.get() == exclusiveRack);
+		const bool visible = ownerInView && !_arp.Active() && (!exclusiveRack || rack.get() == exclusiveRack);
 		// A later take may have opened its MIDI grid while this row had its faders out.
 		if (!visible && rack->GetRackState() != GuiRackParams::RACK_MASTER)
 			rack->SetRackState(GuiRackParams::RACK_MASTER, true);
@@ -645,7 +648,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	// stable until release, including VST drags and inline renames.
 	if (!_move.Busy() && !_linkedGain && !_pointer.Captured() && !_focusManager.IsEditingText() && !_interaction.OwnsPointer()
 		&& _arp.ApplyRackRows(stations)) _pointer.InvalidateHover();
-	if (_move.Captured() && (presentation.Quitting || presentation.RigSaveInProgress || presentation.StationChangePending ||
+	if (_move.Captured() && (_arp.Active() || presentation.Quitting || presentation.RigSaveInProgress || presentation.StationChangePending ||
 		PopupOpen() || IsEditingText() || _editor->IsEngaged() || !_move.Current(_selector->CurrentSelectDepth(), stations, *_hudPanel)))
 	{
 		_move.Cancel();
@@ -695,7 +698,7 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	{
 		_pointer.InvalidateHover();
 	}
-	const bool hideRackControls = _popupManager.HasDialog() || _editor->IsEngaged() || _focusManager.IsEditingText()
+	const bool hideRackControls = _arp.Active() || _popupManager.HasDialog() || _editor->IsEngaged() || _focusManager.IsEditingText()
 		|| presentation.Quitting || presentation.RigSaveInProgress;
 	if (_racks->UpdateLocked(static_cast<base::SelectDepth>(depth), _viewProj, _size, !hideRackControls)) _pointer.InvalidateHover();
 	if (hideRackControls)
@@ -941,7 +944,7 @@ bool Workspace::_MoveGripPointerAvailable() const
 
 bool Workspace::_CtrlHandleAt(utils::Position2d point) const
 {
-	return _ctrlHeld && !_vstCtrlHover && _interaction.EditModeActive() &&
+	return !_arp.Active() && _ctrlHeld && !_vstCtrlHover && _interaction.EditModeActive() &&
 		_ctrlHandleOverlay.HitTestButton(point) >= 0;
 }
 
@@ -956,7 +959,7 @@ Workspace::MoveGripHit Workspace::_HitMoveGrip(utils::Position2d point) const
 			return { _hudPanel->TriggerGrip(*trigger), true };
 		if (_hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(point))) return {};
 	}
-	if (!_vstCtrlHover && !_CtrlHandleAt(point))
+	if (!_arp.Active() && !_vstCtrlHover && !_CtrlHandleAt(point))
 		if (const auto grip = _stationControls.GripAt(point)) return { grip->Button, false };
 	return {};
 }
@@ -1234,7 +1237,7 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 			if (auto label = station->GetGuiRack()->StationLabel(); label && station->GetGuiRack()->IsInView(_size))
 				if (label->Touch(label->GlobalToLocal(action))) return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
-	if (!_editor->IsEngaged() && !_interaction.OwnsPointer() &&
+	if (!_arp.Active() && !_editor->IsEngaged() && !_interaction.OwnsPointer() &&
 		_stationControls.Touch(action, [this](auto intent) { _inputCommands.StationControl = std::move(intent); },
 			[this] { SetFeedback("Keep at least one local Station"); }))
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
@@ -1462,7 +1465,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 			rack.MovePointer(rack.GlobalToLocal(action));
 		});
 	}
-	if (!_popupManager.IsOpen() && !_editor->IsEngaged() && !_interaction.OwnsPointer() && _stationControls.Move(action))
+	if (!_popupManager.IsOpen() && !_editor->IsEngaged() && !_interaction.OwnsPointer() && !_arp.Active() && _stationControls.Move(action))
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	if (_interaction.OwnsPointer())
 	{
@@ -1999,6 +2002,7 @@ bool Workspace::EditControlsSuppressed() const
 std::optional<actions::ActionResult> Workspace::_RouteQuantisationTouch(actions::TouchAction action, StationAccess access, const InputPresentation& presentation)
 {
 	std::scoped_lock lock(access.Mutex);
+	if (_arp.Active() && !_interaction.OwnsPointer()) return {};
 	return _interaction.TryHandleTouchAction(action, presentation.SampleRate,
 		_ctrlHeld, InteractionContextLocked(presentation.SampleRate), [this, &access](const auto& path) { return _ChildFromPathLocked(path, access); });
 }
@@ -2569,7 +2573,7 @@ void Workspace::CompleteMoveLocked(bool accepted, std::string reason, bool obsol
 		if (accepted || obsolete) _undoHistory.Remove(_undoingMove);
 		_undoingMove.reset();
 	}
-	else if (accepted && _move.Pending())
+	else if (accepted && _move.Pending() && !_move.Submitted().Drop)
 		_undoHistory.Add(std::make_shared<MoveUndo>(_move.Submitted()));
 	_move.Complete(accepted, *_hudPanel);
 	ApplyHoverPath2d({});

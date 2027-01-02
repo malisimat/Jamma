@@ -24,6 +24,12 @@ namespace gui
 			float Centre;
 			bool Selected;
 		};
+		struct Transfer
+		{
+			std::weak_ptr<engine::Station> Destination;
+			std::weak_ptr<engine::LoopTake> Grabbed;
+			std::vector<std::weak_ptr<base::GuiElement>> Selection;
+		};
 		struct Request
 		{
 			Kind List = Kind::Stations;
@@ -32,11 +38,14 @@ namespace gui
 			std::weak_ptr<engine::Station> Parent;
 			std::vector<std::weak_ptr<engine::Station>> Remote;
 			std::uint64_t RigRevision = 0, Membership = 0, DisplayRevision = 0;
+			std::optional<Transfer> Drop;
 			bool Undo = false;
 			bool ChangedPermutation() const;
 			Request Inverse() const;
 			bool Matches(const Stations& stations) const;
 		};
+		std::shared_ptr<engine::Station> PreviewDestination() const { return _transfer.Destination.lock(); }
+		std::string PreviewFeedback() const;
 		bool Captured() const { return _state == State::Pressed || _state == State::Dragging; }
 		std::optional<size_t> DraggedTrigger() const
 		{
@@ -59,6 +68,12 @@ namespace gui
 		bool Advance(float elapsed, utils::Size2d viewport, GuiHud& hud);
 	private:
 		enum class State { Idle, Pressed, Dragging, AwaitingAcceptance };
+		static constexpr int _TransferThreshold = 100;
+		struct Column { std::weak_ptr<engine::Station> Owner; int Offset; };
+		std::vector<Column> _columns;
+		Transfer _transfer;
+		bool _horizontal = false;
+		void _PreviewTransfer(int travel);
 		void _Target(bool restore);
 		void _Apply(GuiHud& hud, bool reset);
 		void _ClearGrip();

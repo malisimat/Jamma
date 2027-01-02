@@ -2116,6 +2116,12 @@ void Scene::_RequestMoveLocked(const gui::MoveGesture::Request& move)
 	if (!accepted || accepted->Revision != move.RigRevision || !_StationManagementAvailableLocked() ||
 		_isSceneQuitting.load(std::memory_order_acquire))
 		return _workspace->CompleteMoveLocked(false, "Move unavailable while the session is busy.");
+	if (move.Drop)
+	{
+		if (move.List != Kind::Takes || !move.Matches(_stations))
+			return _workspace->CompleteMoveLocked(false, "Takes changed. Move cancelled.");
+		return _MoveSelectionLocked(*move.Drop);
+	}
 	if (!move.ChangedPermutation())
 		return _workspace->CompleteMoveLocked(false, "Invalid move.", true);
 	if (move.List == Kind::Triggers)
@@ -2181,28 +2187,44 @@ void Scene::_RequestMoveLocked(const gui::MoveGesture::Request& move)
 	_rigTransitionRequestedRevision = 0u;
 }
 
-void Scene::_MoveSelectionLocked(const std::shared_ptr<Station>& destination)
+void Scene::_MoveSelectionLocked(const gui::MoveGesture::Transfer& transfer)
 {
+	const auto destination = transfer.Destination.lock();
+	const auto grabbed = transfer.Grabbed.lock();
 	const auto rig = _rigCoordinator.Accepted();
 	const auto depth = _workspace->SelectionDepth();
-	if (!rig || !_StationManagementAvailableLocked() || _CaptureIsBusyLocked() ||
+	if (!grabbed || !rig || !_StationManagementAvailableLocked() || _CaptureIsBusyLocked() ||
 		!destination || destination->IsRemote() || !std::ranges::count(_stations, destination) ||
 		(depth != DEPTH_LOOPTAKE && depth != DEPTH_LOOP))
-		return _workspace->SetFeedback("Finish recording or editing before moving material.");
+		return _workspace->CompleteMoveLocked(false, "Finish recording or editing before moving material.");
 	const auto view = HierarchySelection::BorrowLocked(_stations);
 	auto selected = HierarchySelection::SelectedLocal(view, depth);
+	if (!std::ranges::equal(selected, transfer.Selection, [](const auto& item, const auto& saved) {
+		return item.Element() == saved.lock();
+	})) return _workspace->CompleteMoveLocked(false, "Selection changed. Move cancelled.");
+	if (depth == DEPTH_LOOPTAKE && !grabbed->IsSelected())
+	{
+		const auto owner = std::dynamic_pointer_cast<Station>(grabbed->Parent());
+		if (!owner || owner == destination || owner->IsRemote() || !std::ranges::count(_stations, owner))
+			return _workspace->CompleteMoveLocked(false, "Take changed. Move cancelled.");
+		selected = {{{GroupTargetKind::Take, owner->Id(), grabbed->Id()}, owner, grabbed}};
+	}
+	if (std::ranges::none_of(selected, [&](const auto& item) { return item.Take == grabbed; }))
+		return _workspace->CompleteMoveLocked(false, "Select loops before dragging their grip.");
 	std::vector<TakeRemovalRequest> requests;
 	for (const auto& item : selected)
 	{
 		if (item.Owner == destination) continue;
 		if (requests.empty() || requests.back().Take != item.Take)
 			requests.push_back(TakeRemovalRequest::Capture(item.Owner, item.Take, _stations));
-		if (depth == DEPTH_LOOP && !requests.back().Include(item.Audio, item.Midi)) return;
+		if (depth == DEPTH_LOOP && !requests.back().Include(item.Audio, item.Midi))
+			return _workspace->CompleteMoveLocked(false, "Loops changed. Move cancelled.");
 	}
-	if (requests.empty()) return _workspace->SetFeedback("Select takes or loops on another Station first.");
+	if (requests.empty()) return _workspace->CompleteMoveLocked(false, "Select takes or loops on another Station first.");
 
 	std::map<std::shared_ptr<Station>, Station::Removal> batches;
 	auto& incoming = batches[destination];
+	Trigger::MovedTargets movedTargets;
 	std::vector<LoopTake::ChildEdit> edits;
 	edits.reserve(requests.size());
 	for (const auto& request : requests)
@@ -2210,20 +2232,25 @@ void Scene::_MoveSelectionLocked(const std::shared_ptr<Station>& destination)
 		auto& outgoing = batches[request.Owner];
 		outgoing.Moving = true;
 		LoopTake::ChildEdit* remaining = nullptr;
-		if (request.Whole()) outgoing.Whole.push_back(request.Take);
+		if (request.Whole())
+		{
+			outgoing.Whole.push_back(request.Take);
+			movedTargets.push_back(request.Take.get());
+		}
 		else
 		{
 			auto edit = request.Take->PrepareChildRemoval(request.Audio, request.Midi);
-			if (!edit) return _workspace->SetFeedback("These loops share routing. Move the whole take instead.");
+			if (!edit) return _workspace->CompleteMoveLocked(false, "These loops share routing. Move the whole take instead.");
 			remaining = &edits.emplace_back(std::move(*edit));
 			outgoing.Partial.emplace(request.Take, remaining);
 		}
 		if (!destination->PrepareIncoming(incoming, request.Take, remaining))
-			return _workspace->SetFeedback("Check rack ownership, channel counts and take capacity before moving.");
+			return _workspace->CompleteMoveLocked(false, "Check rack ownership, channel counts and take capacity before moving.");
 	}
+	std::ranges::sort(movedTargets);
 	for (auto& [owner, batch] : batches)
 		if (!owner->PrepareRemoval(batch))
-			return _workspace->SetFeedback("Routing or capture is busy. Move cancelled.");
+			return _workspace->CompleteMoveLocked(false, "Routing or capture is busy. Move cancelled.");
 	auto inventory = std::make_shared<audio::StationInventory>();
 	inventory->assign(_stations.begin(), _stations.end());
 	inventory->TopologyRevision = rig->TopologyRevision;
@@ -2245,9 +2272,13 @@ void Scene::_MoveSelectionLocked(const std::shared_ptr<Station>& destination)
 		// Copy the current playhead before removing the last stream from its source.
 		destination->AdoptRemovalAtAudioBoundary(incoming);
 		for (auto& [owner, batch] : batches) if (owner != destination) owner->AdoptRemovalAtAudioBoundary(batch);
+		if (!movedTargets.empty()) for (const auto& runtime : rig->Triggers)
+			if (runtime.Instance) runtime.Instance->AdoptHistoryMoveAtAudioBoundary(movedTargets, destination.get());
 	}, [&] {
 		for (auto& [owner, batch] : batches) owner->CommitRemoval(batch);
-	})) return _workspace->SetFeedback("Audio busy. Move cancelled.");
+		if (!movedTargets.empty()) for (const auto& runtime : rig->Triggers)
+			if (runtime.Instance) runtime.Instance->CommitHistoryMove(movedTargets, destination);
+	})) return _workspace->CompleteMoveLocked(false, "Audio busy. Move cancelled.");
 	for (auto& [owner, batch] : batches) if (owner != destination) owner->FinishRemoval(batch);
 	destination->FinishRemoval(incoming);
 	const auto relocate = [&](GroupTargetId& id) {
@@ -2271,17 +2302,11 @@ void Scene::_MoveSelectionLocked(const std::shared_ptr<Station>& destination)
 	_workspace->CollapseRacksLocked(_stations);
 	_workspace->InvalidateHierarchyPicksLocked(_stations);
 	_RefreshAuditionLocked();
-	_workspace->SetFeedback("Moved selection to " + destination->Name());
+	_workspace->CompleteMoveLocked(true, "Moved selection to " + destination->Name());
 }
 
 void Scene::_RequestStationControl(gui::GuiStationControls::Intent intent)
 {
-	if (intent.MoveHere)
-	{
-		std::scoped_lock lock(_sceneMutex);
-		_MoveSelectionLocked(intent.MoveHere);
-		return;
-	}
 	if (intent.Remove)
 	{
 		{ std::scoped_lock lock(_sceneMutex);

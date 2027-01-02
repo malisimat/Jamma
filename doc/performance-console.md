@@ -363,12 +363,23 @@ to disconnect. Esc or right-click cancels the cable drag.
 
 ### Move takes and loops to another Station
 
-Select material at LoopTake or Loop depth, hold **Ctrl**, then click **Move here**
-at the destination Station. Finish recording first. Whole takes carry their racks.
+Finish recording, then hold **Ctrl** and drag a take's six-dot grip sideways.
+Once the pointer moves more than 100 pixels horizontally from the press,
+the preview shows the destination Station. Keep dragging to reach a farther
+Station. Release to move, or press **Esc** to cancel. Return within 100 pixels
+to resume vertical reordering at LoopTake depth.
+
+An unselected take moves alone. Dragging a selected take moves the selected
+local takes. At Loop depth, select Loops first, then drag the grip beside
+their bins. Whole takes carry their racks.
 Selected loops from each partially selected take form a new take at the destination.
 For a stream tied to a dedicated take rack, move the whole take to keep the instrument.
-The destination needs the same bus count. To move material back, select it and
-use **Move here** on the original Station. A split take stays separate.
+Keep an audio Loop hosting an instrument together with its MIDI stream.
+The destination needs the same bus count. When a whole take moves, its Trigger's
+Ditch action follows it. New recordings still go to the configured Station.
+
+Ctrl+Z cannot undo a cross-Station move. Drag the material back to its
+original Station to reverse the move. A split take stays separate.
 
 ### Reorder Stations, takes and Triggers
 
@@ -378,8 +389,8 @@ or keep moving a group. Release to commit, even if you let go of the modifier fi
 **Esc** cancels before release. **Ctrl+Z** undoes an accepted move while the
 same items are still in place.
 
-- Drag a local Station header left or right at any depth. At Station depth,
-  grabbing a selected Station moves all selected local Stations together.
+- At Station depth, drag a local Station header left or right. Grabbing a
+  selected Station moves all selected local Stations together.
 - At LoopTake depth, drag a take up or down. A selected take moves with its
   selected siblings in that Station. The bottom slot is first. Moving a take
   preserves recording order, the latest overdub source and frozen audio.
@@ -394,7 +405,7 @@ same items are still in place.
 
 An unselected grip moves just that item. Selection stays intact. Gaps between
 selected items close at an edge and reopen if you reverse the same drag.
-Remote Stations and individual Loops have no grips.
+Remote Stations have no grips. Selected Loops share a grip per take.
 
 Release held Trigger controls and finish any recording or overdub before
 moving Stations or Trigger cards. If you start a capture as the move is being

@@ -267,12 +267,12 @@ void GuiRack::SetSize(utils::Size2d size)
 	{
 		const bool empty = !_rackParams.NumInputChannels;
 		_noAudio->SetVisible(empty);
-		_routerToggle->SetVisible(!empty);
 		_noAudio->SetPosition({0, static_cast<int>(_SliderGap.Height)});
 		_noAudio->SetSize({160u, static_cast<unsigned>(channelToggleParams.Position.Y)
 			+ channelToggleParams.Size.Height - _SliderGap.Height});
 	}
 
+	_routerToggle->SetVisible(_rackParams.NumInputChannels != 0u);
 	auto routerToggleParams = _GetToggleParams(GuiRackParams::RACK_ROUTER, size);
 	_routerToggle->SetPosition(routerToggleParams.Position);
 	_routerToggle->SetSize(routerToggleParams.Size);
@@ -723,7 +723,10 @@ gui::GuiToggleParams GuiRack::_GetToggleParams(GuiRackParams::RackState state, u
 	case GuiRackParams::RACK_ROUTER:
 		toggleParams.ToggleIndex = 2;
 		toggleParams.Position = {
-			(int)size.Width + (((int)_CalcChannelPannelWidth(sliderSize) - (int)_RouterToggleSize.Width) / 2),
+			// The toggle is a channel-panel child. The last pitch has no trailing fader gap.
+			(static_cast<int>(_CalcChannelPannelWidth(sliderSize)) -
+				static_cast<int>(_rackParams.NumInputChannels ? _SliderGap.Width : 0u) -
+				static_cast<int>(_RouterToggleSize.Width)) / 2,
 			 -(int)_RouterToggleSize.Height
 		};
 		toggleParams.Size = _RouterToggleSize;

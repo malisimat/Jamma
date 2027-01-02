@@ -396,6 +396,11 @@ namespace engine
 		std::vector<std::size_t> PrepareCaptureRemovalCheck(const std::vector<std::shared_ptr<LoopTake>>& removed,
 			std::vector<const base::TriggerPunchTarget*>* punchTargets = nullptr) const;
 		bool WouldCancelOtherCaptureAtAudioBoundary(const std::vector<std::size_t>& sessions) const noexcept;
+		// Sorted by target address. Scene pins both Stations and serializes job
+		// history until the matching audio edit has been committed.
+		using MovedTargets = std::vector<const base::TriggerPunchTarget*>;
+		void AdoptHistoryMoveAtAudioBoundary(const MovedTargets& targets, base::ActionReceiver* destination) noexcept;
+		void CommitHistoryMove(const MovedTargets& targets, const std::shared_ptr<base::ActionReceiver>& destination);
 
 		bool AddBinding(DualBinding activate, DualBinding ditch);
 		void RemoveBinding(DualBinding activate, DualBinding ditch);

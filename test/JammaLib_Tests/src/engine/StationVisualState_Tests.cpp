@@ -1009,9 +1009,22 @@ TEST(StationVisualState, LiveArpShortcutFollowsTheStationFaderAndTogglesOnlyItsI
 		name->GlobalPosition().Y - 24};
 	EXPECT_GT(centre.Y - 18, slider->GlobalPosition().Y + int(slider->GetSize().Height));
 	ASSERT_TRUE(click(centre));
-	arp.LayoutLiveButtons({1600, 1200});
-	EXPECT_TRUE(arp.ShortcutAt(centre));
-	EXPECT_FALSE(arp.ShortcutAt({centre.X + 44, centre.Y}));
+	ASSERT_TRUE(arp.Active());
+	rack->SetMasterControlsVisible(false);
+	// The grid may cover the old shortcut. Its replacement must be reachable
+	// even when the fader's parent is hidden.
+	const auto active = arp.LayoutButton(base::DEPTH_STATION, glm::mat4(1.f), {1600, 1200}, 1150);
+	ASSERT_FALSE(active.IsEmpty());
+	EXPECT_TRUE(active.Intersected(gui::ArpControls::LessonBounds({1600, 1200})).IsEmpty());
+	const utils::Position2d finish{(active.Left + active.Right) / 2, (active.Bottom + active.Top) / 2};
+	arp.LayoutPresentation({1600, 1200}, {}, 1150, base::DEPTH_STATION, glm::mat4(1.f), false);
+	EXPECT_TRUE(arp.ShortcutAt(finish));
+	EXPECT_FALSE(arp.ShortcutAt({finish.X + 44, finish.Y}));
+	ASSERT_TRUE(click(finish));
+	EXPECT_FALSE(arp.Active());
+	rack->SetMasterControlsVisible(true);
+	ASSERT_TRUE(click(centre, 2));
+	EXPECT_TRUE(arp.Active());
 	ASSERT_TRUE(right->LiveArpeggiator().Settings());
 	EXPECT_TRUE(right->LiveArpeggiator().Settings()->Pattern.Enabled);
 	ASSERT_TRUE(left->LiveArpeggiator().Settings());

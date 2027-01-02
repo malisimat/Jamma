@@ -733,6 +733,30 @@ TEST(GuiRack, ToggleChannelsOffFromChannels) {
 	ASSERT_EQ(GuiRackParams::RACK_MASTER, rack->GetRackState());
 }
 
+TEST(GuiRack, RouterToggleTracksTheVisibleFaderSpan)
+{
+	auto params = MakeRackParams(200, 300);
+	params.EnableVstRack = true;
+	params.NumInputChannels = 1u;
+	auto rack = std::make_shared<GuiRack>(params);
+	rack->Init();
+	rack->SetRackState(GuiRackParams::RACK_CHANNELS, true);
+	const auto panel = rack->GetChannelSlider(0)->Parent();
+	ASSERT_TRUE(panel);
+	const auto toggle = std::dynamic_pointer_cast<gui::GuiToggle>(panel->TryGetChild(1));
+	ASSERT_TRUE(toggle);
+	for (const auto count : {1u, 2u, 5u, 0u, 3u})
+	{
+		rack->SetNumInputChannels(count);
+		EXPECT_EQ(count != 0u, toggle->IsVisible());
+		if (!count) continue;
+		const auto first = rack->GetChannelSlider(0);
+		const auto last = rack->GetChannelSlider(count - 1);
+		const int centre = first->Position().X + last->Position().X + static_cast<int>(last->GetSize().Width);
+		EXPECT_NEAR(centre, 2 * toggle->Position().X + static_cast<int>(toggle->GetSize().Width), 1);
+	}
+}
+
 TEST(GuiRack, ToggleRouterOnFromChannels) {
 	auto params = MakeRackParams();
 	params.InitState = GuiRackParams::RACK_CHANNELS;

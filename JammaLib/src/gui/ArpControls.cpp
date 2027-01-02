@@ -984,8 +984,7 @@ bool ArpControls::Touch(const actions::TouchAction& action,
 	{
 		_pressed = pointer;
 		const auto hit = *_button;
-		if (right) { CopyToLive(hit.Row); return true; }
-		if (Active() && _target->Live) Cancel();
+		if (right) { if (!hit.Row.Live) CopyToLive(hit.Row); return true; }
 		Run(hit);
 		return true;
 	}
@@ -1198,7 +1197,25 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 		return utils::Rect2d{x, y, x + w, y + h};
 	};
 	// Pin the stream, not a screen position. Use the same rack layout during Learn.
-	const Target* chosen = Active() && _target && !_target->Live ? &*_target : nullptr;
+	if (Active() && _target->Live)
+	{
+		// Keep just this shortcut when the Station rack is suppressed. Closing
+		// the editor must leave the current live pattern playing.
+		if (const auto station = _target->Bus.lock(); station && depth == base::DEPTH_STATION)
+		{
+			const auto label = station->GetGuiRack()->StationLabel();
+			if (label)
+			{
+				const auto p = label->GlobalPosition();
+				const auto x = p.X + (static_cast<int>(GuiStationLabel::LabelWidth) - w) / 2;
+				const auto y = p.Y - h - gap;
+				if (x >= gap && x + w + gap <= width && y >= bottom + gap && y + h <= top)
+					return place(x, y, Command::Quick, *_target);
+			}
+		}
+		return place((width - w) / 2, top - h - gap, Command::Quick, *_target);
+	}
+	const Target* chosen = Active() ? &*_target : nullptr;
 	auto command = chosen ? Command::Quick : Command::Open;
 	if (editor)
 	{
@@ -1250,7 +1267,7 @@ utils::Rect2d ArpControls::LayoutButton(base::SelectDepth depth, const glm::mat4
 		return CableInteraction::ProjectAnchor(view * glm::vec4(p.X, p.Y, p.Z, 1.f), size);
 	};
 	const auto origin = station->PresentationModelPosition();
-	if (fader && fader->Parent() && fader->Parent()->IsVisible() && rack->IsInView(size))
+	if (fader && fader->Parent() && (Active() || fader->Parent()->IsVisible()) && rack->IsInView(size))
 	{
 		const auto pos = fader->GlobalPosition();
 		double left = pos.X + (static_cast<int>(fader->GetSize().Width) - w) / 2;
@@ -1373,8 +1390,8 @@ std::string ArpControls::Feedback(utils::Position2d cursor) const
 	if (Viewing() && !_target->Live && !Input(*_target)) return "No MIDI input";
 	if (_button && cursor.X >= _button->X && cursor.X < _button->X+_button->W &&
 		cursor.Y >= _button->Y && cursor.Y < _button->Y+_button->H)
-		return (Active() && !_target->Live ? std::string("Finish ARP") : _button->Row.DisplayLabel()) +
-			(_button->Row.Current() ? "   Right-click to copy to Live" : "");
+		return (Active() ? std::string("Finish ARP") : _button->Row.DisplayLabel()) +
+			(!_button->Row.Live && _button->Row.Current() ? "   Right-click to copy to Live" : "");
 	return {};
 }
 
@@ -1494,7 +1511,7 @@ void ArpControls::LayoutLiveButtons(utils::Size2d size)
 {
 	_hits.clear();
 	constexpr int w = ButtonSize.Width, h = ButtonSize.Height, gap = 6;
-	if ((Active() && !_target->Live) || _editor || _list || _picker) return;
+	if (Active() || _editor || _list || _picker) return;
 	for (const auto& row : _live)
 	{
 		const auto bus = row.Bus.lock();
@@ -1564,7 +1581,7 @@ void ArpControls::LayoutPresentation(utils::Size2d size, const std::shared_ptr<M
 	if (!_list && !_picker)
 	{
 		LayoutButton(depth, view, size, top, editor);
-		if (suppressed) _button.reset();
+		if (suppressed && !Active()) _button.reset();
 		else if (!editor && !_live.empty()) LayoutLiveButtons(size);
 		return;
 	}
@@ -1595,7 +1612,7 @@ void ArpControls::LayoutPresentation(utils::Size2d size, const std::shared_ptr<M
 void ArpControls::DrawShortcuts(base::DrawContext& ctx, utils::Position2d cursor)
 {
 	if (!_shortcut || _list || _picker) return;
-	if (_button) DrawShortcut(ctx, *_button, Active() && !_target->Live, cursor);
+	if (_button) DrawShortcut(ctx, *_button, Active(), cursor);
 	for (const auto& hit : _hits)
 		DrawShortcut(ctx, hit, hit.Row.LiveSettings().Pattern.Enabled, cursor);
 }

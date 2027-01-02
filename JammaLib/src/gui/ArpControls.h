@@ -64,6 +64,7 @@ namespace gui
 			const std::shared_ptr<midi::MidiLoop>& editor = {});
 		static utils::Rect2d LessonBounds(utils::Size2d viewport);
 		static utils::Rect2d LessonCloseBounds(utils::Size2d viewport);
+		bool Active() const;
 		void DrawShortcuts(base::DrawContext&, utils::Position2d);
 		void LayoutPresentation(utils::Size2d, const std::shared_ptr<midi::MidiLoop>& editor,
 			int top, base::SelectDepth, const glm::mat4& view, bool suppressed);
@@ -138,7 +139,6 @@ namespace gui
 		bool _modal = false, _editor = false;
 		std::shared_ptr<Port> Input(const Target&) const;
 		bool Viewing() const { return _target && !_input; }
-		bool Active() const;
 		void DrawLesson(base::DrawContext&, utils::Size2d);
 		class Shape final : public GuiPanel
 		{

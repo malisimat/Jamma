@@ -353,7 +353,13 @@ bool VstRackControls::UpdateLocked(base::SelectDepth depth, const glm::mat4& pro
 				rack->SetVstControlCallback({});
 				rack->SetAllowedMidiChannelsCallback({});
 				rack->SetAllowedMidiChannels({}, true);
-				if (const auto view = rack->VstRack()) { GuiVstRack::Model model; view->Update(std::move(model), {}); }
+				// A grid without a single audio Loop has no routing target.
+				if (const auto view = rack->VstRack())
+				{
+					GuiVstRack::Model model;
+					model.ShowMidiChannels = false;
+					view->Update(std::move(model), {});
+				}
 			}
 		}
 	}

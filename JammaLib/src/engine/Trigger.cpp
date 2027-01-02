@@ -1124,8 +1124,7 @@ void Trigger::_ApplyReceiverRemovalAtAudioBoundary() noexcept
 	const auto removed = _removingReceiver.load(std::memory_order_acquire);
 	if (!removed) return;
 	const bool removingBinding = _receiver.get() == removed;
-	const bool removingActive = _activeHistoryIndex && _loopTakeHistory[*_activeHistoryIndex].Session &&
-		_loopTakeHistory[*_activeHistoryIndex].Session->Receiver.get() == removed;
+	const bool removingActive = _activeHistoryIndex && _loopTakeHistory[*_activeHistoryIndex].Receiver == removed;
 	if (removingBinding || removingActive)
 	{
 		// Generation invalidates queued activations; a held release cannot hit a new binding.
@@ -1493,6 +1492,34 @@ std::vector<std::size_t> Trigger::PrepareCaptureRemovalCheck(
 			sessions.push_back(slot);
 	}
 	return sessions;
+}
+
+void Trigger::AdoptHistoryMoveAtAudioBoundary(const MovedTargets& targets, base::ActionReceiver* destination) noexcept
+{
+	for (size_t i = 0; i < _loopTakeHistorySize; ++i)
+	{
+		auto& entry = _loopTakeHistory[i];
+		if (entry.TargetTake && std::ranges::binary_search(targets, entry.TargetTake))
+			entry.Receiver = destination;
+	}
+}
+
+void Trigger::CommitHistoryMove(const MovedTargets& targets, const std::shared_ptr<base::ActionReceiver>& destination)
+{
+	// Match the exact recorded take, even when a newer rig routes the Trigger
+	// elsewhere. Only Ditch follows the take. New recordings keep their route.
+	bool changed = false;
+	for (const auto& session : _captureSessions)
+	{
+		if (!session || !session->TargetTake || !std::ranges::binary_search(targets, session->TargetTake.get())) continue;
+		if (const auto index = _FindJobHistory(session->Token))
+		{
+			session->Receiver = destination;
+			_jobTakeHistory[*index].Receiver = destination;
+			changed = true;
+		}
+	}
+	if (changed) _PublishJobHistory();
 }
 
 bool Trigger::WouldCancelOtherCaptureAtAudioBoundary(const std::vector<std::size_t>& sessions) const noexcept

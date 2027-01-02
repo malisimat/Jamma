@@ -1417,6 +1417,15 @@ bool Station::PrepareIncoming(Removal& batch, const std::shared_ptr<LoopTake>& s
 	if (!source->MidiStreamRacks().empty()) return false;
 	for (const auto& stream : remaining->RemovedMidi)
 		if (source->CapturedMidiStreamId() == stream->Id()) return false;
+	for (const auto& loop : source->GetLoops())
+	{
+		const auto& id = loop->CapturedMidiStreamId();
+		if (id.empty()) continue;
+		const bool movingHost = std::ranges::count(remaining->RemovedAudio, loop) != 0;
+		const bool movingStream = std::ranges::any_of(remaining->RemovedMidi,
+			[&](const auto& stream) { return stream->Id() == id; });
+		if (movingHost != movingStream) return false;
+	}
 	auto part = source->PrepareChildRemoval(remaining->Audio->Loops, remaining->Streams);
 	if (!part) return false;
 	LoopTakeParams params;
@@ -1437,7 +1446,8 @@ bool Station::PrepareIncoming(Removal& batch, const std::shared_ptr<LoopTake>& s
 	take->_midiTransportStartSamps.store(source->_midiTransportStartSamps.load());
 	take->_midiInheritedPhaseOffsetSamps.store(source->_midiInheritedPhaseOffsetSamps.load());
 	take->_desiredSharedPlaybackOffset.store(source->_desiredSharedPlaybackOffset.load());
-	take->_masterMixer->SetUnmutedLevel(source->MasterLevelForExport());
+	take->_independentRecording = source->IsIndependentRecording();
+	take->SetMasterGain(source->MasterLevelForExport());
 	take->_loops = take->_backLoops = part->Audio->Loops;
 	take->_audioBuffers = take->_backAudioBuffers = part->Audio->AudioBuffers;
 	if (!take->_loops.empty()) take->_audioMixers = take->_backAudioMixers = part->Audio->OutputMixers;
@@ -1462,7 +1472,6 @@ bool Station::PrepareIncoming(Removal& batch, const std::shared_ptr<LoopTake>& s
 	for (size_t i = 0; i < source->_midiLoops.size(); ++i)
 		if (std::ranges::count(part->Streams, source->_midiLoops[i]) && i < source->_arpAttacks.size())
 			take->_arpAttacks.push_back(source->_arpAttacks[i]);
-	take->SetGroupMutedAudio(source->Tweakable::IsMuted());
 	batch.Incoming.push_back(take);
 	batch.Splits.push_back({source, take, std::move(*part)});
 	return true;
@@ -1569,21 +1578,7 @@ void Station::AdoptRemovalAtAudioBoundary(Removal& batch) noexcept
 			retirement.Binding->ReleaseConsumed.store(true);
 		}
 	for (const auto& split : batch.Splits)
-	{
-		auto& target = *split.Target;
-		const auto& source = *split.Source;
-		target._appliedSharedPlaybackOffset = source._appliedSharedPlaybackOffset;
-		target._sharedPlaybackTrajectoryActive.store(source._sharedPlaybackTrajectoryActive.load());
-		if (!target._midiLoops.empty())
-		{
-			target._midiVisualLoopLength.store(source._midiVisualLoopLength.load());
-			target._midiVisualPlayIndex.store(source._midiVisualPlayIndex.load());
-			target._midiSourceWhole = source._midiSourceWhole;
-			target._midiSourceFraction = source._midiSourceFraction;
-			target._midiSourceOriginInitialised = source._midiSourceOriginInitialised;
-		}
-		for (const auto& loop : target._loops) loop->SetCaptureSourceMuteControl(target._captureSourceMuteControl);
-	}
+		split.Target->_AdoptSplitPlaybackAtAudioBoundary(*split.Source);
 	for (const auto& take : batch.Incoming)
 	{
 		take->SetStationMuteControl(_retainedMute);
@@ -1680,6 +1675,7 @@ void Station::FinishRemoval(const Removal& batch)
 	for (const auto& split : batch.Splits)
 	{
 		const auto& take = split.Target;
+		take->_RefreshMidiSelectionRing();
 		for (const auto& loop : take->_loops) take->_children.push_back(loop);
 		for (const auto& stream : take->_midiLoops)
 			if (const auto model = stream->Model()) take->_children.push_back(model);
@@ -2156,10 +2152,7 @@ bool Station::LayoutTakeRacks(const glm::mat4& viewProjection, utils::Size2d vie
 	{
 		const auto rack = take->GetGuiRack();
 		const auto vstRack = rack->VstRack();
-		if (vstRack && visibleTakes.size() > 1u)
-			vstRack->SetAvailableExtension(static_cast<unsigned int>((std::max)(0, rackHeight - static_cast<int>(rack->ConstrainHeight(1u)))));
-		else if (vstRack)
-			vstRack->SetAvailableExtension((std::numeric_limits<unsigned int>::max)());
+		if (vstRack) vstRack->SetStacked(visibleTakes.size() > 1u);
 		const auto extension = vstRack ? static_cast<int>(vstRack->BottomExtension()) : 0;
 		auto size = rack->GetSize();
 		const auto targetHeight = rack->ConstrainHeight(visibleTakes.size() > 1u

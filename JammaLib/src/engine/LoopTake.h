@@ -166,11 +166,13 @@ namespace engine
 		virtual void EndMultiWrite(unsigned int numSamps,
 			bool updateIndex,
 			Audible::AudioSourceType source) override;
-		bool HasMovePreview() const noexcept { return _movePreview != 0; }
-		void SetMovePreview(float offset) noexcept { _movePreview = offset; }
+		bool HasMovePreview() const noexcept { return _movePreview != 0 || _movePreviewX != 0; }
+		void SetMovePreview(float offset, float horizontal = 0.f) noexcept
+		{ _movePreview = offset; _movePreviewX = horizontal; }
 		utils::Position3d ModelPosition() const override
 		{
 			auto p = base::Moveable::ModelPosition();
+			p.X += _movePreviewX;
 			p.Y += _movePreview;
 			return p;
 		}
@@ -752,7 +754,9 @@ namespace engine
 			base::AudioSource::AudioSourceType source) const;
 
 	private:
-		float _movePreview = 0.0f; // UI only, shared by drawing, picking and rack projection.
+		float _movePreview = 0.0f, _movePreviewX = 0.0f; // UI only, shared by drawing, picking and rack projection.
+		void _AdoptSplitPlaybackAtAudioBoundary(const LoopTake& source) noexcept;
+		void _RefreshMidiSelectionRing();
 		void _ApplyAudioPhaseOffset() noexcept;
 		static unsigned long _NormalizeLoopIndex(long long index, unsigned long loopLength) noexcept;
 		static unsigned long _InitialMidiPlayIndex(unsigned long loopLength,

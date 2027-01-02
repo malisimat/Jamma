@@ -106,7 +106,7 @@ namespace gui
 		unsigned int BottomExtension() const noexcept;
 		unsigned int BottomInset() const noexcept { return _bottomInset; }
 		void SetBottomInset(unsigned int height);
-		void SetAvailableExtension(unsigned int height);
+		void SetStacked(bool stacked);
 		bool HasSlotMove() const noexcept { return _slotMove.has_value(); }
 		std::shared_ptr<GuiScrollPanel> SlotScroll() const { return _scroll; }
 		bool HasCableDrag() const noexcept { return _drag.has_value(); }
@@ -187,7 +187,6 @@ namespace gui
 		bool _CompactStrip() const noexcept { return _width < 180u; }
 		static constexpr unsigned int _RowHeight = 36u;
 		static constexpr unsigned int _RowPitch = 40u;
-		unsigned int _rowHeight = _RowHeight;
 		bool _reserveControlStrip = false;
 		std::optional<std::pair<int, int>> _stripAutoScroll;
 		static constexpr unsigned int _PageSize = 32u;

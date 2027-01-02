@@ -25,7 +25,6 @@ namespace gui
 			std::shared_ptr<engine::Loop> Audio;
 			std::shared_ptr<midi::MidiLoop> Midi;
 			bool ChooseMidi = false;
-			std::shared_ptr<engine::Station> MoveHere;
 		};
 		struct Grip
 		{
@@ -61,11 +60,20 @@ namespace gui
 			}
 			return nearest;
 		}
+		std::optional<int> StationX(const engine::Station& station) const
+		{
+			const auto p = station.PresentationModelPosition();
+			const auto anchor = CableInteraction::ProjectAnchor(_view * glm::vec4(p.X, p.Y, p.Z, 1.f), _viewport);
+			if (!anchor) return {};
+			return static_cast<int>(anchor->x);
+		}
 		const auto& Grips() const { return _grips; }
 		void Update(const std::vector<std::shared_ptr<engine::Station>>& stations,
 			const glm::mat4& view, utils::Size2d viewport, bool ctrl,
 			bool stationDitchVisible, bool takeDitchVisible, bool enabled, bool loopVisible = false, bool moving = false)
 		{
+			_view = view;
+			_viewport = viewport;
 			_enabled = enabled;
 			_binsVisible = ctrl;
 			if (!ctrl) CancelBinPress();
@@ -100,14 +108,12 @@ namespace gui
 					return c.Bin == bin && c.Action.Remove == intent.Remove &&
 						c.Action.TakeStation == intent.TakeStation && c.Action.Take == intent.Take &&
 						c.Action.Audio == intent.Audio && c.Action.Midi == intent.Midi &&
-						c.Action.ChooseMidi == intent.ChooseMidi && c.Action.MoveHere == intent.MoveHere && c.Action.Prepend == intent.Prepend; });
-				auto button = old == _controls.end() ? (intent.MoveHere ?
-					std::make_shared<GuiButton>(GuiButtonParams::PanelButton(110u)) : MakeButton(bin)) : old->Button;
+						c.Action.ChooseMidi == intent.ChooseMidi && c.Action.Prepend == intent.Prepend; });
+				auto button = old == _controls.end() ? MakeButton(bin) : old->Button;
 				if (old == _controls.end() && _resources)
 					button->InitResources(*_resources, false);
 				const int half = bin ? 24 : 32;
 				button->SetPosition({x - half + offset, y - half});
-				if (intent.MoveHere) button->SetPosition({x - 55 + offset, y - 16});
 				if (!label.empty()) button->SetText(label);
 				button->SetEnabled(enabled && active);
 				next.push_back({button, intent, bin});
@@ -118,7 +124,7 @@ namespace gui
 				{
 					if (!first) first = station;
 					last = station;
-					if (ctrl && (stationDitchVisible || enabled || moving))
+					if (ctrl && stationDitchVisible)
 					{
 						auto p = station->TopCapModelPosition(); p.Y += 65.0f;
 						const bool showBin = stationDitchVisible && station->GetGuiRack()->MasterControlsVisible();
@@ -136,14 +142,6 @@ namespace gui
 						const auto stationPosition = station->PresentationModelPosition();
 						const auto stationScale = static_cast<float>(station->ModelScale());
 						const auto& takes = station->GetLoopTakesInDisplayOrder();
-						if (!moving && locals > 1 && station->GetGuiRack()->MasterControlsVisible())
-						{
-							auto destination = station->TopCapModelPosition();
-							destination.Y += 65.f;
-							Intent intent;
-							intent.MoveHere = station;
-							add(destination, intent, true, true, -120, "Move here");
-						}
 						const auto firstGrip = grips.size();
 						for (const auto& take : takes)
 						{
@@ -154,7 +152,7 @@ namespace gui
 							if (!loopVisible)
 							{
 								add(p, {false, {}, station, take}, true, active);
-								if ((enabled || moving) && active && takes.size() > 1 &&
+								if ((enabled || moving) && active && (takes.size() > 1 || locals > 1) &&
 									!next.empty() && next.back().Action.Take == take)
 									grip(next.back().Button->Position(), station, take);
 								continue;
@@ -162,6 +160,11 @@ namespace gui
 							const auto& streams = take->GetMidiLoops();
 							const auto count = static_cast<int>(take->GetLoops().size()) + !streams.empty();
 							int offset = (1 - count) * 25;
+							// One grip beside the bins moves the selected Loops. Keep the
+							// complete display order for validating the press snapshot.
+							if ((enabled || moving) && active && locals > 1)
+								if (const auto point = CableInteraction::ProjectAnchor(view * glm::vec4(p.X, p.Y, p.Z, 1.f), viewport))
+									grip({static_cast<int>(point->x) - 24 + offset, static_cast<int>(point->y) - 24}, station, take);
 							unsigned channel = 0;
 							for (const auto& loop : take->GetLoops())
 							{
@@ -183,7 +186,13 @@ namespace gui
 							for (auto i = firstGrip; i < grips.size(); ++i)
 							{
 								const auto& button = grips[i].Button;
-								button->SetVisible(pitch > 0 && grips.size() - firstGrip == takes.size());
+								const auto take = grips[i].Take.lock();
+								const bool selected = !loopVisible || (take && (
+									std::ranges::any_of(take->GetLoops(), [](const auto& loop) { return loop && loop->IsSelected(); }) ||
+									std::ranges::any_of(take->GetMidiLoops(), [](const auto& stream) {
+										return stream && stream->Model() && stream->Model()->IsSelected();
+									})));
+								button->SetVisible(selected && pitch > 0 && grips.size() - firstGrip == takes.size());
 								if (button->GetSize().Height == height) continue;
 								const auto centre = grips[i].Centre();
 								button->SetSize({48, height});
@@ -216,8 +225,23 @@ namespace gui
 		}
 		void InitResources(resources::ResourceLib& resources)
 		{ _resources = &resources; for (auto& g : _grips) g.Button->InitResources(resources, false); for (auto& c : _controls) c.Button->InitResources(resources, false); }
-		void Draw(base::DrawContext& ctx)
+		void Draw(base::DrawContext& ctx, const std::shared_ptr<engine::Station>& destination = {})
 	{
+		if (destination)
+		{
+			// A partial Loop move cannot preview a whole take. Mark the destination
+			// with the pressed grip and keep the other controls out of its way.
+			if (const auto x = StationX(*destination))
+				for (auto& grip : _grips)
+					if (grip.Button->GestureState() == GuiMoveGrip::STATE_DOWN)
+					{
+						const auto origin = grip.Button->Position();
+						grip.Button->SetPosition({*x - 100, origin.Y});
+						grip.Button->Draw(ctx);
+						grip.Button->SetPosition(origin);
+					}
+			return;
+		}
 		for (auto& g : _grips) g.Button->Draw(ctx);
 		for (auto& c : _controls)
 		{
@@ -292,6 +316,8 @@ namespace gui
 			return std::make_shared<GuiButton>(p);
 		}
 		struct Control { std::shared_ptr<GuiButton> Button; Intent Action; bool Bin; };
+		glm::mat4 _view{1.f};
+		utils::Size2d _viewport{};
 		std::vector<Grip> _grips;
 		std::vector<Control> _controls;
 		std::optional<Control> _pressed;

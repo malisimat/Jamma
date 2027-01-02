@@ -141,12 +141,10 @@ std::shared_ptr<GuiVstRack::Button> GuiVstRack::_MakeButton(
 	auto params = GuiButtonParams::PanelButton();
 	if (text == "Template" || text == "Save template")
 	{
-		params.TextureShader = "colour";
-		params.Texture.clear();
-		params.OverTexture.clear();
-		params.DownTexture.clear();
-		params.TintColor = {.14f, .16f, .19f};
+		// Reuse the orange-bordered rack button and its hover and press variants.
+		texture = "vst_empty";
 		params.TextureOpacity = .82f;
+		params.DownTextColor = GuiStyle::Control();
 	}
 	params.Text = std::move(text); params.TextFontSize = fontSize;
 	params.TextPadding = 4u; params.TextEllipsize = true;
@@ -233,7 +231,9 @@ unsigned int GuiVstRack::BottomExtension() const noexcept
 		std::static_pointer_cast<base::GuiElement>(_clearRoutes), std::static_pointer_cast<base::GuiElement>(_diagnostic),
 		std::static_pointer_cast<base::GuiElement>(_previous), std::static_pointer_cast<base::GuiElement>(_next) })
 		if (control->IsVisible()) bottom = std::min(bottom, control->Position().Y);
-	return static_cast<unsigned int>(-bottom);
+	// Keep clearance outside the visible frame until Ctrl reveals the strip.
+	const auto clearance = _reserveControlStrip && !_streamRow && !_rows.empty() ? _StripHeight() : 0u;
+	return static_cast<unsigned int>(-bottom) + clearance;
 }
 int GuiVstRack::_FrameBottom() const
 {
@@ -247,32 +247,15 @@ void GuiVstRack::SetBottomInset(unsigned int height)
 	_bottomInset = height;
 	_LayoutRows();
 }
-void GuiVstRack::SetAvailableExtension(unsigned int height)
+void GuiVstRack::SetStacked(bool stacked)
 {
-	const bool reserveControlStrip = height != (std::numeric_limits<unsigned int>::max)() &&
-		std::any_of(_model.Slots.begin(), _model.Slots.end(), [](const auto& row) {
-			const auto& slot = row.Value;
-			return !slot.Pending && slot.Plugin && slot.Plugin->IsLoaded();
-		});
-	const auto stripHeight = reserveControlStrip ? _StripHeight() : 0u;
-	unsigned int footerRows = _previous->IsVisible() ? 1u : 0u;
-	for (const auto& control : { _append, _recover, _clearRoutes, _diagnostic })
-		if (control->IsVisible()) ++footerRows;
-	auto rowHeight = _RowHeight;
-	while (rowHeight > 22u)
-	{
-		const auto pitch = rowHeight + 4u;
-		const auto available = std::clamp(GlobalPosition().Y + _faderBottom - 4 - static_cast<int>(_FreezeHeight()) - GuiStyle::StatusBarHeight
-			- static_cast<int>(footerRows * pitch) - _FrameFooter() - 4, static_cast<int>(pitch), 280);
-		const auto rowsHeight = _rows.empty() ? 0u : std::min(static_cast<unsigned int>(_rows.size()) * pitch + stripHeight + 4u,
-			std::max(pitch + stripHeight, static_cast<unsigned int>(available)));
-		const auto extension = (std::max)(0, 4 + _FrameFooter() + static_cast<int>(rowsHeight + footerRows * pitch + _FreezeHeight()) - _faderBottom);
-		if (static_cast<unsigned int>(extension) <= height) break;
-		--rowHeight;
-	}
-	if (_rowHeight == rowHeight && _reserveControlStrip == reserveControlStrip) return;
-	_reserveControlStrip = reserveControlStrip;
-	_rowHeight = rowHeight;
+	// Station layout makes vertical room for a full row and its Ctrl controls.
+	const bool reserve = stacked && std::any_of(_model.Slots.begin(), _model.Slots.end(), [](const auto& row) {
+		const auto& slot = row.Value;
+		return !slot.Pending && slot.Plugin && slot.Plugin->IsLoaded();
+	});
+	if (_reserveControlStrip == reserve) return;
+	_reserveControlStrip = reserve;
 	_LayoutRows();
 }
 std::shared_ptr<GuiButton> GuiVstRack::SlotButton(std::size_t index) const
@@ -532,16 +515,16 @@ std::shared_ptr<GuiButton> GuiVstRack::FreezeButton() const
 
 unsigned int GuiVstRack::_FreezeHeight() const
 {
-	if (_model.FreezeAction) return std::clamp(_rowHeight, 32u, 40u);
+	if (_model.FreezeAction) return _RowHeight;
 	return _model.Heading.empty() ? 0u : 22u;
 }
 
 void GuiVstRack::_LayoutRows()
 {
 	_rowsGlobalY = GlobalPosition().Y;
-	const auto rowPitch = _rowHeight + 4u;
-	// Reserve room in a stack of take racks so Ctrl hover cannot move a row or cover a neighbor.
-	const auto stripHeight = _streamRow || _reserveControlStrip ? _StripHeight() : 0u;
+	const auto rowPitch = _RowPitch;
+	const auto stripHeight = _streamRow ? _StripHeight() : 0u;
+	const auto clearance = _reserveControlStrip && !_streamRow ? _StripHeight() : 0u;
 	const auto rowsHeight = static_cast<unsigned int>(_rows.size()) * rowPitch + stripHeight + 4u;
 	const auto header = _FreezeHeight();
 	const int top = _faderBottom - 4 - static_cast<int>(header);
@@ -557,7 +540,9 @@ void GuiVstRack::_LayoutRows()
 		if (control->IsVisible()) ++footerRows;
 	const int available = std::clamp(GlobalPosition().Y + top - GuiStyle::StatusBarHeight
 		- static_cast<int>(_bottomInset + footerRows * rowPitch) - _FrameFooter() - 4, static_cast<int>(rowPitch), 280);
-	const auto height = std::min(rowsHeight, std::max(rowPitch + stripHeight, static_cast<unsigned int>(available)));
+	// The plugin stays put when Ctrl expands the rack. Only the footer moves.
+	const auto room = static_cast<unsigned int>(std::max(0, available - static_cast<int>(clearance)));
+	const auto height = std::min(rowsHeight, std::max(rowPitch + 4u + stripHeight, room));
 	_heading->SetPosition({0, top + static_cast<int>(header) / 2 - 11});
 	_heading->SetSize({std::max(1u, _width - hitWidth), 22u});
 	const auto scrollHeight = _rows.empty() ? 0u : height;
@@ -574,7 +559,7 @@ void GuiVstRack::_LayoutRows()
 	for (std::size_t i = 0u; i < _rows.size(); ++i)
 	{
 		const auto y = static_cast<int>(rowsHeight - (i + 1u) * rowPitch - (_streamRow && i > *_streamRow ? stripHeight : 0u));
-		for (auto& button : _rows[i].Buttons) { button->SetPosition({contentRect.Left, y}); button->SetSize({rowWidth, _rowHeight}); }
+		for (auto& button : _rows[i].Buttons) { button->SetPosition({contentRect.Left, y}); button->SetSize({rowWidth, _RowHeight}); }
 		const bool compact = _CompactStrip();
 		const int stripBottom = y - static_cast<int>(_StripHeight());
 		auto& buttons = _rows[i].StreamButtons;
@@ -586,22 +571,22 @@ void GuiVstRack::_LayoutRows()
 		const int iconY = stripBottom + (compact ? 0 : static_cast<int>((GuiStyle::ControlHeight - _IconSize) / 2u));
 		buttons[1]->SetPosition({iconX, iconY});
 		buttons[2]->SetPosition({iconX + static_cast<int>(_IconSize + _ControlGap), iconY});
-		_rows[i].Socket->SetPosition({contentRect.Left + 1, y + static_cast<int>((_rowHeight - 10u) / 2u)});
+		_rows[i].Socket->SetPosition({contentRect.Left + 1, y + static_cast<int>((_RowHeight - 10u) / 2u)});
 	}
 	int bottom = top - static_cast<int>(scrollHeight) - _FrameFooter() - static_cast<int>(rowPitch);
 	for (const auto& control : {_append, _recover, _clearRoutes, _diagnostic})
 	{
 		if (control == _append)
 		{
-			control->SetPosition({std::max(0, (static_cast<int>(_width) - static_cast<int>(_rowHeight)) / 2),
+			control->SetPosition({std::max(0, (static_cast<int>(_width) - static_cast<int>(_RowHeight)) / 2),
 				bottom + (_model.FreezeAction ? _FrameFooter() : 4)});
-			control->SetSize({_rowHeight, _rowHeight});
+			control->SetSize({_RowHeight, _RowHeight});
 		}
-		else { control->SetPosition({0, bottom}); control->SetSize({_width, _rowHeight}); }
+		else { control->SetPosition({0, bottom}); control->SetSize({_width, _RowHeight}); }
 		if (control->IsVisible()) bottom -= static_cast<int>(rowPitch);
 	}
 	_previous->SetPosition({0, bottom}); _next->SetPosition({static_cast<int>(_width / 2u), bottom});
-	_previous->SetSize({_width / 2u, _rowHeight}); _next->SetSize({_width - _width / 2u, _rowHeight});
+	_previous->SetSize({_width / 2u, _RowHeight}); _next->SetSize({_width - _width / 2u, _RowHeight});
 }
 
 unsigned int GuiVstRack::_StripHeight() const noexcept
@@ -632,14 +617,17 @@ void GuiVstRack::SetViewport(Size2d viewport)
 void GuiVstRack::_LayoutChannelPanel()
 {
 	auto position = _channelPanelHome;
-	if (_templateCable)
+	if (_templateCable || (!_collapsed && !_toggles.empty() && _viewport.Width && _viewport.Height))
 	{
 		const auto origin = GlobalPosition();
 		const auto size = _channels->GetSize();
 		const auto heading = _midiLabel->Position().Y + static_cast<int>(_midiLabel->GetSize().Height);
 		const auto dockX = std::max(0, static_cast<int>(_viewport.Width) - static_cast<int>(size.Width));
 		const auto dockY = std::max(GuiStyle::StatusBarHeight, static_cast<int>(_viewport.Height) - heading);
-		const auto global = origin + position;
+		auto global = origin + position;
+		// A grid pinned to the left edge must not cover its own close arrow.
+		if (!_templateCable && global.X < 0 && origin.X + static_cast<int>(_width) + 2 <= dockX)
+			global.X = origin.X + static_cast<int>(_width) + 2;
 		position = Position2d{std::clamp(global.X, 0, dockX),
 			std::clamp(global.Y, GuiStyle::StatusBarHeight, dockY)} - origin;
 	}
@@ -681,6 +669,7 @@ void GuiVstRack::SetChannelsCollapsed(bool collapsed)
 	CancelInteraction();
 	if (collapsed) _channels->ClearPointerState();
 	_collapsed = collapsed; _channels->SetVisible(!collapsed);
+	_LayoutChannelPanel();
 	_collapse->SetToggleState(collapsed ? GuiToggleParams::TOGGLE_OFF : GuiToggleParams::TOGGLE_ON, true);
 }
 
@@ -748,7 +737,7 @@ bool GuiVstRack::IsPresented() const
 void GuiVstRack::_Geometry(std::vector<CableInteraction::Endpoint>& endpoints,
 	std::vector<CableInteraction::Cable>& cables, std::vector<Link>& links) const
 {
-	if ((_model.Inactive && !_templateCable) || _toggles.size() != 16u) return;
+	if (!_model.ShowMidiChannels || (_model.Inactive && !_templateCable) || _toggles.size() != 16u) return;
 	const auto origin = GlobalPosition();
 	const auto bounds = Rect2d{0, 0, static_cast<int>(_viewport.Width), static_cast<int>(_viewport.Height)}
 		.Translated({-origin.X, -origin.Y});

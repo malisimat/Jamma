@@ -1329,14 +1329,14 @@ TEST(Scene, MovingStationGripPreviewsOnlyAndConsumesLostCaptureRelease)
 	a->SetModelPosition({-300, 0, 0});
 	b->SetModelPosition({300, 0, 0});
 	a->Select();
-	b->Select();
+	b->DeSelect();
 	gui::GuiHudParams params;
 	params.Size = {1000, 800};
 	auto hud = std::make_shared<gui::GuiHud>(params);
 	gui::GuiStationControls controls;
 	const auto view = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f));
 	b->GetGuiRack()->SetMasterControlsVisible(false);
-	controls.Update({a, b}, view, params.Size, true, false, false, true);
+	controls.Update({a, b}, view, params.Size, true, true, false, true);
 	ASSERT_EQ(2u, controls.Grips().size());
 	EXPECT_FALSE(controls.Grips().back().Button->IsVisible());
 	EXPECT_EQ(nullptr, controls.GripAt(controls.Grips().back().Centre()));
@@ -1348,19 +1348,21 @@ TEST(Scene, MovingStationGripPreviewsOnlyAndConsumesLostCaptureRelease)
 	gui::MoveGesture gesture;
 	auto down = MakeSceneTouch(TouchAction::TOUCH_DOWN, start, 0, LeftMouseButtonMask);
 	auto up = MakeSceneTouch(TouchAction::TOUCH_UP, end, 0, 0);
-	ASSERT_TRUE(gesture.Press(down, base::DEPTH_LOOP, {a, b}, controls, *hud));
+	EXPECT_FALSE(gesture.Press(down, base::DEPTH_LOOP, {a, b}, controls, *hud));
+	ASSERT_TRUE(gesture.Press(down, base::DEPTH_STATION, {a, b}, controls, *hud));
 	EXPECT_EQ(gui::GuiMoveGrip::STATE_DOWN, grip->GestureState());
 	gesture.Move(MakeSceneTouchMove(end, LeftMouseButtonMask), *hud);
 	EXPECT_FLOAT_EQ(300, a->PresentationModelPosition().X);
 	EXPECT_FLOAT_EQ(-300, a->ModelPosition().X);
-	EXPECT_FALSE(gesture.Current(base::DEPTH_LOOP, {a, MakeTestStation("B")}, *hud));
+	EXPECT_FALSE(gesture.Current(base::DEPTH_STATION, {a, MakeTestStation("B")}, *hud));
 	gesture.Move(MakeSceneTouchMove(end, 0), *hud);
 	EXPECT_FALSE(gesture.Captured());
 	EXPECT_EQ(gui::GuiMoveGrip::STATE_NORMAL, grip->GestureState());
 	EXPECT_TRUE(gesture.ConsumeRelease(up));
 	gesture.Advance(0.2f, params.Size, *hud);
 	EXPECT_FLOAT_EQ(-300, a->PresentationModelPosition().X);
-	EXPECT_TRUE(a->IsSelected() && b->IsSelected());
+	EXPECT_TRUE(a->IsSelected() && !b->IsSelected());
+	b->Select();
 	ASSERT_TRUE(gesture.Press(down, base::DEPTH_STATION, {a, b}, controls, *hud));
 	gesture.Move(MakeSceneTouchMove(end, LeftMouseButtonMask), *hud);
 	EXPECT_FALSE(gesture.Release(up)); // Both selected at Station depth.
@@ -1388,7 +1390,7 @@ TEST(Scene, ProjectedGripUnderSettingsBecomesReachableWhenCtrlSuppressesSettings
 	second->SetModelPosition({ 300, 0, 0 });
 	auto& controls = gui::WorkspaceTestAccess::StationControls(workspace);
 	const auto projection = glm::scale(glm::mat4(1.0f), glm::vec3(0.001f));
-	controls.Update({ first, second }, projection, { 1400u, 900u }, true, false, false, true);
+	controls.Update({ first, second }, projection, { 1400u, 900u }, true, true, false, true);
 	ASSERT_EQ(2u, controls.Grips().size());
 	const auto grip = controls.Grips().front().Button;
 	grip->SetPosition(point - utils::Position2d{ 24, 24 });
@@ -1401,6 +1403,44 @@ TEST(Scene, ProjectedGripUnderSettingsBecomesReachableWhenCtrlSuppressesSettings
 	scene.OnAction(ctrl);
 	ASSERT_TRUE(workspace.EditControlsSuppressed());
 	EXPECT_EQ(grip, gui::WorkspaceTestAccess::HitMoveGrip(workspace, point));
+}
+
+TEST(Scene, SoleTakePreviewsTheNearestProjectedStationAndCancelsWithoutMovingAudio)
+{
+	const auto a = MakeTestStation("A"), b = MakeTestStation("B"), c = MakeTestStation("C");
+	a->SetModelPosition({-600, 0, 0});
+	b->SetModelPosition({0, 0, 0});
+	c->SetModelPosition({600, 0, 0});
+	const auto take = a->AddTake();
+	a->CommitChanges();
+	gui::GuiHudParams params;
+	params.Size = {1000, 800};
+	auto hud = std::make_shared<gui::GuiHud>(params);
+	gui::GuiStationControls controls;
+	const auto view = glm::scale(glm::mat4(1.f), glm::vec3(.001f));
+	controls.Update({a, b, c}, view, params.Size, true, false, true, true);
+	ASSERT_EQ(1u, controls.Grips().size());
+	const auto start = controls.Grips().front().Centre();
+	const auto down = MakeSceneTouch(TouchAction::TOUCH_DOWN, start, 0, LeftMouseButtonMask);
+	gui::MoveGesture gesture;
+	ASSERT_TRUE(gesture.Press(down, base::DEPTH_LOOPTAKE, {a,b,c}, controls, *hud));
+	ASSERT_TRUE(gesture.Captured());
+	const auto move = [&](int x) { gesture.Move(MakeSceneTouchMove(start + utils::Position2d{x, 20}, LeftMouseButtonMask), *hud); };
+	move(100);
+	EXPECT_FALSE(gesture.PreviewDestination());
+	move(101);
+	EXPECT_EQ(b, gesture.PreviewDestination());
+	EXPECT_TRUE(take->HasMovePreview());
+	move(600);
+	EXPECT_EQ(c, gesture.PreviewDestination());
+	move(0);
+	EXPECT_FALSE(gesture.PreviewDestination());
+	EXPECT_FALSE(take->HasMovePreview());
+	move(300);
+	gesture.Cancel();
+	EXPECT_FALSE(take->HasMovePreview());
+	EXPECT_EQ(a, take->Parent());
+	EXPECT_EQ(0u, b->NumTakes());
 }
 
 TEST(Scene, TakeGripMovesOnlySelectedSiblingsAndRejectsChangedMembership)
@@ -1426,7 +1466,7 @@ TEST(Scene, TakeGripMovesOnlySelectedSiblingsAndRejectsChangedMembership)
 		controls.Update({a, b}, view, params.Size, true, false, true, true);
 		std::vector<utils::Position2d> points;
 		for (const auto& grip : controls.Grips())
-			if (grip.IsTake) points.push_back(grip.Centre());
+			if (grip.Station.lock() == a) points.push_back(grip.Centre());
 		ASSERT_EQ(4u, points.size());
 		auto down = MakeSceneTouch(TouchAction::TOUCH_DOWN, points[0], 0, LeftMouseButtonMask);
 		ASSERT_TRUE(gesture.Press(down, base::DEPTH_LOOPTAKE, {a, b}, controls, *hud));
@@ -1469,7 +1509,8 @@ TEST(Scene, TakeGripMovesOnlySelectedSiblingsAndRejectsChangedMembership)
 	for (int i = 0; i < 4; ++i) a->AddTake();
 	a->CommitChanges();
 	controls.Update({a, b}, view, params.Size, true, false, true, true);
-	ASSERT_EQ(10u, controls.Grips().size());
+	ASSERT_EQ(9u, controls.Grips().size());
+	EXPECT_TRUE(std::ranges::all_of(controls.Grips(), [](const auto& g) { return g.IsTake; }));
 	for (const auto& grip : controls.Grips())
 		EXPECT_EQ(&grip, controls.GripAt(grip.Centre()));
 }

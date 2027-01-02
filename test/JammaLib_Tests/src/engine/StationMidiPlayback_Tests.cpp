@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cmath>
 #include "graphics/MidiModel.h"
+#include "gui/GuiSlider.h"
 #include "audio/PlaybackDelay.h"
 #include "audio/PlaybackRate.h"
 #include "midi/MidiDelivery.h"
@@ -1765,7 +1766,15 @@ TEST(StationMidiInstrument, RemovingAudioInstrumentReleasesItsRecordedVoiceAndKe
 	ASSERT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.IsNoteOn(); }));
 	plugin->ProcessedEvents.clear();
 	auto edit = take->PrepareChildRemoval({host}, {});
-	ASSERT_TRUE(edit && station->RemoveChildren(take, *edit));
+	ASSERT_TRUE(edit);
+	// Deleting the instrument is valid, but moving either endpoint alone would orphan it.
+	auto destination = MakeStation("other");
+	engine::Station::Removal incoming;
+	EXPECT_FALSE(destination->PrepareIncoming(incoming, take, &*edit));
+	auto withoutStream = take->PrepareChildRemoval({}, {source});
+	ASSERT_TRUE(withoutStream);
+	EXPECT_FALSE(destination->PrepareIncoming(incoming, take, &*withoutStream));
+	ASSERT_TRUE(station->RemoveChildren(take, *edit));
 	RenderStationBlock(station, 128);
 	RenderStationBlock(station, 256);
 	EXPECT_TRUE(std::ranges::any_of(plugin->ProcessedEvents, [](const auto& e) { return e.IsNoteOff() && e.data1 == 43; }));
@@ -1780,14 +1789,20 @@ TEST(StationMidiInstrument, MovingOneStreamKeepsItsIdentityAndLeavesSiblingPlayi
 	auto destination = MakeStation("destination");
 	auto take = MakeMidiTake("split");
 	take->Record({}, source->Name(), {4u, 5u}, {"keys"});
+	engine::RemoteTransportGeometry geometry;
+	geometry.IntervalLengthSamps = 10000;
+	geometry.Bpi = 8;
+	take->CaptureRecordingBaselineAtAudioBoundary(geometry, 0);
 	take->Play(0, 10000, 0);
+	take->SetMasterGain(0.5);
 	const auto streams = take->GetMidiLoopSnapshot();
 	ASSERT_EQ(2u, streams.size());
 	source->AddTake(take);
 	source->CommitChanges();
 	destination->CommitChanges();
 	RenderStationBlock(source, 0);
-	auto edit = take->PrepareChildRemoval({}, {streams[0]});
+	take->SetLocalTransportOffsetSamps(250);
+	auto edit = take->PrepareChildRemoval({}, {streams[1]});
 	ASSERT_TRUE(edit);
 	engine::Station::Removal from, to;
 	from.Moving = true;
@@ -1805,10 +1820,20 @@ TEST(StationMidiInstrument, MovingOneStreamKeepsItsIdentityAndLeavesSiblingPlayi
 	const auto moved = destination->GetLoopTakes().front();
 	ASSERT_EQ(1u, moved->GetMidiLoops().size());
 	ASSERT_EQ(1u, take->GetMidiLoops().size());
-	EXPECT_EQ(streams[0], moved->GetMidiLoops().front());
-	EXPECT_EQ(streams[1], take->GetMidiLoops().front());
-	EXPECT_EQ(moved, streams[0]->Model()->Parent());
-	EXPECT_EQ(4u, moved->MidiLoopChannels().front());
+	EXPECT_EQ(streams[1], moved->GetMidiLoops().front());
+	EXPECT_EQ(streams[0], take->GetMidiLoops().front());
+	EXPECT_EQ(moved, streams[1]->Model()->Parent());
+	EXPECT_EQ(5u, moved->MidiLoopChannels().front());
+	streams[1]->Model()->PrepareSceneGeometry();
+	EXPECT_EQ(1u, streams[1]->Model()->TotalInstanceCount());
+	EXPECT_DOUBLE_EQ(0.5, moved->GetGuiRack()->GetMasterSlider()->Value());
+	EXPECT_EQ(10000u, moved->RecordingMasterLengthSamps());
+	EXPECT_EQ(8u, moved->RecordingGeometry().Bpi);
+	EXPECT_TRUE(moved->IsIndependentRecording());
+	EXPECT_EQ(take->MidiPlayIndex(), moved->MidiPlayIndex());
+	EXPECT_EQ(take->MidiAnchorCorrection(), moved->MidiAnchorCorrection());
+	// Reapplying an absolute offset must not shift the new half a second time.
+	moved->SetLocalTransportOffsetSamps(250);
 	EXPECT_EQ(take->MidiPlayIndex(), moved->MidiPlayIndex());
 	RenderStationBlock(source, 128);
 	RenderStationBlock(destination, 128);

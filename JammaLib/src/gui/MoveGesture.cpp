@@ -1,6 +1,8 @@
 #include "MoveGesture.h"
+#include <limits>
 #include "GuiHud.h"
 #include "GuiStationControls.h"
+#include "../engine/HierarchySelection.h"
 
 using namespace gui;
 using actions::TouchAction;
@@ -85,6 +87,9 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 		return true;
 	}
 	_request = {};
+	_columns.clear();
+	_transfer = {};
+	_horizontal = false;
 	_request.RigRevision = hud.CurrentRigRevision();
 	_grabbed = -1;
 	std::shared_ptr<GuiMoveGrip> pressedGrip;
@@ -99,8 +104,18 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 		pressedGrip = hit->Button;
 		const auto parent = hit->Station.lock();
 		if (!parent) { _press = action; _consumeRelease = true; return true; }
+		if (hit->IsTake != (depth != base::DEPTH_STATION)) return false;
 		if (hit->IsTake)
 		{
+			_transfer.Grabbed = hit->Take;
+			using Selection = engine::HierarchySelection;
+			for (const auto& item : Selection::SelectedLocal(Selection::BorrowLocked(stations), depth))
+				_transfer.Selection.push_back(item.Element());
+			if (const auto origin = controls.StationX(*parent))
+				for (const auto& station : stations)
+					if (station && station != parent && !station->IsRemote() && station->IsVisible())
+						if (const auto x = controls.StationX(*station); x && *x != *origin)
+							_columns.push_back({station, *x - *origin});
 			_request.List = Kind::Takes;
 			_request.Parent = parent;
 			_request.Membership = parent->LoopTakeRevision();
@@ -127,8 +142,8 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 	_depth = depth;
 	_consumeRelease = true;
 	const auto& items = _request.Items;
-	if (_grabbed < 0 || _grabbed >= static_cast<int>(items.size()) || items.size() < 2 ||
-		(List() == Kind::Takes && depth != base::DEPTH_LOOPTAKE) || !Current(depth, stations, hud)) return true;
+	if (_grabbed < 0 || _grabbed >= static_cast<int>(items.size()) || (items.size() < 2 && _columns.empty()) ||
+		!Current(depth, stations, hud)) return true;
 	std::vector<float> centres;
 	std::vector<int> moving;
 	for (int i = 0; i < static_cast<int>(items.size()); ++i)
@@ -137,7 +152,8 @@ bool MoveGesture::Press(const TouchAction& action, base::SelectDepth depth, cons
 		if (!centres.empty() && items[i].Centre <= centres.back()) return true;
 		centres.push_back(items[i].Centre);
 	}
-	if (List() == Kind::Takes)
+	_spacing = 0.f;
+	if (List() == Kind::Takes && items.size() > 1)
 	{
 		const auto first = std::static_pointer_cast<engine::LoopTake>(items[0].Owner.lock());
 		const auto second = std::static_pointer_cast<engine::LoopTake>(items[1].Owner.lock());
@@ -172,6 +188,45 @@ void MoveGesture::_Target(bool restore)
 		_target[order[i]] = static_cast<float>(i - order[i]);
 }
 
+std::string MoveGesture::PreviewFeedback() const
+{
+	if (!_horizontal) return {};
+	if (const auto destination = _transfer.Destination.lock())
+		return "Release to move to " + destination->Name() + "   Esc cancels";
+	return "No local Station in this direction";
+}
+
+void MoveGesture::_PreviewTransfer(int travel)
+{
+	// Use press-time projected columns, so orbit and zoom determine which
+	// Station is to the left. Never change ownership during a preview.
+	_horizontal = std::abs(travel) > _TransferThreshold;
+	_transfer.Destination.reset();
+	int best = (std::numeric_limits<int>::max)();
+	if (_horizontal)
+		for (const auto& column : _columns)
+		{
+			if ((column.Offset > 0) != (travel > 0)) continue;
+			const auto distance = std::abs(travel - column.Offset);
+			if (distance >= best) continue;
+			best = distance;
+			_transfer.Destination = column.Owner;
+		}
+	const auto parent = _request.Parent.lock();
+	const auto target = _transfer.Destination.lock();
+	float offset = 0.f;
+	if (parent && target && parent->ModelScale() > 0)
+		offset = (target->PresentationModelPosition().X - parent->PresentationModelPosition().X)
+			/ static_cast<float>(parent->ModelScale());
+	for (size_t i = 0; i < _request.Items.size(); ++i)
+	{
+		const auto& item = _request.Items[i];
+		const bool moving = i == static_cast<size_t>(_grabbed) || (item.Selected && _request.Items[_grabbed].Selected);
+		if (const auto take = std::static_pointer_cast<engine::LoopTake>(item.Owner.lock()))
+			take->SetMovePreview(0.f, moving && _depth == base::DEPTH_LOOPTAKE ? offset : 0.f);
+	}
+}
+
 void MoveGesture::Move(const TouchMoveAction& action, GuiHud& hud)
 {
 	if (action.Origin == TouchMoveAction::Provenance::CaptureCancellation) return Cancel();
@@ -179,6 +234,18 @@ void MoveGesture::Move(const TouchMoveAction& action, GuiHud& hud)
 	if (action.Touch == TouchAction::TOUCH_MOUSE && !(action.MouseButtonsDown & 1u)) return Cancel();
 	if (action.Origin != TouchMoveAction::Provenance::DeliveredPointer) return;
 	const int next = _Axis(action.Position);
+	if (List() == Kind::Takes)
+	{
+		const auto dx = action.Position.X - _press.Position.X;
+		if (_horizontal || (!_columns.empty() && std::abs(dx) > _TransferThreshold))
+		{
+			_PreviewTransfer(dx);
+			_state = State::Dragging;
+			_edgeTime = 0.f;
+			if (_horizontal) return;
+		}
+		if (_depth == base::DEPTH_LOOP) return;
+	}
 	if (_state == State::Pressed && std::abs(next - _pointer) < 3) return;
 	_state = State::Dragging;
 	int travel = next - _pointer;
@@ -213,6 +280,18 @@ std::optional<MoveGesture::Request> MoveGesture::Release(const TouchAction& acti
 {
 	if (action.Touch != _press.Touch || action.Index != _press.Index || action.State != TouchAction::TOUCH_UP) return {};
 	_consumeRelease = false;
+	if (_horizontal)
+	{
+		_PreviewTransfer(action.Position.X - _press.Position.X);
+		if (_horizontal)
+		{
+			if (_transfer.Destination.expired()) { Cancel(); return {}; }
+			_request.Drop = std::move(_transfer);
+			_ClearGrip();
+			_state = State::AwaitingAcceptance;
+			return _request;
+		}
+	}
 	_ClearGrip();
 	if (!_slots->Delta()) { Cancel(); return {}; }
 	_request.Order = _slots->Current();
@@ -232,6 +311,11 @@ void MoveGesture::Cancel()
 
 void MoveGesture::_ClearGrip()
 {
+	if (_horizontal)
+	{
+		_PreviewTransfer(0);
+		std::fill(_drawn.begin(), _drawn.end(), 0.f);
+	}
 	if (const auto grip = _pressedGrip.lock()) grip->SetGestureState(GuiMoveGrip::STATE_NORMAL);
 	_pressedGrip.reset();
 }
@@ -240,6 +324,11 @@ void MoveGesture::Complete(bool accepted, GuiHud& hud)
 {
 	if (!Pending()) return;
 	_state = State::Idle;
+	if (_request.Drop)
+	{
+		_slots.reset();
+		return;
+	}
 	if (accepted && List() == Kind::Triggers)
 	{
 		// The rebuilt widgets are already indexed by the accepted order.
@@ -291,7 +380,7 @@ void MoveGesture::_Apply(GuiHud& hud, bool reset)
 
 bool MoveGesture::Advance(float elapsed, utils::Size2d viewport, GuiHud& hud)
 {
-	if (!Busy()) return false;
+	if (!Busy() || _horizontal) return false;
 	if (_state == State::Dragging)
 	{
 		const auto clip = hud.TriggerViewport();
