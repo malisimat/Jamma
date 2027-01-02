@@ -11,6 +11,7 @@
 #include "../engine/HierarchySelection.h"
 #include "../engine/SessionControl.h"
 #include "VstRackControls.h"
+#include "FxPanel.h"
 #include "PointerInteraction.h"
 #include "SceneSettingsControls.h"
 #include "GuiHud.h"
@@ -89,6 +90,8 @@ namespace gui
 		gui::RuntimeDialogs& Notices() noexcept { return _runtimeDialogs; }
 		const gui::RuntimeDialogs& Notices() const noexcept { return _runtimeDialogs; }
 		void SetFeedback(std::string text) { _quantisationFeedback = std::move(text); }
+		void SetSessionLoadStatus(std::string text)
+		{ _sessionLoadStatus = std::move(text); _sessionLoadStatusUntil.reset(); }
 
 		struct StationAccess
 		{
@@ -125,7 +128,7 @@ namespace gui
 		using KeyboardHandler = std::function<std::optional<actions::ActionResult>(KeyboardCommand, const actions::KeyAction&, bool)>;
 		actions::ActionResult OnKeyboard(actions::KeyAction action, StationAccess access, const InputPresentation& presentation,
 			bool contextual, bool suppressedKey, bool freshLearnKey, const KeyboardHandler& handleKeyboard);
-		void InitializeRacks(VstRackControls::Host host);
+		void InitializeRacks(VstRackControls::Host host, audio::AudioHost* audio = nullptr, midi::PerformanceKnobs* knobs = nullptr);
 		VstRackControls& Racks() noexcept { return *_racks; }
 		struct TakeDitchTarget { std::vector<engine::TakeRemovalRequest> Requests; std::uint64_t Revision = 0u; bool Choosing = false; };
 		TakeDitchTarget TakeDitchTargetLocked() { return std::exchange(_takeDitchTarget, {}); }
@@ -170,6 +173,8 @@ namespace gui
 		base::SelectDepth PresentationMode() const { return _viewMode; }
 		base::SelectDepth SelectionDepth() const { return _selector->CurrentSelectDepth(); }
 		std::vector<unsigned char> CurrentHover() const { return _selector->CurrentHover(); }
+		void FlushFxLocked() { if (_fx) _fx->FlushLocked(); }
+		void SelectionFxLocked() { if (_fx) { _fx->Prefer({}); _fx->SelectLocked(SelectionDepth()); } }
 		void SetSelectionDepthLocked(base::SelectDepth depth) { _selector->SetSelectDepth(depth); }
 		void OnCameraTriggerActivity() { _camera.TriggerActivity(utils::Timer::GetTime()); }
 		void OnHumanActivity() { _camera.HumanActivity(utils::Timer::GetTime()); }
@@ -181,9 +186,10 @@ namespace gui
 		void UpdateEditorUi();
 		void CloseTakeDitch() { _popupManager.Close(_takeDitchDialog); }
 		void CloseStationRemoval() { _popupManager.Close(_stationDeleteDialog); }
-		void PumpNativeControls() { _racks->Pump(); _runtimeDialogs.Pump(_popupManager, _size, _runtimeRendererReady); }
+		bool FreezeBusy() const { return _racks && _racks->FreezeBusy(); }
+		void PumpNativeControls() { _racks->Pump(); if (_fx) _fx->Pump(); _runtimeDialogs.Pump(_popupManager, _size, _runtimeRendererReady); }
         void ResetSessionEditor() { _editor->ResetSession(); _undoHistory.Clear(); }
-		void ResetRackControls() { _racks->Reset(); }
+		void ResetRackControls(bool removeVsts = true) { if (_fx) _fx->Reset(removeVsts); _racks->Reset(); }
 		void FinishRenderer() { _runtimeRendererReady = false; _runtimeDialogs.Pump(_popupManager, _size, false); }
 		void InitNoticeResources(resources::ResourceLib& resources, bool forceInit)
 		{ _runtimeRendererReady = _runtimeDialogs.InitResources(resources, forceInit); if (!_runtimeRendererReady) _runtimeDialogs.Pump(_popupManager, _size, false); }
@@ -344,6 +350,8 @@ namespace gui
 		std::string _RoutingFeedback() const;
 		std::chrono::steady_clock::time_point _rejectedRouteUntil{};
 		std::string _quantisationFeedback;
+		std::string _sessionLoadStatus;
+		std::optional<std::chrono::steady_clock::time_point> _sessionLoadStatusUntil;
 		std::shared_ptr<gui::GuiPopup> _stationDeleteDialog;
 		std::shared_ptr<gui::GuiPopup> _takeDitchDialog;
 		const std::uint64_t _sceneIdentity;
@@ -369,6 +377,8 @@ namespace gui
 		std::function<void(int)> _endRelativePointer;
 		std::function<float()> _logicalPixelScale;
 		graphics::Camera _camera;
+		std::shared_ptr<FxPanel> _fx;
+		std::weak_ptr<base::GuiElement> _paintReference;
 		std::unique_ptr<VstRackControls> _racks;
 		// Host references above and in Scene are released explicitly before Scene member destruction.
 		std::unique_ptr<midi::LoopGridEditor> _editor;

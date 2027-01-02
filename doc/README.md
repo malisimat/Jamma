@@ -1,5 +1,19 @@
 # Jamma Documentation
 
+## Launch with a specific rig
+
+```powershell
+.\Jamma.exe --rig "C:\Rigs\Stage setup.rig"
+.\Jamma.exe --jam "Set.jam" --rig "Stage setup.rig"
+```
+
+`--rig` selects a rig for this run. Without `--jam`, Jamma uses the usual startup session.
+An unreadable or invalid requested file stops startup. Rig **Save** targets the selected
+rig. Use **Set as Default** to change the startup choice explicitly.
+
+In the running app, **Load** can apply routing changes while audio is running and
+triggers are idle. If device or other startup settings differ, launch with `--rig`.
+
 ## Developer Resources
 
 - [Build and Test Guide](build.md)

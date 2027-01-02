@@ -1,4 +1,5 @@
 #pragma once
+#include "../audio/ChildSend.h"
 #include "../audio/RackMix.h"
 #include "StationLiveRacks.h"
 #include "../audio/InputHistory.h"
@@ -226,6 +227,9 @@ namespace engine
 		}
 		// Returns true if this station receives audio from a remote ninjam user.
 		// Overriding this instead of dynamic_cast keeps the audio callback path safe.
+		audio::SendGain FxSend;
+		// Scene writer only. Empty when the isolated source can reach the parent.
+		std::string ChildSendReason(const LoopTake& take, bool leaf) const;
 		virtual bool IsRemote() const noexcept { return false; }
 		bool HasPendingMembershipRackWork() const;
 		void RetireCancelledRecording(std::shared_ptr<LoopTake> take);
@@ -485,6 +489,8 @@ namespace engine
 		// remain subject to their normal thread ownership.
 		struct Material
 		{
+			mutable audio::ChildSend Sends;
+			std::vector<bool> IndependentTakes;
 			std::uint64_t Generation = 0u;
 			std::vector<std::shared_ptr<LoopTake>> OwnedLoopTakes;
 			std::vector<std::shared_ptr<const LoopTake::RenderState>> TakeRenders;

@@ -296,6 +296,16 @@ ProjectSnapshot ProjectCapture::Capture(const std::vector<std::shared_ptr<engine
 	project.MasterRecordingRate = clock->MasterRecordingPlaybackRate();
 	project.MasterPhase = clock->SampOffset() + clock->MusicalFractionAtAudioBoundary();
 	project.Beats = clock->MasterBeatsPerInterval();
+	// These processors sit downstream of the editable Station graph.
+	// Neither the global return nor Master is translated to REAPER.
+	const auto enabled = [](const audio::ProgramFx& bus) {
+		const auto rack = bus.Current();
+		return rack && rack->Enabled.load() && rack->Chain->NumPlugins() && !bus.Fault.load();
+	};
+	if (enabled(host.Master))
+		project.Omissions.emplace_back("The Master rack will be omitted. Output level and tone may change.");
+	if (enabled(host.Fx))
+		project.Omissions.emplace_back("Global FX (FX A), including its sends and return, will be omitted.");
 	ProjectMaterial material(*saved, project);
 	for (const auto& station : stations)
 		if (station && !station->IsRemote()) material.Add(*station);

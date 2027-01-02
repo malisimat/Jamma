@@ -1,4 +1,5 @@
 #include "AudioMixer.h"
+#include "ChildSend.h"
 #include "LiveInputMonitor.h"
 #include <algorithm>
 #include <cmath>
@@ -134,14 +135,27 @@ void AudioMixer::SetUnmutedLevel(double level)
 void AudioMixer::WriteBlock(const std::shared_ptr<MultiAudioSink>& dest,
 	const float* srcBuf,
 	unsigned int numSamps, const std::span<const unsigned int>* stationOutputs,
-	LiveInputMonitor* monitor, const double* target, const MixBehaviour* preparedBehaviour)
+	LiveInputMonitor* monitor, const double* target, const MixBehaviour* preparedBehaviour, const SendTap* tap)
 {
 	_ApplyFadeTargetAtAudioBoundary(target);
 	const auto* behaviour = preparedBehaviour ? preparedBehaviour : _behaviour.get();
 	if (!behaviour)
 		return;
-	const auto applyBlock = [&](const float* samples, float gain, unsigned int frames, unsigned int offset)
+	const auto applyBlock = [&](const float* samples, float gain, unsigned int frames, unsigned int offset, const float* fades = nullptr)
 	{
+		if (tap && dest)
+		{
+			if (stationOutputs)
+				for (auto bus : *stationOutputs) tap->Write(bus, samples, gain, frames, offset, fades);
+			else if (const auto* wire = dynamic_cast<const WireMixBehaviour*>(behaviour))
+				for (auto bus : wire->Outputs()) tap->Write(bus, samples, gain, frames, offset, fades);
+			else if (const auto* pan = dynamic_cast<const PanMixBehaviour*>(behaviour))
+			{
+				const auto levels = pan->Levels();
+				for (unsigned bus = 0; bus < levels.size(); ++bus)
+					tap->Write(bus, samples, gain, frames, offset, fades, levels[bus]);
+			}
+		}
 		if (stationOutputs) MergeMixBehaviour::ApplyToChannels(dest, *stationOutputs, samples, gain, frames, offset);
 		else behaviour->ApplyBlock(dest, samples, gain, frames, offset);
 	};
@@ -181,11 +195,11 @@ void AudioMixer::WriteBlock(const std::shared_ptr<MultiAudioSink>& dest,
 			{
 				const auto gain = static_cast<float>(_fade->Current());
 				scaled[i] = srcBuf[offset + i] * gain;
-				if (monitor) gains[i] = gain;
+				if (monitor || tap) gains[i] = gain;
 				_fade->Next();
 				peak = std::max(peak, std::abs(scaled[i]));
 			}
-			applyBlock(scaled, 1.0f, count, offset);
+			applyBlock(scaled, 1.0f, count, offset, gains);
 			if (monitor) monitor->MixBus(gains, 1.0f, count, offset);
 			offset += count;
 		}

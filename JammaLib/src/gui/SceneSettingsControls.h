@@ -19,6 +19,7 @@
 namespace ninjam { enum class NinjamLocalTempoState : std::uint8_t; }
 namespace audio { struct AsioInventory; enum class OutputRecordingMode; }
 
+
 namespace gui
 {
 	// Optional exclusive choice: the radio's unused index represents pass-through.

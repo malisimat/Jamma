@@ -132,6 +132,7 @@ namespace engine
 		void CloseMidi();
 		void CloseAudio() override;
 		void ToggleAudioPause(StationAccess access, const Effects& effects);
+		bool EditProgramFx(const std::function<bool()>& edit, const Effects& effects);
 		void StartPreparedSessionAudio(StationAccess access, const Effects& effects);
 		void SetOutputRecording(bool start);
 		void SetOutputRecordingMode(audio::OutputRecordingMode mode);
@@ -210,6 +211,7 @@ namespace engine
 		void RequestBoundary(io::IoInputSubsystem& input, std::uint64_t revision);
 		bool TryAcquireBoundary(io::IoInputSubsystem& input);
 		bool PauseAudio(audio::AudioHost& audio, std::string& error);
+		void _SettleProgramRacks(StationAccess access);
 		bool _InitInputs(bool generatedRig, bool refreshMidiOnly = false);
 		bool _ResumePausedAudio(audio::AudioHost::QuiescenceState& state, StationAccess access, std::string& error);
 		AudioRestoration RestoreAudio(audio::AudioHost& audio, std::string& error);
@@ -265,6 +267,7 @@ namespace engine
 			std::chrono::milliseconds DefaultDuration{};
 		};
 		std::future<SavePublicationResult> _savePublication;
+		std::uint64_t _saveSession = 0;
 		std::chrono::steady_clock::time_point _saveHoldStarted{};
 		std::chrono::milliseconds _saveSnapshotDuration{};
 		bool _panelLoadRequested = false;

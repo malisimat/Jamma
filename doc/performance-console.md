@@ -62,8 +62,8 @@ clears this in-memory history.
 
 In **Timing** settings, choose a **Recording mode**, then click **Record Output**.
 
-- **Stereo performance** records DAC 1 and 2 with the routed live monitor mix.
-- **All device channels** records every active DAC and mixes in the raw ADC channels with latency alignment. Extra ADC channels wrap across the available DAC channels.
+- **Stereo performance** records DAC 1 and 2 after Master and click, including the processed monitor mix once.
+- **All device channels** records every active DAC before direct monitoring on higher channels. It includes each input once. While any monitor route to DAC 1 or 2 has nonzero gain, you hear the processed monitor mix. On frames where all those routes have zero gain, the recorder mixes in the latency-aligned raw input. This includes unmonitored inputs and inputs routed only to higher DAC channels. Extra ADC channels wrap across the available DAC channels.
 
 Click **Stop Recording** and wait for the saved path in the recording status.
 Recordings are floating-point WAV files in the Windows Music folder under
@@ -102,8 +102,8 @@ outside the console; the loop editor consumes contextual key input.
 | **PageUp** / **PageDown** | Increase/decrease MIDI channel override, clamped from unchanged through 1–16 |
 | Hold **PageUp+PageDown** | Reset MIDI channel override to unchanged |
 | Hold **Insert** | Record MIDI/plugin automation while held |
-| **Ctrl+Shift+L** | Toggle MIDI CC learn; move the desired CC |
-| **Ctrl+Shift+W** | Wire the learned CC to the last touched VST parameter on the targeted MIDI loop's selected automation lane |
+| **Ctrl+W** | Wire the last parameter or strip send to the next eligible MIDI CC. Repeat to cancel while waiting, before submission |
+| **Ctrl+Alt+W** | Restore wiring from the last successful JAM save or load |
 | **Ctrl+Shift+X** | Clear that automation lane |
 | **Ctrl+Shift+[** / **Ctrl+Shift+]** | Previous/next automation lane, wrapping at the ends |
 
@@ -299,6 +299,40 @@ In a rack router, drag between an input and output to toggle their connection.
 Rack MIDI channel buttons choose allowed channels independently of the global
 channel override.
 
+Open the bottom **Global FX / Master** panel and drag **Master out** to adjust
+all DAC channels together, from mute to 0 dB. In narrow windows the label
+shortens to **Out**. Double-click to restore 0 dB.
+The fader follows the Master rack, click and direct monitoring. It leaves
+recordings and NINJAM sends unchanged. **Loading a JAM replaces the output
+level immediately**, even if you muted the previous JAM. Older files without
+a saved level start at unity (0 dB). An older Jamma build may ignore the saved
+level and play at unity, and a resave there can lose that setting.
+Turn down your hardware monitor before
+switching sessions if you need the output to stay quiet.
+The horizontal meters below the fader show post-fader peaks on DAC 1 (top)
+and DAC 2 (bottom), with a brief peak hold.
+
+Pointer moves on the same send between two display updates use the last
+position. Insert records one applied movement for that update. Hardware CCs
+retain their individual timestamps. After an input overflow, check the level
+and the recorded lane. Jamma can recover the latest absolute position live,
+but lost movements and relative steps cannot be reconstructed.
+
+New Global FX and Master racks start enabled. **Shift-click a plugin slot** in
+either rack to toggle the whole rack on/off; bypassed slots turn grey and show
+**[bypassed]**, but remain clickable. A plain click opens the editor and
+**Alt-click** removes the slot. Bypass remains in effect when editing a rack or
+restoring a saved JAM. A plugin's meters can keep moving while its rack is
+bypassed because it continues processing input for a smooth return to wet audio.
+
+If a saved rack cannot load or the device rejects its format, Jamma keeps
+the slots and saved state and tries to play without that rack. Check the
+status bar and console. **A parked Master provides no limiting or other
+processing.** If both racks fit separately but exceed the combined delay
+budget, Jamma keeps Master and parks FX A. With stereo output available,
+click a missing slot to relink it or Alt-click to remove that slot. Repair
+all missing slots before adding another effect.
+
 Click panel handles to expand/collapse and Audio/MIDI/Timing/File to switch
 settings. Wheel and scroll bars browse overflowing panels. Numeric fields accept
 digits. Drag with the I-beam pointer to select text. Hold **Alt** for the
@@ -424,6 +458,8 @@ replacement for that slot. Cancelling the picker leaves the rack unchanged.
 Alt-click a content slot to remove it immediately, including a pending load;
 the surviving slots keep their identities and state. The bottom **+** remains.
 Long stacks scroll within the rack.
+
+For [Station send wiring](midi-trigger-mapping.md#performance-controls), press **Ctrl+W** with nothing selected to follow selection. Select one or more Stations first to keep a fixed target. Save the rig after adding a new physical control.
 
 The MIDI channel grid (revealed by toggling the expander button to the left of the master fader) controls the MIDI channels that a station listens to for live MIDI sources, and how they are wired. Also affects recorded MIDI playback
 when no separate recorded output route is set. Enabled unwired

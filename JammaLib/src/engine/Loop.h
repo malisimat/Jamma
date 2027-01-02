@@ -1,6 +1,7 @@
 #pragma once
 #include "../vst/ChildRackState.h"
 #include "../audio/InputHistory.h"
+#include "../audio/ChildSend.h"
 #include "../audio/PlaybackRate.h"
 
 // Audio recording/playback entity within a LoopTake; owns its buffers, logical
@@ -71,6 +72,7 @@ namespace engine
 		public base::AudioSink
 	{
 	public:
+		audio::SendGain FxSend;
 		enum LoopPlayState
 		{
 			STATE_INACTIVE,
@@ -138,7 +140,8 @@ namespace engine
             std::uint32_t trigger = 0u, std::int64_t delay = 0, unsigned int channel = 0u,
 			vst::VstChain* preparedChain = nullptr, bool usePreparedChain = false,
 			const SourceReadTrajectory* sourceTrajectory = nullptr, audio::PlaybackDelay* rackOutputDelay = nullptr,
-			bool parentPrinted = false, const double* gainTarget = nullptr, const RenderRoute* route = nullptr);
+			bool parentPrinted = false, const double* gainTarget = nullptr,
+			const RenderRoute* route = nullptr, audio::ChildSend::Buffer* parentSend = nullptr);
 		virtual void EndMultiPlay(unsigned int numSamps) override;
 		// Audio boundary only. All readers replay the same immutable block; only
 		// EndMultiPlay commits the fractional source phase.
@@ -295,13 +298,13 @@ namespace engine
 			return (index + length - constants::MaxLoopFadeSamps) % length;
 		}
 		double FractionalBodyPlayIndex() const noexcept { return BodyPlayIndex() + _playbackFraction; }
-		void SetBodyPlayIndex(unsigned long index) noexcept
+		void SetBodyPlayIndex(unsigned long index, double fraction = 0.0) noexcept
 		{
 			const auto length = _loopLength.load(std::memory_order_relaxed);
 			if (length == 0ul)
 				return;
 			_playIndex.store(constants::MaxLoopFadeSamps + (index % length), std::memory_order_relaxed);
-			_playbackFraction = 0.0;
+			_playbackFraction = fraction;
 		}
 		void EndRecording();
 		// Capture cursor uses signed physical storage coordinates. Configure before

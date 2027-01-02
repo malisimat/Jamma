@@ -187,12 +187,15 @@ bool Vst2Plugin::_OpenEffect(const std::wstring& path)
 			_name = "(unknown vst2)";
 	}
 
-	// Host-owned callback pointer; plugins retain effect->user for their state.
-	_effect->resvd2 = reinterpret_cast<VstIntPtr>(this);
-	if (!_audioProcessingSupported) return true;
+	if (!_audioProcessingSupported)
+	{
+		_effect->resvd2 = reinterpret_cast<VstIntPtr>(this);
+		return true;
+	}
 
+	_preparedInputs = _effect->numInputs;
 	_outputChannels = (std::max)(1, static_cast<int32_t>(_effect->numOutputs));
-	_inputChannels = (std::max)((std::max)(1, static_cast<int32_t>(_effect->numInputs)), _outputChannels);
+	_inputChannels = (std::max)(_preparedInputs, _outputChannels);
 
 	// Pre-allocate channel pointer arrays and scratch buffers so ProcessBlock
 	// never touches the heap.
@@ -212,7 +215,24 @@ bool Vst2Plugin::_OpenEffect(const std::wstring& path)
 		_outputChannelPtrs[static_cast<size_t>(c)] =
 			_outputScratchStorage.data() + static_cast<size_t>(c) * constants::MaxBlockSize;
 
+	_declaredInputs.store(_preparedInputs, std::memory_order_release);
+	// Host-owned callback pointer; plugins retain effect->user for their state.
+	_effect->resvd2 = reinterpret_cast<VstIntPtr>(this);
 	return true;
+}
+
+bool Vst2Plugin::_PublishAudioConfiguration(const AEffect& effect) noexcept
+{
+	if (!_audioProcessingSupported) return false;
+	const auto inputs = effect.numInputs;
+	const auto outputs = _midiOnly ? 0 : _outputChannels;
+	const bool fits = inputs >= 0 && inputs <= _preparedInputs && effect.numOutputs == outputs;
+	// The plug-in owns its SDK fields. Copy delay at lifecycle boundaries
+	// and on the notifying thread, so audio admission only reads host state.
+	if (fits) _latencySamples.store(_midiOnly ? 0 : (std::max)(-1, static_cast<int>(effect.initialDelay)),
+		std::memory_order_release);
+	_declaredInputs.store(fits ? inputs : -1, std::memory_order_release);
+	return fits;
 }
 #endif
 
@@ -288,7 +308,7 @@ bool Vst2Plugin::Load(const std::wstring& path,
 	}
 
 	for (int32_t input = 0; input < _effect->numInputs; ++input)
-		_effect->dispatcher(_effect, effConnectInput, input, 1, nullptr, 0.0f);
+		_effect->dispatcher(_effect, effConnectInput, input, input < _requestedChannels ? 1 : 0, nullptr, 0.0f);
 
 	for (int32_t output = 0; output < _effect->numOutputs; ++output)
 		_effect->dispatcher(_effect, effConnectOutput, output, 1, nullptr, 0.0f);
@@ -318,9 +338,25 @@ bool Vst2Plugin::Load(const std::wstring& path,
 			static_cast<VstIntPtr>(kVstProcessPrecision32), nullptr, 0.0f);
 	}
 
+	_controlNames.clear();
+	if (_effect->getParameter && _effect->setParameter && _effect->numParams > 0 && _effect->numParams <= 65536)
+	{
+		_controlNames.resize(_effect->numParams);
+		for (int index = 0; index < _effect->numParams; ++index)
+		{
+			if (!_effect->dispatcher(_effect, effCanBeAutomated, index, 0, nullptr, 0.f)) continue;
+			char label[256]{};
+			_effect->dispatcher(_effect, effGetParamName, index, 0, label, 0.f);
+			label[255] = 0;
+			_controlNames[index] = label;
+		}
+	}
+	PrepareControlValues(_controlNames.size());
+
 	// 4. Start the effect (resume).
 	_effect->dispatcher(_effect, effMainsChanged, 0, 1, nullptr, 0.0f);
 	_effect->dispatcher(_effect, effStartProcess, 0, 0, nullptr, 0.0f);
+	_PublishAudioConfiguration(*_effect);
 	_isActivated.store(true, std::memory_order_release);
 
 	_isLoaded = true;
@@ -343,6 +379,7 @@ bool Vst2Plugin::ReconfigureAudioFormat(float sampleRate, unsigned int blockSize
 	_effect->dispatcher(_effect, effSetBlockSize, 0, static_cast<VstIntPtr>(blockSize), nullptr, 0.0f);
 	_effect->dispatcher(_effect, effMainsChanged, 0, 1, nullptr, 0.0f);
 	_effect->dispatcher(_effect, effStartProcess, 0, 0, nullptr, 0.0f);
+	_PublishAudioConfiguration(*_effect);
 	return true;
 }
 
@@ -380,6 +417,8 @@ void Vst2Plugin::Unload()
 		_moduleHandle = nullptr;
 	}
 #endif
+	_controlNames.clear();
+	PrepareControlValues(std::size_t{0});
 
 	_isLoaded = false;
 	_audioProcessingSupported = true;
@@ -391,6 +430,9 @@ void Vst2Plugin::Unload()
 	_isEditorOpen.store(false, std::memory_order_release);
 	_inputChannels = 0;
 	_outputChannels = 0;
+	_preparedInputs = 0;
+	_declaredInputs.store(-1, std::memory_order_release);
+	_latencySamples.store(0, std::memory_order_release);
 }
 
 void Vst2Plugin::ProcessBlock(float* monoBuf, int32_t numSamples) noexcept
@@ -403,6 +445,33 @@ void Vst2Plugin::ProcessBlockStereo(float* leftBuf, float* rightBuf, int32_t num
 {
 	float* buffers[] = { leftBuf, rightBuf };
 	_ProcessAudioBlock(buffers, 2, numSamples, BlockLayout::Stereo);
+}
+
+bool Vst2Plugin::ResolveControl(std::uint32_t id, unsigned int& index) const noexcept
+{
+	index = id;
+	return id < _controlNames.size() && !_controlNames[id].empty();
+}
+
+std::optional<IVstPlugin::Control> Vst2Plugin::Describe(std::uint32_t id) const
+{
+#ifdef JAMMA_VST2_ENABLED
+	PluginCallGuard guard(*this);
+	unsigned int index = 0;
+	if (guard && _effect && ResolveControl(id, index))
+		return Control{id, _controlNames[id], "vst2/" + std::to_string(_effect->uniqueID) + "/" + std::to_string(_effect->numParams)};
+#endif
+	return {};
+}
+
+bool Vst2Plugin::StereoEffect() const noexcept
+{
+#ifdef JAMMA_VST2_ENABLED
+	return Role() == RenderRole::Effect && _requestedChannels >= 2 && _outputChannels == 2 &&
+		_declaredInputs.load(std::memory_order_acquire) >= 2;
+#else
+	return false;
+#endif
 }
 
 void Vst2Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannels, int32_t numSamples) noexcept
@@ -430,20 +499,29 @@ void Vst2Plugin::_ProcessAudioBlock(float* const* buffers, int32_t channels,
 		return;
 	if (_inputChannelPtrs.empty() || _outputChannelPtrs.empty())
 		return;
+	const auto inputs = _declaredInputs.load(std::memory_order_acquire);
+	if (inputs < 0) return;
 
-	if (layout == BlockLayout::Stereo && (_midiOnly || _inputChannels != 2 || _outputChannels != 2))
+	if (layout == BlockLayout::Stereo && (_midiOnly || _inputChannels < 2 || _outputChannels != 2))
 	{
 		// The fallback uses the left input once. A MIDI-only processor leaves both audio channels intact.
 		const bool copyToRight = !_midiOnly;
 		ProcessBlock(buffers[0], samples);
-		if (copyToRight)
+		if (copyToRight && _lastMidiBlockProcessed)
 			std::copy(buffers[0], buffers[0] + samples, buffers[1]);
 		return;
 	}
 
 	const bool mono = layout == BlockLayout::Mono;
 	if (mono)
-		CopyMonoToInputBuffers(buffers[0], samples, _inputChannels, _inputChannelPtrs.data());
+	{
+		// A mono source may feed both main stereo inputs, but auxiliary
+		// pins on a stereo effect remain disconnected and silent.
+		const auto mainInputs = _outputChannels == 2 ? std::min(2, _inputChannels) : _inputChannels;
+		CopyMonoToInputBuffers(buffers[0], samples, mainInputs, _inputChannelPtrs.data());
+		for (auto channel = mainInputs; channel < _inputChannels; ++channel)
+			std::fill_n(_inputChannelPtrs[channel], samples, 0.f);
+	}
 	else
 		CopyMultiToInputBuffers(buffers, channels, samples, _inputChannelPtrs.data(), _inputChannels);
 
@@ -451,11 +529,12 @@ void Vst2Plugin::_ProcessAudioBlock(float* const* buffers, int32_t channels,
 		std::fill_n(_outputChannelPtrs[static_cast<std::size_t>(channel)], samples, 0.0f);
 
 	_clearfp();
-	ProcessReplacing(samples);
-	_lastMidiBlockProcessed = true;
+	const bool processed = ProcessReplacing(samples, inputs);
 	_midiEvents.Clear();
 	_midiEventBlock.numEvents = 0;
 	_sampleFramePosition.fetch_add(samples, std::memory_order_relaxed);
+	if (!processed || _declaredInputs.load(std::memory_order_acquire) != inputs) return;
+	_lastMidiBlockProcessed = true;
 
 	if (_midiOnly) return;
 	if (mono)
@@ -583,15 +662,22 @@ bool Vst2Plugin::TrySendMidiEvent(const midi::MidiEvent& event,
 }
 
 #ifdef JAMMA_VST2_ENABLED
-void Vst2Plugin::ProcessReplacing(int32_t numSamples) noexcept
+bool Vst2Plugin::ProcessReplacing(int32_t numSamples, int32_t inputs) noexcept
 {
 	BeginGeneratedMidi();
 	_captureMidiSamples = numSamples;
 	DispatchPendingMidiEvents();
+	// effProcessEvents may synchronously notify a new pin layout.
+	if (_declaredInputs.load(std::memory_order_acquire) != inputs)
+	{
+		_captureMidiSamples = 0;
+		return false;
+	}
 	_effect->processReplacing(_effect,
 		_midiOnly ? nullptr : _inputChannelPtrs.data(),
 		_midiOnly ? nullptr : _outputChannelPtrs.data(), numSamples);
 	_captureMidiSamples = 0;
+	return true;
 }
 
 VstIntPtr Vst2Plugin::CapturePluginMidi(const VstEvents* events) noexcept
@@ -650,9 +736,7 @@ bool Vst2Plugin::OpenEditor(HWND parentHwnd)
 	if (_isEditorOpen.load(std::memory_order_acquire))
 		return true;
 
-	if (_effect->getParameter)
-		for (auto i = 0; i < _effect->numParams; ++i)
-			ObserveParameter(i, _effect->getParameter(_effect, i), false);
+	RefreshControlValues();
 
 	// Restore our GL render context after the plugin builds its editor — some
 	// plugins make their own context current during effEditOpen.
@@ -661,6 +745,7 @@ bool Vst2Plugin::OpenEditor(HWND parentHwnd)
 	_effect->dispatcher(_effect, effEditOpen, 0, 0,
 		reinterpret_cast<void*>(parentHwnd), 0.0f);
 	_editorParentHwnd.store(parentHwnd, std::memory_order_release);
+	_editorThreadId.store(GetCurrentThreadId());
 	_isEditorOpen.store(true, std::memory_order_release);
 
 	ERect* eRect = nullptr;
@@ -847,7 +932,16 @@ VstIntPtr __cdecl Vst2Plugin::HostCallback(AEffect* effect,
 		// Do not feed the value back through setParameter here: the plugin already
 		// changed its own parameter state before calling audioMasterAutomate.
 		self->ObserveParameter(static_cast<unsigned int>(index), opt, true);
-		PublishLastTouchedParameter(self, static_cast<unsigned int>(index), opt);
+		if (self->_isEditorOpen.load() && GetCurrentThreadId() == self->_editorThreadId.load() &&
+			GetCurrentThreadId() != self->_audioThreadId.load() && index >= 0 && std::isfinite(opt))
+		{
+			const auto window = self->_editorParentHwnd.load();
+			if (window && IsWindowVisible(window) && GetForegroundWindow() == GetAncestor(window, GA_ROOT))
+			{
+				self->EditorGesture(static_cast<unsigned int>(index));
+				PublishLastTouchedParameter(self, static_cast<unsigned int>(index), opt);
+			}
+		}
 		return 0;
 	case audioMasterBeginEdit:
 	case audioMasterEndEdit:
@@ -855,6 +949,11 @@ VstIntPtr __cdecl Vst2Plugin::HostCallback(AEffect* effect,
 		// through audioMasterAutomate; publishing here (with no value supplied)
 		// would clobber the real automation value with a spurious one.
 		return 1;
+	case audioMasterIOChanged:
+		// Latency may change with an editor stage or lookahead setting. The
+		// program racks adopt it at the next audio boundary. Audio-pin growth
+		// still needs a new prepared instance; never resize scratch here.
+		return effect && self->_PublishAudioConfiguration(*effect) ? 1 : 0;
 	case audioMasterUpdateDisplay:
 		if (self->_isEditorOpen.load(std::memory_order_acquire))
 		{
@@ -1065,6 +1164,7 @@ bool Vst2Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
 
 				char programName[kVstMaxProgNameLen + 1] = {};
 				_effect->dispatcher(_effect, effGetProgramNameIndexed, 0, -1, programName, 0.0f);
+				_PublishAudioConfiguration(*_effect);
 				return true;
 			}
 		}
@@ -1122,6 +1222,7 @@ bool Vst2Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
 			_effect->setParameter(_effect, i, v);
 		}
 	}
+	_PublishAudioConfiguration(*_effect);
 	return true;
 #else
 	(void)blob;
@@ -1144,5 +1245,30 @@ void Vst2Plugin::SendMidiPanicImmediately() noexcept
 		event.midiData[1] = 123;
 		_midiEvents.Append(event, true);
 	}
+#endif
+}
+
+void Vst2Plugin::RefreshControlValues()
+{
+#ifdef JAMMA_VST2_ENABLED
+	if (!_effect) return;
+	if (_effect->getParameter)
+		for (auto i = 0; i < _effect->numParams; ++i)
+			ObserveParameter(i, _effect->getParameter(_effect, i), false);
+#endif
+}
+
+std::string Vst2Plugin::ProgramClass() const
+{
+#ifdef JAMMA_VST2_ENABLED
+	if (_effect) return "vst2/" + std::to_string(_effect->uniqueID) + "/" + std::to_string(_effect->numParams);
+#endif
+	return {};
+}
+
+void Vst2Plugin::RefreshControlValue(std::uint32_t id)
+{
+#ifdef JAMMA_VST2_ENABLED
+	if (_effect && _effect->getParameter) ObserveParameter(id, _effect->getParameter(_effect, id), false);
 #endif
 }

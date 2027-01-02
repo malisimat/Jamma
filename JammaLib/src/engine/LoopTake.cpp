@@ -13,6 +13,7 @@
 #include <fstream>
 #include <limits>
 #include <thread>
+#include <set>
 
 #include "../graphics/MidiModel.h"
 #include "../io/NativeMidiSidecar.h"
@@ -176,6 +177,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 	auto take = std::make_shared<LoopTake>(takeParams, mixerParams);
 	take->SetGroupMutedAudio(takeStruct.Muted); // Restore only this owner, without child fanout.
 	take->_vstRack.RestoreCapturedMidiStreamId(std::move(takeStruct.CapturedMidiStreamId));
+	take->FxSend.SeedAfterDrain(takeStruct.FxSend);
 	take->RestoreRecordingPlaybackRate(takeStruct.RecordingPlaybackRate);
 	take->_recordingBaselinePacked.store((static_cast<std::uint64_t>(takeStruct.RecordingMasterLengthSamps) << 32u)
 		| takeStruct.RecordingBeatsPerInterval, std::memory_order_release);
@@ -309,7 +311,7 @@ std::optional<std::shared_ptr<LoopTake>> LoopTake::FromFile(LoopTakeParams takeP
 				midi::AutomationMapping::MakeMatchKey(lane.Channel, lane.Controller);
 			restoredLane.TargetParameterIndex = lane.TargetParameterIndex;
 			restoredLane.SavedTarget = {lane.TargetScope, lane.TargetPluginId,
-				lane.TargetPluginIndex, lane.TargetLoopIndex};
+				lane.TargetPluginIndex, lane.TargetLoopIndex, lane.ParameterClass, lane.ParameterName, lane.NativeParameter};
 			restoredLane.PointCount = lane.Points.size();
 			for (std::size_t pointIndex = 0u; pointIndex < lane.Points.size(); ++pointIndex)
 				restoredLane.Points[pointIndex] = { static_cast<float>(lane.Points[pointIndex].Fraction),
@@ -770,10 +772,19 @@ double LoopTake::_MidiSourceProgressAtFrame(unsigned int frame) const noexcept
 {
 	if (!_hasPlaybackRateBlock) return frame;
 	frame = (std::min)(frame, _playbackRateBlock.Frames);
-	if (!_midiProgressFrame || *_midiProgressFrame != frame)
+	if (_playbackRateBlock.IsConstant()) return _playbackRateBlock.Advance(frame);
+	// Continue the same recurrence for successive automation edges. A
+	// different reader may rewind within this block, so restart on demand.
+	if (!_midiProgressFrame || frame < *_midiProgressFrame)
 	{
-		_midiProgress = _playbackRateBlock.Advance(frame);
-		_midiProgressFrame = frame;
+		_midiProgressCursor.emplace(_playbackRateBlock.Cursor());
+		_midiProgressFrame = 0;
+		_midiProgress = 0.0;
+	}
+	while (*_midiProgressFrame < frame)
+	{
+		_midiProgress += _midiProgressCursor->Next();
+		++*_midiProgressFrame;
 	}
 	return _midiProgress;
 }
@@ -971,8 +982,19 @@ void LoopTake::BeginCaptureAudioBoundary(std::uint64_t deviceSample,
 		{
 			loop->SetTriggerCaptureCursor(cursor);
 			if (preparation != CapturePlaybackPreparation::None && loop->LoopLength() > 0)
-				loop->SetBodyPlayIndex(_NormalizeLoopIndex(contentPosition
-					+ _captureOutputAdvance.load(std::memory_order_relaxed), loop->LoopLength()));
+			{
+				const auto advance = _captureOutputAdvance.load(std::memory_order_relaxed);
+				// Bounce measured the heard interval on the source ruler at
+				// admission. Preserve that anchor through rate changes and ramps.
+				if (_captureUsesRateMapping && _captureOutputLatencyProgress && sourcePosition)
+				{
+					const auto position = *sourcePosition + *_captureOutputLatencyProgress;
+					const auto whole = std::floor(position);
+					loop->SetBodyPlayIndex(_NormalizeLoopIndex(static_cast<long long>(whole), loop->LoopLength()),
+						position - whole);
+				}
+				else loop->SetBodyPlayIndex(_NormalizeLoopIndex(contentPosition + advance, loop->LoopLength()));
+			}
 		}
     publishPhase();
 }
@@ -1103,13 +1125,21 @@ bool LoopTake::ConfigureRecordedPlaybackCompensation(
 			static_cast<unsigned int>(std::max(0, leaf)), prepared, index);
 		if (!delay || !loop->ConfigureRecordedPlaybackDelay(*delay)) return false;
 	}
+	if (prepared && !state->Loops.empty())
+	{
+		// Loop output already passed its material and inherited leaf delay.
+		// Reproduce only the skipped Take chain and inherited Take output pad.
+		const auto pad = prepared->OutputDelay ?
+			referenceLatencySamps - stationLatencySamps - prepared->OutputPathLatencySamps : 0u;
+		prepared->Sends.Prepare(state->AudioBuffers.size(), own + pad, own);
+	}
 	return true;
 }
 
 void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	const std::shared_ptr<base::BounceWriter> bounceWriter,
 	int indexOffset,
-	unsigned int numSamps, const audio::DacRenderContext* dac, const RenderState* prepared, bool parentPrinted)
+	unsigned int numSamps, const audio::DacRenderContext* dac, const RenderState* prepared, bool parentPrinted, audio::ChildSend::Buffer* parentSend, bool independent)
 {
 	if (_captureCancelled.load(std::memory_order_acquire))
 	{
@@ -1169,6 +1199,10 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		&& prepared->Chain->Freeze().Layout().SeparateInput;
 	const bool covered = parentPrinted || (!separate && !bounceWriter && prepared && prepared->Chain && prepared->Chain->Freeze().Frozen());
 	const auto& mix = state->Mix->Read();
+	auto* fx = parentSend && !bounceWriter && !parentPrinted && !provisional ? parentSend->Fx : nullptr;
+	const bool hidden = prepared && prepared->Chain && prepared->Chain->Freeze().Active() && !separate;
+	auto children = prepared && fx && !hidden && prepared->IndependentLoops ? prepared->Sends.Begin(fx, numSamps,
+		prepared->Chain ? static_cast<unsigned>(std::max(0, prepared->Chain->GetLatencySamples())) : 0u) : audio::ChildSend::Lease{};
     for (auto i = 0u; i < state->Loops.size(); ++i)
         if (const auto& loop = state->Loops[i])
             loop->WriteBlock(loopDest, bounceWriter, indexOffset, numSamps, provisional ? dac : nullptr,
@@ -1176,7 +1210,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
                 provisional ? state->RecordInputChannels[i] : 0u,
 				prepared ? prepared->LoopChains[i].get() : nullptr, prepared != nullptr, nullptr,
 				prepared && prepared->LoopOutputDelays[i] && !prepared->LoopOutputDelays[i]->empty()
-					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered, mix.Target(i), &state->LoopRoutes[i]);
+					? prepared->LoopOutputDelays[i]->front().get() : nullptr, covered, mix.Target(i), &state->LoopRoutes[i], children.get());
 	if (IsMuted())
 		for (const auto& loop : state->Loops)
 			if (loop) loop->ClearRecordedPlaybackDelay();
@@ -1316,6 +1350,7 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 
 	if (!separate) processBus();
 
+	const bool ownSend = fx && independent && fx->BeginSource(FxSend);
 	for (auto i = 0u; i < channelCount; i++)
 	{
 		auto* scratch = state->VstBlockPtrs[i];
@@ -1334,8 +1369,10 @@ void LoopTake::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		}
 
 		const auto outputs = std::span<const unsigned>{(*mix.Outputs)[i]};
+		const audio::SendTap tap{fx, parentSend, children ? children->Output(i) : nullptr, masterLevel, ownSend};
 		state->OutputMixers[i]->WriteBlock(dest, scratch, sampsToRead, &outputs, nullptr,
-			AuditionExcludedAudio ? &audio::AudioMixer::Silence : nullptr);
+			AuditionExcludedAudio ? &audio::AudioMixer::Silence : nullptr, nullptr,
+			ownSend || tap.Children ? &tap : nullptr);
 	}
 
 	_masterMixer->UpdateVu(masterPeak, sampsToRead);
@@ -1384,7 +1421,7 @@ void LoopTake::ProcessActiveBounce(int sourceOffset, unsigned int numSamps)
 	auto target = MultiAudioSink::shared_from_this();
 	auto destinationState = _BorrowAudioState();
 	auto sourceState = sourceTake->_BorrowAudioState();
-	if (!destinationState || !sourceState) return;
+	if (!destinationState || !sourceState || destinationState->Loops.empty() || sourceState->Loops.empty()) return;
 	std::array<double, constants::MaxBlockSize> sourcePositions;
 	double progress = 0.0;
 	if (_captureUsesRateMapping)
@@ -4383,6 +4420,7 @@ GuiRackParams LoopTake::_GetRackParams(utils::Size2d size)
 {
 	GuiRackParams rackParams;
 	rackParams.EnableVstControl = true;
+	rackParams.FxSends = GuiRackParams::Sends::TakeAndLoops;
 	rackParams.EnableVstRack = true;
 	rackParams.EnableVstRackMidiRouting = true;
 	rackParams.Position = { 0, 0 };
@@ -5197,9 +5235,24 @@ std::shared_ptr<const LoopTake::RenderState> LoopTake::PrepareRenderState(std::s
 			state->OutputPathLatencySamps = std::max(state->OutputPathLatencySamps,
 				takeDryPath + static_cast<unsigned int>(chain.GetLatencySamplesFrom(index)));
 	};
+	// Wire replaces earlier material on a bus. A repeated wire or a wire
+	// following a mixed source cannot be isolated by an additive child sum.
+	std::set<unsigned> written;
 	if (state->Audio)
 		for (const auto& loop : state->Audio->Loops)
 		{
+			if (const auto& wiring = state->Audio->LoopRoutes[state->LoopChains.size()].Wiring)
+			{
+				const auto mix = wiring->GetParams();
+				if (const auto* pan = std::get_if<audio::PanMixBehaviourParams>(&mix))
+				{
+					for (unsigned i = 0; i < pan->ChannelLevels.size(); ++i)
+						if (pan->ChannelLevels[i]) written.insert(i);
+				}
+				else if (const auto* wire = std::get_if<audio::WireMixBehaviourParams>(&mix))
+					for (auto bus : wire->Channels)
+						if (!written.insert(bus).second) state->IndependentLoops = false;
+			}
 			state->LoopChains.push_back(loop ? loop->PreparedVstChain() : nullptr);
 			const auto leafDelay = delayFor(state->LoopChains.back());
 			state->LoopOutputDelays.push_back(leafDelay ? leafDelay->Compensation : nullptr);

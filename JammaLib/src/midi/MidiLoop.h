@@ -96,6 +96,8 @@ namespace midi
 		std::string PluginId;
 		unsigned int PluginIndex = 0u;
 		unsigned int LoopIndex = 0u;
+		std::string Class, Name;
+		unsigned int NativeId = 0;
 	};
 
 	// Metadata describing how a CC controller is wired to a hosted plugin
@@ -152,6 +154,8 @@ namespace midi
 		// display stay bounded by the same predictable limit.
 		static constexpr std::size_t MaxPoints = 512u;
 
+		// A retired route must not read a reused slot's new point set.
+		std::atomic<std::uint64_t> Binding{0};
 		AutomationMapping Mapping;
 		// Serialized point/mapping writers only. Never dereference stale UI observers.
 		void ResolveTarget(const std::shared_ptr<vst::IVstPlugin>& plugin);
@@ -159,6 +163,8 @@ namespace midi
 		std::weak_ptr<vst::IVstPlugin> ResolvedTarget;
 		unsigned int ResolvedParameter = 0u;
 		bool Rebound = false;
+		std::uint64_t Gesture = 0;
+		double LastFrame = 0;
 		struct PointSet
 		{
 			std::array<std::pair<float, float>, MaxPoints> Points{}; // (frac, value)
@@ -185,6 +191,10 @@ namespace midi
 		void Edit(float frac, float value, float sampleRate, std::uint32_t loopLengthSamps,
 			std::optional<OverwriteWindow> window = std::nullopt) noexcept;
 		bool ClearPoints() noexcept;
+		// Performance recording preserves distinct adjacent frames, unlike
+		// the editor's merge window. Only replace the performed interval.
+		std::shared_ptr<const PointSet> StageFrame(double frame, unsigned length, float value, std::optional<double> previous) const;
+		bool RecordFrame(double frame, unsigned length, float value, std::optional<double> previous);
 
 		// Advances the cursor within a single borrowed point set. Empty lanes
 		// yield zero. A failed bounded borrow leaves the cursor and parameter alone.

@@ -76,18 +76,31 @@ void GuiButton::SetSize(Size2d size)
 {
 	GuiElement::SetSize(size);
 	_buttonParams.Size = _sizeParams.Size;
+	_LayoutLabel();
+}
 
+void GuiButton::SetTextLeadingInset(unsigned int inset)
+{
+	if (_textLeadingInset == inset) return;
+	_textLeadingInset = inset;
+	_LayoutLabel();
+}
+
+void GuiButton::_LayoutLabel()
+{
 	if (!_label)
 		return;
 
+	const auto size = _buttonParams.Size;
+	const auto inset = std::min(_textLeadingInset, size.Width);
 	const GuiTextFrame frame = GuiLabelParams::ResolveTextFrame(
-		size.Width,
+		size.Width - inset,
 		size.Height,
 		_buttonParams.HorizontalTextPadding(),
 		_buttonParams.TextPadding,
 		true);
 
-	_label->SetPosition({ (int)frame.PaddingX, frame.OffsetY });
+	_label->SetPosition({ static_cast<int>(inset + frame.PaddingX), frame.OffsetY });
 	_label->SetSize({ frame.ContentWidth, frame.TextHeight });
 }
 
@@ -102,6 +115,7 @@ void GuiButton::SetText(const std::string& text)
 
 		_label = std::make_shared<GuiLabel>(_MakeLabelParams(_buttonParams));
 		_children.push_back(_label);
+		_LayoutLabel();
 		return;
 	}
 
@@ -115,16 +129,7 @@ void GuiButton::SetText(const std::string& text)
 	}
 
 	_label->SetString(text);
-
-	const GuiTextFrame frame = GuiLabelParams::ResolveTextFrame(
-		_sizeParams.Size.Width,
-		_sizeParams.Size.Height,
-		_buttonParams.HorizontalTextPadding(),
-		_buttonParams.TextPadding,
-		true);
-
-	_label->SetPosition({ (int)frame.PaddingX, frame.OffsetY });
-	_label->SetSize({ frame.ContentWidth, frame.TextHeight });
+	_LayoutLabel();
 }
 
 actions::ActionResult GuiButton::OnAction(actions::KeyAction action)

@@ -74,6 +74,8 @@ namespace gui
 		bool IsMutePressed() const;
 		bool IsPaintingMute() const;
 		bool PastDragThreshold(utils::Position2d position) const;
+		bool IsPaintingSelection() const
+		{ return _isSelecting && (_selectMode == SELECT_SELECTADD || _selectMode == SELECT_SELECTREMOVE); }
 		bool UpdateCurrentHover(std::vector<unsigned char> path,
 			base::Action::Modifiers modifiers,
 			bool isSelected,

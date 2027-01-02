@@ -44,3 +44,15 @@ bool GuiPanel::RemoveChild(const std::shared_ptr<base::GuiElement>& child)
 
 	return false;
 }
+
+base::GuiElementParams GuiPanel::FrameParams()
+{
+	GuiElementParams frameParams;
+	frameParams.GuiPassThrough = false;
+	frameParams.Texture = "panel_fill_flat";
+	frameParams.OverTexture = "panel_fill_flat_over";
+	frameParams.TextureShader = "texture_tinted";
+	frameParams.TintColor = glm::vec3(1.0f);
+	frameParams.TextureOpacity = 1.0f;
+	return frameParams;
+}

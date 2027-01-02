@@ -7,7 +7,7 @@
 1 loop_disc
 2 skybox MVP
 4 sky
-2 texture MVP TextureSampler Opacity
+2 texture MVP TextureSampler Opacity Grayscale
 2 texture_tinted MVP TextureSampler TintColor Opacity TintMaskSampler HasTintMask
 2 font MVP TextureSampler Opacity TextColor
 2 texture_shaded MVP LoopState LoopHover SceneDim

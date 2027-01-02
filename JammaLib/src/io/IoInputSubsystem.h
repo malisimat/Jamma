@@ -20,11 +20,13 @@ namespace io
 		auto TeachingInputs() const { return _midiRouter.TeachingInputs(); }
 		bool ArpGateOpen(std::uint64_t revision) const { return _midiRouter.ArpGateOpen(revision); }
 		bool ArpBlocked() const { return _midiRouter.ArpBlocked(); }
+		midi::PerformanceKnobs& Knobs() noexcept { return _midiRouter.Knobs; }
+		void WiringShortcut(bool restore, const vst::IVstPlugin* editor = nullptr) { _midiRouter.WiringShortcut(restore, editor); }
 		void RequestTriggerLearn(TriggerBindingLearn::Request request) { _midiRouter.RequestTriggerLearn(request); }
 		void EndTriggerLearn() { _midiRouter.EndTriggerLearn(); }
 		std::shared_ptr<const TriggerBindingLearn::Observation> TriggerLearnObservation() const { return _midiRouter.TriggerLearnObservation(); }
 		void ObserveTriggerLearnKey(unsigned int key) { _midiRouter.ObserveTriggerLearnKey(key); }
-		bool VstCcLearnActive() const { return _midiRouter.VstCcLearnActive(); }
+		void RestoreKnobs(const midi::KnobProfile& profile, std::uint64_t rigRevision = 0) { _midiRouter.RestoreKnobs(profile, rigRevision); }
 		IoInputSubsystem(io::UserConfig userConfig, io::LoggingConfig loggingConfig);
 		~IoInputSubsystem();
 		midi::MidiInputInventory InventoryMidiInputs();
@@ -80,6 +82,7 @@ namespace io
 		std::optional<std::uint8_t> ForcedLiveCaptureChannel() const noexcept;
 
 	private:
+		friend class engine::SourceLossIntegrationTestAccess;
 		static LRESULT CALLBACK _LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) noexcept;
 		static HHOOK _globalKeyHook;
 		bool _ownsGlobalKeyHook = false;

@@ -35,6 +35,10 @@ namespace audio
 		std::uint64_t StreamRevision = 0u;
 		std::uint64_t SettingsRevision = 0u;
 		std::uint64_t LatencyRevision = 0u;
+		// Program PDC is downstream from recorded Station alignment. Physical
+		// latency, input history, network and OutputRecorder use the fields above.
+		unsigned ProgramDelay = 0;
+		unsigned HeardOutputLatency() const noexcept { return OutputLatency + ProgramDelay; }
 
 		void PrintParams() const;
 	};

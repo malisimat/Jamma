@@ -6,6 +6,14 @@
 
 using namespace io;
 
+static constexpr std::string_view TargetScopes[]{"station", "take", "loop", "returnA", "stationSend", "trim", "master", "takeSend", "loopSend"};
+
+static std::uint8_t TargetTag(const std::string& scope)
+{
+	for (std::uint8_t i = 0; i < std::size(TargetScopes); ++i) if (scope == TargetScopes[i]) return i;
+	return 255;
+}
+
 bool NativeMidiSidecar::ToStream(const Stream& stream, std::ostream& out, std::string* error)
 {
 	if (!Validate(stream, error))
@@ -13,10 +21,13 @@ bool NativeMidiSidecar::ToStream(const Stream& stream, std::ostream& out, std::s
 
 	static constexpr char magic[] = "JAMMIDI1";
 	const auto eventCount = static_cast<std::uint32_t>(stream.Events.size());
+	std::uint16_t minor = 5;
+	for (const auto& lane : stream.Lanes)
+		if (TargetTag(lane.TargetScope) >= 3 || !lane.ParameterClass.empty()) minor = CurrentMinor;
 	const auto laneCount = static_cast<std::uint32_t>(stream.Lanes.size());
 	if (!WriteBytes(out, magic, sizeof(magic) - 1u)
 		|| !WriteBytes(out, &CurrentMajor, sizeof(CurrentMajor))
-		|| !WriteBytes(out, &CurrentMinor, sizeof(CurrentMinor))
+		|| !WriteBytes(out, &minor, sizeof(minor))
 		|| !WriteBytes(out, &CurrentPatch, sizeof(CurrentPatch))
 		|| !WriteBytes(out, &stream.LogicalLength, sizeof(stream.LogicalLength))
 		|| !WriteBytes(out, &stream.AutomationGlobalSampleOrigin, sizeof(stream.AutomationGlobalSampleOrigin))
@@ -43,7 +54,7 @@ bool NativeMidiSidecar::ToStream(const Stream& stream, std::ostream& out, std::s
 	for (const auto& lane : stream.Lanes)
 	{
 		const auto mapping = static_cast<std::uint8_t>(lane.Mapping);
-		const auto scope = static_cast<std::uint8_t>(lane.TargetScope == "station" ? 0u : lane.TargetScope == "take" ? 1u : 2u);
+		const auto scope = TargetTag(lane.TargetScope);
 		const auto pointCount = static_cast<std::uint32_t>(lane.Points.size());
 		const auto identityBytes = static_cast<std::uint32_t>(lane.TargetPluginId.size());
 		if (!WriteBytes(out, &mapping, sizeof(mapping)) || !WriteBytes(out, &lane.Channel, sizeof(lane.Channel))
@@ -57,6 +68,15 @@ bool NativeMidiSidecar::ToStream(const Stream& stream, std::ostream& out, std::s
 		{
 			SetError(error, "could not write MIDI automation lane");
 			return false;
+		}
+		if (minor >= 6)
+		{
+			if (!WriteBytes(out, &lane.NativeParameter, sizeof(lane.NativeParameter))) return false;
+			for (const auto field : {&lane.ParameterClass, &lane.ParameterName})
+			{
+				const auto bytes = static_cast<std::uint32_t>(field->size());
+				if (!WriteBytes(out, &bytes, sizeof(bytes)) || !WriteBytes(out, field->data(), bytes)) return false;
+			}
 		}
 		for (const auto& point : lane.Points)
 		{
@@ -136,13 +156,13 @@ std::optional<NativeMidiSidecar::Stream> NativeMidiSidecar::FromStream(std::istr
 			SetError(error, "truncated MIDI automation lane");
 			return std::nullopt;
 		}
-		if (mapping > static_cast<std::uint8_t>(JamFile::AutomationLane::MappingType::Editor) || scope > 2u || pointCount > MaxPointsPerLane)
+		if (mapping > static_cast<std::uint8_t>(JamFile::AutomationLane::MappingType::Editor) || scope >= (minor >= 6 ? std::size(TargetScopes) : 3u) || pointCount > MaxPointsPerLane)
 		{
 			SetError(error, "invalid MIDI automation lane");
 			return std::nullopt;
 		}
 		lane.Mapping = static_cast<JamFile::AutomationLane::MappingType>(mapping);
-		lane.TargetScope = scope == 0u ? "station" : scope == 1u ? "take" : "loop";
+		lane.TargetScope = TargetScopes[scope];
 		if (minor >= 4u)
 		{
 			std::uint32_t identityBytes = 0u;
@@ -159,6 +179,18 @@ std::optional<NativeMidiSidecar::Stream> NativeMidiSidecar::FromStream(std::istr
 			{
 				SetError(error, "truncated MIDI automation plugin identity");
 				return std::nullopt;
+			}
+		}
+		if (minor >= 6)
+		{
+			if (!ReadBytes(in, &lane.NativeParameter, sizeof(lane.NativeParameter), consumed)) return std::nullopt;
+			for (auto field : {&lane.ParameterClass, &lane.ParameterName})
+			{
+				std::uint32_t bytes = 0;
+				if (!ReadBytes(in, &bytes, sizeof(bytes), consumed) || bytes > MaxPluginIdentityBytes) return std::nullopt;
+				if (reserveBytes) reserveBytes(bytes + 1);
+				field->resize(bytes);
+				if (!ReadBytes(in, field->data(), bytes, consumed)) return std::nullopt;
 			}
 		}
 		if (reserveBytes) reserveBytes(pointCount * sizeof(decltype(lane.Points)::value_type));
@@ -207,14 +239,20 @@ bool NativeMidiSidecar::Validate(const Stream& stream, std::string* error) noexc
 	{
 		if (!ValidatePluginIdentity(lane.TargetPluginId)
 			|| lane.Points.size() > MaxPointsPerLane || (lane.Mapping == JamFile::AutomationLane::MappingType::Cc && (lane.Channel > 15u || lane.Controller > 127u))
-			|| (lane.TargetScope != "station" && lane.TargetScope != "take" && lane.TargetScope != "loop"))
+			|| TargetTag(lane.TargetScope) == 255 || !ValidatePluginIdentity(lane.ParameterClass) ||
+			!ValidatePluginIdentity(lane.ParameterName) || lane.ParameterName.empty() != lane.ParameterClass.empty() ||
+			((lane.TargetScope == "returnA" || lane.TargetScope == "master") && lane.ParameterClass.empty()) ||
+			(TargetTag(lane.TargetScope) >= 3 && (lane.TargetPluginId.empty() || lane.Mapping != JamFile::AutomationLane::MappingType::Editor)) ||
+			((lane.TargetScope == "stationSend" || lane.TargetScope == "takeSend" ||
+				lane.TargetScope == "loopSend" || lane.TargetScope == "trim") && (!lane.ParameterClass.empty() || lane.TargetParameterIndex || lane.NativeParameter)))
 		{
 			SetError(error, "invalid MIDI automation lane");
 			return false;
 		}
 		for (const auto& point : lane.Points)
 		{
-			if (!std::isfinite(point.Fraction) || !std::isfinite(point.Value) || point.Fraction < 0.0 || point.Fraction > 1.0)
+			if (!std::isfinite(point.Fraction) || !std::isfinite(point.Value) || point.Fraction < 0.0 || point.Fraction > 1.0 ||
+				(TargetTag(lane.TargetScope) >= 3 && (point.Value < 0 || point.Value > 1)))
 			{
 				SetError(error, "invalid MIDI automation point");
 				return false;

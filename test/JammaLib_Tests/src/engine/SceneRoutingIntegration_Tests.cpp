@@ -95,6 +95,8 @@ namespace engine
     class SourceLossIntegrationTestAccess
     {
     public:
+        static float OutputGain(const Scene& scene) { return scene._audioEngine->OutputGain(); }
+        static void SetOutputGain(Scene& scene, float gain) { scene._audioEngine->SetOutputGain(gain); }
 		static unsigned int InteractionSampleRate(Scene& scene)
 		{
 			std::scoped_lock lock(scene._sceneMutex);
@@ -149,11 +151,6 @@ namespace engine
         static gui::RuntimeDialogChoice PumpReaperWarning(Scene& scene)
         {
             auto effects = scene._ControlEffects();
-            effects.CaptureProject = [capture = effects.CaptureProject](unsigned int rate) {
-                auto project = capture(rate);
-                project.Omissions.emplace_back("Xkey uses Freeze");
-                return project;
-            };
             auto& control = scene._operation;
             control.PumpOnWindow({scene._sceneMutex, scene._stations}, effects, false);
             if (control._reaperChoice) EXPECT_FALSE(control.HoldsWriter());
@@ -544,8 +541,42 @@ namespace engine
         }
         static void RemoteGrid(Scene& scene, const engine::RemoteTransportGeometry& geometry, std::int64_t origin)
         { std::scoped_lock lock(scene._sceneMutex); scene._quantisation.SetRemoteMidiGrid(geometry, origin, scene._stations); }
+        static auto& Performance(Scene& scene) { return scene._inputSubsystem->Knobs(); }
+        static void ExpireWire(Scene& scene) { Performance(scene)._deadline = {}; Performance(scene).Poll(); }
+        static void InstallControlPort(Scene& scene)
+        {
+            auto& router = scene._inputSubsystem->_midiRouter;
+            auto endpoint = std::make_shared<midi::MidiRouter::MidiInputEndpoint>();
+            endpoint->ConfiguredName = "keys";
+            router._midiInputs.store(std::make_shared<std::vector<std::shared_ptr<midi::MidiRouter::MidiInputEndpoint>>>(
+                std::vector{endpoint}));
+            router._PublishKnobLookup();
+        }
+        static bool RouteControl(Scene& scene, std::uint8_t cc, std::uint8_t value, bool insert = false)
+        {
+            auto& router = scene._inputSubsystem->_midiRouter;
+            return router._midiInputs.load()->front()->Controls.Route({32u, 0xb3, cc, value}, *router.Knobs.Sequence(), insert);
+        }
+        static void PumpControls(Scene& scene) { scene._inputSubsystem->_midiRouter._PumpKnobs(); }
+        static bool DeliverInstrumentControl(Scene& scene, std::uint8_t cc, std::uint8_t value)
+        {
+            if (RouteControl(scene, cc, value)) return false;
+            auto& router = scene._inputSubsystem->_midiRouter;
+            auto routing = std::make_shared<RigSnapshot>(*scene.AcceptedRigSnapshot());
+            routing->InputDispatch.LiveMidi = {{"keys", {scene._stations.front()}}};
+            router.PublishRigInputDispatch(routing);
+            const auto publication = router._rigInputDispatch.load();
+            auto input = router._midiInputs.load()->front();
+            if (!input->LiveIngress.Push({{32u, 0xb3, cc, value}, publication->Revision, publication->LiveMidi.Generation,
+                input->NextLiveSequence++})) return false;
+            router._DispatchAvailableLiveMidi();
+            return true;
+        }
+        static auto& Program(Scene& scene) { return *scene._audioEngine; }
+        static auto& Wiring(Scene& scene) { return scene._audioEngine->Fx.Configuration.Controls; }
+        static void RestoreWiring(Scene& scene) { scene._inputSubsystem->Knobs().RestoreJobs(); }
         static io::IoSessionExporter::ExportResult SaveOffline(Scene& scene, const std::wstring& directory,
-            std::unique_lock<std::mutex>& jobExclusion)
+            std::unique_lock<std::mutex>& jobExclusion, std::function<void()> afterCapture = {})
         {
             auto effects=scene._ControlEffects(); const auto capture=effects.CaptureSession;
             io::IoSessionExporter::ExportResult result;
@@ -571,6 +602,7 @@ namespace engine
             operation._CaptureSession(scene._audioEngine->GetStreamParams(), access, effects);
             if (operation._savePublication.valid())
             {
+                if (afterCapture) afterCapture();
                 operation._savePublication.wait();
                 operation._PollSave(access);
             }
@@ -2179,6 +2211,118 @@ TEST_F(SceneRoutingIntegrationTest, CloseAudioAndShutdownAreRepeatable)
 	EXPECT_NO_THROW(scene->Shutdown());
 	EXPECT_EQ(engine::RigCoordinator::EditResult::EditsDisabled,
 		scene->RequestRigEdit(io::RigFile{}));
+}
+
+TEST_F(SceneRoutingIntegrationTest, FirstWirePublishesNewRigControlBeforeCommittingTheBinding)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	for (const bool cancelBeforeSubmission : {false, true})
+	{
+		SCOPED_TRACE(cancelBeforeSubmission);
+		auto trigger = Trigger("record", "Local");
+		trigger.CaptureInputs.Midi = {"keys"};
+		auto scene = FreshScene({Station("Local")}, {trigger});
+		ASSERT_TRUE(scene);
+		Access::PrepareHud(*scene);
+		const auto station = scene->SnapshotStations().front();
+		const auto rig = scene->AcceptedRigSnapshot();
+		std::shared_ptr<test::station_midi::StationMidiInstrumentFakePlugin> instrument;
+		Access::WhileSceneLocked(*scene, [&] {
+			station->SetNumBusChannels(2u);
+			station->SetNumDacChannels(2u);
+			station->SetupBuffers(128u);
+			station->CommitChanges();
+			test::station_midi::AllowAllMidiChannels(station);
+			instrument = test::station_midi::AddPlugin(station, L"wire-fixture.dll");
+			ASSERT_TRUE(station->SetMidiChannelRoute(3u, {{instrument->StateId()}}, station->RackRevision()));
+			station->DeSelect();
+			Access::InstallControlPort(*scene);
+			Access::PumpControls(*scene);
+			Access::Performance(*scene).TouchSend(engine::SendSource::Whole(station), vst::IVstPlugin::NextGesture());
+			if (Access::AudioQuiescent(*scene)) ASSERT_TRUE(Access::Program(*scene).ReopenCallbackAdmission());
+		});
+		ASSERT_TRUE(scene->WiringShortcut(false));
+		Access::WhileSceneLocked(*scene, [&] {
+			auto& knobs = Access::Performance(*scene);
+			ASSERT_TRUE(knobs.Wiring()) << knobs.Status;
+			ASSERT_TRUE(Access::RouteControl(*scene, 22u, 80u));
+			Access::PumpControls(*scene);
+			EXPECT_TRUE(knobs.Registration());
+			EXPECT_TRUE(Access::Wiring(*scene).empty());
+			EXPECT_TRUE(Access::RouteControl(*scene, 22u, 81u));
+			EXPECT_FALSE(Access::RouteControl(*scene, 23u, 80u));
+		});
+		if (cancelBeforeSubmission)
+		{
+			ASSERT_TRUE(scene->WiringShortcut(false));
+			scene->AdvanceUiAnimations();
+		}
+		else
+		{
+			const auto submitted = [&] {
+				bool value = false;
+				Access::WhileSceneLocked(*scene, [&] { value = Access::Performance(*scene).RegistrationSubmitted(); });
+				return value;
+			};
+			const auto submitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+			while (!submitted() && std::chrono::steady_clock::now() < submitDeadline)
+			{
+				scene->AdvanceUiAnimations();
+				std::this_thread::yield();
+			}
+			ASSERT_TRUE(submitted());
+			EXPECT_EQ(rig->Revision, Access::Program(*scene).AppliedRigRevision());
+			EXPECT_FALSE(scene->CaptureCommittedRig());
+			ASSERT_TRUE(scene->WiringShortcut(false)); // Submitted wires cannot be cancelled with Ctrl+W.
+			Access::WhileSceneLocked(*scene, [&] {
+				EXPECT_TRUE(Access::RouteControl(*scene, 22u, 82u));
+				EXPECT_FALSE(Access::RouteControl(*scene, 23u, 82u));
+				Access::ExpireWire(*scene);
+				EXPECT_TRUE(Access::Performance(*scene).RegistrationSubmitted());
+				EXPECT_TRUE(Access::Performance(*scene).Status.starts_with("Wire submitted"));
+				EXPECT_TRUE(Access::Wiring(*scene).empty());
+			});
+			Settle(scene);
+		}
+		const auto captured = scene->CaptureCommittedRig();
+		ASSERT_TRUE(captured);
+		std::stringstream rigBytes;
+		ASSERT_TRUE(io::RigFile::ToJsonStream(*captured, rigBytes));
+		const auto saved = io::RigFile::FromStream(std::move(rigBytes));
+		ASSERT_TRUE(saved);
+		auto job = Access::ExcludeJob(*scene);
+		Access::WhileSceneLocked(*scene, [&] {
+			if (cancelBeforeSubmission)
+			{
+				EXPECT_TRUE(saved->Controls.empty());
+				EXPECT_TRUE(Access::Wiring(*scene).empty());
+				EXPECT_TRUE(Access::DeliverInstrumentControl(*scene, 22u, 91u));
+			}
+			else
+			{
+				ASSERT_EQ(saved->Controls.size(), 1u) << Access::Performance(*scene).Status;
+				const auto& input = saved->Controls.front();
+				EXPECT_EQ(input.Device, "keys");
+				EXPECT_EQ(input.Channel, 3u);
+				EXPECT_EQ(input.CC, 22u);
+				ASSERT_TRUE(Access::Wiring(*scene).contains(input.Id));
+				EXPECT_EQ(Access::Wiring(*scene).at(input.Id).Type, midi::PerformanceKnobs::Job::Send);
+				EXPECT_FALSE(Access::DeliverInstrumentControl(*scene, 22u, 91u));
+			}
+			EXPECT_TRUE(Access::DeliverInstrumentControl(*scene, 23u, 92u));
+			test::station_midi::RenderStationBlock(station, 0u);
+			EXPECT_EQ(std::ranges::any_of(instrument->Events, [](const auto& event) {
+				return event.MessageType() == 0xb0u && event.data1 == 22u && event.data2 == 91u;
+			}), cancelBeforeSubmission);
+			EXPECT_TRUE(std::ranges::any_of(instrument->Events, [](const auto& event) {
+				return event.MessageType() == 0xb0u && event.data1 == 23u && event.data2 == 92u;
+			}));
+			EXPECT_FALSE(Access::Performance(*scene).Wiring());
+			EXPECT_FLOAT_EQ(station->FxSend.Value(), 0.f);
+		});
+		job.unlock();
+		scene->Shutdown();
+	}
 }
 
 TEST_F(SceneRoutingIntegrationTest, RoutingEditIsRejectedWhenAudioCallbackIsInactive)
@@ -4591,8 +4735,10 @@ TEST_F(SceneRoutingIntegrationTest, PreparedReplacementStaysDetachedUntilOffline
 	using Access = engine::SourceLossIntegrationTestAccess;
 	auto oldScene = FreshScene({Station("Old local")}, {});
 	ASSERT_TRUE(oldScene);
+	Access::SetOutputGain(*oldScene, 0.f);
 	io::JamFile manifest;
 	manifest.Name = "prepared";
+	manifest.MasterOutputGain = 0.37f;
 	manifest.Stations.push_back(Station("Loaded local"));
 	manifest.TransportInitialised = false;
 	const engine::SceneParams params({""}, {}, {640u, 480u});
@@ -4600,11 +4746,13 @@ TEST_F(SceneRoutingIntegrationTest, PreparedReplacementStaysDetachedUntilOffline
 	const auto candidate = engine::Scene::FromFile(params, manifest, oldScene->AcceptedRigSnapshot()->Rig,
 		L"", {}, &media);
 	ASSERT_TRUE(candidate);
+	EXPECT_FLOAT_EQ(Access::OutputGain(**candidate), 0.37f);
 	EXPECT_TRUE(Access::InputGateOpen(*oldScene));
 	EXPECT_FALSE(Access::InputGateOpen(**candidate));
 	EXPECT_FALSE(Access::JobStarted(**candidate));
 	EXPECT_TRUE(Access::AudioQuiescent(**candidate));
 	oldScene->Shutdown(candidate->get());
+	EXPECT_FLOAT_EQ(Access::OutputGain(**candidate), 0.37f);
 	ASSERT_TRUE((*candidate)->ActivatePreparedSession(audio::AudioHost::InitialPlayback::Offline, {},
 		oldScene->AudioTeardownConfirmed(), false));
 	EXPECT_TRUE(Access::InputGateOpen(**candidate));
@@ -5167,6 +5315,138 @@ static std::shared_ptr<engine::LoopTake> AddCompletedSourceChoiceTake(const std:
 	return take;
 }
 
+class RoutingStereoEffect final : public test::InertVstPlugin
+{
+public:
+	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+	unsigned int HostedChannelCount() const noexcept override { return 2; }
+};
+
+TEST_F(SceneRoutingIntegrationTest, OrderedStationAndSelectionSendsAdmitOneHierarchyPath)
+{
+	using Access = engine::SourceLossIntegrationTestAccess;
+	using Job = midi::PerformanceKnobs::Job;
+	for (const bool leaf : {false, true})
+	for (const bool stationFirst : {false, true})
+	for (const bool insert : {false, true})
+	{
+		SCOPED_TRACE(leaf);
+		SCOPED_TRACE(stationFirst);
+		SCOPED_TRACE(insert);
+		auto scene = FreshScene({Station("Sends")}, {});
+		ASSERT_TRUE(scene);
+		Settle(scene);
+		auto job = Access::ExcludeJob(*scene);
+		const auto station = scene->SnapshotStations().front();
+		station->SetNumBusChannels(2u);
+		station->SetNumDacChannels(2u);
+		station->SetupBuffers(128u);
+		const auto take = AddCompletedSourceChoiceTake(station, true);
+		scene->CommitChanges();
+		ASSERT_TRUE(station->ConfigureRecordedPlaybackCompensation(0u));
+		ASSERT_EQ(take->GetLoops().size(), 1u);
+		ASSERT_EQ(take->GetMidiLoops().size(), 1u);
+		const auto& loop = take->GetLoops().front();
+		const auto depth = leaf ? base::DEPTH_LOOP : base::DEPTH_LOOPTAKE;
+		auto& childGain = leaf ? loop->FxSend : take->FxSend;
+		if (leaf) loop->Select();
+		else take->Select();
+		auto& fx = Access::Program(*scene).Fx;
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(std::make_shared<RoutingStereoEffect>());
+		ASSERT_TRUE(fx.Publish(chain, 48000u, 128u));
+		fx.Configuration.FollowDepth = true;
+		fx.Configuration.Controls["parent"] = {Job::FixedSend, 0.f, 1.f, 0u, {}, {}, {}, "station", station->Id()};
+		fx.Configuration.Controls["selection"] = {Job::Send};
+		const midi::KnobProfile profile{{"keys", 3u, 21u, {}, false, 1.f, "parent"},
+			{"keys", 3u, 22u, {}, false, 1.f, "selection"}};
+		auto& knobs = Access::Performance(*scene);
+		knobs.RestoreProfile(profile);
+		knobs.Depth = depth;
+		Access::InstallControlPort(*scene);
+		Access::PumpControls(*scene);
+		const auto refresh = [&] {
+			const auto selection = engine::SendSelection::Resolve({station}, depth, true);
+			EXPECT_EQ(selection.Sources.size(), 1u) << selection.Reason;
+			knobs.SelectSources(selection.Sources, !selection.Incomplete);
+		};
+		refresh();
+		ASSERT_TRUE(Access::RouteControl(*scene, 21u, 0u));
+		ASSERT_TRUE(Access::RouteControl(*scene, 22u, 0u));
+		Access::PumpControls(*scene); // Both absolute controls pick up at zero.
+		if (insert) knobs.Insert(true);
+		const auto winner = static_cast<std::uint8_t>(stationFirst ? 21u : 22u);
+		const auto excluded = static_cast<std::uint8_t>(stationFirst ? 22u : 21u);
+		ASSERT_TRUE(Access::RouteControl(*scene, winner, 127u, insert));
+		ASSERT_TRUE(Access::RouteControl(*scene, excluded, 127u, insert));
+		Access::PumpControls(*scene); // One ordered pump, with no view refresh between movements.
+		auto& winnerGain = stationFirst ? station->FxSend : childGain;
+		auto& excludedGain = stationFirst ? childGain : station->FxSend;
+		ASSERT_FLOAT_EQ(winnerGain.Value(), 1.f) << knobs.Status;
+		EXPECT_FLOAT_EQ(excludedGain.Value(), 0.f);
+		EXPECT_FALSE(excludedGain.Pending());
+		{
+			midi::ControlBlock block(fx.Automation.Receipts, 0u, 128u);
+			std::array<float, 128u> envelope{};
+			winnerGain.Render(envelope.data(), 128u, 4u, 0u);
+			excludedGain.Render(envelope.data(), 128u, 4u, 0u);
+		}
+		EXPECT_EQ(fx.Automation.Receipts.Size(), insert ? 1u : 0u);
+		knobs.Insert(false);
+		const auto& lane = take->GetMidiLoops().front()->GetLane(0u);
+		EXPECT_EQ(lane.Mapping.IsActive(), insert);
+		if (insert) EXPECT_EQ(lane.Mapping.SavedTarget.PluginId,
+			stationFirst ? station->Id() : leaf ? loop->Id() : take->Id());
+		refresh();
+		ASSERT_TRUE(Access::RouteControl(*scene, winner, 0u));
+		Access::PumpControls(*scene);
+		EXPECT_FLOAT_EQ(winnerGain.Value(), 0.f);
+		if (!insert)
+		{
+			if (leaf)
+			{
+				const auto midi = take->GetMidiLoops().front()->Model();
+				ASSERT_TRUE(midi);
+				midi->Select();
+				refresh();
+				knobs.Move(1u, 1.f, false, 0u, false);
+				EXPECT_FLOAT_EQ(childGain.Value(), 0.f);
+				midi->DeSelect();
+				refresh();
+			}
+			// An already conflicting hierarchy must accept an explicit zero on either control.
+			station->FxSend.Set(1.f);
+			childGain.Set(1.f);
+			refresh();
+			knobs.Move(1u, 0.f, false, 0u, false);
+			EXPECT_FLOAT_EQ(childGain.Value(), 0.f);
+			childGain.Set(1.f);
+			knobs.Move(0u, 0.f, false, 0u, false);
+			EXPECT_FLOAT_EQ(station->FxSend.Value(), 0.f);
+			knobs.Move(1u, 0.f, false, 0u, false);
+		}
+		EXPECT_FLOAT_EQ(station->FxSend.Value(), 0.f);
+		EXPECT_FLOAT_EQ(childGain.Value(), 0.f);
+		ASSERT_TRUE(fx.Publish(std::make_shared<vst::VstChain>(), 48000u, 128u));
+		Access::SetSaveTiming(*scene);
+		const ScopedMuteDirectory directory("jamma-ordered-sends-");
+		const auto saved = Access::SaveOffline(*scene, directory.Path.wstring(), job);
+		ASSERT_TRUE(saved.Success) << saved.Error;
+		std::ifstream file(std::filesystem::path(saved.Path));
+		std::stringstream bytes;
+		bytes << file.rdbuf();
+		const auto jam = io::JamFile::FromStream(std::move(bytes));
+		ASSERT_TRUE(jam);
+		const auto& savedStation = jam->Stations.at(0u);
+		const auto& savedTake = savedStation.LoopTakes.at(0u);
+		EXPECT_FLOAT_EQ(savedStation.FxSend, 0.f);
+		EXPECT_FLOAT_EQ(savedTake.FxSend, 0.f);
+		EXPECT_FLOAT_EQ(savedTake.Loops.at(0u).FxSend, 0.f);
+		job.unlock();
+		scene->Shutdown();
+	}
+}
+
 TEST_F(SceneRoutingIntegrationTest, ReaperCommandGuardsPickerAndKeepsJamDestinations)
 {
     using Access = engine::SourceLossIntegrationTestAccess;
@@ -5218,6 +5498,10 @@ TEST_F(SceneRoutingIntegrationTest, ReaperWarningWaitsForGuiDecisionWithPlayback
     take->CommitChanges();
     scene->CommitChanges();
     Access::SetProjectGrid(*scene);
+    auto& audio = Access::Program(*scene);
+    auto master = std::make_shared<vst::VstChain>();
+    master->AddSlot(std::make_shared<RoutingStereoEffect>());
+    ASSERT_TRUE(audio.Master.Publish(master, 48000u, 128u));
     scene->Controls().SetCurrentJamPath(L"prior/keys.jam");
     unsigned picks = 0;
     Access::PickDirectory(*scene, [&](const auto&) { ++picks; return destination.Path.wstring(); });
@@ -5620,6 +5904,39 @@ TEST_F(SceneRoutingIntegrationTest, OutputHintLeavesWithNormalHudHoverAndFocus)
     scene->OnInputFocusLost(); EXPECT_TRUE(hud->OverdubSourceFeedback().empty()); job.unlock(); scene->Shutdown();
 }
 
+TEST_F(SceneRoutingIntegrationTest, RestoreWiringUsesCapturedMapOnlyAfterSuccessfulPublication)
+{
+    using Access = engine::SourceLossIntegrationTestAccess;
+    using Job = io::JamFile::KnobJob::Kind;
+    auto scene = FreshScene({Station("Wiring")}, {});
+    ASSERT_TRUE(scene);
+    Settle(scene);
+    auto job = Access::ExcludeJob(*scene);
+    Access::SetSaveTiming(*scene);
+    const ScopedMuteDirectory directory("jamma-wiring-save-");
+    auto& bindings = Access::Wiring(*scene);
+    bindings["offline"] = {Job::Trim};
+    const auto captured = bindings;
+    const auto saved = Access::SaveOffline(*scene, directory.Path.wstring(), job, [&] {
+        bindings["offline"] = {Job::Send};
+    });
+    ASSERT_TRUE(saved.Success) << saved.Error;
+    EXPECT_EQ(saved.Controls, captured);
+    EXPECT_EQ(bindings.at("offline").Type, Job::Send);
+    Access::RestoreWiring(*scene);
+    EXPECT_EQ(bindings, captured);
+    bindings.clear();
+    job.unlock();
+    std::promise<void> finish;
+    ASSERT_TRUE(Access::StartDelayedSave(*scene, finish.get_future().share()));
+    finish.set_value();
+    ASSERT_TRUE(Access::WaitForSave(*scene));
+    scene->PumpDeviceAndFileControls();
+    Access::RestoreWiring(*scene);
+    EXPECT_EQ(bindings, captured);
+    scene->Shutdown();
+}
+
 TEST_F(SceneRoutingIntegrationTest, ImmediateOfflineSaveAdoptsPendingManualIntentBeforeJamCapture)
 {
     using Access=engine::SourceLossIntegrationTestAccess;
@@ -5991,6 +6308,23 @@ TEST_F(SceneRoutingIntegrationTest, ReopenedStationPrintUsesFinalMidiGridBeforeF
 		EXPECT_TRUE(project.Stations.front().Takes.front().Leaves.at(0).Midi);
 		EXPECT_TRUE(std::ranges::any_of(project.Omissions, [](const auto& warning) { return warning.contains("Freeze"); }));
 		EXPECT_TRUE(std::ranges::any_of(project.Omissions, [](const auto& warning) { return warning.contains("MIDI may be silent"); }));
+		const auto hasReturn = [](const auto& snapshot) {
+			return std::ranges::any_of(snapshot.Omissions, [](const auto& warning) { return warning.contains("FX A"); });
+		};
+		EXPECT_FALSE(hasReturn(project));
+		auto fx = std::make_shared<vst::VstChain>();
+		fx->AddSlot(std::make_shared<RoutingStereoEffect>());
+		ASSERT_TRUE(exportHost.Fx.Publish(fx, format.SampleRate, 128u));
+		const auto originalSend = restored->FxSend.Value();
+		restored->FxSend.Set(0.5f);
+		const auto wet = io::ProjectCapture::Capture({restored}, mutex, grid, exportHost,
+			format.SampleRate, [] { return false; });
+		EXPECT_TRUE(hasReturn(wet));
+		exportHost.Fx.Current()->Enabled = false;
+		const auto bypassed = io::ProjectCapture::Capture({restored}, mutex, grid, exportHost,
+			format.SampleRate, [] { return false; });
+		EXPECT_FALSE(hasReturn(bypassed));
+		restored->FxSend.Set(originalSend);
 		EXPECT_TRUE(rack->Freeze().Frozen());
 		ScopedMuteDirectory second("resaved-print-");
 		ASSERT_TRUE(Access::Export(*scene, second.Path.wstring()));
@@ -6078,6 +6412,43 @@ TEST_F(SceneRoutingIntegrationTest, RestoredChosenMasterAndOtherCompletedSourceR
             const auto unknown=io::JamFile::FromStream(std::move(contents)); ASSERT_TRUE(unknown); EXPECT_FALSE(unknown->ChosenMaster); EXPECT_TRUE(unknown->MasterAudioLoopId.empty());
         }
         job.unlock(); restored->Shutdown();
+    }
+}
+
+TEST_F(SceneRoutingIntegrationTest, ResetRestoresSavedSendsAndOnlyRemovesGlobalRacksWithVsts)
+{
+    using Access = engine::SourceLossIntegrationTestAccess;
+    for (const bool removeVsts : {false, true})
+    {
+        auto scene = FreshScene({Station("Keys")}, {});
+        ASSERT_TRUE(scene);
+        Settle(scene);
+        auto job = Access::ExcludeJob(*scene);
+        const auto station = scene->SnapshotStations().front();
+        auto& host = Access::Program(*scene);
+        auto& fx = host.Fx;
+        auto& controls = Access::Performance(*scene);
+        auto& binding = fx.Configuration.Controls["aux"];
+        binding.Type = io::JamFile::KnobJob::Kind::Send;
+        binding.MonitorFallback = true;
+        controls.BeginSession();
+        fx.Configuration.Controls.clear();
+        station->FxSend.SeedAfterDrain(0.25f);
+        fx.MonitorSend.SeedAfterDrain(0.5f);
+        station->FxSend.Set(1.f);
+        fx.MonitorSend.Set(0.f);
+        fx.Configuration.Slots.resize(1);
+        host.Master.Configuration.Slots.resize(1);
+        AddCompletedSourceChoiceTake(station);
+        scene->CommitChanges();
+        ExecuteReset(scene, removeVsts, job);
+        EXPECT_EQ(station->FxSend.Value(), 0.25f);
+        EXPECT_EQ(fx.MonitorSend.Value(), 0.5f);
+        EXPECT_TRUE(fx.Configuration.Controls.at("aux").MonitorFallback);
+        EXPECT_EQ(fx.Configuration.Slots.empty(), removeVsts);
+        EXPECT_EQ(host.Master.Configuration.Slots.empty(), removeVsts);
+        job.unlock();
+        scene->Shutdown();
     }
 }
 

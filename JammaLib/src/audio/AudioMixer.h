@@ -18,6 +18,8 @@
 namespace audio
 {
 	class LiveInputMonitor;
+	class ProgramFx;
+	struct SendTap;
 
 	class MixBehaviourParams {};
 
@@ -64,6 +66,7 @@ namespace audio
 	class WireMixBehaviour : public MixBehaviour
 	{
 	public:
+		std::span<const unsigned> Outputs() const noexcept { return _mixParams.Channels; }
 		WireMixBehaviour(WireMixBehaviourParams mixParams) :
 			MixBehaviour()
 		{
@@ -108,6 +111,7 @@ namespace audio
 	class PanMixBehaviour : public MixBehaviour
 	{
 	public:
+		std::span<const float> Levels() const noexcept { return _mixParams.ChannelLevels; }
 		PanMixBehaviour(PanMixBehaviourParams mixParams) :
 			MixBehaviour()
 		{
@@ -270,7 +274,7 @@ namespace audio
 			const float* srcBuf,
 			unsigned int numSamps, const std::span<const unsigned int>* stationOutputs = nullptr,
 			LiveInputMonitor* monitor = nullptr, const double* target = nullptr,
-			const MixBehaviour* preparedBehaviour = nullptr);
+			const MixBehaviour* preparedBehaviour = nullptr, const SendTap* tap = nullptr);
 		void Offset(unsigned int numSamps, const double* target = nullptr);
 		void SetChannels(std::vector<unsigned int> channels);
 		// Owner-side readback of wire and merge output routing.

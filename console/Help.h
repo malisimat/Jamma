@@ -105,9 +105,14 @@ TIMING AND MIDI CHANNELS
     Hold PageUp+PageDown together to reset to unchanged. These and Insert also work
     globally outside the console; the E editor consumes its contextual key input.
   Hold Insert               Record MIDI/plugin automation while held.
-  Ctrl+Shift+L              Toggle MIDI CC learn; move the desired CC control.
-  Ctrl+Shift+W              Wire learned CC to the last touched VST parameter on
-    the targeted MIDI loop's selected automation lane.
+  Bottom arrow              Show or hide Global FX and Master on DAC 1/2.
+  Set the first Global FX effect to 100% wet. Master processes the program pair.
+  Shift-click a slot        Toggle its rack. Alt-click removes the slot.
+  Expanded channel faders   Drag a send vertically. Double-click to zero and let tails decay.
+  Master out                A JAM load restores its saved level (older files start at 0 dB).
+  Ctrl+W                    Touch a strip send or editor parameter first, then move a CC.
+                            Repeat Ctrl+W to cancel while waiting for input.
+  Ctrl+Alt+W                Restore wiring from the last JAM load or successful save.
   Ctrl+Shift+X              Clear the targeted MIDI loop's selected automation lane.
   Ctrl+Shift+[ / Ctrl+Shift+]  Select the previous/next automation lane (wraps).
 

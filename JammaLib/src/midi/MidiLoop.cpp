@@ -2407,6 +2407,8 @@ void MidiLoop::ClearAutomationLane(std::size_t laneIdx) noexcept
 
 	auto& lane = _lanes[laneIdx];
 	if (!lane.ClearPoints()) return; // Keep the old mapping and point set together.
+	++lane.Binding;
+	lane.Gesture = 0;
 	lane.Changed();
 	lane.ResolvedTarget.reset();
 	lane.Mapping.MatchKey.store(AutomationMapping::kInactive, std::memory_order_relaxed);
@@ -2764,4 +2766,32 @@ bool MidiLoop::HasMusicalAttack() const noexcept
 	const bool found = snapshot->Musical;
 	ReleasePlaybackSnapshot();
 	return found;
+}
+
+std::shared_ptr<const AutomationLane::PointSet> AutomationLane::StageFrame(double frame, unsigned length, float value, std::optional<double> previous) const
+{
+	if (!length || frame >= length || !std::isfinite(value)) return {};
+	const auto current = PublishedPoints.load();
+	auto updated = current ? std::make_shared<PointSet>(*current) : std::make_shared<PointSet>();
+	const float at = static_cast<float>(frame) / length;
+	const float from = previous ? static_cast<float>(*previous) / length : at;
+	auto first = updated->Points.begin();
+	auto last = std::remove_if(first, first + updated->PointCount, [&](const auto& p) {
+		return p.first == at || (from > at ? p.first > from || p.first < at : p.first > from && p.first < at);
+	});
+	if (last == updated->Points.end()) return {};
+	const auto position = std::lower_bound(first, last, at, [](const auto& p, float t) { return p.first < t; });
+	std::move_backward(position, last, last + 1);
+	*position = {at, value};
+	updated->PointCount = static_cast<std::size_t>(last - first) + 1;
+	return updated;
+}
+
+bool AutomationLane::RecordFrame(double frame, unsigned length, float value, std::optional<double> previous)
+{
+	auto updated = StageFrame(frame, length, value, previous);
+	if (!updated) return false;
+	PublishedPoints.store(std::move(updated));
+	Changed();
+	return true;
 }

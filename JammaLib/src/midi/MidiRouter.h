@@ -22,6 +22,7 @@
 #include "../midi/MidiEvent.h"
 #include "../midi/MidiQueue.h"
 #include "ArpInput.h"
+#include "PerformanceKnobs.h"
 #include "../midi/MidiTimestampMapper.h"
 #include "../io/TriggerBindingLearn.h"
 #include <map>
@@ -49,19 +50,25 @@ namespace midi
 {
 	class MidiLoop;
 
-	static constexpr std::uint8_t LearnNothingCaptured = 0xffu;
 
 	class MidiRouter
 	{
 	public:
 		// UI/job callers serialize these with Scene's existing mutex. No audio reader.
+		PerformanceKnobs Knobs;
+		void WiringShortcut(bool restore, const vst::IVstPlugin* editor = nullptr);
 		void RequestTriggerLearn(io::TriggerBindingLearn::Request request);
 		void EndTriggerLearn();
 		std::shared_ptr<const io::TriggerBindingLearn::Observation> TriggerLearnObservation() const;
 		void ObserveTriggerLearnKey(unsigned int key);
-		bool VstCcLearnActive() const { return _learnMidiCCMode.load(std::memory_order_acquire); }
+		void RestoreKnobs(const KnobProfile& profile, std::uint64_t rigRevision = 0) { Knobs.RestoreProfile(profile, rigRevision); _PublishKnobLookup(); }
 	private:
 		void _ArmTriggerLearn();
+		void _PublishKnobLookup();
+		bool _capturingControl = false;
+		void _PumpKnobs();
+		std::atomic<std::shared_ptr<const KnobProfile>> _reserved;
+		std::uint64_t _knobLifecycle = 0, _lastMovement = 0;
 		void _ObserveTriggerLearn(io::RigFile::Binding binding, std::optional<unsigned int> physical = {});
 		bool _TriggerLearnArmed() const;
 		std::optional<io::TriggerBindingLearn::Request> _triggerLearnRequest;
@@ -102,7 +109,7 @@ namespace midi
 			return revision != engine::RigTriggerInputGate::NoRevision &&
 				_rigTriggerInputGate.OpenRevision() == revision && !_rigTriggerInputGate.IsClosedForever();
 		}
-		bool ArpBlocked() const { return VstCcLearnActive() || IsAutomationRecordHeld() || _TriggerLearnArmed(); }
+		bool ArpBlocked() const { return Knobs.Wiring() || IsAutomationRecordHeld() || _TriggerLearnArmed(); }
 		MidiRouter() = default;
 		~MidiRouter() { CloseMidi(); CloseSerial(); }
 
@@ -199,6 +206,7 @@ namespace midi
 
 	private:
         friend class MidiRouterCaptureTestAccess;
+		friend class engine::SourceLossIntegrationTestAccess;
 		static constexpr std::uint8_t UnresolvedMidiDeviceSlot = 0xffu;
 		static constexpr std::size_t MaxLiveMidiEventsPerDispatchPass = 1024u;
 		static constexpr std::uint64_t LiveInputConfigChannelMask = 0xffu;
@@ -227,6 +235,8 @@ namespace midi
 				std::uint8_t EffectiveStationChannel = 0u;
 				bool ReleaseOnly = false;
 			};
+			KnobPort Controls;
+			std::uint64_t LastKnobDrop = 0;
 			midi::MidiQueue<1024, RigMidiIngressEvent> Ingress;
 			midi::MidiQueue<1024, LiveMidiIngressEvent> LiveIngress;
 			MidiClockAnchorSnapshot LastClockAnchor;
@@ -344,9 +354,6 @@ namespace midi
 		midi::MidiQueue<256, SerialIngressEvent> _serialIngress;
 		std::mutex _serialIngressMutex;
 		std::uint64_t _lastSerialDropCount = 0u;
-		std::atomic<bool> _learnMidiCCMode{ false };
-		std::atomic<std::uint8_t> _learnedCC{ LearnNothingCaptured };
-		std::atomic<std::uint8_t> _learnedChannel{ LearnNothingCaptured };
 		std::atomic<std::uint8_t> _selectedLaneIndex{ 0u };
 		std::atomic<std::uint8_t> _forcedInputChannelOverride{ 0u };
 		std::atomic<bool> _channelOverrideTriggers{ false };
@@ -390,7 +397,7 @@ namespace midi
 			std::atomic<unsigned int>           ParamIndex{ 0u };
 			std::atomic<std::uint32_t>          ExpirySample{ 0u };
 		};
-		static constexpr std::size_t MaxAutomationSuppressions = 16u;
+		static constexpr std::size_t MaxAutomationSuppressions = 64u;
 		static std::array<AutomationSuppressionSlot, MaxAutomationSuppressions> _automationSuppressions;
 		static std::atomic<std::uint8_t> _automationSuppressionCount;
 	};

@@ -80,6 +80,9 @@
     <ClInclude Include="src\engine\HierarchySelection.h">
       <Filter>src\engine</Filter>
     </ClInclude>
+    <ClInclude Include="src\engine\SendSelection.h">
+      <Filter>src\engine</Filter>
+    </ClInclude>
     <ClInclude Include="src\engine\SessionControls.h">
       <Filter>src\engine</Filter>
     </ClInclude>
@@ -124,6 +127,9 @@
       <Filter>src\vst</Filter>
     </ClInclude>
     <ClInclude Include="src\vst\Vst3ProcessBuffers.h">
+      <Filter>src\vst</Filter>
+    </ClInclude>
+    <ClInclude Include="src\vst\ControllerEdits.h">
       <Filter>src\vst</Filter>
     </ClInclude>
     <ClInclude Include="src\vst\Vst3SdkObjects.h">
@@ -359,6 +365,12 @@
       <Filter>src\audio</Filter>
     </ClInclude>
     <ClInclude Include="src\audio\LiveInputMonitor.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\audio\ProgramFx.h">
+      <Filter>src\audio</Filter>
+    </ClInclude>
+    <ClInclude Include="src\audio\ChildSend.h">
       <Filter>src\audio</Filter>
     </ClInclude>
     <ClInclude Include="src\audio\StereoLinks.h">
@@ -746,6 +758,9 @@
     <ClInclude Include="src\gui\VstRackControls.h">
       <Filter>src\gui</Filter>
     </ClInclude>
+    <ClInclude Include="src\gui\FxPanel.h">
+      <Filter>src\gui</Filter>
+    </ClInclude>
     <ClInclude Include="src\vst\VstRackSlot.h">
       <Filter>src\vst</Filter>
     </ClInclude>
@@ -842,6 +857,12 @@
     <ClInclude Include="src\midi\MidiRouter.h">
       <Filter>src\midi</Filter>
     </ClInclude>
+    <ClInclude Include="src\midi\PerformanceKnobs.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
+    <ClInclude Include="src\midi\PerformanceAutomation.h">
+      <Filter>src\midi</Filter>
+    </ClInclude>
     <ClInclude Include="src\ninjam\NinjamAudioTimingCommand.h">
       <Filter>src\ninjam</Filter>
     </ClInclude>
@@ -905,6 +926,9 @@
       <Filter>src\io</Filter>
     </ClCompile>
     <ClCompile Include="src\engine\HierarchySelection.cpp">
+      <Filter>src\engine</Filter>
+    </ClCompile>
+    <ClCompile Include="src\engine\SendSelection.cpp">
       <Filter>src\engine</Filter>
     </ClCompile>
     <ClCompile Include="src\engine\SessionControl.cpp">
@@ -1139,6 +1163,12 @@
     <ClCompile Include="src\audio\LiveInputMonitor.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>
+    <ClCompile Include="src\audio\ProgramFx.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
+    <ClCompile Include="src\audio\ChildSend.cpp">
+      <Filter>src\audio</Filter>
+    </ClCompile>
     <ClCompile Include="src\audio\StationOutputRoutes.cpp">
       <Filter>src\audio</Filter>
     </ClCompile>
@@ -1359,6 +1389,9 @@
     <ClCompile Include="src\gui\VstRackControls.cpp">
       <Filter>src\gui</Filter>
     </ClCompile>
+    <ClCompile Include="src\gui\FxPanel.cpp">
+      <Filter>src\gui</Filter>
+    </ClCompile>
     <ClInclude Include="src\engine\QuantisationTiming.h">
       <Filter>src\engine</Filter>
     </ClInclude>
@@ -1399,6 +1432,12 @@
       <Filter>src\io</Filter>
     </ClCompile>
     <ClCompile Include="src\midi\MidiRouter.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\PerformanceKnobs.cpp">
+      <Filter>src\midi</Filter>
+    </ClCompile>
+    <ClCompile Include="src\midi\PerformanceAutomation.cpp">
       <Filter>src\midi</Filter>
     </ClCompile>
     <ClCompile Include="src\ninjam\NinjamController.cpp">

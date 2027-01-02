@@ -58,6 +58,7 @@ namespace audio
 		friend class RigAudioBoundaryTestAccess;
 		friend class AudioHostRealtimeTestAccess;
 		friend class engine::SourceLossIntegrationTestAccess;
+		std::atomic<unsigned> _programDelay{0};
 	public:
 		using TickCallback = std::function<void(Time streamTime, unsigned int numSamps,
 			const std::optional<io::UserConfig>& cfg,
@@ -85,6 +86,8 @@ namespace audio
 		bool TeardownConfirmed();
 		void BlockAudioAfterUnconfirmedTeardown();
 		void SelectRetainedStream(const AudioStreamParams& stream);
+		void PreparedSessionStartFailed();
+		bool AwaitingFirstStream() const noexcept { return !_acceptedStream; } // lifecycle writer only
 		struct QuiescenceState
 		{
 			bool WasRunning = false;
@@ -177,13 +180,23 @@ namespace audio
 		AudioStreamParams GetStreamParams() const 
 		{ 
 			const auto params = _publishedStreamParams.load(std::memory_order_acquire);
-			return params ? *params : AudioStreamParams{};
+			auto result = params ? *params : AudioStreamParams{};
+			result.ProgramDelay = _programDelay.load();
+			return result;
 		}
 		
 		AudioDevice* GetDevice() const { return _audioDevice.get(); }
+		ProgramFx Fx;
+		ProgramFx Master{true};
+		std::array<float, constants::MaxBlockSize> ProgramClick{};
+		void SetOutputGain(float gain) noexcept;
+		// Loading owner only, before opening audio: seed the ramp at the saved level.
+		void RestoreOutputGain(float gain) noexcept;
+		float OutputGain() const noexcept { return _outputGain.load(std::memory_order_relaxed); }
+		std::array<float, 2> ConsumeOutputPeaks() noexcept;
 		OutputRecorder& Recording() noexcept { return *_outputRecorder; }
 		// Both control owners have stopped or have yet to start their callbacks.
-		void TransferRecordingTo(AudioHost& successor) noexcept;
+		void TransferOutputTo(AudioHost& successor) noexcept;
 		bool HasMatchingStream(const io::UserConfig::AudioSettings& request);
 		bool HasOpenStream(); // Serialized control callers; includes paused streams.
 		// Window lifecycle owner: notification observation only, no hardware polling.
@@ -265,6 +278,7 @@ namespace audio
 		bool TryEnterCallback() noexcept;
 		void AdoptPreparedEditAtAudioBoundary() noexcept;
 		void PrepareStream(const AudioStreamParams& params);
+		void FinishFirstOpen(bool accepted);
 		void PrepareCaptureCompensation(const AudioStreamParams& params);
 		bool CaptureBusyAtBoundary();
 		bool ApplyObservedLatencies(const io::UserConfig::AudioSettings& settings,
@@ -379,6 +393,9 @@ namespace audio
 		std::unique_ptr<AudioDevice> _audioDevice;
 		AsioOpenReport _asioOpenReport;
 		AsioInventory _asioInventory; // lifecycle owner writes; UI reads under control exclusion
+		// Offline JAMs and unsuccessful driver attempts have no prior live
+		// processor edits to roll back until a device is actually accepted.
+		bool _acceptedStream = false;
 		bool _backendLifetimeUncertain = false;
 		bool _backendResetObserved = false; // Serialized lifecycle owner.
 		std::uint64_t _nextQuiescenceGeneration = 0, _activeQuiescenceGeneration = 0; // Guarded by _audioMutex.
@@ -551,6 +568,10 @@ namespace audio
 		std::atomic<unsigned int> _callbackOutputChannels{ 0u };
 		std::unique_ptr<OutputRecorder> _outputRecorder = std::make_unique<OutputRecorder>();
 		LiveInputMonitor _liveInputMonitor;
+		void ApplyOutputGain(float* output, unsigned int channels, unsigned int frames) noexcept;
+		std::atomic<float> _outputGain{1.f};
+		float _appliedOutputGain = 1.f; // Callback only while running.
+		std::array<std::atomic<float>, 2> _outputPeaks{};
 		std::uint64_t _audioRigRevision = 0u;
 		std::shared_ptr<ninjam::NinjamController> _ninjamController;
 		// Audio-thread owned phase-map geometry. The map is rebased after every

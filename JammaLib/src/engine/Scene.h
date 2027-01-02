@@ -116,11 +116,12 @@ namespace engine
 			io::IoSessionLoader::SkipCounts* skipped = nullptr,
 			const io::IoSessionLoader::AssetResolver& resolveAsset = {},
 			io::IoSessionLoader::SkipCounts* recovered = nullptr,
-			unsigned int runtimeSampleRate = 0u);
+			const audio::AudioStreamParams& runtime = {});
 		
 		virtual void Draw(base::DrawContext& ctx) override;
 		virtual void Draw3d(base::DrawContext& ctx, unsigned int numInstances, base::DrawPass pass) override;
 		void DrawBackground(base::DrawContext& ctx);
+		bool WiringShortcut(bool restore, const vst::IVstPlugin* editor = nullptr);
 		bool HasSelection() const;
 		void UpdateCamera();
 		bool AdvanceUiAnimations();
@@ -347,6 +348,7 @@ namespace engine
 		void _ForceGlobalMidiQuantStateMixedOnLocalEdit();
 		void _JobLoop(std::function<void()> onStart) noexcept;
 		void _StartJob(std::function<void()> onStart);
+		void _ReportProgramRacks();
 		void _InitAudioWithLifecycle(bool generatedRig, const audio::AsioInventory* inventory, bool exactSelection,
 			audio::AudioHost::InitialPlayback playback, bool loadedSession = false);
 		void _FailJobThread(const char* stage, const char* detail, const actions::JobAction* job = nullptr) noexcept;

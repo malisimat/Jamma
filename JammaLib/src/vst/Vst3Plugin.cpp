@@ -6,6 +6,7 @@
 ///////////////////////////////////////////////////////////
 
 #include "Vst3Plugin.h"
+#include "ControllerEdits.h"
 #include "../midi/MidiQueue.h"
 #include "Vst2Plugin.h"
 #include "Vst3MidiMapping.h"
@@ -63,12 +64,7 @@ public:
 	Steinberg::IPtr<Steinberg::Vst::IComponent> component;
 	Steinberg::IPtr<Steinberg::Vst::IAudioProcessor> processor;
 	Steinberg::IPtr<Steinberg::Vst::IEditController> controller;
-	// True only when controller was created via the separate IComponent2/
-	// legacy-CID fallback path in Load() and successfully initialize()'d —
-	// i.e. it is a distinct COM object from component that must receive its
-	// own terminate() exactly once. False when controller is the same
-	// object as component (obtained via component->queryInterface()),
-	// which must NOT be terminated a second time.
+	// Combined controllers share the lifetime of their component.
 	bool controllerIsSeparateObject = false;
 
 	// Explicit lifecycle state, tracked directly rather than guessed from
@@ -81,8 +77,9 @@ public:
 	bool processorProcessing = false;
 	Steinberg::IPtr<Steinberg::Vst::IConnectionPoint> componentConnection;
 	Steinberg::IPtr<Steinberg::Vst::IConnectionPoint> controllerConnection;
-	bool _connectionsDone = false; // true after connect() called in OpenEditor()
+	bool _connectionsDone = false;
 	DWORD controllerUiThreadId = 0; // Set before publication; reset with Impl teardown.
+	std::atomic<HWND> editorWindow{ nullptr };
 	Steinberg::IPtr<Steinberg::IPlugView> plugView;
 	std::unique_ptr<HostComponentHandler> componentHandler;
 	std::unique_ptr<HostPlugFrame> plugFrame;
@@ -103,10 +100,13 @@ public:
 	Steinberg::Vst::ProcessContext processContext;
 	vst::HostTimeState hostTime;
 	std::vector<ParamID> hostIndexToParamId;
+	std::vector<std::string> controlNames;
+	std::vector<std::pair<std::uint32_t, unsigned int>> controlIndices;
 	std::unordered_map<std::uint32_t, unsigned int> paramIdToHostIndex;
 
 	void ClearParameterState() noexcept
 	{
+		controlIndices.clear();
 		hostIndexToParamId.clear();
 		paramIdToHostIndex.clear();
 		if (inputParameterChanges)
@@ -116,6 +116,7 @@ public:
 	// Plugin SDK calls can pump the editor timer even during unpublished load.
 	// Serialize writers with a bounded gate; a nested caller leaves work pending.
 	std::atomic_flag controllerRebuildActive = ATOMIC_FLAG_INIT;
+	std::atomic_flag controllerPollActive = ATOMIC_FLAG_INIT;
 	class ControllerRebuildGuard
 	{
 	public:
@@ -128,29 +129,63 @@ public:
 		bool _entered;
 	};
 
-	bool BuildParameterMaps() noexcept
+	void InitializeController(const Vst3Plugin& plugin);
+
+	bool ConnectController()
+	{
+		if (_connectionsDone || !componentConnection || !controllerConnection) return false;
+		const auto c2k = componentConnection->connect(controllerConnection);
+		const auto k2c = controllerConnection->connect(componentConnection);
+		_connectionsDone = c2k == kResultOk && k2c == kResultOk;
+		// Leave a failed pair disconnected so editor attachment can safely retry.
+		if (!_connectionsDone)
+		{
+			if (c2k == kResultOk) componentConnection->disconnect(controllerConnection);
+			if (k2c == kResultOk) controllerConnection->disconnect(componentConnection);
+		}
+		std::cout << "[Vst3Plugin] ConnectionPoint connect: c2k=" << c2k
+			<< ", k2c=" << k2c << std::endl;
+		return _connectionsDone;
+	}
+
+	bool BuildParameterMaps(const Vst3Plugin& plugin) noexcept
 	{
 		ControllerRebuildGuard rebuild(controllerRebuildActive);
 		if (!rebuild) return false;
+		controlIndices.clear();
 		hostIndexToParamId.clear();
 		paramIdToHostIndex.clear();
-		if (!controller)
-			return true;
-
-		const auto count = controller->getParameterCount();
+		const auto count = controller ? controller->getParameterCount() : 0;
 		if (count <= 0)
+		{
+			plugin.PrepareControlValues(std::size_t{0});
 			return true;
+		}
 
+		controlNames.assign(static_cast<size_t>(count), std::string{});
 		hostIndexToParamId.resize(static_cast<size_t>(count), static_cast<ParamID>(0));
+		std::vector<std::uint32_t> observedIds;
+		observedIds.reserve(count);
 		for (int32 i = 0; i < count; ++i)
 		{
 			ParameterInfo info{};
 			if (controller->getParameterInfo(i, info) != kResultOk)
 				continue;
 
+			if ((info.flags & ParameterInfo::kCanAutomate) &&
+				!(info.flags & (ParameterInfo::kIsReadOnly | ParameterInfo::kIsBypass | ParameterInfo::kIsProgramChange)))
+			{
+				std::wstring name;
+				for (auto ch : info.title) { if (!ch) break; name.push_back(static_cast<wchar_t>(ch)); }
+				controlNames[i] = utils::EncodeUtf8(name);
+				controlIndices.emplace_back(info.id, i);
+			}
 			hostIndexToParamId[static_cast<size_t>(i)] = info.id;
 			paramIdToHostIndex[static_cast<std::uint32_t>(info.id)] = static_cast<unsigned int>(i);
+			observedIds.push_back(info.id);
 		}
+		std::sort(controlIndices.begin(), controlIndices.end());
+		plugin.PrepareControlValues(std::move(observedIds));
 		return true;
 	}
 
@@ -200,7 +235,7 @@ public:
 		// restore and playback polls must leave the request pending for UI idle.
 		if (GetCurrentThreadId() != controllerUiThreadId)
 			return false;
-		if (!_connectionsDone && (componentConnection || controllerConnection))
+		if (!_connectionsDone && componentConnection && controllerConnection)
 			return false;
 		ControllerRebuildGuard rebuild(controllerRebuildActive);
 		if (!rebuild) return false;
@@ -229,31 +264,29 @@ public:
 		return true;
 	}
 
-	struct ControllerEdit
-	{
-		std::uint32_t paramId;
-		double value;
-	};
+	ControllerEdits controllerEditQueue;
+	std::atomic<bool> lostEditorPoint{false};
+	bool verifiedStereo = false;
+	bool editorStaged = false;
+	bool mappedMidiStaged = false;
 
-	// The editor is the sole producer and the audio callback the sole consumer.
-	// This uses the same lock-free handoff as MIDI ingress and holds 255 edits.
-	midi::MidiQueue<256, ControllerEdit> controllerEditQueue;
+	void DiscardBlockInputs() noexcept
+	{
+		editorStaged = false;
+		mappedMidiStaged = false;
+		if (inputEvents) inputEvents->ClearEvents();
+		if (inputParameterChanges) inputParameterChanges->BeginBlock();
+	}
 
 	void PrepareProcessBlock() noexcept
 	{
-		ControllerEdit edit;
-		while (controllerEditQueue.Pop(edit))
-		{
-			int32 queueIndex = -1;
-			auto* queue = inputParameterChanges->addParameterData(static_cast<ParamID>(edit.paramId), queueIndex);
-			if (queue)
-			{
-				int32 pointIndex = -1;
-				queue->addPoint(0, static_cast<ParamValue>(edit.value), pointIndex);
-			}
-			// Fixed-capacity queue full: drop silently, consistent with the
-			// existing fixed-capacity RT policy elsewhere in this file.
-		}
+		if (editorStaged) return;
+		editorStaged = true;
+		if (!controllerEditQueue.Stage([&](std::uint32_t id, float value) {
+			int32 queueIndex = -1, pointIndex = -1;
+			auto* queue = inputParameterChanges->addParameterData(static_cast<ParamID>(id), queueIndex);
+			if (!queue || queue->addPoint(0, value, pointIndex) != kResultOk) lostEditorPoint.store(true);
+		})) lostEditorPoint.store(true);
 	}
 
 	// Small fixed set of parameters currently mid-gesture (between
@@ -412,6 +445,66 @@ bool Vst3Plugin::LoadModule(const std::wstring& path, const char* stage)
 }
 
 #ifdef JAMMA_VST3_ENABLED
+void Vst3Plugin::Impl::InitializeController(const Vst3Plugin& plugin)
+{
+	IEditController* rawController = nullptr;
+	if (component->queryInterface(IEditController::iid, (void**)&rawController) == kResultOk
+		&& rawController)
+	{
+		controller = IPtr<IEditController>(rawController, false);
+		// Same object as component: already initialized transitively by
+		// component->initialize(), no separate initialize()/terminate().
+		controllerInitialized = true;
+		std::cout << "[Vst3Plugin] Controller queryInterface: ok" << std::endl;
+	}
+	else
+	{
+		TUID controllerCid;
+		if (component->getControllerClassId(controllerCid) == kResultOk)
+		{
+			VstGlContextScope controllerGlScope;
+			if (factory->createInstance(controllerCid, IEditController::iid, (void**)&rawController) == kResultOk
+				&& rawController)
+			{
+				controller = IPtr<IEditController>(rawController, false);
+				auto initRes = controller->initialize(hostApplication);
+				std::cout << "[Vst3Plugin] Separate controller created, initialize=" << initRes << std::endl;
+
+				if (initRes == kResultOk)
+				{
+					controllerIsSeparateObject = true;
+					controllerInitialized = true;
+				}
+				else
+				{
+					// Failed initialize: tear down and continue processor-only
+					// rather than leaving a half-initialized controller object
+					// that would later receive a spurious terminate() (or none
+					// at all — either is a lifecycle bug).
+					std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(plugin._requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(plugin._resolvedModulePath) << "\" [Vst3Plugin] Separate controller initialize() failed; continuing processor-only" << std::endl;
+					controller->terminate();
+					controller = nullptr;
+				}
+			}
+		}
+	}
+
+	if (!controller)
+		std::cout << "[Vst3Plugin] No controller available (editor may not open)" << std::endl;
+	else
+	{
+		controller->setComponentHandler(componentHandler.get());
+	}
+
+	if (!controllerIsSeparateObject) return;
+	IConnectionPoint* processorPoint = nullptr;
+	IConnectionPoint* controllerPoint = nullptr;
+	if (component->queryInterface(IConnectionPoint::iid, (void**)&processorPoint) == kResultOk)
+		componentConnection = IPtr<IConnectionPoint>(processorPoint, false);
+	if (controller->queryInterface(IConnectionPoint::iid, (void**)&controllerPoint) == kResultOk)
+		controllerConnection = IPtr<IConnectionPoint>(controllerPoint, false);
+}
+
 IPtr<IPluginFactory> Vst3Plugin::Impl::GetModuleFactory(const Vst3Plugin& plugin, const char* stage)
 {
 	using GetFactoryProc = IPluginFactory* (PLUGIN_API*)();
@@ -513,18 +606,24 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 
 	// Call GetPluginFactory() on the UI thread so thread-affine GUI state binds
 	// there before attached() runs on the same thread.
-	_impl->factory = Impl::GetModuleFactory(*this, "PreInit");
-	if (!_impl->factory)
-	{
-		ReleaseModule();
-		return false;
-	}
+	if (const auto factory = Impl::GetModuleFactory(*this, "PreInit"); factory && PreInitFactory(*factory))
+		return true;
+	ReleaseModule();
+	return false;
+#else
+	(void)path;
+	return false;
+#endif
+}
 
+bool Vst3Plugin::PreInitFactory(Steinberg::IPluginFactory& factory)
+{
+#ifdef JAMMA_VST3_ENABLED
+	_impl->factory = &factory;
 	const auto componentCid = Impl::FindEffectClass(_impl->factory, _name, _role);
 	if (!componentCid)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: no audio effect class found in plugin" << std::endl;
-		ReleaseModule();
 		return false;
 	}
 
@@ -538,7 +637,6 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 		|| !rawComponent)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: createInstance(IComponent) failed" << std::endl;
-		ReleaseModule();
 		return false;
 	}
 	_impl->component = IPtr<IComponent>(rawComponent, false);
@@ -547,16 +645,19 @@ bool Vst3Plugin::PreInit(const std::wstring& path)
 	{
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] PreInit: IComponent::initialize() failed" << std::endl;
 		_impl->component = nullptr;
-		ReleaseModule();
 		return false;
 	}
 	_impl->componentInitialized = true;
 	_impl->controllerUiThreadId = GetCurrentThreadId();
+	// Connection can populate or change the parameter list. Do it before worker
+	// handoff, parameter discovery and state restore, even with no editor open.
+	_impl->InitializeController(*this);
+	_impl->ConnectController();
 
 	std::cout << "[Vst3Plugin] PreInit: success — factory, component, and initialize on main thread, plugin=" << _name << std::endl;
 	return true;
 #else
-	(void)path;
+	(void)factory;
 	return false;
 #endif
 }
@@ -588,7 +689,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	_hostedChannels = static_cast<unsigned int>(requestedChannels);
 
 	// 1. Load the DLL — skip if PreInit() already loaded it on the main thread
-	if (!_moduleHandle)
+	if (!_moduleHandle && !_impl->factory)
 	{
 		if (!LoadModule(path, "Load")) return false;
 	}
@@ -598,17 +699,15 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	}
 
 	// 2. Get the factory — use cached value from PreInit() when available
-	IPtr<IPluginFactory> factory = _impl->factory;
+	const auto& factory = _impl->factory;
 	if (!factory)
 	{
-		factory = Impl::GetModuleFactory(*this, "Load");
+		_impl->factory = Impl::GetModuleFactory(*this, "Load");
 		if (!factory)
 		{
 			Unload();
 			return false;
 		}
-
-		_impl->factory = factory; // cache for later
 	}
 	else
 	{
@@ -617,7 +716,9 @@ bool Vst3Plugin::Load(const std::wstring& path,
 
 	const bool componentWasPreInitialized = _impl->component != nullptr;
 	auto cleanupFailedLoad = [&]() {
-		ResetLoadedObjects(!componentWasPreInitialized);
+		// The pre-initialized SDK graph belongs to the UI thread. A managed
+		// load failure retires it there, or a retry reuses it before retirement.
+		if (!componentWasPreInitialized) ResetLoadedObjects();
 		_isLoaded = false;
 		_editorSize = { 0, 0 };
 		return false;
@@ -711,15 +812,19 @@ bool Vst3Plugin::Load(const std::wstring& path,
 		<< ", output=" << _impl->outputChannels << std::endl;
 
 	// 6. Query IAudioProcessor
-	IAudioProcessor* rawProcessor = nullptr;
-	if (_impl->component->queryInterface(IAudioProcessor::iid, (void**)&rawProcessor) != kResultOk
-		|| !rawProcessor)
+	if (!_impl->processor)
 	{
-		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] queryInterface(IAudioProcessor) failed" << std::endl;
-		return cleanupFailedLoad();
+		IAudioProcessor* rawProcessor = nullptr;
+		if (_impl->component->queryInterface(IAudioProcessor::iid, (void**)&rawProcessor) != kResultOk
+			|| !rawProcessor)
+		{
+			std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] queryInterface(IAudioProcessor) failed" << std::endl;
+			return cleanupFailedLoad();
+		}
+		_impl->processor = IPtr<IAudioProcessor>(rawProcessor, false);
 	}
-	_impl->processor = IPtr<IAudioProcessor>(rawProcessor, false);
 
+	_impl->verifiedStereo = inputBusCount == 1 && outputBusCount == 1;
 	if (inputBusCount > 0 || outputBusCount > 0)
 	{
 		SpeakerArrangement inputArrangement = 0;
@@ -750,6 +855,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 			SpeakerArrangement actualInputArrangement = SpeakerArr::kMono;
 			if (_impl->processor->getBusArrangement(kInput, 0, actualInputArrangement) == kResultOk)
 				_impl->inputChannels = (std::max)(int32{ 1 }, SpeakerArr::getChannelCount(actualInputArrangement));
+			else _impl->verifiedStereo = false;
 		}
 
 		if (outputBusCount > 0)
@@ -757,6 +863,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 			SpeakerArrangement actualOutputArrangement = SpeakerArr::kMono;
 			if (_impl->processor->getBusArrangement(kOutput, 0, actualOutputArrangement) == kResultOk)
 				_impl->outputChannels = (std::max)(int32{ 1 }, SpeakerArr::getChannelCount(actualOutputArrangement));
+			else _impl->verifiedStereo = false;
 		}
 
 		std::cout << "[Vst3Plugin] Active layout after setBusArrangements: input=" << _impl->inputChannels
@@ -790,9 +897,20 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	auto outActivateRes = (outputBusCount > 0) ? _impl->component->activateBus(kAudio, kOutput, 0, true) : kResultOk;
 
 	// This host maps its MIDI channel stream to event bus zero.
-	if (hasEventInput) _impl->component->activateBus(kEvent, kInput, 0, true);
+	const bool eventInputActive = hasEventInput && _impl->component->activateBus(kEvent, kInput, 0, true) == kResultOk;
 	_midiOutput = hasEventOutput && _impl->component->activateBus(kEvent, kOutput, 0, true) == kResultOk;
-	if (_midiOnly && !_midiOutput) return cleanupFailedLoad();
+	const auto rollbackActivation = [&] {
+		StopProcessing();
+		if (inputBusCount > 0 && inActivateRes == kResultOk)
+			_impl->component->activateBus(kAudio, kInput, 0, false);
+		if (outputBusCount > 0 && outActivateRes == kResultOk)
+			_impl->component->activateBus(kAudio, kOutput, 0, false);
+		if (eventInputActive) _impl->component->activateBus(kEvent, kInput, 0, false);
+		if (_midiOutput) _impl->component->activateBus(kEvent, kOutput, 0, false);
+		_midiOutput = false;
+		return cleanupFailedLoad();
+	};
+	if (_midiOnly && !_midiOutput) return rollbackActivation();
 
 	auto activeRes = _impl->component->setActive(true);
 	if (activeRes == kResultOk)
@@ -802,7 +920,10 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	if (_impl->componentActive)
 	{
 		processingRes = _impl->processor->setProcessing(true);
-		if (processingRes == kResultOk)
+		// The SDK's default setProcessing implementation returns kNotImplemented.
+		// It is a notification; accepting that default still requires setActive
+		// and each subsequent process call to succeed.
+		if (processingRes == kResultOk || processingRes == kNotImplemented)
 			_impl->processorProcessing = true;
 	}
 
@@ -820,24 +941,7 @@ bool Vst3Plugin::Load(const std::wstring& path,
 		std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] Activation failed (setActive=" << activeRes
 			<< ", setProcessing=" << processingRes << "); tearing down" << std::endl;
 
-		// Reverse whichever transition succeeded, in the mandated teardown
-		// order: setProcessing(false) precedes setActive(false).
-		if (_impl->processorProcessing)
-		{
-			_impl->processor->setProcessing(false);
-			_impl->processorProcessing = false;
-		}
-		if (_impl->componentActive)
-		{
-			_impl->component->setActive(false);
-			_impl->componentActive = false;
-		}
-		if (inputBusCount > 0 && inActivateRes == kResultOk)
-			_impl->component->activateBus(kAudio, kInput, 0, false);
-		if (outputBusCount > 0 && outActivateRes == kResultOk)
-			_impl->component->activateBus(kAudio, kOutput, 0, false);
-
-		return cleanupFailedLoad();
+		return rollbackActivation();
 	}
 
 	_midiInput = { hasEventInput, false, true };
@@ -874,61 +978,11 @@ bool Vst3Plugin::Load(const std::wstring& path,
 	_impl->processData.processContext = &_impl->processContext;
 	_impl->inputParameterChanges->BeginBlock();
 
-	// 10. Optionally retrieve IEditController (may be the same object or separate)
-	IEditController* rawController = nullptr;
-	if (_impl->component->queryInterface(IEditController::iid, (void**)&rawController) == kResultOk
-		&& rawController)
+	// Direct loads without UI preinitialization defer connection until editor open.
+	if (!_impl->controller && !componentWasPreInitialized)
+		_impl->InitializeController(*this);
+	if (_impl->controller)
 	{
-		_impl->controller = IPtr<IEditController>(rawController, false);
-		// Same object as component: already initialized transitively by
-		// component->initialize() above, no separate initialize()/terminate().
-		_impl->controllerInitialized = true;
-		std::cout << "[Vst3Plugin] Controller queryInterface: ok" << std::endl;
-	}
-	else
-	{
-		// Try separate controller via IComponent2 CID
-		// (This path is only needed for old-style VST3 plugins that separate
-		// the component and the controller into distinct CIDs.)
-		// For now we just leave _controller null — OpenEditor will be a no-op.
-		TUID controllerCid;
-		if (_impl->component->getControllerClassId(controllerCid) == kResultOk)
-		{
-			VstGlContextScope controllerGlScope;
-			if (factory->createInstance(controllerCid, IEditController::iid, (void**)&rawController) == kResultOk
-				&& rawController)
-			{
-				_impl->controller = IPtr<IEditController>(rawController, false);
-				auto initRes = _impl->controller->initialize(_impl->hostApplication);
-				std::cout << "[Vst3Plugin] Separate controller created, initialize=" << initRes << std::endl;
-
-				if (initRes == kResultOk)
-				{
-					_impl->controllerIsSeparateObject = true;
-					_impl->controllerInitialized = true;
-				}
-				else
-				{
-					// Failed initialize: tear down and continue processor-only
-					// rather than leaving a half-initialized controller object
-					// that would later receive a spurious terminate() (or none
-					// at all — either is a lifecycle bug).
-					std::cerr << "[ERROR][VST3] requested=\"" << utils::EncodeUtf8(_requestedModulePath) << "\" resolved=\"" << utils::EncodeUtf8(_resolvedModulePath) << "\" [Vst3Plugin] Separate controller initialize() failed; continuing processor-only" << std::endl;
-					_impl->controller->terminate();
-					_impl->controller = nullptr;
-				}
-			}
-		}
-	}
-
-	if (!_impl->controller)
-		std::cout << "[Vst3Plugin] No controller available (editor may not open)" << std::endl;
-	else
-	{
-		if (!_impl->BuildParameterMaps())
-			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
-		_impl->controller->setComponentHandler(_impl->componentHandler.get());
-
 		IMidiMapping* rawMidiMapping = nullptr;
 		if (_impl->controller->queryInterface(IMidiMapping::iid, (void**)&rawMidiMapping) == kResultOk
 			&& rawMidiMapping)
@@ -938,24 +992,9 @@ bool Vst3Plugin::Load(const std::wstring& path,
 			_impl->midiMapRebuildRequested.store(true, std::memory_order_release);
 			std::cout << "[Vst3Plugin] IMidiMapping available; mapping refresh requested" << std::endl;
 		}
-	}
-
-	// Defer connect() to OpenEditor() on the main thread.
-	// Calling it here can route editor work through the job thread and hang attached().
-	if (_impl->controller)
-	{
-		IConnectionPoint* rawComponentConn = nullptr;
-		IConnectionPoint* rawControllerConn = nullptr;
-		if (_impl->component->queryInterface(IConnectionPoint::iid, (void**)&rawComponentConn) == kResultOk && rawComponentConn)
-			_impl->componentConnection = IPtr<IConnectionPoint>(rawComponentConn, false);
-
-		if (_impl->controller->queryInterface(IConnectionPoint::iid, (void**)&rawControllerConn) == kResultOk && rawControllerConn)
-			_impl->controllerConnection = IPtr<IConnectionPoint>(rawControllerConn, false);
-
-		if (_impl->componentConnection && _impl->controllerConnection)
-			std::cout << "[Vst3Plugin] ConnectionPoint available, will connect in OpenEditor()" << std::endl;
-		else
-			std::cout << "[Vst3Plugin] ConnectionPoint not available on component/controller" << std::endl;
+		if (!_impl->BuildParameterMaps(*this))
+			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
+		else ControlMapChanged();
 	}
 
 	_latencySamples.store(_midiOnly ? 0 : static_cast<int>(std::min<std::uint32_t>(
@@ -979,7 +1018,11 @@ bool Vst3Plugin::ReconfigureAudioFormat(float sampleRate, unsigned int blockSize
 	using namespace Steinberg;
 	using namespace Steinberg::Vst;
 	_isActivated.store(false, std::memory_order_release);
-	if (_impl->processorProcessing && _impl->processor->setProcessing(false) != kResultOk) return false;
+	if (_impl->processorProcessing)
+	{
+		const auto result = _impl->processor->setProcessing(false);
+		if (result != kResultOk && result != kNotImplemented) return false;
+	}
 	_impl->processorProcessing = false;
 	if (_impl->componentActive && _impl->component->setActive(false) != kResultOk) return false;
 	_impl->componentActive = false;
@@ -991,8 +1034,15 @@ bool Vst3Plugin::ReconfigureAudioFormat(float sampleRate, unsigned int blockSize
 	if (_impl->processor->setupProcessing(setup) != kResultOk) return false;
 	if (_impl->component->setActive(true) != kResultOk) return false;
 	_impl->componentActive = true;
-	if (_impl->processor->setProcessing(true) != kResultOk) return false;
+	const auto processingResult = _impl->processor->setProcessing(true);
+	if (processingResult != kResultOk && processingResult != kNotImplemented) return false;
 	_impl->processorProcessing = true;
+	// A new sample rate can change delay even without a restart notification.
+	// Keep requests arriving during or after the query for the next idle poll.
+	_latencyRefreshRequested.exchange(false, std::memory_order_acq_rel);
+	_latencySamples.store(_midiOnly ? 0 : static_cast<int>(std::min<std::uint32_t>(
+		_impl->processor->getLatencySamples(), static_cast<std::uint32_t>(std::numeric_limits<int>::max()))),
+		std::memory_order_release);
 	_isActivated.store(true, std::memory_order_release);
 #endif
 	return true;
@@ -1002,11 +1052,13 @@ void Vst3Plugin::Unload()
 {
 #ifdef JAMMA_VST3_ENABLED
 	CloseEditor();
+	_editorOpening.store(true, std::memory_order_release);
 	std::lock_guard<std::mutex> pollLock(_controllerPollMutex);
 
 	if (_impl)
-		ResetLoadedObjects(true);
+		ResetLoadedObjects();
 	ReleaseModule();
+	_editorOpening.store(false, std::memory_order_release);
 #endif
 
 	_isLoaded = false;
@@ -1017,45 +1069,43 @@ void Vst3Plugin::Unload()
 	_editorSize = { 0, 0 };
 }
 
-void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
+void Vst3Plugin::StopProcessing()
+{
+#ifdef JAMMA_VST3_ENABLED
+	_isActivated.store(false, std::memory_order_release);
+	if (_impl->processorProcessing) _impl->processor->setProcessing(false);
+	if (_impl->componentActive) _impl->component->setActive(false);
+	_impl->processorProcessing = false;
+	_impl->componentActive = false;
+#endif
+}
+
+void Vst3Plugin::ResetLoadedObjects()
 {
 #ifdef JAMMA_VST3_ENABLED
 	if (!_impl)
 		return;
 
-	if (_isActivated.exchange(false, std::memory_order_acq_rel))
-	{
-		if (_impl->processor && _impl->processorProcessing)
-			_impl->processor->setProcessing(false);
-		if (_impl->component && _impl->componentActive)
-			_impl->component->setActive(false);
-	}
-	_impl->processorProcessing = false;
-	_impl->componentActive = false;
+	StopProcessing();
 
-	if (_impl->componentConnection && _impl->controllerConnection)
+	if (_impl->_connectionsDone)
 	{
 		_impl->componentConnection->disconnect(_impl->controllerConnection);
 		_impl->controllerConnection->disconnect(_impl->componentConnection);
 	}
 	_impl->_connectionsDone = false;
+	_impl->editorWindow.store(nullptr);
 	_impl->controllerUiThreadId = 0;
 
 	if (_impl->controller)
 		_impl->controller->setComponentHandler(nullptr);
 
 	_impl->ClearParameterState();
+	PrepareControlValues(std::size_t{0});
 
 	_impl->processor = nullptr;
 
-	// A separately-initialized controller (the IComponent2/legacy fallback
-	// path in Load()) owns its own lifecycle and must receive terminate()
-	// exactly once. A controller obtained via component->queryInterface() is
-	// the same underlying object as the component and must NOT be terminated
-	// again here — component->terminate() below already covers it. Guard on
-	// controllerInitialized too so a controller whose initialize() failed
-	// (already terminated/released at the failure site in Load()) can never
-	// be terminated a second time here.
+	// Only a separately initialized controller needs its own terminate call.
 	if (_impl->controller && _impl->controllerIsSeparateObject && _impl->controllerInitialized)
 		_impl->controller->terminate();
 	_impl->controller = nullptr;
@@ -1083,11 +1133,13 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 	_impl->midiMappingAdoptedSlot = 0;
 
 	_impl->controllerEditQueue.Clear();
+	_impl->lostEditorPoint = false;
+	_impl->editorStaged = false;
 	_impl->activeGestureCount = 0;
 	_impl->paramTitlesRebuildRequested.store(false, std::memory_order_relaxed);
 	_impl->paramValuesRefreshRequested.store(false, std::memory_order_relaxed);
 
-	if (terminateComponent && _impl->component)
+	if (_impl->component)
 	{
 		if (_impl->componentInitialized)
 			_impl->component->terminate();
@@ -1105,8 +1157,6 @@ void Vst3Plugin::ResetLoadedObjects(bool terminateComponent)
 	_impl->inputScratchStorage.clear();
 	_impl->outputScratchStorage.clear();
 	_latencyRefreshRequested.store(false, std::memory_order_relaxed);
-#else
-	(void)terminateComponent;
 #endif
 }
 
@@ -1127,8 +1177,13 @@ void Vst3Plugin::_ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t n
 	if (!stateCall) return;
 	FlushPendingMidiPanic();
 #ifdef JAMMA_VST3_ENABLED
-	if (!_impl || !_isLoaded || !_isActivated.load(std::memory_order_acquire)
-		|| _isBypassed.load(std::memory_order_relaxed) || _editorOpening.load(std::memory_order_acquire))
+	if (!_impl) return;
+	if (_editorOpening.load(std::memory_order_acquire))
+	{
+		_impl->DiscardBlockInputs();
+		return;
+	}
+	if (!_isLoaded || !_isActivated.load(std::memory_order_acquire) || _isBypassed.load(std::memory_order_relaxed))
 		return;
 
 	if (numSamples <= 0 || static_cast<unsigned int>(numSamples) > constants::MaxBlockSize)
@@ -1147,7 +1202,7 @@ void Vst3Plugin::_ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t n
 	{
 		// Process the left input once so a stateful effect only advances one block.
 		ProcessBlock(leftBuf, numSamples);
-		std::copy(leftBuf, leftBuf + numSamples, rightBuf);
+		if (_lastMidiBlockProcessed) std::copy(leftBuf, leftBuf + numSamples, rightBuf);
 		return;
 	}
 
@@ -1169,6 +1224,40 @@ void Vst3Plugin::_ProcessMonoOrStereo(float* leftBuf, float* rightBuf, int32_t n
 #endif
 }
 
+bool Vst3Plugin::ResolveControl(std::uint32_t id, unsigned int& index) const noexcept
+{
+#ifdef JAMMA_VST3_ENABLED
+	if (!_impl || _impl->paramTitlesRebuildRequested.load()) return false;
+	const auto& map = _impl->controlIndices;
+	const auto found = std::lower_bound(map.begin(), map.end(), std::pair{id, 0u});
+	if (found == map.end() || found->first != id || (found + 1 != map.end() && (found + 1)->first == id)) return false;
+	index = found->second;
+	return !_impl->controlNames[index].empty();
+#else
+	return false;
+#endif
+}
+
+std::optional<IVstPlugin::Control> Vst3Plugin::Describe(std::uint32_t id) const
+{
+#ifdef JAMMA_VST3_ENABLED
+	PluginCallGuard guard(*this);
+	unsigned int index = 0;
+	if (guard && ResolveControl(id, index)) return Control{id, _impl->controlNames[index], "vst3/" + _componentId};
+#endif
+	return {};
+}
+
+bool Vst3Plugin::StereoEffect() const noexcept
+{
+#ifdef JAMMA_VST3_ENABLED
+	return Role() == RenderRole::Effect && !_midiOnly && _impl && _impl->verifiedStereo &&
+		_impl->inputChannels == 2 && _impl->outputChannels == 2;
+#else
+	return false;
+#endif
+}
+
 void Vst3Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannels, int32_t numSamples) noexcept
 {
 	_lastMidiBlockProcessed = false;
@@ -1182,8 +1271,7 @@ void Vst3Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannel
 	if (_editorOpening.load(std::memory_order_acquire))
 	{
 		// Discard this suppressed block, including mapped controller points.
-		if (_impl->inputEvents) _impl->inputEvents->ClearEvents();
-		if (_impl->inputParameterChanges) _impl->inputParameterChanges->BeginBlock();
+		_impl->DiscardBlockInputs();
 		return;
 	}
 	if (!_isLoaded || !_isActivated.load(std::memory_order_acquire)
@@ -1222,6 +1310,13 @@ void Vst3Plugin::ProcessBlockMulti(float* const* channelBufs, int32_t numChannel
 void Vst3Plugin::ProcessCurrentBlock(int32_t numSamples) noexcept
 {
 #ifdef JAMMA_VST3_ENABLED
+	// A latency restart is temporary, not an unsupported stereo topology.
+	// Non-audio polling refreshes the cached delay; preserve edits for retry.
+	if (_latencyRefreshRequested.load(std::memory_order_acquire))
+	{
+		_impl->DiscardBlockInputs();
+		return;
+	}
 	BeginGeneratedMidi();
 	auto* events = _impl->outputEvents.get();
 	if (events) events->ClearEvents();
@@ -1229,9 +1324,10 @@ void Vst3Plugin::ProcessCurrentBlock(int32_t numSamples) noexcept
 	_impl->PrepareProcessBlock();
 	_impl->inputEvents->SortByOffset();
 	_impl->inputParameterChanges->SortByOffset();
-	_lastMidiBlockProcessed = _impl->processor->process(_impl->processData) == kResultOk;
-	_impl->inputEvents->ClearEvents();
-	_impl->inputParameterChanges->BeginBlock();
+	_lastMidiBlockProcessed = _impl->processor->process(_impl->processData) == kResultOk &&
+		!_latencyRefreshRequested.load(std::memory_order_acquire);
+	if (_lastMidiBlockProcessed) _impl->controllerEditQueue.Complete();
+	_impl->DiscardBlockInputs();
 	if (!_lastMidiBlockProcessed || !events) return;
 	if (events->Overflowed()) MarkGeneratedMidiOverflow();
 	const auto midiByte = [](int value) { return static_cast<std::uint8_t>(value & 0x7f); };
@@ -1307,29 +1403,51 @@ void Vst3Plugin::SetPlaybackParameter(unsigned int index, float value) noexcept
 	ApplyParameter(index, value, false);
 }
 
-void Vst3Plugin::ApplyParameter(unsigned int index, float value, bool deliberate) noexcept
+bool Vst3Plugin::ConsumeProgramEditFailure() noexcept
+{
+#ifdef JAMMA_VST3_ENABLED
+	return _impl && _impl->lostEditorPoint.exchange(false);
+#else
+	return false;
+#endif
+}
+
+bool Vst3Plugin::ApplyPerformanceControl(unsigned index, std::uint32_t, float value) noexcept
+{
+#ifdef JAMMA_VST3_ENABLED
+	if (!_impl || !_impl->inputParameterChanges) return false;
+	// Editor and live moves use offset zero. Stage the pending editor batch
+	// first so an acknowledged performance point is the final value.
+	_impl->PrepareProcessBlock();
+#endif
+	return ApplyParameter(index, value, true);
+}
+
+bool Vst3Plugin::ApplyParameter(unsigned int index, float value, bool deliberate) noexcept
 {
 	PluginCallGuard stateCall(*this);
-	if (!stateCall) return;
+	if (!stateCall) return false;
 #ifdef JAMMA_VST3_ENABLED
 	if (!_impl || !_isLoaded || !_impl->inputParameterChanges)
-		return;
+		return false;
 
 	ParamID paramId = 0;
 	if (!_impl->TryGetParamIdForHostIndex(index, paramId))
-		return;
+		return false;
 
 	int32 queueIndex = -1;
 	auto* queue = _impl->inputParameterChanges->addParameterData(paramId, queueIndex);
 	if (!queue)
-		return;
+		return false;
 
 	const auto normalized = std::clamp<ParamValue>(static_cast<ParamValue>(value), 0.0, 1.0);
 	int32 pointIndex = -1;
-	if (queue->addPoint(0, normalized, pointIndex) == kResultOk)
-		ObserveParameter(paramId, static_cast<float>(normalized), deliberate);
+	if (queue->addPoint(0, normalized, pointIndex) != kResultOk) return false;
+	ObserveParameter(paramId, static_cast<float>(normalized), deliberate);
+	return true;
 #else
-	(void)index; (void)value;
+	(void)index; (void)value; (void)deliberate;
+	return false;
 #endif
 }
 
@@ -1398,13 +1516,24 @@ void Vst3Plugin::OnControllerEdit(std::uint32_t paramId, float normalizedValue) 
 	// Always enqueue for the processor, even if this ParamID is unknown to
 	// Jamma's host-index map (e.g. a plugin-only meta parameter) — the
 	// processor still needs the value on its next process() call.
-	_impl->controllerEditQueue.Push({ paramId, static_cast<double>(clamped) });
+	if (!_impl->controllerEditQueue.Push(paramId, clamped)) _impl->lostEditorPoint.store(true);
 	ObserveParameter(paramId, clamped, true);
 
 	unsigned int hostIndex = 0u;
 	if (!_impl->TryGetHostIndexForParamId(static_cast<ParamID>(paramId), hostIndex))
 		return; // Unknown to Jamma: enqueued above, nothing to publish.
 
+	// Startup restore can initialize the controller on a different thread from the editor.
+	const auto window = _impl->editorWindow.load();
+	if (window && !_editorOpening.load() && std::isfinite(normalizedValue) &&
+		GetCurrentThreadId() == GetWindowThreadProcessId(window, nullptr))
+	{
+		const bool singleEdit = _impl->activeGestureCount == 1 && _impl->activeGestureParamIds[0] == paramId;
+		// Some editors send performEdit alone. Require a foreground drag in that case.
+		const bool dragging = !_impl->activeGestureCount && (GetKeyState(VK_LBUTTON) & 0x8000) &&
+			GetForegroundWindow() == GetAncestor(window, GA_ROOT);
+		if (singleEdit || dragging) EditorGesture(paramId);
+	}
 	PublishLastTouchedParameter(this, hostIndex, clamped);
 #else
 	(void)paramId;
@@ -1468,6 +1597,9 @@ void Vst3Plugin::BeginMidiBlock(std::uint32_t blockStartSample,
 	if (!_impl)
 		return;
 
+	// A busy rack can skip the adapter altogether after MIDI staging.
+	// Program automation can precede BeginMidiBlock and has no mapped MIDI.
+	if (_impl->mappedMidiStaged) _impl->DiscardBlockInputs();
 	if (_impl->inputEvents)
 		_impl->inputEvents->BeginBlock(blockStartSample, numSamples);
 
@@ -1517,7 +1649,9 @@ bool Vst3Plugin::TrySendMidiEvent(const midi::MidiEvent& event,
 				if (queue)
 				{
 					int32 pointIndex = -1;
-					return queue->addPoint(placement.SampleOffset, static_cast<ParamValue>(controllerValue.NormalizedValue), pointIndex) == kResultOk;
+					const bool accepted = queue->addPoint(placement.SampleOffset, static_cast<ParamValue>(controllerValue.NormalizedValue), pointIndex) == kResultOk;
+					_impl->mappedMidiStaged |= accepted;
+					return accepted;
 				}
 				// If the fixed parameter queue is full, addParameterData()
 				// returns null and the point is silently dropped — consistent
@@ -1563,19 +1697,16 @@ bool Vst3Plugin::OpenEditor(HWND parentHwnd)
 		return false;
 	}
 
-	for (const auto id : _impl->hostIndexToParamId)
-		ObserveParameter(id, static_cast<float>(_impl->controller->getParamNormalized(id)), false);
+	RefreshControlValues();
 
 	// Connect on the main thread before createView().
 	// Some plugins require this to expose the editor, and doing it on the job
 	// thread can hang attached().
-	if (!_impl->_connectionsDone && _impl->componentConnection && _impl->controllerConnection)
+	if (_impl->ConnectController())
 	{
-		auto c2k = _impl->componentConnection->connect(_impl->controllerConnection);
-		auto k2c = _impl->controllerConnection->connect(_impl->componentConnection);
-		_impl->_connectionsDone = c2k == kResultOk && k2c == kResultOk;
-		std::cout << "[Vst3Plugin] ConnectionPoint connect: c2k=" << c2k
-			<< ", k2c=" << k2c << std::endl;
+		// Published racks rebuild under the exclusive poll guard.
+		_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
+		_impl->paramValuesRefreshRequested.store(true, std::memory_order_release);
 	}
 	// Build before createView: MIDI mapping does not depend on editor success.
 	if (_impl->midiMapping && !_impl->RebuildMidiControllerMap())
@@ -1626,6 +1757,8 @@ bool Vst3Plugin::OpenEditor(HWND parentHwnd)
 		};
 	}
 
+	_impl->activeGestureCount = 0;
+	_impl->editorWindow.store(parentHwnd);
 	std::cout << "[Vst3Plugin] OpenEditor success: size=" << _editorSize.Width << "x" << _editorSize.Height << std::endl;
 
 	return true;
@@ -1648,6 +1781,7 @@ void Vst3Plugin::CloseEditor()
 	std::lock_guard<std::mutex> pollLock(_controllerPollMutex);
 	if (_impl && _impl->plugView)
 	{
+		_impl->editorWindow.store(nullptr);
 		// removed() may switch the current GL context; restore ours after.
 		VstGlContextScope glScope;
 		_impl->plugView->setFrame(nullptr);
@@ -1676,11 +1810,13 @@ void Vst3Plugin::PollPendingControllerChanges() const noexcept
 {
 #ifdef JAMMA_VST3_ENABLED
 	// Controller SDK calls can reenter editor idle.
-	if (_editorOpening.load(std::memory_order_acquire)) return;
+	if (!_impl || _editorOpening.load(std::memory_order_acquire)) return;
+	Impl::ControllerRebuildGuard poll(_impl->controllerPollActive);
+	if (!poll) return;
 	std::lock_guard<std::mutex> pollLock(_controllerPollMutex);
 	{
 		PluginCallGuard probe(*this);
-		if (!probe || !_impl) return;
+		if (!probe) return;
 		if (!_latencyRefreshRequested.load(std::memory_order_acquire)
 			&& !_impl->midiMapRebuildRequested.load(std::memory_order_acquire)
 			&& !_impl->paramTitlesRebuildRequested.load(std::memory_order_acquire)
@@ -1709,17 +1845,14 @@ void Vst3Plugin::PollPendingControllerChanges() const noexcept
 		// Parameter list/titles changed (e.g. after a program change):
 		// rebuild the host-index <-> ParamID maps used by SetParameter/
 		// GetParameter/OnControllerEdit.
-		if (!_impl->BuildParameterMaps())
+		if (!_impl->BuildParameterMaps(*this))
 			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
+		else ControlMapChanged();
 	}
 
 	if (_impl->paramValuesRefreshRequested.exchange(false, std::memory_order_acq_rel))
 	{
-		// kParamValuesChanged: the plugin changed parameter values
-		// internally (e.g. a program change). Jamma does not cache
-		// parameter values anywhere — GetParameter() always reads live from
-		// the controller — so there is nothing further to rebuild here;
-		// simply acknowledging the flag is correct.
+		const_cast<Vst3Plugin*>(this)->RefreshControlValues();
 	}
 #endif
 }
@@ -1800,6 +1933,8 @@ bool Vst3Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
 	// Exclusive live restore (or unpublished startup): producers and consumer
 	// cannot touch this queue here. Discard editor edits predating the blob.
 	_impl->controllerEditQueue.Clear();
+	_impl->lostEditorPoint = false;
+	_impl->editorStaged = false;
 	if (_impl->inputParameterChanges) _impl->inputParameterChanges->BeginBlock();
 	Vst3StateBlob::ParsedState parsed;
 	if (!Vst3StateBlob::TryParse(blob, parsed))
@@ -1815,6 +1950,7 @@ bool Vst3Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
 		return false; // Do not touch the controller with an unrestored component.
 	}
 
+	_latencyRefreshRequested.store(true, std::memory_order_release);
 	if (!_impl->controller && !parsed.ControllerState.empty()) return false;
 	bool restored = true;
 	if (_impl->controller)
@@ -1835,8 +1971,11 @@ bool Vst3Plugin::TrySetState(const std::vector<std::uint8_t>& blob)
 		}
 
 		// Restored programs may change parameter IDs or MIDI-CC assignments.
-		if (!_impl->BuildParameterMaps())
+		// Ask the UI owner to read the restored values after rebuilding.
+		_impl->paramValuesRefreshRequested.store(true, std::memory_order_release);
+		if (!_impl->BuildParameterMaps(*this))
 			_impl->paramTitlesRebuildRequested.store(true, std::memory_order_release);
+		else ControlMapChanged();
 		if (_impl->midiMapping)
 		{
 			if (!_impl->RebuildMidiControllerMap())
@@ -1919,5 +2058,26 @@ void Vst3Plugin::SendMidiPanicImmediately() noexcept
 	if (count == 0u) { RequestMidiPanic(); return; }
 	for (std::uint8_t channel = 0; channel < 16; ++channel)
 		_impl->inputEvents->AddMidiEvent({start, static_cast<std::uint8_t>(0xb0u | channel), 123, 0}, true, true);
+#endif
+}
+
+void Vst3Plugin::RefreshControlValues()
+{
+#ifdef JAMMA_VST3_ENABLED
+	if (!_impl || !_impl->controller) return;
+	for (const auto id : _impl->hostIndexToParamId)
+		ObserveParameter(id, static_cast<float>(_impl->controller->getParamNormalized(id)), false);
+#endif
+}
+
+std::string Vst3Plugin::ProgramClass() const
+{
+	return "vst3/" + _componentId;
+}
+
+void Vst3Plugin::RefreshControlValue(std::uint32_t id)
+{
+#ifdef JAMMA_VST3_ENABLED
+	if (_impl && _impl->controller) ObserveParameter(id, static_cast<float>(_impl->controller->getParamNormalized(id)), false);
 #endif
 }

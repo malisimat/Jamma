@@ -23,7 +23,7 @@ namespace gui
 		using Routes = std::array<midi::MidiChannelRoute, 16>;
 		struct Command
 		{
-			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi, WriteTemplate, RetryCaptureRack, Freeze, CancelFreeze, Unfreeze };
+			enum class Kind { Slot, Append, Recover, ClearInactiveRoutes, Diagnostic, Routes, Channels, Move, ToggleAudio, ToggleMidi, WriteTemplate, RetryCaptureRack, Freeze, CancelFreeze, Unfreeze, ToggleBypass };
 			Kind Operation = Kind::Slot;
 			std::string Identity;
 			std::size_t Ordinal = 0u;
@@ -41,6 +41,7 @@ namespace gui
 			bool MidiKnown = false;
 			bool Eligible = false;
 			std::string Prefix;
+			bool ProcessingDisabled = false;
 		};
 		struct TemplateChannel
 		{
@@ -74,6 +75,8 @@ namespace gui
 			bool Editable = false;
 			bool Inactive = false;
 			bool Suspended = false;
+			// When present, Shift-clicking a slot toggles this whole rack.
+			std::optional<bool> ProcessingEnabled;
 			std::string Diagnostic;
 			bool RetryCaptureRack = false;
 			Routes ChannelRoutes{}; // Never populated from unbounded inactive imports.
@@ -192,7 +195,7 @@ namespace gui
 		static constexpr unsigned int _PageSize = 32u;
 		std::shared_ptr<Button> _MakeButton(std::string text, std::string texture,
 			std::function<Command()> capture,
-			graphics::FontOptions::FontSize fontSize = graphics::FontOptions::FONT_COMPACT);
+			graphics::FontOptions::FontSize fontSize = graphics::FontOptions::FONT_COMPACT, unsigned textPadding = 4u);
 		void _RebuildRows();
 		void _LayoutRows();
 		void _LayoutChannelPanel();

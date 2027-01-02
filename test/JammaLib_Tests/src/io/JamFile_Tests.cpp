@@ -2,6 +2,8 @@
 #include "gtest/gtest.h"
 #include <limits>
 #include <regex>
+#include <string_view>
+#include <tuple>
 #include "resources/ResourceLib.h"
 #include "io/Json.h"
 #include "io/JamFile.h"
@@ -211,6 +213,11 @@ TEST(JamFile, RoundTripsFileWithIntegerValuedDoubles) {
 	JamFile::LoopTake take;
 	take.Name = "take";
 	take.TakePhaseOffsetSamps = 45;
+	jam.Fx.FollowDepth = true;
+	jam.Fx.MonitorSend = 0.25f;
+	jam.Fx.Controls["aux"] = {JamFile::KnobJob::Kind::Send};
+	jam.Fx.Controls["aux"].MonitorFallback = true;
+	loop.FxSend = 0.375f;
 	take.Loops.push_back(loop);
 
 	JamFile::Station station;
@@ -257,9 +264,24 @@ TEST(JamFile, RoundTripsFileWithIntegerValuedDoubles) {
 	EXPECT_EQ("other-target", parsed->TriggerHistories[1].Takes[0].TargetTakeId);
 	ASSERT_EQ(1, parsed->Stations[0].LoopTakes.size());
 	ASSERT_EQ(45, parsed->Stations[0].LoopTakes[0].TakePhaseOffsetSamps);
+	EXPECT_TRUE(parsed->Fx.FollowDepth);
+	EXPECT_EQ(parsed->Fx.MonitorSend, 0.25f);
+	EXPECT_EQ(parsed->Fx.Controls, jam.Fx.Controls);
+	auto& recording = jam.Stations.front().LoopTakes.front();
+	recording.FxSend = 0.5f;
+	std::stringstream jamBytes;
+	EXPECT_FALSE(JamFile::ToStream(jam, jamBytes));
+	recording.Loops.front().FxSend = 0;
+	ASSERT_TRUE(JamFile::ToStream(jam, jamBytes));
+	auto takeMix = JamFile::FromStream(std::move(jamBytes));
+	ASSERT_TRUE(takeMix);
+	ASSERT_FALSE(takeMix->Stations.empty());
+	ASSERT_FALSE(takeMix->Stations.front().LoopTakes.empty());
+	EXPECT_FLOAT_EQ(takeMix->Stations.front().LoopTakes.front().FxSend, 0.5f);
 	ASSERT_EQ(1, parsed->Stations[0].LoopTakes[0].Loops.size());
 
 	const auto& parsedLoop = parsed->Stations[0].LoopTakes[0].Loops[0];
+	EXPECT_FLOAT_EQ(parsedLoop.FxSend, 0.375f);
 	ASSERT_EQ("loop\"1.wav", parsedLoop.Name);
 	ASSERT_EQ(1.0, parsedLoop.Level);
 	ASSERT_EQ(2.0, parsedLoop.Speed);
@@ -1569,4 +1591,150 @@ TEST(JamFile, InvalidChildMidiRoutesRejectWithoutTruncation)
 		EXPECT_EQ("Invalid child MIDI routing", error);
 		EXPECT_TRUE(output.str().empty());
 	}
+}
+
+TEST(JamFile, MasterOutputGainRoundTripsWithoutAnFxRackAndDefaultsToUnity)
+{
+	const auto legacy = JamFile::FromStream(std::stringstream(JamFile::DefaultJson));
+	ASSERT_TRUE(legacy);
+	EXPECT_FLOAT_EQ(legacy->MasterOutputGain, 1.f);
+	for (const float gain : {0.f, 0.37f, 1.f})
+	{
+		auto jam = *legacy;
+		jam.MasterOutputGain = gain;
+		std::stringstream bytes;
+		ASSERT_TRUE(JamFile::ToStream(jam, bytes));
+		const auto restored = JamFile::FromStream(std::move(bytes));
+		ASSERT_TRUE(restored);
+		EXPECT_FLOAT_EQ(restored->MasterOutputGain, gain);
+		EXPECT_EQ(restored->FormatMajor, 0u);
+		EXPECT_EQ(restored->FormatMinor, 3u);
+		EXPECT_EQ(restored->FormatPatch, 0u);
+	}
+}
+
+TEST(JamFile, InvalidMasterOutputGainRejectsReadAndWrite)
+{
+	for (const auto* value : {"-0.1", "1.1", "true", "\"quiet\"", "null"})
+		EXPECT_FALSE(JamFile::FromStream(std::stringstream(
+			"{\"name\":\"invalid\",\"masterOutputGain\":" + std::string(value) + ",\"stations\":[]}")));
+	for (const float gain : {-0.1f, 1.1f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+	{
+		JamFile jam{};
+		jam.MasterOutputGain = gain;
+		std::stringstream bytes;
+		EXPECT_FALSE(JamFile::ToStream(jam, bytes));
+		EXPECT_TRUE(bytes.str().empty());
+	}
+}
+
+TEST(JamFile, PerformanceMixKeepsWetIdentityAndInvertedRange)
+{
+	auto jam = JamFile::FromStream(std::stringstream(JamFile::DefaultJson));
+	ASSERT_TRUE(jam);
+	auto& fx = jam->Fx;
+	auto& entry = fx.Slots.emplace_back();
+	entry.Path = "echo.vst3";
+	entry.ProgramClass = "vst3/test";
+	entry.Id = fx.WetId = "wet";
+	entry.State = JamFile::VstEntry::EncodeState({1,2,3});
+	entry.MidiEnabled = false;
+	fx.Enabled = true;
+	fx.Controls["offline"] = {JamFile::KnobJob::Kind::Parameter, 0.7f, 0.1f, 81, "Cutoff", "vst3/test", "wet", "returnA"};
+	jam->Master.Enabled = true;
+	auto& insert = jam->Master.Slots.emplace_back(entry);
+	insert.Id = "limiter";
+	fx.Controls["desk"] = {JamFile::KnobJob::Kind::Parameter, 0.f, 1.f, 81, "Cutoff", "vst3/test", "limiter", "master"};
+	jam->Stations[0].FxSend = 0.4f;
+	std::stringstream bytes;
+	ASSERT_TRUE(JamFile::ToStream(*jam, bytes));
+	const auto parsed = JamFile::FromStream(std::stringstream(bytes.str()));
+	ASSERT_TRUE(parsed);
+	EXPECT_EQ(parsed->FormatMinor, 2u);
+	EXPECT_EQ(parsed->Fx.Controls, fx.Controls);
+	ASSERT_TRUE(parsed->Master.Enabled);
+	ASSERT_EQ(parsed->Master.Slots.size(), 1u);
+	EXPECT_EQ(parsed->Master.Slots[0].Id, "limiter");
+	EXPECT_EQ(parsed->Master.Slots[0].State, insert.State);
+	insert.Id = entry.Id;
+	std::stringstream duplicate;
+	EXPECT_FALSE(JamFile::ToStream(*jam, duplicate));
+	insert.Id = "limiter";
+	ASSERT_EQ(parsed->Fx.Slots.size(), 1u);
+	EXPECT_EQ(parsed->Fx.Slots[0].State, entry.State);
+	ASSERT_EQ(parsed->Stations.size(), 1u);
+	EXPECT_FLOAT_EQ(parsed->Stations[0].FxSend, 0.4f);
+	auto bad = bytes.str();
+	const auto version = bad.find("1.2.0");
+	ASSERT_NE(version, std::string::npos);
+	bad.replace(version, 5, "0.3.0");
+	EXPECT_FALSE(JamFile::FromStream(std::stringstream(bad)));
+}
+
+TEST(JamFile, EmptyPerformanceRacksRequireDisabledStateAndNoWetIdentity)
+{
+	auto session = JamFile::FromStream(std::stringstream(JamFile::DefaultJson));
+	ASSERT_TRUE(session);
+	auto& jam = *session;
+	jam.Fx.Controls["trim"].Type = io::JamFile::KnobJob::Kind::Trim;
+	std::stringstream valid;
+	ASSERT_TRUE(JamFile::ToStream(jam, valid));
+	ASSERT_TRUE(JamFile::FromStream(std::stringstream(valid.str())));
+	for (const auto& [original, invalid] : {std::pair{"\"muted\":true", "\"muted\":false"},
+		std::pair{"\"enabled\":false", "\"enabled\":true"},
+		std::pair{"\"wetSlotId\":\"\"", "\"wetSlotId\":\"removed\""}})
+	{
+		auto bytes = valid.str();
+		const auto position = bytes.find(original);
+		ASSERT_NE(std::string::npos, position);
+		bytes.replace(position, std::string_view(original).size(), invalid);
+		EXPECT_FALSE(JamFile::FromStream(std::stringstream(bytes)));
+	}
+	for (const auto& [enableFx, enableMaster, wetId] : {std::tuple{true, false, ""},
+		std::tuple{false, true, ""}, std::tuple{false, false, "removed"}})
+	{
+		jam.Fx.Enabled = enableFx;
+		jam.Master.Enabled = enableMaster;
+		jam.Fx.WetId = wetId;
+		std::stringstream bytes;
+		std::string error;
+		EXPECT_FALSE(JamFile::ToStream(jam, bytes, &error));
+		EXPECT_EQ("Invalid performance rack", error);
+		EXPECT_TRUE(bytes.str().empty());
+	}
+}
+
+TEST(JamFile, SparsePerformanceBindingsWithoutAnImplicitSend)
+{
+	auto jam = JamFile::FromStream(std::stringstream(JamFile::DefaultJson));
+	ASSERT_TRUE(jam);
+	EXPECT_TRUE(jam->Fx.Controls.empty());
+	jam->Fx.FollowDepth = true;
+	std::stringstream empty;
+	ASSERT_TRUE(JamFile::ToStream(*jam, empty));
+	EXPECT_EQ(empty.str().find("\"bindings\""), std::string::npos);
+	ASSERT_TRUE(JamFile::FromStream(std::stringstream(empty.str())));
+	auto& controls = jam->Fx.Controls;
+	for (int i = 0; i < 32; ++i)
+		controls[std::to_string(i)] = {JamFile::KnobJob::Kind::FixedSend, 1, 0, 0, {}, {}, {}, "loop", "station", "take", "loop"};
+	auto& group = controls["band"];
+	group.Type = JamFile::KnobJob::Kind::StationGroup;
+	group.StationIds = {"drums", "keys"};
+	std::stringstream bytes;
+	ASSERT_TRUE(JamFile::ToStream(*jam, bytes));
+	const auto parsed = JamFile::FromStream(std::stringstream(bytes.str()));
+	ASSERT_TRUE(parsed);
+	EXPECT_EQ(parsed->Fx.Controls, controls);
+	group.StationIds = {"keys", "keys"};
+	EXPECT_FALSE(JamFile::ToStream(*jam, bytes));
+	group.StationIds = {"keys"};
+	EXPECT_FALSE(JamFile::ToStream(*jam, bytes));
+	controls.erase("band");
+	auto bad = bytes.str();
+	const auto binding = bad.find(R"("id":"1")", bad.find("\"bindings\""));
+	ASSERT_NE(binding, std::string::npos);
+	bad[binding + 6] = '0';
+	EXPECT_FALSE(JamFile::FromStream(std::stringstream(bad)));
+	controls["1"].TakeId.clear();
+	EXPECT_FALSE(JamFile::ToStream(*jam, bytes));
 }

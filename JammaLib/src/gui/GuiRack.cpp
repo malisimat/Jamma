@@ -246,9 +246,7 @@ void GuiRack::SetSize(utils::Size2d size)
 	_masterSlider->SetPosition(masterSliderParams.Position);
 	_masterSlider->SetSize(masterSliderParams.Size);
 	_masterSlider->SetDragParams(masterSliderParams.DragControlOffset, masterSliderParams.DragControlSize, masterSliderParams.DragGap);
-	if (_stationLabel)
-		_stationLabel->Layout({masterSliderParams.Position.X,
-			masterSliderParams.Position.Y + static_cast<int>(masterSliderParams.Size.Height) + 6}, masterSliderParams.Size.Width);
+
 	for (auto& button : _vstControls)
 		if (button)
 		{
@@ -346,6 +344,26 @@ void GuiRack::SetSize(utils::Size2d size)
 	}
 
 	GuiElement::SetSize(size);
+	_LayoutSends();
+}
+
+void GuiRack::_LayoutSends()
+{
+	const auto master = _masterSlider->Position();
+	const int top = master.Y + static_cast<int>(_masterSlider->GetSize().Height) + 4;
+	if (_stationLabel)
+	{
+		const int extra = !_sendKnobs.empty() && _channelPanel->IsVisible() ? 40 : 0;
+		_stationLabel->Layout({master.X, top + extra + 2}, _masterSlider->GetSize().Width);
+	}
+	// Keep the original channel pitch even for independently sendable linked Loops.
+	const int width = static_cast<int>(_masterSlider->GetSize().Width);
+	for (unsigned i = 0; i < _sendKnobs.size(); ++i)
+	{
+		const int left = i ? static_cast<int>(i - 1) * (width + static_cast<int>(_SliderGap.Width))
+			: master.X - _channelPanel->Position().X;
+		_sendKnobs[i]->SetPosition({left + (width - static_cast<int>(GuiSlider::BalanceDiameter)) / 2, top});
+	}
 }
 
 ActionResult GuiRack::OnAction(GuiAction action)
@@ -596,6 +614,7 @@ void GuiRack::_OnRackChange(unsigned int index, bool bypassUpdates)
 		break;
 	}
 
+	_LayoutSends();
 	SetMasterControlsVisible(_masterControlsVisible);
 }
 
@@ -692,13 +711,7 @@ gui::GuiSliderParams GuiRack::_GetSliderParams(unsigned int index, utils::Size2d
 	sliderParams.DragControlOffset = { -static_cast<int>(_DragOverhang), (int)_DragGap.Height };
 	sliderParams.DragControlSize = dragSize;
 	sliderParams.DragGap = _DragGap;
-	sliderParams.Texture = "fader_back_panel";
-	sliderParams.TextureOpacity = 0.55f;
-	sliderParams.OverTexture = "fader_back_panel_over";
-	sliderParams.DownTexture = "fader_back_panel_down";
-	sliderParams.DragTexture = "fader_button";
-	sliderParams.DragOverTexture = "fader_button_over";
-	sliderParams.DragDownTexture = "fader_button_down";
+	sliderParams.ApplyFaderTextures();
 
 	return sliderParams;
 }
@@ -786,6 +799,25 @@ void GuiRack::SetNumInputChannels(unsigned int channels)
 	for (auto i = static_cast<unsigned int>(_channelSliders.size()); i < channels; ++i)
 		_AddChannel(i + 1u, _rackParams.Size);
 
+	const unsigned sends = _rackParams.FxSends == GuiRackParams::Sends::TakeAndLoops ? channels + 1 :
+		_rackParams.FxSends == GuiRackParams::Sends::Station ? 1 : 0;
+	while (_sendKnobs.size() > sends)
+	{
+		_channelPanel->RemoveChild(_sendKnobs.back());
+		_sendKnobs.back()->DetachGuiOwnershipForRetirement();
+		_sendKnobs.pop_back();
+	}
+	while (_sendKnobs.size() < sends)
+	{
+		GuiSliderParams params;
+		params.SendKnob = true;
+		params.DefaultValue = 0.0;
+		params.Size = params.MinSize = {GuiSlider::BalanceDiameter, GuiSlider::BalanceDiameter + 4u};
+		auto knob = std::make_shared<GuiSlider>(params);
+		knob->SetVisible(false); // Only local sources bound by the Workspace have a send.
+		_sendKnobs.push_back(knob);
+		_channelPanel->AddChild(knob);
+	}
 	_rackParams.NumInputChannels = channels;
 	_router->SetNumInputs(channels);
 	while (_stereoToggles.size() + 1u < channels)

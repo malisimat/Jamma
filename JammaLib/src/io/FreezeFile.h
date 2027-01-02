@@ -12,6 +12,7 @@ namespace io
 	{
 	public:
 		using Entries = std::vector<JamFile::VstEntry>;
+		using PluginFactory = std::function<std::shared_ptr<vst::IVstPlugin>(const std::wstring&)>;
 		struct Asset
 		{
 			std::string File, Header;
@@ -29,7 +30,7 @@ namespace io
 		static std::string Children(const JamFile::LoopTake& take, bool legacy = false);
 		static std::string Children(const JamFile::Station& station, bool legacy = false);
 		static bool ValidAnchor(const vst::RackFreeze::Format& layout, const JamFile::LoopTake& take);
-		static bool Activate(vst::VstChain& chain, float sampleRate);
+		static bool Activate(vst::VstChain& chain, float sampleRate, const PluginFactory& create = {});
 		// Borrowed for quiescent export only. Null means a dormant slot has no original.
 		static const vst::IVstPlugin* OriginalPlugin(const vst::IVstPlugin* slot) noexcept;
 	private:

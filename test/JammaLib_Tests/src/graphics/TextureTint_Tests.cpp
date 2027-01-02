@@ -92,6 +92,36 @@ protected:
 	}
 };
 
+TEST_F(TextureTintGlTest, TextureGrayscalePreservesOpacityAndCanReturnToColour)
+{
+	resources::ResourceLib resources;
+	ASSERT_TRUE(resources.LoadResource(resources::SHADER, "texture",
+		{"MVP", "TextureSampler", "Opacity", "Grayscale"}));
+	ASSERT_TRUE(resources.LoadResource(resources::TEXTURE, "rounded_but_on", {}));
+	Fill(resources, "rounded_but_on", {40, 120, 240, 128});
+	graphics::Image image(graphics::ImageParams(base::DrawableParams{"rounded_but_on"},
+		base::SizeableParams{60u, 60u}, "texture", false, false, false));
+	image.InitResources(resources, false);
+	graphics::GlDrawContext context({60u, 60u}, base::DrawContext::TEXTURE);
+	context.Initialise(); context.Bind();
+	context.PushMvp(glm::ortho(0.f, 60.f, 0.f, 60.f, -1.f, 1.f));
+	context.SetUniform("TextureSampler", 0);
+	glDisable(GL_BLEND);
+	auto opacity = context.WithOpacity(0.5f);
+	context.SetUniform("Grayscale", 0.f);
+	const auto colour = Draw(image, context);
+	EXPECT_EQ(colour, (std::array<unsigned char, 4>{40, 120, 240, 64}));
+	context.SetUniform("Grayscale", 1.f);
+	const auto gray = Draw(image, context);
+	EXPECT_EQ(gray[0], gray[1]);
+	EXPECT_EQ(gray[1], gray[2]);
+	EXPECT_EQ(gray[3], colour[3]);
+	EXPECT_NE(gray, colour);
+	context.SetUniform("Grayscale", 0.f);
+	EXPECT_EQ(Draw(image, context), colour);
+	EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
 TEST_F(TextureTintGlTest, PreservesLegacyColoursAndSupportsPartialAndFullTintRelease)
 {
 	resources::ResourceLib resources;

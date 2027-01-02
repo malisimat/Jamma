@@ -152,3 +152,37 @@ TEST(NativeMidiSidecar, BoundaryHeldClosuresRoundTripWithoutGuessingLegacyReleas
 	std::stringstream validLegacy(legacy); const auto loaded=io::NativeMidiSidecar::FromStream(validLegacy);
 	ASSERT_TRUE(loaded); EXPECT_EQ(0u,loaded->Events.back().Flags);
 }
+
+TEST(NativeMidiSidecar, DistinguishesSourceSendAndNativeReturnParameterFromLegacyLoop)
+{
+	io::NativeMidiSidecar::Stream stream;
+	stream.LogicalLength = 1024;
+	auto& lane = stream.Lanes.emplace_back();
+	lane.Mapping = io::JamFile::AutomationLane::MappingType::Editor;
+	lane.TargetScope = "stationSend";
+	lane.TargetPluginId = "keys";
+	lane.Points = {{0.01, 1}, {0.02, 0}};
+	auto& cutoff = stream.Lanes.emplace_back();
+	cutoff.Mapping = io::JamFile::AutomationLane::MappingType::Editor;
+	cutoff.TargetScope = "returnA";
+	cutoff.TargetPluginId = "delay";
+	cutoff.ParameterName = "Cutoff";
+	cutoff.ParameterClass = "vst3/test";
+	cutoff.NativeParameter = 98765;
+	auto insert = cutoff;
+	insert.TargetScope = "master";
+	insert.TargetPluginId = "limiter";
+	stream.Lanes.push_back(insert);
+	std::stringstream bytes;
+	ASSERT_TRUE(io::NativeMidiSidecar::ToStream(stream, bytes));
+	auto parsed = io::NativeMidiSidecar::FromStream(bytes);
+	ASSERT_TRUE(parsed);
+	ASSERT_EQ(parsed->Lanes.size(), 3u);
+	EXPECT_EQ(parsed->Lanes[2].TargetScope, "master");
+	EXPECT_EQ(parsed->Lanes[0].TargetScope, "stationSend");
+	EXPECT_EQ(parsed->Lanes[0].TargetPluginId, "keys");
+	EXPECT_EQ(parsed->Lanes[1].NativeParameter, 98765u);
+	stream.Lanes.back().TargetScope = "unknown";
+	std::stringstream bad;
+	EXPECT_FALSE(io::NativeMidiSidecar::ToStream(stream, bad));
+}

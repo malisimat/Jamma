@@ -99,7 +99,7 @@ TEST(RigFile, StrictParserRejectsMalformedUnsupportedAndDuplicateFields)
 		EXPECT_FALSE(RigFile::FromStream(std::stringstream(json), &diagnostics));
 		EXPECT_FALSE(diagnostics.empty());
 	}
-	for (const auto& version : {"1.0", "2.2", "3.0"})
+	for (const auto& version : {"1.0", "2.3", "3.0"})
 	{
 		auto json = RigFile::DefaultJson;
 		const auto offset = json.find(RigFile::CurrentVersion);
@@ -351,6 +351,8 @@ TEST(RigFile, JsonSerializerRoundTripsEveryKnownSectionAndRejectsUnknownFields) 
 	auto rig = RigFile::FromStream(std::stringstream(RigFile::DefaultJson)); ASSERT_TRUE(rig);
 	rig->Triggers[0].Id = "stable-trigger-id"; rig->Triggers[0].StationTarget = "Station \"A\"";
 	rig->User.Midi.Devices = {{"Keys\\One", true, "keys"}, {"Pad", true, "pad"}};
+	for (unsigned i = 0; i < 4; ++i)
+		rig->Controls.push_back({"keys", i, 18 + i, midi::KnobInput::Mode::Offset64, i == 2, 0.5f, std::to_string(i)});
 	rig->Triggers[0].CaptureInputs.Midi = {"keys"};
 	RigFile::Binding activate; activate.Source = RigFile::BindingSource::Midi; activate.Device = "pad";
 	activate.Press = {60u, 1u, RigFile::NOTE, 2u}; activate.Release = {60u, 0u, RigFile::NOTE, 2u};
@@ -360,6 +362,12 @@ TEST(RigFile, JsonSerializerRoundTripsEveryKnownSectionAndRejectsUnknownFields) 
 	std::stringstream out; ASSERT_TRUE(RigFile::ToJsonStream(*rig, out));
 	const auto reparsed = RigFile::FromStream(std::move(out)); ASSERT_TRUE(reparsed);
 	EXPECT_EQ(rig->Name, reparsed->Name); EXPECT_EQ(rig->User, reparsed->User); EXPECT_EQ(rig->Triggers, reparsed->Triggers);
+	EXPECT_EQ(rig->Controls, reparsed->Controls);
+	rig->Controls[2].Id = rig->Controls[1].Id;
+	EXPECT_FALSE(RigFile::Validate(*rig));
+	rig->Controls[2] = rig->Controls[1];
+	rig->Controls[2].Id = "unique";
+	EXPECT_FALSE(RigFile::Validate(*rig));
 }
 
 TEST(RigFileRouting, ResolvesNamesSafelyWithoutPositionalTargetMigration) {

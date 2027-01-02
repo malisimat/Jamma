@@ -19,6 +19,8 @@
 #include "VstAudioBuffers.h"
 #include "IVstPlugin.h"
 
+namespace Steinberg { class IPluginFactory; }
+
 namespace vst
 {
 	// Vst3Plugin hosts a single loaded VST3 effect plugin.
@@ -88,7 +90,9 @@ namespace vst
 		// block; GetParameter reads the current normalized value from controller.
 		void SetParameter(unsigned int index, float value) noexcept override;
 		void SetPlaybackParameter(unsigned int index, float value) noexcept override;
-		void ApplyParameter(unsigned int index, float value, bool deliberate) noexcept;
+		bool ApplyParameter(unsigned int index, float value, bool deliberate) noexcept;
+		bool ApplyPerformanceControl(unsigned index, std::uint32_t id, float value) noexcept override;
+		bool ConsumeProgramEditFailure() noexcept override;
 		float GetParameter(unsigned int index) const noexcept override;
 
 		void BeginMidiBlock(std::uint32_t blockStartSample,
@@ -140,12 +144,20 @@ namespace vst
 		MidiInputCapabilities MidiInput() const noexcept override { return _midiInput; }
 		bool HasMidiOutput() const noexcept override { return _midiOutput; }
 		const std::string& ComponentId() const noexcept { return _componentId; }
+		std::string ProgramClass() const override;
+		void RefreshControlValue(std::uint32_t id) override;
+		void RefreshControlValues() override;
+		std::optional<Control> Describe(std::uint32_t id) const override;
+		bool ResolveControl(std::uint32_t id, unsigned int& index) const noexcept override;
+		bool StereoEffect() const noexcept override;
+		bool AttachingEditor() const noexcept override { return _editorOpening.load(std::memory_order_acquire); }
 		unsigned int HostedChannelCount() const noexcept override { return _hostedChannels; }
 		const std::string& Name() const noexcept override { return _name; }
 
 		void SetBypassed(bool bypass) noexcept override
 		{
 			_isBypassed.store(bypass, std::memory_order_relaxed);
+			if (bypass) CancelControls();
 		}
 
 		bool IsBypassed() const noexcept override
@@ -185,6 +197,7 @@ namespace vst
 		static RenderRole InferRoleFromAudioBuses(RenderRole reportedRole, int audioInputBuses, int audioOutputChannels) noexcept;
 		static std::wstring ResolveModulePath(const std::wstring& path, std::error_code& error);
 		bool LoadModule(const std::wstring& path, const char* stage);
+		bool PreInitFactory(Steinberg::IPluginFactory& factory);
 		void ReleaseModule();
 		std::wstring _requestedModulePath, _resolvedModulePath; // Non-RT lifecycle owner only.
 		friend void QueueForUiThreadDestroy(std::shared_ptr<IVstPlugin> plugin);
@@ -192,7 +205,8 @@ namespace vst
 		static std::mutex& _UiDestroyQueueMutex() noexcept;
 		static std::vector<std::shared_ptr<IVstPlugin>>& _UiDestroyQueue();
 		class Impl;
-		void ResetLoadedObjects(bool terminateComponent);
+		void ResetLoadedObjects();
+		void StopProcessing();
 
 		bool _isLoaded;
 		// True only after setActive(true) + setProcessing(true) have been called.

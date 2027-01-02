@@ -11,7 +11,11 @@ namespace vst
 		unsigned int parameterIndex,
 		float value) noexcept
 	{
-		if (plugin && plugin->IsStateOperationActive()) return;
+		if (plugin)
+		{
+			if (plugin->IsStateOperationActive()) return;
+			if (auto* slot = plugin->_rackSlot.load(std::memory_order_acquire)) plugin = slot;
+		}
 		_lastTouchedParam.Plugin.store(plugin, std::memory_order_relaxed);
 		_lastTouchedParam.ParameterIndex.store(parameterIndex, std::memory_order_relaxed);
 		_lastTouchedParam.Value.store(value, std::memory_order_relaxed);

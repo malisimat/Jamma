@@ -9,10 +9,13 @@
 #include "gtest/gtest.h"
 #include "AudioCaptureSink.h"
 #include "../vst/InertVstPlugin.h"
+#include "vst/ControllerEdits.h"
 #include "resources/ResourceLib.h"
 #include "utils/StringUtils.h"
 #include "engine/Station.h"
 #include "engine/Scene.h"
+#include "graphics/Window.h"
+#include "gui/FxPanel.h"
 #include "engine/LoopTake.h"
 #include "engine/Loop.h"
 #include "engine/PerformanceGroupService.h"
@@ -1692,8 +1695,19 @@ namespace audio
 	public:
         static void ApplyMaster(AudioHost& host,const std::vector<std::shared_ptr<Station>>& stations,utils::Timer* clock) noexcept
         { host.ApplyLocalMasterTimingAtAudioBoundary(stations,clock); }
+		static std::uint64_t StageSendEdge(SendGain& send, float level, std::uint32_t sample, bool manual = true)
+		{
+			const auto committed = send._latest.load();
+			send.Schedule(level, sample, false, 0, manual);
+			return send._latest.exchange(committed);
+		}
+		static void CommitSendEdge(SendGain& send, std::uint64_t next) { send._latest.store(next); }
 		static bool Enter(AudioHost& host) noexcept { return host.TryEnterCallback(); }
 		static void Leave(AudioHost& host) noexcept { host.LeaveCallback(); }
+		static void PresentStream(AudioHost& host, const AudioStreamParams& params)
+		{
+			host._publishedStreamParams.store(std::make_shared<const AudioStreamParams>(params));
+		}
 		static void Prepare(AudioHost& host,
 			std::shared_ptr<const std::vector<std::shared_ptr<Station>>> stations,
 			const AudioStreamParams& params)
@@ -1712,6 +1726,12 @@ namespace audio
 				station->SetNumDacChannels(params.NumOutputChannels);
 			}
 			host.SetStations(std::move(stations));
+		}
+
+		static void TryStream(AudioHost& host, const AudioStreamParams& params, bool accepted)
+		{
+			host.PrepareStream(params);
+			host.FinishFirstOpen(accepted);
 		}
 
 		static void PrepareDuplexCapture(AudioHost& host,
@@ -1841,6 +1861,29 @@ static bool WaitForOutputRecording(audio::OutputRecorder& recorder)
 	return recorder.Current() == audio::OutputRecorder::State::Recording;
 }
 
+TEST(AudioHostOutputGain, RestoredLevelAppliesFromFirstCallbackWithoutUnityRamp)
+{
+	std::array<float, 128> reference{};
+	for (const float gain : {1.f, 0.37f, 0.f})
+	{
+		audio::AudioHost host(io::UserConfig{});
+		host.RestoreOutputGain(gain);
+		const audio::AudioStreamParams params{"Test", 48000u, 2u, 64u, 0u, 0u, 0u, 2u};
+		audio::AudioHostRealtimeTestAccess::Prepare(host,
+			std::make_shared<const std::vector<std::shared_ptr<Station>>>(), params);
+		audio::AudioHostRealtimeTestAccess::PrepareRecordingMetronome(host);
+		std::array<float, 128> output{};
+		ASSERT_EQ(0, audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 64u));
+		if (gain == 1.f)
+		{
+			reference = output;
+			ASSERT_TRUE(std::ranges::any_of(reference, [](float sample) { return sample != 0.f; }));
+		}
+		for (std::size_t i = 0; i < output.size(); ++i)
+			EXPECT_FLOAT_EQ(output[i], reference[i] * gain);
+	}
+}
+
 TEST(AudioHostOutputRecording, CapturesSilenceAndFinalMetronomeMixAndSkipsRejectedAndNullOutput)
 {
 	std::vector<float> captured;
@@ -1854,6 +1897,7 @@ TEST(AudioHostOutputRecording, CapturesSilenceAndFinalMetronomeMixAndSkipsReject
 	ASSERT_TRUE(WaitForOutputRecording(recorder));
 	std::array<float, 9> output;
 	output.fill(1.0f);
+	host.SetOutputGain(0.5f);
 	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 3u), 0);
 	EXPECT_EQ(output, (std::array<float, 9>{}));
 	audio::AudioHostRealtimeTestAccess::PrepareRecordingMetronome(host);
@@ -1866,7 +1910,8 @@ TEST(AudioHostOutputRecording, CapturesSilenceAndFinalMetronomeMixAndSkipsReject
 	audio::AudioHostRealtimeTestAccess::Leave(host);
 	recorder.Join();
 	std::vector<float> expected(output.size(), 0.0f);
-	expected.insert(expected.end(), mix.begin(), mix.end());
+	// Every DAC hears the attenuated click. The recording retains its original level.
+	for (float sample : mix) expected.push_back(sample * 2.f);
 	EXPECT_EQ(captured, expected);
 }
 
@@ -2402,7 +2447,641 @@ private:
 	bool _loaded = false, _bypassed = false, _processed = false;
 };
 
-TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecordingModes)
+#endif
+
+class ProgramDelay final : public test::InertVstPlugin
+{
+public:
+	std::optional<Control> Describe(std::uint32_t id) const override
+	{
+		return Control{id, id ? "Attack" : "Cutoff", "fake"};
+	}
+	void Touch(unsigned id) { ObserveParameter(id, 0.f, true); EditorGesture(id); }
+	void SetParameter(unsigned id, float value) noexcept override { ObserveParameter(id, value, true); }
+	void SetPlaybackParameter(unsigned id, float value) noexcept override { ObserveParameter(id, value, false); }
+	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+	unsigned int HostedChannelCount() const noexcept override { return 2u; }
+	bool IsBypassed() const noexcept override { return Bypass; }
+	int GetLatencySamples() const noexcept override { return Latency; }
+	void ProcessBlockMulti(float* const* channels, int32_t, int32_t frames) noexcept override
+	{
+		++Calls;
+		Pending = false;
+		for (int i = 0; i < frames; ++i)
+			for (unsigned int side = 0; side < 2; ++side)
+				std::swap(channels[side][i], Previous[side]);
+	}
+	bool HasPendingEditorEdits() const noexcept override { return Pending; }
+	bool Pending = true;
+	float Previous[2]{};
+	int Calls = 0, Latency = 0;
+	bool Bypass = false;
+};
+
+TEST(PerformanceKnobs, FirstEligibleCcWiresAcrossPortsAndPreservesAdvancedControls)
+{
+	midi::PerformanceKnobs controls;
+	audio::ProgramFx fx;
+	auto plugin = std::make_shared<ProgramDelay>();
+	plugin->SetStateId("echo");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	controls.Bind(fx);
+	io::RigFile rig;
+	rig.Controls = {{"keys", 2, 5, midi::KnobInput::Mode::Offset64, true, 0.5f, "existing"}};
+	controls.RestoreProfile(rig.Controls);
+	controls.BeginSession();
+	plugin->Touch(0);
+	midi::KnobPort ports[2];
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		const auto device = i ? "right" : "left";
+		auto& port = ports[i];
+		auto& trigger = rig.Triggers.emplace_back();
+		trigger.ControlBindings.Activate.push_back({io::RigFile::BindingSource::Midi, device,
+			{33, 1, io::RigFile::CC, 2u}, {33, 0, io::RigFile::CC, 2u}});
+		for (std::uint8_t cc = 0; cc < 16; ++cc)
+		{
+			controls.Wire();
+			ASSERT_TRUE(controls.Wiring()) << controls.Status;
+			auto capture = std::make_shared<std::atomic<unsigned>>(0);
+			port.Configure(rig.Controls, device, &rig, capture, i);
+			ports[1-i].Configure({}, "other", &rig, capture, 1-i);
+			EXPECT_FALSE(port.Route({0, 0xb2, 33, 100}, *controls.Sequence(), false));
+			EXPECT_FALSE(port.Route({0, 0xb2, 64, 100}, *controls.Sequence(), false));
+			EXPECT_FALSE(port.Route({0, 0xb2, 122, 100}, *controls.Sequence(), false));
+			EXPECT_TRUE(port.Events.Empty());
+			EXPECT_EQ(capture->load(), 0u);
+			EXPECT_TRUE(port.Route({0, 0xb2, cc, 100}, *controls.Sequence(), false));
+			EXPECT_TRUE(port.Route({0, 0xb2, cc, 105}, *controls.Sequence(), false));
+			EXPECT_FALSE(ports[1-i].Route({0, 0xb2, cc, 101}, *controls.Sequence(), false));
+			midi::KnobPort::Tick tick;
+			ASSERT_TRUE(port.Events.Pop(tick));
+			EXPECT_TRUE(port.Events.Empty());
+			controls.Receive(device, tick, &rig);
+			ASSERT_TRUE(controls.Registration());
+			EXPECT_EQ(controls.Profile(), rig.Controls);
+			EXPECT_FALSE(fx.Configuration.Controls.contains(controls.Registration()->Id));
+			rig.Controls.push_back(*controls.Registration());
+			controls.SubmitRegistration(rig.Controls.size());
+			controls.RestoreProfile(rig.Controls, rig.Controls.size());
+			EXPECT_FALSE(controls.Wiring());
+			EXPECT_FALSE(controls.Registration());
+			EXPECT_EQ(controls.Jobs().back().Kind, midi::PerformanceKnobs::Job::Parameter);
+			EXPECT_FALSE(plugin->ControlsPending());
+		}
+	}
+	ASSERT_EQ(fx.Configuration.Controls.size(), 1u);
+	EXPECT_TRUE(fx.Configuration.Controls.contains(rig.Controls.back().Id));
+	EXPECT_EQ(controls.Jobs()[1].Kind, midi::PerformanceKnobs::Job::Off);
+	EXPECT_EQ(controls.Profile().size(), 33u);
+	EXPECT_EQ(controls.Profile().front().Encoding, midi::KnobInput::Mode::Offset64);
+	EXPECT_NE(controls.Profile()[1].Id, controls.Profile()[17].Id);
+	controls.Wire();
+	controls.Receive("left", {{0, 0xb2, 19, 40}, ++*controls.Sequence()}, &rig);
+	ASSERT_TRUE(controls.Registration());
+	controls.RejectRegistration();
+	EXPECT_FALSE(controls.Wiring());
+	EXPECT_EQ(controls.Profile(), rig.Controls);
+	controls.Wire();
+	controls.ChangedPorts();
+	EXPECT_FALSE(controls.Wiring());
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		ports[i].Configure(rig.Controls, i ? "right" : "left");
+		EXPECT_TRUE(ports[i].Route({0, 0xb2, 15, 10}, *controls.Sequence(), false));
+		EXPECT_FALSE(ports[i].Route({0, 0xb1, 15, 10}, *controls.Sequence(), false));
+	}
+}
+
+TEST(PerformanceKnobs, StationSelectionIsFrozenAtArmAndEmptySelectionFollows)
+{
+	using Job = midi::PerformanceKnobs::Job;
+	midi::PerformanceKnobs controls;
+	audio::ProgramFx fx;
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	const auto a = MakeStation(2), b = MakeStation(2), c = MakeStation(2);
+	midi::PerformanceKnobs::Stations stations{a,b,c};
+	for (const auto& station : stations)
+	{
+		auto take = MakeTake();
+		take->Record({}, station->Name(), {0u}, {"keys"});
+		take->Play(0u, 1024u, 0u);
+		station->AddTake(take);
+		station->CommitChanges();
+		station->DeSelect();
+	}
+	controls.Bind(fx, &stations);
+	controls.BeginSession();
+	controls.RestoreProfile({{"keys", 0, 7, {}, false, 1, "dial"}});
+	const auto turn = [&](std::uint8_t value) {
+		controls.Receive("keys", {{0, 0xb0, 7, value}, ++*controls.Sequence()}, nullptr);
+	};
+	controls.TouchSend(engine::SendSource::Whole(c), vst::IVstPlugin::NextGesture());
+	controls.Wire();
+	a->Select();
+	turn(100);
+	ASSERT_EQ(controls.Jobs()[0].Kind, Job::Send);
+	controls.SelectSources({engine::SendSource::Whole(a)}, true);
+	turn(0); turn(127);
+	EXPECT_FLOAT_EQ(a->FxSend.Value(), 1);
+	controls.SelectSources({engine::SendSource::Whole(b)}, true);
+	turn(0); turn(64);
+	EXPECT_GT(b->FxSend.Value(), 0);
+	controls.Wire();
+	turn(30);
+	ASSERT_EQ(controls.Jobs()[0].StationId, a->Id());
+	b->Select();
+	controls.Wire();
+	a->DeSelect(); b->DeSelect(); c->Select();
+	controls.SelectSources({engine::SendSource::Whole(c)}, true);
+	turn(80);
+	const auto& binding = fx.Configuration.Controls.at("dial");
+	ASSERT_EQ(binding.Type, Job::StationGroup);
+	EXPECT_EQ(binding.StationIds, (std::vector<std::string>{a->Id(), b->Id()}));
+	controls.Saved(controls.Session(), fx.Configuration.Controls);
+	controls.RestoreJobs();
+	controls.Insert(true);
+	controls.Move(0, 0.5f, false, 1032, true);
+	std::array<float, 64> envelope{};
+	{
+		midi::ControlBlock block(fx.Automation.Receipts, 1024, 64);
+		for (const auto& station : stations) station->FxSend.Render(envelope.data(), 64, 4, 1024);
+	}
+	controls.Insert(false);
+	fx.Automation.Begin();
+	EXPECT_NE(fx.Automation.For(a->FxSend), nullptr);
+	EXPECT_NE(fx.Automation.For(b->FxSend), nullptr);
+	EXPECT_FLOAT_EQ(a->FxSend.Value(), 0.25f);
+	EXPECT_FLOAT_EQ(b->FxSend.Value(), 0.25f);
+	EXPECT_FLOAT_EQ(c->FxSend.Value(), 0);
+	stations.erase(stations.begin());
+	controls.Move(0, 1.f, false, 0, false);
+	EXPECT_FLOAT_EQ(b->FxSend.Value(), 0.25f);
+	EXPECT_FLOAT_EQ(c->FxSend.Value(), 0);
+}
+
+TEST(PerformanceKnobs, RestoredMasterParameterFollowsMomentaryCcAfterPickup)
+{
+	constexpr unsigned id = 1073733438;
+	auto plugin = std::make_shared<ProgramDelay>();
+	plugin->SetStateId("effect");
+	plugin->SetParameter(id, 0.0157f);
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	audio::ProgramFx fx, master(true);
+	ASSERT_TRUE(master.Publish(chain, 44100, 128));
+	midi::PerformanceKnobs controls;
+	controls.Bind(fx, nullptr, &master);
+	fx.Configuration.Controls["peg"] = {midi::PerformanceKnobs::Job::Parameter,
+		2.f / 127, 20.f / 127, id, "Attack", "fake", "effect", "master"};
+	controls.BeginSession();
+	controls.RestoreProfile({{"device", 0, 23, {}, false, 1, "peg"}});
+	const auto move = [&](std::uint8_t value) {
+		controls.Receive("device", {{0, 0xb0, 23, value}, ++*controls.Sequence()}, nullptr);
+		plugin->ApplyControls();
+	};
+	move(80);
+	move(0);
+	EXPECT_FLOAT_EQ(*plugin->Observed(id), 0.0157f);
+	move(80);
+	EXPECT_NEAR(*plugin->Observed(id), (2.f + 18.f * 80 / 127) / 127, 1.e-6f);
+	move(0);
+	EXPECT_NEAR(*plugin->Observed(id), 2.f / 127, 1.e-6f);
+}
+
+TEST(PerformanceKnobs, LateThrowsRespectCurrentDeadlinesAcrossWrapAndReplacement)
+{
+	audio::SendGain send;
+	std::array<float, 64> block{};
+	for (std::uint32_t start : {1000u, 8u, 0xfffffff0u})
+	{
+		send.ClearAfterDrain();
+		send.Schedule(1, start - 100, false);
+		send.Schedule(0, start - 30, false);
+		send.Schedule(0.5f, start + 12, false);
+		send.Schedule(0, start + 64, false);
+		send.Render(block.data(), 64, 1, start);
+		EXPECT_EQ(block[0], 1.f);
+		EXPECT_EQ(block[11], 1.f);
+		EXPECT_EQ(block[12], 0.5f);
+		EXPECT_EQ(block.back(), 0.5f);
+		EXPECT_TRUE(send.Pending());
+		send.Render(block.data(), 64, 1, start + 64);
+		EXPECT_EQ(block.front(), 0.f);
+	}
+	send.ClearAfterDrain();
+	send.Schedule(1.f, 0u, false);
+	send.Render(block.data(), 64, 1, 0xfffffff0u);
+	EXPECT_EQ(block[15], 0.f);
+	EXPECT_EQ(block[16], 1.f);
+	midi::PerformanceReceipts queue;
+	const auto take = MakeTake();
+	for (unsigned id = 1; id <= 3; ++id) queue.Pin(id, take, 100, 256);
+	send.Schedule(0.f, 90, true, 1);
+	send.Schedule(1.f, 110, true, 2);
+	send.Schedule(0.f, 160, true, 3);
+	{
+		midi::ControlBlock receiptBlock(queue, 100, 64);
+		send.Render(block.data(), 64, 1, 100);
+	}
+	for (const auto frame : {0, 10, 60})
+	{
+		midi::PerformanceReceipt receipt{};
+		ASSERT_TRUE(queue.Pop(receipt));
+		EXPECT_EQ(receipt.Frame, frame);
+	}
+	send.SeedAfterDrain(0.25f);
+	for (unsigned i = 0; i < 80; ++i) send.Schedule(1, 480000 + i, true, i + 1);
+	send.RestartAfterDrain(send.Value());
+	EXPECT_EQ(send.SavedValue, 0.25f);
+	EXPECT_FALSE(send.Pending());
+	send.Schedule(0, 3, false);
+	send.Render(block.data(), 64, 1, 0);
+	EXPECT_EQ(block[2], 1.f);
+	EXPECT_EQ(block[3], 0.f);
+	EXPECT_FALSE(send.Pending());
+}
+
+TEST(PerformanceKnobs, FullPortRecoversAbsoluteClosureInOrderWithoutAnInsertTicket)
+{
+	midi::KnobPort port;
+	midi::KnobProfile profile{{"device", 2, 20}, {"device", 2, 21, midi::KnobInput::Mode::Offset64}};
+	port.Configure(profile, "device");
+	std::atomic<std::uint64_t> sequence{0};
+	for (unsigned i = 0; i < 255; ++i)
+		ASSERT_TRUE(port.Route({1, 0xb2, 20, 127}, sequence, true));
+	ASSERT_TRUE(port.Route({2, 0xb2, 20, 3}, sequence, true));
+	ASSERT_TRUE(port.Route({3, 0xb2, 20, 0}, sequence, true));
+	ASSERT_TRUE(port.Route({4, 0xb2, 21, 65}, sequence, true));
+	EXPECT_EQ(port.Events.DroppedCount(), 3u);
+	port.BeginPump(100);
+	midi::KnobPort::Tick tick;
+	for (unsigned i = 0; i < 255; ++i)
+	{
+		ASSERT_TRUE(port.Peek(tick));
+		EXPECT_EQ(tick.Sequence, i + 1);
+		port.Consume(tick);
+	}
+	ASSERT_TRUE(port.Route({101, 0xb2, 20, 90}, sequence, false));
+	port.BeginPump(101);
+	ASSERT_TRUE(port.Peek(tick));
+	EXPECT_EQ(tick.Sequence, 257u);
+	EXPECT_EQ(tick.Event.data2, 0);
+	EXPECT_EQ(tick.Event.sampleOffset, 100u);
+	EXPECT_FALSE(tick.Insert);
+	port.Consume(tick);
+	ASSERT_TRUE(port.Peek(tick));
+	EXPECT_EQ(tick.Sequence, 259u);
+	port.Consume(tick);
+	EXPECT_FALSE(port.Peek(tick));
+
+	for (unsigned i = 0; i < 256; ++i)
+		ASSERT_TRUE(port.Route({102, 0xb2, 20, 30}, sequence, false));
+	port.BeginPump(102);
+	port.Configure(profile, "device");
+	port.BeginPump(103);
+	while (port.Peek(tick))
+	{
+		EXPECT_NE(tick.Revision, port.Revision);
+		port.Consume(tick);
+	}
+}
+
+TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
+{
+	midi::PerformanceKnobs controls;
+	audio::ProgramFx fx;
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	ASSERT_TRUE(fx.Publish(chain, 48000, 512));
+	controls.Bind(fx);
+	io::RigFile rig;
+	midi::KnobPort port;
+	const auto seq = controls.Sequence();
+	const auto cc = [](unsigned int code, unsigned int raw, unsigned int sample = 0) {
+		return midi::MidiEvent{sample, 0xb2, static_cast<std::uint8_t>(code), static_cast<std::uint8_t>(raw)};
+	};
+	const auto turn = [&](midi::MidiEvent e) {
+		ASSERT_TRUE(port.Route(e, *seq, false));
+		midi::KnobPort::Tick tick;
+		ASSERT_TRUE(port.Events.Pop(tick));
+		controls.Receive("faders", tick, &rig);
+	};
+	EXPECT_FALSE(port.Route(cc(22, 0), *seq, false));
+	fx.Configuration.Controls["send"] = {midi::PerformanceKnobs::Job::Send};
+	controls.RestoreProfile({{"faders", 2, 22, {}, false, 1, "send"}});
+	port.Configure(controls.Profile(), "faders");
+	EXPECT_FALSE(port.Route({0, 0x92, 60, 100}, *seq, false));
+	EXPECT_FALSE(port.Route({0, 0xb3, 22, 127}, *seq, false));
+	auto keys = MakeStation(2), drums = MakeStation(2);
+	// Selection admission reads the published DAC routes on every movement.
+	keys->CommitChanges();
+	drums->CommitChanges();
+	controls.SelectSources({engine::SendSource::Whole(keys)}, true);
+	turn(cc(22, 1));
+	turn(cc(22, 80));
+	EXPECT_EQ(keys->FxSend.Value(), 0.f);
+	turn(cc(22, 0));
+	turn(cc(22, 80));
+	const auto held = keys->FxSend.Value();
+	EXPECT_NEAR(held, 0.3968f, 0.0001f);
+	controls.SelectSources({engine::SendSource::Whole(drums)}, true);
+	turn(cc(22, 81));
+	EXPECT_EQ(drums->FxSend.Value(), 0.f);
+	turn(cc(22, 0));
+	turn(cc(22, 127, 1001));
+	turn(cc(22, 0, 1010));
+	std::array<float, 512> envelope{};
+	drums->FxSend.Render(envelope.data(), 512, 240, 1000);
+	EXPECT_FLOAT_EQ(envelope[0], 0.f);
+	EXPECT_GT(envelope[9], 0.f);
+	EXPECT_LT(envelope[10], envelope[9]);
+	EXPECT_FLOAT_EQ(envelope.back(), 0.f);
+	EXPECT_FLOAT_EQ(keys->FxSend.Value(), held);
+	turn(cc(22, 90));
+	controls.MoveSend(engine::SendSource::Whole(drums), 0.f, false);
+	turn(cc(22, 89));
+	EXPECT_EQ(drums->FxSend.Value(), 0.f);
+	drums->FxSend.ClearAfterDrain();
+	drums->FxSend.Admit(1, 10);
+	drums->FxSend.Render(envelope.data(), 512, 240, 3000);
+	EXPECT_EQ(*std::max_element(envelope.begin(), envelope.end()), 0.f);
+	drums->FxSend.Admit(1, 11);
+	drums->FxSend.Schedule(1, 3066, false);
+	drums->FxSend.Schedule(0, 3074, false);
+	drums->FxSend.Render(envelope.data(), 64, 4, 3000);
+	EXPECT_FLOAT_EQ(envelope[63], 0.f);
+	drums->FxSend.Render(envelope.data(), 64, 4, 3064);
+	EXPECT_FLOAT_EQ(envelope[6], 1.f);
+	EXPECT_FLOAT_EQ(envelope[63], 0.f);
+	controls.SelectSources({engine::SendSource::Whole(keys), engine::SendSource::Whole(drums)}, true);
+	controls.Move(0, 0.1f, true, 0, false);
+	EXPECT_NEAR(std::sqrt(keys->FxSend.Value()), std::sqrt(held) + 0.1f, 1.e-6f);
+	EXPECT_NEAR(drums->FxSend.Value(), 0.01f, 1.e-6f);
+	controls.ChangedPorts();
+	turn(cc(22, 127));
+	EXPECT_NEAR(drums->FxSend.Value(), 0.01f, 1.e-6f);
+	for (auto i = 0; i < 100; ++i) drums->FxSend.Set(1.f);
+	drums->FxSend.Set(0.f);
+	drums->FxSend.Render(envelope.data(), 512, 240, 2000);
+	EXPECT_FLOAT_EQ(envelope.back(), 0.f);
+}
+
+#ifdef _DEBUG
+TEST(PerformanceKnobs, UnpublishedDeadlineCannotCompressCommittedLateEdges)
+{
+	audio::SendGain send;
+	std::array<float, 64> block{};
+	send.Schedule(1.f, 50, false);
+	send.Schedule(0.f, 65, false);
+	// Reproduce the instant between publishing the ring tail and the serial.
+	const auto next = audio::AudioHostRealtimeTestAccess::StageSendEdge(send, 0.5f, 101);
+	send.Render(block.data(), 64, 1, 100);
+	EXPECT_EQ(block[14], 1.f);
+	EXPECT_EQ(block[15], 0.f);
+	audio::AudioHostRealtimeTestAccess::CommitSendEdge(send, next);
+	send.Render(block.data(), 64, 1, 164);
+	EXPECT_EQ(block.front(), 0.5f);
+}
+
+TEST(PerformanceKnobs, OverflowPairsOnlyCommittedGainsAndDeadlinesEvenAtWrap)
+{
+	using Access = audio::AudioHostRealtimeTestAccess;
+	std::array<float, 64> block{};
+	for (const bool manual : {false, true})
+	{
+		audio::SendGain send;
+		for (unsigned i = 0; i < 63; ++i) send.Set(0.25f);
+		send.Schedule(1.f, 172, false);
+		const auto next = Access::StageSendEdge(send, 0.5f, 181, manual);
+		ASSERT_EQ(send.Drops(), 2u);
+		send.Render(block.data(), 64, 1, 100);
+		EXPECT_EQ(block.back(), 0.25f);
+		EXPECT_TRUE(send.Pending());
+		Access::CommitSendEdge(send, next);
+		send.Render(block.data(), 64, 1, 164);
+		EXPECT_EQ(block[16], manual ? 0.25f : 0.5f);
+		EXPECT_EQ(block[17], 0.5f);
+		EXPECT_FALSE(send.Pending());
+	}
+
+	// Both the serial and sample wrap to zero on the overflow edge.
+	audio::SendGain send;
+	Access::CommitSendEdge(send, 0xffffffc000000000ull);
+	for (unsigned i = 0; i < 63; ++i) send.Schedule(1.f, 0xffffff80u + i, false);
+	send.Schedule(0.5f, 0u, true, 1);
+	midi::PerformanceReceipts queue;
+	queue.Pin(1, MakeTake(), 0, 256);
+	{
+		midi::ControlBlock receipts(queue, 0xfffffff0u, 64);
+		send.Render(block.data(), 64, 1, 0xfffffff0u);
+	}
+	EXPECT_EQ(block[15], 1.f);
+	EXPECT_EQ(block[16], 0.5f);
+	EXPECT_FALSE(send.Pending());
+	midi::PerformanceReceipt receipt{};
+	EXPECT_FALSE(queue.Pop(receipt));
+}
+
+TEST(FxPanel, SelectionSendReachesLiveMidiDelayWithoutOpeningPanel)
+{
+	constexpr unsigned frames = 256;
+	audio::AudioHost host(io::UserConfig{});
+	const auto station = MakeStation(1);
+	station->SetAllowedMidiChannels({1});
+	auto instrument = std::make_shared<CallbackMidiFixedPlugin>();
+	instrument->RenderNotes = true;
+	actions::JobAction job;
+	job.JobActionType = actions::JobAction::JOB_LOADVST;
+	job.VstPath = L"live-instrument.dll";
+	job.PreInitPlugin = instrument;
+	ASSERT_TRUE(station->StageVstJob(job));
+	station->OnAction(job);
+	station->CommitChanges();
+	auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{station});
+	using Access = audio::AudioHostRealtimeTestAccess;
+	Access::Prepare(host, stations, {"test", 48000u, 2u, frames, 0u, 0u, 0u, 2u});
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	ASSERT_TRUE(host.Fx.Publish(chain, 48000, frames));
+	host.Fx.Trim.Set(1.f);
+	host.Fx.Configuration.Controls["send"] = {midi::PerformanceKnobs::Job::Send};
+	midi::PerformanceKnobs knobs;
+	knobs.Bind(host.Fx, stations.get(), &host.Master);
+	knobs.BeginSession();
+	knobs.RestoreProfile({{"midi-5", 1, 20, {}, false, 1, "send"}});
+	std::mutex mutex;
+	vst::VstEditorWindowManager editors;
+	gui::VstRackControls::Host view{mutex, *stations, editors, [] { return true; }};
+	auto panel = std::make_shared<gui::FxPanel>(view, host, knobs);
+	panel->Init();
+	station->Select();
+	const auto turn = [&](std::uint8_t value) {
+		panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+		EXPECT_FALSE(panel->Expanded());
+		knobs.Receive("midi-5", {{0, 0xb1, 20, value}, ++*knobs.Sequence()}, nullptr);
+	};
+	turn(64);
+	EXPECT_FLOAT_EQ(station->FxSend.Value(), 0.f);
+	turn(0);
+	turn(127);
+	ASSERT_FLOAT_EQ(station->FxSend.Value(), 1.f);
+	std::array<float, frames * 2> output{};
+	ASSERT_EQ(Access::InvokeCallback(host, output.data(), nullptr, frames), 0);
+	ASSERT_TRUE(station->TryEnqueueImmediateLiveMidi(midi::MidiEvent::MakeNoteOn(0, 0, 60, 100)));
+	ASSERT_EQ(Access::InvokeCallback(host, output.data(), nullptr, frames), 0);
+	EXPECT_GT(output[0], 0.f);
+	EXPECT_FLOAT_EQ(output[2], output[0]); // One-sample echo on the left channel.
+	panel->DetachGuiOwnershipForRetirement();
+}
+
+TEST(AudioCallbackRealtime, SharedWetReturnSumsProgramRoutesOnceAndPreservesTailAndStem)
+{
+	constexpr auto frames = 257u;
+	const audio::AudioStreamParams params{"Test", 48000u, 2u, frames, 0u, 0u, 0u, 3u};
+	audio::AudioHost host(io::UserConfig{});
+	auto stations = std::make_shared<const std::vector<std::shared_ptr<Station>>>(
+		std::vector{MakeStation(3), MakeStation(3)});
+	using Access = audio::AudioHostRealtimeTestAccess;
+	Access::Prepare(host, stations, params);
+	for (const auto& station : *stations)
+	{
+		auto take = station->AddTake();
+		take->Record({}, "program");
+		auto loop = take->AddLoop(0, "program");
+		loop->Record();
+		station->CommitChanges();
+		WriteLoopSamples(loop, std::vector<float>(constants::MaxLoopFadeSamps + 4 * frames, 0.25f));
+		take->Play(constants::MaxLoopFadeSamps, 4 * frames, 0);
+		ASSERT_TRUE(station->RestoreAudioRoutes({{0u, 1u, 2u}, {2u}}));
+		station->CommitChanges();
+		station->FxSend.Set(1.f);
+	}
+	std::array<float, frames * 3> output{};
+	const auto render = [&] { return Access::InvokeCallback(host, output.data(), nullptr, frames); };
+	for (int i = 0; i < 8; ++i) ASSERT_EQ(render(), 0);
+	const auto dry = output;
+	ASSERT_FLOAT_EQ(dry[0], 0.5f);
+	auto delay = std::make_shared<ProgramDelay>();
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(delay);
+	ASSERT_TRUE(host.Fx.Publish(chain, params.SampleRate, frames));
+	host.Fx.Current()->Enabled = false; // Deliver pending editor edits while explicitly bypassed.
+	ASSERT_EQ(render(), 0);
+	EXPECT_EQ(output, dry);
+	EXPECT_FALSE(delay->Pending);
+	delay->Calls = 0;
+	EXPECT_FALSE(host.Fx.Publish(chain, 96000u, frames));
+	host.Fx.Trim.Set(1.f);
+	host.Fx.Current()->Enabled = true;
+	AudioCallbackAllocationProbe::Counts counts;
+	{
+		AudioCallbackAllocationProbe::Scope probe;
+		render();
+		counts = probe.GetCounts();
+	}
+	EXPECT_EQ(counts.Allocations + counts.Reallocations + counts.Frees, 0u);
+	EXPECT_EQ(delay->Calls, 1);
+	EXPECT_FLOAT_EQ(output[3 * (frames - 1)], 1.f);
+	EXPECT_FLOAT_EQ(output[3 * (frames - 1) + 1], 1.f);
+	EXPECT_FLOAT_EQ(output.back(), dry.back());
+	for (const auto& station : *stations) station->FxSend.Set(0.f);
+	ASSERT_EQ(render(), 0);
+	EXPECT_FLOAT_EQ(output[0], 1.f);
+	EXPECT_FLOAT_EQ(output[3 * (frames - 1)], dry[3 * (frames - 1)]);
+	delay->Bypass = true;
+	ASSERT_EQ(render(), 0);
+	EXPECT_EQ(output, dry);
+	EXPECT_EQ(delay->Calls, 2);
+	delay->Bypass = false;
+	delay->Latency = 1;
+	EXPECT_FALSE(host.Fx.Publish(chain, params.SampleRate, frames));
+}
+
+class ProgramLatencyProbe final : public test::InertVstPlugin
+{
+public:
+	explicit ProgramLatencyProbe(unsigned delay, unsigned echo = 0) :
+		Reported(delay), History(2 * (delay + echo)) {}
+	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+	unsigned HostedChannelCount() const noexcept override { return 2; }
+	int GetLatencySamples() const noexcept override { return Reported; }
+	void SetParameter(unsigned id, float value) noexcept override { ObserveParameter(id, value, true); }
+	bool ReconfigureAudioFormat(float rate, unsigned block) override
+	{
+		Rate = rate;
+		Block = block;
+		return !RejectFormat;
+	}
+	bool RejectFormat = false, Interrupted = false;
+	int ChangeDuringProcess = -1;
+	bool MidiBlockWasProcessed() const noexcept override { return !Interrupted; }
+	void ProcessBlockMulti(float* const* channels, int32_t, int32_t frames) noexcept override
+	{
+		++Calls;
+		if (ChangeDuringProcess >= 0) Reported = std::exchange(ChangeDuringProcess, -1);
+		for (int i = 0; i < frames; ++i)
+			for (int c = 0; c < 2; ++c)
+			{
+				if (!History.empty())
+				{
+					std::swap(History[Cursor], channels[c][i]);
+					if (++Cursor == History.size()) Cursor = 0;
+				}
+				channels[c][i] *= Gain;
+			}
+	}
+	int Reported;
+	float Rate = 0, Gain = 1;
+	unsigned Block = 0, Calls = 0;
+	std::vector<float> History;
+	size_t Cursor = 0;
+};
+
+TEST(PerformanceKnobs, MonitorFallbackUsesPickupOnlyForEmptyValidSelection)
+{
+	midi::PerformanceKnobs controls;
+	audio::ProgramFx fx;
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	const auto station = MakeStation(2);
+	station->CommitChanges();
+	midi::PerformanceKnobs::Stations stations{station};
+	controls.Bind(fx, &stations);
+	auto& job = fx.Configuration.Controls["dial"];
+	job.Type = midi::PerformanceKnobs::Job::Send;
+	controls.BeginSession();
+	controls.RestoreProfile({{"keys", 0, 7, {}, false, 1, "dial"}});
+	const auto turn = [&](std::uint8_t value) {
+		controls.Receive("keys", {{0, 0xb0, 7, value}, ++*controls.Sequence()}, nullptr);
+	};
+	turn(0); turn(127);
+	EXPECT_EQ(0.f, fx.MonitorSend.Value());
+	job.MonitorFallback = true;
+	controls.BeginSession();
+	turn(0); turn(127);
+	EXPECT_EQ(1.f, fx.MonitorSend.Value());
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	turn(64);
+	EXPECT_EQ(0.f, station->FxSend.Value());
+	turn(0); turn(64);
+	EXPECT_GT(station->FxSend.Value(), 0.f);
+	controls.SelectSources({}, false);
+	turn(127); turn(0);
+	EXPECT_EQ(1.f, fx.MonitorSend.Value());
+	controls.SelectSources({}, true);
+	turn(32);
+	EXPECT_EQ(1.f, fx.MonitorSend.Value());
+	turn(127); turn(0);
+	EXPECT_EQ(0.f, fx.MonitorSend.Value());
+}
+
+TEST(AudioHostOutputRecording, MonitorFeedsSharedReturnAndMasterOnceInBothRecordingModes)
 {
 	constexpr auto blockFrames = 64u;
 	constexpr auto deviceChannels = 3u;
@@ -2430,7 +3109,7 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 	auto rig = std::make_shared<engine::RigSnapshot>();
 	rig->Revision = rig->Graph.Revision = 1u;
 	rig->Stations = stations;
-	rig->LiveInputRoutes = {{monitor.get(), 0u, 0u}, {monitor.get(), 1u, 1u}};
+	rig->LiveInputRoutes = {{monitor.get(), 0u, 0u}, {monitor.get(), 2u, 0u}, {monitor.get(), 1u, 1u}};
 	host.PublishPendingRigSnapshot(rig);
 
 	std::array<float, blockFrames * deviceChannels> input{};
@@ -2439,18 +3118,45 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 	for (auto block = 0u; block < 32u; ++block)
 		ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
 	ASSERT_FLOAT_EQ(output.front(), 0.25f);
+	auto chain = std::make_shared<vst::VstChain>();
+	auto returnChain = std::make_shared<vst::VstChain>();
+	returnChain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+	ASSERT_TRUE(host.Fx.Publish(returnChain, 48000, blockFrames, {deviceChannels, true}));
+	host.Fx.Current()->Enabled = true;
+	host.Fx.Trim.SeedAfterDrain(1.f);
+	host.Fx.MonitorSend.SeedAfterDrain(0.5f);
+	auto limiter = std::make_shared<ProgramLatencyProbe>(65);
+	limiter->Gain = 2.f;
+	chain->AddSlot(limiter);
+	ASSERT_TRUE(host.Master.Publish(chain, 48000, blockFrames, {deviceChannels, true}));
+	host.Master.Current()->Enabled = true;
+	for (int i = 0; i < 8; ++i)
+		ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
+	ASSERT_FLOAT_EQ(output.front(), 0.5f);
 	const auto playbackOnly = output;
 
 	constexpr auto micFrame = 6u;
-	input[micFrame * deviceChannels] = 0.5f;
+	// Two ADCs share the same stereo send. The third goes directly to DAC 3.
+	input[micFrame * deviceChannels] = 0.125f;
 	input[micFrame * deviceChannels + 1u] = 0.75f;
 	input[micFrame * deviceChannels + 2u] = 0.375f;
 	auto expectedDac = playbackOnly;
-	expectedDac[micFrame * deviceChannels] += 0.125f;
-	expectedDac[micFrame * deviceChannels + 1u] += 0.125f;
+	// 65 samples of Master latency shifts the previous block's pulse by one.
+	const auto processed = micFrame + 1u;
+	expectedDac[processed * deviceChannels] += 0.375f;
+	expectedDac[processed * deviceChannels + 1u] += 0.375f;
 	expectedDac[micFrame * deviceChannels + 2u] += 0.375f;
 
 	auto& recorder = host.Recording();
+	// The global fader follows the insert and auxiliary monitors, outside both capture modes.
+	host.ConsumeOutputPeaks();
+	host.SetOutputGain(0.5f);
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
+	EXPECT_GT(output.front(), 0.5f * playbackOnly.front());
+	EXPECT_LT(output.front(), playbackOnly.front());
+	EXPECT_FLOAT_EQ(host.ConsumeOutputPeaks()[0], output.front());
+	EXPECT_FLOAT_EQ(output[micFrame * deviceChannels + 1u], 0.f);
+	for (auto& sample : expectedDac) sample *= 0.5f;
 	for (const bool stereo : {true, false})
 	{
 		const auto fileChannels = stereo ? 2u : deviceChannels;
@@ -2469,28 +3175,36 @@ TEST(AudioHostOutputRecording, SeparatesRoutedMonitoringFromPlaybackForBothRecor
 			counts = probe.GetCounts();
 		}
 		EXPECT_EQ(output, expectedDac);
+		// Left carries the processed loop and monitor, right only the monitor.
+		// The louder third monitor channel must not leak into the right meter.
+		const auto peaks = host.ConsumeOutputPeaks();
+		EXPECT_FLOAT_EQ(peaks[0], 0.4375f);
+		EXPECT_FLOAT_EQ(peaks[1], 0.1875f);
+		EXPECT_EQ(host.ConsumeOutputPeaks(), (std::array<float, 2>{}));
 		EXPECT_EQ(counts.Allocations, 0u);
 		EXPECT_EQ(counts.Reallocations, 0u);
 		EXPECT_EQ(counts.Frees, 0u);
 		recorder.Join();
 		ASSERT_TRUE(recorder.Result().Error.empty()) << recorder.Result().Error;
 
-		std::vector<float> expected((blockFrames + roundTrip) * fileChannels, 0.0f);
+		const unsigned delay = stereo ? 0u : roundTrip;
+		std::vector<float> expected((blockFrames + delay) * fileChannels, 0.0f);
 		for (auto frame = 0u; frame < blockFrames; ++frame)
 			std::copy_n(playbackOnly.data() + frame * deviceChannels, fileChannels,
-				expected.data() + (frame + roundTrip) * fileChannels);
-		if (stereo)
-		{
-			expected[micFrame * fileChannels] += 0.125f;
-			expected[micFrame * fileChannels + 1u] += 0.125f;
-		}
-		else
-		{
-			for (auto channel = 0u; channel < deviceChannels; ++channel)
-				expected[micFrame * fileChannels + channel] += input[micFrame * deviceChannels + channel];
-		}
+				expected.data() + (frame + delay) * fileChannels);
+		expected[(processed + delay) * fileChannels] += 0.375f;
+		expected[(processed + delay) * fileChannels + 1u] += 0.375f;
+		if (!stereo)
+			expected[micFrame * fileChannels + 1u] += input[micFrame * deviceChannels + 1u];
 		EXPECT_EQ(captured, expected);
 	}
+	host.SetOutputGain(0.f);
+	for (int i = 0; i < 2; ++i)
+		ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
+	EXPECT_TRUE(std::ranges::all_of(output, [](float sample) { return sample == 0.f; }));
+	EXPECT_GT(host.ConsumeOutputPeaks()[0], 0.f); // The fade survived a silent block between UI polls.
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), input.data(), blockFrames), 0);
+	EXPECT_EQ(host.ConsumeOutputPeaks(), (std::array<float, 2>{}));
 }
 
 TEST(AudioHostOutputRecording, CapturesRawInputsWithLiveVstiAndLoopWithoutChangingDac)
@@ -3071,7 +3785,7 @@ TEST(AudioCallbackRealtime, DuplexCallbackBouncesActiveOverdubOncePerBlock)
 
 TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShift)
 {
-    constexpr auto trigger = 256u, age = 37u, outputLatency = 23u, length = 4096u;
+    constexpr auto trigger = 256u, age = 37u, outputLatency = 23u + 65u, length = 4096u;
     for (const auto speed : {0.5, 1.0, 1.5, 0.0})
     {
         std::vector<float> partitionReference;
@@ -3153,7 +3867,12 @@ TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShi
             }
             {
                 ASSERT_TRUE(target->GetLoops().front()->TriggerCaptureComplete());
-                target->Play(constants::MaxLoopFadeSamps, 128u, 0u);
+                // The shorter partition drops all output delay before Play.
+                // Both captures must retain the same heard origin from admission.
+                target->Play(constants::MaxLoopFadeSamps, 128u, 0u, 0, false, blockSize == 32u ? 0u : outputLatency);
+                target->BeginCaptureAudioBoundary(768u, 768u, 768u);
+                const auto expectedPhase = std::fmod(positions[768] - positions[trigger - outputLatency], 128.0);
+                EXPECT_NEAR(expectedPhase, target->GetLoops().front()->FractionalBodyPlayIndex(), 1e-6);
                 target->EndRecording();
                 const auto captured = target->GetLoops().front()->ExportSamples();
                 ASSERT_EQ(128u, captured.size());
@@ -3179,3 +3898,1502 @@ TEST(AudioFlow, MappedOverdubPluginInputUsesCaptureHistoryWithLatencyAndChildShi
         }
     }
 }
+
+#ifdef _DEBUG
+TEST(PerformanceKnobs, CoalescesByParameterAndRejectsStaleTiming)
+{
+	auto plugin = std::make_shared<ProgramDelay>();
+	midi::PerformanceReceipts receipts;
+	std::vector<std::shared_ptr<engine::LoopTake>> takes;
+	for (unsigned i = 0; i < plugin->MaxPendingControls; ++i)
+	{
+		auto take = i < 24 ? MakeTake() : takes[i % 24];
+		takes.push_back(take);
+		receipts.Pin(i + 1, take, i, 1024);
+		ASSERT_TRUE(plugin->QueueControl(i, 0.5f, i + 1));
+	}
+	EXPECT_FALSE(plugin->QueueControl(1000, 0.75f));
+	receipts.Pin(101, takes.front(), 0, 1024);
+	ASSERT_TRUE(plugin->QueueControl(0, 0.75f, 101));
+	EXPECT_EQ(plugin->PendingControl(0), 0.75f);
+	AudioCallbackAllocationProbe::Counts counts;
+	{
+		AudioCallbackAllocationProbe::Scope probe;
+		midi::ControlBlock block(receipts, 64, 64);
+		plugin->ApplyControls();
+		counts = probe.GetCounts();
+	}
+	EXPECT_EQ(counts.Allocations + counts.Reallocations + counts.Frees, 0u);
+	EXPECT_EQ(plugin->Observed(0), 0.75f);
+	EXPECT_FALSE(plugin->ControlsPending());
+	midi::PerformanceReceipt receipt{};
+	for (unsigned i = 0; i < plugin->MaxPendingControls; ++i)
+	{
+		ASSERT_TRUE(receipts.Pop(receipt));
+		EXPECT_EQ(receipt.Ticket, i ? i + 1 : 101);
+		EXPECT_EQ(receipt.Frame, 127 - i);
+	}
+	receipts.Pin(1 + receipts.capacity, takes.back(), 80, 1024);
+	receipts.Applied(1, 100, 1);
+	receipts.Applied(1 + 2 * receipts.capacity, 100, 1);
+	EXPECT_EQ(receipts.Missed.load(), 2u);
+	EXPECT_TRUE(receipts.Empty());
+}
+
+#endif
+
+TEST(PerformanceKnobs, WiringUsesNewestTouchAndRestoreOnlyChangesTheMap)
+{
+	using Job = midi::PerformanceKnobs::Job;
+	midi::PerformanceKnobs controls;
+	auto plugin = std::make_shared<ProgramDelay>();
+	plugin->SetStateId("echo");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	audio::ProgramFx fx;
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	const auto station = MakeStation(2);
+	station->CommitChanges();
+	midi::PerformanceKnobs::Stations stations{station};
+	controls.Bind(fx, &stations);
+	fx.Configuration.Controls["offline"] = {Job::Trim};
+	controls.BeginSession();
+	controls.Wire();
+	EXPECT_FALSE(controls.Wiring());
+	EXPECT_NE(controls.Status.find("Touch"), std::string::npos);
+	controls.RestoreProfile({{"faders", 0, 7, midi::KnobInput::Mode::TwosComplement, false, 1, "a"},
+		{"faders", 0, 8, midi::KnobInput::Mode::TwosComplement, false, 1, "b"}});
+	const auto tick = [&](std::uint8_t code, std::uint8_t delta) {
+		controls.Receive("faders", {{0, 0xb0, code, delta}, ++*controls.Sequence(), false}, nullptr);
+	};
+	plugin->Touch(1);
+	const auto source = engine::SendSource::Whole(station);
+	station->Select();
+	controls.TouchSend(source, vst::IVstPlugin::NextGesture());
+	controls.Wire();
+	ASSERT_TRUE(controls.Wiring()) << controls.Status;
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	tick(7, 4);
+	ASSERT_EQ(controls.Jobs()[0].Kind, Job::FixedSend);
+	EXPECT_EQ(station->FxSend.Value(), 0.f);
+	const auto saved = fx.Configuration.Controls;
+	controls.Saved(controls.Session(), saved);
+	controls.SelectSources({}, true);
+	tick(7, 32);
+	const auto gain = station->FxSend.Value();
+	EXPECT_GT(gain, 0.f);
+	plugin->Touch(1);
+	ProgramDelay otherEditor;
+	controls.Wire(&otherEditor);
+	EXPECT_FALSE(controls.Wiring());
+	EXPECT_EQ(fx.Configuration.Controls, saved);
+	for (auto cc : {7, 8})
+	{
+		controls.Wire();
+		ASSERT_TRUE(controls.Wiring());
+		tick(static_cast<std::uint8_t>(cc), 1);
+		EXPECT_FALSE(plugin->ControlsPending());
+	}
+	EXPECT_FALSE(fx.Configuration.Controls.contains("a"));
+	EXPECT_EQ(controls.Jobs()[0].Kind, Job::Off);
+	tick(7, 6);
+	EXPECT_FALSE(plugin->ControlsPending());
+
+	// Imported aliases remain playable until an explicit successful rewire.
+	auto& bindings = fx.Configuration.Controls;
+	bindings["a"] = bindings.at("b");
+	bindings["unplugged"] = bindings.at("b");
+	bindings["otherRack"] = bindings.at("b");
+	bindings["otherRack"].Scope = "master";
+	controls.BeginSession();
+	tick(8, 12);
+	tick(7, 6);
+	plugin->ApplyControls();
+	EXPECT_NEAR(*plugin->Observed(1), 18.f / 127, 1.e-6f);
+	tick(7, 5);
+	tick(8, 2);
+	plugin->ApplyControls();
+	EXPECT_NEAR(*plugin->Observed(1), 25.f / 127, 1.e-6f);
+	plugin->EditorGesture(1);
+	controls.Wire(plugin.get());
+	ASSERT_TRUE(controls.Wiring());
+	controls.Wire();
+	EXPECT_TRUE(bindings.contains("unplugged"));
+	controls.Wire(plugin.get());
+	tick(7, 3);
+	EXPECT_FALSE(bindings.contains("b"));
+	EXPECT_FALSE(bindings.contains("unplugged"));
+	EXPECT_TRUE(bindings.contains("a"));
+	EXPECT_TRUE(bindings.contains("otherRack"));
+	controls.Saved(controls.Session(), saved);
+	controls.Wire();
+	controls.RestoreJobs();
+	EXPECT_FALSE(controls.Wiring());
+	EXPECT_EQ(fx.Configuration.Controls, saved);
+	EXPECT_EQ(station->FxSend.Value(), gain);
+	EXPECT_NEAR(*plugin->Observed(1), 25.f / 127, 1.e-6f);
+	controls.Wire();
+	plugin->Bypass = true;
+	tick(7, 8);
+	EXPECT_FALSE(controls.Wiring());
+	EXPECT_EQ(fx.Configuration.Controls, saved);
+	EXPECT_EQ(station->FxSend.Value(), gain);
+	const auto oldSession = controls.Session();
+	fx.Configuration.Controls.clear();
+	controls.BeginSession();
+	controls.Saved(oldSession, saved);
+	controls.RestoreJobs();
+	EXPECT_TRUE(fx.Configuration.Controls.empty());
+}
+
+TEST(PerformanceKnobs, ClearingCancelsOnlyMatchingPendingReceiptsAndReleasesSave)
+{
+	const auto station = MakeStation(2);
+	auto take = MakeTake();
+	take->Record({}, station->Name(), {0u}, {"keys"});
+	take->Play(0u, 1024u, 0u);
+	station->AddTake(take);
+	station->CommitChanges();
+	const auto loop = take->GetMidiLoops().at(0);
+	midi::PerformanceKnobs::Stations stations{station};
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	audio::ProgramFx fx;
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	midi::PerformanceKnobs controls;
+	controls.Bind(fx, &stations);
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	fx.Configuration.Controls["send"] = {midi::PerformanceKnobs::Job::Send};
+	fx.Configuration.Controls["trim"] = {midi::PerformanceKnobs::Job::Trim};
+	controls.RestoreProfile({{"faders", 0, 21, {}, false, 1, "send"}, {"faders", 0, 22, {}, false, 1, "trim"}});
+	controls.BeginSession();
+	auto& receipts = fx.Automation.Receipts;
+	const auto render = [&](unsigned start) {
+		std::array<float, 64> block{};
+		midi::ControlBlock live(receipts, start, 64);
+		station->FxSend.Render(block.data(), 64, 1, start);
+		fx.Trim.Render(block.data(), 64, 1, start);
+	};
+	controls.Insert(true);
+	controls.Move(0, 1, false, 100, true);
+	render(64);
+	controls.Insert(false);
+	ASSERT_EQ(loop->GetLane(0).Mapping.SavedTarget.Scope, "stationSend");
+	controls.Insert(true);
+	controls.Move(0, 0, false, 144, true);
+	controls.Move(1, 0.25f, false, 148, true);
+	controls.Insert(false);
+	EXPECT_TRUE(station->FxSend.PendingInsertAfterDrain(receipts));
+	EXPECT_TRUE(fx.Trim.PendingInsertAfterDrain(receipts));
+	ASSERT_TRUE(controls.ClearLane(*loop, 0));
+	EXPECT_FALSE(station->FxSend.PendingInsertAfterDrain(receipts));
+	EXPECT_TRUE(fx.Trim.PendingInsertAfterDrain(receipts));
+	render(128);
+	controls.Drain();
+	ASSERT_EQ(loop->GetLane(0).Mapping.SavedTarget.Scope, "trim");
+	EXPECT_FALSE(loop->GetLane(1).Mapping.IsActive());
+	EXPECT_FALSE(fx.Trim.PendingInsertAfterDrain(receipts));
+	controls.Insert(true);
+	controls.Move(1, 0.75f, false, 200, true);
+	render(192);
+	ASSERT_FALSE(receipts.Empty());
+	ASSERT_TRUE(controls.ClearLane(*loop, 0));
+	controls.Insert(false);
+	EXPECT_FALSE(loop->GetLane(0).Mapping.IsActive());
+	fx.Current()->Enabled = false;
+	controls.Insert(true);
+	controls.Move(1, 0.125f, false, 300, true);
+	controls.Insert(false);
+	EXPECT_FALSE(fx.Trim.PendingInsertAfterDrain(receipts));
+	fx.Current()->Enabled = true;
+	controls.Insert(true);
+	controls.Move(1, 0.75f, false, 310, true);
+	EXPECT_TRUE(fx.Trim.PendingInsertAfterDrain(receipts));
+	controls.RestartClockAfterDrain();
+	EXPECT_FALSE(fx.Trim.PendingInsertAfterDrain(receipts));
+}
+
+TEST(PerformanceKnobs, RecordsAppliedPulseAndIndependentParametersAcrossRewiring)
+{
+	const auto station = MakeStation(2);
+	auto take = MakeTake();
+	take->Record({}, station->Name(), {0u}, {"keys"});
+	take->Play(0u, 1024u, 0u);
+	station->AddTake(take);
+	station->CommitChanges();
+	const auto loop = take->GetMidiLoops().at(0);
+	ASSERT_EQ(1024u, loop->CompletedLengthForEditor());
+	midi::PerformanceKnobs::Stations stations{station};
+	auto plugin = std::make_shared<ProgramDelay>();
+	plugin->SetStateId("echo");
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	audio::ProgramFx fx, master(true);
+	ASSERT_TRUE(fx.Publish(chain, 48000, 64));
+	auto limiter = std::make_shared<ProgramDelay>();
+	limiter->SetStateId("limiter");
+	auto insert = std::make_shared<vst::VstChain>();
+	insert->AddSlot(limiter);
+	ASSERT_TRUE(master.Publish(insert, 48000, 64));
+	midi::PerformanceKnobs controls;
+	controls.Bind(fx, &stations, &master);
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	fx.Configuration.Controls["send"] = {midi::PerformanceKnobs::Job::Send};
+	controls.RestoreProfile({{"faders", 0, 21, {}, false, 1, "send"}, {"faders", 0, 22, {}, false, 1, "dial"}});
+	controls.BeginSession();
+	controls.Insert(true);
+	controls.Move(0, 1, false, 1032, true);
+	controls.Move(0, 0, false, 1048, true);
+	std::array<float, 64> live{}, replay{};
+	{
+		midi::ControlBlock block(fx.Automation.Receipts, 1024, 64);
+		station->FxSend.Render(live.data(), 64, 4, 1024);
+	}
+	controls.Insert(false);
+	controls.SelectSources({}, true);
+	fx.Automation.Begin();
+	const auto* route = fx.Automation.For(station->FxSend);
+	ASSERT_NE(nullptr, route);
+	audio::SendGain fresh;
+	fresh.SeedAfterDrain(0.4f);
+	ASSERT_TRUE(fresh.Replay(route, replay.data(), 64, 4, 2048));
+	EXPECT_EQ(live, replay);
+	EXPECT_FLOAT_EQ(replay[13], 1.f);
+	EXPECT_FLOAT_EQ(replay[30], 0.f);
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	const auto tick = [&](std::uint8_t value) {
+		controls.Receive("faders", {{0, 0xb0, 22, value}, ++*controls.Sequence(), false}, nullptr);
+	};
+	for (auto id : {0u, 1u})
+	{
+		plugin->Touch(id);
+		controls.Wire();
+		ASSERT_TRUE(controls.Wiring());
+		tick(24);
+		ASSERT_FALSE(controls.Wiring());
+		EXPECT_EQ(controls.Jobs()[1].Index, id);
+		EXPECT_EQ(controls.Jobs()[0].Kind, midi::PerformanceKnobs::Job::Send);
+		controls.Insert(true);
+		controls.Move(1, 0.25f + id * 0.5f, false, 2200, true);
+		{
+			midi::ControlBlock block(fx.Automation.Receipts, 2200, 64);
+			plugin->ApplyControls();
+		}
+		controls.Insert(false);
+		tick(20);
+	}
+	controls.RestoreJobs();
+	EXPECT_EQ(controls.Jobs()[0].Kind, midi::PerformanceKnobs::Job::Send);
+	limiter->Touch(0);
+	controls.Wire();
+	tick(30);
+	ASSERT_EQ(controls.Jobs()[1].Scope, "master");
+	controls.Insert(true);
+	controls.Move(1, 0.6f, false, 2360, true);
+	{
+		midi::ControlBlock block(fx.Automation.Receipts, 2360, 64);
+		limiter->ApplyControls();
+	}
+	controls.Insert(false);
+	limiter->SetParameter(0, 0.f);
+	for (auto id : {0u, 1u}) plugin->SetParameter(id, 0.f);
+	fx.Automation.Begin();
+	fx.Automation.Parameters(*chain, 50000, 64);
+	fx.Automation.Parameters(*insert, 50000, 64);
+	EXPECT_EQ(limiter->Observed(0), 0.6f);
+	limiter->ControlMapChanged();
+	limiter->SetParameter(0, 0.f);
+	fx.Automation.Parameters(*insert, 50100, 64);
+	EXPECT_EQ(limiter->Observed(0), 0.f);
+	controls.Poll();
+	fx.Automation.Begin();
+	fx.Automation.Parameters(*insert, 50200, 64);
+	EXPECT_EQ(limiter->Observed(0), 0.6f);
+	EXPECT_EQ(plugin->Observed(0), 0.25f);
+	EXPECT_EQ(plugin->Observed(1), 0.75f);
+
+	// Queue a change while playback is covered by a print. It must wake
+	// the print, survive a preceding bounce and remain with the original parameter.
+	const auto revision = limiter->EditRevision();
+	limiter->Pending = false;
+	master.Configuration.Slots.resize(1);
+	master.Configuration.Slots.front().Id = limiter->StateId();
+	io::JamFile::Performance saved;
+	ASSERT_TRUE(master.Capture(saved));
+	controls.Move(1, 0.9f, false, 51000, false);
+	EXPECT_FALSE(master.Capture(saved));
+	EXPECT_GT(limiter->EditRevision(), revision);
+	std::array<float, 64> audio{}, scratch{};
+	insert->ProcessRackMono(audio.data(), scratch.data(), 64, false);
+	EXPECT_EQ(limiter->Observed(0), 0.6f);
+	ASSERT_TRUE(limiter->ControlsPending());
+	controls.RestoreJobs();
+	EXPECT_FALSE(fx.Configuration.Controls.contains("dial"));
+	limiter->ApplyControls();
+	EXPECT_EQ(limiter->Observed(0), 0.9f);
+	EXPECT_FALSE(limiter->ControlsPending());
+	EXPECT_TRUE(master.Capture(saved));
+
+	// Keep the old callback lease while the Scene reuses its send lane.
+	for (unsigned i = 0; i < midi::MidiLoop::MaxAutomationLanes; ++i)
+	{
+		auto& lane = loop->GetLane(i);
+		if (lane.Mapping.SavedTarget.Scope != "stationSend") continue;
+		loop->ClearAutomationLane(i);
+		ASSERT_TRUE(lane.RecordFrame(1, 1024, 0.9f, {}));
+	}
+	ASSERT_NE(fx.Automation.For(station->FxSend), nullptr);
+	EXPECT_FALSE(fresh.Replay(fx.Automation.For(station->FxSend), replay.data(), 64, 4, 51200));
+}
+
+#ifdef _DEBUG
+TEST(AudioCallbackRealtime, AppliedSendReceiptsFollowTakeSourceRateBeforeAdvance)
+{
+	audio::AudioHost host(io::UserConfig{});
+	const auto station = MakeStation(2);
+	const audio::AudioStreamParams params{"rate-test", 48000u, 2u, 128u, 0u, 0u, 0u, 2u};
+	auto owners = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{station});
+	audio::AudioHostRealtimeTestAccess::Prepare(host, owners, params);
+	auto clock = std::make_shared<utils::Timer>();
+	audio::AudioHostRealtimeTestAccess::PrepareRateClock(host, clock, params.SampleRate);
+	host.InitialisePlaybackRate(2.0);
+	auto take = MakeTake();
+	take->Record({}, station->Name(), {0u}, {"keys"});
+	take->Play(0u, 1024u, 0u);
+	// An existing 1x recording at 2x transport advances two source samples
+	// per frame. A fresh recording would inherit the 2x baseline instead.
+	take->RestoreRecordingPlaybackRate(1.0);
+	station->AddTake(take);
+	station->CommitChanges();
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramDelay>());
+	ASSERT_TRUE(host.Fx.Publish(chain, 48000, 128));
+	host.Fx.Current()->Enabled = true;
+	host.Fx.Automation.Receipts.Pin(1, take, 0, 1024);
+	station->FxSend.Schedule(1, 32, true, 1);
+	std::array<float, 256> output{};
+	AudioCallbackAllocationProbe::Counts counts;
+	int result = 0;
+	{
+		AudioCallbackAllocationProbe::Scope probe;
+		result = audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, 128);
+		counts = probe.GetCounts();
+	}
+	EXPECT_EQ(result, 0);
+	EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+	midi::PerformanceReceipt receipt{};
+	ASSERT_TRUE(host.Fx.Automation.Receipts.Pop(receipt));
+	EXPECT_DOUBLE_EQ(64.0, receipt.Frame);
+}
+
+TEST(AudioCallbackRealtime, CompensatedWetImpulseKeepsStemsClickAndMusicalEchoSeparate)
+{
+	constexpr unsigned frames = 64;
+	for (unsigned delay : {0, 1, 63, 64, 65, 129})
+	{
+		const auto echo = delay == 129 ? 11u : 0u;
+		audio::ProgramFx fx;
+		audio::SendGain send;
+		send.Set(1.f);
+		fx.Trim.Set(1.f);
+		auto probe = std::make_shared<ProgramLatencyProbe>(delay, echo);
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(probe);
+		ASSERT_TRUE(fx.Publish(chain, 48000, frames, {3, true}));
+		fx.Current()->Enabled = true;
+		std::array<float, frames * 3> output{};
+		std::array<float, frames> impulse{}, click{};
+		const std::array<unsigned, 1> channel{0};
+		const auto render = [&](bool fire) {
+			output.fill(0);
+			click.fill(0);
+			impulse.fill(0);
+			if (fire) { output[0] = impulse[0] = 1; output[2] = 3; click[0] = 4; }
+			if (fx.Begin(3, frames, 48000, frames) && fx.BeginSource(send))
+				fx.Tap(channel, impulse.data(), 1, frames, 0);
+			fx.Finish(output.data(), {});
+			fx.DelayClick(click.data(), frames);
+		};
+		for (int i = 0; i < 5; ++i) render(false);
+		for (unsigned offset = 0; offset < 4 * frames; offset += frames)
+		{
+			AudioCallbackAllocationProbe::Counts counts;
+			{
+				AudioCallbackAllocationProbe::Scope scope;
+				render(!offset);
+				counts = scope.GetCounts();
+			}
+			EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+			for (unsigned i = 0; i < frames; ++i)
+			{
+				const auto dry = offset + i == delay ? 1.f : 0.f;
+				const auto wet = offset + i == delay + echo ? 1.f : 0.f;
+				EXPECT_FLOAT_EQ(output[i * 3], dry + wet);
+				EXPECT_FLOAT_EQ(output[i * 3 + 1], 0.f);
+				EXPECT_FLOAT_EQ(output[i * 3 + 2], 3 * dry);
+				EXPECT_FLOAT_EQ(click[i], 4 * dry);
+			}
+		}
+		const auto calls = probe->Calls;
+		++probe->Reported;
+		render(true);
+		EXPECT_FALSE(fx.Fault);
+		EXPECT_EQ(delay + 1, fx.Latency());
+		EXPECT_TRUE(fx.Current()->Enabled.load());
+		EXPECT_EQ(calls + 1, probe->Calls);
+		EXPECT_TRUE(fx.Publish(chain, 48000, frames, {3, false}));
+		ASSERT_TRUE(fx.ReconfigureAfterDrain(44100, 127, 2));
+		EXPECT_EQ(probe->Block, 127u);
+		EXPECT_FLOAT_EQ(probe->Rate, 44100.f);
+		probe->RejectFormat = true;
+		EXPECT_FALSE(fx.ReconfigureAfterDrain(96000, 16, 2));
+		probe->RejectFormat = false;
+		ASSERT_TRUE(fx.ReconfigureAfterDrain(44100, 127, 2));
+		EXPECT_EQ(probe->Block, 127u);
+		EXPECT_FLOAT_EQ(probe->Rate, 44100.f);
+		fx.Current()->Enabled = false;
+		ASSERT_TRUE(fx.ReconfigureAfterDrain(44100, 127, 0));
+		EXPECT_FALSE(fx.Current()->Enabled.load());
+		EXPECT_EQ(0u, fx.Latency());
+		probe->Reported = 262145;
+		EXPECT_FALSE(fx.Publish(chain, 44100, 127, {2, true}));
+	}
+}
+
+TEST(AudioCallbackRealtime, MasterAdoptsLatencyGrowthShrinkAndZeroWithoutAllocatingOrDisabling)
+{
+	constexpr unsigned frames = 64;
+	audio::ProgramFx master(true);
+	auto plugin = std::make_shared<ProgramLatencyProbe>(0);
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(master.Publish(chain, 48000, frames, {3, true}));
+	midi::PerformanceAutomation controls;
+	std::array<float, frames * 3> output{};
+	std::array<float, frames> click{};
+	const auto render = [&] {
+		output.fill(1.f);
+		click.fill(1.f);
+		master.Begin(3, frames, 48000, frames);
+		master.FinishMaster(output.data(), {}, controls);
+		master.DelayClick(click.data(), frames);
+	};
+	for (int i = 0; i < 12; ++i) render();
+	for (const auto delay : {129, 1, 0, 65, 0})
+	{
+		plugin->Reported = delay;
+		AudioCallbackAllocationProbe::Counts counts;
+		{
+			AudioCallbackAllocationProbe::Scope scope;
+			render();
+			counts = scope.GetCounts();
+		}
+		EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+		EXPECT_EQ(master.Latency(), delay);
+		EXPECT_FALSE(master.Fault.load());
+		EXPECT_TRUE(master.Current()->Enabled.load());
+		for (auto sample : output) EXPECT_FLOAT_EQ(sample, 1.f);
+		for (auto sample : click) EXPECT_FLOAT_EQ(sample, 1.f);
+		for (int i = 0; i < 12; ++i) render();
+	}
+	plugin->ChangeDuringProcess = 47;
+	render();
+	EXPECT_TRUE(master.Fault.load()); // The wet block used the previous timing.
+	EXPECT_TRUE(master.Current()->Enabled.load());
+	render();
+	EXPECT_EQ(master.Latency(), 47u);
+	EXPECT_FALSE(master.Fault.load());
+	EXPECT_TRUE(master.Current()->Enabled.load());
+	master.Current()->Enabled = false;
+	plugin->Reported = 31;
+	render();
+	EXPECT_EQ(master.Latency(), 31u);
+	EXPECT_FALSE(master.Current()->Enabled.load());
+	EXPECT_FALSE(master.Fault.load());
+}
+
+TEST(AudioCallbackRealtime, MasterLatencyChangeReachesStreamTimingOnTheAdoptingBlock)
+{
+	constexpr unsigned frames = 64;
+	audio::AudioHost host(io::UserConfig{});
+	const auto station = MakeStation(2);
+	const auto owners = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{station});
+	const audio::AudioStreamParams params{"dynamic-master", 48000, 2, frames, 0, 0, 0, 2};
+	audio::AudioHostRealtimeTestAccess::Prepare(host, owners, params);
+	auto plugin = std::make_shared<ProgramLatencyProbe>(0);
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(host.Master.Publish(chain, 48000, frames, {2, true}));
+	unsigned observedDelay = 0;
+	audio::AudioHostRealtimeTestAccess::SetTickCallback(host, [&](auto, unsigned,
+		const std::optional<io::UserConfig>&, const std::optional<audio::AudioStreamParams>& stream) {
+		observedDelay = stream ? stream->ProgramDelay : 0;
+	});
+	std::array<float, frames * 2> output{};
+	for (auto delay : {65, 0, 129, 1})
+	{
+		plugin->Reported = delay;
+		AudioCallbackAllocationProbe::Counts counts;
+		int result;
+		{
+			AudioCallbackAllocationProbe::Scope scope;
+			result = audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, frames);
+			counts = scope.GetCounts();
+		}
+		EXPECT_EQ(result, 0);
+		EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+		EXPECT_EQ(host.GetStreamParams().ProgramDelay, delay);
+		EXPECT_EQ(observedDelay, delay);
+		EXPECT_FALSE(host.Master.Fault.load());
+		EXPECT_TRUE(host.Master.Current()->Enabled.load());
+	}
+}
+
+TEST(AudioCallbackRealtime, ProgramLatencyTransfersBeforeStreamTimingAndKeepsProgramStemsAndClickAligned)
+{
+	constexpr unsigned frames = 256;
+	audio::AudioHost host(io::UserConfig{});
+	const auto owners = std::make_shared<const std::vector<std::shared_ptr<Station>>>();
+	const audio::AudioStreamParams params{"program-transfer", 48000, 2, frames, 0, 0, 0, 3};
+	audio::AudioHostRealtimeTestAccess::Prepare(host, owners, params);
+	auto wet = std::make_shared<ProgramLatencyProbe>(12000);
+	auto insert = std::make_shared<ProgramLatencyProbe>(10000);
+	auto fxChain = std::make_shared<vst::VstChain>();
+	fxChain->AddSlot(wet);
+	auto masterChain = std::make_shared<vst::VstChain>();
+	masterChain->AddSlot(insert);
+	ASSERT_TRUE(host.Fx.Publish(fxChain, 48000, frames, {3, true}));
+	ASSERT_TRUE(host.Master.Publish(masterChain, 48000, frames, {3, true}));
+	host.Fx.Trim.Set(1.f);
+	ASSERT_EQ(host.GetStreamParams().ProgramDelay, 22000u);
+	unsigned observedDelay = 0;
+	audio::AudioHostRealtimeTestAccess::SetTickCallback(host, [&](auto, unsigned,
+		const std::optional<io::UserConfig>&, const std::optional<audio::AudioStreamParams>& stream) {
+		observedDelay = stream ? stream->ProgramDelay : 0;
+	});
+
+	std::array<float, frames * 3> output{};
+	std::array<float, frames> impulse{}, click{};
+	const std::array<unsigned, 1> left{0};
+	audio::SendGain send;
+	send.Set(1.f);
+	for (const auto& [f, m] : {std::pair{18000u, 3000u}, std::pair{3000u, 18000u}, std::pair{20000u, 0u}, std::pair{0u, 20000u}})
+	{
+		wet->Reported = f;
+		wet->History.assign(2 * f, 0.f);
+		wet->Cursor = 0;
+		insert->Reported = m;
+		insert->History.assign(2 * m, 0.f);
+		insert->Cursor = 0;
+		const bool bypass = f == 0;
+		host.Master.Current()->Enabled = !bypass;
+		AudioCallbackAllocationProbe::Counts counts;
+		int result;
+		{
+			AudioCallbackAllocationProbe::Scope scope;
+			result = audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, frames);
+			counts = scope.GetCounts();
+		}
+		EXPECT_EQ(result, 0);
+		EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+		EXPECT_EQ(observedDelay, f + m);
+		EXPECT_EQ(host.GetStreamParams().ProgramDelay, f + m);
+		EXPECT_EQ(host.Fx.Latency(), f);
+		EXPECT_EQ(host.Master.Latency(), m);
+		EXPECT_FALSE(host.Fx.Fault.load());
+		EXPECT_FALSE(host.Master.Fault.load());
+		EXPECT_TRUE(host.Fx.Current()->Enabled.load());
+		EXPECT_EQ(host.Master.Current()->Enabled.load(), !bypass);
+
+		const auto render = [&](bool fire) {
+			output.fill(0.f);
+			click.fill(0.f);
+			impulse.fill(0.f);
+			if (fire) { output[0] = impulse[0] = 1.f; output[2] = 3.f; click[0] = 4.f; }
+			if (host.Fx.BeginPair(3, frames, 48000, frames, 0) && host.Fx.BeginSource(send))
+				host.Fx.Tap(left, impulse.data(), 1.f, frames, 0);
+			host.Fx.Finish(output.data(), {});
+			host.Master.FinishMaster(output.data(), {}, host.Fx.Automation);
+			host.Fx.DelayClick(click.data(), frames);
+			host.Master.DelayClick(click.data(), frames);
+		};
+		for (unsigned offset = 0; offset < f + m + 512; offset += frames) render(false);
+		for (unsigned offset = 0; offset <= f + m; offset += frames)
+		{
+			render(!offset);
+			for (unsigned i = 0; i < frames; ++i)
+			{
+				const auto pulse = offset + i == f + m ? 1.f : 0.f;
+				EXPECT_FLOAT_EQ(output[i * 3], 2.f * pulse);
+				EXPECT_FLOAT_EQ(output[i * 3 + 1], 0.f);
+				EXPECT_FLOAT_EQ(output[i * 3 + 2], 3.f * pulse);
+				EXPECT_FLOAT_EQ(click[i], 4.f * pulse);
+			}
+		}
+	}
+	wet->Reported = 21000;
+	insert->Reported = 5000;
+	ASSERT_EQ(audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, frames), 0);
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 20000u);
+	EXPECT_EQ(observedDelay, 20000u);
+	EXPECT_TRUE(host.Fx.Fault.load());
+	EXPECT_TRUE(host.Master.Fault.load());
+	EXPECT_FALSE(host.Fx.Current()->Enabled.load());
+	EXPECT_FALSE(host.Master.Current()->Enabled.load());
+}
+
+TEST(AudioCallbackRealtime, DrainedProgramReopenUsesTheFinalPairAtUnchangedGeometry)
+{
+	audio::AudioHost host(io::UserConfig{});
+	auto wet = std::make_shared<ProgramLatencyProbe>(12000);
+	auto insert = std::make_shared<ProgramLatencyProbe>(10000);
+	auto send = std::make_shared<vst::VstChain>();
+	auto master = std::make_shared<vst::VstChain>();
+	send->AddSlot(wet);
+	master->AddSlot(insert);
+	ASSERT_TRUE(host.Fx.Publish(send, 48000, 64, {2, true}));
+	ASSERT_TRUE(host.Master.Publish(master, 48000, 64, {2, true}));
+	wet->Reported = 18000;
+	insert->Reported = 3000;
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2).empty());
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 21000u);
+	EXPECT_EQ(host.Fx.Latency(), 18000u);
+	EXPECT_EQ(host.Master.Latency(), 3000u);
+	wet->Reported = 3000;
+	insert->Reported = 20000;
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2).empty());
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 23000u);
+	const auto previous = host.Fx.Current();
+	wet->Reported = 4001;
+	EXPECT_NE(std::string::npos, host.Fx.ReconfigurePairAfterDrain(48000, 64, 2).find("combined"));
+	wet->Reported = 3000;
+	insert->RejectFormat = true;
+	EXPECT_NE(std::string::npos, host.Fx.ReconfigurePairAfterDrain(48000, 128, 2).find("Master rejected"));
+	insert->RejectFormat = false;
+	wet->RejectFormat = true;
+	EXPECT_NE(std::string::npos, host.Fx.ReconfigurePairAfterDrain(48000, 128, 2).find("FX A rejected"));
+	EXPECT_EQ(previous, host.Fx.Current());
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 23000u);
+	wet->RejectFormat = false;
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 64, 2).empty());
+	EXPECT_EQ(64u, wet->Block);
+	EXPECT_EQ(64u, insert->Block);
+}
+
+TEST(AudioCallbackRealtime, FirstAcceptedDeviceCanParkSavedRacksAfterFailedAttemptsButNotLiveEdits)
+{
+	audio::AudioHost host(io::UserConfig{});
+	auto chain = std::make_shared<vst::VstChain>();
+	auto effect = std::make_shared<ProgramLatencyProbe>(0);
+	chain->AddSlot(effect);
+	ASSERT_TRUE(host.Master.Publish(chain, 48000, 64, {2, true}));
+	io::JamFile::VstEntry slot;
+	slot.Id = utils::GetGuid();
+	host.Master.SetSlots({slot});
+	effect->RejectFormat = true;
+	const audio::AudioStreamParams stream{"Test", 48000, 2, 128, 0, 0, 2, 2};
+	using Access = audio::AudioHostRealtimeTestAccess;
+	Access::TryStream(host, stream, false);
+	ASSERT_TRUE(host.Master.Current());
+	EXPECT_TRUE(host.Master.ParkedReason.empty());
+	Access::TryStream(host, stream, true);
+	EXPECT_FALSE(host.Master.Current());
+	EXPECT_FALSE(host.Master.ParkedReason.empty());
+
+	auto live = std::make_shared<vst::VstChain>();
+	auto replacement = std::make_shared<ProgramLatencyProbe>(0);
+	live->AddSlot(replacement);
+	ASSERT_TRUE(host.Master.Publish(live, 48000, 128, {2, true}));
+	replacement->RejectFormat = true;
+	auto change = stream;
+	change.BufSize = 256;
+	EXPECT_THROW(Access::TryStream(host, change, true), std::runtime_error);
+	EXPECT_TRUE(host.Master.Current());
+	EXPECT_TRUE(host.Master.ParkedReason.empty());
+}
+
+TEST(AudioCallbackRealtime, InitialDeviceMismatchParksOnlyRejectedSavedRacks)
+{
+	for (unsigned scenario = 0; scenario < 4; ++scenario)
+	{
+		SCOPED_TRACE(scenario);
+		audio::AudioHost host(io::UserConfig{});
+		const bool combined = scenario == 3u;
+		for (auto* bus : {&host.Fx, &host.Master})
+		{
+			const bool master = bus == &host.Master;
+			auto processor = std::make_shared<ProgramLatencyProbe>(32);
+			auto chain = std::make_shared<vst::VstChain>();
+			chain->AddSlot(processor);
+			ASSERT_TRUE(bus->Publish(chain, 48000, 64, {2, true}));
+			io::JamFile::VstEntry slot;
+			slot.Id = utils::GetGuid();
+			slot.Path = master ? "master.vst3" : "return.vst3";
+			slot.State = "AQI=";
+			bus->SetSlots({slot});
+			processor->RejectFormat = scenario == 2u || scenario == static_cast<unsigned>(master);
+			if (combined) processor->Reported = 13000;
+		}
+		if (combined)
+		{
+			// A failed ASIO start may be followed by a format that fits both.
+			ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 128, 2, true).empty());
+			EXPECT_FALSE(host.Fx.ParkedReason.empty());
+			host.Fx.FinishLoadAfterDrain(false);
+			host.Master.FinishLoadAfterDrain(false);
+			ASSERT_TRUE(host.Fx.Current());
+			EXPECT_TRUE(host.Fx.ParkedReason.empty());
+			ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 128, 2, true).empty());
+			EXPECT_FALSE(host.Fx.ParkedReason.empty());
+			ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(96000, 128, 2, true).empty());
+			EXPECT_TRUE(host.Fx.ParkedReason.empty());
+			EXPECT_EQ(host.GetStreamParams().ProgramDelay, 26000u);
+		}
+		ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 128, 2, true).empty());
+		host.Fx.FinishLoadAfterDrain(true);
+		host.Master.FinishLoadAfterDrain(true);
+		for (auto* bus : {&host.Fx, &host.Master})
+		{
+			const bool master = bus == &host.Master;
+			if (scenario == 2u || (master ? scenario == 1u : scenario == 0u || combined))
+			{
+				ASSERT_FALSE(bus->Current());
+				EXPECT_FALSE(bus->ParkedReason.empty());
+				io::JamFile::Performance saved;
+				ASSERT_TRUE(bus->Capture(saved));
+				ASSERT_EQ(1u, saved.Slots.size());
+				EXPECT_TRUE(saved.Enabled);
+				EXPECT_EQ(saved.Slots.front().State, "AQI=");
+				EXPECT_EQ(saved.Slots.front().Path, master ? "master.vst3" : "return.vst3");
+			}
+			else
+			{
+				ASSERT_TRUE(bus->Current());
+				EXPECT_TRUE(bus->Current()->Enabled);
+				EXPECT_TRUE(bus->ParkedReason.empty());
+				EXPECT_EQ(bus->Current()->Block, 128u);
+			}
+		}
+		EXPECT_EQ(host.GetStreamParams().ProgramDelay, combined ? 13000u : scenario == 2u ? 0u : 32u);
+	}
+}
+
+TEST(AudioCallbackRealtime, WideProgramHistorySharesBudgetIncludingBothRingFrames)
+{
+	constexpr unsigned channels = 256, frames = 32, rate = 96000;
+	constexpr unsigned available = 32u * 1024u * 1024u / sizeof(float) / (channels + 1) - 2;
+	audio::AudioHost host(io::UserConfig{});
+	auto wet = std::make_shared<ProgramLatencyProbe>(0);
+	auto insert = std::make_shared<ProgramLatencyProbe>(0);
+	auto fxChain = std::make_shared<vst::VstChain>();
+	fxChain->AddSlot(wet);
+	auto masterChain = std::make_shared<vst::VstChain>();
+	masterChain->AddSlot(insert);
+	ASSERT_TRUE(host.Fx.Publish(fxChain, rate, frames, {channels, true}));
+	ASSERT_TRUE(host.Master.Publish(masterChain, rate, frames, {channels, true}));
+	const auto stored = [&] {
+		const auto fx = host.Fx.Current()->Delay;
+		const auto master = host.Master.Current()->Delay;
+		return sizeof(float) * (fx->Dry.size() + fx->Click.size() + master->Dry.size() + master->Click.size());
+	};
+	EXPECT_LE(stored(), 32u * 1024u * 1024u);
+
+	wet->Reported = available / 2;
+	insert->Reported = available - wet->Reported;
+	AudioCallbackAllocationProbe::Counts counts;
+	bool begin;
+	{
+		AudioCallbackAllocationProbe::Scope scope;
+		begin = host.Fx.BeginPair(channels, frames, rate, frames, 0);
+		counts = scope.GetCounts();
+	}
+	EXPECT_TRUE(begin);
+	EXPECT_EQ(0u, counts.Allocations + counts.Reallocations + counts.Frees);
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, available);
+	++insert->Reported;
+	host.Fx.BeginPair(channels, frames, rate, frames, frames);
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, available);
+	EXPECT_TRUE(host.Master.Fault.load());
+	EXPECT_FALSE(host.Fx.Fault.load());
+	EXPECT_FALSE(host.Master.Publish(masterChain, rate, frames, {channels, true}));
+
+	// A drained edit can make room for an asymmetric pair.
+	insert->Reported = 1000;
+	ASSERT_TRUE(host.Master.Publish(masterChain, rate, frames, {channels, true}));
+	wet->Reported = available - 1000;
+	ASSERT_TRUE(host.Fx.Publish(fxChain, rate, frames, {channels, true}));
+	EXPECT_LE(stored(), 32u * 1024u * 1024u);
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, available);
+
+	// The first live Master edit cannot borrow the unused portion of the
+	// send history after an asymmetric send shrinks its reported delay.
+	host.Master.ClearAfterDrain();
+	wet->Reported = 0;
+	ASSERT_TRUE(host.Fx.BeginPair(channels, frames, rate, frames, 2u * frames));
+	ASSERT_EQ(host.Fx.Latency(), 0u);
+	auto firstLiveMaster = std::make_shared<vst::VstChain>();
+	firstLiveMaster->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+	ASSERT_TRUE(host.Master.Publish(firstLiveMaster, rate, frames, {channels, false}));
+	EXPECT_LE(stored(), 32u * 1024u * 1024u);
+}
+
+TEST(AudioCallbackRealtime, FxReturnFadesAudiblyAfterPrimeEndsMidBlock)
+{
+	constexpr unsigned frames = 128, delay = 513, ramp = 240;
+	audio::ProgramFx fx;
+	auto plugin = std::make_shared<ProgramLatencyProbe>(0);
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(plugin);
+	ASSERT_TRUE(fx.Publish(chain, 48000, frames, {2, true}));
+	audio::SendGain send;
+	send.Set(1.f);
+	fx.Trim.Set(1.f);
+	const std::array<unsigned, 1> left{0};
+	std::array<float, frames> signal;
+	signal.fill(1.f);
+	std::array<float, frames * 2> output{};
+	const auto render = [&] {
+		output.fill(0.f);
+		if (fx.Begin(2, frames, 48000, frames) && fx.BeginSource(send))
+			fx.Tap(left, signal.data(), 1.f, frames, 0);
+		fx.Finish(output.data(), {});
+	};
+	for (unsigned offset = 0; offset < 4 * frames; offset += frames) render();
+	plugin->Reported = delay;
+	plugin->History.assign(2 * delay, 0.f);
+	plugin->Cursor = 0;
+	for (unsigned offset = 0; offset < delay + ramp + frames; offset += frames)
+	{
+		render();
+		for (unsigned i = 0; i < frames; ++i)
+		{
+			const auto age = static_cast<int>(offset + i) - static_cast<int>(delay);
+			const auto expected = static_cast<float>(std::clamp(age + 1, 0, static_cast<int>(ramp))) / ramp;
+			EXPECT_NEAR(output[i * 2], expected, 1.e-6f);
+		}
+	}
+}
+
+TEST(AudioCallbackRealtime, ParentAndIsolatedChildExchangeWetSendWithoutAUnityJump)
+{
+	constexpr unsigned ramp = 240, maxFrames = 256;
+	for (const unsigned frames : {64u, maxFrames})
+		for (const float childLevel : {1.f, 0.4f})
+		{
+			audio::ProgramFx fx;
+			auto chain = std::make_shared<vst::VstChain>();
+			chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+			ASSERT_TRUE(fx.Publish(chain, 48000, frames, {2, true}));
+			audio::ChildSend isolated;
+			isolated.Prepare(1, 0, 0);
+			audio::SendGain parent, child;
+			parent.Set(1.f);
+			std::array<float, maxFrames> parentPcm, childPcm;
+			parentPcm.fill(1.f);
+			childPcm.fill(childLevel);
+			const auto render = [&] {
+				fx.Begin(2, frames, 48000, frames);
+				auto input = isolated.Begin(&fx, frames, 0);
+				const audio::SendTap childTap{&fx, input.get(), nullptr, 1.f, fx.BeginSource(child)};
+				if (childTap.Own) childTap.Write(0, childPcm.data(), 1.f, frames, 0, nullptr);
+				const audio::SendTap parentTap{&fx, nullptr, input->Output(0), 1.f, fx.BeginSource(parent)};
+				parentTap.Write(0, parentPcm.data(), 1.f, frames, 0, nullptr);
+			};
+			for (unsigned offset = 0; offset < ramp; offset += frames) render();
+			float last = fx.ProgramChannel(0)[frames - 1];
+			EXPECT_FLOAT_EQ(last, 1.f);
+			for (bool toChild : {true, false})
+			{
+				parent.Set(toChild ? 0.f : 1.f);
+				child.Set(toChild ? 1.f : 0.f);
+				for (unsigned offset = 0; offset < ramp + frames; offset += frames)
+				{
+					render();
+					for (unsigned i = 0; i < frames; ++i)
+					{
+						const auto level = fx.ProgramChannel(0)[i];
+						EXPECT_LE(level, 1.f);
+						EXPECT_NEAR(level, last, 2.f / ramp);
+						last = level;
+					}
+				}
+				EXPECT_FLOAT_EQ(last, toChild ? childLevel : 1.f);
+			}
+		}
+}
+
+TEST(AudioCallbackRealtime, ProgramAlignmentCrossfadesBothTimelinesAndSettlesAtExactDelay)
+{
+	audio::ProgramFx::Alignment alignment(0, 3, 256);
+	std::array<float, 64 * 3> output{};
+	std::array<float, 64> click{};
+	// A ramp exposes a discontinuous tap jump that a constant signal hides.
+	for (unsigned start = 0; start < 512; start += 64)
+	{
+		for (unsigned i = 0; i < 64; ++i)
+		{
+			click[i] = static_cast<float>(start + i);
+			for (unsigned c = 0; c < 3; ++c) output[i * 3 + c] = click[i];
+		}
+		alignment.Process(output.data(), 64);
+		alignment.DelayClick(click.data(), 64);
+	}
+	alignment.SetDelay(64, 240);
+	for (unsigned i = 0; i < 64; ++i)
+	{
+		click[i] = 512.f + i;
+		for (unsigned c = 0; c < 3; ++c) output[i * 3 + c] = click[i];
+	}
+	alignment.Process(output.data(), 64);
+	alignment.DelayClick(click.data(), 64);
+	for (unsigned i = 0; i < 64; ++i)
+	{
+		const auto expected = 512.f + i - 64.f * (i + 1) / 240.f;
+		for (unsigned c = 0; c < 3; ++c) EXPECT_NEAR(output[i * 3 + c], expected, 0.0001f);
+		EXPECT_NEAR(click[i], expected, 0.0001f);
+	}
+	for (const auto delay : {129u, 1u, 0u, 65u})
+	{
+		alignment.SetDelay(delay, 240);
+		for (int i = 0; i < 8; ++i)
+		{
+			output.fill(0);
+			click.fill(0);
+			alignment.Process(output.data(), 64);
+			alignment.DelayClick(click.data(), 64);
+		}
+		for (unsigned start = 0; start < 256; start += 64)
+		{
+			output.fill(0);
+			click.fill(0);
+			if (!start) { output[0] = 1; output[1] = 2; output[2] = 3; click[0] = 4; }
+			alignment.Process(output.data(), 64);
+			alignment.DelayClick(click.data(), 64);
+			for (unsigned i = 0; i < 64; ++i)
+			{
+				const auto pulse = start + i == delay ? 1.f : 0.f;
+				for (unsigned c = 0; c < 3; ++c) EXPECT_FLOAT_EQ(output[i * 3 + c], pulse * (c + 1));
+				EXPECT_FLOAT_EQ(click[i], 4 * pulse);
+			}
+		}
+	}
+}
+
+TEST(ControllerEdits, PausedEditorSweepsKeepOneFinalPointPerNativeId)
+{
+	vst::ControllerEdits queue;
+	for (int i = 0; i <= 1024; ++i)
+	{
+		ASSERT_TRUE(queue.Push(0, i / 1024.f));
+		ASSERT_TRUE(queue.Push(UINT32_MAX, 1.f - i / 1024.f));
+	}
+	std::vector<std::pair<unsigned, float>> received;
+	const auto collect = [&](unsigned id, float value) { received.emplace_back(id, value); };
+	ASSERT_TRUE(queue.Stage(collect));
+	EXPECT_EQ(received, (std::vector<std::pair<unsigned, float>>{{0, 1.f}, {UINT32_MAX, 0.f}}));
+	EXPECT_FALSE(queue.Empty());
+	ASSERT_TRUE(queue.Push(0, 0.25f));
+	received.clear();
+	ASSERT_TRUE(queue.Stage(collect));
+	EXPECT_EQ(received, (std::vector<std::pair<unsigned, float>>{{0, 0.25f}, {UINT32_MAX, 0.f}}));
+	queue.Complete();
+	EXPECT_TRUE(queue.Empty());
+}
+
+TEST(AudioCallbackRealtime, MasterKeepsProgramAlignedAcrossBypassAndFault)
+{
+	constexpr unsigned block = 64, f = 128, m = 960;
+	audio::ProgramFx fx, master(true);
+	auto wet = std::make_shared<vst::VstChain>();
+	auto insert = std::make_shared<vst::VstChain>();
+	auto echo = std::make_shared<ProgramLatencyProbe>(f, 11);
+	auto limiter = std::make_shared<ProgramLatencyProbe>(m);
+	limiter->Gain = 2.f;
+	wet->AddSlot(echo);
+	insert->AddSlot(limiter);
+	ASSERT_TRUE(fx.Publish(wet, 48000, block, {3, true}));
+	ASSERT_TRUE(master.Publish(insert, 48000, block, {3, true, f}));
+	master.Current()->Enabled = true;
+	fx.Current()->Enabled = true;
+	fx.Trim.Set(1.f);
+	audio::SendGain send;
+	send.Set(1.f);
+	const std::array<unsigned, 1> left{0};
+	std::array<float, block * 3> output{};
+	std::array<float, block> click{}, pulse{};
+	const auto render = [&](bool fire) {
+		pulse.fill(0);
+		output.fill(0);
+		click.fill(0);
+		if (fire) { pulse[0] = output[0] = 1; output[1] = 3; output[2] = 5; click[0] = 7; }
+		master.Begin(3, block, 48000, block);
+		if (fx.Begin(3, block, 48000, block) && fx.BeginSource(send))
+			fx.Tap(left, pulse.data(), 1.f, block, 0);
+		fx.Finish(output.data(), {});
+		master.FinishMaster(output.data(), {}, fx.Automation);
+		fx.DelayClick(click.data(), block);
+		master.DelayClick(click.data(), block);
+	};
+	limiter->Interrupted = true;
+	limiter->QueueControl(7, 0.5f);
+	render(false);
+	EXPECT_TRUE(limiter->ControlsPending());
+	EXPECT_TRUE(master.Current()->Enabled.load());
+	limiter->Interrupted = false;
+	render(false);
+	EXPECT_FALSE(limiter->ControlsPending());
+	EXPECT_TRUE(master.Current()->Enabled.load());
+	for (unsigned pass = 0; pass < 3; ++pass)
+	{
+		master.Current()->Enabled = pass != 1;
+		if (pass == 2) limiter->Reported = -1; // Invalid geometry still quarantines the rack.
+		for (int i = 0; i < 24; ++i) render(false);
+		const auto calls = limiter->Calls;
+		for (unsigned offset = 0; offset < 20 * block; offset += block)
+		{
+			render(!offset);
+			for (unsigned i = 0; i < block; ++i)
+			{
+				const auto dry = offset + i == f + m ? 1.f : 0.f;
+				const auto repeat = offset + i == f + m + 11 ? 1.f : 0.f;
+				const auto gain = pass ? 1.f : 2.f;
+				EXPECT_FLOAT_EQ(output[i * 3], (dry + repeat) * gain);
+				EXPECT_FLOAT_EQ(output[i * 3 + 1], dry * 3 * gain);
+				EXPECT_FLOAT_EQ(output[i * 3 + 2], dry * 5);
+				EXPECT_FLOAT_EQ(click[i], dry * 7);
+			}
+		}
+		EXPECT_EQ(limiter->Calls - calls, pass == 2 ? 0u : 20u);
+		EXPECT_EQ(master.Fault.load(), pass == 2);
+		EXPECT_EQ(master.Latency(), m);
+	}
+	limiter->Reported = 24000;
+	EXPECT_FALSE(master.ReconfigureAfterDrain(48000, block, 3, f));
+	EXPECT_EQ(fx.Latency() + master.Latency(), f + m);
+	limiter->Reported = m;
+	ASSERT_TRUE(master.ReconfigureAfterDrain(48000, block, 3, f));
+	EXPECT_EQ(fx.Latency() + master.Latency(), f + m);
+}
+
+TEST(AudioCallbackRealtime, PausedRackResetDropsPendingChildDelay)
+{
+	constexpr unsigned frames = 8;
+	audio::ProgramFx fx;
+	audio::ChildSend child;
+	child.Prepare(1, frames, frames);
+	const auto replace = [&] {
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+		if (!fx.Publish(chain, 48000, frames, {2, true})) return false;
+		fx.Current()->Enabled = true;
+		return fx.Begin(2, frames, 48000, frames);
+	};
+	ASSERT_TRUE(replace());
+	{
+		auto first = child.Begin(&fx, frames, frames);
+		ASSERT_TRUE(first);
+		first->Input(0)[0] = 1.f;
+		EXPECT_FLOAT_EQ(first->Output(0)[0], 0.f);
+	}
+	// No intervening callback while the user clears and confirms the rack.
+	ASSERT_TRUE(replace());
+	auto resumed = child.Begin(&fx, frames, frames);
+	ASSERT_TRUE(resumed);
+	resumed->Input(0)[0] = 0.f;
+	EXPECT_FLOAT_EQ(resumed->Output(0)[0], 0.f);
+}
+
+TEST(FxPanel, OnlyHandleIsActiveUntilOpenedAndShiftClickTogglesEachRack)
+{
+	audio::AudioHost audio(io::UserConfig{});
+	audio::AudioHostRealtimeTestAccess::PresentStream(audio, {"FX", 48000, 2, 256, 0, 0, 0, 2});
+	for (auto* bus : {&audio.Fx, &audio.Master})
+	{
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+		ASSERT_TRUE(bus->Publish(chain, 48000, 256));
+		bus->Current()->Enabled = false; // Exercise slot toggles from an explicit bypass.
+		bus->Configuration.Slots.emplace_back().Id = utils::GetGuid();
+	}
+	std::mutex mutex;
+	const std::vector<std::shared_ptr<Station>> stations;
+	vst::VstEditorWindowManager editors;
+	midi::PerformanceKnobs knobs;
+	knobs.Bind(audio.Fx, &stations, &audio.Master);
+	gui::VstRackControls::Host host{mutex, stations, editors, [] { return true; }};
+	auto panel = std::make_shared<gui::FxPanel>(host, audio, knobs);
+	panel->Init();
+	const auto update = [&] { panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false); };
+	update();
+	EXPECT_FALSE(panel->Expanded());
+	EXPECT_EQ("Master out 0.0 dB", panel->Feedback(nullptr));
+	EXPECT_FALSE(audio.Fx.Current()->Enabled);
+	EXPECT_FALSE(audio.Master.Current()->Enabled);
+	EXPECT_FALSE(panel->RouteHitTest({-100, 40}));
+	auto handle = std::dynamic_pointer_cast<gui::GuiToggle>(panel->FindTopmostDescendant({32, 10}));
+	ASSERT_TRUE(handle);
+	const auto closedY = handle->GlobalPosition().Y;
+	actions::TouchAction click;
+	click.Position = {32, 10};
+	ASSERT_EQ(handle, panel->OnAction(click).ActiveElement.lock());
+	click.State = actions::TouchAction::TOUCH_UP;
+	ASSERT_TRUE(handle->OnAction(click).IsEaten);
+	update();
+	ASSERT_TRUE(panel->Expanded());
+	EXPECT_EQ(closedY, handle->GlobalPosition().Y);
+	auto expandedFrame = panel->TryGetChild(0);
+	ASSERT_TRUE(expandedFrame);
+	EXPECT_EQ(gui::GuiStyle::StatusBarHeight + 8, expandedFrame->GlobalPosition().Y);
+	EXPECT_LT(expandedFrame->GlobalPosition().Y, closedY + static_cast<int>(handle->GetSize().Height));
+	EXPECT_EQ(40, expandedFrame->TryGetChild(0)->Position().X);
+	EXPECT_EQ(handle, panel->FindTopmostDescendant({32, 10}));
+	EXPECT_TRUE(panel->RouteHitTest({-100, 40}));
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		auto view = std::dynamic_pointer_cast<gui::GuiVstRack>(expandedFrame->TryGetChild(i));
+		ASSERT_TRUE(view);
+		const auto button = view->SlotButton(0);
+		ASSERT_TRUE(button);
+		actions::TouchAction toggle;
+		toggle.Position = {10, 10};
+		toggle.Modifiers = base::Action::MODIFIER_SHIFT;
+		ASSERT_TRUE(button->OnAction(toggle).IsEaten);
+		toggle.State = actions::TouchAction::TOUCH_UP;
+		ASSERT_TRUE(button->OnAction(toggle).IsEaten);
+		panel->Pump();
+		update();
+		EXPECT_TRUE(audio.Fx.Current()->Enabled);
+		EXPECT_EQ(audio.Master.Current()->Enabled.load(), i == 1);
+	}
+	panel->UpdateLocked(base::DEPTH_STATION, {800u, 480u}, true, false, 472, 620);
+	auto frame = panel->TryGetChild(0);
+	ASSERT_TRUE(frame);
+	for (unsigned char i = 0; i < 2; ++i)
+	{
+		auto view = std::dynamic_pointer_cast<gui::GuiVstRack>(frame->TryGetChild(i));
+		ASSERT_TRUE(view);
+		EXPECT_TRUE(view->IsPresented());
+		EXPECT_GE(view->Position().X, 20);
+		EXPECT_LE(view->Position().X + view->GetSize().Width, frame->GetSize().Width - 20u);
+		const auto origin = view->AppendButton()->GlobalPosition();
+		EXPECT_GE(origin.Y, gui::GuiStyle::StatusBarHeight);
+		EXPECT_GE(origin.X, 472);
+		EXPECT_LE(origin.X + static_cast<int>(view->AppendButton()->GetSize().Width), 620);
+		ASSERT_TRUE(view->SlotButton(0));
+	}
+	auto output = std::dynamic_pointer_cast<gui::GuiSlider>(frame->TryGetChild(2));
+	ASSERT_TRUE(output);
+	const auto origin = output->GlobalPosition();
+	auto meter = output->TryGetChild(1);
+	ASSERT_TRUE(meter);
+	EXPECT_GE(meter->GlobalPosition().Y, handle->GlobalPosition().Y + static_cast<int>(handle->GetSize().Height));
+	EXPECT_LE(meter->GlobalPosition().Y + static_cast<int>(meter->GetSize().Height), origin.Y);
+	EXPECT_EQ(meter->GetSize().Width, output->GetSize().Width);
+	EXPECT_GE(origin.X, 472);
+	EXPECT_LE(origin.X + static_cast<int>(output->GetSize().Width), 620);
+	EXPECT_EQ(output, panel->FindTopmostDescendant(origin - panel->GlobalPosition() + utils::Position2d{10, 10}));
+	EXPECT_DOUBLE_EQ(output->Value(), 1.);
+	actions::TouchAction press;
+	press.Position = {static_cast<int>(output->GetSize().Width) - 5, 10};
+	ASSERT_TRUE(output->OnAction(press).IsEaten);
+	actions::TouchMoveAction drag;
+	drag.Position = {0, 10};
+	ASSERT_TRUE(output->OnAction(drag).IsEaten);
+	press.State = actions::TouchAction::TOUCH_UP;
+	press.Position = drag.Position;
+	ASSERT_TRUE(output->OnAction(press).IsEaten);
+	EXPECT_FLOAT_EQ(audio.OutputGain(), 0.f);
+	update(); // Return to the wide panel before starting the double-click.
+	press.Position = {10, 10};
+	for (int i = 0; i < 2; ++i)
+	{
+		press.State = actions::TouchAction::TOUCH_DOWN;
+		ASSERT_TRUE(output->OnAction(press).IsEaten);
+		press.State = actions::TouchAction::TOUCH_UP;
+		ASSERT_TRUE(output->OnAction(press).IsEaten);
+		update();
+	}
+	EXPECT_FLOAT_EQ(audio.OutputGain(), 1.f);
+	output->SetValue(0.5);
+	handle->Toggle();
+	update();
+	EXPECT_FALSE(panel->Expanded());
+	EXPECT_FLOAT_EQ(audio.OutputGain(), 0.5f);
+	EXPECT_TRUE(audio.Fx.Current()->Enabled);
+	EXPECT_TRUE(audio.Master.Current()->Enabled);
+	EXPECT_FALSE(panel->RouteHitTest({-100, 40}));
+	panel->DetachGuiOwnershipForRetirement();
+}
+
+TEST(FxPanel, MinimumClientRoutesBothAddButtonsAndFirstRows)
+{
+	const auto viewport = graphics::Window::MinimumClientSize;
+	const utils::Rect2d client{0, 0, static_cast<int>(viewport.Width), static_cast<int>(viewport.Height)};
+	audio::AudioHost audio(io::UserConfig{});
+	audio::AudioHostRealtimeTestAccess::PresentStream(audio, {"FX", 48000, 2, 256, 0, 0, 0, 2});
+	std::mutex mutex;
+	const std::vector<std::shared_ptr<Station>> stations;
+	vst::VstEditorWindowManager editors;
+	midi::PerformanceKnobs knobs;
+	knobs.Bind(audio.Fx, &stations, &audio.Master);
+	auto panel = std::make_shared<gui::FxPanel>(gui::VstRackControls::Host{mutex, stations, editors, [] { return true; }},
+		audio, knobs);
+	panel->Init();
+	const auto update = [&] { panel->UpdateLocked(base::DEPTH_STATION, viewport, true, false, client.Right - 16, 32); };
+	update();
+	const auto handle = std::dynamic_pointer_cast<gui::GuiToggle>(panel->FindTopmostDescendant({32, 10}));
+	ASSERT_TRUE(handle);
+	handle->Toggle();
+	update();
+	ASSERT_TRUE(panel->Expanded());
+	const auto frame = panel->TryGetChild(0);
+	ASSERT_TRUE(frame);
+	const auto centre = [](const base::GuiElement& element) {
+		const auto size = element.GetSize();
+		return element.GlobalPosition() + utils::Position2d{static_cast<int>(size.Width / 2u), static_cast<int>(size.Height / 2u)};
+	};
+	for (unsigned slots : {0u, audio::ProgramFx::MaxSlots - 1u, audio::ProgramFx::MaxSlots})
+	{
+		SCOPED_TRACE(slots);
+		for (auto* bus : {&audio.Fx, &audio.Master})
+		{
+			auto chain = std::make_shared<vst::VstChain>();
+			bus->Configuration.Slots.clear();
+			for (unsigned slot = 0u; slot < slots; ++slot)
+			{
+				chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+				bus->Configuration.Slots.emplace_back().Id = utils::GetGuid();
+			}
+			if (slots) ASSERT_TRUE(bus->Publish(chain, 48000, 256));
+		}
+		update();
+		for (unsigned char index = 0; index < 2; ++index)
+		{
+			SCOPED_TRACE(index);
+			const auto rack = std::dynamic_pointer_cast<gui::GuiVstRack>(frame->TryGetChild(index));
+			ASSERT_TRUE(rack);
+			const auto append = rack->AppendButton();
+			ASSERT_TRUE(append->IsVisible());
+			ASSERT_TRUE(client.Contains(centre(*append)));
+			EXPECT_EQ(slots < audio::ProgramFx::MaxSlots, append->IsEnabled());
+			if (append->IsEnabled())
+			{
+				actions::TouchAction click;
+				click.Position = panel->GlobalToLocal(centre(*append));
+				EXPECT_EQ(append, panel->FindTopmostDescendant(click.Position));
+				ASSERT_EQ(append, panel->OnAction(click).ActiveElement.lock());
+				click.State = actions::TouchAction::TOUCH_UP;
+				click.Position = append->GlobalToLocal(centre(*append));
+				EXPECT_TRUE(append->OnAction(click).IsEaten);
+			}
+			if (slots)
+			{
+				const auto first = rack->SlotButton(0);
+				ASSERT_TRUE(first);
+				EXPECT_FALSE(first->Text().empty());
+				ASSERT_TRUE(client.Contains(centre(*first)));
+				EXPECT_EQ(rack, panel->FindTopmostDescendant(panel->GlobalToLocal(centre(*first))));
+			}
+		}
+	}
+	panel->DetachGuiOwnershipForRetirement();
+}
+
+TEST(FxPanel, ExpandedSendsFollowTheStripWithoutRetargetingSelection)
+{
+	audio::AudioHost audio(io::UserConfig{});
+	const auto station = MakeStation(2);
+	auto take = station->AddTake();
+	take->Record({}, "guitar", {0u}, {"keys"});
+	auto left = take->AddLoop(0, "left");
+	auto right = take->AddLoop(1, "right");
+	station->CommitChanges();
+	ASSERT_TRUE(station->ConfigureRecordedPlaybackCompensation(0));
+	left->Select();
+	right->DeSelect();
+	std::mutex mutex;
+	const std::vector stations{station};
+	vst::VstEditorWindowManager editors;
+	midi::PerformanceKnobs knobs;
+	knobs.Bind(audio.Fx, &stations, &audio.Master);
+	gui::VstRackControls::Host host{mutex, stations, editors, [] { return true; }};
+	auto panel = std::make_shared<gui::FxPanel>(host, audio, knobs);
+	panel->Init();
+	const auto update = [&] { panel->UpdateLocked(base::DEPTH_LOOP, {1000u, 640u}, true, false); };
+	auto rack = take->GetGuiRack();
+	const auto& sends = rack->SendKnobs();
+	ASSERT_EQ(3u, sends.size());
+	ASSERT_EQ(1u, station->GetGuiRack()->SendKnobs().size());
+	EXPECT_FALSE(sends[2]->RouteHitTest({10, 10}));
+	rack->SetVisible(true);
+	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	update();
+	ASSERT_TRUE(sends[2]->RouteHitTest({10, 10}));
+	for (const auto& knob : sends)
+	{
+		const auto point = knob->GlobalPosition() + utils::Position2d{18, 20};
+		EXPECT_EQ(knob, rack->FindTopmostDescendant(rack->GlobalToLocal(point)));
+	}
+	actions::TouchAction press;
+	press.Position = {18, 20};
+	ASSERT_TRUE(sends[2]->OnAction(press).IsEaten);
+	actions::TouchMoveAction drag;
+	drag.Position = {18, 100};
+	ASSERT_TRUE(sends[2]->OnAction(drag).IsEaten);
+	press.Position = drag.Position;
+	press.State = actions::TouchAction::TOUCH_UP;
+	ASSERT_TRUE(sends[2]->OnAction(press).IsEaten);
+	update();
+	EXPECT_EQ("Loop send 50%", panel->Feedback(sends[2].get()));
+	EXPECT_FLOAT_EQ(.5f, right->FxSend.Value()) << panel->Feedback(nullptr);
+	EXPECT_FLOAT_EQ(0.f, left->FxSend.Value());
+	EXPECT_FLOAT_EQ(0.f, station->FxSend.Value());
+	sends[0]->SetValue(.25);
+	update();
+	EXPECT_FLOAT_EQ(0.f, take->FxSend.Value());
+	press.Position = {18, 20};
+	for (int click = 0; click < 2; ++click)
+	{
+		press.State = actions::TouchAction::TOUCH_DOWN;
+		ASSERT_TRUE(sends[2]->OnAction(press).IsEaten);
+		press.State = actions::TouchAction::TOUCH_UP;
+		ASSERT_TRUE(sends[2]->OnAction(press).IsEaten);
+		update();
+	}
+	ASSERT_FLOAT_EQ(0.f, right->FxSend.Value());
+	sends[0]->SetValue(.25);
+	update();
+	EXPECT_FLOAT_EQ(.25f, take->FxSend.Value()) << panel->Feedback(nullptr);
+	EXPECT_TRUE(left->IsSelected());
+	EXPECT_FALSE(right->IsSelected());
+	rack->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+	EXPECT_FALSE(sends[0]->RouteHitTest({10, 10}));
+	auto buses = station->GetGuiRack();
+	buses->SetRackState(gui::GuiRackParams::RACK_ROUTER, true);
+	update();
+	const auto& stationSend = buses->SendKnobs().front();
+	stationSend->SetValue(.8);
+	update();
+	EXPECT_FLOAT_EQ(0.f, station->FxSend.Value());
+	buses->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+	rack->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	sends[0]->SetValue(0.);
+	update();
+	rack->SetRackState(gui::GuiRackParams::RACK_MASTER, true);
+	buses->SetRackState(gui::GuiRackParams::RACK_CHANNELS, true);
+	stationSend->SetValue(.8);
+	update();
+	EXPECT_FLOAT_EQ(.8f, station->FxSend.Value());
+	// One presentation flush cannot resolve a pulse, even on a fast pointer.
+	for (unsigned i = 0; i < 80; ++i)
+	{
+		stationSend->SetValue(1.);
+		stationSend->SetValue(0.);
+	}
+	panel->FlushLocked();
+	EXPECT_FLOAT_EQ(0.f, station->FxSend.Value());
+	EXPECT_EQ(0u, station->FxSend.Drops());
+	panel->DetachGuiOwnershipForRetirement();
+}
+
+TEST(AudioCallbackRealtime, DepthSendsIsolateSiblingsAndRecordAllSelectedLoopsTogether)
+{
+	constexpr unsigned frames = 256;
+	audio::AudioHost host(io::UserConfig{});
+	const auto station = MakeStation(2);
+	const audio::AudioStreamParams params{"depth-test", 48000, 2, frames, 0, 0, 0, 2};
+	auto owners = std::make_shared<const std::vector<std::shared_ptr<Station>>>(std::vector{station});
+	audio::AudioHostRealtimeTestAccess::Prepare(host, owners, params);
+	auto take = station->AddTake();
+	take->Record({}, "guitar", {0u}, {"keys"});
+	auto left = take->AddLoop(0, "left");
+	auto right = take->AddLoop(1, "right");
+	left->Record();
+	right->Record();
+	station->CommitChanges();
+	WriteLoopSamples(left, std::vector<float>(constants::MaxLoopFadeSamps + 4 * frames, 0.125f));
+	WriteLoopSamples(right, std::vector<float>(constants::MaxLoopFadeSamps + 4 * frames, 0.5f));
+	take->Play(constants::MaxLoopFadeSamps, 4 * frames, 0);
+	station->CommitChanges();
+	ASSERT_TRUE(station->ConfigureRecordedPlaybackCompensation(0));
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramLatencyProbe>(0));
+	ASSERT_TRUE(host.Fx.Publish(chain, 48000, frames));
+	host.Fx.Current()->Enabled = true;
+	host.Fx.Trim.Set(1.f);
+	std::array<float, frames * 2> output{};
+	const auto render = [&] { return audio::AudioHostRealtimeTestAccess::InvokeCallback(host, output.data(), nullptr, frames); };
+	for (int i = 0; i < 8; ++i) ASSERT_EQ(0, render());
+	const auto dry = output;
+	ASSERT_FLOAT_EQ(dry[0], 0.125f);
+	ASSERT_FLOAT_EQ(dry[1], 0.5f);
+	left->Select();
+	right->DeSelect();
+	const auto selection = [&] { return engine::SendSelection::Resolve(*owners, base::DEPTH_LOOP, true); };
+	const auto one = selection();
+	ASSERT_TRUE(one.Reason.empty()) << one.Reason;
+	ASSERT_EQ(one.Sources.size(), 1u);
+	midi::PerformanceKnobs controls;
+	controls.Bind(host.Fx, owners.get());
+	controls.Depth = base::DEPTH_LOOP;
+	host.Fx.Configuration.Controls["group"] = {midi::PerformanceKnobs::Job::Send};
+	controls.RestoreProfile({{"keys", 0, 1, {}, false, 1, "group"}, {"keys", 0, 2, {}, false, 1, "fixed"}});
+	controls.TouchSend(one.Sources.front(), vst::IVstPlugin::NextGesture());
+	controls.Wire();
+	ASSERT_TRUE(controls.Wiring());
+	controls.Receive("keys", {{0, 0xb0, 2, 87}, ++*controls.Sequence(), false}, nullptr);
+	const auto& fixed = host.Fx.Configuration.Controls.at("fixed");
+	EXPECT_EQ(fixed.StationId, station->Id());
+	EXPECT_EQ(fixed.TakeId, take->Id());
+	EXPECT_EQ(fixed.LoopId, left->Id());
+	controls.SelectSources({engine::SendSource::Whole(station)}, true);
+	controls.Move(1, 1.f, false, 0, false);
+	AudioCallbackAllocationProbe::Counts counts;
+	{
+		AudioCallbackAllocationProbe::Scope probe;
+		render();
+		counts = probe.GetCounts();
+	}
+	EXPECT_EQ(counts.Allocations + counts.Reallocations + counts.Frees, 0u);
+	EXPECT_FLOAT_EQ(output[2 * frames - 2], 2 * dry[0]);
+	EXPECT_FLOAT_EQ(output.back(), dry[1]);
+	EXPECT_FALSE(engine::SendSelection::Resolve(*owners, base::DEPTH_LOOP, false).Reason.empty());
+	right->Select();
+	const auto both = selection();
+	ASSERT_EQ(both.Sources.size(), 2u);
+	ASSERT_TRUE(both.Reason.empty());
+	controls.SelectSources(both.Sources, true);
+	controls.Insert(true);
+	controls.Move(0, 0.5f, false, 0, true);
+	ASSERT_EQ(0, render());
+	controls.Insert(false);
+	ASSERT_EQ(0, render());
+	EXPECT_FLOAT_EQ(output[0], dry[0] * 1.25f);
+	EXPECT_FLOAT_EQ(output[1], dry[1] * 1.25f);
+	ASSERT_NE(nullptr, host.Fx.Automation.For(left->FxSend));
+	ASSERT_NE(nullptr, host.Fx.Automation.For(right->FxSend));
+	EXPECT_NE(host.Fx.Automation.For(left->FxSend)->Lane, host.Fx.Automation.For(right->FxSend)->Lane);
+	EXPECT_FLOAT_EQ(station->FxSend.Value(), 0.f);
+	// The next recorded pulse owns the path even while both levels are zero.
+	controls.Move(0, 0.f, false, 0, false);
+	ASSERT_FLOAT_EQ(left->FxSend.Value(), 0.f);
+	ASSERT_FLOAT_EQ(right->FxSend.Value(), 0.f);
+	EXPECT_FALSE(engine::SendSelection::Resolve(*owners, base::DEPTH_LOOP, false).Reason.empty());
+	for (int i = 0; i < 160; ++i) ASSERT_EQ(0, render());
+	EXPECT_FLOAT_EQ(left->FxSend.Value(), 0.25f);
+	EXPECT_FLOAT_EQ(right->FxSend.Value(), 0.25f);
+	const auto timeline = take->GetMidiLoops().front();
+	const auto lane = host.Fx.Automation.For(left->FxSend)->Lane;
+	unsigned index = 0;
+	while (index < midi::MidiLoop::MaxAutomationLanes && &timeline->GetLane(index) != lane) ++index;
+	ASSERT_LT(index, midi::MidiLoop::MaxAutomationLanes);
+	controls.Insert(true);
+	controls.Move(0, 0.75f, false, static_cast<std::uint32_t>(host.GetAudioSampleCounter()), true);
+	ASSERT_TRUE(left->FxSend.PendingInsertAfterDrain(host.Fx.Automation.Receipts));
+	ASSERT_TRUE(controls.ClearLane(*timeline, index));
+	EXPECT_FALSE(right->FxSend.PendingInsertAfterDrain(host.Fx.Automation.Receipts));
+	ASSERT_EQ(0, render());
+	controls.Insert(false);
+	EXPECT_FALSE(timeline->GetLane(index).Mapping.IsActive());
+}
+#endif

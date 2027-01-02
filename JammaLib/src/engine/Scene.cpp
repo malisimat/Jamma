@@ -55,6 +55,7 @@ Scene::Scene(SceneParams params,
 	_networkService(std::make_unique<ninjam::NinjamNetworkService>())
 {
 	_inputSubsystem->SetManualTriggerRouting(_manualRouting);
+	_inputSubsystem->Knobs().Bind(_audioEngine->Fx, &_stations, &_audioEngine->Master);
 	_operation.Bind(*_audioEngine, *_inputSubsystem, _rigCoordinator, _userConfig, _sceneIdentity);
 	_operation.BindEffects(_ControlEffects());
 	_operation.InitializeCandidates(user.Audio, user.Midi.Devices);
@@ -114,7 +115,7 @@ Scene::Scene(SceneParams params,
 	};
 	hudParams.TriggerLearnAdmission = [this]() -> std::string
 	{
-		if (_inputSubsystem->VstCcLearnActive()) return "Finish VST CC learn before learning a trigger";
+		if (_inputSubsystem->Knobs().Wiring()) return "Finish wiring before learning a trigger";
 		if (_stationManagement.Busy() || _operation.RigSaveInProgress() || _operation.RigSaveDialogOpen() || _operation.Current() != SessionControl::None ||
 			_workspace->Editor().IsEngaged() || _isSceneQuitting.load(std::memory_order_acquire)) return "Finish the current edit or save before learning";
 		return {};
@@ -136,7 +137,15 @@ Scene::Scene(SceneParams params,
 		[this]() { CommitChanges(); }, {},
 		[this](std::string title, std::string message, std::string accept) {
 			return _workspace->Notices().Confirm(std::move(title),std::move(message),std::move(accept)); },
-		[this](const std::wstring& error) { ReportRuntimeNotice("VST",utils::EncodeUtf8(error)); }});
+		[this](const std::wstring& error) { ReportRuntimeNotice("VST",utils::EncodeUtf8(error)); },
+		{}, nullptr, {}, [this] {
+			return _audioEngine->CallbackAdmissionIsQuiescent() && !_CaptureIsBusyLocked() && !_workspace->FreezeBusy() &&
+				_audioEngine->Recording().Current() == audio::OutputRecorder::State::Idle;
+		}, [this](const std::function<bool()>& edit) {
+			return _operation.EditProgramFx([&] {
+				return !_isSceneQuitting.load(std::memory_order_acquire) && edit();
+			}, _ControlEffects());
+		}}, _audioEngine.get(), &_inputSubsystem->Knobs());
 	_workspace->Initialize(std::move(hudParams), _inputSubsystem->ForcedChannelOverride(),
 		_transportOffsetLoopFrac, _globalMidiQuantState,
 		[this](const auto& subtree) { _workspace->OnSettingsHidden(subtree); },
@@ -289,7 +298,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	std::function<bool(const io::RigFile&)> saveRig,
 	io::IoSessionLoader::PreparedMedia* preparedMedia,
 	io::IoSessionLoader::SkipCounts* skipped, const io::IoSessionLoader::AssetResolver& resolveAsset,
-	io::IoSessionLoader::SkipCounts* recovered, unsigned int runtimeSampleRate)
+	io::IoSessionLoader::SkipCounts* recovered, const audio::AudioStreamParams& runtime)
 {
 	std::cout << "[LOAD] Constructing scene for JAM '" << jamStruct.Name << "' with "
 		<< jamStruct.Stations.size() << " station descriptor(s) and " << rigStruct.Triggers.size()
@@ -307,7 +316,7 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	std::unique_lock candidateLifecycle(scene->_operation.LifecycleMutex());
 	scene->_operation.SetHardwarePreferenceSaver(std::move(saveRig));
 
-	const auto restoreRate = runtimeSampleRate ? runtimeSampleRate : scene->_CurrentSampleRate();
+	const auto restoreRate = runtime.SampleRate ? runtime.SampleRate : scene->_CurrentSampleRate();
 	auto loaded = IoSessionLoader::Reconstruct(jamStruct, rigStruct, dir, preparedMedia, resolveAsset, restoreRate);
 	if (skipped) *skipped = loaded.Skipped;
 	if (recovered) *recovered = loaded.Recovered;
@@ -409,10 +418,18 @@ std::optional<std::shared_ptr<Scene>> Scene::FromFile(SceneParams sceneParams,
 	for (const auto& station : scene->_stations)
 		for (const auto& take : station->GetLoopTakes())
 			if (!take->FinishMidiRestore()) return std::nullopt;
+	scene->_audioEngine->RestoreOutputGain(jamStruct.MasterOutputGain);
+	// Use the retained stream's SDK format when available. Always defer
+	// paired history admission until ASIO prepares the candidate device.
+	const auto block = runtime.SampleRate ? runtime.BufSize : rigStruct.User.Audio.BufSize;
+	scene->_audioEngine->Master.Restore(std::move(jamStruct.Master), restoreRate, block, 0u);
+	scene->_audioEngine->Fx.Restore(std::move(jamStruct.Fx), restoreRate, block, 0u);
+	scene->_inputSubsystem->Knobs().BeginSession();
 	if (loaded.HasFrozenRacks) scene->CommitChanges(false);
 	scene->_PublishAudioStations();
 	scene->_audioEngine->PublishPendingRigSnapshot(acceptedRig);
 	scene->_manualRouting.PublishRig(acceptedRig);
+	scene->_inputSubsystem->RestoreKnobs(rigStruct.Controls);
 	scene->_inputSubsystem->PublishRigInputDispatch(acceptedRig);
 	if (scene->_workspace->Hud())
 		scene->_workspace->Hud()->SetRoutingConfig(loaded.HudAudioInputCount, std::move(loaded.HudMidiInputs), *acceptedRig);
@@ -510,6 +527,20 @@ bool Scene::AdvanceUiAnimations()
 	std::scoped_lock lock(_sceneMutex);
 	_performanceGroups.Acknowledge(_audioEngine->GroupMuteReceipt());
 	const auto accepted = _rigCoordinator.Accepted();
+	// The UI owns the trigger-input close barrier. Retry a busy lifecycle
+	// on the next frame, and bind only after the new profile is acknowledged.
+	auto& knobs = _inputSubsystem->Knobs();
+	if (knobs.Registration() && !knobs.RegistrationSubmitted()) knobs.Poll();
+	if (accepted && knobs.Registration() && !knobs.RegistrationSubmitted() && _rigCoordinator.EditsEnabled())
+	{
+		auto candidate = accepted->Rig;
+		candidate.Controls.push_back(*knobs.Registration());
+		const auto result = _RequestRigEditLocked(candidate);
+		if (result == RigCoordinator::EditResult::Pending)
+			knobs.SubmitRegistration(_rigCoordinator.Staged()->Revision);
+		else if (result != RigCoordinator::EditResult::EditsDisabled)
+			knobs.RejectRegistration();
+	}
 	return _workspace->AdvancePresentationLocked(_stations, _performanceGroups.Groups(),
 		{ .CtrlHeld = _workspace->CtrlHeld(), .Quitting = _isSceneQuitting.load(std::memory_order_acquire),
 			.RigSaveInProgress = _operation.RigSaveInProgress(), .StationChangePending = _stationManagement.Busy(),
@@ -547,7 +578,11 @@ ActionResult Scene::OnAction(GuiAction action)
 	if (deviceChange)
 	{
 		if (const auto save = std::get_if<SceneSettingsControls::SaveSession>(&*deviceChange))
-		{ _operation.RequestSave(save->ChooseFolder, save->AsDefault, _ControlEffects()); return ActionResult::NoAction(); }
+		{
+			{ std::scoped_lock lock(_sceneMutex); _workspace->FlushFxLocked(); }
+			_operation.RequestSave(save->ChooseFolder, save->AsDefault, _ControlEffects());
+			return ActionResult::NoAction();
+		}
 		if (std::holds_alternative<SceneSettingsControls::ExportReaper>(*deviceChange))
 		{ _operation.RequestReaperExport(_ControlEffects()); return ActionResult::NoAction(); }
 		if (std::holds_alternative<SceneSettingsControls::LoadSession>(*deviceChange))
@@ -1023,6 +1058,7 @@ void Scene::_AdvanceRigPublication()
 		if (_audioEngine->CallbackAdmissionIsQuiescent()) _audioEngine->ApplyPendingRigWhileQuiescent();
 		if (_audioEngine->RejectedRigRevision() == revision)
 		{
+			_inputSubsystem->Knobs().RejectRegistration(revision);
 			_rigCoordinator.CompleteTransition(revision, false, {});
 			_RejectStationMembershipLocked();
 			_audioEngine->ClearRigTriggerTransition();
@@ -1039,6 +1075,7 @@ void Scene::_AdvanceRigPublication()
 		if (result != RigCoordinator::EditResult::Pending)
 		{
 			_RejectStationMembershipLocked();
+			_inputSubsystem->Knobs().RejectRegistration(revision);
 			if (const auto accepted = _rigCoordinator.Accepted())
 				_inputSubsystem->OpenRigTriggerInput(accepted->Revision);
 			return;
@@ -1057,6 +1094,8 @@ void Scene::_AdvanceRigPublication()
 		return;
 	if (_rigCoordinator.InputAcknowledgement() != pending->Revision)
 	{
+		if (_inputSubsystem->Knobs().Profile() != pending->Rig.Controls)
+			_inputSubsystem->RestoreKnobs(pending->Rig.Controls, pending->Revision);
 		_inputSubsystem->PublishRigInputDispatch(pending);
 		if (!_rigCoordinator.AcknowledgeInput(pending->Revision))
 			return;
@@ -1248,7 +1287,27 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
     DisconnectNinjam();
     if(mode==SessionResetMode::RemoveStationVsts)
         for(const auto& station:SnapshotStations()) if(station && !station->IsRemote()) _windowSubsystem->CloseVstEditorsForStation(station);
-    _workspace->ResetRackControls();
+    const bool removeVsts = mode == SessionResetMode::RemoveStationVsts;
+    auto& fx = _audioEngine->Fx;
+    const auto monitorSend = fx.MonitorSend.SavedValue;
+    const auto trim = fx.Trim.SavedValue;
+    const auto followDepth = fx.Configuration.FollowDepth;
+    for (auto* bus : {&fx, &_audioEngine->Master})
+    {
+        if (!removeVsts)
+        {
+            bus->Automation.Reset();
+            continue;
+        }
+        if (auto rack = bus->Current())
+            for (std::size_t i = 0; i < rack->Chain->NumPlugins(); ++i)
+                _windowSubsystem->CloseVstEditorForPlugin(rack->Chain->GetPlugin(i));
+        bus->ClearAfterDrain();
+    }
+    fx.Configuration.FollowDepth = followDepth;
+    fx.MonitorSend.SeedAfterDrain(monitorSend);
+    fx.Trim.SeedAfterDrain(trim);
+    _workspace->ResetRackControls(removeVsts);
     _workspace->ResetSessionEditor();
 	_workspace->CancelBackgroundClick({ _sceneMutex, _stations });
 	// Slider cancellation can notify Scene; finish it before taking the scene lock.
@@ -1257,6 +1316,7 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
 	std::vector<JobAction> retainedJobs;
 	{
 		std::scoped_lock lock(_sceneMutex);
+		for (const auto& station : _stations) station->FxSend.SeedAfterDrain(station->FxSend.SavedValue);
 		++_ninjamJoinGeneration;
 		++_ninjamTempoRequestId;
 		_deferredRemoteSnapshot.reset();
@@ -1296,6 +1356,8 @@ void Scene::_ResetSessionWhileQuiescent(SessionResetMode mode)
             if(mode==SessionResetMode::RemoveStationVsts) station->ResetVstRackAfterReadersStopped();
 			retainedJobs.insert(retainedJobs.end(), std::make_move_iterator(jobs.begin()), std::make_move_iterator(jobs.end()));
 		}
+		// Resolving the saved jobs rebuilds automation from the surviving hierarchy.
+		_inputSubsystem->Knobs().ResetSessionAfterDrain(removeVsts);
 		_transportOffsetLoopFrac = 0.0;
 		for (const auto& station : _stations) if (station) station->SetTransportOffsetLoopFrac(0.0);
 		_audioEngine->PublishLocalTransportOffsetLoopFrac(0.0);
@@ -1421,6 +1483,8 @@ void Scene::Shutdown(Scene* successor)
 	for (const auto& station : _retiredStations) { station->ReleaseResources(); station->ForceUnloadAllVstPlugins(); }
 	_retiredStations.clear();
 	_audioEngine->Close();
+	_audioEngine->Fx.ClearAfterDrain();
+	_audioEngine->Master.ClearAfterDrain();
 	_contextualKeyboard.ClearAfterReadersStopped();
 	_rigCoordinator.ReleaseAfterReadersStopped();
 
@@ -1929,6 +1993,7 @@ void Scene::_ExecuteGroupCommandLocked(bool selection, GroupCommand command, std
 	{
 		_RestoreGroupSelectionDepthLocked();
 		_RefreshAuditionLocked();
+		_workspace->SelectionFxLocked();
 	}
 	if (_workspace->SelectionPanel()) _workspace->SelectionPanel()->RefreshPerformanceGroups(_performanceGroups.Groups());
 	_workspace->InvalidateHover2d();
@@ -2058,6 +2123,7 @@ void Scene::OnInputFocusLost()
 		_soloHeld = _peekHeld = false;
 		_RefreshAuditionLocked();
 	}
+	_workspace->FlushFxLocked();
 	for (const auto key : {VK_INSERT, VK_PRIOR, VK_NEXT})
 	{
 		actions::KeyAction release; release.KeyChar = key; release.KeyActionType = KeyAction::KEY_UP;
@@ -2903,6 +2969,16 @@ void Scene::ApplyDeferredHoverUpdates()
 	}
 }
 
+bool Scene::WiringShortcut(bool restore, const vst::IVstPlugin* editor)
+{
+	if (_operation.RigSaveDialogOpen() || _operation.HoldsWriter() || _workspace->PopupOpen() ||
+		_workspace->IsEditingText() || _workspace->Editor().IsEngaged() || _isSceneQuitting.load()) return false;
+	std::scoped_lock lock(_sceneMutex);
+	_workspace->FlushFxLocked();
+	_inputSubsystem->WiringShortcut(restore, editor);
+	return true;
+}
+
 ActionResult Scene::OnAction(KeyAction action)
 {
 	_inputSubsystem->ObserveAuditionKey(action);
@@ -2968,9 +3044,21 @@ ActionResult Scene::OnAction(KeyAction action)
 		// These shortcut owners admitted their holds before a modal/text context.
 		// Cleanup is explicit and never invokes ordinary trigger matching.
 		std::scoped_lock lock(_sceneMutex);
-		if (action.KeyChar == VK_INSERT) _inputSubsystem->HandleAutomationKey(action, _stations, {}, {});
+		if (action.KeyChar == VK_INSERT)
+		{
+			_workspace->FlushFxLocked();
+			_inputSubsystem->HandleAutomationKey(action, _stations, {}, {});
+		}
 		if (action.KeyChar == VK_PRIOR || action.KeyChar == VK_NEXT) _inputSubsystem->HandleChannelOverrideKey(action, _stations);
 		if ((action.KeyChar == 192u || action.KeyChar == 96u) && _workspace->Hud()) _workspace->Hud()->SetCableRevealHeld(false);
+	}
+	if (!contextual && !suppressedKey && action.KeyChar == 'W' &&
+		(action.Modifiers == Action::MODIFIER_CTRL || action.Modifiers == (Action::MODIFIER_CTRL | Action::MODIFIER_ALT)) &&
+		!(GetKeyState(VK_RMENU) & 0x8000) &&
+		action.KeyActionType == KeyAction::KEY_DOWN)
+	{
+		if (freshLearnKey) WiringShortcut((action.Modifiers & Action::MODIFIER_ALT) != 0);
+		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };
 	}
 	const auto result = _workspace->OnKeyboard(action, { _sceneMutex, _stations }, _WorkspaceInputPresentation(),
 		contextual, suppressedKey, freshLearnKey,
@@ -3025,15 +3113,17 @@ std::optional<ActionResult> Scene::_HandleKeyboardCommand(gui::Workspace::Keyboa
 		&& (actions::KeyAction::KEY_UP == action.KeyActionType)
 		&& (Action::MODIFIER_CTRL & action.Modifiers))
 	{
+		{ std::scoped_lock lock(_sceneMutex); _workspace->FlushFxLocked(); }
 		_operation.RequestSave((action.Modifiers & Action::MODIFIER_SHIFT) != 0, false, _ControlEffects());
 		return ActionResult::NoAction();
 	}
 
-	// Insert + Ctrl+Shift+L/W/X/[/] - MIDI automation record, learn, wire, delete, lane cycle.
+	// Insert and Ctrl+Shift+X/[/] retain recording, delete and lane navigation.
 	{
 		auto hovered = _ChildFromPath(_workspace->CurrentHover());
 		auto hoveredTake = std::dynamic_pointer_cast<LoopTake>(hovered);
 		std::scoped_lock lock(_sceneMutex);
+		if (action.KeyChar == 45u) _workspace->FlushFxLocked();
 		auto automationRes = _inputSubsystem->HandleAutomationKey(action,
 			_stations,
 			_workspace->CurrentHover(),
@@ -3101,6 +3191,7 @@ SessionControl::Effects Scene::_ControlEffects()
 			bool cancelledPreview = false;
 			{
 				std::scoped_lock lock(_sceneMutex);
+				_inputSubsystem->Knobs().Drain();
 				if (_performanceGroups.MuteMarqueeActive())
 				{
 					cancelledPreview = true;
@@ -3222,7 +3313,9 @@ void Scene::PumpDeviceAndFileControls()
 	const bool quitting = _isSceneQuitting.load(std::memory_order_acquire);
 	if (!quitting) _PumpAudioSettings();
 	_operation.PumpOnWindow({ _sceneMutex, _stations }, _ControlEffects(), quitting);
-	_workspace->ApplyControlPresentation(_operation.TakePresentation(), ActionReceiver::shared_from_this());
+	auto presentation = _operation.TakePresentation();
+	if (!quitting && presentation.AudioAccepted) _ReportProgramRacks();
+	_workspace->ApplyControlPresentation(std::move(presentation), ActionReceiver::shared_from_this());
 	_workspace->Settings().RefreshAudioApply(_operation.AudioApplyPending());
 }
 
@@ -3248,10 +3341,37 @@ void Scene::_InitAudioWithLifecycle(bool generatedRig, const audio::AsioInventor
 {
 	const bool applied = _operation.InitAudio(_networkService->GetController(), _quantisation.Clock(), generatedRig,
 		inventory, exactSelection, {_sceneMutex, _stations}, _ControlEffects(), playback);
+	_ReportProgramRacks();
 	if (loadedSession && !_audioEngine->GetStreamParams().SampleRate) _operation.RequireExplicitAudioRecovery();
 	if (!applied) return;
 	CommitChanges(false); // Group SDK calls run at the next UI commit after lifecycle release.
 	_PumpSourceLossRecovery();
+}
+
+void Scene::_ReportProgramRacks()
+{
+	// Window owner only. A mono device suspends a healthy stereo graph,
+	// whereas a rejected graph stays parked until the user repairs it.
+	const auto stream = _audioEngine->GetStreamParams();
+	const auto issue = [&](const audio::ProgramFx& bus) -> std::string {
+		if (!bus.ParkedReason.empty()) return "Saved rack bypassed and retained. " + bus.ParkedReason;
+		if (stream.SampleRate && stream.NumOutputChannels < 2 && !bus.Configuration.Slots.empty())
+			return "Rack suspended. Stereo output required.";
+		return {};
+	};
+	std::string fxIssue, masterIssue;
+	{
+		std::scoped_lock lock(_sceneMutex);
+		fxIssue = issue(_audioEngine->Fx);
+		masterIssue = issue(_audioEngine->Master);
+	}
+	const bool fx = !fxIssue.empty(), master = !masterIssue.empty();
+	if (fx) std::cout << "[Audio][FX A] " << fxIssue << std::endl;
+	if (master) std::cout << "[Audio][Master] " << masterIssue << std::endl;
+	if (fx || master)
+		_workspace->SetSessionLoadStatus(!fx ? "Master rack bypassed" :
+			!master ? "FX A rack bypassed" : "FX A and Master bypassed");
+	else _workspace->SetSessionLoadStatus({});
 }
 
 bool Scene::ActivatePreparedSession(audio::AudioHost::InitialPlayback playback,

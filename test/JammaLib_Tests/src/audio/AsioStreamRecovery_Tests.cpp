@@ -3,10 +3,17 @@
 #include "audio/AudioHost.h"
 #include "engine/ManualTriggerRouting.h"
 #include "engine/SessionControl.h"
+#include "engine/Station.h"
+#include "gui/FxPanel.h"
+#include "io/IoSessionExporter.h"
+#include "utils/StringUtils.h"
+#include "../vst/InertVstPlugin.h"
 #include "rtaudio/include/asio.h"
 #include "../../TestPaths.h"
 #include <gtest/gtest.h>
+#include <fstream>
 #include <future>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 
@@ -78,6 +85,7 @@ namespace audio
 			const auto params = device->GetAudioStreamParams();
 			host._publishedStreamParams.store(std::make_shared<const AudioStreamParams>(params));
 			host._preparedStreamParams = params;
+			host._acceptedStream = true;
 			host._callbackOutputChannels.store(params.NumOutputChannels, std::memory_order_release);
 			host._audioDevice = std::move(device);
 		}
@@ -731,6 +739,582 @@ TEST(AsioStreamRecovery, PausedStreamAppliesManualCutoverAndCancelsControlWithou
 	EXPECT_EQ(routing.Applied()->Selected, std::vector<std::string>{configured.Id});
 }
 
+class ProgramFxLatencyEffect final : public test::InertVstPlugin
+{
+public:
+	explicit ProgramFxLatencyEffect(int latency) : _latency(latency) {}
+	bool Load(const std::wstring&, float, unsigned block, unsigned, vst::HostedLayoutMode) override
+	{ return !RequiredBlock || block == RequiredBlock; }
+	bool ReconfigureAudioFormat(float, unsigned block) override { return !RequiredBlock || block == RequiredBlock; }
+	unsigned RequiredBlock = 0;
+	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+	unsigned HostedChannelCount() const noexcept override { return 2; }
+	std::string ProgramClass() const override { return "test/stereo"; }
+	std::vector<std::uint8_t> GetState() const override { return _state; }
+	void SetState(const std::vector<std::uint8_t>& state) override { _state = state; }
+	int GetLatencySamples() const noexcept override { return _latency; }
+	void SetBypassed(bool bypassed) noexcept override { Bypassed = bypassed; }
+	bool IsBypassed() const noexcept override { return Bypassed; }
+	void SetParameter(unsigned int, float value) noexcept override { Gain = value; }
+	void ProcessBlockMulti(float* const* channels, int32_t width, int32_t frames) noexcept override
+	{
+		++Calls;
+		for (int32_t channel = 0; channel < width; ++channel)
+			for (int32_t frame = 0; frame < frames; ++frame) channels[channel][frame] *= Gain;
+	}
+	float Gain = 1.f;
+	unsigned Calls = 0;
+	bool Bypassed = false;
+private:
+	int _latency;
+	std::vector<std::uint8_t> _state{3, 1, 4};
+};
+
+TEST(GuiVstRack, AudioOffAndBypassTrackProcessorStateWithoutBlockingSlotClicks)
+{
+	auto effect = std::make_shared<ProgramFxLatencyEffect>(0);
+	effect->SetStateId("processor");
+	auto view = std::make_shared<gui::GuiVstRack>();
+	view->Init();
+	gui::GuiVstRack::Model model;
+	model.Editable = true;
+	model.TotalSlots = 1;
+	auto& slot = model.Slots.emplace_back();
+	slot.Value.Plugin = effect;
+	slot.Value.Identity = "processor";
+	unsigned clicks = 0;
+	const auto update = [&] { view->Update(model, [&](auto command) {
+		EXPECT_EQ(gui::GuiVstRack::Command::Kind::Slot, command.Operation);
+		++clicks;
+	}); };
+	update();
+	EXPECT_EQ(std::string::npos, view->SlotButton(0)->Text().find("[bypassed]"));
+	for (unsigned state = 0; state < 2; ++state)
+	{
+		effect->SetAudioEnabled(state != 0);
+		effect->SetBypassed(state != 0);
+		update();
+		auto button = view->SlotButton(0);
+		ASSERT_TRUE(button && button->IsEnabled());
+		EXPECT_NE(std::string::npos, button->Text().find("[bypassed]"));
+		actions::TouchAction press;
+		press.Position = {10, 10};
+		ASSERT_TRUE(button->OnAction(press).IsEaten);
+		press.State = actions::TouchAction::TOUCH_UP;
+		ASSERT_TRUE(button->OnAction(press).IsEaten);
+	}
+	EXPECT_EQ(2u, clicks);
+	effect->SetBypassed(false);
+	update();
+	EXPECT_EQ(std::string::npos, view->SlotButton(0)->Text().find("[bypassed]"));
+	view->DetachGuiOwnershipForRetirement();
+}
+
+TEST(ProgramFx, NegotiatedBlockRetriesMasterBeforeChoosingBetweenTwoValidRacks)
+{
+	audio::AudioHost host(io::UserConfig{});
+	const auto create = [](const std::wstring& path) -> std::shared_ptr<vst::IVstPlugin> {
+		auto effect = std::make_shared<ProgramFxLatencyEffect>(13000);
+		if (path == L"master.vst3") effect->RequiredBlock = 256;
+		return effect;
+	};
+	io::JamFile::Performance settings;
+	settings.Enabled = true;
+	auto& slot = settings.Slots.emplace_back();
+	slot.Path = "master.vst3";
+	slot.Id = utils::GetGuid();
+	slot.ProgramClass = "test/stereo";
+	slot.MidiEnabled = false;
+	ASSERT_FALSE(host.Master.Restore(settings, 48000, 512, 0, 0, create).empty());
+	slot.Path = "return.vst3";
+	slot.Id = utils::GetGuid();
+	slot.State = io::JamFile::VstEntry::EncodeState({3u, 1u, 4u});
+	ASSERT_TRUE(host.Fx.Restore(settings, 48000, 512, 0, 0, create).empty());
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(48000, 256, 2, true).empty());
+	host.Fx.FinishLoadAfterDrain(true);
+	host.Master.FinishLoadAfterDrain(true);
+	ASSERT_TRUE(host.Fx.Current());
+	ASSERT_TRUE(host.Fx.RetryPairOnUiThread(48000, 256, 2, create));
+	ASSERT_TRUE(host.Master.Current());
+	EXPECT_TRUE(host.Master.Current()->Enabled);
+	EXPECT_TRUE(host.Master.ParkedReason.empty());
+	EXPECT_EQ(host.GetStreamParams().ProgramDelay, 13000u);
+	EXPECT_FALSE(host.Fx.Current());
+	EXPECT_NE(host.Fx.ParkedReason.find("combined"), std::string::npos);
+	io::JamFile::Performance saved;
+	ASSERT_TRUE(host.Fx.Capture(saved));
+	ASSERT_EQ(saved.Slots.size(), 1u);
+	EXPECT_EQ(slot.State, saved.Slots.front().State);
+	EXPECT_EQ(slot.Id, saved.Slots.front().Id);
+	// If this driver fails its first start, a wider budget can recover FX A.
+	host.Fx.PreparedStartFailed();
+	ASSERT_TRUE(host.Fx.ReconfigurePairAfterDrain(96000, 256, 2, true).empty());
+	ASSERT_TRUE(host.Fx.RetryPairOnUiThread(96000, 256, 2, create));
+	EXPECT_TRUE(host.Fx.Current());
+	EXPECT_TRUE(host.Master.Current());
+	EXPECT_EQ(26000u, host.GetStreamParams().ProgramDelay);
+}
+
+TEST(ProgramFx, MasterStartsAudibleAndKeepsWetOutputOrBypassAcrossRackEdits)
+{
+	constexpr unsigned frames = 64;
+	audio::ProgramFx master(true), fx;
+	auto effect = std::make_shared<ProgramFxLatencyEffect>(0);
+	effect->SetParameter(0, 0.25f);
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(effect);
+	ASSERT_TRUE(master.Publish(chain, 48000, frames, {3, false}));
+	ASSERT_TRUE(master.Current()->Enabled);
+	ASSERT_TRUE(fx.Publish(chain, 48000, frames, {3, false}));
+	EXPECT_TRUE(fx.Current()->Enabled); // New returns also start enabled.
+	std::array<float, frames * 3> output{};
+	const auto render = [&](float gain) {
+		// Let the existing enable/bypass crossfade settle before checking output.
+		for (unsigned block = 0; block < 5; ++block)
+		{
+			for (unsigned i = 0; i < frames; ++i)
+			{
+				output[i * 3] = 1.f;
+				output[i * 3 + 1] = 0.5f;
+				output[i * 3 + 2] = 0.75f;
+			}
+			master.Begin(3, frames, 48000, frames);
+			master.FinishMaster(output.data(), {}, fx.Automation);
+		}
+		for (unsigned i = 0; i < frames; ++i)
+		{
+			EXPECT_FLOAT_EQ(gain, output[i * 3]);
+			EXPECT_FLOAT_EQ(0.5f * gain, output[i * 3 + 1]);
+			EXPECT_FLOAT_EQ(0.75f, output[i * 3 + 2]);
+		}
+	};
+	render(0.25f);
+	effect->SetParameter(0, 0.5f);
+	render(0.5f);
+	auto edited = std::make_shared<vst::VstChain>();
+	edited->AddSlot(effect);
+	auto second = std::make_shared<ProgramFxLatencyEffect>(0);
+	second->SetParameter(0, 0.5f);
+	edited->AddSlot(second);
+	ASSERT_TRUE(master.Publish(edited, 48000, frames, {3, false}));
+	EXPECT_TRUE(master.Current()->Enabled);
+	render(0.25f);
+	master.Current()->Enabled = false;
+	render(1.f);
+	const auto calls = effect->Calls;
+	ASSERT_TRUE(master.Publish(chain, 48000, frames, {3, false}));
+	EXPECT_FALSE(master.Current()->Enabled);
+	render(1.f);
+	EXPECT_GT(effect->Calls, calls); // A bypassed insert may still show active input meters.
+	master.Current()->Enabled = true;
+	render(0.5f);
+}
+
+TEST(FxPanel, MasterLatencyChangeUsesSessionBoundaryAndRetainsGlobalRack)
+{
+	Access::Calls calls;
+	audio::AudioHost audio(io::UserConfig{});
+	Access::Install(audio, Access::Device(std::make_unique<Access::FakeBackend>(calls), 48000, 256));
+	for (auto* bus : {&audio.Fx, &audio.Master})
+	{
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(std::make_shared<ProgramFxLatencyEffect>(bus == &audio.Master ? 64 : 0));
+		ASSERT_TRUE(bus->Publish(chain, 48000, 256, {2, true}));
+		bus->Configuration.Slots.emplace_back().Id = utils::GetGuid();
+	}
+	const auto global = audio.Fx.Current();
+	std::mutex mutex;
+	const std::vector<std::shared_ptr<engine::Station>> stations;
+	vst::VstEditorWindowManager editors;
+	midi::PerformanceKnobs knobs;
+	knobs.Bind(audio.Fx, &stations, &audio.Master);
+	bool editing = false;
+	unsigned boundaries = 0;
+	gui::VstRackControls::Host host{mutex, stations, editors, [&] { return !editing; }};
+	host.TimingEditable = [] { return false; };
+	host.EditProgramFx = [&](const std::function<bool()>& edit) {
+		++boundaries;
+		editing = true;
+		const bool result = edit();
+		editing = false;
+		return result;
+	};
+	auto panel = std::make_shared<gui::FxPanel>(host, audio, knobs);
+	panel->Init();
+	panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+	auto handle = std::dynamic_pointer_cast<gui::GuiToggle>(panel->FindTopmostDescendant({32, 10}));
+	ASSERT_TRUE(handle);
+	handle->Toggle();
+	panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+	EXPECT_NE(std::string::npos,
+		panel->Feedback(panel->TryGetChild(0)->TryGetChild(1).get()).find("Shift-click"));
+	for (unsigned i = 0; i < 2; ++i)
+	{
+		auto rack = std::dynamic_pointer_cast<gui::GuiVstRack>(panel->TryGetChild(0)->TryGetChild(i));
+		ASSERT_TRUE(rack);
+		auto& bus = i ? audio.Master : audio.Fx;
+		ASSERT_TRUE(bus.Current()->Enabled);
+		for (unsigned bypass = 0; bypass < 2; ++bypass)
+		{
+			auto button = rack->SlotButton(0);
+			ASSERT_TRUE(button && button->IsEnabled());
+			actions::TouchAction press;
+			press.Position = {10, 10};
+			press.Modifiers = base::Action::MODIFIER_SHIFT;
+			ASSERT_TRUE(button->OnAction(press).IsEaten);
+			press.State = actions::TouchAction::TOUCH_UP;
+			press.Modifiers = base::Action::MODIFIER_NONE; // Capture the press modifier.
+			ASSERT_TRUE(button->OnAction(press).IsEaten);
+			panel->Pump();
+			EXPECT_EQ(bypass != 0, bus.Current()->Enabled.load());
+			panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+			button = rack->SlotButton(0);
+			ASSERT_TRUE(button && button->IsEnabled()); // Grey slots can be re-enabled.
+			EXPECT_EQ(bypass == 0, button->Text().find("[bypassed]") != std::string::npos);
+			EXPECT_NE(std::string::npos, panel->Feedback(button.get()).find(bypass ? "on" : i ? "bypassed" : "muted"));
+		}
+	}
+	EXPECT_EQ(0u, boundaries); // Bypass keeps the latency and requires no restart.
+	auto view = std::dynamic_pointer_cast<gui::GuiVstRack>(panel->TryGetChild(0)->TryGetChild(1));
+	ASSERT_TRUE(view);
+	auto slot = view->SlotButton(0);
+	ASSERT_TRUE(slot);
+	actions::TouchAction click;
+	click.Position = {10, 10};
+	click.Modifiers = base::Action::MODIFIER_ALT;
+	ASSERT_TRUE(slot->OnAction(click).IsEaten);
+	click.State = actions::TouchAction::TOUCH_UP;
+	ASSERT_TRUE(slot->OnAction(click).IsEaten);
+	panel->Pump();
+	EXPECT_EQ(1u, boundaries);
+	EXPECT_TRUE(audio.Master.Configuration.Slots.empty());
+	EXPECT_EQ(0u, audio.Master.Current()->Chain->NumPlugins());
+	EXPECT_EQ(0u, audio.Master.Latency());
+	EXPECT_EQ(global, audio.Fx.Current());
+	panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false);
+	EXPECT_FALSE(view->SlotButton(0));
+	panel->DetachGuiOwnershipForRetirement();
+}
+
+class FxPanelPersistenceTest : public testing::Test
+{
+protected:
+	void SetUp() override
+	{
+		Access::Install(Audio, Access::Device(std::make_unique<Access::FakeBackend>(Calls), 48000, 256));
+		engine::StationParams params;
+		params.Name = "Test";
+		params.Size = {200u, 200u};
+		audio::MergeMixBehaviourParams merge;
+		auto station = std::make_shared<engine::Station>(params, engine::Station::GetMixerParams(params.Size, merge));
+		station->SetupBuffers(256u);
+		station->SetNumDacChannels(2u);
+		Stations.push_back(std::move(station));
+		Knobs.Bind(Audio.Fx, &Stations, &Audio.Master);
+		gui::VstRackControls::Host host{Mutex, Stations, Editors, [] { return true; }};
+		host.EditProgramFx = [](const auto& edit) { return edit(); };
+		host.PickPlugin = [&] { ++Picks; return PickedPath; };
+		host.ShowError = [&](const auto& message) { Errors.push_back(message); };
+		Panel = std::make_shared<gui::FxPanel>(host, Audio, Knobs, [](const std::wstring& path) -> std::shared_ptr<vst::IVstPlugin> {
+			if (path != L"valid.vst3" && path != L"replacement.vst3") return {};
+			auto effect = std::make_shared<ProgramFxLatencyEffect>(0);
+			effect->Gain = 0.25f;
+			return effect;
+		});
+		Panel->Init();
+		Update();
+		auto handle = std::dynamic_pointer_cast<gui::GuiToggle>(Panel->FindTopmostDescendant({32, 10}));
+		ASSERT_TRUE(handle);
+		handle->Toggle();
+		Update();
+		Directory = TestPaths::FixtureDirectory() / ("jamma-program-rack-" + utils::GetGuid());
+		ASSERT_TRUE(std::filesystem::create_directory(Directory));
+	}
+
+	void TearDown() override
+	{
+		if (Panel) Panel->DetachGuiOwnershipForRetirement();
+		if (!Directory.empty()) std::filesystem::remove_all(Directory);
+	}
+
+	void Update() { Panel->UpdateLocked(base::DEPTH_STATION, {1000u, 640u}, true, false); }
+
+	std::shared_ptr<gui::GuiVstRack> View(bool master)
+	{
+		return std::dynamic_pointer_cast<gui::GuiVstRack>(Panel->TryGetChild(0)->TryGetChild(master));
+	}
+
+	void Click(const std::shared_ptr<gui::GuiButton>& button, base::Action::Modifiers modifiers = base::Action::MODIFIER_NONE)
+	{
+		ASSERT_TRUE(button && button->IsEnabled());
+		actions::TouchAction press;
+		press.Position = {10, 10};
+		press.Modifiers = modifiers;
+		ASSERT_TRUE(button->OnAction(press).IsEaten);
+		press.State = actions::TouchAction::TOUCH_UP;
+		press.Modifiers = base::Action::MODIFIER_NONE;
+		ASSERT_TRUE(button->OnAction(press).IsEaten);
+		Panel->Pump();
+		Update();
+	}
+
+	std::optional<io::JamFile> Save()
+	{
+		using Exporter = io::IoSessionExporter;
+		Exporter::ExportResult capture;
+		auto destination = Exporter::PrepareDestination(Directory.wstring(), true, capture);
+		auto publication = Exporter::CaptureForPublication(Stations, {}, Grid, io::JamFile::GlobalMidiQuantState::Off,
+			0., {}, Audio.GetStreamParams(), &Audio, Mutex, std::move(destination), nullptr, capture);
+		EXPECT_TRUE(publication) << capture.Error;
+		if (!publication) return {};
+		const auto saved = publication();
+		EXPECT_TRUE(saved.Success) << saved.Error;
+		if (!saved.Success) return {};
+		std::ifstream file(std::filesystem::path(saved.Path), std::ios::binary);
+		std::stringstream bytes;
+		bytes << file.rdbuf();
+		return io::JamFile::FromStream(std::move(bytes));
+	}
+
+	audio::ProgramFx& Bus(bool master) { return master ? Audio.Master : Audio.Fx; }
+
+	Access::Calls Calls;
+	audio::AudioHost Audio{io::UserConfig{}};
+	std::vector<std::shared_ptr<engine::Station>> Stations;
+	std::mutex Mutex;
+	vst::VstEditorWindowManager Editors;
+	midi::PerformanceKnobs Knobs;
+	engine::Quantiser Grid;
+	std::shared_ptr<gui::FxPanel> Panel;
+	std::filesystem::path Directory;
+	std::wstring PickedPath = L"valid.vst3";
+	unsigned Picks = 0;
+	std::vector<std::wstring> Errors;
+};
+
+TEST_F(FxPanelPersistenceTest, RemovingLastSlotSavesWithOppositeRackBindingOrNoPerformanceData)
+{
+	for (const bool master : {false, true})
+	{
+		SCOPED_TRACE(master);
+		for (const auto remainder : {"rack", "binding", "empty"})
+		{
+			SCOPED_TRACE(remainder);
+			const std::string_view remaining = remainder;
+			if (remaining == "rack") Click(View(!master)->AppendButton());
+			if (remaining == "binding") Audio.Fx.Configuration.Controls["trim"].Type = io::JamFile::KnobJob::Kind::Trim;
+			Click(View(master)->AppendButton());
+			ASSERT_TRUE(Bus(master).Current() && Bus(master).Current()->Enabled);
+			Click(View(master)->SlotButton(0), base::Action::MODIFIER_ALT);
+			EXPECT_FALSE(Bus(master).Current()->Enabled);
+			const auto saved = Save();
+			ASSERT_TRUE(saved);
+			const auto& cleared = master ? saved->Master : saved->Fx;
+			EXPECT_FALSE(cleared.Enabled);
+			EXPECT_TRUE(cleared.WetId.empty());
+			EXPECT_TRUE(cleared.Slots.empty());
+			EXPECT_EQ(remaining != "empty", saved->FormatMajor == 1u && saved->FormatMinor == 2u);
+			EXPECT_EQ(remaining == "binding", saved->Fx.Controls.contains("trim"));
+			EXPECT_EQ(remaining == "rack", (master ? saved->Fx : saved->Master).Enabled);
+			Click(View(master)->AppendButton());
+			ASSERT_TRUE(Bus(master).Current()->Enabled);
+			const auto reopened = Save();
+			ASSERT_TRUE(reopened);
+			EXPECT_TRUE((master ? reopened->Master : reopened->Fx).Enabled);
+			Click(View(master)->SlotButton(0), base::Action::MODIFIER_ALT);
+			if (remaining == "rack") Click(View(!master)->SlotButton(0), base::Action::MODIFIER_ALT);
+			Audio.Fx.Configuration.Controls.clear();
+		}
+	}
+	EXPECT_TRUE(Errors.empty());
+}
+
+TEST_F(FxPanelPersistenceTest, RemovingLastReturnReleasesAnUnheardFirstInsertMovement)
+{
+	Grid.SetClock(std::make_shared<utils::Timer>());
+	Grid.ApplyTiming({128u, 1024ul, 8u, 120.f, 4u}, "pending FX send fixture");
+	Click(View(false)->AppendButton());
+	auto station = Stations.front();
+	station->SetClock(Grid.Clock());
+	auto take = station->AddTake();
+	take->Record({}, station->Name(), {0u}, {"keys"});
+	take->Play(0u, 1024u, 0u);
+	station->CommitChanges();
+	Knobs.Insert(true);
+	Knobs.MoveSend(engine::SendSource::Whole(station), 0.25f, true);
+	Knobs.Insert(false);
+	ASSERT_TRUE(Knobs.HasPendingSends());
+	Click(View(false)->SlotButton(0), base::Action::MODIFIER_ALT);
+	ASSERT_FALSE(Knobs.HasPendingSends());
+	EXPECT_FALSE(station->FxSend.Pending());
+	EXPECT_FLOAT_EQ(station->FxSend.Value(), 0.25f);
+	EXPECT_FLOAT_EQ(station->FxSend.SavedValue, 0.f);
+	EXPECT_FALSE(take->GetMidiLoops().at(0)->GetLane(0).Mapping.IsActive());
+	const auto saved = Save();
+	ASSERT_TRUE(saved);
+	EXPECT_FLOAT_EQ(saved->Stations.at(0).FxSend, 0.25f);
+}
+
+TEST_F(FxPanelPersistenceTest, SaveRejectsOnlyOutstandingRecordedEdges)
+{
+	auto& gain = Stations.front()->FxSend;
+	auto& receipts = Audio.Fx.Automation.Receipts;
+	auto take = Stations.front()->AddTake();
+	Stations.front()->CommitChanges();
+	receipts.Pin(1, take, 0, 128);
+	gain.Schedule(0.25f, 512, true, 1);
+	using Exporter = io::IoSessionExporter;
+	Exporter::ExportResult capture;
+	auto destination = Exporter::PrepareDestination(Directory.wstring(), true, capture);
+	auto publication = Exporter::CaptureForPublication(Stations, {}, Grid, io::JamFile::GlobalMidiQuantState::Off,
+		0., {}, Audio.GetStreamParams(), &Audio, Mutex, std::move(destination), nullptr, capture);
+	EXPECT_FALSE(publication);
+	EXPECT_NE(std::string::npos, capture.Error.find("Resume processing"));
+	receipts.Release(1);
+	gain.Schedule(0.5f, 520, false);
+	const auto saved = Save();
+	ASSERT_TRUE(saved);
+	EXPECT_FLOAT_EQ(saved->Stations.at(0).FxSend, 0.5f);
+}
+
+TEST_F(FxPanelPersistenceTest, UnavailableRackRepairsOneSlotAndPublishesSavedBypass)
+{
+	for (const bool master : {false, true})
+	{
+		SCOPED_TRACE(master);
+		io::JamFile::Performance settings;
+		for (const auto& path : {"missing-first.vst3", "missing-second.vst3", "valid.vst3"})
+		{
+			auto& slot = settings.Slots.emplace_back();
+			slot.Id = utils::GetGuid();
+			slot.Path = path;
+			slot.ProgramClass = "test/stereo";
+			slot.MidiEnabled = false;
+			slot.State = io::JamFile::VstEntry::EncodeState({static_cast<std::uint8_t>(settings.Slots.size()), 17u});
+		}
+		auto& bus = Bus(master);
+		EXPECT_FALSE(bus.Restore(settings, 48000, 0, 2).empty());
+		ASSERT_TRUE(Audio.Fx.RetryPairOnUiThread(48000, 256, 2));
+		const auto unavailable = bus.ParkedReason;
+		// A missing module must not trigger another format retry.
+		EXPECT_FALSE(Audio.Fx.RetryPairOnUiThread(48000, 512, 2));
+		EXPECT_NE(std::string::npos, unavailable.find("Slot 1 (missing-first.vst3)"));
+		EXPECT_NE(std::string::npos, unavailable.find("missing or could not be opened"));
+		ASSERT_FALSE(bus.Current());
+		Update();
+		EXPECT_FALSE(View(master)->AppendButton()->IsEnabled());
+		const auto first = View(master)->SlotButton(0);
+		const auto picksBefore = Picks;
+		Click(first, base::Action::MODIFIER_SHIFT);
+		EXPECT_EQ(picksBefore, Picks);
+		PickedPath.clear();
+		Click(View(master)->SlotButton(0));
+		EXPECT_EQ(picksBefore + 1, Picks);
+		Click(View(master)->SlotButton(0), static_cast<base::Action::Modifiers>(base::Action::MODIFIER_ALT | base::Action::MODIFIER_SHIFT));
+		EXPECT_EQ(picksBefore + 1, Picks);
+		ASSERT_FALSE(bus.Current());
+		ASSERT_TRUE(View(master)->SlotButton(1));
+		EXPECT_FALSE(View(master)->SlotButton(2));
+		const auto pending = Save();
+		ASSERT_TRUE(pending);
+		const auto& retained = master ? pending->Master : pending->Fx;
+		ASSERT_EQ(3u, retained.Slots.size());
+		for (std::size_t i = 0; i < settings.Slots.size(); ++i)
+		{
+			EXPECT_EQ(settings.Slots[i].Id, retained.Slots[i].Id);
+			EXPECT_EQ(settings.Slots[i].State, retained.Slots[i].State);
+		}
+		PickedPath = L"replacement.vst3";
+		Click(View(master)->SlotButton(0));
+		ASSERT_TRUE(bus.Current());
+		EXPECT_TRUE(bus.ParkedReason.empty());
+		EXPECT_FALSE(bus.Current()->Enabled);
+		std::array<float, 512> output;
+		output.fill(1.f);
+		EXPECT_FALSE(bus.Begin(2, 256, 48000, 256));
+		if (master) bus.FinishMaster(output.data(), {}, Audio.Fx.Automation);
+		else bus.Finish(output.data(), {});
+		for (const float sample : output) EXPECT_FLOAT_EQ(1.f, sample);
+		const auto repaired = Save();
+		ASSERT_TRUE(repaired);
+		const auto& reopened = master ? repaired->Master : repaired->Fx;
+		ASSERT_EQ(2u, reopened.Slots.size());
+		EXPECT_FALSE(reopened.Enabled);
+		EXPECT_EQ("replacement.vst3", reopened.Slots.front().Path);
+		for (std::size_t i = 0; i < reopened.Slots.size(); ++i)
+		{
+			EXPECT_EQ(settings.Slots[i + 1].Id, reopened.Slots[i].Id);
+			EXPECT_EQ(settings.Slots[i + 1].State, reopened.Slots[i].State);
+		}
+		bus.ClearAfterDrain();
+		Update();
+	}
+}
+
+TEST(AsioStreamRecovery, MasterLatencyEditDrainsRestoresAndPreservesBusyAndPausedState)
+{
+	Access::Calls calls;
+	io::UserConfig config{};
+	config.Audio.Name = "Primary ASIO device";
+	config.Audio.BufSize = 128;
+	config.Audio.NumBuffers = 2;
+	config.Audio.NumChannelsIn = config.Audio.NumChannelsOut = 2;
+	audio::AudioHost host(config);
+	engine::SessionControl control;
+	io::IoInputSubsystem input(config, io::LoggingConfig{});
+	engine::RigCoordinator rig;
+	const std::vector<std::shared_ptr<engine::Station>> stations;
+	std::mutex sceneMutex;
+	io::RigFile rigFile;
+	rigFile.Name = "Master latency edit";
+	rigFile.User = config;
+	ASSERT_TRUE(rig.BuildInitial(rigFile, {}, stations, 2, {}, {}, {}));
+	control.Bind(host, input, rig, config, 1);
+	Access::Install(host, Access::Device(std::make_unique<Access::FakeBackend>(calls)));
+	auto chain = std::make_shared<vst::VstChain>();
+	chain->AddSlot(std::make_shared<ProgramFxLatencyEffect>(64));
+	ASSERT_FALSE(host.Master.Publish(chain, 48000, 128, {2, false}));
+	bool busy = true;
+	engine::SessionControl::Effects effects;
+	effects.CheckEligibility = [&] { return engine::SessionControl::Eligibility{busy, false, false}; };
+	unsigned edits = 0;
+	const auto install = [&] {
+		++edits;
+		EXPECT_TRUE(control.HoldsWriter());
+		EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
+		EXPECT_FALSE(host.GetDevice()->IsRunning());
+		EXPECT_FALSE(control.EditProgramFx([] { return true; }, effects)); // Native reentry.
+		std::scoped_lock lock(sceneMutex);
+		return host.Master.Publish(chain, 48000, 128, {2, true});
+	};
+	EXPECT_FALSE(control.EditProgramFx(install, effects));
+	EXPECT_EQ(0u, calls.Stops);
+	busy = false;
+	calls.OnStop = [&] { busy = true; };
+	EXPECT_FALSE(control.EditProgramFx(install, effects));
+	EXPECT_EQ(0u, edits); // Capture became busy in the last block.
+	EXPECT_TRUE(host.GetDevice()->IsRunning());
+	calls.OnStop = {};
+	busy = false;
+	ASSERT_TRUE(control.EditProgramFx(install, effects));
+	ASSERT_TRUE(host.Master.Current());
+	EXPECT_EQ(chain, host.Master.Current()->Chain);
+	EXPECT_EQ(64u, host.Master.Latency());
+	EXPECT_FALSE(host.Fx.Current());
+	EXPECT_TRUE(host.GetDevice()->IsRunning());
+	EXPECT_FALSE(Access::AdmissionClosed(host));
+	EXPECT_FALSE(control.HoldsWriter());
+	EXPECT_FALSE(control.EditProgramFx([]() -> bool { throw std::runtime_error("failed edit"); }, effects));
+	EXPECT_TRUE(host.GetDevice()->IsRunning());
+	EXPECT_FALSE(control.HoldsWriter());
+	control.ToggleAudioPause({sceneMutex, stations}, effects);
+	const auto starts = calls.Starts;
+	ASSERT_TRUE(control.EditProgramFx(install, effects));
+	EXPECT_FALSE(host.GetDevice()->IsRunning());
+	EXPECT_EQ(starts, calls.Starts);
+	EXPECT_TRUE(Access::AdmissionClosed(host));
+}
+
 TEST(AsioStreamRecovery, SessionPauseResumesStreamAndHonoursBusyBoundaries)
 {
 	Access::Calls calls;
@@ -939,6 +1523,7 @@ TEST(AsioStreamRecovery, PreparedLoadStartsOnceAndKeepsFailedStartGated)
 		control.AcquireSessionActivationWriter();
 		control.StartPreparedSessionAudio({sceneMutex, stations}, effects);
 		control.ReleaseWriter();
+		EXPECT_EQ(fail, host.AwaitingFirstStream());
 		EXPECT_EQ(1u, calls.Starts);
 		EXPECT_EQ(fail, host.CallbackAdmissionIsQuiescent());
 		EXPECT_EQ(!fail, host.GetDevice()->IsRunning());

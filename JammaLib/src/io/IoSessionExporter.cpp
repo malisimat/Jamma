@@ -304,7 +304,8 @@ namespace io
 			{
 				if (!slot.Plugin || saved->States.contains(slot.Plugin.get())) continue;
 				std::vector<std::uint8_t> state;
-				if (!slot.Plugin->TryReadStateOnUiThread(state)) return {};
+				if (slot.Plugin->ControlsPending() || !slot.Plugin->TryReadStateOnUiThread(state) ||
+					slot.Plugin->ControlsPending()) return {};
 				saved->States.emplace(slot.Plugin.get(), std::move(state));
 			}
 		return saved;
@@ -655,6 +656,13 @@ namespace io
 		// The lifecycle writer has excluded structural job work and audio/MIDI
 		// readers are stopped. Plugin SDK calls may still pump window messages.
 		std::shared_ptr<const VstSaveState> currentVstState;
+		const auto wet = host ? host->Fx.Current() : nullptr;
+		const auto master = host ? host->Master.Current() : nullptr;
+		if (host && (!host->Fx.Capture(jam.Fx) || !host->Master.Capture(jam.Master)))
+		{
+			appendError("FX A or Master has pending edits or unreadable state. Resume processing or repair the rack and retry Save.");
+			return {};
+		}
 		if (host && !vstState)
 		{
 			try { currentVstState = CaptureVstStateOnUiThread(stations, sceneMutex); }
@@ -675,6 +683,24 @@ namespace io
 				appendError(VstSaveState::PendingRackMessage);
 				return false;
 			}
+			if (host && (wet != host->Fx.Current() || master != host->Master.Current() ||
+				(wet && wet->Chain->PendingProgramEdits()) || (master && master->Chain->PendingProgramEdits())))
+			{
+				appendError("FX A or Master changed during capture. Resume processing and retry Save.");
+				return false;
+			}
+			const auto pendingInsert = [&](const audio::SendGain& gain) {
+				if (!host || !gain.PendingInsertAfterDrain(host->Fx.Automation.Receipts)) return false;
+				appendError("A recorded send or trim is pending. Resume processing with FX A and the source enabled, then retry Save.");
+				return true;
+			};
+			if (host && (pendingInsert(host->Fx.Trim) || pendingInsert(host->Fx.MonitorSend))) return false;
+			if (vstState) for (const auto& rack : vstState->Racks)
+				for (const auto& slot : rack.Slots) if (slot.Plugin && slot.Plugin->ControlsPending())
+				{
+					appendError("A performance control is pending. Resume processing and retry Save.");
+					return false;
+				}
 			if (vstState && vstState->Racks != VstSaveState::Topology(stations))
 			{
 				appendError("VST racks changed during state capture. Retry saving the Jam.");
@@ -684,6 +710,7 @@ namespace io
 			const auto savedState = vstState ? &lookup : nullptr;
             if (host)
             {
+                jam.MasterOutputGain = host->OutputGain();
                 const auto rate = host->ObservePlaybackRate();
                 if (!rate) { appendError("Playback timing snapshot unavailable"); return false; }
                 jam.PlaybackRate = rate->Target;
@@ -757,6 +784,8 @@ namespace io
 				engine::FreezeOperation::CheckBeforeSave(*station);
 				io::JamFile::Station jamStation;
 				jamStation.Id = station->Id();
+				if (pendingInsert(station->FxSend)) return false;
+				jamStation.FxSend = station->FxSend.Value();
 				jamStation.Name = station->Name();
 				jamStation.StationType = 0;
 				jamStation.MasterLevel = station->MasterLevelForExport();
@@ -801,6 +830,10 @@ namespace io
 						continue;
 					io::JamFile::LoopTake jamTake;
 					jamTake.Id = take->Id();
+					if (pendingInsert(take->FxSend)) return false;
+					for (const auto& loop : take->GetLoops())
+						if (loop && pendingInsert(loop->FxSend)) return false;
+					jamTake.FxSend = take->FxSend.Value();
 					jamTake.Name = take->Id();
 					jamTake.Muted = take->Tweakable::IsMuted();
 					jamTake.ReplacementMuted = take->IsReplacementMuted();
@@ -937,6 +970,12 @@ namespace io
 							lane.Channel = static_cast<std::uint8_t>((exportedLane.MatchKey >> 8u) & 0xffu);
 							lane.Controller = static_cast<std::uint8_t>(exportedLane.MatchKey & 0xffu);
 							lane.TargetParameterIndex = exportedLane.TargetParameterIndex;
+							lane.ParameterClass = exportedLane.SavedTarget.Class;
+							lane.ParameterName = exportedLane.SavedTarget.Name;
+							lane.NativeParameter = exportedLane.SavedTarget.NativeId;
+							if (!lane.ParameterClass.empty() || exportedLane.SavedTarget.Scope == "stationSend" ||
+								exportedLane.SavedTarget.Scope == "takeSend" || exportedLane.SavedTarget.Scope == "loopSend" ||
+								exportedLane.SavedTarget.Scope == "trim") jam.Fx.HasAutomation = true;
 							if (!childTargets)
 							{
 								if (!stationTargets)
@@ -1212,11 +1251,15 @@ namespace io
             if (!files.Rename(index, finalPaths[index]))
             { appendError("Failed publishing session asset"); return result; }
         }
+        for (const auto& station : jam.Stations) result.StationSends.emplace(station.Id, station.FxSend);
+        result.MonitorSend = jam.Fx.MonitorSend;
+        result.ReturnTrim = jam.Fx.Trim;
         // Publish the manifest last via the same no-replace same-directory rename.
         if (!files.Rename(finalPaths.size(), jamPath))
         { appendError("Manifest commit failed (possible version collision); retry Save"); return result; }
         files.Committed = true;
         result.Path = std::move(reportedPath);
+        result.Controls = std::move(jam.Fx.Controls);
         result.Success = true;
         return result;
         }

@@ -403,6 +403,7 @@ std::optional<std::shared_ptr<Loop>> Loop::FromFile(LoopParams loopParams, io::J
 	loopParams.Id = loopStruct.Id.empty() ? utils::GetGuid() : loopStruct.Id;
 	loopParams.Channel = loopStruct.Channel;
 	auto loop = std::make_shared<Loop>(loopParams, mixerParams);
+	loop->FxSend.SeedAfterDrain(loopStruct.FxSend);
 	loop->_vstRack.RestoreCapturedMidiStreamId(loopStruct.CapturedMidiStreamId);
 
 	const bool loaded = preparedSamples ? loop->_RestoreBodySamples(*preparedSamples) : loop->Load(io::WavReadWriter());
@@ -934,7 +935,7 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 	std::uint32_t trigger, std::int64_t delay, unsigned int channel,
 	vst::VstChain* preparedChain, bool usePreparedChain,
 	const SourceReadTrajectory* sourceTrajectory, audio::PlaybackDelay* rackOutputDelay, bool parentPrinted,
-	const double* gainTarget, const RenderRoute* route)
+	const double* gainTarget, const RenderRoute* route, audio::ChildSend::Buffer* parentSend)
 {
 	base::PublishedAudioSnapshot<vst::VstChain>::Lease chainLease;
 	if (!usePreparedChain) chainLease = _vstRack.BorrowChain();
@@ -1019,9 +1020,14 @@ void Loop::WriteBlock(const std::shared_ptr<MultiAudioSink> dest,
 		if (IsMuted()) rackOutputDelay->Clear();
 		else rackOutputDelay->Process(tempBuf, rendered);
 	}
-	if (!bounceWriter) _mixer->WriteBlock(dest, tempBuf, rendered, nullptr, nullptr,
-		AuditionExcludedAudio ? &AudioMixer::Silence : gainTarget,
-		route ? route->Wiring.get() : nullptr);
+	if (!bounceWriter)
+	{
+		auto* fx = parentSend && !parentPrinted && loopLength ? parentSend->Fx : nullptr;
+		const audio::SendTap tap{fx, parentSend, nullptr, 1.f, fx && fx->BeginSource(FxSend)};
+		_mixer->WriteBlock(dest, tempBuf, rendered, nullptr, nullptr,
+			AuditionExcludedAudio ? &AudioMixer::Silence : gainTarget,
+			route ? route->Wiring.get() : nullptr, tap.Own ? &tap : nullptr);
+	}
 	else bounceWriter->WriteBlock(dest, tempBuf, rendered, route ? route->Channel : LoopChannel());
 }
 
@@ -1191,6 +1197,7 @@ io::JamFile::Loop Loop::ToJamFile(const std::string& wavFilename, const vst::Sav
 	else loop.BodyPlayIndex = BodyPlayIndex();
 	loop.PlaybackOffsetSamps = PlaybackOffsetSamps();
 	loop.MasterLoopCount = 0;
+	loop.FxSend = FxSend.Value();
 	loop.Level = _mixer->UnmutedLevel();
 	loop.Speed = _pitch;
 	loop.MuteGroups = 0;

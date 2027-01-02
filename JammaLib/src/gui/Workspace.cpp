@@ -50,7 +50,7 @@ base::PointerCursor Workspace::CursorHint(bool altHeld) const
 	}
 }
 
-void Workspace::InitializeRacks(VstRackControls::Host host)
+void Workspace::InitializeRacks(VstRackControls::Host host, audio::AudioHost* audio, midi::PerformanceKnobs* knobs)
 {
 	// Hover is presentation only. Pointer picking may reapply it every frame.
 	host.HoverStatus = [this](std::string text) {
@@ -61,6 +61,7 @@ void Workspace::InitializeRacks(VstRackControls::Host host)
 		show(std::move(text));
 	};
 	host.Popups = &_popupManager;
+	if (audio && knobs) _fx = std::make_shared<FxPanel>(host, *audio, *knobs);
 	_racks = std::make_unique<VstRackControls>(std::move(host));
 	AddChild(_racks->StationViews());
 }
@@ -97,11 +98,14 @@ void Workspace::Initialize(GuiHudParams hud, std::uint8_t channel, double offset
 	_selectionPanel = std::make_shared<GuiMainPanel>(panel);
 	AddChild(_selectionPanel);
 	_selectionPanel->SetPerformanceGroupHandler(std::move(groupCommand));
+	// Its narrow layout can overlap the side panels, so FX is the topmost panel.
+	if (_fx) AddChild(_fx);
 }
 
 bool Workspace::PanelAt(Position2d position) const
 {
-	return (_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(position))) ||
+	return (_fx && _fx->RouteHitTest(_fx->GlobalToLocal(position))) ||
+		(_mainPanel && _mainPanel->RouteHitTest(_mainPanel->GlobalToLocal(position))) ||
 		(_selectionPanel && _selectionPanel->RouteHitTest(_selectionPanel->GlobalToLocal(position))) ||
 		(_hudPanel && _hudPanel->CapturesPointer(_hudPanel->GlobalToLocal(position)));
 }
@@ -140,7 +144,8 @@ std::string Workspace::_RoutingFeedback() const
 			if (!reason.empty()) return reason;
 			break;
 		}
-	return !capture && std::chrono::steady_clock::now() < _rejectedRouteUntil ? rejected : "";
+	if (!capture && std::chrono::steady_clock::now() < _rejectedRouteUntil) return rejected;
+	return _fx && !_editor->IsEngaged() ? _fx->Feedback(target.get()) : "";
 }
 
 void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::shared_ptr<Station>>& stations,
@@ -208,7 +213,7 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		for (auto& child : _guiChildren)
-			if (child && child != _mainPanel && child != _selectionPanel && child != _hudPanel)
+			if (child && child != _mainPanel && child != _selectionPanel && child != _hudPanel && child != _fx)
 				child->Draw(ctx);
 	}
 	if (_hudPanel) _hudPanel->Draw(ctx, _move.DraggedTrigger());
@@ -216,16 +221,27 @@ void Workspace::DrawOverlayLocked(DrawContext& ctx, const std::vector<std::share
 	if (!loopEditorEngaged && !_vstCtrlHover && !_arp.Active())
 		_ctrlHandleOverlay.Draw(ctx);
 	_compositor.DrawStatus(ctx, _size, presentation.Tempo);
-	_editor->DrawFeedback(ctx, _RoutingFeedback());
-	if (!_popupManager.HasDialog()) _editor->Draw(ctx);
+	const bool hasDialog = _popupManager.HasDialog();
+	if (hasDialog) _sessionLoadStatusUntil.reset();
+	else if (!_sessionLoadStatus.empty())
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if (!_sessionLoadStatusUntil) _sessionLoadStatusUntil = now + std::chrono::seconds(8);
+		if (now >= *_sessionLoadStatusUntil) _sessionLoadStatus.clear();
+	}
+	const bool showLoadStatus = !hasDialog && !_sessionLoadStatus.empty();
+	if (!showLoadStatus) _editor->DrawFeedback(ctx, _RoutingFeedback());
+	if (!hasDialog) _editor->Draw(ctx);
 	if (loopEditorEngaged) drawShortcuts();
 	{
 		auto opacity = ctx.WithOpacity(1.0f - _interaction.PanelAlpha());
 		_mainPanel->Draw(ctx);
 		_selectionPanel->Draw(ctx);
+		if (_fx && !loopEditorEngaged) _fx->Draw(ctx);
 	}
 	if (!_popupManager.IsOpen())
 		_arp.DrawOverlay(ctx, _size, _cursorPos);
+	if (showLoadStatus) _editor->DrawFeedback(ctx, _sessionLoadStatus);
 	_popupManager.Draw(ctx);
 
 	_compositor.EndOverlay(glCtx);
@@ -621,6 +637,7 @@ void Workspace::InitDynamicResourcesLocked(ResourceLib& resourceLib, const std::
 	if (_hudPanel)
 		_hudPanel->InitResources(resourceLib, false);
 	_racks->StationViews()->InitResources(resourceLib, false);
+	if (_fx) _fx->InitResources(resourceLib, false);
 }
 
 
@@ -700,6 +717,14 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 	}
 	const bool hideRackControls = _arp.Active() || _popupManager.HasDialog() || _editor->IsEngaged() || _focusManager.IsEditingText()
 		|| presentation.Quitting || presentation.RigSaveInProgress;
+	if (_fx)
+	{
+		const int left = _mainPanel->PresentedFrameBounds().Right + 8;
+		const int right = _hudPanel->TriggerRailLeft() - 8;
+		_fx->UpdateLocked(static_cast<base::SelectDepth>(depth), _size, !hideRackControls,
+			_selector->IsPaintingSelection(), left, right);
+		if (hideRackControls) _pointer.OnSubtreeHidden(_fx, _focusManager);
+	}
 	if (_racks->UpdateLocked(static_cast<base::SelectDepth>(depth), _viewProj, _size, !hideRackControls)) _pointer.InvalidateHover();
 	if (hideRackControls)
 		_pointer.OnSubtreeHidden(_racks->StationViews(), _focusManager);
@@ -1314,7 +1339,14 @@ actions::ActionResult Workspace::_OnPointerAction(actions::TouchAction action, S
 		}
 
 		// Update selector and then react to result (selecting, deselecting, muting, unmuting)
+		const bool painted = !action.Index && _selector->IsPaintingSelection();
 		res = _selector->OnAction(_selector->ParentToLocal(action));
+		if (_fx && painted && res.IsEaten)
+		{
+			std::scoped_lock lock(access.Mutex);
+			_fx->Prefer(_paintReference.lock());
+			_paintReference.reset();
+		}
 
 		UpdateSelection(res.ResultType, access, presentation);
 
@@ -1482,7 +1514,7 @@ actions::ActionResult Workspace::_OnPointerMove(actions::TouchMoveAction action,
 		_editor->CancelInput();
 		return _popupManager.OnAction(action);
 	}
-	const std::array<std::shared_ptr<GuiElement>, 2> panels{ _selectionPanel, _mainPanel };
+	const std::array<std::shared_ptr<GuiElement>, 3> panels{ _fx, _selectionPanel, _mainPanel };
 	if (auto panelResult = _pointer.RoutePanels(action, panels,
 		EditControlsSuppressed() || _camera.IsBackgroundDragging() || _isSceneTouching
 			|| _editor->OwnsPointer() || _editor->IsOrbitDragging() || _interaction.OwnsPointer()))
@@ -1542,7 +1574,7 @@ void Workspace::OnSettingsHidden(const std::shared_ptr<base::GuiElement>& subtre
 
 std::optional<actions::ActionResult> Workspace::_RouteSettingsTouch(actions::TouchAction action)
 {
-	const std::array<std::shared_ptr<GuiElement>, 2> panels{ _selectionPanel, _mainPanel };
+	const std::array<std::shared_ptr<GuiElement>, 3> panels{ _fx, _selectionPanel, _mainPanel };
 	return _pointer.RoutePanels(action, panels, _focusManager,
 		_camera.IsBackgroundDragging() || _isSceneTouching || _editor->OwnsPointer()
 			|| _editor->IsOrbitDragging() || _interaction.OwnsPointer());
@@ -1560,6 +1592,7 @@ void Workspace::_SelectAllLocalLocked(StationAccess access)
 	CollapseRacksLocked(access.Stations);
 	_editor->SelectionCommittedLocked({}); // Prune before aggregate selection can reselect old identities.
 	HierarchySelection::SelectAllLocal(HierarchySelection::BorrowLocked(access.Stations), _selector->CurrentSelectDepth());
+	SelectionFxLocked();
 }
 
 std::shared_ptr<GuiElement> Workspace::PeekTargetLocked(StationAccess access)
@@ -1639,7 +1672,7 @@ void Workspace::SetHover3d(std::vector<unsigned char> path, base::Action::Modifi
 	_pickCovered = std::any_of(guiPath.begin(), guiPath.end(), [this](const auto& element) {
 		const auto shared = element.lock();
 		return nullptr != std::dynamic_pointer_cast<GuiRack>(shared) ||
-			shared == _mainPanel || shared == _selectionPanel || shared == _racks->StationViews();
+			shared == _fx || shared == _mainPanel || shared == _selectionPanel || shared == _racks->StationViews();
 	});
 	if (_ctrlHeld) return;
 	_hoverPath3d = fullElementPath;
@@ -1721,7 +1754,7 @@ bool Workspace::ApplyDeferredHoverUpdates(StationAccess access, const InputPrese
 	const bool guiOwnsHover = std::any_of(nextPath.begin(), nextPath.end(), [this](const auto& element) {
 		const auto shared = element.lock();
 		return nullptr != std::dynamic_pointer_cast<GuiRack>(shared) ||
-			shared == _mainPanel || shared == _selectionPanel;
+			shared == _fx || shared == _mainPanel || shared == _selectionPanel;
 	});
 
 	if (guiOwnsHover) _pickCovered = true;
@@ -1880,11 +1913,20 @@ void Workspace::UpdateSelection(actions::ActionResultType res, StationAccess acc
 		else batch.Changes[batch.ChangeCount++] = { operation, change.Path };
 	}
 	const auto outcome = HierarchySelection::ApplyLocked(view, batch);
+	const bool painting = _selector->IsPaintingSelection();
+	if (res == ACTIONRESULT_INITSELECT) _paintReference.reset();
 	if (outcome.CollapseRacks)
 	{
+		const auto reference = outcome.NewlySelectedCount ? outcome.NewlySelected[outcome.NewlySelectedCount - 1] : nullptr;
+		if (painting)
+		{
+			if (reference) _paintReference = reference;
+		}
+		else if (_fx) _fx->Prefer(reference);
 		_editor->SelectionCommittedLocked({outcome.NewlySelected.data(), outcome.NewlySelectedCount});
 		CollapseRacksLocked(access.Stations);
 	}
+	if (_fx && !painting) _fx->SelectLocked(SelectionDepth());
 
 	if (auto hovered = _ChildFromPathLocked(_selector->CurrentHover(), access))
 	{
@@ -2152,6 +2194,11 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 	}
 	if (presentation.WriterHeld) return ActionResult::NoAction();
 	if (suppressedKey && !contextual) return ActionResult::NoAction();
+	if (27u == action.KeyChar && _selector->IsPaintingSelection())
+	{
+		_selector->ClearPointerState();
+		_paintReference.reset();
+	}
 	if (27u == action.KeyChar && _interaction.OwnsPointer())
 	{
 		_interaction.CancelInteraction();
@@ -2432,11 +2479,13 @@ void Workspace::UpdateSelectDepth(unsigned int depth, StationAccess access, cons
 		depth = (unsigned int)DEPTH_LOOP;
 
 	auto selectDepth = (SelectDepth)depth;
-	if (_selector->CurrentSelectDepth() != selectDepth) _move.Cancel();
+	const bool changed = selectDepth != SelectionDepth();
+	if (changed) _move.Cancel();
 	_selector->SetSelectDepth(selectDepth);
 
 	for (auto& station : access.Snapshot())
 		station->SetSelectDepth(selectDepth);
+	if (changed) { std::scoped_lock lock(access.Mutex); SelectionFxLocked(); }
 
 	UpdateSelection(ACTIONRESULT_DEFAULT, access, presentation);
 }
@@ -2702,6 +2751,7 @@ void Workspace::ClearReceivers()
 	{
 		_racks->Reset();
 		_racks->StationViews()->DetachGuiOwnershipForRetirement();
+		if (_fx) _fx->DetachGuiOwnershipForRetirement();
 	}
 	_selector->SetReceiver({});
 	if (_stationDeleteDialog) _stationDeleteDialog->Retire();

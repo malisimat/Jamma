@@ -332,6 +332,7 @@ namespace audio
 		_tickUserConfig(_userConfig),
 		_channelMixer(std::make_shared<audio::ChannelMixer>(audio::ChannelMixerParams{}))
 	{
+		Fx.Link(Master, _programDelay);
 		_callbackContext = std::make_unique<CallbackContext>();
 		_callbackContext->Host.store(this, std::memory_order_release);
 	}
@@ -423,6 +424,7 @@ namespace audio
 			[](RtAudioError::Type type, const std::string& err) { std::cout << "[" << type << " RtAudio Error] " << err << std::endl; },
 			_userConfig.Audio, _callbackContext.get(), generatedRig, &_asioInventory, &_asioOpenReport, prepareForStart,
 			exactSelection, 0u, "open", startImmediately);
+		FinishFirstOpen(dev && !_asioOpenReport.TeardownUncertain);
 		_backendLifetimeUncertain = _asioOpenReport.TeardownUncertain;
 		if (_backendLifetimeUncertain) _callbackRecoveryBlocked.store(true, std::memory_order_release);
 		if (!dev)
@@ -470,11 +472,33 @@ namespace audio
 		if (const auto clock = _timingClock.load()) clock->BeginRecordingSeedEpoch();
 	}
 
+	void AudioHost::PreparedSessionStartFailed()
+	{
+		// A playing replacement is opened paused, then started immediately
+		// while the load writer still excludes all live edits.
+		std::scoped_lock lock(_audioMutex);
+		if (!CallbackAdmissionIsQuiescent() || (_publishedStreamParams.load() && !IsCallbackRecoveryBlocked())) return;
+		_acceptedStream = false;
+		Fx.PreparedStartFailed();
+		Master.PreparedStartFailed();
+	}
+
+	void AudioHost::FinishFirstOpen(bool accepted)
+	{
+		if (_acceptedStream) return;
+		Fx.FinishLoadAfterDrain(accepted);
+		Master.FinishLoadAfterDrain(accepted);
+		_acceptedStream = accepted;
+	}
+
 	void AudioHost::PrepareStream(const AudioStreamParams& params)
 	{
 		// AudioDevice has checked the negotiated geometry and the effective pair.
+		const auto error = Fx.ReconfigurePairAfterDrain(params.SampleRate, params.BufSize, params.NumOutputChannels, !_acceptedStream);
+		if (!error.empty()) throw std::runtime_error(error + " Retry with a compatible audio format in Settings.");
 		PrepareCaptureCompensation(params);
 		_preparedStreamParams = params;
+		_preparedStreamParams->ProgramDelay = _programDelay.load();
 		_callbackOutputChannels.store(params.NumOutputChannels, std::memory_order_release);
 		_callbackContext->OutputChannels.store(params.NumOutputChannels, std::memory_order_release);
 		_ninjamMetronome.Configure(params.SampleRate);
@@ -562,11 +586,13 @@ namespace audio
 		settings.NumChannelsOut = stream.NumOutputChannels;
 	}
 
-	void AudioHost::TransferRecordingTo(AudioHost& successor) noexcept
+	void AudioHost::TransferOutputTo(AudioHost& successor) noexcept
 	{
 		assert(CallbackAdmissionIsQuiescent());
 		assert(!successor.GetDevice() && successor.Recording().Current() == OutputRecorder::State::Idle);
 		_outputRecorder.swap(successor._outputRecorder);
+		// The successor owns its saved master level, including the ramp's start.
+		successor._appliedOutputGain = successor.OutputGain();
 	}
 
 	bool AudioHost::BeginQuiescence(QuiescenceState& state, std::string& error)
@@ -914,6 +940,7 @@ namespace audio
 			failed.Error = discovered.EnumerationError;
 			_asioOpenReport.Attempts.push_back(std::move(failed));
 		}
+		FinishFirstOpen(candidate && !_asioOpenReport.TeardownUncertain);
 		if (candidate) _audioDevice = std::move(*candidate);
 		if (!_audioDevice || _asioOpenReport.TeardownUncertain)
 		{
@@ -943,8 +970,10 @@ namespace audio
 			{
 				_backendLifetimeUncertain = _asioOpenReport.TeardownUncertain;
 				_callbackRecoveryBlocked.store(true, std::memory_order_release);
-			error = candidateError + "; restoration failed: " +
-					(!_asioOpenReport.Attempts.empty() ? _asioOpenReport.Attempts.back().Error : "no previous stream");
+				error = candidateError;
+				if (previousParams.SampleRate)
+					error += "; restoration failed: " + (!_asioOpenReport.Attempts.empty()
+						? _asioOpenReport.Attempts.back().Error : std::string("device unavailable"));
 				return false;
 			}
 			const auto restoredParams = _audioDevice->GetAudioStreamParams();
@@ -1745,9 +1774,25 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		const auto outputChannels = engine->_callbackOutputChannels.load(std::memory_order_relaxed);
 		engine->_outputRecorder->Capture(static_cast<const float*>(outBuffer), numSamps,
 			static_cast<const float*>(inBuffer), outputChannels,
-			monitor ? engine->_liveInputMonitor.OutputChannel(0u) : nullptr,
-			monitor ? engine->_liveInputMonitor.OutputChannel(1u) : nullptr);
-		if (monitor) engine->_liveInputMonitor.EndBlock(static_cast<float*>(outBuffer), outputChannels);
+			monitor ? engine->_liveInputMonitor.ProgramInputs() : std::span<const ProgramInputActivity>{});
+		if (monitor) engine->_liveInputMonitor.EndBlock(static_cast<float*>(outBuffer), outputChannels, 2u);
+		// DAC only, after Master, click, the recording tap and direct monitoring.
+		engine->ApplyOutputGain(static_cast<float*>(outBuffer), outputChannels, numSamps);
+		// Meter the final interleaved DAC pair, including any in-block gain ramp.
+		if (outBuffer && outputChannels)
+		{
+			const auto* samples = static_cast<const float*>(outBuffer);
+			for (unsigned int c = 0; c < std::min(2u, outputChannels); ++c)
+			{
+				float peak = 0.f;
+				for (unsigned int i = 0; i < numSamps; ++i)
+					peak = std::max(peak, std::abs(samples[static_cast<std::size_t>(i) * outputChannels + c]));
+				// One callback writer. The UI only exchanges a pending peak for zero.
+				auto& pending = engine->_outputPeaks[c];
+				if (peak > pending.load(std::memory_order_relaxed))
+					pending.store(peak, std::memory_order_relaxed);
+			}
+		}
 		if (numSamps && engine->_preparedStreamParams)
 		{
 			const auto work = std::chrono::duration<double>(Timer::GetTime() - start).count()
@@ -1756,6 +1801,48 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			engine->_recentWork = (std::max)(work, engine->_recentWork * 0.98);
 		}
 		return 0;
+	}
+
+	std::array<float, 2> AudioHost::ConsumeOutputPeaks() noexcept
+	{
+		return {_outputPeaks[0].exchange(0.f, std::memory_order_relaxed),
+			_outputPeaks[1].exchange(0.f, std::memory_order_relaxed)};
+	}
+
+	void AudioHost::SetOutputGain(float gain) noexcept
+	{
+		if (std::isfinite(gain))
+			_outputGain.store(std::clamp(gain, 0.f, 1.f), std::memory_order_relaxed);
+	}
+
+	void AudioHost::RestoreOutputGain(float gain) noexcept
+	{
+		assert(!GetDevice());
+		SetOutputGain(gain);
+		_appliedOutputGain = OutputGain();
+	}
+
+	void AudioHost::ApplyOutputGain(float* output, unsigned int channels, unsigned int frames) noexcept
+	{
+		if (!output || !channels || !frames) return;
+		const float target = OutputGain();
+		if (_appliedOutputGain != target)
+		{
+			// Share one short ramp across all channels, including auxiliary DACs.
+			const auto ramp = std::min(frames, 128u);
+			const float step = (target - _appliedOutputGain) / ramp;
+			for (unsigned int i = 1; i < ramp; ++i)
+			{
+				const float gain = _appliedOutputGain + step * i;
+				for (unsigned int c = 0; c < channels; ++c) *output++ *= gain;
+			}
+			frames -= ramp - 1;
+			_appliedOutputGain = target;
+		}
+		if (target == 1.f) return;
+		const auto count = static_cast<std::size_t>(frames) * channels;
+		if (target == 0.f) std::fill_n(output, count, 0.f);
+		else for (std::size_t i = 0; i < count; ++i) output[i] *= target;
 	}
 
 	bool AudioHost::_OnAudio(float* inBuf,
@@ -1790,6 +1877,11 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 
 		ApplyPendingRigSnapshotAtAudioBoundary();
 		AdoptPreparedEditAtAudioBoundary();
+		// Adopt effect timing before capture/playback consumers read this block's delay.
+		const auto& programFormat = *_preparedStreamParams;
+		const bool programSend = outBuf && Fx.BeginPair(programFormat.NumOutputChannels, numSamps,
+			programFormat.SampleRate, programFormat.BufSize, static_cast<std::uint32_t>(blockStartSample));
+		_preparedStreamParams->ProgramDelay = _programDelay.load();
 		const auto& audioStreamParams = *_preparedStreamParams;
 		std::span<const Station* const> recordedMasterCandidates;
 		const auto* stationsSnapshotValue = _SelectStationsForCallback(&recordedMasterCandidates);
@@ -1915,7 +2007,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			}
 
 			_channelMixer->FromAdc(inBuf, audioStreamParams.NumInputChannels, numSamps);
-            dacContext = {_channelMixer->ObserveInputHistory(blockStartSample, numSamps, captureInputLatency, true)};
+            dacContext.History = _channelMixer->ObserveInputHistory(blockStartSample, numSamps, captureInputLatency, true);
             for (const auto& station : stations)
                 if (station && !station->IsRemote()) station->SetCaptureInputHistoryAtAudioBoundary(dacContext.History);
 
@@ -1947,7 +2039,7 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			}
 		}
 
-        if (!inBuf) dacContext = {_channelMixer->ObserveInputHistory(blockStartSample, numSamps, captureInputLatency, false)};
+        if (!inBuf) dacContext.History = _channelMixer->ObserveInputHistory(blockStartSample, numSamps, captureInputLatency, false);
 		_channelMixer->Source()->EndMultiPlay(numSamps);
 
 		_channelMixer->Sink()->Zero(numSamps, Audible::AUDIOSOURCE_LOOPS);
@@ -2006,6 +2098,8 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 		const bool monitor = _liveInputMonitor.BeginBlock(outBuf ? inBuf : nullptr,
 			audioStreamParams.NumInputChannels, numSamps, _audioRigRevision, monitorRoutes);
 		if (monitor) dacContext.Monitor = &_liveInputMonitor;
+		midi::ControlBlock movements(Fx.Automation.Receipts, static_cast<std::uint32_t>(blockStartSample), numSamps);
+		if (programSend) dacContext.Fx = &Fx;
 		if (outBuf)
 			std::fill(outBuf, outBuf + numSamps * audioStreamParams.NumOutputChannels, 0.0f);
 		for (const auto& station : stations)
@@ -2014,7 +2108,6 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			ingestRemoteStation(station);
 			station->WriteBlock(_channelMixer->Sink(), nullptr, 0, numSamps,
 				static_cast<std::uint32_t>(blockStartSample), outBuf ? &dacContext : nullptr);
-			station->EndMultiPlay(numSamps);
 		}
 
 		if (outBuf) _channelMixer->ToDac(outBuf, audioStreamParams.NumOutputChannels, numSamps);
@@ -2026,6 +2119,54 @@ void AudioHost::PublishAudioCallbackProgress(std::uint64_t blockStartSample,
 			publishNinjamTiming(remoteTiming);
 		}
 		if (outBuf)
+		{
+			vst::HostTimeState time;
+			time.samplePos = timingClock ? timingClock->SceneSamplePos() : blockStartSample;
+			time.sampleRate = audioStreamParams.SampleRate;
+			time.isPlaying = true;
+			if (timingClock)
+			{
+				const auto position = timingClock->CurrentMusicalPosition(audioStreamParams.SampleRate);
+				if (position.IsValid)
+				{
+					time.hasPpqPos = true;
+					time.ppqPos = position.Ppq;
+					time.tempo = position.Tempo;
+					time.bpi = position.BeatsPerInterval;
+					time.musicalPositionChanged = position.PositionChanged;
+				}
+			}
+			// Export has already run. Only the program pair joins the shared return and Master.
+			if (monitor)
+			{
+				const bool send = programSend && Fx.BeginSource(Fx.MonitorSend);
+				for (unsigned channel = 0; channel < 2; ++channel)
+				{
+					const auto* samples = _liveInputMonitor.OutputChannel(channel);
+					if (!samples) continue;
+					if (send) Fx.Tap({&channel, 1}, samples, 1.f, numSamps, 0);
+					for (unsigned frame = 0; frame < numSamps; ++frame)
+						outBuf[frame * audioStreamParams.NumOutputChannels + channel] += samples[frame];
+				}
+			}
+			Fx.Finish(outBuf, time);
+			Master.FinishMaster(outBuf, time, Fx.Automation);
+		}
+		// Global controls and recording receipts use this block's source
+		// coordinates. Advance the same pinned Station list only afterwards.
+		for (const auto& station : stations) station->EndMultiPlay(numSamps);
+		// Keep click history primed at zero delay too, including a fade to zero.
+		if (outBuf && numSamps <= ProgramClick.size())
+		{
+			std::fill_n(ProgramClick.data(), numSamps, 0.f);
+			MixMetronome(ProgramClick.data(), 1, numSamps, audioStreamParams.SampleRate, liveTiming, timingClock, rateBlock);
+			Fx.DelayClick(ProgramClick.data(), numSamps);
+			Master.DelayClick(ProgramClick.data(), numSamps);
+			for (unsigned i = 0; i < numSamps; ++i)
+				for (unsigned c = 0; c < audioStreamParams.NumOutputChannels; ++c)
+					outBuf[i * audioStreamParams.NumOutputChannels + c] += ProgramClick[i];
+		}
+		else if (outBuf)
 			MixMetronome(outBuf, audioStreamParams.NumOutputChannels, numSamps,
 				audioStreamParams.SampleRate, liveTiming, timingClock, rateBlock);
 

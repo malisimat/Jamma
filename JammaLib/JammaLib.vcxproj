@@ -219,6 +219,7 @@
     <ClInclude Include="src\io\IoSessionLoader.h" />
     <ClInclude Include="src\midi\MidiRefreshPolicy.h" />
     <ClInclude Include="src\engine\HierarchySelection.h" />
+    <ClInclude Include="src\engine\SendSelection.h" />
     <ClInclude Include="src\engine\SessionControls.h" />
     <ClInclude Include="src\engine\SessionControl.h" />
     <ClInclude Include="src\engine\LocalTiming.h" />
@@ -287,6 +288,7 @@
     <ClInclude Include="src\gui\TriggerLearnController.h" />
     <ClInclude Include="src\io\TriggerBindingLearn.h" />
     <ClInclude Include="src\gui\VstRackControls.h" />
+    <ClInclude Include="src\gui\FxPanel.h" />
     <ClInclude Include="src\vst\VstRackSlot.h" />
     <ClInclude Include="src\utils\VecUtils.h" />
     <ClInclude Include="src\utils\MathUtils.h" />
@@ -377,6 +379,8 @@
     <ClInclude Include="src\audio\AudioHost.h" />
     <ClInclude Include="src\audio\OutputRecorder.h" />
     <ClInclude Include="src\audio\LiveInputMonitor.h" />
+    <ClInclude Include="src\audio\ProgramFx.h" />
+    <ClInclude Include="src\audio\ChildSend.h" />
     <ClInclude Include="src\audio\StereoLinks.h" />
     <ClInclude Include="src\audio\RackMix.h" />
     <ClInclude Include="src\audio\StationOutputRoutes.h" />
@@ -435,6 +439,7 @@
     <ClInclude Include="src\vst\IVstPlugin.h" />
     <ClInclude Include="src\vst\Vst3Plugin.h" />
     <ClInclude Include="src\vst\Vst3ProcessBuffers.h" />
+    <ClInclude Include="src\vst\ControllerEdits.h" />
     <ClInclude Include="src\vst\Vst3SdkObjects.h" />
     <ClInclude Include="src\vst\Vst2Plugin.h" />
     <ClInclude Include="src\vst\Vst3StateBlob.h" />
@@ -492,6 +497,8 @@
     <ClInclude Include="src\midi\MidiIndexedOutputSink.h" />
     <ClInclude Include="src\midi\MidiLoopEditUndo.h" />
     <ClInclude Include="src\midi\MidiRouter.h" />
+    <ClInclude Include="src\midi\PerformanceKnobs.h" />
+    <ClInclude Include="src\midi\PerformanceAutomation.h" />
     <ClInclude Include="src\ninjam\NinjamLoopAlignment.h" />
     <ClInclude Include="src\resources\CubemapResource.h" />
     <ClInclude Include="src\utils\VstFileDialogEvents.h" />
@@ -506,6 +513,7 @@
   <ItemGroup>
     <ClCompile Include="src\io\IoSessionLoader.cpp" />
     <ClCompile Include="src\engine\HierarchySelection.cpp" />
+    <ClCompile Include="src\engine\SendSelection.cpp" />
     <ClCompile Include="src\engine\SessionControl.cpp" />
     <ClCompile Include="src\engine\LocalTiming.cpp" />
     <ClCompile Include="src\gui\SceneSettingsControls.cpp" />
@@ -542,6 +550,7 @@
     <ClCompile Include="src\gui\GuiRack.cpp" />
     <ClCompile Include="src\gui\GuiVstRack.cpp" />
     <ClCompile Include="src\gui\VstRackControls.cpp" />
+    <ClCompile Include="src\gui\FxPanel.cpp" />
     <ClCompile Include="src\io\InitFile.cpp" />
     <ClCompile Include="src\io\NetworkSession.cpp" />
     <ClCompile Include="src\io\RigFile.cpp" />
@@ -563,6 +572,8 @@
     <ClCompile Include="src\audio\NinjamMetronome.cpp" />
     <ClCompile Include="src\midi\MidiDevice.cpp" />
     <ClCompile Include="src\midi\MidiRouter.cpp" />
+    <ClCompile Include="src\midi\PerformanceKnobs.cpp" />
+    <ClCompile Include="src\midi\PerformanceAutomation.cpp" />
     <ClCompile Include="lib\rtmidi\RtMidi.cpp" />
     <ClCompile Include="src\gui\LinkedGain.cpp" />
     <ClCompile Include="src\gui\GuiSlider.cpp" />
@@ -607,6 +618,8 @@
     <ClCompile Include="src\audio\AudioHost.cpp" />
     <ClCompile Include="src\audio\OutputRecorder.cpp" />
     <ClCompile Include="src\audio\LiveInputMonitor.cpp" />
+    <ClCompile Include="src\audio\ProgramFx.cpp" />
+    <ClCompile Include="src\audio\ChildSend.cpp" />
     <ClCompile Include="src\audio\StationOutputRoutes.cpp" />
     <ClCompile Include="src\io\FloatWaveWriter.cpp" />
     <ClCompile Include="src\io\IoInputSubsystem.cpp" />

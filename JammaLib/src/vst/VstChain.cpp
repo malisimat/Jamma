@@ -6,6 +6,8 @@
 ///////////////////////////////////////////////////////////
 
 #include "VstChain.h"
+#include "../audio/PlaybackDelay.h"
+#include <cmath>
 #include "RackFreeze.h"
 #include "ReservedMidiEvents.h"
 #include <algorithm>
@@ -255,7 +257,7 @@ bool VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 		}
 
 		IVstPlugin::PluginCallGuard call(*plugin, true);
-		if (!call)
+		if (!call || plugin->_missedMidiBlock)
 		{
 			complete = false;
 			if (routeMidi) plugin->_releaseGeneratedMidi |= plugin->_generatedMidiSources != 0;
@@ -287,9 +289,13 @@ bool VstChain::ProcessRackImpl(float* const* channels, float* const* scratch,
 			}
 		}
 
+		// The mono effect-only pass feeds bounce before the performance
+		// timeline starts. Leave live edits for the audible DAC render.
+		const auto controls = renderInstruments ? plugin->StageControls() : IVstPlugin::ControlBatch{};
 		plugin->BeginGeneratedMidi();
 		if (mono) plugin->ProcessBlock(buffers[0], numSamples);
 		else plugin->ProcessBlockMulti(buffers, numChannels, numSamples);
+		if (plugin->MidiBlockWasProcessed()) plugin->CommitControls(controls);
 
 		if (instrument && audioEnabled)
 			for (int channel = 0; channel < numChannels; ++channel)
@@ -390,6 +396,9 @@ void VstChain::BeginMidiBlock(std::uint32_t blockStartSample, std::uint32_t numS
 		if (p)
 		{
 			IVstPlugin::PluginCallGuard call(*p, true);
+			// A poll can finish after this boundary and before ProcessRack.
+			// Never render with the previous block's MIDI window or points.
+			p->_missedMidiBlock = !call;
 			p->_releaseGeneratedMidi |= discontinuity && p->_generatedMidiSources != 0;
 			if (call) { p->BeginMidiBlock(blockStartSample, numSamples); p->FlushPendingMidiPanic(); }
 		}
@@ -427,4 +436,51 @@ void VstChain::SendMidiEventToPlugin(size_t index, const midi::MidiEvent& event,
 		IVstPlugin::PluginCallGuard call(*_plugins[index], true);
 		if (call) { _plugins[index]->FlushPendingMidiPanic(); _plugins[index]->TrySendDirectMidiEvent(event, isRealtime); }
 	}
+}
+
+bool VstChain::PendingProgramEdits() const noexcept
+{
+	for (const auto& plugin : _plugins)
+		if (plugin && (plugin->HasPendingEditorEdits() || plugin->ControlsPending())) return true;
+	return false;
+}
+
+// Program inserts have no MIDI fanout, instrument summation or width adaptation.
+// A skipped SDK call must never be mistaken for a valid wet buffer.
+std::optional<unsigned> VstChain::ProgramLatency() const noexcept
+{
+	unsigned total = 0;
+	for (const auto& plugin : _plugins)
+	{
+		if (!plugin || !plugin->IsLoaded() || !plugin->StereoEffect() ||
+			plugin->IsBypassed() || !plugin->AudioEnabled()) return {};
+		const auto delay = plugin->GetLatencySamples();
+		if (delay < 0 || static_cast<unsigned>(delay) > audio::PlaybackDelay::MaxDelaySamps - total) return {};
+		total += static_cast<unsigned>(delay);
+	}
+	return total;
+}
+
+VstChain::ProgramResult VstChain::ProcessProgram(float* const* channels, unsigned int frames, const HostTimeState& time, unsigned latency) noexcept
+{
+	if (_plugins.empty() || !ProgramLatency()) return ProgramResult::Invalid;
+	if (ProgramLatency() != latency) return ProgramResult::LatencyChanged;
+	for (const auto& plugin : _plugins)
+	{
+		IVstPlugin::PluginCallGuard guard(*plugin);
+		if (!guard || plugin->AttachingEditor()) return ProgramResult::Interrupted;
+		plugin->UpdateHostTime(time);
+		plugin->BeginMidiBlock(static_cast<std::uint32_t>(time.samplePos), frames);
+		const auto controls = plugin->StageControls();
+		plugin->BeginGeneratedMidi();
+		plugin->ProcessBlockMulti(channels, 2, static_cast<int>(frames));
+		if (!plugin->MidiBlockWasProcessed()) return ProgramResult::Interrupted;
+		if (plugin->ConsumeProgramEditFailure()) return ProgramResult::Invalid;
+		plugin->CommitControls(controls);
+		if (!plugin->StereoEffect() || !ProgramLatency()) return ProgramResult::Invalid;
+		if (ProgramLatency() != latency) return ProgramResult::LatencyChanged;
+		for (auto i = 0u; i < frames; ++i)
+			if (!std::isfinite(channels[0][i]) || !std::isfinite(channels[1][i])) return ProgramResult::Invalid;
+	}
+	return ProgramResult::Complete;
 }

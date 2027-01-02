@@ -113,6 +113,7 @@ namespace io
 			std::string GroupId; // Empty for legacy serial rack slots.
 			std::string Frozen; // Versioned local rack print descriptor on slot zero.
 
+			std::string ProgramClass; // Guard shared-rack state before calling the SDK.
 			static std::optional<VstEntry> FromJson(const Json::JsonPart& json);
 
 			// Encode a raw state blob to base64 for storage in State.
@@ -121,6 +122,32 @@ namespace io
 			// Returns an empty vector when State is empty or malformed.
 			std::vector<std::uint8_t> DecodeState() const;
 		};
+		struct KnobJob
+		{
+			enum class Kind { Off, Send, Trim, Parameter, FixedSend, StationGroup };
+			Kind Type = Kind::Off;
+			float Low = 0, High = 1;
+			unsigned int Index = 0;
+			std::string Name, Class, PluginId, Scope, StationId, TakeId, LoopId;
+			std::vector<std::string> StationIds;
+			bool MonitorFallback = false;
+			bool operator==(const KnobJob&) const = default;
+		};
+		using Bindings = std::map<std::string, KnobJob>;
+		struct Performance
+		{
+			static constexpr float InitialTrim = 0.25118864f;
+			std::vector<VstEntry> Slots;
+			std::string WetId;
+			bool Enabled = false;
+			float Trim = InitialTrim;
+			float MonitorSend = 0.f;
+			Bindings Controls;
+			bool HasAutomation = false;
+			bool FollowDepth = false;
+		};
+		Performance Fx, Master;
+		float MasterOutputGain = 1.f;
 		static bool ValidSavedRouting(const std::vector<VstEntry>& entries,
 			const std::array<midi::MidiChannelRoute, 16>& routes, bool allowMissingIdentities = false);
 
@@ -172,6 +199,7 @@ namespace io
 				return true;
 			}
 
+			float FxSend = 0;
 			static std::optional<Loop> FromJson(const Json::JsonPart& json);
 		};
 
@@ -193,6 +221,8 @@ namespace io
 			unsigned int TargetLoopIndex = 0;
 			unsigned int TargetParameterIndex = 0;
 			std::vector<AutomationPoint> Points;
+			std::string ParameterClass, ParameterName;
+			unsigned int NativeParameter = 0;
 		};
 
 		struct MidiStreamRack
@@ -258,6 +288,7 @@ namespace io
 			bool ReplacementMuted = false;
 			std::string ReplacementSourceTakeId;
 
+			float FxSend = 0;
 			static std::optional<LoopTake> FromJson(const Json::JsonPart& json);
 		};
 
@@ -300,6 +331,7 @@ namespace io
 			bool HasAudioRoutes = false;
 			std::string Id;
 			std::vector<std::string> TakeDisplayOrder; // Empty means chronological (LoopTakes) order.
+			float FxSend = 0;
 			static std::optional<Station> FromJson(const Json::JsonPart& json);
 		};
 

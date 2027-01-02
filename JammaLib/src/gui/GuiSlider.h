@@ -39,6 +39,17 @@ namespace gui
 			GuiPassThrough = false;
 		}
 
+		void ApplyFaderTextures()
+		{
+			Texture = "fader_back_panel";
+			TextureOpacity = 0.55f;
+			OverTexture = "fader_back_panel_over";
+			DownTexture = "fader_back_panel_down";
+			DragTexture = "fader_button";
+			DragOverTexture = "fader_button_over";
+			DragDownTexture = "fader_button_down";
+		}
+
 		static void ApplyPanelTextures(GuiSliderParams& params)
 		{
 			params.TextureShader = "texture_tinted";
@@ -96,6 +107,7 @@ namespace gui
 		utils::Size2d DragControlSize{ 1u, 1u };
 		utils::Size2d DragGap{ 0u, 0u };
 		bool ScaleMarksEnabled = false;
+		bool SendKnob = false;
 		// Semantic default is independent of the restored initial value.
 		// Missing, non-finite or out-of-range defaults disable double-click reset.
 		// Reset uses the exact value; Steps quantises pointer travel only.

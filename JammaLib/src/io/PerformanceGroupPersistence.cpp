@@ -13,6 +13,9 @@ bool PerformanceGroupPersistence::ValidateIdentities(const JamFile& jam)
     {
         return id.empty() || (id.size() <= 256u && ids.insert(id).second);
     };
+    for (const auto* bus : {&jam.Fx, &jam.Master})
+        for (const auto& plugin : bus->Slots)
+            if (plugin.Id.empty() || !NativeMidiSidecar::ValidatePluginIdentity(plugin.Id) || !add(plugins, plugin.Id)) return false;
     for (const auto& station : jam.Stations)
     {
         if (!add(stations, station.Id)) return false;

@@ -9,11 +9,31 @@
 #include "UserConfig.h"
 #include "JamFile.h"
 
+#include "../midi/MidiEvent.h"
+
+namespace midi
+{
+	struct KnobInput
+	{
+		std::string Device;
+		unsigned int Channel = 0, CC = 0;
+		enum class Mode { Absolute, TwosComplement, Offset64 };
+		Mode Encoding = Mode::Absolute;
+		bool Invert = false;
+		float Sensitivity = 1.f;
+		std::string Id;
+		bool operator==(const KnobInput&) const = default;
+		bool Matches(std::string_view device, const MidiEvent& event) const noexcept;
+	};
+	using KnobProfile = std::vector<KnobInput>;
+
+}
+
 namespace io
 {
 	struct RigFile
 	{
-		static constexpr const char* CurrentVersion = "2.1";
+		static constexpr const char* CurrentVersion = "2.2";
 		static constexpr const char* KeyboardDevice = "keyboard";
 		static constexpr std::size_t MaxControlBindings = 64u;
 		static constexpr std::size_t MaxTriggers = 256u;
@@ -109,6 +129,8 @@ namespace io
 		std::vector<Trigger> Triggers;
 		// Zero-based physical ADC left slots. Right member is left + 1.
 		std::vector<unsigned int> StereoLinks;
+		midi::KnobProfile Controls;
+		static bool KnobConflict(const midi::KnobInput&, const RigFile&);
 		bool operator==(const RigFile&) const = default;
 
 	private:

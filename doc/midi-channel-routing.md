@@ -78,3 +78,43 @@ A recording starts with the last known CC64 value for its input and channel. Wit
 Values of 64 and above hold sustain. Lower values reach the instrument unless another recorded stream or live input still holds that destination's pedal. The last owner to lift sends its actual release value. A physical release after the recording window affects live monitoring only.
 
 Trigger history retains up to 4,096 events across inputs for up to 1.2 seconds. Each MIDI stream holds 4,096 events including notes and controllers. At 100 controller messages per second that allows about 41 seconds before accounting for notes. Overdub also buffers incoming controllers while waiting for punch edges. Missing trigger history rejects the start. Capture overflow cancels the take. Reduce controller traffic or record a shorter loop if this occurs.
+
+## Stereo program return
+
+Open the bottom panel and click **+** under **Global FX** to load a stereo
+effect. Set the first effect to 100% wet with internal bypass off. **Master**
+is a separate serial insert on DAC 1/2, including remote playback.
+
+New racks start enabled. Shift-click a slot to bypass or enable its rack.
+Click to edit or repair a missing plug-in, drag the handle to reorder, or
+Alt-click to remove. Closing the panel leaves the sound alone. Reported
+latency changes align automatically within the supported delay budget.
+
+### Choosing the source
+
+Expand a local Station's channel faders for its send. Expand a Take's
+faders for its own send and one per audio Loop. Drag a knob vertically.
+Double-click to zero it and let repeats decay. A knob always controls
+its own source. An active parent blocks its children and vice versa.
+
+Station sends tap final playback on DAC 1/2. Child sends tap before parent
+FX, with parent routing and faders applied once. Monitored inputs on DAC 1/2
+share one live send. Their dry mix and the return pass through Master. With
+`monitorFallback` enabled, a selection send controls the monitor send when
+nothing is selected. An unavailable selection keeps the control inactive.
+Other DACs, the click, NINJAM export and loop capture bypass the return.
+Performance recording includes the processed program pair.
+
+When [wiring a Station send](midi-trigger-mapping.md#performance-controls),
+press **Ctrl+W** with no Stations selected to follow future selections.
+Selecting one or more Stations before pressing the shortcut fixes the
+assignment to those Stations. Changing selection while waiting for a CC
+leaves that choice intact. Take and Loop strips always wire their own send.
+Follow depth in JSON lets a selection send follow the current hierarchy
+depth. An ineligible member blocks the group.
+
+Insert can record sibling audio Loops together on their Take's last completed
+MIDI timeline when all lanes fit. If timing or capacity is ambiguous the
+movement stays live. JAM 1.2 stores `targeting` as `followDepth` or
+`wholeStation` and `fxSendA` on the individual source. MIDI sidecar 0.6
+uses distinct `stationSend`, `takeSend` and `loopSend` tags and stable IDs.

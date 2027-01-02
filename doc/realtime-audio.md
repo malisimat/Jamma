@@ -96,7 +96,7 @@ teardown and reclamation stay off audio.
 ### Session reset and rack retirement
 
 Both session reset modes share SessionControl's existing lifecycle writer and
-callback drain. Reset Session retains Station VST instances and exact pending
+callback drain. Reset Session retains Global FX, Master and Station VST instances and exact pending
 requests. Reset Session + VSTs closes native editors outside the Scene lock,
 invalidates all original rack requests, clears every slot and its plugin routes,
 and publishes operational empty audio, MIDI delivery and automation state.
@@ -115,3 +115,85 @@ attempt before removing destinations. Ordinary reset retains existing deferred
 release retries on resume. Plugin destruction remains on the UI destroy queue
 once all published-state/editor pins have been released. No reset preparation,
 slot allocation, SDK lifecycle call or plugin retirement runs on the callback.
+
+### Performance control recording
+
+MIDI ingress stamps physical CCs before channel remapping and forks reserved
+events into one bounded ring per port. Ctrl+W prepares eligible CCs per port
+off the callback. The first new input claims capture across devices. Its
+initial movement stays out of instrument and recording input. The UI submits
+the rig edit and input acknowledgement commits the binding. Fixed Station
+groups use one movement ticket per Station for independent recording clocks.
+Scene serializes target resolution,
+gesture ownership, lane writes and immutable route publication. An audio block
+acknowledges opaque movement tickets through a single-producer receipt queue.
+The acknowledgement time is the gain edge frame or the final frame of the
+parameter block. The callback never edits curves or transfers owning handles.
+Each movement pins its own timing by exact ticket in 2,048 slots. A stale
+or overwritten receipt cannot borrow a different Take. On port overflow the FIFO drops the newest event and reports the loss.
+Reserved absolute controls additionally retain their last position per route
+revision for live pickup at the next pump, without an Insert ticket. Relative
+deltas and unregistered controls have no synthetic recovery. Per plug-in, up to 64 distinct pending
+native parameters coalesce to their last values. A full set rejects new
+destinations. Send edges keep separate timestamps. Overflow retains the
+latest live gain without recording a synthetic point.
+Station sends use step playback with the same smoothing as live input.
+
+JAM 1.2.0 stores sparse performanceFx bindings and owner gains. Native MIDI 0.6
+carries explicit scope tags and native parameter identity for performance
+curves. Saves without extended targets retain 0.5 sidecars. Legacy CC lanes
+still dispatch independently of connected controllers.
+
+### Master and shared return
+
+AudioHost starts both rack snapshots before rendering Stations. After export
+it taps the combined DAC 1/2 monitor pair once with a shared send envelope,
+adds that pair to the dry program, finishes FX A, then processes Master on the combined pair. Each rack owns
+a fixed planar scratch pair and a bounded, preallocated alignment history.
+Master uses the shared performance automation snapshot even with FX A empty.
+An ordinary bypass keeps the insert running with its matched dry line ready.
+The callback adopts valid reported latency changes before that block's playback
+and capture consumers read the program delay. History is reserved even at zero
+latency, bounded by the existing half-second, sample and memory budgets. Dry
+stems and click crossfade between delay taps over 5 ms; wet audio is primed and
+faded back in. A latency notification during processing discards that wet block
+and retries at the next boundary without changing the user's bypass setting.
+Invalid formats and out-of-budget delays still quarantine the live rack.
+Only a drained writer may reclaim history or rebuild stream geometry.
+The shared 32 MiB history budget covers both dry and click rings, including
+their extra frames. Live delay changes must fit the capacity reserved for
+each rack. A drained edit can repartition the budget. During JAM load a
+rack rejected by the negotiated device format keeps its saved slots for
+repair and playback can proceed without it. Later Settings changes retain
+the existing rollback path to preserve unsaved edits.
+JAM 1.2 stores the optional `performanceFx.master` object with `enabled`
+and ordered `slots`. The MIDI sidecar preserves a distinct `master` scope.
+The JAM's `masterOutputGain` stores the final output fader (linear 0–1),
+independently of rack enable. Older files default to unity. Loading seeds
+both the gain and its callback ramp before audio starts.
+
+### Isolated child sends
+
+A Station and each independently rendered Take share one auxiliary sum
+among their children. The mixer copies the existing post-fade sample into
+that sum only for an active send. Its parent consumes the sum at the normal
+fader, using the exact gain curve. No child or instrument is rendered twice.
+The writer reserves one block plus the missing parent delay per actual
+bus channel. At stereo width with 128 frames of parent time this costs
+2 × (4096 + 128) × 4 = 33,792 bytes of sample storage. The process budget
+is 64 MiB including retired histories. Exhaustion parks the affected isolated
+path. Discontinuities invalidate old delay contents in constant time per bus.
+
+### Pending performance edits
+
+The single editor producer coalesces offset-zero VST3 changes by native
+parameter ID. The callback keeps up to 256 distinct editor values for retry
+if processing fails. It stages those values before the current performance
+movement and only acknowledges a movement after successful processing.
+A lane binding revision prevents an old render view from applying a reused
+lane's new points. Map refresh invalidates the old parameter index under
+exclusive access and signals the Scene to rebuild after release.
+
+Save refuses pending performance controls and unprocessed global editor
+edits. Resume processing before saving a paused edit. Repeated Loop wires that overwrite an earlier mix
+suspend isolated Loop sends on that Take.

@@ -68,6 +68,7 @@ namespace engine
 		public base::TriggerPunchTarget
 	{
 	public:
+		audio::SendGain FxSend;
 		struct AudioState;
 		struct RenderState;
 		struct ChildEdit;
@@ -157,7 +158,7 @@ namespace engine
 			const std::shared_ptr<base::BounceWriter> bounceWriter,
 			int indexOffset,
 			unsigned int numSamps, const audio::DacRenderContext* dac = nullptr,
-			const RenderState* prepared = nullptr, bool parentPrinted = false);
+			const RenderState* prepared = nullptr, bool parentPrinted = false, audio::ChildSend::Buffer* parentSend = nullptr, bool independent = true);
 		void SetActiveBounce(std::shared_ptr<LoopTake> sourceTake,
 			std::shared_ptr<base::BounceWriter> writer) noexcept;
 		void ProcessActiveBounce(int sourceOffset, unsigned int numSamps);
@@ -433,6 +434,8 @@ namespace engine
 		void RestoreRecordingPlaybackRate(double rate) noexcept;
 		double MidiSourcePositionAtFrame(unsigned int frame) const noexcept;
 		double MidiSourcePhaseAtFrame(unsigned int frame, unsigned long length) const noexcept;
+		// Callback only. Frame zero precedes the first cursor increment.
+		audio::PlaybackRateCursor MidiRateCursor() const noexcept { return _playbackRateBlock.Cursor(); }
 		bool HasPlaybackRateBlock() const noexcept { return _hasPlaybackRateBlock; }
 		std::uint64_t PlaybackRateRevision() const noexcept { return _playbackRateBlock.Revision; }
 		std::uint64_t RequiredRateHistoryStart(std::uint64_t fallback) const noexcept;
@@ -706,6 +709,8 @@ namespace engine
 		struct RenderState
 		{
 			unsigned OverdubChannel = 16;
+			mutable audio::ChildSend Sends;
+			bool IndependentLoops = true;
 			std::shared_ptr<const AudioState> Audio;
 			std::shared_ptr<vst::VstChain> Chain;
 			std::vector<std::shared_ptr<vst::VstChain>> LoopChains;
@@ -873,6 +878,7 @@ namespace engine
 		audio::PlaybackRateBlock _playbackRateBlock;
 		// Callback-only readers share the exact recurrence result for their query edge.
 		mutable std::optional<unsigned int> _midiProgressFrame;
+		mutable std::optional<audio::PlaybackRateCursor> _midiProgressCursor;
 		mutable double _midiProgress = 0.0;
 		double _MidiSourceProgressAtFrame(unsigned int frame) const noexcept;
 		double _midiSourceFraction = 0.0;

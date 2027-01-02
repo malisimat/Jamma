@@ -29,6 +29,8 @@
 #include "io/JamFile.h"
 #include "io/NativeMidiSidecar.h"
 #include "io/WavReadWriter.h"
+#include "midi/MidiRouter.h"
+#include "midi/PerformanceKnobs.h"
 #include "utils/PathUtils.h"
 #include "vst/RackMove.h"
 #include "vst/Vst3StateBlob.h"
@@ -1651,6 +1653,7 @@ TEST(IoSessionExporter, StoppedHostRemainsStoppedAndResumeFailureIsSeparateFromF
     Quantiser quantiser;
     quantiser.SetClock(std::make_shared<utils::Timer>());
     audio::AudioHost host(io::UserConfig{});
+    host.SetOutputGain(0.37f);
     host.CloseCallbackAdmission(); // Model a previously stopped, closed host.
     std::mutex mutex;
     const auto dir = IoSessionExporterTest::MakeDirectory();
@@ -1674,6 +1677,13 @@ TEST(IoSessionExporter, StoppedHostRemainsStoppedAndResumeFailureIsSeparateFromF
     EXPECT_NE(std::string::npos, saved.Error.find("injected restoration failure"));
     EXPECT_TRUE(host.CallbackAdmissionIsQuiescent());
     EXPECT_TRUE(std::filesystem::exists(saved.Path));
+    std::ifstream manifest(saved.Path);
+    std::stringstream bytes;
+    bytes << manifest.rdbuf();
+    manifest.close();
+    const auto persisted = io::JamFile::FromStream(std::move(bytes));
+    ASSERT_TRUE(persisted);
+    EXPECT_FLOAT_EQ(persisted->MasterOutputGain, 0.37f);
     std::filesystem::remove_all(dir);
 }
 
@@ -2021,6 +2031,206 @@ TEST(IoSessionExporter, FrozenRackReopensWithoutDllAndRejectsWrongOwnerAndDamage
 	overdub.ActionType = actions::TriggerAction::TRIGGER_OVERDUB_START;
 	overdub.InputChannels = {0u};
 	EXPECT_EQ(last->Id(), (*restored)->OnAction(overdub).SourceId);
+}
+
+class FrozenAutomationProbe final : public test::InertVstPlugin
+{
+public:
+	static constexpr unsigned NativeId = 8192u, HostIndex = 3u;
+	float Value = 0.25f;
+	unsigned Writes = 0;
+	vst::RenderRole Role() const noexcept override { return vst::RenderRole::Effect; }
+	std::string ProgramClass() const override { return "fixture/native"; }
+	std::optional<Control> Describe(std::uint32_t id) const override
+	{
+		if (id != NativeId) return {};
+		return Control{id, "Cutoff", ProgramClass()};
+	}
+	bool ResolveControl(std::uint32_t id, unsigned int& index) const noexcept override
+	{
+		if (id != NativeId) return false;
+		index = HostIndex;
+		return true;
+	}
+	void SetParameter(unsigned index, float value) noexcept override
+	{
+		if (index != HostIndex) return;
+		Value = value;
+		++Writes;
+		ObserveParameter(NativeId, value, false);
+	}
+	void RefreshControlValues() override { ObserveParameter(NativeId, Value, false); }
+	std::vector<std::uint8_t> GetState() const override { return {static_cast<std::uint8_t>(Value * 127)}; }
+	void Touch()
+	{
+		EditorGesture(NativeId);
+		vst::PublishLastTouchedParameter(this, HostIndex, Value);
+	}
+};
+
+TEST(IoSessionExporter, FrozenLocalRacksParkAndRecoverNativeAutomationAndPhysicalPickup)
+{
+	using Probe = FrozenAutomationProbe;
+	using Job = midi::PerformanceKnobs::Job;
+	using Freeze = engine::FreezeOperation;
+	constexpr unsigned period = 512, frames = 64, rate = 44100;
+	for (const std::string scope : {"station", "take", "loop"})
+	{
+		SCOPED_TRACE(scope);
+		struct Directory
+		{
+			std::filesystem::path Path = IoSessionExporterTest::MakeDirectory();
+			~Directory() { std::error_code error; std::filesystem::remove_all(Path, error); }
+		} dir;
+		const auto bus = IoSessionExporterTest::MakeStation("Bus");
+		const auto take = IoSessionExporterTest::MakeTake("Take");
+		take->AddLoop(IoSessionExporterTest::MakeAudioLoop(period, 0, 0, 0.001f));
+		const auto id = utils::GetGuid();
+		LoopTake::MidiExportState state;
+		state.LoopLengthSamps = period;
+		auto& stream = state.Streams.emplace_back().Loop;
+		stream.LoopLengthSamps = period;
+		for (unsigned i = 0; i < 4; ++i)
+		{
+			auto& lane = stream.AutomationLanes[i];
+			lane.MatchKey = midi::AutomationMapping::MakeEditorMatchKey();
+			lane.SavedTarget = {scope, id, 0, 0, i == 1 ? "different/native" : "fixture/native",
+				i == 2 ? "Different name" : "Cutoff", i == 3 ? Probe::NativeId + 1 : Probe::NativeId};
+			lane.Points[0] = {0.f, i ? 1.f : 0.5f};
+			lane.PointCount = 1;
+		}
+		ASSERT_TRUE(take->RestoreMidiFromExport(state));
+		take->CommitChanges();
+		bus->AddTake(take);
+		bus->CommitChanges();
+		Quantiser grid;
+		grid.SetClock(std::make_shared<utils::Timer>());
+		grid.ApplyTiming({frames, period, 4u, 120.f, 4u}, "native Freeze fixture");
+		std::mutex mutex;
+		audio::AudioStreamParams format{};
+		format.SampleRate = rate;
+		ASSERT_TRUE(io::IoSessionExporter::ExportSessionToDirectory({bus}, {}, grid,
+			io::JamFile::GlobalMidiQuantState::Off, 0, {}, format, nullptr, mutex, nullptr, dir.Path.wstring()));
+		auto jam = IoSessionExporterTest::ReadManifest(dir.Path / "session.jam");
+		ASSERT_TRUE(jam);
+		auto& station = jam->Stations.at(0);
+		auto& layer = station.LoopTakes.at(0);
+		auto& leaf = layer.Loops.at(0);
+		const auto path = dir.Path / "original.dll";
+		auto& slots = scope == "station" ? station.VstChain : scope == "take" ? layer.VstChain : leaf.VstChain;
+		const auto& owner = scope == "station" ? station.Id : scope == "take" ? layer.Id : leaf.Id;
+		const auto children = scope == "station" ? io::FreezeFile::Children(station) : scope == "take"
+			? io::FreezeFile::Children(layer) : io::FreezeFile::Routes(leaf.MidiChannelRoutes, leaf.AllowedMidiChannels);
+		slots.push_back({utils::EncodeUtf8(path.wstring()), false, {}, id});
+		const auto source = std::make_shared<Probe>();
+		source->SetStateId(id);
+		auto chain = std::make_shared<vst::VstChain>();
+		chain->AddSlot(source);
+		const bool busRack = scope != "loop";
+		vst::RackFreeze::Format layout{period, busRack ? bus->NumBusChannels() : 1u, 0u, 0, 0, false, busRack, 0u, 0u};
+		const auto bytes = sizeof(float) * layout.Channels * (layout.CaptureFrames() + 2u * vst::RackFreeze::Pass::Window);
+		auto print = chain->Freeze().Prepare(layout, 1, bytes);
+		ASSERT_TRUE(print);
+		print->Status.store(vst::RackFreeze::State::Frozen);
+		std::vector<io::FreezeFile::Asset> assets;
+		ASSERT_TRUE(io::FreezeFile::Capture(assets, slots, chain, "native-", owner, rate, 1.0, children));
+		ASSERT_EQ(assets.size(), 1u);
+		std::ofstream(dir.Path / assets[0].File, std::ios::binary) << assets[0].Bytes();
+		jam->Fx.Controls["cutoff"] = {Job::Parameter, 0.f, 1.f, Probe::NativeId, "Cutoff", "fixture/native", id, scope,
+			station.Id, scope == "station" ? std::string{} : layer.Id, scope == "loop" ? leaf.Id : std::string{}};
+		std::stringstream manifest;
+		ASSERT_TRUE(io::JamFile::ToStream(*jam, manifest));
+		const auto saved = io::JamFile::FromStream(std::move(manifest));
+		ASSERT_TRUE(saved);
+		StationParams params;
+		params.Size = {200u, 200u};
+		params.SampleRate = rate;
+		const auto reopened = Station::FromFile(params, Station::GetMixerParams(params.Size, audio::MergeMixBehaviourParams{}),
+			saved->Stations.front(), dir.Path.wstring());
+		ASSERT_TRUE(reopened);
+		const auto restored = *reopened;
+		restored->CommitChanges();
+		restored->SetupBuffers(frames);
+		restored->SetNumDacChannels(2u);
+		ASSERT_TRUE(restored->ReconfigureVstFormat(rate, frames));
+		const auto loadedTake = restored->GetLoopTakeSnapshot().at(0);
+		const auto loadedLoop = loadedTake->GetLoops().at(0);
+		const auto rack = scope == "station" ? Freeze::StationChain(*restored) : scope == "take"
+			? loadedTake->PreparedVstChain() : loadedLoop->PreparedVstChain();
+		ASSERT_TRUE(rack && rack->Freeze().Frozen());
+		EXPECT_TRUE(rack->Freeze().Current()->MissingPlugin);
+		const auto slot = rack->GetPlugin(0);
+		ASSERT_TRUE(slot);
+		midi::MidiRouter::RefreshAutomationSuppression(slot.get(), Probe::HostIndex, 0, 0);
+		EXPECT_FALSE(slot->Describe(Probe::NativeId));
+		EXPECT_FALSE(slot->TryRefreshControlOnUiThread(Probe::NativeId));
+		midi::PerformanceKnobs::Stations stations{restored};
+		audio::ProgramFx fx;
+		fx.Configuration = saved->Fx;
+		midi::PerformanceKnobs controls;
+		controls.Bind(fx, &stations);
+		controls.RestoreProfile({{"surface", 0, 74, midi::KnobInput::Mode::Absolute, false, 1.f, "cutoff"}});
+		controls.BeginSession();
+		EXPECT_TRUE(controls.Jobs().at(0).Plugin.expired());
+		Freeze operation;
+		const Freeze::Scope target{restored.get(), scope == "station" ? nullptr : loadedTake.get(),
+			scope == "loop" ? loadedLoop.get() : nullptr};
+		ASSERT_TRUE(operation.Start(stations, target, Freeze::Action::Unfreeze));
+		operation.Tick(stations);
+		ASSERT_TRUE(operation.PendingActivation());
+		EXPECT_FALSE(io::FreezeFile::Activate(*rack, rate));
+		operation.Tick(stations);
+		EXPECT_FALSE(operation.Busy());
+		EXPECT_TRUE(rack->Freeze().Frozen());
+
+		std::ofstream(path) << "test-owned plug-in path";
+		const auto original = std::make_shared<Probe>();
+		ASSERT_TRUE(operation.Start(stations, target, Freeze::Action::Unfreeze));
+		operation.Tick(stations);
+		const auto activation = operation.PendingActivation();
+		ASSERT_TRUE(activation);
+		activation->Ready = io::FreezeFile::Activate(*rack, rate, [&](const auto&) { return original; });
+		ASSERT_TRUE(activation->Ready);
+		controls.Poll();
+		ASSERT_EQ(controls.Jobs().at(0).Plugin.lock(), slot);
+		EXPECT_EQ(slot->Observed(Probe::NativeId), 0.25f);
+		unsigned position = 0;
+		for (; position < period * 4 && operation.Busy(); position += frames)
+		{
+			operation.Tick(stations);
+			test::station_midi::RenderStationAudioBlock(restored, position, frames);
+		}
+		ASSERT_FALSE(operation.Busy()) << operation.Status();
+		ASSERT_EQ(rack->Freeze().AudioState(), vst::RackFreeze::State::Live);
+		EXPECT_EQ(original->Writes, 1u);
+		EXPECT_EQ(original->Value, 0.5f);
+		const auto tick = [&](std::uint8_t value) {
+			controls.Receive("surface", {{position, 0xb0, 74, value}, ++*controls.Sequence(), false}, nullptr);
+		};
+		tick(12);
+		EXPECT_FALSE(slot->ControlsPending());
+		tick(64);
+		EXPECT_FALSE(slot->ControlsPending());
+		tick(96);
+		ASSERT_TRUE(slot->ControlsPending());
+		EXPECT_TRUE(original->ControlsPending());
+		test::station_midi::RenderStationAudioBlock(restored, position, frames);
+		EXPECT_FALSE(slot->ControlsPending());
+		EXPECT_EQ(slot->Observed(Probe::NativeId), 96.f / 127);
+		std::vector<std::uint8_t> blob;
+		{
+			vst::IVstPlugin::PluginCallGuard reader(*original);
+			EXPECT_FALSE(slot->TryReadStateOnUiThread(blob));
+		}
+		EXPECT_TRUE(slot->TryReadStateOnUiThread(blob));
+		EXPECT_EQ(blob, original->GetState());
+		original->Touch();
+		EXPECT_EQ(vst::_lastTouchedParam.Plugin.load(), slot.get());
+		controls.Wire(slot.get());
+		EXPECT_TRUE(controls.Wiring()) << controls.Status;
+		vst::PublishLastTouchedParameter(nullptr, 0, 0.f);
+		midi::MidiRouter::RefreshAutomationSuppression(slot.get(), Probe::HostIndex, position, 0);
+	}
 }
 
 TEST(IoSessionExporter, AutomationUsesCompactedLoopsAndStagedSlotsWithOneStateRead)

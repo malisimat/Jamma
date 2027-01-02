@@ -24,6 +24,9 @@
     <ClInclude Include="src\StartupLog.h">
       <Filter>src</Filter>
     </ClInclude>
+    <ClInclude Include="src\StartupArguments.h">
+      <Filter>src</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <Filter Include="include">

@@ -27,6 +27,9 @@ namespace io
             bool AudioResumed = true;
             std::wstring Path;
             std::string Error;
+            JamFile::Bindings Controls;
+            std::map<std::string, float> StationSends;
+            float MonitorSend = 0.f, ReturnTrim = JamFile::Performance::InitialTrim;
         };
 
         class PreparedDestination;
