@@ -69,7 +69,8 @@ For an optional momentary [Quick ARP](performance-console.md#teach-a-midi-part-a
 switch, add both `"arpDevice": "keys-a"` and `"arpCC": 81` to the existing
 `settings.midi` object. Use the input's registry ID and a free controller
 number from 0 to 127, excluding sustain (64). A trigger using either edge
-of that controller on the device conflicts with this binding. The switch
+of that controller or a performance control using it on the same device
+conflicts with this binding. The switch
 works across channels. Values 64–127 press it once and 0–63 re-arm it.
 Both edges are reserved. Omit both fields to remove the binding.
 

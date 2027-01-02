@@ -1094,7 +1094,11 @@ void Scene::_AdvanceRigPublication()
 		return;
 	if (_rigCoordinator.InputAcknowledgement() != pending->Revision)
 	{
-		if (_inputSubsystem->Knobs().Profile() != pending->Rig.Controls)
+		// A changed trigger map can reserve a previously eligible CC even
+		// when no hardware controls were added. Retire that learn window.
+		const auto& knobs = _inputSubsystem->Knobs();
+		if (knobs.Profile() != pending->Rig.Controls ||
+			(knobs.Wiring() && !knobs.RegistrationSubmitted() && !pending->ReorderedFromRevision))
 			_inputSubsystem->RestoreKnobs(pending->Rig.Controls, pending->Revision);
 		_inputSubsystem->PublishRigInputDispatch(pending);
 		if (!_rigCoordinator.AcknowledgeInput(pending->Revision))
@@ -1723,6 +1727,18 @@ std::vector<std::shared_ptr<Station>> Scene::SnapshotStations() const
 void Scene::_PrepareStation(const std::shared_ptr<Station>& station)
 {
 	station->SetCameraRecordingPublisher(_cameraRecordings);
+	const std::weak_ptr<Scene> scene = std::dynamic_pointer_cast<Scene>(ActionReceiver::shared_from_this());
+	station->RackTransferred = [scene, id = station->Id()](const LoopTake& from, const LoopTake& to) {
+		const auto owner = scene.lock();
+		if (!owner) return;
+		const auto slots = to.GetVstRackSlots();
+		owner->_inputSubsystem->Knobs().RelocateChildren([&](GroupTargetId& path, const std::string& plugin) {
+			if (path.Kind != GroupTargetKind::Take || path.StationId != id || path.TakeId != from.Id() || plugin.empty()) return;
+			if (std::ranges::count_if(slots, [&](const auto& slot) {
+				return (slot.Plugin ? slot.Plugin->StateId() : slot.Identity) == plugin;
+			}) == 1) path.TakeId = to.Id();
+		});
+	};
 	station->SetArpReservation(_workspace->Arp().Reservation);
 	station->SetReceiver(ActionReceiver::shared_from_this());
 	station->SetLogging(_loggingConfig);
@@ -2288,6 +2304,9 @@ void Scene::_MoveSelectionLocked(const gui::MoveGesture::Transfer& transfer)
 	}
 	if (requests.empty()) return _workspace->CompleteMoveLocked(false, "Select takes or loops on another Station first.");
 
+	_workspace->FlushFxLocked();
+	auto& knobs = _inputSubsystem->Knobs();
+	knobs.Poll();
 	std::map<std::shared_ptr<Station>, Station::Removal> batches;
 	auto& incoming = batches[destination];
 	Trigger::MovedTargets movedTargets;
@@ -2312,6 +2331,10 @@ void Scene::_MoveSelectionLocked(const gui::MoveGesture::Transfer& transfer)
 		}
 		if (!destination->PrepareIncoming(incoming, request.Take, remaining))
 			return _workspace->CompleteMoveLocked(false, "Check rack ownership, channel counts and take capacity before moving.");
+		const auto& moved = incoming.Incoming.back();
+		if (destination->FxSend.InUse() && (moved->FxSend.InUse() ||
+			std::ranges::any_of(moved->GetLoops(), [](const auto& loop) { return loop->FxSend.InUse(); })))
+			return _workspace->CompleteMoveLocked(false, "Close the destination Station send or the moving child sends first.");
 	}
 	std::ranges::sort(movedTargets);
 	for (auto& [owner, batch] : batches)
@@ -2358,6 +2381,8 @@ void Scene::_MoveSelectionLocked(const gui::MoveGesture::Transfer& transfer)
 	};
 	_performanceGroups.Groups().Mute.Relocate(relocate);
 	_performanceGroups.Groups().Selection.Relocate(relocate);
+	knobs.RelocateChildren([&](GroupTargetId& path, const std::string&) { relocate(path); });
+	knobs.Poll();
 	HierarchySelection::Clear(view);
 	for (const auto& item : selected) HierarchySelection::SetSelected(view, item.Element(), depth, true);
 	_quantisation.ReconcileMasterMembership(_stations);
@@ -2368,6 +2393,7 @@ void Scene::_MoveSelectionLocked(const gui::MoveGesture::Transfer& transfer)
 	_workspace->CollapseRacksLocked(_stations);
 	_workspace->InvalidateHierarchyPicksLocked(_stations);
 	_RefreshAuditionLocked();
+	_workspace->SelectionFxLocked();
 	_workspace->CompleteMoveLocked(true, "Moved selection to " + destination->Name());
 }
 
@@ -3004,6 +3030,10 @@ ActionResult Scene::OnAction(KeyAction action)
 	// Observation follows this flush, so a current ordinary UP is queued once by
 	// normal dispatch below; contextual/suppressed releases use the exact receipt.
 	if (admissionOpen) _manualRouting.RunNormal(inputRig->Revision, [&] { _contextualKeyboard.Flush(*inputRig, action); });
+	const bool wire = !contextual && action.KeyChar == 'W' && action.KeyActionType == KeyAction::KEY_DOWN &&
+		(action.Modifiers == Action::MODIFIER_CTRL || action.Modifiers == (Action::MODIFIER_CTRL | Action::MODIFIER_ALT)) &&
+		!(GetKeyState(VK_RMENU) & 0x8000);
+	contextual |= wire; // Retain ownership of repeats and W-up after Ctrl is released.
 	const bool suppressedKey = _contextualKeyboard.Observe(action, contextual, admissionOpen);
 	if (admissionOpen && (contextual || suppressedKey))
 		_manualRouting.RunNormal(inputRig->Revision, [&] { _contextualKeyboard.Flush(*inputRig, action); });
@@ -3052,10 +3082,7 @@ ActionResult Scene::OnAction(KeyAction action)
 		if (action.KeyChar == VK_PRIOR || action.KeyChar == VK_NEXT) _inputSubsystem->HandleChannelOverrideKey(action, _stations);
 		if ((action.KeyChar == 192u || action.KeyChar == 96u) && _workspace->Hud()) _workspace->Hud()->SetCableRevealHeld(false);
 	}
-	if (!contextual && !suppressedKey && action.KeyChar == 'W' &&
-		(action.Modifiers == Action::MODIFIER_CTRL || action.Modifiers == (Action::MODIFIER_CTRL | Action::MODIFIER_ALT)) &&
-		!(GetKeyState(VK_RMENU) & 0x8000) &&
-		action.KeyActionType == KeyAction::KEY_DOWN)
+	if (wire && !suppressedKey)
 	{
 		if (freshLearnKey) WiringShortcut((action.Modifiers & Action::MODIFIER_ALT) != 0);
 		return { true, {}, {}, ACTIONRESULT_DEFAULT, nullptr, {} };

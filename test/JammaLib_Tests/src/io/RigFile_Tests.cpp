@@ -551,4 +551,8 @@ TEST(RigFile, ArpReservesBothPedalEdgesWithoutReplacingTriggers)
 	const auto loaded = RigFile::FromStream(std::move(out));
 	ASSERT_TRUE(loaded);
 	EXPECT_EQ(loaded->User.Midi, rig->User.Midi);
+	rig->Controls.push_back({"TriggerPad", 4, 82, {}, false, 1.f, "dial"});
+	EXPECT_FALSE(RigFile::Validate(*rig)); // Footswitch owns every channel.
+	rig->Controls.back().CC = 83;
+	EXPECT_TRUE(RigFile::Validate(*rig));
 }

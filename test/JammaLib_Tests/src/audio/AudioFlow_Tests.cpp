@@ -2789,7 +2789,12 @@ TEST(PerformanceKnobs, PhysicalReservationsPickupGroupMovementAndShortThrow)
 	turn(cc(22, 80));
 	const auto held = keys->FxSend.Value();
 	EXPECT_NEAR(held, 0.3968f, 0.0001f);
+	// A pickup and movement already in flight belong to the prior selection.
+	const auto pickup = ++*seq;
+	const auto movement = ++*seq;
 	controls.SelectSources({engine::SendSource::Whole(drums)}, true);
+	controls.Receive("faders", {cc(22, 0), pickup}, &rig);
+	controls.Receive("faders", {cc(22, 127), movement}, &rig);
 	turn(cc(22, 81));
 	EXPECT_EQ(drums->FxSend.Value(), 0.f);
 	turn(cc(22, 0));

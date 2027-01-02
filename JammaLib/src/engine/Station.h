@@ -220,6 +220,8 @@ namespace engine
 		// Scene-serialized source admission; muted material remains eligible.
 		bool ContainsOverdubSource(const std::shared_ptr<LoopTake>& source) const;
 		std::string OverdubSourceRejection(const std::shared_ptr<LoopTake>& source) const;
+		// Structural owner only, after a successful captured instrument transfer.
+		std::function<void(const LoopTake&, const LoopTake&)> RackTransferred;
 		void SetCameraRecordingPublisher(const std::shared_ptr<CameraRecordingPublisher>& publisher);
 		std::uint64_t LoopTakeRevision() const noexcept
 		{

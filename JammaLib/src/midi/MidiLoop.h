@@ -483,6 +483,12 @@ namespace midi
 		static constexpr std::size_t Capacity() noexcept { return DefaultCapacity; }
 
 		// --- Parameter automation lanes ---
+		// At a membership boundary a previously published FX route can still
+		// pin this stream. It must stop reading until the new owner republishes.
+		void InvalidateAutomationBindings() noexcept
+		{
+			for (auto& lane : _lanes) ++lane.Binding;
+		}
 		AutomationLane& GetLane(std::size_t idx) noexcept { return _lanes[idx]; }
 		const AutomationLane& GetLane(std::size_t idx) const noexcept { return _lanes[idx]; }
 

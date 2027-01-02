@@ -56,7 +56,7 @@ SendSelection SendSelection::Resolve(const std::vector<std::shared_ptr<Station>>
 		bool selected = direct ? direct == &station->FxSend : depth == base::DEPTH_STATION && station->IsSelected();
 		std::string activeChild;
 		unsigned t = 0;
-		for (const auto& take : station->GetLoopTakes())
+		for (const auto& take : station->GetLoopTakesInDisplayOrder())
 		{
 			const auto name = whole.Label + " T" + std::to_string(++t);
 			const bool takeSelected = direct ? direct == &take->FxSend : depth == base::DEPTH_LOOPTAKE && take->IsSelected();

@@ -164,7 +164,11 @@ void LoopTake::PrepareChildRemovalAdoption(base::PreparedAudioAdoptions& adoptio
 
 void LoopTake::AdoptChildRemovalAtAudioBoundary(ChildEdit& edit) noexcept
 {
-	for (const auto& stream : edit.RemovedMidi) stream->RequestHeldFlush();
+	for (const auto& stream : edit.RemovedMidi)
+	{
+		stream->RequestHeldFlush();
+		stream->InvalidateAutomationBindings();
+	}
 	for (const auto& target : edit.InvalidatedAutomationTargets) target->MarkEdited();
 	if (edit.MidiSnapshot)
 	{

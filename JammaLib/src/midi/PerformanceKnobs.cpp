@@ -1,6 +1,7 @@
 #include "PerformanceKnobs.h"
 #include "MidiRouter.h"
 #include "../engine/Station.h"
+#include "../engine/PerformanceGroups.h"
 
 using namespace midi;
 
@@ -346,6 +347,29 @@ void PerformanceKnobs::RestartSendsAfterDrain()
 	}
 }
 
+void PerformanceKnobs::RelocateChildren(const std::function<void(engine::GroupTargetId&, const std::string&)>& relocate)
+{
+	// A confirmed ownership change also follows offline controls and the
+	// restore point. Never search for a similarly named replacement rack.
+	const auto update = [&](auto& job) {
+		if (job.Scope != "take" && job.Scope != "loop") return;
+		engine::GroupTargetId path{job.Scope == "take" ? engine::GroupTargetKind::Take :
+			engine::GroupTargetKind::AudioLoop, job.StationId, job.TakeId, job.LoopId};
+		relocate(path, job.PluginId);
+		job.StationId = std::move(path.StationId);
+		job.TakeId = std::move(path.TakeId);
+	};
+	if (_fx) for (auto& entry : _fx->Configuration.Controls) update(entry.second);
+	for (auto& entry : _saved) update(entry.second);
+	for (auto& job : _jobs) update(job);
+	if (_pending) update(*_pending);
+	update(_touched);
+	// Keep the existing processor and movement pins. Old ticks must not
+	// establish pickup or write to the new owner's timeline.
+	ResetPickup();
+	_revision = 0;
+}
+
 void PerformanceKnobs::RackChanged()
 {
 	_revision = 0;
@@ -420,7 +444,7 @@ void PerformanceKnobs::ResetPickup()
 	_destinations.assign(_jobs.size(), {});
 	_strip.reset();
 	_fence = Fence();
-	for (auto& pos : _positions) pos.Picked = false;
+	for (auto& pos : _positions) pos = {};
 }
 
 void PerformanceKnobs::ChangedPorts()
@@ -496,12 +520,13 @@ void PerformanceKnobs::_Assign(size_t index)
 void PerformanceKnobs::SelectSources(const std::vector<engine::SendSource>& sources, bool routed)
 {
 	if (routed == _selectionAvailable && sources == _sources) return;
+	_selectionFence = Fence();
 	_sources = sources;
 	_selectionAvailable = routed;
 	for (size_t i = 0; i < _jobs.size(); ++i)
 	{
 		const auto& job = _jobs[i];
-		if (job.Kind == Job::Send) _positions[i].Picked = false;
+		if (job.Kind == Job::Send) _positions[i] = {};
 		if (_held && (job.Kind == Job::Send || job.Kind == Job::Trim ||
 			job.Scope == "returnA" || job.Scope == "master")) _recordBlocked = true;
 	}
@@ -642,6 +667,7 @@ void PerformanceKnobs::Receive(std::string_view id, const KnobPort::Tick& tick, 
 		return;
 	}
 	const auto i = static_cast<unsigned>(found - _profile.begin());
+	if (!_pending && _jobs[i].Kind == Job::Send && tick.Sequence <= _selectionFence) return;
 	auto& pos = _positions[i];
 	const auto& input = *found;
 	const int previous = std::exchange(pos.Raw, event.data2);

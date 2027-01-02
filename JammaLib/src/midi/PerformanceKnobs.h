@@ -5,9 +5,10 @@
 #include "../audio/ProgramFx.h"
 #include <string_view>
 #include <chrono>
+#include <functional>
 #include <bitset>
 
-namespace engine { class Station; class SourceLossIntegrationTestAccess; }
+namespace engine { struct GroupTargetId; class Station; class SourceLossIntegrationTestAccess; }
 
 namespace midi
 {
@@ -112,6 +113,7 @@ namespace midi
 		void MoveSend(const engine::SendSource& source, float value, bool insert);
 		void Move(unsigned int knob, float travel, bool relative, std::uint32_t sample, bool insert);
 		void RackChanged();
+		void RelocateChildren(const std::function<void(engine::GroupTargetId&, const std::string&)>& relocate);
 		void ChangedPorts();
 		const auto& Registration() const noexcept { return _registration; }
 		bool RegistrationSubmitted() const noexcept { return _registrationRevision != 0; }
@@ -180,7 +182,7 @@ namespace midi
 		std::vector<Assignment> _jobs;
 		std::vector<Position> _positions;
 		const std::shared_ptr<std::atomic<std::uint64_t>> _sequence = std::make_shared<std::atomic<std::uint64_t>>(0);
-		std::uint64_t _fence = 0;
+		std::uint64_t _fence = 0, _selectionFence = 0;
 		KnobProfile _profile;
 		std::optional<KnobInput> _registration;
 		std::uint64_t _registrationRevision = 0;

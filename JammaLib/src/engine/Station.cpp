@@ -1586,8 +1586,11 @@ void Station::AdoptRemovalAtAudioBoundary(Removal& batch) noexcept
 {
 	if (batch.StationRackToWake)
 		batch.StationRackToWake->Freeze().Invalidate(true);
-	if (!batch.Moving)
-		for (const auto& take : batch.Whole) take->AdoptCancellationAtAudioBoundary();
+	for (const auto& take : batch.Whole)
+	{
+		if (!batch.Moving) take->AdoptCancellationAtAudioBoundary();
+		else for (const auto& stream : take->GetMidiLoops()) stream->InvalidateAutomationBindings();
+	}
 	for (const auto& destination : batch.Departing)
 	{
 		if (destination->Plugin) destination->Plugin->RequestMidiPanic();
@@ -3047,6 +3050,7 @@ void Station::_FinishRackOverdub(const std::shared_ptr<LoopTake>& target, bool d
 	if (from->CapturedMidiStreamId() != (ditch ? replacement : original)->Id() ||
 		!std::ranges::count(to->GetMidiLoops(), stream) ||
 		!from->_vstRack.TransferCapturedRack(to->_vstRack, stream->Id())) return;
+	if (RackTransferred) RackTransferred(*from, *to);
 	for (auto& capture : _liveRacks._capturedRacks)
 		if (capture.Take.lock() == from && capture.Installed.lock() == to->PreparedVstChain())
 		{

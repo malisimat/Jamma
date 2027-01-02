@@ -4014,6 +4014,16 @@ TEST_F(SceneRoutingIntegrationTest, HorizontalDragPublishesBothStationsAndKeepsM
 	const auto trigger = scene->AcceptedRigSnapshot()->Triggers.front().Instance;
 	trigger->RestoreTakes({{engine::TriggerTake::SOURCE_ADC, "", take->Id(), stations[0]}}, {{nullptr, take}});
 	Access::SelectTakeDepth(*scene);
+	auto& fx = Access::Program(*scene).Fx;
+	fx.Configuration.Controls["child"] = {midi::PerformanceKnobs::Job::FixedSend, 0.f, 1.f, 0u,
+		{}, {}, {}, "take", stations[0]->Id(), take->Id()};
+	auto& knobs = Access::Performance(*scene);
+	knobs.Saved(knobs.Session(), fx.Configuration.Controls);
+	take->FxSend.Set(.5f);
+	stations[1]->FxSend.Set(.25f);
+	Access::DragMaterial(*scene, stations[1], false);
+	ASSERT_EQ(0u, stations[1]->NumTakes()); // The two active sends would overlap.
+	stations[1]->FxSend.Set(0.f);
 	take->DeSelect(); // The sole take can be dragged without a prior selection.
 	{
 		auto before = Access::MaterialSnapshot(*scene);
@@ -4047,6 +4057,12 @@ TEST_F(SceneRoutingIntegrationTest, HorizontalDragPublishesBothStationsAndKeepsM
 	ASSERT_EQ(1u, stations[1]->NumTakes());
 	auto split = stations[0]->GetLoopTakes().front();
 	EXPECT_EQ(split, stream->Model()->Parent());
+	EXPECT_EQ(stations[1]->Id(), fx.Configuration.Controls.at("child").StationId);
+	knobs.RestoreJobs();
+	EXPECT_EQ(stations[1]->Id(), fx.Configuration.Controls.at("child").StationId);
+	EXPECT_EQ(take->Id(), fx.Configuration.Controls.at("child").TakeId);
+	EXPECT_FLOAT_EQ(take->FxSend.Value(), .5f);
+	EXPECT_FLOAT_EQ(split->FxSend.Value(), 0.f);
 	EXPECT_TRUE(stream->Model()->IsSelected());
 	EXPECT_TRUE(split->IsSelected());
 	EXPECT_TRUE(take->IsUserOrSourceMuted());

@@ -20,7 +20,10 @@ namespace engine
 		std::weak_ptr<audio::SendGain> Gain;
 		std::string Scope, Id, Label;
 		bool operator==(const SendSource& other) const
-		{ return Id == other.Id && Scope == other.Scope && Gain.lock() == other.Gain.lock(); }
+		{
+			return Id == other.Id && Scope == other.Scope && Gain.lock() == other.Gain.lock()
+				&& Owner.lock() == other.Owner.lock() && Take.lock() == other.Take.lock();
+		}
 		static SendSource Whole(const std::shared_ptr<Station>& station);
 	};
 
