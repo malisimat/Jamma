@@ -542,6 +542,8 @@ std::optional<float> PerformanceKnobs::Value(unsigned int knob) const
 	switch (job.Kind)
 	{
 	case Job::StationGroup:
+		if (!_Valid(job)) return {};
+		[[fallthrough]];
 	case Job::FixedSend:
 		if (const auto sources = _Fixed(job); !sources.empty())
 			if (const auto gain = sources.front().Gain.lock()) return normalize(std::sqrt(gain->Value()));
@@ -667,7 +669,7 @@ void PerformanceKnobs::Receive(std::string_view id, const KnobPort::Tick& tick, 
 		return;
 	}
 	const auto i = static_cast<unsigned>(found - _profile.begin());
-	if (!_pending && _jobs[i].Kind == Job::Send && tick.Sequence <= _selectionFence) return;
+	if ((!_pending || _registration) && _jobs[i].Kind == Job::Send && tick.Sequence <= _selectionFence) return;
 	auto& pos = _positions[i];
 	const auto& input = *found;
 	const int previous = std::exchange(pos.Raw, event.data2);
@@ -683,7 +685,16 @@ void PerformanceKnobs::Receive(std::string_view id, const KnobPort::Tick& tick, 
 	}
 	const auto current = Value(i);
 	const bool recording = tick.Insert && tick.Sequence > _pressFence;
-	if (!current) { pos.Picked = false; return; }
+	// A hidden source cannot grant hardware pickup. Explicit strip resets
+	// can still close an old send through MoveSend.
+	const auto& job = _jobs[i];
+	if (!current || (job.Kind == Job::FixedSend && !_Valid(job)) ||
+		(job.Kind == Job::Send && (!_selectionAvailable || std::ranges::any_of(_sources,
+			[&](const auto& source) { return !_ResolveSend(source).Reason.empty(); }))))
+	{
+		pos = {};
+		return;
+	}
 	if (input.Encoding != KnobInput::Mode::Absolute)
 	{
 		const int delta = input.Encoding == KnobInput::Mode::Offset64 ? pos.Raw - 64 : pos.Raw < 64 ? pos.Raw : pos.Raw - 128;
