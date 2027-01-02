@@ -129,6 +129,15 @@ void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::St
 	_routes.store(routes->empty() ? nullptr : std::move(routes));
 }
 
+PerformanceAutomation::Route PerformanceAutomation::RecordingRoute(const audio::SendGain& send) const
+{
+	const auto routes = _routes.load();
+	if (routes) for (const auto& route : *routes)
+		if (route.Send == &send && route.Binding == route.Lane->Binding.load() &&
+			!route.Owner->MembershipRemoving() && !route.Take->IsCaptureCancelled()) return route;
+	return {};
+}
+
 const PerformanceAutomation::Route* PerformanceAutomation::For(const audio::SendGain& send) const noexcept
 {
 	if (_current) for (const auto& route : *_current)

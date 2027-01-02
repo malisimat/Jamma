@@ -53,7 +53,7 @@ void AutomationPlayback::Rebuild(const std::vector<std::shared_ptr<engine::LoopT
 						for (const auto& replacement : takes)
 						{
 							if (!replacement || replacement->CapturedMidiStreamId().empty() ||
-								replacement->SourceId() != take->Id()) continue;
+								!replacement->Replaces(*take, takes)) continue;
 							auto moved = replacement->FindVstPlugin(nullptr, target.PluginId, pluginIndex);
 							if (!moved) continue;
 							if (plugin) { plugin.reset(); break; }
@@ -221,6 +221,19 @@ std::shared_ptr<midi::MidiLoop> AutomationPlayback::LastRecordedLoop(const std::
 			last = loop;
 	}
 	return last;
+}
+
+AutomationPlayback::EditorTarget AutomationPlayback::MappedTarget(const vst::IVstPlugin* plugin, unsigned parameter) const
+{
+	const auto snapshot = _automationDispatch.load();
+	if (snapshot) for (std::size_t i = 0; i < snapshot->Count; ++i)
+	{
+		const auto& entry = snapshot->Entries[i];
+		if (entry.plugin == plugin && entry.paramIdx == parameter &&
+			entry.MapGeneration == plugin->ControlGeneration() && entry.Binding == entry.lane->Binding.load())
+			return {snapshot->Loops[i], snapshot->Takes[i]};
+	}
+	return {};
 }
 
 AutomationPlayback::EditorTarget AutomationPlayback::ResolveEditorTarget(const vst::IVstPlugin* plugin,

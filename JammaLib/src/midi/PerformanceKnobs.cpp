@@ -768,8 +768,8 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(co
 		{
 			for (const auto& station : *_stations) if (station->Id() == job.StationId)
 			{
-				auto owner = station->ResolveEditorAutomationTarget(plugin.get());
-				if (job.Scope == "loop")
+				auto owner = station->ResolveEditorAutomationTarget(plugin.get(), result->HostIndex);
+				if (!owner.Loop && job.Scope == "loop")
 					for (const auto& take : station->GetLoopTakes()) if (take->Id() == job.TakeId)
 						for (const auto& loop : take->GetMidiLoops()) if (loop->CompletedLengthForEditor()) owner = {loop, take};
 				if (!owner.Loop || !owner.Loop->CompletedLengthForEditor()) return {};
@@ -812,7 +812,22 @@ std::shared_ptr<PerformanceKnobs::Destination> PerformanceKnobs::_Destination(co
 	const auto station = source.Owner.lock();
 	if (!station || station->MembershipRemoving()) return {};
 	result->Owner = station;
-	if (job.Kind == Job::Send) { job.Scope = source.Scope; job.PluginId = source.Id; }
+	if (job.Kind == Job::Send)
+	{
+		job.Scope = source.Scope;
+		job.PluginId = source.Id;
+		// A split can leave the existing curve on the original MIDI Loop.
+		// Continue that curve without inventing a second recording clock.
+		if (result->Group.empty() && job.Scope != "stationSend")
+			if (const auto gain = source.Gain.lock())
+				if (auto route = _fx->Automation.RecordingRoute(*gain); route.Timeline)
+				{
+					result->Owner = route.Owner;
+					result->Take = route.Take;
+					result->Loop = route.Timeline;
+					return result;
+				}
+	}
 	bool selectedTake = false;
 	for (const auto& take : station->GetLoopTakes())
 	{

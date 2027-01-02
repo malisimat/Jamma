@@ -824,9 +824,11 @@ void Station::RebuildAutomationDispatch()
 	_automationPlayback.Rebuild(GetLoopTakeSnapshot(), combined);
 }
 
-midi::AutomationPlayback::EditorTarget Station::ResolveEditorAutomationTarget(const vst::IVstPlugin* plugin) const
+midi::AutomationPlayback::EditorTarget Station::ResolveEditorAutomationTarget(const vst::IVstPlugin* plugin, unsigned parameter) const
 {
 	if (!plugin) return {};
+	// Existing curves keep their original clock after an instrument transfer.
+	if (auto mapped = _automationPlayback.MappedTarget(plugin, parameter); mapped.Loop) return mapped;
 	const auto state = _AudioStateSnapshot();
 	const auto active = state && state->ActiveTemplateChain && state->ActiveTemplateChain->ContainsPlugin(plugin);
 	return midi::AutomationPlayback::ResolveEditorTarget(plugin, GetLoopTakeSnapshot(),
@@ -1563,13 +1565,28 @@ bool Station::PrepareRemoval(Removal& batch)
 		}
 	}
 	batch.Automation = _automationPlayback.PrepareRemoval([&](const auto& take, const auto& stream, const auto* plugin) {
-		if (std::ranges::find(batch.Whole, take) != batch.Whole.end()) return false;
 		const auto partial = batch.Partial.find(take);
-		if (partial == batch.Partial.end()) return true;
-		const auto& edit = *partial->second;
-		return std::ranges::find(edit.Streams, stream) != edit.Streams.end() &&
-			std::ranges::none_of(edit.Retired, [&](const auto& chain) { return chain->ContainsPlugin(plugin); });
+		const bool timelineLeaves = std::ranges::count(batch.Whole, take) ||
+			(partial != batch.Partial.end() && std::ranges::count(partial->second->RemovedMidi, stream));
+		const auto owns = [plugin](const auto& chain) { return chain->ContainsPlugin(plugin); };
+		const bool rackLeaves = std::ranges::any_of(batch.RemovedRacks, owns) ||
+			std::ranges::any_of(batch.Partial, [&](const auto& item) { return std::ranges::any_of(item.second->Retired, owns); });
+		// Local VST dispatch is Station-owned. A split must carry both ends
+		// together. Shared FX, Master and send curves have their own resolver.
+		if (batch.Moving)
+		{
+			if (timelineLeaves != rackLeaves) batch.SeparatesAutomation = true;
+			// A transfer through successive overdubs also depends on each
+			// intermediate replacement link staying in the same Station.
+			else if (!batch.Whole.empty())
+				for (const auto& owner : _loopTakes)
+					if (owner != take && owner->OwnsPlugin(plugin) && owner->Replaces(*take, _loopTakes) &&
+						!owner->Replaces(*take, timelineLeaves ? batch.Whole : batch.Survivors))
+						batch.SeparatesAutomation = true;
+		}
+		return !timelineLeaves && !rackLeaves;
 	});
+	if (batch.SeparatesAutomation) return false;
 	// Hold the capture writers across preparation and audio adoption.
 	_retiredAudioStates.reserve(_retiredAudioStates.size() + 1);
 	for (const auto& [take, edit] : batch.Partial)

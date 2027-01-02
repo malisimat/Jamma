@@ -2127,6 +2127,18 @@ std::string LoopTake::SourceId() const
 	return source ? source->Id() : std::string{};
 }
 
+bool LoopTake::Replaces(const LoopTake& source, const std::vector<std::shared_ptr<LoopTake>>& members) const noexcept
+{
+	auto prior = _replacementSource.lock();
+	for (std::size_t i = 0; prior && i < members.size(); ++i)
+	{
+		if (std::ranges::find(members, prior) == members.end()) return false;
+		if (prior.get() == &source) return true;
+		prior = prior->_replacementSource.lock();
+	}
+	return false;
+}
+
 LoopTake::LoopTakeState LoopTake::TakeState() const
 {
 	return _state.load(std::memory_order_relaxed);

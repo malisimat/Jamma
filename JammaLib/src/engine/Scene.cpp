@@ -2339,7 +2339,8 @@ void Scene::_MoveSelectionLocked(const gui::MoveGesture::Transfer& transfer)
 	std::ranges::sort(movedTargets);
 	for (auto& [owner, batch] : batches)
 		if (!owner->PrepareRemoval(batch))
-			return _workspace->CompleteMoveLocked(false, "Routing or capture is busy. Move cancelled.");
+			return _workspace->CompleteMoveLocked(false, batch.SeparatesAutomation ?
+				"Keep local plug-ins and their MIDI automation together." : "Routing or capture is busy. Move cancelled.");
 	auto inventory = std::make_shared<audio::StationInventory>();
 	inventory->assign(_stations.begin(), _stations.end());
 	inventory->TopologyRevision = rig->TopologyRevision;

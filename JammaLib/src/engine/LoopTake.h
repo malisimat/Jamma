@@ -204,6 +204,7 @@ namespace engine
 
 		std::string Id() const;
 		std::string SourceId() const;
+		bool Replaces(const LoopTake& source, const std::vector<std::shared_ptr<LoopTake>>& members) const noexcept;
 		const std::vector<std::shared_ptr<Loop>>& GetLoops() const { return _loops; }
 		// Owner/job-side restore lookup includes material awaiting ordinary publication.
         std::shared_ptr<Loop> FindStagedAudioLoopById(const std::string& id) const;

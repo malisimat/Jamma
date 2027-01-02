@@ -1153,7 +1153,7 @@ void MidiRouter::_ConsumeEditorAutomation(const std::vector<std::shared_ptr<engi
 			{
 				if (!station || station->IsRemote())
 					continue;
-				target = station->ResolveEditorAutomationTarget(plugin);
+				target = station->ResolveEditorAutomationTarget(plugin, paramIdx);
 				if (target.Loop)
 				{
 					targetStation = station;

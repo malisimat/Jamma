@@ -43,6 +43,7 @@ namespace midi
 			std::shared_ptr<MidiLoop> Loop;
 			std::shared_ptr<engine::LoopTake> Take;
 		};
+		EditorTarget MappedTarget(const vst::IVstPlugin* plugin, unsigned parameter) const;
 		static EditorTarget ResolveEditorTarget(const vst::IVstPlugin* plugin,
 			const std::vector<std::shared_ptr<engine::LoopTake>>& takes, const std::shared_ptr<vst::VstChain>& ownerChain);
 		void Rebuild(const std::vector<std::shared_ptr<engine::LoopTake>>& takes,

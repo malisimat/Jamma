@@ -435,7 +435,7 @@ namespace engine
 		void RebuildAutomationDispatch();
 
 		// Non-audio MIDI pump selection of a recorded loop and its owning take.
-		midi::AutomationPlayback::EditorTarget ResolveEditorAutomationTarget(const vst::IVstPlugin* plugin) const;
+		midi::AutomationPlayback::EditorTarget ResolveEditorAutomationTarget(const vst::IVstPlugin* plugin, unsigned parameter) const;
 
 		// Called on the job thread to actually perform the load / unload.
 		virtual actions::ActionResult OnAction(actions::JobAction action) override;
@@ -547,6 +547,7 @@ namespace engine
 			// Transfers use the same prepared graph transaction as removal,
 			// retaining the moved owners and their processing state.
 			bool Moving = false;
+			bool SeparatesAutomation = false;
 			Takes Incoming;
 			struct Split
 			{

@@ -90,6 +90,8 @@ namespace midi
 			auto next = _routes.borrow();
 			if (next.ReadSucceeded()) _current = std::move(next);
 		}
+		// Owner-side recording lookup. For() reads the callback's lease instead.
+		Route RecordingRoute(const audio::SendGain& send) const;
 		const Route* For(const audio::SendGain& send) const noexcept;
 		void Parameters(const vst::VstChain& chain, std::uint32_t start, unsigned frames) const noexcept;
 		void Collect() { _routes.collect(); Receipts.Collect(); }
