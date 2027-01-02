@@ -33,6 +33,7 @@
 #include "../midi/CaptureHistory.h"
 #include "../midi/ArpInput.h"
 #include "../midi/AutomationPlayback.h"
+#include "../midi/PerformanceAutomation.h"
 #include "../midi/MidiChannelRoute.h"
 #include "../vst/VstChain.h"
 
@@ -236,7 +237,10 @@ namespace engine
 		bool HasPendingMembershipRackWork() const;
 		void RetireCancelledRecording(std::shared_ptr<LoopTake> take);
 		void BeginMembershipRemoval(); // Job owner, after input producer closure.
-		void SetMembershipRemoving(bool removing) noexcept { _membershipRemoving.store(removing, std::memory_order_release); }
+		void SetMembershipRemoving(bool removing) noexcept
+		{
+			if (_membershipRemoving.exchange(removing) != removing) ++midi::PerformanceAutomation::Revision;
+		}
 		bool MembershipRemoving() const noexcept { return _membershipRemoving.load(std::memory_order_acquire); }
 
 		std::shared_ptr<LoopTake> AddTake();

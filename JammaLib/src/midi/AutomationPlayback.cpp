@@ -47,6 +47,18 @@ void AutomationPlayback::Rebuild(const std::vector<std::shared_ptr<engine::LoopT
 				if (!plugin && (target.Scope.empty() || target.Scope == "take"))
 				{
 					plugin = take->FindVstPlugin(lane.Mapping.TargetPlugin, target.PluginId, pluginIndex);
+					// New rack per take transfers the processor, not the source
+					// timeline. Only follow its explicit replacement relationship.
+					if (!plugin && target.Scope == "take" && !target.PluginId.empty())
+						for (const auto& replacement : takes)
+						{
+							if (!replacement || replacement->CapturedMidiStreamId().empty() ||
+								replacement->SourceId() != take->Id()) continue;
+							auto moved = replacement->FindVstPlugin(nullptr, target.PluginId, pluginIndex);
+							if (!moved) continue;
+							if (plugin) { plugin.reset(); break; }
+							plugin = std::move(moved);
+						}
 					if (plugin) scope = "take";
 				}
 				if (!plugin && (target.Scope.empty() || target.Scope == "loop"))

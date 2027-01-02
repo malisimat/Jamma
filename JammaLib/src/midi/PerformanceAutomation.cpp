@@ -1,4 +1,5 @@
 #include "PerformanceAutomation.h"
+#include <map>
 #include "MidiRouter.h"
 #include "../engine/Station.h"
 
@@ -22,24 +23,26 @@ void PerformanceAutomation::Reset()
 	Receipts.Clear();
 }
 
-static bool Overlaps(const PerformanceAutomation::Route& route, const audio::ProgramFx& fx)
+// A send can move without its MIDI timeline. Resolve the stable target
+// off audio, check exclusivity against its current parents and pin the gain
+// independently of the Take supplying the playback clock.
+struct AutomationSendTarget
 {
-	if (!route.Send || route.Send == &fx.Trim) return false;
-	const auto& station = *route.Owner;
-	if (route.Send == &station.FxSend)
+	std::shared_ptr<engine::Station> Owner;
+	std::shared_ptr<engine::LoopTake> Parent;
+	std::shared_ptr<audio::SendGain> Gain;
+
+	bool Overlaps() const
 	{
-		for (const auto& take : station.GetLoopTakes())
-		{
-			if (take->FxSend.InUse()) return true;
-			for (const auto& loop : take->GetLoops()) if (loop->FxSend.InUse()) return true;
-		}
-		return false;
+		const auto activeLeaf = [](const auto& take) {
+			return std::ranges::any_of(take->GetLoops(), [](const auto& loop) { return loop->FxSend.InUse(); });
+		};
+		if (!Parent)
+			return std::ranges::any_of(Owner->GetLoopTakes(), [&](const auto& take) { return take->FxSend.InUse() || activeLeaf(take); });
+		if (Owner->FxSend.InUse()) return true;
+		return Gain.get() == &Parent->FxSend ? activeLeaf(Parent) : Parent->FxSend.InUse();
 	}
-	if (station.FxSend.InUse()) return true;
-	if (route.Send != &route.Take->FxSend) return route.Take->FxSend.InUse();
-	for (const auto& loop : route.Take->GetLoops()) if (loop->FxSend.InUse()) return true;
-	return false;
-}
+};
 
 void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::Station>>& stations, audio::ProgramFx& fx, audio::ProgramFx* master)
 {
@@ -48,6 +51,24 @@ void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::St
 	if (previous) for (const auto& route : *previous) if (route.Send) route.Send->Automated = false;
 	Conflict = false;
 	auto routes = std::make_shared<Routes>();
+	using Key = std::pair<std::string, std::string>;
+	std::map<Key, AutomationSendTarget> sends;
+	const auto index = [&](Key key, AutomationSendTarget value) {
+		if (key.second.empty()) return;
+		auto [entry, unique] = sends.try_emplace(std::move(key), std::move(value));
+		if (!unique) entry->second = {}; // A sidecar cannot disambiguate a duplicate imported ID.
+	};
+	for (const auto& station : stations)
+	{
+		if (!station || station->IsRemote() || station->MembershipRemoving()) continue;
+		index({"stationSend", station->Id()}, {station, {}, {station, &station->FxSend}});
+		for (const auto& take : station->GetLoopTakeSnapshot())
+		{
+			index({"takeSend", take->Id()}, {station, take, {take, &take->FxSend}});
+			for (const auto& loop : take->GetLoops())
+				index({"loopSend", loop->Id()}, {station, take, {loop, &loop->FxSend}});
+		}
+	}
 	const auto wet = fx.Current();
 	const auto insert = master ? master->Current() : nullptr;
 	for (const auto& station : stations)
@@ -67,16 +88,13 @@ void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::St
 					route.Binding = lane.Binding.load();
 					route.Origin = loop->AutomationGlobalSampleOrigin();
 					route.Length = loop->CompletedLengthForEditor();
-					if (target.Scope == "stationSend" && target.PluginId == station->Id()) route.Send = &station->FxSend;
-					else if (target.Scope == "takeSend" && target.PluginId == take->Id()) route.Send = &take->FxSend;
-					else if (target.Scope == "loopSend")
+					if (target.Scope == "stationSend" || target.Scope == "takeSend" || target.Scope == "loopSend")
 					{
-						for (const auto& child : take->GetLoops()) if (child->Id() == target.PluginId)
-						{
-							route.PinnedSend = std::shared_ptr<audio::SendGain>(child, &child->FxSend);
-							route.Send = route.PinnedSend.get();
-							break;
-						}
+						const auto found = sends.find({target.Scope, target.PluginId});
+						if (found == sends.end() || !found->second.Gain) continue;
+						if (found->second.Overlaps()) { Conflict = true; continue; }
+						route.PinnedSend = found->second.Gain;
+						route.Send = route.PinnedSend.get();
 					}
 					else if (target.Scope == "trim" && target.PluginId == "returnA") route.Send = &fx.Trim;
 					else if (target.Scope == "returnA" || target.Scope == "master")
@@ -96,7 +114,7 @@ void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::St
 						}
 					}
 					if (!route.Send && !route.Plugin) continue;
-					if (routes->size() == MaxRoutes || Overlaps(route, fx) || std::any_of(routes->begin(), routes->end(), [&](const auto& prior) {
+					if (routes->size() == MaxRoutes || std::any_of(routes->begin(), routes->end(), [&](const auto& prior) {
 						return route.Send ? prior.Send == route.Send : prior.Plugin == route.Plugin && prior.NativeId == route.NativeId;
 					})) { Conflict = true; continue; }
 					if (route.Send) route.Send->Automated = true;
@@ -114,7 +132,7 @@ void PerformanceAutomation::Rebuild(const std::vector<std::shared_ptr<engine::St
 const PerformanceAutomation::Route* PerformanceAutomation::For(const audio::SendGain& send) const noexcept
 {
 	if (_current) for (const auto& route : *_current)
-		if (route.Send == &send && !route.Take->IsCaptureCancelled()) return &route;
+		if (route.Send == &send && !route.Owner->MembershipRemoving() && !route.Take->IsCaptureCancelled()) return &route;
 	return nullptr;
 }
 
@@ -124,7 +142,7 @@ void PerformanceAutomation::Parameters(const vst::VstChain& chain, std::uint32_t
 	for (const auto& route : *_current)
 	{
 		auto* plugin = route.Plugin.get();
-		if (!plugin || !chain.ContainsPlugin(plugin) || route.Take->IsCaptureCancelled()) continue;
+		if (!plugin || !chain.ContainsPlugin(plugin) || route.Owner->MembershipRemoving() || route.Take->IsCaptureCancelled()) continue;
 		vst::IVstPlugin::PluginCallGuard guard(*plugin);
 		unsigned index = 0;
 		if (!guard || plugin->ControlGeneration() != route.Generation || !plugin->ResolveControl(route.NativeId, index) ||
