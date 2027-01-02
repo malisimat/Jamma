@@ -412,6 +412,12 @@ Keep an audio Loop hosting an instrument together with its MIDI stream.
 The destination needs the same bus count. When a whole take moves, its Trigger's
 Ditch action follows it. New recordings still go to the configured Station.
 
+Fixed controls follow a moved take, Loop or instrument. Station controls stay
+with their Station. Pick up an absolute knob again after its target changes.
+Close the destination Station send before moving an active child send there.
+Keep local plug-ins with the MIDI Loops that automate them. Jamma cancels a
+move that would separate an active local parameter curve from its plug-in.
+
 Ctrl+Z cannot undo a cross-Station move. Drag the material back to its
 original Station to reverse the move. A split take stays separate.
 
@@ -547,8 +553,10 @@ Jam and Rig Save and Save As remain available for empty sessions. Save uses the
 current destination or asks for one; Save As always asks. A busy operation or
 capture reports a reason to retry. Set as Default remains a separate action.
 
-Reset All in Session settings asks for confirmation, disconnects NINJAM, discards
-all takes, clears timing and restores mixer faders to 0 dB. Stations, rig/device
-configuration, station routing and station plugins remain. The next Jam Save
-asks for a destination; the Rig destination remains. Cancel leaves the session
+**Reset Session** asks for confirmation, disconnects NINJAM, discards all takes,
+clears timing and restores mixer faders to 0 dB. Stations, Rig and device
+configuration, Station routing and plug-ins remain. Station and monitor sends,
+return trim and surviving bindings return to their last loaded or saved values.
+**Reset Session + VSTs** also removes the plug-in racks. The next Jam Save
+asks for a destination. The Rig destination remains. Cancel leaves the session
 unchanged. Reclock is in Timing settings.
