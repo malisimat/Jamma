@@ -1087,6 +1087,13 @@ std::optional<unsigned int> LoopTake::_RecordedMaterialDelay(unsigned int refere
 	return static_cast<unsigned int>(alignment - dryPath);
 }
 
+void LoopTake::RenderState::PrepareChildSends(unsigned pad) const
+{
+	if (!Audio || Audio->Loops.empty()) return;
+	const auto own = Chain ? static_cast<unsigned>(std::max(0, Chain->GetLatencySamples())) : 0u;
+	Sends.Prepare(Audio->AudioBuffers.size(), own + pad, own);
+}
+
 bool LoopTake::CanConfigureRecordedPlaybackCompensation(
 	unsigned int referenceLatencySamps, unsigned int stationLatencySamps, const RenderState* prepared) const noexcept
 {
@@ -1131,7 +1138,7 @@ bool LoopTake::ConfigureRecordedPlaybackCompensation(
 		// Reproduce only the skipped Take chain and inherited Take output pad.
 		const auto pad = prepared->OutputDelay ?
 			referenceLatencySamps - stationLatencySamps - prepared->OutputPathLatencySamps : 0u;
-		prepared->Sends.Prepare(state->AudioBuffers.size(), own + pad, own);
+		prepared->PrepareChildSends(pad);
 	}
 	return true;
 }

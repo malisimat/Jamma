@@ -787,7 +787,7 @@ void Station::_DeliverMidiBlock(const AudioState& state, unsigned int sampsToRea
 	_midiDelivery.ProcessBlock(state.Midi, state.InstrumentPtrs,
 		_membershipRemoving, sampsToRead, blockStartSample, _midiBlockDiscontinuity, AuditionExcludedAudio, arpClock);
 	// Dispatch wins even on the block that would have adopted a checked lap.
-	std::bitset<midi::MidiDelivery::MaxRacks + 1> live;
+	std::bitset<midi::MidiDelivery::MaxRackSlots> live;
 	bool stationLive = false;
 	for (auto i = 0u; i < state.Midi.MidiDestinations.size(); ++i)
 	{
@@ -2833,7 +2833,19 @@ bool Station::_PublishAudioState(const StationRackPublication* rack, const vst::
 		return false;
 	});
 	FreezeOperation::PrepareInputs(*state);
-	if (batch) batch->Next = std::move(state);
+	if (batch)
+	{
+		// The edited graph can play before the next compensation pump.
+		// Prepare fresh sums using the delays it will actually inherit.
+		if (!state->OwnedLoopTakes.empty())
+			state->Sends.Prepare(std::min(state->AudioMixers.size(), state->AudioBuffers.size()), legacyLatency, legacyLatency);
+		for (const auto& render : state->TakeRenders)
+		{
+			const auto& pad = render->OutputDelay;
+			render->PrepareChildSends(pad && !pad->empty() ? pad->front()->ConfiguredDelaySamps() : 0u);
+		}
+		batch->Next = std::move(state);
+	}
 	else _CommitAudioState(state);
 	return true;
 }

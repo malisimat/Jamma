@@ -52,7 +52,8 @@ bool MidiDelivery::Prepare(PreparedState& state, const PreparedState* previous,
 		if (take) state.SourceGroups.push_back({take, take->GetMidiLoopSnapshot()});
 	std::size_t destinationCount = 0u;
 	for (const auto& rack : state.Racks) if (rack.Chain) destinationCount += rack.Chain->NumPlugins();
-	if (std::count_if(state.Racks.begin(), state.Racks.end(), [](const auto& rack) { return rack.Chain && rack.Chain->NumPlugins(); }) > MaxRacks
+	if (state.Racks.size() > MaxRackSlots ||
+		std::count_if(state.Racks.begin(), state.Racks.end(), [](const auto& rack) { return rack.Chain && rack.Chain->NumPlugins(); }) > MaxRacks
 		|| destinationCount > MaxDestinations) return false;
 
 	std::erase_if(_midiDestinations, [](const auto& entry) { return entry.expired(); });

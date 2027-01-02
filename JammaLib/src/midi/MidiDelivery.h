@@ -149,6 +149,8 @@ namespace midi
 		// Whole-hierarchy admission limits bound destination queues and every event's
 		// fanout. Rejected preparation leaves the preceding render topology intact.
 		static constexpr std::size_t MaxRacks = 64u;
+		// An empty Station and an unavailable template may both reserve slots.
+		static constexpr std::size_t MaxRackSlots = MaxRacks + 2u;
 		static constexpr std::size_t MaxDestinations = 64u;
 		static constexpr std::size_t MaxRetainedDestinations = 128u;
 		static constexpr std::size_t MaxBindings = 512u;

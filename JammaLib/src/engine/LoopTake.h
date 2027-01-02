@@ -710,6 +710,7 @@ namespace engine
 		{
 			unsigned OverdubChannel = 16;
 			mutable audio::ChildSend Sends;
+			void PrepareChildSends(unsigned pad) const;
 			bool IndependentLoops = true;
 			std::shared_ptr<const AudioState> Audio;
 			std::shared_ptr<vst::VstChain> Chain;
