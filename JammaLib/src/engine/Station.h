@@ -208,6 +208,11 @@ namespace engine
 		// Presentation owner only, under Scene serialization (or detached load).
 		using Takes = std::vector<std::shared_ptr<LoopTake>>;
 		const Takes& GetLoopTakesInDisplayOrder();
+		// Input dispatch may read display order but must never trigger a layout.
+		const Takes& PresentedOrCurrentTakes() const
+		{
+			return _displayGeneration == LoopTakeRevision() ? _displayTakes : GetLoopTakes();
+		}
 		std::uint64_t TakeDisplayRevision() const noexcept { return _displayRevision; }
 		bool ReorderTakes(std::uint64_t membership, std::uint64_t displayRevision, const std::vector<std::string>& ids);
 		void RestoreTakeDisplayOrder(const std::vector<std::string>& ids);

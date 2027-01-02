@@ -702,7 +702,8 @@ bool Workspace::AdvancePresentationLocked(const std::vector<std::shared_ptr<Stat
 					if (take->IsVisible())
 					{
 						const auto rack = take->GetGuiRack();
-						top = std::max(top, take->Position().Y + rack->Position().Y + static_cast<int>(rack->GetSize().Height));
+						top = std::max(top, take->Position().Y + rack->Position().Y +
+							static_cast<int>(rack->GetSize().Height) + rack->SendRowHeight());
 					}
 				label->SetPosition({-static_cast<int>(GuiStationLabel::LabelWidth / 2), top + 6});
 			}
@@ -2268,7 +2269,7 @@ actions::ActionResult Workspace::OnKeyboard(KeyAction action, StationAccess acce
 	if (_hudPanel)
 	{
 		std::scoped_lock lock(access.Mutex);
-		auto rackResult = ActionResult::NoAction();
+		auto rackResult = _fx && action.KeyChar == VK_ESCAPE ? _fx->OnAction(action) : ActionResult::NoAction();
 		_VisitVstRacksLocked(access.Stations, [&action, &rackResult](GuiVstRack& rack) {
 			if (!rackResult.IsEaten) rackResult = rack.OnAction(action);
 		});
